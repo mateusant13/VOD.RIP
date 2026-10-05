@@ -56,7 +56,13 @@ export interface ChannelVideo {
   thumbnail_url: string | null;
   url: string;
   channel: string;
-  content_kind?: 'vod' | 'clip' | 'stream';
+  /** 'short' is real and arrives on the wire: youtube_service
+   *  _content_kind_for_playlist() returns it for the shorts playlist and
+   *  _classify_youtube_video() returns it for any /shorts/ url, and that value
+   *  is what lands here (and in the archive `kind` column). The old union
+   *  omitted it, which made every `=== 'short'` a compile error and hid the
+   *  fact that shorts and clips are different kinds. */
+  content_kind?: 'vod' | 'clip' | 'stream' | 'short';
   /** Detected channel language ('pt'/'en'/'es'/raw code; absent = unknown). */
   channel_language?: string | null;
   /** yt-dlp availability — 'subscriber_only' marks members-only rows (no preview possible). */

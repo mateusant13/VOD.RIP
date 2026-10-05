@@ -33,11 +33,20 @@ const row = (o: Partial<ChannelVideo> & { id: string; url: string }): ChannelVid
   ...o,
 } as ChannelVideo);
 
-/** The merged clips payload exactly as the backend builds it. */
+/** The merged clips payload exactly as the backend builds it.
+ *  Kinds are NOT uniform, and the fixtures say which is which:
+ *  youtube_service stamps "short" on the shorts playlist, channels.py stamps
+ *  "clip" on the Twitch and Kick crawls, and utils.py `looks_like_clip_entry`
+ *  has a carve-out that keeps the "short" rows in this same list. */
 const CLIP_PAYLOAD: ChannelVideo[] = [
-  // A YouTube Short. content_kind is 'clip' — same value a Twitch clip gets.
-  row({ id: 'yt-short-1', url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ', content_kind: 'clip' }),
-  // A YouTube clip from the /clips tab: NOT a short, despite content_kind 'clip'.
+  // A YouTube Short as the backend returns it TODAY: kind "short", /shorts/ url.
+  row({ id: 'yt-short-1', url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ', content_kind: 'short' }),
+  // The SAME Short as cached by a backend from before the "short" kind existed:
+  // /shorts/ url, kind "clip". utils.py says so in as many words ("the clips
+  // filter was written when shorts were classified 'clip'"), so this is a real
+  // disagreement in the wild and not a hypothetical one.
+  row({ id: 'yt-short-legacy', url: 'https://www.youtube.com/shorts/abcdefghijk', content_kind: 'clip' }),
+  // A YouTube clip from the /clips tab: NOT a short, despite kind "clip".
   row({ id: 'yt-clip-1', url: 'https://www.youtube.com/watch?v=abc123DEF_-', content_kind: 'clip' }),
   row({ id: 'tw-clip-1', platform: 'Twitch', url: 'https://clips.twitch.tv/EagerOtterGoal', content_kind: 'clip' }),
   row({ id: 'kick-clip-1', platform: 'Kick', url: 'https://kick.com/someone/clips/clip_xyz', content_kind: 'clip' }),
@@ -46,8 +55,12 @@ const CLIP_PAYLOAD: ChannelVideo[] = [
 const VOD_PAYLOAD: ChannelVideo[] = [
   row({ id: 'yt-vod-1', url: 'https://www.youtube.com/watch?v=zzzzzzzzzzz', content_kind: 'vod' }),
   row({ id: 'yt-stream-1', url: 'https://www.youtube.com/watch?v=yyyyyyyyyyy', content_kind: 'stream' }),
-  // A Short mis-filed into the VOD list by an older /videos fetch.
-  row({ id: 'yt-short-2', url: 'https://www.youtube.com/shorts/aaaaaaaaaaa', content_kind: 'vod' }),
+  // A Short sitting in the VOD list. The current backend does not do this —
+  // playlist="videos" keeps only kind "video" — but an archive-sourced row
+  // carries whatever `kind` the DB held, and the /videos fetch of an older
+  // release did not filter the way today's does. The selector has to survive
+  // it without showing the row twice.
+  row({ id: 'yt-short-2', url: 'https://www.youtube.com/shorts/aaaaaaaaaaa', content_kind: 'short' }),
 ];
 
 const lists = { clipVideos: CLIP_PAYLOAD, vodVideos: VOD_PAYLOAD };
@@ -60,13 +73,27 @@ describe('isShortsVideo - the URL is the discriminator', () => {
     expect(isShortsVideo({ url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ' })).toBe(true);
   });
 
-  it('the URL wins when content_kind disagrees - /shorts/ + content_kind "clip" is a Short', () => {
-    // This is the normal shape of every YouTube short in the clips payload.
+  it('the URL wins when content_kind is the OLD "clip" value', () => {
+    // A Short cached by a backend that predates the "short" kind. utils.py says
+    // this case is real: "the clips filter was written when shorts were
+    // classified 'clip'".
     expect(isShortsVideo({ url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ', content_kind: 'clip' })).toBe(true);
+  });
+
+  it('the URL wins when content_kind is the CURRENT "short" value', () => {
+    expect(isShortsVideo({ url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ', content_kind: 'short' })).toBe(true);
   });
 
   it('the URL wins when content_kind says "vod" but the URL is /shorts/', () => {
     expect(isShortsVideo({ url: 'https://www.youtube.com/shorts/aaaaaaaaaaa', content_kind: 'vod' })).toBe(true);
+  });
+
+  it('a WATCH url is not a Short even when content_kind says "short"', () => {
+    // Not hypothetical: channels.py `_row_to_payload_item` builds
+    // `https://www.youtube.com/watch?v=<id>` for every YouTube ARCHIVE row and
+    // stamps the DB's kind beside it, so kind "short" with a watch url is a
+    // shape the backend really produces. Such a row must stay reachable.
+    expect(isShortsVideo({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', content_kind: 'short' })).toBe(false);
   });
 
   it('content_kind "clip" WITHOUT a /shorts/ URL is a Clip, not a Short', () => {
@@ -97,7 +124,7 @@ describe('isShortsVideo - the URL is the discriminator', () => {
 describe('splitShortsAndClips - disjoint and total', () => {
   it('partitions the payload with nothing duplicated and nothing lost', () => {
     const { shorts, clips } = splitShortsAndClips(CLIP_PAYLOAD);
-    expect(shorts.map((v) => v.id)).toEqual(['yt-short-1']);
+    expect(shorts.map((v) => v.id)).toEqual(['yt-short-1', 'yt-short-legacy']);
     expect(clips.map((v) => v.id)).toEqual(['yt-clip-1', 'tw-clip-1', 'kick-clip-1']);
     expect(shorts.length + clips.length).toBe(CLIP_PAYLOAD.length);
   });
@@ -131,13 +158,45 @@ describe('selectChannelContent - YouTube AND another platform selected', () => {
     const clipIds = new Set(select('clips').map((v) => v.id));
     for (const id of shortIds) expect(clipIds.has(id)).toBe(false);
     expect([...shortIds, ...clipIds].sort()).toEqual(
-      ['kick-clip-1', 'tw-clip-1', 'yt-clip-1', 'yt-short-1', 'yt-short-2'].sort(),
+      ['kick-clip-1', 'tw-clip-1', 'yt-clip-1', 'yt-short-1', 'yt-short-2', 'yt-short-legacy'].sort(),
     );
   });
 
   it('the Shorts filter stays correct in YouTube-only mode too', () => {
     const ytOnly = selectChannelContent('shorts', lists, { ...opts, youtubePlatformOnly: true });
-    expect(ytOnly.map((v) => v.id).sort()).toEqual(['yt-short-1', 'yt-short-2']);
+    expect(ytOnly.map((v) => v.id).sort()).toEqual(['yt-short-1', 'yt-short-2', 'yt-short-legacy']);
+  });
+
+  it('a Short in the VOD list is not ALSO listed under VODs', () => {
+    // The duplicated-pile defect, one list over. The row is dropped from VODs
+    // by the same /shorts/ rule the Shorts filter uses, so it appears exactly
+    // once - the union in the 'shorts' branch is what keeps it reachable.
+    const vodIds = select('vods').map((v) => v.id);
+    expect(vodIds).toContain('yt-vod-1');
+    expect(vodIds).toContain('yt-stream-1'); // multi-platform mode keeps streams
+    expect(vodIds).not.toContain('yt-short-2');
+    const shortIds = select('shorts').map((v) => v.id);
+    expect(shortIds).toContain('yt-short-2');
+  });
+
+  it('an archive row with kind "short" and a WATCH url stays reachable in VODs', () => {
+    // The case that makes the VOD split key on the url and not on the kind:
+    // channels.py builds watch?v=<id> for every YouTube archive row and stamps
+    // the DB kind beside it. Filtering VODs on content_kind would drop this row
+    // while the Shorts filter (which needs a /shorts/ url) would not pick it
+    // up - it would vanish from the channel entirely.
+    const archiveRow = row({
+      id: 'yt-archive-short',
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      content_kind: 'short',
+    });
+    const withArchive = {
+      clipVideos: CLIP_PAYLOAD,
+      vodVideos: [...VOD_PAYLOAD, archiveRow],
+    };
+    const vodIds = selectChannelContent('vods', withArchive, opts).map((v) => v.id);
+    expect(vodIds).toContain('yt-archive-short');
+    expect(selectChannelContent('shorts', withArchive, opts).map((v) => v.id)).not.toContain('yt-archive-short');
   });
 });
 

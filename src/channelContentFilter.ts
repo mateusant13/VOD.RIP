@@ -9,30 +9,46 @@
  * list with no way to separate them. The fix is a fourth filter, `shorts`, and
  * this module is where its two rules live.
  *
- * RULE 1 - THE URL IS THE ONLY DISCRIMINATOR, AND IT WINS.
- * `ChannelVideo.content_kind` is typed `'vod' | 'clip' | 'stream'` (types.ts):
- * there is no `'short'` member. The backend's clips payload tags EVERY row
- * `content_kind: "clip"` - see backend/routers/channels.py, which builds the
- * merged payload from `_fetch_youtube_shorts` (playlist="shorts") PLUS the
- * Twitch and Kick clip crawls, and stamps `"content_kind": "clip"` on each.
- * So for a YouTube short and a Twitch clip the stored content_kind is
- * BYTE-IDENTICAL, and no content_kind rule can ever separate them. A Shorts
- * filter keyed on content_kind would show every Twitch clip in the app.
+ * RULE 1 - THE URL IS THE DISCRIMINATOR, AND content_kind IS THE FALLBACK.
  *
- * That matches the backend's own ranking: services/youtube_service.py
- * classifies with the comment "URL pattern (strongest signal for shorts)" and
- * tests `"/shorts/" in url` FIRST, before live status, duration and playlist
- * source. This module uses the same signal, host-anchored the same way
- * archiveScope.ts:32 anchors it, so a row is a Short if and only if it is a
- * YouTube URL whose path starts with `/shorts/`.
+ * What the backend actually sends for `content=clips` (backend/routers/
+ * channels.py `_gather_channel_clips`): ONE merged list built from three
+ * crawls, and the two families carry DIFFERENT kinds today:
+ *   - YouTube, via `_fetch_youtube_shorts` -> playlist="shorts". Rows keep the
+ *     kind youtube_service assigned them: `_content_kind_for_playlist` returns
+ *     "short" for that playlist and `_classify_youtube_video` returns "short"
+ *     for any "/shorts/" url - its FIRST rule, commented "URL pattern
+ *     (strongest signal for shorts)".
+ *   - Twitch and Kick, stamped `content_kind: "clip"` by channels.py itself.
+ * They only reach the same list because backend/utils.py `looks_like_clip_entry`
+ * has an explicit carve-out for `content_kind == "short"` on YouTube, whose own
+ * comment says the clips filter "was written when shorts were classified
+ * 'clip'".
  *
- * When the two signals disagree, the URL wins:
- *   - URL `/shorts/...` + content_kind 'clip'  -> SHORT (this is the normal
- *     case for every YouTube short; 'clip' here means "short clip listing",
- *     not "a clip from a clips tab").
- *   - URL without `/shorts/` + content_kind 'clip' -> CLIP (a real Twitch/Kick
- *     clip, or a YouTube clip from a clips tab).
- *   - URL without `/shorts/` + content_kind 'vod'  -> neither.
+ * That comment is the reason the URL outranks the kind, and it is a real
+ * disagreement rather than a hypothetical one: a row cached by a backend from
+ * before the "short" kind exists carries `/shorts/...` with
+ * content_kind "clip". Rows that came through the archive sweep carry whatever
+ * `kind` the DB held. content_kind is also OPTIONAL on the wire, so a row can
+ * arrive without it. The URL is the one signal every one of those rows agrees
+ * on.
+ *
+ * WHICH SIGNAL WINS, AND WHY:
+ *   - `/shorts/` on a YouTube host, whatever content_kind says  -> SHORT.
+ *     Content kind 'short' (current backend), 'clip' (pre-'short' backend) and
+ *     'vod' (anything an older /videos fetch mis-filed) all mean the same row.
+ *   - no `/shorts/` path, content_kind 'clip'                  -> CLIP. This is
+ *     every Twitch/Kick clip, and no Twitch or Kick url can ever carry a
+ *     YouTube `/shorts/` path, so the URL rule can never pull one into Shorts.
+ *   - no `/shorts/` path, anything else                         -> neither.
+ *
+ * The rule is host-anchored, the same way archiveScope.ts:32 anchors the shorts
+ * id (`/^\/(?:shorts|embed)\/([\w-]{6,})/` behind the same youtube.com host
+ * check): `youtu.be/<id>` is the short form of a WATCH url, never a shorts url,
+ * and a non-YouTube host that merely contains "/shorts/" is not a Short. A row
+ * with a missing or unparseable url is NOT a short, so an odd url can never
+ * make the Shorts filter quietly drop content - it stays in Clips, which is
+ * where it already appeared.
  *
  * RULE 2 - `shorts` IS A CLIENT-SIDE VIEW OVER THE `clips` PAYLOAD.
  * The backend normalises its `content` parameter and only knows three values
@@ -84,20 +100,15 @@ const SHORTS_PATH = '/shorts/';
  * content_kind is carried (and deliberately NOT read) because that is the
  * shape production rows actually have: ChannelContentRow is this type
  * intersected with that field, and the classifier is called with rows. The
- * URL is the only discriminator, so a disagreeing content_kind must change
- * nothing - which is only testable if the parameter accepts the field at all.
+ * URL outranks it — see RULE 1 for why — so a disagreeing content_kind must
+ * change nothing, which is only testable if the parameter accepts the field
+ * at all.
  */
 export type ShortsCandidate = { url?: string | null; content_kind?: string | null };
 
 /**
- * True when the row is a YouTube Short.
- *
- * Host-anchored, like archiveScope.ts:32: a `youtu.be/<id>` link is the short
- * form of a WATCH url, never a shorts url, and a non-YouTube host that merely
- * contains "/shorts/" in its path is not a YouTube Short. A row whose url is
- * missing or unparseable is NOT a short - it falls back to the Clips list,
- * which is where such a row already appeared, so an odd url can never make the
- * Shorts filter quietly drop content.
+ * True when the row is a YouTube Short. See RULE 1 for the signal ranking;
+ * this is the whole rule: a YouTube host plus a `/shorts/` path.
  */
 export function isShortsVideo(v: ShortsCandidate): boolean {
   const raw = (v.url ?? '').trim();
@@ -189,10 +200,18 @@ export function selectChannelContent<T extends ChannelContentRow>(
   // in the channel's VOD list — the /streams tab content is now merged
   // into the vods fetch. YouTube-only mode keeps them out of "Videos"
   // because its dedicated "VODs" tab shows them.
+  //
+  // A Short is dropped here by the SAME rule the Shorts filter uses, not by
+  // its content_kind. That matters: backend/routers/channels.py
+  // `_row_to_payload_item` builds a WATCH url for every YouTube archive row
+  // and stamps whatever `kind` the DB held, so `kind: "short"` arrives with a
+  // /watch/ url. Filtering on the kind would drop that row from the VOD list
+  // while `isShortsVideo` put it in no list at all - data loss. Filtering on
+  // the url cannot: a row leaves VODs only if it is simultaneously in Shorts.
   return vodVideos.filter((v) =>
     opts.youtubePlatformOnly
-      ? v.content_kind !== 'stream' && v.content_kind !== 'clip'
-      : v.content_kind !== 'clip',
+      ? v.content_kind !== 'stream' && v.content_kind !== 'clip' && !isShortsVideo(v)
+      : v.content_kind !== 'clip' && !isShortsVideo(v),
   );
 }
 
