@@ -2280,9 +2280,13 @@ export default function App() {
     if (!root) return;
 
     const youtubeUrls = visibleChannelVideos
+      // Host-anchored via isShortsVideo, the same rule the Shorts/Clips split
+      // uses, instead of a bare substring. And the clip-like check covers the
+      // Shorts tab too: this list must never take the long-VOD warm path for a
+      // Short, which is the stall openExplorePlayer already guards against.
       .filter((v) => v.platform === 'youtube' && isPublicVideo(v)
-        && v.content_kind !== 'clip' && !(v.url || '').includes('/shorts/')
-        && channelContentFilter !== 'clips')
+        && v.content_kind !== 'clip' && !isShortsVideo(v)
+        && !isClipLikeFilter(channelContentFilter))
       .filter((v) => !warmedUrlsRef.current.has(buildVodUrl(v)))
       .slice(0, YOUTUBE_WARM_VOD_LIMIT)
       .map((v) => buildVodUrl(v));
