@@ -429,6 +429,44 @@ class TestDraftCompatibility:
         assert len(rows) == 2, rows
 
 
+    # ----------------------------------------------------------------------
+    # The bug this arm exists for: I shipped a reader that counted the draft
+    # probe's `summary` lines as attempts.
+    # ----------------------------------------------------------------------
+    SUMMARY = ('{"event": "summary", "check": "preview", "measured": true, "n": 6, '
+               '"ok_count": 6, "p50_ms": 16.0, "ts": "2026-10-05T05:03:09+00:00"}')
+
+    def test_a_summary_record_is_not_a_sample(self):
+        rec = probe.normalise_record(json.loads(self.SUMMARY))
+        assert rec["check"] == "preview"          # it does carry a check field
+        assert probe.is_sample(rec) is False      # and must still be rejected
+        assert probe.is_sample(probe.normalise_record(json.loads(self.CURRENT))) is True
+
+    def test_start_and_stop_markers_are_not_samples(self):
+        for raw in ('{"event": "probe_start", "ts": "2026-10-05T05:01:37+00:00"}',
+                    '{"event": "probe_stop", "ts": "2026-10-05T05:01:37+00:00"}',
+                    '{"event": "real_video", "ok": true, "video_id": "x"}'):
+            assert probe.is_sample(probe.normalise_record(json.loads(raw))) is False
+
+    def test_summaries_cannot_inflate_unreachability(self, tmp_path):
+        """The measured symptom: fake '52% unreachable' from summary rows.
+
+        6 real samples, all reachable, plus 40 summary rows. Before the fix the
+        reader counted 46 attempts with 40 unreachable - a 87% phantom failure
+        that printed a perfectly plausible distribution.
+        """
+        lines = [self.DRAFT_PREVIEW]
+        lines += [self.SUMMARY] * 40
+        p = tmp_path / "liveness.jsonl"
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        rows = probe.read_window(p, None, check="preview")
+        assert len(rows) == 1, f"only real samples may be admitted, got {len(rows)}"
+        out = core.summarise("preview", rows, PREVIEW_BUDGET, window="t", nominal_interval_s=0)
+        assert out["n"] == 1
+        assert out["unreachable_count"] == 0
+        assert out["verdict"] == core.PASS
+
+
 # ==========================================================================
 # 8. The concurrent-platforms check grades the arms it actually got
 # ==========================================================================

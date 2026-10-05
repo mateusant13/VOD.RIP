@@ -330,6 +330,36 @@ def append_jsonl(path: Path, record: dict) -> None:
         print(f"probe: cannot append to {path}: {exc}", file=sys.stderr)
 
 
+# Events that are NOT samples, whatever else they carry. The draft probe emits a
+# `summary` record per interval that ALSO has a `check` field, so filtering on
+# `check` alone admitted those rows as if they were measurements.
+NON_SAMPLE_EVENTS = frozenset({
+    "summary", "probe_start", "probe_stop", "real_video", "real_video_selected",
+    "probe_start", "selftest",
+})
+
+
+def is_sample(rec: dict) -> bool:
+    """True only for a record that actually carries one measurement.
+
+    Measured bug this closes: the draft probe writes a `summary` line every few
+    intervals, and that line has `event: "summary"` AND `check: "preview"`. A
+    reader that filtered on `check` counted every summary as an attempt; a
+    summary has no `status`, so each one graded as `unreachable`. That inflated
+    preview unreachability to a fake "296 of 570 attempts, 52%" when the true
+    figure was 12 of 470, and it did it while still printing a plausible
+    distribution. A phantom that reads like a measurement is the exact failure
+    this whole substrate exists to prevent - committed by me, caught by
+    re-deriving the same number two ways.
+    """
+    if rec.get("event") in NON_SAMPLE_EVENTS:
+        return False
+    # A sample has a timing. Anything else is bookkeeping.
+    if "ms" not in rec:
+        return False
+    return "status" in rec or "ok" in rec
+
+
 def normalise_record(rec: dict) -> dict:
     """Accept a record from either this probe or the earlier ``tmp/liveness_probe.py`` draft.
 
@@ -374,6 +404,8 @@ def read_window(path: Path, since_epoch: float | None, check: str | None = None)
                 if not isinstance(rec, dict):
                     continue
                 rec = normalise_record(rec)
+                if not is_sample(rec):
+                    continue  # summaries/bookkeeping are not measurements
                 if check and rec.get("check") != check:
                     continue
                 ep = rec.get("epoch")
