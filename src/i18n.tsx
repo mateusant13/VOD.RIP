@@ -738,7 +738,7 @@ const ptBR: Record<string, string> = {
   'crash.errorLabel': 'Erro',
   'crash.componentStackLabel': 'Pilha de componentes',
   'crash.noComponentStack': '(nenhuma pilha de componentes foi informada)',
-  'crash.previousLabel': 'Erros anteriores nesta sessão',
+  'crash.previousLabel': 'Erros anteriores neste navegador',
   'crash.persistedNote': 'Salvo neste navegador em vodrip.ui.frontendCrashLog.',
   'crash.unknownError': 'Ocorreu um erro desconhecido.',
   'captionsPark.reversible':
@@ -950,7 +950,7 @@ const en: Record<string, string> = {
   'crash.errorLabel': 'Error',
   'crash.componentStackLabel': 'Component stack',
   'crash.noComponentStack': '(no component stack was reported)',
-  'crash.previousLabel': 'Earlier crashes this session',
+  'crash.previousLabel': 'Earlier crashes in this browser',
   'crash.persistedNote': 'Saved in this browser under vodrip.ui.frontendCrashLog.',
   'crash.unknownError': 'An unknown error occurred.',
   'captionsPark.reversible':
@@ -1649,7 +1649,7 @@ const es: Record<string, string> = {
   'crash.errorLabel': 'Error',
   'crash.componentStackLabel': 'Pila de componentes',
   'crash.noComponentStack': '(no se informó ninguna pila de componentes)',
-  'crash.previousLabel': 'Errores anteriores en esta sesión',
+  'crash.previousLabel': 'Errores anteriores en este navegador',
   'crash.persistedNote': 'Guardado en este navegador en vodrip.ui.frontendCrashLog.',
   'crash.unknownError': 'Ocurrió un error desconocido.',
   'captionsPark.reversible':
