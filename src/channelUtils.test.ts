@@ -292,6 +292,24 @@ describe('mergeClipLists', () => {
     expect(mergeClipLists([], [vod])).toHaveLength(0);
   });
 
+  // The Shorts tab fetches the shared clips payload with days=0 (All) so a
+  // channel's Shorts are reachable at all, and mergeClipLists MERGES that into
+  // clipVideos rather than replacing it. After visiting Shorts the clips cache
+  // therefore holds all-time rows, which is why the Clips era window is
+  // re-applied client-side on every render (App.tsx visibleChannelVideos).
+  // This asserts the merge that makes that necessary keeps BOTH populations.
+  it('keeps Shorts and era-widened clips in one cache without losing either', () => {
+    const short = makeClip({
+      id: 'dQw4w9WgXcQ',
+      platform: 'YouTube',
+      content_kind: 'short',
+      url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ',
+    });
+    const oldClip = makeClip({ id: 'oldclip01' });
+    const result = mergeClipLists([short], [oldClip]);
+    expect(result.map((v) => v.id).sort()).toEqual(['dQw4w9WgXcQ', 'oldclip01']);
+  });
+
   it('keeps a Short already in the cache across a later merge', () => {
     const short = makeClip({
       id: 'dQw4w9WgXcQ',
