@@ -5618,10 +5618,13 @@ export default function App() {
     const seenForBatch = new Set<string>();
     for (const ch of channels) {
       for (const kind of KINDS) {
+        // A Short is not warmed as a long VOD: this queue feeds the YouTube
+        // resolve/mux path, which is the wrong (and stalling) path for a Short.
+        // The other warm effect already excludes Shorts; this one did not.
         const pool = (ch.vodVideos ?? []).slice(0, YOUTUBE_WARM_VOD_LIMIT).filter((v) =>
           kind === 'streams'
             ? v.content_kind === 'stream'
-            : v.content_kind !== 'stream' && v.content_kind !== 'clip',
+            : v.content_kind !== 'stream' && v.content_kind !== 'clip' && !isShortsVideo(v),
         );
         let kindCount = 0;
         for (const v of pool) {

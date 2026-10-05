@@ -12,6 +12,7 @@ import {
   channelClipsMissing,
   channelVodsMissing,
   channelStreamsMissing,
+  channelHasCachedContent,
   effectivePlatformFlags,
   hiddenPlatformCounts,
   mergeVodPlatformsFetched,
@@ -320,6 +321,98 @@ describe('mergeClipLists', () => {
     const later = makeClip({ id: 'c9' });
     const result = mergeClipLists([short], [later]);
     expect(result.map((v) => v.id).sort()).toEqual(['c9', 'dQw4w9WgXcQ']);
+  });
+});
+
+// A channel whose ONLY YouTube rows are Shorts is the case these break on.
+// Shorts live in clipVideos (the clips payload), so a "are there cached rows
+// for this platform?" question answered on the VOD list finds nothing and the
+// UI reads a populated channel as an empty one - or the reverse.
+describe('Shorts are not counted as VODs', () => {
+  const shortOnly = (): SavedChannel => ({
+    ...makeVod({ id: 'ch-shortonly' }),
+    youtubeSlug: 'shortonly',
+    kickSlug: '',
+    twitchSlug: '',
+    vodVideos: [],
+    clipVideos: [
+      makeClip({
+        id: 'dQw4w9WgXcQ',
+        platform: 'YouTube',
+        content_kind: 'short',
+        url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ',
+      }),
+    ],
+  });
+
+  it('channelHasCachedContent: clips is NOT satisfied by a Shorts-only cache', () => {
+    // The Clips filter shows no Shorts, so a Shorts-only cache must not skip
+    // the fetch that fills that tab.
+    expect(channelHasCachedContent(shortOnly(), 'clips', false, false, true)).toBe(false);
+  });
+
+  it('channelHasCachedContent: vods is NOT satisfied by a Shorts-only cache', () => {
+    expect(channelHasCachedContent(shortOnly(), 'vods', false, false, true)).toBe(false);
+  });
+
+  it('channelHasCachedContent: shorts IS satisfied, and streams is not', () => {
+    expect(channelHasCachedContent(shortOnly(), 'shorts', false, false, true)).toBe(true);
+    expect(channelHasCachedContent(shortOnly(), 'streams', false, false, true)).toBe(false);
+  });
+
+  it('a Short sitting in the VOD list is not counted as a VOD row', () => {
+    const ch: SavedChannel = {
+      ...makeVod({ id: 'ch-vodshort' }),
+      youtubeSlug: 'vodshort',
+      kickSlug: '',
+      twitchSlug: '',
+      vodVideos: [
+        makeClip({
+          id: 'vodshort000',
+          platform: 'YouTube',
+          content_kind: 'short',
+          url: 'https://www.youtube.com/shorts/vodshort000',
+        }),
+      ],
+      clipVideos: [],
+    };
+    expect(channelHasCachedContent(ch, 'vods', false, false, true)).toBe(false);
+  });
+
+  it('hiddenPlatformCounts: a Short is not a hidden VOD', () => {
+    // With YouTube off, the UI reports how many rows sit behind the toggle. A
+    // Short is not in the VODs list, so counting it tells the owner a number
+    // the tab will never show.
+    const ch: SavedChannel = {
+      ...makeVod({ id: 'ch-hidden' }),
+      youtubeSlug: 'hidden',
+      kickSlug: '',
+      twitchSlug: '',
+      vodVideos: [
+        makeClip({
+          id: 'hiddenshort00',
+          platform: 'YouTube',
+          content_kind: 'short',
+          url: 'https://www.youtube.com/shorts/hiddenshort00',
+        }),
+      ],
+      clipVideos: [],
+    };
+    expect(hiddenPlatformCounts(ch, { kick: true, twitch: true, youtube: false }, 'vods')).toEqual([]);
+  });
+
+  it('hiddenPlatformCounts: a real hidden VOD is still reported', () => {
+    // The guard above must not silence the feature it protects.
+    const ch: SavedChannel = {
+      ...makeVod({ id: 'ch-hidden2' }),
+      youtubeSlug: 'hidden2',
+      kickSlug: '',
+      twitchSlug: '',
+      vodVideos: [makeVod({ id: 'realhidden1', platform: 'YouTube' })],
+      clipVideos: [],
+    };
+    expect(hiddenPlatformCounts(ch, { kick: true, twitch: true, youtube: false }, 'vods'))
+      .toEqual([{ platform: 'YouTube', count: 1 }]);
   });
 });
 

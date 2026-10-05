@@ -358,11 +358,15 @@ export function hiddenPlatformCounts(
       (v) =>
         v.platform === platform &&
         isPublicVideo(v) &&
+        // The vods rows drop a Short by the same /shorts/ rule the VODs list
+        // uses, so counting by content_kind alone would report a hidden count
+        // for rows the VODs tab does not show. Streams are a closed set, and
+        // the clip-like modes count the whole clips payload.
         (isClipLikeFilter(mode)
           ? true
           : mode === 'streams'
             ? v.content_kind === 'stream'
-            : v.content_kind !== 'clip'),
+            : v.content_kind !== 'clip' && !isShortsVideo(v)),
     ).length;
     if (count > 0) off.push({ platform, count });
   }
@@ -441,7 +445,10 @@ export function channelHasCachedContent(
     return shorts.some((v) => isPublicVideo(v));
   }
   if (mode === 'clips') {
-    const clips = ch.clipVideos ?? [];
+    // A Short is not shown by the Clips filter, so a clips cache holding only
+    // Shorts must not read as a populated Clips tab - it would skip the fetch
+    // that fills the tab and the user sees an empty list with no spinner.
+    const clips = (ch.clipVideos ?? []).filter((v) => !isShortsVideo(v));
     if (kickOn && ch.kickSlug?.trim() && clips.some((v) => v.platform === 'Kick')) return true;
     if (twitchOn && ch.twitchSlug?.trim() && clips.some((v) => v.platform === 'Twitch')) return true;
     if (youtubeOn && ch.youtubeSlug?.trim() && clips.some((v) => v.platform === 'YouTube')) return true;
@@ -450,8 +457,10 @@ export function channelHasCachedContent(
   if (mode === 'streams') {
     return (ch.vodVideos ?? []).some((v) => v.content_kind === 'stream');
   }
+  // Same rule the VODs list uses: a Short is not a VOD row, so it must not make
+  // this report "cached" for a list that will not show it.
   const vods = (ch.vodVideos ?? []).filter(
-    (v) => v.content_kind !== 'stream' && v.content_kind !== 'clip',
+    (v) => v.content_kind !== 'stream' && v.content_kind !== 'clip' && !isShortsVideo(v),
   );
   if (kickOn && ch.kickSlug?.trim() && vods.some((v) => v.platform === 'Kick')) return true;
   if (twitchOn && ch.twitchSlug?.trim() && vods.some((v) => v.platform === 'Twitch')) return true;
