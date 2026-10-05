@@ -104,12 +104,13 @@ import { detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
   backendContentForFilter,
-  isChannelContentFilter,
+  
   isClipLikeFilter,
   isShortsVideo,
   selectChannelContent,
   type ChannelContentFilter,
 } from './channelContentFilter';
+import { channelFilterFromSettings } from './applyPersistedChannelFilter';
 import { newWindowId } from './windowId';
 import { YOUTUBE_COLOR, platformAccentColor, platformStyleKey, platformActiveBorder, vodCheckboxStyle } from './platformColors';
 import { clampTrimEndpoints, trimButtonDeltaForEndpoint, adjustTrimEndpointByDelta, zoomWindowFromView, fracToSec, zoomTrimViewAround, resolveTimestampSeek, TRIM_ZOOM_STEP, type TrimRangeOpts, type TrimViewWindow } from './trimUtils';
@@ -6160,9 +6161,11 @@ export default function App() {
       // used to enumerate clips|vods|streams inline, so a persisted `shorts`
       // was dropped here and the UI silently fell back to `vods` on reload —
       // the filter set fine and then reverted with no visible cause.
-      if (isChannelContentFilter(s.channel_content_filter)) {
-        setChannelContentFilter(s.channel_content_filter);
-      }
+      // Extracted so this path is testable: it used to be an inline
+      // `isChannelContentFilter(...)` guard buried in this effect, so no test
+      // could reach the reload behaviour it exists to protect.
+      const persisted = channelFilterFromSettings(s);
+      if (persisted) setChannelContentFilter(persisted);
       // ── i18n: honor a saved UI language; on first run (no saved value)
       // seed it from the system language and persist, and seed the caption
       // language (asr_language) from the same family ONLY while it is still
