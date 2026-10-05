@@ -607,6 +607,28 @@ def _gate_host(monkeypatch, **over) -> None:
     monkeypatch.setenv(photon_asr.PYTHON_ENV, sys.executable)
     monkeypatch.setenv(photon_asr.RUNNER_ENV, str(photon_asr.runner_path()))
     photon_asr.reset_stats()
+
+    def _gate_available() -> bool:
+        """Stand in for photon_asr.available().
+
+        The real check is `enabled() and not breaker_open() and python_path()
+        and runner_path().is_file()`. The switch and the breaker are policy
+        this module legitimately exercises, so they stay REAL. The last half is
+        MACHINE STATE: it asks whether a Photon venv and sidecar are installed
+        on the box running the suite, and _gate_host stubs every other
+        condition. Without this stub the one test that asserts the gate OPENS
+        silently depends on that install: it passed while a venv happened to
+        exist, then failed on a host where the resolved path had been reaped
+        ("venv resolved to G:\\Temp\\photonprobe\\venv - tooling on this box
+        has reaped G:\\Temp before"), which reads as a code regression and is
+        not one. The gate's other conditions are the subject of these tests;
+        "is the venv installed" is not.
+        """
+        if not photon_asr.enabled() or photon_asr.breaker_open():
+            return False
+        return True
+
+    monkeypatch.setattr(photon_asr, "available", _gate_available)
     monkeypatch.setattr(at, "caption_session_active", lambda: False)
     monkeypatch.setattr(at, "_gpu_held_by_other", lambda: False)
     monkeypatch.setattr(at, "_thread_cpu_fallback", lambda: False)
