@@ -101,6 +101,7 @@ describe('channelFilterFromStoredUi — the localStorage path, before first pain
     // Deliberate asymmetry, now asserted in both directions so it cannot be
     // "tidied" into one behaviour: this value is read before paint, so a
     // usable filter beats no filter.
+    // `unknown` because that is what JSON.parse hands back for this blob.
     for (const bad of ['nope', '', 7, null, undefined]) {
       expect(channelFilterFromStoredUi({ content: bad })).toBe('vods');
     }

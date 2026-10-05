@@ -24,7 +24,7 @@
 import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { render, screen, cleanup, act } from '@testing-library/react';
+import { cleanup, act } from '@testing-library/react';
 import ErrorBoundary from './components/ErrorBoundary';
 import { readFrontendCrashLog } from './crashLog';
 import { newWindowId } from './windowId';

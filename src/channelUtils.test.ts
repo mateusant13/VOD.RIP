@@ -329,12 +329,18 @@ describe('mergeClipLists', () => {
 // for this platform?" question answered on the VOD list finds nothing and the
 // UI reads a populated channel as an empty one - or the reverse.
 describe('Shorts are not counted as VODs', () => {
-  // SavedChannel requires displayName and updatedAt; spreading makeVod() (a
-  // ChannelVideo) does not supply them, so every fixture below states them.
+  // SavedChannel requires displayName, updatedAt and all three Slugs; spreading
+  // makeVod() (a ChannelVideo) supplies none of them, so every fixture below
+  // states the full set rather than inheriting optional-typed fields.
   const asChannel = (id: string, over: Partial<SavedChannel> = {}): SavedChannel => ({
     ...makeVod({ id }),
     displayName: id,
     updatedAt: '2024-01-15T00:00:00Z',
+    kickSlug: '',
+    twitchSlug: '',
+    youtubeSlug: '',
+    vodVideos: [],
+    clipVideos: [],
     ...over,
   });
 

@@ -31,12 +31,15 @@ import {
   type ChannelContentFilter,
 } from './channelContentFilter';
 
-/** Persisted localStorage blob shape (a subset of what the UI stores). */
+/** Persisted localStorage blob shape (a subset of what the UI stores).
+ *  `content` is `unknown`, NOT `string`: this value comes out of JSON.parse and
+ *  is untrusted, so the type must admit the junk that actually arrives or the
+ *  caller has to cast before it can be tested. */
 export type StoredChannelUi = {
   kick?: boolean;
   twitch?: boolean;
   youtube?: boolean;
-  content?: string;
+  content?: unknown;
 };
 
 /**
