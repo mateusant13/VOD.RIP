@@ -1,0 +1,90 @@
+F..F.......F                                                             [100%]
+================================== FAILURES ===================================
+_________________ test_hls_audio_section_never_selects_video __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001C76EB75B50>
+tmp_path = WindowsPath('G:/Temp/pytest-of-Administrador/pytest-1003/test_hls_audio_section_never_s0')
+
+    def test_hls_audio_section_never_selects_video(monkeypatch, tmp_path):
+        """Site 1, the defect itself, on a real format list with no audio-only.
+    
+        Before the fix the chain fell through to itag 18 and this failed with
+        the muxed h264+aac stream in the failure message.
+        """
+        opts = _hls_audio_section_opts(monkeypatch, tmp_path)
+        spec = opts["format"]
+        chosen = _select_with_real_engine(spec, _REAL_EXTRACT_FORMATS)
+        offenders = _with_video(chosen)
+>       assert not offenders, (
+            f"the clip audio-section fallback passed format={spec!r} to yt-dlp and "
+            f"that spec selected a stream carrying VIDEO: "
+            + ", ".join(
+                f"itag={f.get('format_id')} vcodec={f.get('vcodec')} "
+                f"acodec={f.get('acodec')} tbr={f.get('tbr')}"
+                for f in offenders
+            )
+            + " ù the MP3 the user asked for is extracted from a stream that "
+              "carried the whole picture alongside it"
+        )
+E       AssertionError: the clip audio-section fallback passed format='bestaudio/best' to yt-dlp and that spec selected a stream carrying VIDEO: itag=18 vcodec=avc1.42001E acodec=mp4a.40.2 tbr=630.193 ù the MP3 the user asked for is extracted from a stream that carried the whole picture alongside it
+E       assert not [{'format_id': '18', 'ext': 'mp4', 'vcodec': 'avc1.42001E', 'acodec': 'mp4a.40.2', ...}]
+
+tests\test_audio_only_format_spec_sites.py:198: AssertionError
+___________________ test_audio_download_never_selects_video ___________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001C76EFBAD50>
+
+    def test_audio_download_never_selects_video(monkeypatch):
+        """Site 2, the user-facing audio button, same defect and same proof."""
+        spec = _spec_of(_download_opts(monkeypatch, audio_only=True))
+        chosen = _select_with_real_engine(spec, _REAL_EXTRACT_FORMATS)
+        offenders = _with_video(chosen)
+>       assert not offenders, (
+            f"the audio download passed format={spec!r} to yt-dlp and that spec "
+            f"selected a stream carrying VIDEO: "
+            + ", ".join(
+                f"itag={f.get('format_id')} vcodec={f.get('vcodec')} "
+                f"acodec={f.get('acodec')} tbr={f.get('tbr')}"
+                for f in offenders
+            )
+            + " ù FFmpegExtractAudio would then throw the video away after "
+              "paying for it"
+        )
+E       AssertionError: the audio download passed format='bestaudio/best' to yt-dlp and that spec selected a stream carrying VIDEO: itag=18 vcodec=avc1.42001E acodec=mp4a.40.2 tbr=630.193 ù FFmpegExtractAudio would then throw the video away after paying for it
+E       assert not [{'format_id': '18', 'ext': 'mp4', 'vcodec': 'avc1.42001E', 'acodec': 'mp4a.40.2', ...}]
+
+tests\test_audio_only_format_spec_sites.py:241: AssertionError
+---------------------------- Captured stdout call -----------------------------
+cobalt-canon: ok
+__________________ test_both_sites_use_the_same_shared_spec ___________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001C76FAA3FD0>
+tmp_path = WindowsPath('G:/Temp/pytest-of-Administrador/pytest-1003/test_both_sites_use_the_same_s0')
+
+    def test_both_sites_use_the_same_shared_spec(monkeypatch, tmp_path):
+        """One rung, two sites ù so neither can drift back on its own."""
+        from services.ytdlp_ffmpeg import _AUDIO_ONLY_FORMAT_SPEC
+    
+        hls_spec = _hls_audio_section_opts(monkeypatch, tmp_path)["format"]
+        dl_spec = _spec_of(_download_opts(monkeypatch, audio_only=True))
+>       assert hls_spec == _AUDIO_ONLY_FORMAT_SPEC, (
+            f"the clip audio-section fallback has its own spec {hls_spec!r}"
+        )
+E       AssertionError: the clip audio-section fallback has its own spec 'bestaudio/best'
+E       assert 'bestaudio/best' == 'bestaudio/be...acodec!=none]'
+E         
+E         - bestaudio/best[vcodec=none][acodec!=none]
+E         + bestaudio/best
+
+tests\test_audio_only_format_spec_sites.py:425: AssertionError
+============================== warnings summary ===============================
+tests/test_audio_only_format_spec_sites.py::test_hls_audio_section_never_selects_video
+  I:\TEMP\wt-audiofmt2\backend\conftest.py:309: UserWarning: conftest scratch reaper kept 2 node(s) younger than the 21600.0s floor (expected while another process is live): vodrip-tests-3h4qe21v, yt_anon_wfd3zgxt.txt
+    _wipe_vodrip_scratch(min_age_s=6 * 3600.0,
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_audio_only_format_spec_sites.py::test_hls_audio_section_never_selects_video
+FAILED tests/test_audio_only_format_spec_sites.py::test_audio_download_never_selects_video
+FAILED tests/test_audio_only_format_spec_sites.py::test_both_sites_use_the_same_shared_spec
+3 failed, 9 passed, 1 warning in 33.50s

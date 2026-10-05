@@ -1,0 +1,8 @@
+..........................                                               [100%]
+============================== warnings summary ===============================
+tests/test_ytdlp_download_opts.py::test_download_opts_use_preview_client_ladder
+  I:\TEMP\wt-audiofmt2\backend\conftest.py:309: UserWarning: conftest scratch reaper kept 3 node(s) younger than the 21600.0s floor (expected while another process is live): vodrip-tests-5osl1nii, vodrip-tests-_v4h7lpk, yt_anon_jmu_hogj.txt
+    _wipe_vodrip_scratch(min_age_s=6 * 3600.0,
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+26 passed, 1 warning in 96.06s (0:01:36)
