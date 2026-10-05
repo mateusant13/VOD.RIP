@@ -1746,6 +1746,35 @@ def _deep_store_transcript(video_id: str, payload: dict) -> list[tuple[float, st
     return [(float(r.get("offset_sec") or 0.0), str(r.get("text") or "")) for r in rows]
 
 
+def _age_park_holds_while_signed_out() -> bool:
+    """True while an age-gate park must NOT expire on its cooldown.
+
+    An age gate is CREDENTIAL-bound: YouTube answers "Sign in to confirm your
+    age" to an anonymous request and no anonymous client passes it anymore, so
+    a re-attempt while no session is configured cannot succeed. The marker's
+    24h cooldown (CAPTIONS_UNAVAILABLE_FRESH_S) is right for an ordinary
+    "no captions" verdict, which may clear when the uploader adds captions --
+    but for an age gate it only bought one wasted fetch per video per day,
+    forever, on a box that is signed out by definition.
+
+    This mirrors the decision the transcribe lane already made for the same
+    condition: archive_scheduler._requeue_failed_transcribe_job keeps an
+    age-gated job 'failed' with its actionable message "while no session is
+    configured" instead of cycling once an hour. The caption sweep now agrees
+    with it: the park holds until a session exists, and
+    _unpark_age_gated_if_authenticated() releases it the moment one does.
+
+    A failed probe returns False (keep the cooldown, do NOT park forever): the
+    safe direction is the one the existing TTL already had.
+    """
+    try:
+        from services.youtube_session import youtube_session_configured
+
+        return not bool(youtube_session_configured())
+    except Exception:
+        return False
+
+
 def _deep_covered_ids(video_ids: list[str]) -> tuple[set[str], set[str]]:
     """Batched pre-skip probe: (has_transcript, fresh no-captions marker).
 
@@ -1754,6 +1783,15 @@ def _deep_covered_ids(video_ids: list[str]) -> tuple[set[str], set[str]]:
     covered: set[str] = set()
     marked: set[str] = set()
     now = datetime.now(timezone.utc)
+    # Read the classification so an age-gate park can outlive its cooldown
+    # while the box is signed out (see _age_park_holds_while_signed_out).
+    hold_age_parks = _age_park_holds_while_signed_out()
+    try:
+        from services.archive_db import CAPTIONS_PARK_AGE_GATE_KINDS
+
+        age_park_kinds = frozenset(CAPTIONS_PARK_AGE_GATE_KINDS)
+    except Exception:  # noqa: BLE001 — older DB module: TTL behaviour only
+        age_park_kinds = frozenset()
     for i in range(0, len(video_ids), _DEEP_SQL_CHUNK):
         chunk = video_ids[i : i + _DEEP_SQL_CHUNK]
         ph = ",".join("?" * len(chunk))
@@ -1763,10 +1801,16 @@ def _deep_covered_ids(video_ids: list[str]) -> tuple[set[str], set[str]]:
         ):
             covered.add(str(r["video_id"]))
         for r in archive_db.query(
-            "SELECT video_id, captions_unavailable_at FROM videos "
+            "SELECT video_id, captions_unavailable_at, captions_unavailable_kind "
+            "FROM videos "
             f"WHERE platform='youtube' AND video_id IN ({ph}) AND captions_unavailable_at IS NOT NULL",
             chunk,
         ):
+            # A credential-bound park is still a park one day later: re-fetching
+            # cannot pass the gate, and the un-park below is what releases it.
+            if hold_age_parks and str(r["captions_unavailable_kind"] or "") in age_park_kinds:
+                marked.add(str(r["video_id"]))
+                continue
             try:
                 if now - datetime.fromisoformat(str(r["captions_unavailable_at"])) < timedelta(
                     seconds=_deep_marker_fresh_s()
