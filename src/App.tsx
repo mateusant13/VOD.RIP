@@ -300,7 +300,7 @@ interface ChannelRowProps {
   toggleChannelSelection: (id: string) => void;
   removeChannel: (id: string) => void;
   refreshChannel: (channelId: string, channelOverride?: SavedChannel, contentMode?: ChannelContentFilter, opts?: { incremental?: boolean; silent?: boolean; force?: boolean }) => Promise<unknown>;
-  clearChannelRefreshFlight: (channelId: string, mode?: 'vods' | 'clips' | 'streams') => void;
+  clearChannelRefreshFlight: (channelId: string, mode?: ChannelContentFilter) => void;
   startEditChannelLinks: (id: string) => void;
   removePlatformFromChannel: (channelId: string, platform: 'Kick' | 'Twitch' | 'YouTube') => void;
   channelContentFilter: ChannelContentFilter;
@@ -5052,8 +5052,11 @@ export default function App() {
   // pulls the merged +1 back once the delta lands.
   const channelFollowupRef = useRef<Set<string>>(new Set());
 
-  const clearChannelRefreshFlight = useCallback((channelId: string, mode?: 'vods' | 'clips' | 'streams') => {
-    const modes = mode ? [mode] : (['vods', 'clips', 'streams'] as const);
+  const clearChannelRefreshFlight = useCallback((channelId: string, mode?: ChannelContentFilter) => {
+    // Flight keys are built from the BACKEND content (refreshChannel), so a
+    // `shorts` clear must translate to `clips` or it would miss the in-flight
+    // request it is meant to cancel.
+    const modes = mode ? [backendContentForFilter(mode)] : (['vods', 'clips', 'streams'] as const);
     for (const m of modes) {
       const prefix = `${channelId}:${m}`;
       channelRefreshInFlightRef.current.delete(prefix);

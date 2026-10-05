@@ -81,7 +81,6 @@ export function normalizeChannelContentFilter(value: unknown): ChannelContentFil
 const SHORTS_PATH = '/shorts/';
 
 /** Minimal shape needed to classify - keeps this testable without a full row.
- *
  * content_kind is carried (and deliberately NOT read) because that is the
  * shape production rows actually have: ChannelContentRow is this type
  * intersected with that field, and the classifier is called with rows. The
