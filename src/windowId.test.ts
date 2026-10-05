@@ -16,6 +16,24 @@ function setCrypto(value: unknown): void {
   Object.defineProperty(globalThis, 'crypto', { value, configurable: true, writable: true });
 }
 
+/**
+ * A stand-in for an insecure context: `getRandomValues` exists, `randomUUID`
+ * does not. It FILLS the buffer the way the real one does, and it differs from
+ * call to call — a mock that returned the array untouched made every call
+ * produce the same all-zero id, so the uniqueness assertion below could not
+ * test uniqueness at all.
+ */
+function insecureCrypto(): { getRandomValues: (a: Uint8Array) => Uint8Array } {
+  let seed = 0;
+  return {
+    getRandomValues: (a: Uint8Array) => {
+      for (let i = 0; i < a.length; i += 1) a[i] = (seed + i) & 0xff;
+      seed += 13;
+      return a;
+    },
+  };
+}
+
 afterEach(() => {
   setCrypto(realCrypto);
 });
@@ -28,30 +46,23 @@ describe('newWindowId', () => {
 
   it('does not throw when randomUUID is missing (insecure context)', () => {
     // The regression itself: this is what the app used to do.
-    setCrypto({ getRandomValues: (a: Uint8Array) => a });
+    setCrypto(insecureCrypto());
     expect(() => newWindowId()).not.toThrow();
   });
 
   it('still produces a distinct id per call without randomUUID', () => {
-    // A stub that VARIES. The first version stubbed getRandomValues to a
-    // no-op, so every call saw the same zero buffer and this assertion was
-    // UNSATISFIABLE rather than informative - uniqueness cannot be asserted
-    // from a constant source. The assertion below is unchanged; it now
-    // actually exercises the getRandomValues path it claims to cover.
-    let n = 0;
-    setCrypto({
-      getRandomValues: (a: Uint8Array) => {
-        n += 1;
-        a.fill(n & 0xff);
-        return a;
-      },
-    });
+    // The stub VARIES per call. The salvage's mock was `(a) => a`, which never
+    // wrote to the buffer, so all 50 ids were the same zero string and this
+    // assertion was unsatisfiable rather than informative. The assertion below
+    // is unchanged; it now actually exercises the getRandomValues path it
+    // claims to cover.
+    setCrypto(insecureCrypto());
     const ids = new Set(Array.from({ length: 50 }, () => newWindowId()));
     expect(ids.size).toBe(50);
   });
 
   it('the fallback is UUID-shaped so logs are not ambiguous', () => {
-    setCrypto({ getRandomValues: (a: Uint8Array) => a });
+    setCrypto(insecureCrypto());
     expect(newWindowId()).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/,
     );

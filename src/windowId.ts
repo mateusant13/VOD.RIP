@@ -37,7 +37,11 @@ export function newWindowId(): string {
   const c = globalThis.crypto;
   if (c && typeof c.randomUUID === 'function') return c.randomUUID();
   if (c && typeof c.getRandomValues === 'function') {
-    // RFC-4122-shaped so the id is indistinguishable in logs from a real UUID.
+    // RFC-4122 v4, 8-4-4-4-12 hex, version nibble 4 and variant nibble a. Every
+    // group must be its full width: the salvage's original `randomHex(1).slice(1)`
+    // left ONE char, so the version and variant groups came out 2 wide and the
+    // id was 8-4-2-2-12 — not a UUID. The shape assertion in windowId.test.ts is
+    // what catches a regression here; do not "simplify" the slicing back.
     return `${randomHex(4)}-${randomHex(2)}-4${randomHex(2).slice(1)}-a${randomHex(2).slice(1)}-${randomHex(6)}`;
   }
   lastIdCounter += 1;
