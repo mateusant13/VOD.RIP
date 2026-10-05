@@ -15,6 +15,7 @@ import {
   channelFilterFromStoredUi,
 } from './applyPersistedChannelFilter';
 import { CHANNEL_CONTENT_FILTERS, normalizeChannelContentFilter, type ChannelContentFilter } from './channelContentFilter';
+import type { AppSettings } from './types';
 
 describe('channelFilterFromSettings — the /api/settings path', () => {
   it('restores every declared filter value, shorts included', () => {
@@ -72,7 +73,20 @@ describe('channelFilterFromSettings — the /api/settings path', () => {
   });
 
   it('an object with the key present but undefined is still ignored', () => {
-    expect(channelFilterFromSettings({ channel_content_filter: undefined })).toBeNull();
+    expect(
+      channelFilterFromSettings({ channel_content_filter: undefined }),
+    ).toBeNull();
+  });
+
+  it('typechecks against a real AppSettings-shaped payload, not a loose one', () => {
+    // The helper takes `unknown` so it accepts untrusted JSON. Assert the call
+    // site typechecks with the REAL settings type, which is what App passes -
+    // otherwise this module could drift from AppSettings while its own tests
+    // keep passing against a looser local shape.
+    const payload: Pick<AppSettings, 'channel_content_filter'> = {
+      channel_content_filter: 'shorts',
+    };
+    expect(channelFilterFromSettings(payload)).toBe('shorts');
   });
 });
 

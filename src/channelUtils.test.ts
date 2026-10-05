@@ -329,8 +329,17 @@ describe('mergeClipLists', () => {
 // for this platform?" question answered on the VOD list finds nothing and the
 // UI reads a populated channel as an empty one - or the reverse.
 describe('Shorts are not counted as VODs', () => {
+  // SavedChannel requires displayName and updatedAt; spreading makeVod() (a
+  // ChannelVideo) does not supply them, so every fixture below states them.
+  const asChannel = (id: string, over: Partial<SavedChannel> = {}): SavedChannel => ({
+    ...makeVod({ id }),
+    displayName: id,
+    updatedAt: '2024-01-15T00:00:00Z',
+    ...over,
+  });
+
   const shortOnly = (): SavedChannel => ({
-    ...makeVod({ id: 'ch-shortonly' }),
+    ...asChannel('ch-shortonly'),
     youtubeSlug: 'shortonly',
     kickSlug: '',
     twitchSlug: '',
@@ -362,7 +371,7 @@ describe('Shorts are not counted as VODs', () => {
 
   it('a Short sitting in the VOD list is not counted as a VOD row', () => {
     const ch: SavedChannel = {
-      ...makeVod({ id: 'ch-vodshort' }),
+      ...asChannel('ch-vodshort'),
       youtubeSlug: 'vodshort',
       kickSlug: '',
       twitchSlug: '',
@@ -384,7 +393,7 @@ describe('Shorts are not counted as VODs', () => {
     // Short is not in the VODs list, so counting it tells the owner a number
     // the tab will never show.
     const ch: SavedChannel = {
-      ...makeVod({ id: 'ch-hidden' }),
+      ...asChannel('ch-hidden'),
       youtubeSlug: 'hidden',
       kickSlug: '',
       twitchSlug: '',
@@ -404,7 +413,7 @@ describe('Shorts are not counted as VODs', () => {
   it('hiddenPlatformCounts: a real hidden VOD is still reported', () => {
     // The guard above must not silence the feature it protects.
     const ch: SavedChannel = {
-      ...makeVod({ id: 'ch-hidden2' }),
+      ...asChannel('ch-hidden2'),
       youtubeSlug: 'hidden2',
       kickSlug: '',
       twitchSlug: '',
