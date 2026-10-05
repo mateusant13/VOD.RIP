@@ -79,6 +79,20 @@ export const isPublicVideo = (v: Pick<ChannelVideo, 'availability'>): boolean =>
   !isMembersOnlyVideo(v);
 
 export function isLikelyClip(v: ChannelVideo): boolean {
+  // A YouTube Short IS a clip for every purpose here, and this branch comes
+  // first because a Short matches none of the patterns below: its kind is
+  // "short", not "clip", and a /shorts/ url contains neither "/clips/" nor
+  // "/clip/" nor "clips.twitch.tv".
+  //
+  // It matters that this is first and that it returns before the duration cap.
+  // mergeClipLists filters BOTH the incoming payload and the existing cache
+  // through this function, so a Short that fell through here was deleted on
+  // arrival and re-deleted on the next merge - the Shorts filter then had an
+  // empty list to render no matter what the selector did. The cap is skipped
+  // for the same reason the backend skips it: YouTube allows shorts up to
+  // three minutes, and utils.py looks_like_clip_entry only caps duration for
+  // non-YouTube platforms.
+  if (isShortsVideo(v)) return true;
   if (v.content_kind === 'clip') {
     if (v.duration != null && v.duration > CLIP_MAX_DURATION_SEC) return false;
     return true;

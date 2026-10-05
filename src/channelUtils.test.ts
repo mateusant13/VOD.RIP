@@ -239,6 +239,70 @@ describe('mergeClipLists', () => {
     const result = mergeClipLists([synthetic], []);
     expect(result).toHaveLength(0);
   });
+
+  // A YouTube Short must survive the merge. This is the only path the clips
+  // payload takes into the cache (App.tsx calls mergeClipLists for every clips
+  // response), and mergeClipLists filters BOTH sides through isLikelyClip — so
+  // if isLikelyClip says no, the Short is gone and the Shorts filter has nothing
+  // to render no matter what the selector does.
+  it('keeps a YouTube Short in the incoming clips payload', () => {
+    const short = makeClip({
+      id: 'dQw4w9WgXcQ',
+      platform: 'YouTube',
+      content_kind: 'short',
+      url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ',
+      duration: 45,
+    });
+    const result = mergeClipLists([], [short]);
+    expect(result.map((v) => v.id)).toEqual(['dQw4w9WgXcQ']);
+  });
+
+  it('keeps a Short longer than the clip cap, the way the backend does', () => {
+    // YouTube allows shorts up to 3 minutes. backend/utils.py
+    // looks_like_clip_entry caps duration only for non-YouTube platforms, and
+    // the frontend cap must not be stricter than the server one or long shorts
+    // are dropped while the API happily returns them.
+    const short = makeClip({
+      id: 'longshort000',
+      platform: 'YouTube',
+      content_kind: 'short',
+      url: 'https://www.youtube.com/shorts/longshort000',
+      duration: 150,
+    });
+    expect(mergeClipLists([], [short]).map((v) => v.id)).toEqual(['longshort000']);
+  });
+
+  it('keeps a legacy Short still classified "clip" with a /shorts/ url', () => {
+    // A row cached by a backend from before the "short" kind existed. It is a
+    // Short by the URL rule, so the Shorts filter will show it; dropping it
+    // here would make it invisible everywhere.
+    const legacy = makeClip({
+      id: 'legacyshort',
+      platform: 'YouTube',
+      content_kind: 'clip',
+      url: 'https://www.youtube.com/shorts/legacyshort',
+      duration: 90,
+    });
+    expect(mergeClipLists([], [legacy]).map((v) => v.id)).toEqual(['legacyshort']);
+  });
+
+  it('still drops a real VOD from the clips payload', () => {
+    // The fix must not turn isLikelyClip into "accepts everything YouTube".
+    const vod = makeVod({ id: 'realvod001', platform: 'YouTube' });
+    expect(mergeClipLists([], [vod])).toHaveLength(0);
+  });
+
+  it('keeps a Short already in the cache across a later merge', () => {
+    const short = makeClip({
+      id: 'dQw4w9WgXcQ',
+      platform: 'YouTube',
+      content_kind: 'short',
+      url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ',
+    });
+    const later = makeClip({ id: 'c9' });
+    const result = mergeClipLists([short], [later]);
+    expect(result.map((v) => v.id).sort()).toEqual(['c9', 'dQw4w9WgXcQ']);
+  });
 });
 
 describe('mergeVodPlatformsFetched', () => {
