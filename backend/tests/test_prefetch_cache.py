@@ -203,6 +203,84 @@ def test_pass_keeps_top5_of_every_saved_channel(tmp_path, monkeypatch):
     assert not (tmp_path / "prefetch/twitch/orphan").exists()
 
 
+def test_pass_attempt_budget_includes_failures(tmp_path, monkeypatch):
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    channel_rows = {
+        f"channel-{i}": [{"video_id": f"video-{i}"}]
+        for i in range(8)
+    }
+    calls: list[str] = []
+
+    def _fake_query(sql, params=()):
+        return channel_rows.get(params[1], [])
+
+    def _failed_prefetch(platform, video_id, channel):
+        calls.append(video_id)
+        return False
+
+    monkeypatch.setattr(pc.archive_db, "query", _fake_query)
+    monkeypatch.setattr(pc, "_prefetch_video", _failed_prefetch)
+    monkeypatch.setattr(pc, "PREFETCH_PER_PASS", 4)
+
+    stats = pc.run_prefetch_pass(_channels(*(f"channel-{i}" for i in range(8))))
+
+    assert calls == [f"video-{i}" for i in range(4)]
+    assert stats["attempted"] == 4
+    assert stats["failed"] == 4
+    assert stats["fetched"] == 0
+
+
+def test_hit_throttle_map_is_bounded_and_manifest_preserves_throttle(tmp_path, monkeypatch):
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(pc, "_hit_persist_ts", {})
+    monkeypatch.setattr(pc, "PREFETCH_HIT_MAP_MAX", 4)
+
+    for i in range(20):
+        pc._note_demand("twitch", f"video-{i}")
+
+    assert len(pc._hit_persist_ts) <= 4
+    # The first key has been evicted from the optimization map. Its durable
+    # manifest still prevents an immediate redundant write on a warm hit.
+    pc._note_demand("twitch", "video-19")
+    pc._note_demand("twitch", "video-0")
+    assert pc._load_manifest("twitch", "video-19")["hits"] == 1
+    assert pc._load_manifest("twitch", "video-0")["hits"] == 1
+
+
+def test_hit_throttle_map_remains_bounded_under_concurrent_hits(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(pc, "_hit_persist_ts", {})
+    monkeypatch.setattr(pc, "PREFETCH_HIT_MAP_MAX", 4)
+    monkeypatch.setattr(pc, "_persist_hit", lambda *args: None)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda i: pc._note_demand("twitch", f"v{i % 32}"), range(512)))
+
+    assert len(pc._hit_persist_ts) <= 4
+
+
+def test_failed_evictions_do_not_claim_disk_was_freed(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(pc.shutil, "rmtree", lambda path, **kwargs: None)
+
+    stale_dir = pc._video_dir("twitch", "stale")
+    stale_dir.mkdir(parents=True)
+    assert pc._evict_platform("twitch", set()) == 0
+    assert stale_dir.exists()
+
+    cached_dir = pc._video_dir("twitch", "over-budget")
+    cached_dir.mkdir(parents=True)
+    (cached_dir / "segment.bin").write_bytes(b"x" * 100_000)
+    monkeypatch.setattr(pc, "PREFETCH_MAX_BYTES", 1)
+
+    totals = pc._enforce_budget()
+
+    assert cached_dir.exists()
+    assert totals["twitch"] == 0.1  # 100,000 bytes remain; no false subtraction
+    assert "remains over disk budget" in caplog.text
+
+
 def test_video_due_freshness_and_failure_backoff(tmp_path, monkeypatch):
     monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
     d = pc._video_dir("twitch", "v1")

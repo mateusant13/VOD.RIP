@@ -74,8 +74,9 @@ PREFETCH_MAX_VIDEO_BYTES = 16 * 1024 * 1024  # per-VOD byte cap (1x 720p60 10s s
 PREFETCH_FRESH_SEC = 3600.0    # re-fetch at most hourly — matches resolve-cache TTL
 PREFETCH_FAILED_BACKOFF_SEC = 3600.0  # don't retry a failed VOD within an hour
 PREFETCH_HIT_PERSIST_SEC = 60.0  # throttle: >=60s between last_hit manifest writes per video
+PREFETCH_HIT_MAP_MAX = 1024      # bound in-memory throttle keys; manifests remain authoritative
 PREFETCH_MAX_BYTES = 750 * 1024 * 1024  # global disk budget
-PREFETCH_PER_PASS = 4          # fetch budget per scheduler pass (like other legs)
+PREFETCH_PER_PASS = 4          # attempt budget per scheduler pass (like other legs)
 # The variant the frontend pins for the FIRST play (previewPlayerUtils:
 # twitch/kick start at 720p, youtube fast-starts at 360p).
 PREFETCH_HEIGHT_BY_PLATFORM = {"twitch": 720, "kick": 720, "youtube": 360}
@@ -86,7 +87,7 @@ _KICK_VOD_RE = re.compile(r"/videos/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})",
 _worker_thread: Optional[threading.Thread] = None
 _worker_lock = threading.Lock()
 _manifest_lock = threading.Lock()
-_hit_ts: Dict[Tuple[str, str], float] = {}          # (platform, video_id) -> last serve-path cache hit
+_hit_persist_lock = threading.Lock()
 _hit_persist_ts: Dict[Tuple[str, str], float] = {}  # last manifest last_hit write (throttle gate)
 
 
@@ -173,15 +174,28 @@ def _persist_hit(platform: str, video_id: str, ts: float) -> None:
 
 
 def _note_demand(platform: str, video_id: str) -> None:
-    """Serve-path cache-hit bookkeeping: bump the in-memory last-demand map
-    that budget eviction ranks by, and persist last_hit/hits to the manifest
-    throttled — the hot path never blocks beyond that one small write."""
+    """Persist serve-path demand, throttled and with bounded in-memory state.
+
+    The manifest is the durable throttle authority, so dropping an old key
+    from this small optimization map cannot cause repeated manifest writes.
+    """
     key = (platform, video_id)
     now = time.time()
-    _hit_ts[key] = now
-    if not _persist_due(_hit_persist_ts.get(key, 0.0), now):
-        return
-    _hit_persist_ts[key] = now  # ponytail: optimistic gate — a failed write retries in 60s, not every hit
+    with _hit_persist_lock:
+        if not _persist_due(_hit_persist_ts.get(key, 0.0), now):
+            return
+
+        if key not in _hit_persist_ts and len(_hit_persist_ts) >= PREFETCH_HIT_MAP_MAX:
+            cutoff = now - PREFETCH_FRESH_SEC
+            for old_key, last in list(_hit_persist_ts.items()):
+                if last < cutoff:
+                    _hit_persist_ts.pop(old_key, None)
+            if len(_hit_persist_ts) >= PREFETCH_HIT_MAP_MAX:
+                oldest_key = min(_hit_persist_ts, key=_hit_persist_ts.__getitem__)
+                _hit_persist_ts.pop(oldest_key, None)
+
+        # Optimistic gate: failed writes retry in 60s, not on every hit.
+        _hit_persist_ts[key] = now
     try:
         _persist_hit(platform, video_id, now)
     except Exception:  # noqa: BLE001 — bookkeeping must never break a serve
@@ -565,8 +579,12 @@ def _evict_platform(platform: str, keep_ids: set) -> int:
     try:
         for entry in list(root.iterdir()):
             if entry.is_dir() and entry.name not in keep_ids:
-                shutil.rmtree(entry, ignore_errors=True)
-                removed += 1
+                try:
+                    shutil.rmtree(entry)
+                except OSError:
+                    continue
+                if not entry.exists():
+                    removed += 1
     except OSError:
         pass
     return removed
@@ -599,17 +617,27 @@ def _enforce_budget() -> Dict[str, float]:
         for _fetched, size, d in sorted(entries):
             if total <= PREFETCH_MAX_BYTES:
                 break
-            shutil.rmtree(d, ignore_errors=True)
-            total -= size
-            d_platform = d.parent.name if d.parent and d.parent != root else "?"
-            totals[d_platform] = max(0.0, totals.get(d_platform, 0.0) - size)
+            try:
+                shutil.rmtree(d)
+            except OSError:
+                continue
+            if not d.exists():
+                total -= size
+                d_platform = d.parent.name if d.parent and d.parent != root else "?"
+                totals[d_platform] = max(0.0, totals.get(d_platform, 0.0) - size)
+    if total > PREFETCH_MAX_BYTES:
+        logger.warning(
+            "prefetch cache remains over disk budget after eviction attempts: %.1fMB > %.1fMB",
+            total / 1e6,
+            PREFETCH_MAX_BYTES / 1e6,
+        )
     return {p: round(b / 1e6, 1) for p, b in totals.items()}
 
 
 def run_prefetch_pass(channels: list) -> dict:
-    """One prefetch pass: evict stale entries, then fetch up to
-    PREFETCH_PER_PASS due videos (priority-ordered channels first)."""
-    stats = {"fetched": 0, "fresh": 0, "failed": 0, "evicted": 0}
+    """One pass: evict stale entries, then attempt up to the budget of due
+    videos (priority-ordered channels first)."""
+    stats = {"fetched": 0, "fresh": 0, "failed": 0, "attempted": 0, "evicted": 0}
     for platform in PLATFORM_ORDER:
         keep: set = set()
         for channel in channels or ():
@@ -631,9 +659,10 @@ def run_prefetch_pass(channels: list) -> dict:
                 if not _video_due(platform, video_id):
                     stats["fresh"] += 1
                     continue
+                budget -= 1
+                stats["attempted"] += 1
                 if _prefetch_video(platform, video_id, channel):
                     stats["fetched"] += 1
-                    budget -= 1
                 else:
                     stats["failed"] += 1
                     _touch_manifest(platform, video_id, channel, fetched=False)
