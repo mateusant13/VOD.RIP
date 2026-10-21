@@ -51,11 +51,16 @@ export function useDownloadStreams(
   onEventRef.current = onEvent;
   onTerminalRef.current = onTerminal;
 
-  const idsKey = activeIds.slice().sort().join(',');
+  const idsKey = JSON.stringify(activeIds.slice().sort());
 
   useEffect(() => {
-    const wanted = new Set(idsKey ? idsKey.split(',') : []);
+    const wanted = new Set<string>(JSON.parse(idsKey) as string[]);
     const sources = sourcesRef.current;
+    const reconnectTimers = new Set<number>();
+    let active = true;
+
+    const isCurrent = (id: string, es: EventSource) =>
+      active && wanted.has(id) && sources.get(id) === es;
 
     for (const [id, es] of [...sources.entries()]) {
       if (!wanted.has(id)) {
@@ -65,29 +70,49 @@ export function useDownloadStreams(
     }
 
     const connect = (id: string) => {
+      if (!active || !wanted.has(id)) return;
       if (sources.has(id)) return;
       const es = new EventSource(`/api/download/${encodeURIComponent(id)}/stream`);
       es.onmessage = (msg) => {
+        if (!isCurrent(id, es)) return;
+        let event: DownloadSseEvent;
         try {
-          const event = JSON.parse(msg.data) as DownloadSseEvent;
-          onEventRef.current(id, event);
-          if (event.type === 'complete' || event.type === 'error') {
-            es.close();
-            sources.delete(id);
-            onTerminalRef.current(id);
-          }
-        } catch {
+          event = JSON.parse(msg.data) as DownloadSseEvent;
+        } catch (error) {
           /* malformed SSE payload */
+          console.error('Invalid download SSE payload', error);
+          return;
+        }
+
+        const terminal = event.type === 'complete' || event.type === 'error';
+        if (terminal) {
+          es.close();
+          if (sources.get(id) === es) sources.delete(id);
+        }
+
+        try {
+          onEventRef.current(id, event);
+        } catch (error) {
+          console.error('Download SSE event callback failed', error);
+        }
+
+        if (terminal) {
+          try {
+            onTerminalRef.current(id);
+          } catch (error) {
+            console.error('Download SSE terminal callback failed', error);
+          }
         }
       };
       es.onerror = () => {
+        if (!isCurrent(id, es)) return;
         es.close();
-        sources.delete(id);
-        window.setTimeout(() => {
-          if (!sourcesRef.current.has(id) && wanted.has(id)) {
-            connect(id);
-          }
+        if (sources.get(id) === es) sources.delete(id);
+        const timer = window.setTimeout(() => {
+          reconnectTimers.delete(timer);
+          if (active && wanted.has(id) && !sources.has(id)) connect(id);
         }, 2000);
+        reconnectTimers.add(timer);
       };
       sources.set(id, es);
     };
@@ -97,6 +122,9 @@ export function useDownloadStreams(
     }
 
     return () => {
+      active = false;
+      for (const timer of reconnectTimers) window.clearTimeout(timer);
+      reconnectTimers.clear();
       for (const es of sources.values()) es.close();
       sources.clear();
     };
