@@ -1,32 +1,50 @@
-"""Instant previews — the first 6 seconds of each saved channel's newest VOD.
+"""Instant previews — the first 6 seconds of every recent VOD a channel has.
 
 For every saved channel the archive scheduler kicks a background pass that
-picks EXACTLY ONE platform (first available in the order twitch > kick >
-youtube — Twitch GQL is the app's most mature extractor, then Kick API, then
-YouTube which is bot-gated) and downloads only the first
-``PREVIEW_DURATION_SEC`` seconds of the channel's most recent VOD into
-``<data_dir>/previews/<channel_id>.mp4`` + a ``<channel_id>.json`` sidecar.
+builds a small local MP4 per candidate VOD, so the click can play IMMEDIATELY
+while the real session boots (the overlay in ``src/hooks/useInstantPreview``).
+
+Coverage contract (owner requirement, 2026-10-21): the first
+``PREVIEW_VODS_PER_PLATFORM`` videos of EACH platform the channel is saved on —
+not one video, not one platform. Two rules make that affordable and honest:
+
+* **One download per distinct video.** A simulcast exists as two VODs (Twitch
+  and Kick, or YouTube and Twitch). ``_group_candidates`` folds those into one
+  group and the clip is downloaded from the highest-priority platform
+  (twitch > kick > youtube — Twitch GQL is the app's most mature extractor, then
+  Kick API, then YouTube which is bot-gated). The sidecar keeps ``aliases`` with
+  every platform copy, so a click on the KICK url still finds the TWITCH clip.
+* **Ranked fill order.** Groups are ranked by recency (0 = newest). The pass
+  downloads rank 0 for every channel before rank 1 for any, so the clip the
+  owner is most likely to click is the first one that exists.
+
+Storage is one MP4 + one JSON sidecar per group:
+``<data_dir>/previews/<channel>__<platform>__<vod_id>.mp4``. Legacy
+``<channel>.mp4`` pairs (the one-clip-per-channel era) are still served and are
+deleted for a channel once its first ranked clip lands.
 
 The pass is best-effort end to end: any failure (extract, download, gate)
-skips the channel for this pass and the next periodic pass retries. YouTube
-work honours the process-wide bot-gate (services.yt_gate — the same gate the
-archive worker uses): the platform is never hit while the freeze is active,
-and a gate error we trigger arms the cooldown so the pacing stays intact.
-The pass runs on its own daemon thread so the scheduler loop never blocks on
-a download (yt-dlp's process-wide lock serializes real downloads anyway).
+skips that candidate and the next periodic pass retries. YouTube work honours
+the process-wide bot-gate (services.yt_gate — the same gate the archive worker
+uses): the platform is never hit while the freeze is active, and a gate error we
+trigger arms the cooldown so the pacing stays intact. The pass runs on its own
+daemon thread so the scheduler loop never blocks on a download (yt-dlp's
+process-wide lock serializes real downloads anyway).
 """
 from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_DURATION_SEC = 6.0  # constant: the first 6 seconds of the VOD
+PREVIEW_DURATION_SEC = 4.0  # constant: the first 4 seconds of the VOD
+PREVIEW_VODS_PER_PLATFORM = 8  # owner requirement: the first 8 per platform
 PLATFORM_ORDER = ("twitch", "kick", "youtube")
 _SLUG_KEYS = {"twitch": "twitchSlug", "kick": "kickSlug", "youtube": "youtubeSlug"}
 
@@ -34,25 +52,32 @@ _worker_thread: Optional[threading.Thread] = None
 _worker_lock = threading.Lock()
 
 # --- cache ceiling -----------------------------------------------------------
-# Measured read-only on this box, 2026-10-13, from <data_dir>/previews
-# (H:\VOD.RIP-data\previews, the live archive root):
-#   66 preview files = 320,615,319 bytes (305.8 MiB); median file 4.7 MiB;
-#   largest single file 6,913,258 bytes (a 2560x1440 VOD sliced at 1080p60).
-#   29 of those 66 files (144,735,411 bytes = 138.0 MiB) belonged to channels
-#   that are NOT in saved_channels any more, and nothing ever reclaimed them:
-#   the only deletion path was remove_channel_previews(), which the settings
-#   route calls for the one channel it is deleting right now.
-# The ceiling is therefore a TOTAL over the directory, not a per-channel count:
-# one channel owns exactly one mp4 (a newer VOD overwrites the same path), so a
-# per-channel count can only ever be 1 and would be a law that cannot fail.
-# 200 MiB sits ABOVE the measured live set (37 live channels = 167.7 MiB at
-# ~4.6 MiB each) and BELOW the measured bloated directory, so the first sweep
-# after this lands reclaims dead weight instead of a live preview.
-PREVIEW_CACHE_MAX_BYTES = 200 * 1024 * 1024
-# Room to land one more preview before the next sweep. Two files at the
-# measured largest size (6.9 MiB) fit inside it, so the pass that fills the
-# directory is not the pass that empties it.
-PREVIEW_CACHE_KEEP_FREE_BYTES = 16 * 1024 * 1024
+# MEASURED read-only on this box, 2026-10-21, from <data_dir>/previews
+# (H:\VOD.RIP-data\previews, the live archive root): 50 files = 165.5 MB, i.e.
+# one 6 s clip per channel. Scaling that to the owner's contract —
+# 39 saved channels · 50 (channel, platform) pairs → 400 groups at 8 each, then
+# deduped across simulcasts — lands near 1.3 GB at 6 s / 720p.
+#
+# Two knobs keep that honest rather than accidental:
+#   * PREVIEW_DURATION_SEC dropped 6 → 4 s (the overlay only has to cover the
+#     session boot; 4 s at 720p ≈ 2.2 MB), and
+#   * the ceiling is a TOTAL over the directory (there are now up to 24 clips
+#     per channel, so a per-channel count is no longer a meaningful bound).
+#
+# Eviction is rank-aware: the deepest rank (8th video) goes before the newest
+# one, because the owner clicks rank 0 far more often than rank 7. Without that,
+# a pass that fills the directory would evict exactly the clips it just built.
+PREVIEW_CACHE_MAX_BYTES = 1024 * 1024 * 1024
+# Room to land a pass's worth of clips before the next sweep.
+PREVIEW_CACHE_KEEP_FREE_BYTES = 48 * 1024 * 1024
+# Downloads per pass. A full fill is ~400 clips; on this box each clip is 20-90 s
+# under Steady Watcher's throttle, so an unbounded pass would hold the worker for
+# hours and the scheduler's next kick (which no-ops while it is alive) would
+# never land. 40 bounds a pass to roughly 15-45 min while still filling rank 0
+# for every channel in the first two passes.
+PREVIEW_DOWNLOADS_PER_PASS = 40
+
+_SCHEMA = 2
 
 
 def previews_dir() -> Path:
@@ -63,11 +88,40 @@ def previews_dir() -> Path:
 
 
 def _preview_paths(channel_id: str) -> tuple[Path, Path]:
+    """Legacy one-clip-per-channel pair (``<channel>.mp4`` + sidecar).
+
+    Kept because ``heavy_cache.purge`` names it directly; the ranked clips use
+    :func:`_clip_paths`.
+    """
     cid = str(channel_id or "").strip()
     if not cid:
         raise ValueError("channel_id required")
     d = previews_dir()
     return d / f"{cid}.mp4", d / f"{cid}.json"
+
+
+def _clip_stem(channel_id: str, platform: str, vod_id: str) -> str:
+    """File stem for one ranked clip — never a bare channel id.
+
+    ``channel__platform__vod`` so a click can be matched to the exact VOD and
+    two platforms of the same channel never overwrite each other.
+    """
+    cid = _safe_token(channel_id)
+    plat = _safe_token(platform).lower()
+    vod = _safe_token(vod_id)
+    if not cid or not plat or not vod:
+        raise ValueError("channel_id, platform and vod_id required")
+    return f"{cid}__{plat}__{vod}"
+
+
+def _safe_token(value: object) -> str:
+    """A filename-safe token: letters, digits, dash and underscore only."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "", str(value or ""))[:80]
+
+
+def _clip_paths(stem: str) -> tuple[Path, Path]:
+    d = previews_dir()
+    return d / f"{stem}.mp4", d / f"{stem}.json"
 
 
 def _slug(channel: dict, platform: str) -> str:
@@ -80,6 +134,11 @@ def pick_platform(channel: dict) -> Optional[str]:
         if _slug(channel, p):
             return p
     return None
+
+
+def _platforms_for(channel: dict) -> list[str]:
+    """Every platform this channel is saved on, in extraction-priority order."""
+    return [p for p in PLATFORM_ORDER if _slug(channel, p)]
 
 
 def _youtube_gate_active() -> bool:
@@ -103,65 +162,103 @@ def _note_gate_if_youtube(exc: BaseException) -> None:
 # Platform legs — module-level so tests inject fakes without network.
 # ---------------------------------------------------------------------------
 
-def _fetch_latest_vod(channel: dict, platform: str) -> Optional[dict]:
-    """Metadata of the channel's most recent VOD on ONE platform, or None.
+def _fetch_recent_vods(
+    channel: dict, platform: str, limit: int = PREVIEW_VODS_PER_PLATFORM
+) -> list[dict]:
+    """Metadata of the channel's most recent VODs on ONE platform, newest first.
 
     Reuses the app's existing per-channel newest-VOD fetchers verbatim:
     Twitch GQL videos query (twitch_gql_service), Kick VOD API
     (kick_api_service), YouTube channel-streams extract (youtube_service).
-    Returned dict is the normalized preview contract: {platform, title,
-    vod_url, vod_id, video_id, duration_sec}.
+    Returned dicts are the normalized preview contract: {platform, title,
+    vod_url, vod_id, video_id, duration_sec, created_at}.
     """
+    limit = max(1, min(int(limit), PREVIEW_VODS_PER_PLATFORM))
     if platform == "twitch":
         from services.twitch_gql_service import list_channel_videos_sync
 
-        rows = list_channel_videos_sync(_slug(channel, "twitch").lower(), limit=1, source="user")
-        if not rows:
-            return None
-        r = rows[0]
-        vid = str(r.get("id") or "")
-        return {
-            "platform": "twitch",
-            "title": r.get("title") or "Untitled",
-            "vod_url": f"https://www.twitch.tv/videos/{vid}",
-            "vod_id": vid,
-            "video_id": None,
-            "duration_sec": r.get("duration"),
-        }
+        rows = list_channel_videos_sync(
+            _slug(channel, "twitch").lower(), limit=limit, source="user"
+        )
+        out = []
+        for r in rows or []:
+            vid = str(r.get("id") or "")
+            if not vid:
+                continue
+            out.append({
+                "platform": "twitch",
+                "title": r.get("title") or "Untitled",
+                "vod_url": f"https://www.twitch.tv/videos/{vid}",
+                "vod_id": vid,
+                "video_id": None,
+                "duration_sec": r.get("duration"),
+                "created_at": r.get("created_at"),
+            })
+        return out
     if platform == "kick":
         from services.kick_api_service import list_channel_videos_api
 
-        vids = list_channel_videos_api(_slug(channel, "kick").lower(), limit=1, origin="user")
-        if not vids:
-            return None
-        v = vids[0]
+        vids = list_channel_videos_api(
+            _slug(channel, "kick").lower(), limit=limit, origin="user"
+        )
         slug = _slug(channel, "kick").lower()
-        vid = str(v.id or "")
-        return {
-            "platform": "kick",
-            "title": v.title or "Untitled",
-            "vod_url": v.url or f"https://kick.com/{slug}/videos/{vid}",
-            "vod_id": vid,
-            "video_id": None,
-            "duration_sec": v.duration,
-        }
-    # youtube — the app's channel browser lists past live streams via the
-    # /streams tab (same convention as routers/channels.py content=streams).
+        out = []
+        for v in vids or []:
+            vid = str(getattr(v, "id", "") or "")
+            if not vid:
+                continue
+            out.append({
+                "platform": "kick",
+                "title": getattr(v, "title", None) or "Untitled",
+                "vod_url": getattr(v, "url", None) or f"https://kick.com/{slug}/videos/{vid}",
+                "vod_id": vid,
+                "video_id": None,
+                "duration_sec": getattr(v, "duration", None),
+                "created_at": getattr(v, "created_at", None),
+            })
+        return out
+    # youtube — the uploads tab (/videos) is the channel's newest-first list and
+    # in practice already contains past live archives (YouTube files them as
+    # videos). Top up from /streams only when the uploads tab came back short,
+    # so the common case is ONE channel walk rather than two (each walk costs a
+    # rate-governor token and ~8 s).
     from services.youtube_service import list_channel_videos_sync
 
-    rows = list_channel_videos_sync(_slug(channel, "youtube"), limit=1, playlist="streams")
-    if not rows:
-        return None
-    r = rows[0]
-    vid = str(r.get("id") or "")
-    return {
-        "platform": "youtube",
-        "title": r.get("title") or "Untitled",
-        "vod_url": f"https://www.youtube.com/watch?v={vid}",
-        "vod_id": None,
-        "video_id": vid,
-        "duration_sec": r.get("duration"),
-    }
+    slug = _slug(channel, "youtube")
+    rows = list(list_channel_videos_sync(slug, limit=limit, playlist="videos") or [])
+    if len(rows) < limit:
+        try:
+            extra = list_channel_videos_sync(slug, limit=limit, playlist="streams") or []
+        except Exception:  # noqa: BLE001 — a short uploads list is still usable
+            extra = []
+        seen = {str(r.get("id") or "") for r in rows}
+        for row in extra:
+            rid = str(row.get("id") or "")
+            if rid and rid not in seen:
+                seen.add(rid)
+                rows.append(row)
+    rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    out = []
+    for r in rows[:limit]:
+        vid = str(r.get("id") or "")
+        if not vid:
+            continue
+        out.append({
+            "platform": "youtube",
+            "title": r.get("title") or "Untitled",
+            "vod_url": f"https://www.youtube.com/watch?v={vid}",
+            "vod_id": None,
+            "video_id": vid,
+            "duration_sec": r.get("duration"),
+            "created_at": r.get("created_at"),
+        })
+    return out
+
+
+def _fetch_latest_vod(channel: dict, platform: str) -> Optional[dict]:
+    """Back-compat single-VOD leg (tests and older call sites)."""
+    rows = _fetch_recent_vods(channel, platform, limit=1)
+    return rows[0] if rows else None
 
 
 def _download_range(url: str, output_path: Path, start_sec: float, end_sec: float) -> None:
@@ -183,18 +280,184 @@ def _download_range(url: str, output_path: Path, start_sec: float, end_sec: floa
     )
 
 
+# ---------------------------------------------------------------------------
+# Identity — one clip per distinct video, however many platforms carry it
+# ---------------------------------------------------------------------------
+
+# Titles that say nothing about WHICH stream it was. Matching on these would
+# fold unrelated VODs together, and showing the wrong clip is worse than
+# showing none (the owner sees the magic, then the wrong content).
+_GENERIC_TITLES = {
+    "", "untitled", "live", "stream", "live stream", "vod", "new stream",
+    "gta vi", "league of legends", "valorant", "minecraft", "just chatting",
+}
+
+# Two copies of the same simulcast start within minutes of each other and run
+# for the same length; different VODs of one channel essentially never do.
+_TIME_TOLERANCE_SEC = 20 * 60
+_DURATION_TOLERANCE_SEC = 180.0
+_TIGHT_DURATION_SEC = 90.0
+_TIGHT_TIME_SEC = 10 * 60
+
+
+def _norm_title(title: object) -> str:
+    text = re.sub(r"[^a-z0-9]+", " ", str(title or "").lower()).strip()
+    return text
+
+
+def _vod_ts(vod: dict) -> Optional[float]:
+    """Creation time as epoch seconds, or None when the platform omits it."""
+    raw = vod.get("created_at")
+    if not raw:
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        # Heuristic: milliseconds vs seconds.
+        return val / 1000.0 if val > 10_000_000_000 else val
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _duration(vod: dict) -> Optional[float]:
+    try:
+        val = float(vod.get("duration_sec"))
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def _same_content(a: dict, b: dict) -> bool:
+    """True when two platform VODs are (almost certainly) the same stream.
+
+    Deliberately conservative: a false match shows the wrong clip, which is
+    worse than a miss (a miss only means "no instant overlay for this one").
+    """
+    ta, tb = _norm_title(a.get("title")), _norm_title(b.get("title"))
+    da, db = _duration(a), _duration(b)
+    sa, sb = _vod_ts(a), _vod_ts(b)
+    title_matches = bool(ta) and ta == tb and ta not in _GENERIC_TITLES
+
+    if title_matches:
+        if da and db:
+            return abs(da - db) <= _DURATION_TOLERANCE_SEC
+        if sa and sb:
+            return abs(sa - sb) <= _TIME_TOLERANCE_SEC
+        return False
+
+    # Different/empty titles: only an unmistakable time + length agreement.
+    return bool(
+        sa and sb and da and db
+        and abs(sa - sb) <= _TIGHT_TIME_SEC
+        and abs(da - db) <= _TIGHT_DURATION_SEC
+    )
+
+
+def _same_copy(a: dict, b: dict) -> bool:
+    """The very same listing row seen twice — not a cross-platform alias."""
+    return (
+        a is b
+        or (
+            str(a.get("platform") or "") == str(b.get("platform") or "")
+            and str(a.get("vod_url") or "") == str(b.get("vod_url") or "")
+        )
+    )
+
+
+def _group_candidates(per_platform: dict[str, list[dict]]) -> list[dict]:
+    """Fold the platforms' newest-VOD lists into distinct content groups.
+
+    ``per_platform`` maps platform -> list of normalized VODs (newest first).
+    Each group is ``{"vod": <primary vod>, "aliases": [<other copies>]}`` where
+    the primary is the highest-priority platform (twitch > kick > youtube), i.e.
+    the one whose extractor is easiest to work with. Groups are ordered by
+    recency, so rank 0 is the newest distinct video.
+    """
+    groups: list[dict] = []
+    seq = 0
+    for platform in PLATFORM_ORDER:
+        for vod in per_platform.get(platform) or []:
+            seq += 1
+            target = None
+            for group in groups:
+                if _same_content(vod, group["vod"]) or any(
+                    _same_content(vod, alias) for alias in group["aliases"]
+                ):
+                    target = group
+                    break
+            if target is None:
+                groups.append({"vod": vod, "aliases": [], "_seq": seq})
+            elif not _same_copy(vod, target["vod"]):
+                target["aliases"].append(vod)
+
+    def _sort_key(group: dict) -> tuple[float, int]:
+        ts = _vod_ts(group["vod"])
+        return (-(ts if ts is not None else 0.0), group["_seq"])
+
+    groups.sort(key=_sort_key)
+    for group in groups:
+        group.pop("_seq", None)
+    return groups
+
+
+def _probe_id(latest: dict) -> Optional[str]:
+    """Stable identity of the newest VOD the preview gate keys on."""
+    return (
+        latest.get("vod_url")
+        or latest.get("vod_id")
+        or latest.get("video_id")
+    )
+
+
+def _alias_row(vod: dict) -> dict:
+    return {
+        "platform": vod.get("platform"),
+        "vod_url": vod.get("vod_url") or "",
+        "vod_id": vod.get("vod_id"),
+        "video_id": vod.get("video_id"),
+        "title": vod.get("title") or "",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Cleanup + ceiling
+# ---------------------------------------------------------------------------
+
+def _sidecar_channel_id(sidecar: dict, stem: str) -> str:
+    cid = str(sidecar.get("channel_id") or "").strip()
+    if cid:
+        return cid
+    # Legacy pair and pre-schema-2 sidecars: the stem IS the channel id.
+    return stem.split("__", 1)[0]
+
+
+def _read_sidecar(path: Path) -> Optional[dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _drop_orphan_previews(known: set) -> int:
-    """Delete previews whose channel is no longer saved, and count the bytes.
+    r"""Delete clips whose channel is no longer saved, and count the bytes.
 
     MEASURED (read-only, 2026-10-13, H:\VOD.RIP-data\previews): 29 of the 66
-    files there — 144,735,411 bytes = 138.0 MiB — belong to channel ids that
+    files there — 144,735,411 bytes = 138.0 MiB — belonged to channel ids that
     are NOT in saved_channels. The only deletion path before this was
     remove_channel_previews(), which the settings route calls for the one
-    channel it is deleting right now, so any other removal (an indexed
-    channel being forgotten, a settings file rolled back) left its 4-6 MiB
-    payload behind forever. LRU alone cannot fix that: a channel deleted
-    yesterday has a newer mtime than a quiet live channel nobody has
-    refreshed in a month, so the ceiling would eat the live one first.
+    channel it is deleting right now, so any other removal (an indexed channel
+    being forgotten, a settings file rolled back) left its payload behind
+    forever. LRU alone cannot fix that: a channel deleted yesterday has a newer
+    mtime than a quiet live channel nobody has refreshed in a month, so the
+    ceiling would eat the live one first.
     """
     d = previews_dir()
     if not d.is_dir():
@@ -210,10 +473,11 @@ def _drop_orphan_previews(known: set) -> int:
         protected = set()
     freed = 0
     for jp in list(d.glob("*.json")):
-        cid = jp.stem
+        sidecar = _read_sidecar(jp) or {}
+        cid = _sidecar_channel_id(sidecar, jp.stem)
         if cid in known or cid in protected:
             continue
-        mp4 = d / f"{cid}.mp4"
+        mp4 = d / f"{jp.stem}.mp4"
         for path in (jp, mp4):
             try:
                 if path.is_file():
@@ -222,7 +486,10 @@ def _drop_orphan_previews(known: set) -> int:
             except OSError:
                 logger.debug("orphan preview cleanup failed for %s", path, exc_info=True)
     for mp4 in list(d.glob("*.mp4")):
-        if mp4.stem in known or mp4.stem in protected:
+        if mp4.with_suffix(".json").is_file():
+            continue  # its sidecar was handled (and kept) above
+        cid = mp4.stem.split("__", 1)[0]
+        if cid in known or cid in protected:
             continue
         try:
             if mp4.is_file():
@@ -235,14 +502,20 @@ def _drop_orphan_previews(known: set) -> int:
     return freed
 
 
-def _enforce_preview_cache_ceiling(keep: Optional[Path] = None) -> int:
-    """Bound the previews directory to PREVIEW_CACHE_MAX_BYTES, LRU first.
+def _eviction_key(rank: int, mtime: float) -> tuple[int, float]:
+    """Deepest rank first, then oldest — see PREVIEW_CACHE_MAX_BYTES."""
+    return (rank, mtime)
 
-    A preview is one mp4 + its json sidecar, so the pair is evicted together
+
+def _enforce_preview_cache_ceiling(keep=None) -> int:
+    """Bound the previews directory to PREVIEW_CACHE_MAX_BYTES.
+
+    Every clip is one mp4 + its json sidecar, so the pair is evicted together
     (an mp4 with no sidecar is invisible to GET /api/previews/status; a
-    sidecar with no mp4 advertises a media_url that 404s). Least-recently-used
-    by mtime goes first. *keep* names the pair the caller just produced, so a
-    refresh that lands above the ceiling still serves itself.
+    sidecar with no mp4 advertises a media_url that 404s). Order: deepest rank
+    first (rank 7 before rank 0), then least-recently-used. *keep* names a path
+    (or paths) the caller just produced, so a refresh that lands above the
+    ceiling still serves itself.
 
     Best-effort end to end: a file that cannot be unlinked is skipped, never
     raised, because this runs on the scheduler's background thread.
@@ -250,12 +523,16 @@ def _enforce_preview_cache_ceiling(keep: Optional[Path] = None) -> int:
     d = previews_dir()
     if not d.is_dir():
         return 0
-    keep_mp4 = Path(keep) if keep is not None else None
-    pairs: list[tuple[float, Path, Path, int]] = []
+    if keep is None:
+        keep_paths: set[Path] = set()
+    elif isinstance(keep, (str, Path)):
+        keep_paths = {Path(keep)}
+    else:
+        keep_paths = {Path(p) for p in keep}  # type: ignore[union-attr]
+    pairs: list[tuple[tuple[int, float], Path, Path, int]] = []
     total = 0
     for jp in d.glob("*.json"):
-        cid = jp.stem
-        mp4 = d / f"{cid}.mp4"
+        mp4 = d / f"{jp.stem}.mp4"
         if not mp4.is_file():
             continue  # dangling sidecar: no media, counts for nothing
         try:
@@ -263,16 +540,22 @@ def _enforce_preview_cache_ceiling(keep: Optional[Path] = None) -> int:
             mtime = mp4.stat().st_mtime
         except OSError:
             continue
-        pairs.append((mtime, mp4, jp, size))
+        sidecar = _read_sidecar(jp) or {}
+        try:
+            rank = int(sidecar.get("rank"))
+        except (TypeError, ValueError):
+            # Legacy/pre-schema pair: evict before any ranked clip.
+            rank = 99
+        pairs.append((_eviction_key(rank, mtime), mp4, jp, size))
         total += size
     target = PREVIEW_CACHE_MAX_BYTES - PREVIEW_CACHE_KEEP_FREE_BYTES
     if total <= target:
         return 0
     freed = 0
-    for _mtime, mp4, jp, size in sorted(pairs, key=lambda item: item[0]):
+    for _key, mp4, jp, size in sorted(pairs, key=lambda item: item[0]):
         if total - freed <= target:
             break
-        if keep_mp4 is not None and mp4 == keep_mp4:
+        if mp4 in keep_paths:
             continue
         for path in (mp4, jp):
             try:
@@ -292,91 +575,254 @@ def _enforce_preview_cache_ceiling(keep: Optional[Path] = None) -> int:
 # Pass
 # ---------------------------------------------------------------------------
 
-def _preview_current(channel_id: str, latest: dict) -> bool:
-    """True when the on-disk preview already covers this exact VOD (skip re-download)."""
-    mp4_path, json_path = _preview_paths(channel_id)
-    if not mp4_path.is_file() or not json_path.is_file():
-        return False
+def _existing_ids(channel_id: str) -> set[str]:
+    """Every vod id already cached for this channel, aliases included.
+
+    A clip built from the Twitch copy covers its Kick alias, so the next pass
+    must not download the Kick copy as well just because the Twitch listing
+    failed that time.
+    """
+    d = previews_dir()
+    if not d.is_dir():
+        return set()
+    prefix = f"{_safe_token(channel_id)}__"
+    ids: set[str] = set()
+    sidecars = list(d.glob(f"{prefix}*.json"))
+    # The legacy one-clip pair (<channel>.json) is still served, so its VOD
+    # already has an instant clip: counting it here keeps the first ranked pass
+    # from downloading the same newest VOD a second time.
+    legacy = d / f"{channel_id}.json"
+    if legacy.is_file():
+        sidecars.append(legacy)
+    for jp in sidecars:
+        sidecar = _read_sidecar(jp)
+        if not sidecar:
+            continue
+        for key in ("vod_id", "video_id"):
+            value = str(sidecar.get(key) or "")
+            if value:
+                ids.add(value)
+        for alias in sidecar.get("aliases") or []:
+            if not isinstance(alias, dict):
+                continue
+            for key in ("vod_id", "video_id"):
+                value = str(alias.get(key) or "")
+                if value:
+                    ids.add(value)
+    return ids
+
+
+def _group_ids(group: dict) -> set[str]:
+    """Every platform identity this group covers."""
+    ids: set[str] = set()
+    for vod in [group["vod"], *(group.get("aliases") or [])]:
+        for key in ("vod_id", "video_id"):
+            value = str(vod.get(key) or "")
+            if value:
+                ids.add(value)
+    return ids
+
+
+def _re_rank(stem: str, sidecar: dict, rank: int) -> None:
+    """Refresh a cached clip's rank so eviction keeps ordering by usefulness."""
     try:
-        sidecar = json.loads(json_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return (
-        sidecar.get("platform") == latest["platform"]
-        and sidecar.get("vod_url") == latest["vod_url"]
-    )
+        current = int(sidecar.get("rank"))
+    except (TypeError, ValueError):
+        current = None
+    if current == rank:
+        return
+    sidecar["rank"] = rank
+    _mp4, json_path = _clip_paths(stem)
+    try:
+        json_path.write_text(json.dumps(sidecar, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        logger.debug("preview re-rank failed for %s", json_path, exc_info=True)
 
 
-def _probe_id(latest: dict) -> Optional[str]:
-    """Stable identity of the newest VOD the preview gate keys on."""
-    return (
-        latest.get("vod_url")
-        or latest.get("vod_id")
-        or latest.get("video_id")
-    )
+def _claim_stem(channel_id: str, group: dict) -> Optional[str]:
+    """File stem for a group, or None when the primary platform has no id."""
+    vod = group["vod"]
+    vod_id = str(vod.get("vod_id") or vod.get("video_id") or "").strip()
+    if not vod_id:
+        return None
+    return _clip_stem(channel_id, vod.get("platform") or "unknown", vod_id)
 
 
-def _refresh_channel(channel: dict, channel_id: str) -> Optional[Path]:
-    """Refresh one channel's preview; returns the mp4 it wrote, else None.
-    The caller passes that path to the ceiling sweep as *keep*: the preview
-    the user is about to read must not be the one evicted."""
-    platform = pick_platform(channel)
-    if platform is None:
-        return None  # no slug on any platform — nothing to preview
-    if platform == "youtube" and _youtube_gate_active():
-        return None  # bot-gate freeze — never hit YouTube while frozen (worker rule)
-    # PROBE GATE: the newest-VOD metadata fetch is the probe, and the FFmpeg
-    # slice follows it. With no proof of a new VOD since the last check, the
-    # whole pass is skipped and the per-channel backoff advances, so a quiet
-    # channel is not re-probed on every scheduler pass.
+def _collect_candidates(channel: dict, channel_id: str) -> list[dict]:
+    """Newest-VOD lists for every platform of one channel -> ranked groups.
+
+    Applies the gates that must never be bypassed: the platform switch, the
+    YouTube bot-gate, the predictive rate budget and the probe gate. Every
+    skip is a "try again next pass", never an error.
+    """
     from services import probe_gate, rate_budget
 
-    if rate_budget.in_backoff(platform) or rate_budget.auto_exhausted(platform):
-        return None  # budget dry — the next pass (cadence-stretched) will retry
-    if not probe_gate.should_probe(platform, channel_id):
+    # A dedicated probe key: this pass probes for EIGHT videos, not for "is
+    # there a newer one", so the archive scheduler's single-VOD cadence (and the
+    # streak the old one-clip pass armed) must not gate it. The backoff that
+    # matters here is armed below, on a listing that truly found nothing.
+    probe_key = f"preview:{channel_id}"
+    per_platform: dict[str, list[dict]] = {}
+    for platform in _platforms_for(channel):
+        if platform == "youtube" and _youtube_gate_active():
+            continue  # bot-gate freeze — never hit YouTube while frozen
+        if rate_budget.in_backoff(platform) or rate_budget.auto_exhausted(platform):
+            continue  # budget dry — the next (cadence-stretched) pass retries
+        if not probe_gate.should_probe(platform, probe_key):
+            continue
+        try:
+            rows = _fetch_recent_vods(channel, platform)
+        except Exception as exc:  # noqa: BLE001 — one platform never blocks the rest
+            logger.info("instant preview %s %s list failed: %s", channel_id, platform, exc)
+            probe_gate.note_probe(platform, probe_key, found_new=False)
+            _note_gate_if_youtube(exc)
+            continue
+        if rows:
+            per_platform[platform] = rows
+            probe_gate.note_probe(
+                platform, probe_key, found_new=True, latest_id=_probe_id(rows[0])
+            )
+        else:
+            probe_gate.note_probe(platform, probe_key, found_new=False)
+    return _group_candidates(per_platform)
+
+
+def _write_sidecar(
+    json_path: Path, channel_id: str, group: dict, rank: int, platform: str
+) -> None:
+    vod = group["vod"]
+    sidecar = {
+        "schema": _SCHEMA,
+        "channel_id": channel_id,
+        "platform": platform,
+        "title": vod.get("title") or "",
+        "vod_url": vod.get("vod_url") or "",
+        "vod_id": vod.get("vod_id"),
+        "video_id": vod.get("video_id"),
+        "rank": rank,
+        "duration_sec": PREVIEW_DURATION_SEC,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "aliases": [_alias_row(a) for a in group.get("aliases") or []],
+    }
+    json_path.write_text(json.dumps(sidecar, ensure_ascii=False), encoding="utf-8")
+
+
+def _download_group(channel_id: str, group: dict, rank: int) -> Optional[Path]:
+    """Download one group's first seconds; returns the mp4 written, else None."""
+    stem = _claim_stem(channel_id, group)
+    if stem is None:
         return None
-    latest = _fetch_latest_vod(channel, platform)
-    if not latest:
-        probe_gate.note_probe(platform, channel_id, found_new=False)
-        raise RuntimeError(f"no VODs found on {platform}")
-    if _preview_current(channel_id, latest):
-        probe_gate.note_probe(
-            platform, channel_id, found_new=False, latest_id=_probe_id(latest)
-        )
-        return None  # same VOD already previewed — no re-download
-    mp4_path, json_path = _preview_paths(channel_id)
+    mp4_path, json_path = _clip_paths(stem)
+    platform = group["vod"].get("platform") or "unknown"
+    url = group["vod"].get("vod_url") or ""
+    if not url:
+        return None
     try:
-        _download_range(latest["vod_url"], mp4_path, 0.0, PREVIEW_DURATION_SEC)
+        _download_range(url, mp4_path, 0.0, PREVIEW_DURATION_SEC)
     except Exception:
         # A failed download must not leave a stale sidecar advertising a
         # preview whose mp4 is missing/truncated — drop the pair.
         json_path.unlink(missing_ok=True)
+        mp4_path.unlink(missing_ok=True)
         raise
     if not mp4_path.is_file() or mp4_path.stat().st_size == 0:
         raise RuntimeError("preview download produced no output")
-    sidecar = {
-        "platform": latest["platform"],
-        "title": latest["title"],
-        "vod_url": latest["vod_url"],
-        "vod_id": latest["vod_id"],
-        "video_id": latest["video_id"],
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "duration_sec": PREVIEW_DURATION_SEC,
-    }
-    json_path.write_text(json.dumps(sidecar, ensure_ascii=False), encoding="utf-8")
-    probe_gate.note_probe(
-        platform, channel_id, found_new=True, latest_id=_probe_id(latest)
-    )
+    _write_sidecar(json_path, channel_id, group, rank, platform)
+    if platform == "youtube":
+        _kick_prog_head_warm(url)
     logger.info(
-        "instant preview %s: %s %s (first %.0fs)",
-        channel_id, latest["platform"], latest["vod_url"], PREVIEW_DURATION_SEC,
+        "instant preview %s rank=%d: %s %s (first %.0fs)%s",
+        channel_id, rank, platform, url, PREVIEW_DURATION_SEC,
+        f" +{len(group.get('aliases') or [])} alias(es)" if group.get("aliases") else "",
     )
     return mp4_path
 
 
+def _kick_prog_head_warm(url: str) -> None:
+    """Warm the head (ftyp+moov) of the YouTube VOD we just cached a clip of.
+
+    The instant clip covers the first 4 s of the click. What it does NOT cover
+    is the browser's `loadedmetadata`, and that is pure container: measured
+    2026-10-21 on a 7.5 h VOD, the clip's own stream carries a leading `moov` of
+    8.02 MB ending at byte 8,407,328, so the player could not start until it had
+    pulled that much through the app — 8.0 s at 1.9 MB/s, and the 4 s overlay
+    ran out first. With the head on disk the same request is served locally and
+    the player starts on the clip's heels instead of eight seconds behind it.
+
+    Best-effort and non-blocking: the warm runs on GESTURE_WARM_EXECUTOR behind
+    the existing WARM_WORK_SEMAPHORE, so it cannot crowd out a click.
+    """
+    try:
+        from services.preview.session import kickoff_youtube_prog_head_warm
+
+        kickoff_youtube_prog_head_warm(url, prefer_height=360)
+    except Exception:  # noqa: BLE001 — a cache warm must never fail a pass
+        logger.debug("prog head warm kickoff failed for %s", url, exc_info=True)
+
+
+def _drop_legacy_pair(channel_id: str) -> None:
+    """Delete the one-clip-per-channel pair once a ranked clip covers it.
+
+    The legacy file is invisible to the ranked pass but would linger forever
+    (its channel is still saved, so the orphan sweep keeps it) and would be
+    advertised by /api/previews/status with no rank. It is only dropped when a
+    ranked clip carries the SAME VOD — dropping it merely because some ranked
+    clip exists would delete rank 0 when the pass skipped rank 0 precisely
+    because the legacy clip already covered it.
+    """
+    d = previews_dir()
+    if not d.is_dir():
+        return
+    legacy_json = d / f"{channel_id}.json"
+    legacy = _read_sidecar(legacy_json)
+    if not legacy:
+        return
+    legacy_ids = {
+        str(legacy.get(k) or "") for k in ("vod_id", "video_id")
+    } - {""}
+    if not legacy_ids:
+        return
+    cid = _safe_token(channel_id)
+    for jp in d.glob(f"{cid}__*.json"):
+        sidecar = _read_sidecar(jp)
+        if not sidecar:
+            continue
+        for vod in [sidecar, *(sidecar.get("aliases") or [])]:
+            if not isinstance(vod, dict):
+                continue
+            for key in ("vod_id", "video_id"):
+                if str(vod.get(key) or "") in legacy_ids:
+                    for path in (legacy_json, d / f"{channel_id}.mp4"):
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            logger.debug("legacy preview cleanup failed for %s", path, exc_info=True)
+                    return
+
+
+def _user_busy(quiet_sec: float = 6.0, max_wait_s: float = 15.0) -> bool:
+    """True when the owner is using the app (after briefly waiting for quiet).
+
+    The fill is eight clips per platform per channel — hours of background
+    downloads on this box once Steady Watcher's throttle is applied. None of
+    that may compete with a click, so the loop asks the same question the boot
+    warm asks (``services.user_activity``) and stands down while the app is in
+    use; the next pass picks up where this one stopped. A gate module that is
+    unavailable reads as "not busy", so the fill still works without it.
+    """
+    try:
+        from services.user_activity import wait_until_idle
+    except Exception:  # noqa: BLE001 - gate optional by design
+        return False
+    try:
+        return not wait_until_idle(quiet_sec=quiet_sec, max_wait_s=max_wait_s)
+    except Exception:  # noqa: BLE001 - a gate must never fail a pass
+        return False
+
+
 def run_pass(channels) -> None:
     """Best-effort pass over every saved channel. Any failure skips the
-    channel and retries on the next pass — never raises out of the loop."""
+    candidate and retries on the next pass — never raises out of the loop."""
     known = {str(ch.get("id") or "").strip() for ch in (channels or []) if isinstance(ch, dict)}
     known.discard("")
     # 1. Reclaim what no saved channel owns any more — the measured leak.
@@ -384,7 +830,11 @@ def run_pass(channels) -> None:
     # 2. Bound the directory BEFORE the downloads: the pass must not write
     #    into an over-ceiling directory and then evict what it just produced.
     _enforce_preview_cache_ceiling()
-    fresh: Optional[Path] = None
+
+    # 3. Collect every channel's candidates first, then fill RANK BY RANK:
+    #    rank 0 for all channels before rank 1 for any. One channel with eight
+    #    slow YouTube extracts must not starve the other 38 channels' top clip.
+    prepared: list[tuple[str, list[dict]]] = []
     for ch in channels or []:
         if not isinstance(ch, dict):
             continue
@@ -392,14 +842,62 @@ def run_pass(channels) -> None:
         if not cid:
             continue
         try:
-            written = _refresh_channel(ch, cid)
-            if written is not None:
-                fresh = written
+            prepared.append((cid, _collect_candidates(ch, cid)))
         except Exception as exc:  # noqa: BLE001 — one channel never blocks the rest
             logger.info("instant preview %s skipped: %s", cid, exc)
             _note_gate_if_youtube(exc)
-    # 3. One more sweep catches the previews this pass just added — but never
-    #    the one it just wrote, which the caller is about to read.
+
+    fresh: list[Path] = []
+    existing_by_channel = {cid: _existing_ids(cid) for cid, _groups in prepared}
+    max_rank = max((len(groups) for _cid, groups in prepared), default=0)
+    downloaded = 0
+    for rank in range(max_rank):
+        for cid, groups in prepared:
+            if rank >= len(groups):
+                continue
+            if downloaded >= PREVIEW_DOWNLOADS_PER_PASS:
+                logger.info(
+                    "instant preview: pass budget of %d clip(s) reached at rank=%d",
+                    PREVIEW_DOWNLOADS_PER_PASS, rank,
+                )
+                _enforce_preview_cache_ceiling(keep=fresh)
+                return
+            group = groups[rank]
+            if _user_busy():
+                logger.info("instant preview: yielding to user activity at rank=%d", rank)
+                _enforce_preview_cache_ceiling(keep=fresh)
+                return
+            cached_ids = existing_by_channel[cid]
+            if _group_ids(group) & cached_ids:
+                # Same content already cached (possibly from the other platform
+                # of a simulcast) — refresh its rank, never re-download.
+                stem = _claim_stem(cid, group)
+                if stem:
+                    mp4_path, json_path = _clip_paths(stem)
+                    sidecar = _read_sidecar(json_path) if mp4_path.is_file() else None
+                    if sidecar is not None:
+                        _re_rank(stem, sidecar, rank)
+                continue
+            try:
+                written = _download_group(cid, group, rank)
+                if written is not None:
+                    fresh.append(written)
+                    cached_ids.update(_group_ids(group))
+                    downloaded += 1
+            except Exception as exc:  # noqa: BLE001 — one clip never blocks the rest
+                logger.info(
+                    "instant preview %s rank=%d skipped: %s",
+                    cid, rank, exc,
+                )
+                _note_gate_if_youtube(exc)
+        if rank == 0:
+            # Every channel got its top clip — retire the legacy pair for the
+            # channels whose ranked clips now exist.
+            for cid, _groups in prepared:
+                _drop_legacy_pair(cid)
+
+    # 4. One more sweep catches the clips this pass just added — but never the
+    #    ones it just wrote, which the caller is about to read.
     _enforce_preview_cache_ceiling(keep=fresh)
 
 
@@ -418,44 +916,66 @@ def refresh_async(channels=None) -> None:
         _worker_thread.start()
 
 
-def remove_channel_previews(channel_id: str) -> None:
-    """Delete a channel's preview files (channel removed from saved_channels)."""
+def remove_channel_previews(channel_id: str) -> int:
+    """Delete every preview file of a channel; returns the files removed.
+
+    Covers the ranked clips (``<channel>__<platform>__<vod>``) and the legacy
+    one-clip-per-channel pair. Called by the settings route when a channel is
+    deleted, and by ``heavy_cache.purge`` when its grace window expires.
+    """
     cid = str(channel_id or "").strip()
     if not cid:
-        return
-    mp4_path, json_path = _preview_paths(cid)
-    for p in (mp4_path, json_path):
-        try:
-            p.unlink(missing_ok=True)
-        except OSError:
-            logger.debug("instant preview cleanup failed for %s", p, exc_info=True)
+        return 0
+    d = previews_dir()
+    if not d.is_dir():
+        return 0
+    token = _safe_token(cid)
+    removed = 0
+    for jp in list(d.glob("*.json")):
+        sidecar = _read_sidecar(jp) or {}
+        if _sidecar_channel_id(sidecar, jp.stem) != cid and not jp.stem.startswith(f"{token}__"):
+            continue
+        for path in (jp, d / f"{jp.stem}.mp4"):
+            try:
+                if path.is_file():
+                    path.unlink()
+                    removed += 1
+            except OSError:
+                logger.debug("instant preview cleanup failed for %s", path, exc_info=True)
+    return removed
 
 
 def list_previews() -> list[dict]:
-    """Status entries for GET /api/previews/status — one per channel with a
-    complete mp4+sidecar pair, sorted by channel_id."""
+    """Status entries for GET /api/previews/status — one per complete
+    mp4+sidecar pair, sorted by channel then rank."""
     d = previews_dir()
     if not d.is_dir():
         return []
     out: list[dict] = []
-    for jp in sorted(d.glob("*.json")):
-        cid = jp.stem
-        if not (d / f"{cid}.mp4").is_file():
+    for jp in d.glob("*.json"):
+        if not (d / f"{jp.stem}.mp4").is_file():
             continue  # mp4 evicted — never advertise a media_url that 404s
-        try:
-            sidecar = json.loads(jp.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        sidecar = _read_sidecar(jp)
+        if not sidecar:
             continue
+        try:
+            rank = int(sidecar.get("rank") or 0)
+        except (TypeError, ValueError):
+            rank = 0
         out.append({
-            "channel_id": cid,
+            "clip_id": jp.stem,
+            "channel_id": _sidecar_channel_id(sidecar, jp.stem),
             "platform": sidecar.get("platform"),
             "title": sidecar.get("title") or "",
             "vod_url": sidecar.get("vod_url") or "",
             "vod_id": sidecar.get("vod_id"),
             "video_id": sidecar.get("video_id"),
+            "rank": rank,
             "generated_at": sidecar.get("generated_at") or "",
-            "media_url": f"/api/previews/{cid}/media",
+            "aliases": sidecar.get("aliases") or [],
+            "media_url": f"/api/previews/{jp.stem}/media",
         })
+    out.sort(key=lambda row: (row["channel_id"], row["rank"], row["platform"] or ""))
     return out
 
 
@@ -466,3 +986,20 @@ assert pick_platform({"id": "a", "twitchSlug": "", "kickSlug": "k", "youtubeSlug
 assert pick_platform({"id": "a", "twitchSlug": " ", "kickSlug": "", "youtubeSlug": "y"}) == "youtube"
 assert pick_platform({"id": "a", "twitchSlug": "", "kickSlug": "", "youtubeSlug": ""}) is None
 assert pick_platform({}) is None
+assert _platforms_for({"twitchSlug": "t", "kickSlug": "", "youtubeSlug": "y"}) == ["twitch", "youtube"]
+
+_T = {"platform": "twitch", "title": "Ranked grind", "duration_sec": 3600,
+      "created_at": "2026-10-20T10:00:00Z", "vod_id": "1", "video_id": None}
+_K = {"platform": "kick", "title": "ranked  GRIND!", "duration_sec": 3605,
+      "created_at": "2026-10-20T10:02:00Z", "vod_id": "k1", "video_id": None}
+_OTHER = {"platform": "twitch", "title": "Another day", "duration_sec": 1200,
+          "created_at": "2026-10-19T10:00:00Z", "vod_id": "2", "video_id": None}
+assert _same_content(_T, _K) is True  # simulcast: same title + length
+assert _same_content(_T, _OTHER) is False
+_G = _group_candidates({"twitch": [_T, _OTHER], "kick": [_K]})
+assert len(_G) == 2, _G  # the simulcast folded into one group
+assert _G[0]["vod"]["platform"] == "twitch", "newest first, easiest platform wins"
+assert _G[0]["aliases"][0]["platform"] == "kick"
+assert _G[1]["vod"]["vod_id"] == "2"
+assert _clip_stem("ch_1", "twitch", "12345") == "ch_1__twitch__12345"
+assert _eviction_key(7, 100.0) > _eviction_key(0, 0.0)  # deepest rank evicted first

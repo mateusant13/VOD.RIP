@@ -167,17 +167,29 @@ def main():
     if "--port" in sys.argv:
         port = int(sys.argv[sys.argv.index("--port") + 1])
 
-    # dev-all.mjs releases the port before spawning us; skip duplicate work unless standalone.
+    # dev-all.mjs releases the port before spawning us, so taking it from anyone
+    # is skipped unless standalone. ASKING is not taking, and it is always done:
+    # measured 2026-10-21 in tmp/vodrip-devall-api.log, a spawn that skipped the
+    # guard ran the WHOLE startup first - 39-channel live warm, YouTube sync
+    # warm, detached daemons, an archive chat watchdog - and only then lost the
+    # bind to the healthy instance and exited ("won :7897 - exiting"). Every
+    # duplicate multiplied the warm storm that was starving the API it lost to,
+    # and the storm is what made a click look like a dead app.
+    # guard_api_port never kills anything: it only reports a healthy VOD.RIP API.
+    from services.server_lifecycle import guard_api_port
+
+    # Short timeout: a healthy sibling answers in milliseconds, and a port that
+    # is silent is a starting/dying instance - booting is then the right move.
+    if guard_api_port(port, timeout=4.0):
+        sys.exit(0)
     if os.environ.get("VODRIP_SKIP_PORT_RELEASE", "").strip() != "1":
-        from services.server_lifecycle import guard_api_port, release_api_port
+        from services.server_lifecycle import release_api_port
 
         # First-wins: a healthy API on the port belongs to another supervisor
         # (dev-all session, tray app). An automatic restart (hub/watchdog)
         # must never kill it — that caused a murder loop where a hub-restarted
         # instance POSTed /api/exit to the dev API 0.5s after it bound.
         # VODRIP_TAKE_PORT=1 forces the old takeover behavior.
-        if guard_api_port(port):
-            sys.exit(0)
         release_api_port(port, skip_pid=os.getpid())
 
     # Install deps if needed

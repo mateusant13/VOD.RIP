@@ -17,8 +17,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { findInstantPreview, type InstantPreviewEntry } from '../instantPreview';
 
-/** The backend clips hold the first ~6s of each VOD. */
-export const INSTANT_CLIP_SEC = 6;
+/** The backend clips hold the first ~4s of each VOD (PREVIEW_DURATION_SEC). */
+export const INSTANT_CLIP_SEC = 4;
 
 export interface UseInstantPreviewOptions {
   /** Opened VOD URL (the surface's current media URL). */

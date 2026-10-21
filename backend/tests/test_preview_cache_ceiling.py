@@ -132,16 +132,16 @@ def test_run_pass_drops_previews_for_unsaved_channels(_previews, monkeypatch):
     d = _previews
     _write_pair(d, "ghost", age_sec=1000)
     live = _channel("alive")
-    monkeypatch.setattr(instant_preview, "_fetch_latest_vod", lambda ch, p: {
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [{
         "platform": "twitch", "title": "t", "vod_url": "https://x/alive",
-        "vod_id": "1", "video_id": None, "duration_sec": 60})
+        "vod_id": "1", "video_id": None, "duration_sec": 60, "created_at": None}])
     monkeypatch.setattr(instant_preview, "_download_range",
                         lambda url, output_path, s, e: output_path.write_bytes(b"\x00" * _CHUNK))
     instant_preview.run_pass([live])
     assert not (d / "ghost.mp4").exists()
     assert not (d / "ghost.json").exists()
-    assert (d / "alive.mp4").is_file()
-    assert (d / "alive.json").is_file()
+    assert (d / "alive__twitch__1.mp4").is_file()
+    assert (d / "alive__twitch__1.json").is_file()
 
 
 def test_run_pass_keeps_a_quiet_live_channel_below_the_ceiling(_previews, monkeypatch):
@@ -152,7 +152,7 @@ def test_run_pass_keeps_a_quiet_live_channel_below_the_ceiling(_previews, monkey
     ghost = d / "ghost.mp4"
     ghost.write_bytes(b"\x00" * (8 * _CHUNK))
     (d / "ghost.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(instant_preview, "_fetch_latest_vod", lambda ch, p: None)
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [])
     instant_preview.run_pass([_channel("quiet")])
     assert (d / "quiet.mp4").is_file()  # still saved -> not touched
 

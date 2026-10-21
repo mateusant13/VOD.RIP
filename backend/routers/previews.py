@@ -1,12 +1,16 @@
 """Instant preview endpoints — status list + local MP4 with HTTP Range.
 
 Contract (shared with the frontend):
-- GET /api/previews/status -> {"previews":[{channel_id, platform, title,
-  vod_url, vod_id, video_id, generated_at, media_url}]} — empty list allowed,
-  never 500.
-- GET /api/previews/<channel_id>/media -> the local 6s MP4; single-range
-  Range requests return 206 with the correct byte slice (mirrors the app's
-  local-file proxy in preview/session.py — video-element seeking).
+- GET /api/previews/status -> {"previews":[{clip_id, channel_id, platform,
+  title, vod_url, vod_id, video_id, rank, generated_at, aliases, media_url}]}
+  — empty list allowed, never 500. One row per cached clip: the first
+  PREVIEW_VODS_PER_PLATFORM videos of every platform a channel is saved on,
+  deduped across simulcasts (``aliases`` carries the other platform copies).
+- GET /api/previews/<clip_id>/media -> the local MP4; single-range Range
+  requests return 206 with the correct byte slice (mirrors the app's local-file
+  proxy in preview/session.py — video-element seeking). ``clip_id`` is the file
+  stem: ``<channel>__<platform>__<vod>`` for ranked clips, a bare channel id for
+  the legacy one-clip-per-channel pair (still served).
 """
 from __future__ import annotations
 
@@ -43,13 +47,14 @@ def previews_heavy_cache() -> dict:
     return {"orphans": heavy_cache.status()}
 
 
-@router.get("/{channel_id}/media")
-def preview_media(channel_id: str, request: Request):
-    # ponytail: path traversal guard — channel_id is URL-decoded by FastAPI;
-    # reject any value that could escape the previews dir.
-    cid = (channel_id or "").strip()
-    if not cid or ".." in cid or "/" in cid or "\\" in cid:
-        raise HTTPException(status_code=400, detail="Invalid channel_id")
+@router.get("/{clip_id}/media")
+def preview_media(clip_id: str, request: Request):
+    # ponytail: path traversal guard — clip_id is URL-decoded by FastAPI;
+    # reject any value that could escape the previews dir. Ranked stems carry
+    # "__" separators, so letters/digits/_/- are the only legal characters.
+    cid = (clip_id or "").strip()
+    if not cid or ".." in cid or "/" in cid or "\\" in cid or not re.fullmatch(r"[A-Za-z0-9_-]+", cid):
+        raise HTTPException(status_code=400, detail="Invalid clip_id")
     mp4 = instant_preview.previews_dir() / f"{cid}.mp4"
     if not mp4.is_file():
         raise HTTPException(status_code=404, detail="Preview not found")

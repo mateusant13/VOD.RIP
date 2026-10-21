@@ -1,23 +1,41 @@
 /**
- * Instant-preview registry — the backend's local 6s clips for each saved
- * channel's most recent VOD (see backend InstantPreview worker).
+ * Instant-preview registry — the backend's local clips for the first
+ * PREVIEW_VODS_PER_PLATFORM videos of EVERY platform a saved channel is on
+ * (see backend services/instant_preview.py).
  *
- * The UI fetches GET /api/previews/status once on mount (and after every
- * channel-list save), caches the map briefly, and matches an opened VOD URL
+ * The UI fetches GET /api/previews/status once on mount, re-reads it every
+ * minute (the backend fills the clips in a background pass) and after every
+ * channel-list save, caches the map briefly, and matches an opened VOD URL
  * against it — exact `vod_url` first, then `vod_id`/`video_id` extracted from
- * the URL. A match lets the preview surface play the local clip instantly
- * while the remote session boots. Every failure degrades to an empty map, so
- * the normal preview flow is never blocked.
+ * the URL, over the entry AND its cross-platform `aliases` (so a Kick click
+ * plays the Twitch clip of the same simulcast). A match lets the preview
+ * surface play the local clip instantly while the remote session boots. Every
+ * failure degrades to an empty map, so the normal preview flow is never
+ * blocked.
  */
 
+export interface InstantPreviewAlias {
+  platform: 'twitch' | 'kick' | 'youtube';
+  vod_url: string;
+  vod_id: string | null;
+  video_id: string | null;
+  title?: string;
+}
+
 export interface InstantPreviewEntry {
+  /** File stem of the cached clip (`<channel>__<platform>__<vod>`). */
+  clip_id?: string;
   channel_id: string;
   platform: 'twitch' | 'kick' | 'youtube';
   title: string;
   vod_url: string;
   vod_id: string;
   video_id: string | null;
+  /** 0 = the channel's newest cached VOD, 7 = the deepest prefetched one. */
+  rank?: number;
   generated_at: string;
+  /** The SAME stream on other platforms — a Kick click can play the Twitch clip. */
+  aliases?: InstantPreviewAlias[];
   /** Local MP4 served with HTTP Range support — absolute or app-relative. */
   media_url: string;
 }
@@ -59,13 +77,17 @@ export function videoIdFromOpenedUrl(url: string): string | null {
 /**
  * Best match for an opened VOD URL: exact (normalized) `vod_url` first, then
  * `vod_id`/`video_id` when the URL spelling differs (e.g. bare Twitch id,
- * youtu.be short link).
+ * youtu.be short link). The entry's `aliases` are searched the same way, so a
+ * Kick VOD whose simulcast copy was cached from Twitch still matches.
  */
 export function findInstantPreview(openedUrl: string): InstantPreviewEntry | null {
   const needle = normalizeUrl(openedUrl);
   if (!needle) return null;
   for (const e of entries) {
     if (normalizeUrl(e.vod_url) === needle) return e;
+    for (const alias of e.aliases ?? []) {
+      if (normalizeUrl(alias.vod_url) === needle) return e;
+    }
   }
   const id = videoIdFromOpenedUrl(openedUrl);
   if (id) {
@@ -73,6 +95,10 @@ export function findInstantPreview(openedUrl: string): InstantPreviewEntry | nul
     for (const e of entries) {
       if (e.vod_id && e.vod_id.toLowerCase() === needleId) return e;
       if (e.video_id && e.video_id.toLowerCase() === needleId) return e;
+      for (const alias of e.aliases ?? []) {
+        if (alias.vod_id && alias.vod_id.toLowerCase() === needleId) return e;
+        if (alias.video_id && alias.video_id.toLowerCase() === needleId) return e;
+      }
     }
   }
   return null;

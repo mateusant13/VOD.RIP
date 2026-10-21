@@ -170,19 +170,14 @@ def purge(channel_id: str) -> int:
     if not cid:
         return 0
     try:
-        from services.instant_preview import _preview_paths
-
-        mp4, sidecar = _preview_paths(cid)
+        from services.instant_preview import remove_channel_previews
     except Exception:  # noqa: BLE001 - bad id / no previews dir
         return 0
-    removed = 0
-    for path in (mp4, sidecar):
-        try:
-            if path.is_file():
-                path.unlink()
-                removed += 1
-        except OSError:
-            logger.debug("heavy cache purge failed for %s", path, exc_info=True)
+    try:
+        removed = remove_channel_previews(cid)
+    except Exception:  # noqa: BLE001 - purge is best-effort
+        logger.debug("heavy cache purge failed for %s", cid, exc_info=True)
+        return 0
     if removed:
         logger.info("heavy cache: purged %s (%d file(s))", cid, removed)
     return removed

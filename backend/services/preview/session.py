@@ -192,9 +192,20 @@ def youtube_create_inflight(url: str) -> bool:
 FULL_MUX_CACHE_TTL_SEC = 86400 * 7  # 7 days
 def _prog_head_dir() -> Path:
     return preview_root() / "prog_head"
-# ponytail: 2MiB head ≈ 20-35s of 360p — enough for instant start + early
-# playback; was 12MiB (~2-3min, ~40 VODs = ~480MB per startup wave).
+# A 2 MiB head is ~20-35 s of 360p: enough for instant start + early playback.
+# It is NOT enough to answer `loadedmetadata`, which is the number the person
+# actually feels - see _PROG_HEAD_MAX_FILE_BYTES.
 _PROG_HEAD_BYTES = 2 * 1024 * 1024
+# Ceiling while chasing a leading `moov`. Measured 2026-10-21 on a 7.5 h YouTube
+# VOD (k3gYX1c0wKI): ftyp 24 B, then `moov` 8,407,304 B ending at 8,407,328 —
+# so a browser pointed at the raw stream cannot answer `loadedmetadata` before
+# it has pulled 8.4 MB, which is 8.0 s at the 1.9 MB/s this box got through the
+# app's own proxy. The fixed 2 MiB head therefore cut off 6.4 MB short of the
+# index it exists to deliver, and every progressive preview paid that 8 s.
+# The cap stays bounded because a `moov` in a trailer (mdat first) must NOT be
+# chased: that would download the whole VOD to reach the index. In that case the
+# box walk below decides immediately and the 2 MiB playback head is kept.
+_PROG_HEAD_MAX_FILE_BYTES = 64 * 1024 * 1024
 # Below this the head is useless for instant start; derived so a future
 # _PROG_HEAD_BYTES reduction can't silently self-delete every warm.
 _PROG_HEAD_MIN_BYTES = _PROG_HEAD_BYTES // 4
@@ -204,12 +215,87 @@ _PROG_HEAD_MIN_EVICT_AGE_SEC = 180
 # Wall-clock cap for ONE head download. The per-read timeout (10, 30) only
 # bounds a single recv — a CDN trickle (0.00B/s crawling, observed on this
 # IP) delivers bytes often enough to never trip it and pins one of the 2
-# GESTURE_WARM_EXECUTOR workers for 27+ min. 2MiB at any sane rate is <10s;
-# 30s is generous. Exceeded = the warm gives up (worker freed, cache miss).
-_PROG_HEAD_STALL_S = 30.0
+# GESTURE_WARM_EXECUTOR workers for 27+ min. The head can now be as large as a
+# leading moov (8.4 MB measured) instead of a fixed 2 MiB, and the ceiling is
+# 64 MB: at the 1.9 MB/s this box measured through its own proxy that is 34 s,
+# with 90 s leaving room for a link ten times slower. Exceeded = the warm gives
+# up (worker freed, cache miss) rather than download for minutes.
+_PROG_HEAD_STALL_S = 90.0
+# How long the head stream waits for a splice opened in parallel with it. The
+# head itself is small (8 MB measured) and the open is a HEAD-ish round trip, so
+# a splice that has not opened by then is not coming; failing beats hanging a
+# response that the player is already buffering.
+_PROG_HEAD_SPLICE_JOIN_S = 30.0
+# Top-level boxes that may precede a leading `moov` without meaning "the index
+# is a trailer". Anything else (mdat in particular) settles the question at once.
+_PROG_HEAD_PRELUDE_BOXES = (b"ftyp", b"styp", b"free", b"skip", b"wide")
+
+
+def _prog_head_target(buf: bytes) -> Tuple[Optional[int], bool]:
+    """How many leading bytes a browser needs before it can answer `loadedmetadata`.
+
+    Returns ``(end_of_leading_moov, decided)``:
+
+    * ``(N, True)``  — the leading boxes end with a complete `moov` at byte N.
+      Everything before N is what the player must have before first frame.
+    * ``(None, True)`` — a box other than the prelude appears first (`mdat`), so
+      the index is a trailer. Chasing it would mean downloading the whole VOD,
+      so the caller stops at the small playback head instead.
+    * ``(None, False)`` — the prefix is still inside a box; read more.
+
+    Pure on purpose: the warm loop below makes a network decision from it, and a
+    wrong answer here either truncates the index it exists to deliver (the bug
+    measured on 2026-10-21) or downloads gigabytes to reach a trailer.
+    """
+    off = 0
+    while True:
+        if off + 8 > len(buf):
+            return None, False
+        size = int.from_bytes(buf[off : off + 4], "big")
+        box = buf[off + 4 : off + 8]
+        header = 8
+        if size == 1:
+            if off + 16 > len(buf):
+                return None, False
+            size = int.from_bytes(buf[off + 8 : off + 16], "big")
+            header = 16
+        elif size == 0:
+            # "box runs to EOF" - no usable index to bound the head with.
+            return None, True
+        if size < header:
+            return None, True
+        end = off + size
+        if box == b"moov":
+            if end > len(buf):
+                return None, False
+            return end, True
+        if box not in _PROG_HEAD_PRELUDE_BOXES:
+            return None, True
+        if end > len(buf):
+            return None, False
+        off = end
+
+
 def _prog_head_paths(video_id: str, height: int) -> Tuple[Path, Path]:
     base = _prog_head_dir() / f"{video_id}_{height}"
     return base.with_suffix(".bin"), base.with_suffix(".json")
+def _prog_head_index_complete(video_id: str, height: int) -> bool:
+    """True when the cached head carries the verdict on where the index ends.
+
+    A head written before the box walk existed has no ``index_end`` key: it was
+    truncated at a fixed 2 MiB and cannot be told apart from a complete one by
+    size alone. Those heads are re-warmed instead of trusted, which is how the
+    already-cached (and already-truncated) set upgrades itself instead of asking
+    every click to wait for the TTL to expire.
+    """
+    _bin_path, meta_path = _prog_head_paths(video_id, height)
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return "index_end" in meta
+
+
 def _prog_head_lookup(video_id: str, height: int) -> Optional[Tuple[Path, int]]:
     bin_path, meta_path = _prog_head_paths(video_id, height)
     try:
@@ -258,7 +344,9 @@ def kickoff_youtube_prog_head_warm(
     vid = extract_video_id((url or "").strip())
     if not vid:
         return
-    if _prog_head_lookup(vid, prefer_height):
+    if _prog_head_lookup(vid, prefer_height) and _prog_head_index_complete(
+        vid, prefer_height
+    ):
         return
     key = f"proghead:{vid}:{prefer_height}"
     with _YOUTUBE_WARM_LOCK:
@@ -332,9 +420,11 @@ def _youtube_prog_head_warm(
         from curl_cffi import requests as cffi_requests
 
         _prog_head_dir().mkdir(parents=True, exist_ok=True)
+        # Open-ended range: how much of it we keep is decided by the box walk
+        # below, not by a fixed byte count (see _PROG_HEAD_MAX_FILE_BYTES).
         resp = cffi_requests.get(
             prog_url,
-            headers={**mux_hdrs, "Range": f"bytes=0-{_PROG_HEAD_BYTES - 1}"},
+            headers={**mux_hdrs, "Range": "bytes=0-"},
             impersonate="chrome",
             stream=True,
             timeout=(10, 30),
@@ -345,6 +435,13 @@ def _youtube_prog_head_warm(
                 return False
             total = _total_from_content_range(resp.headers.get("Content-Range", "")) or 0
             written = 0
+            # Bytes kept for the box walk. Bounded by the moov end (or by
+            # _PROG_HEAD_BYTES once the walk says the index is a trailer), never
+            # by the whole response: iter_content is drained only as far as the
+            # decision needs.
+            head = bytearray()
+            target: Optional[int] = None
+            decided = False
             stall_deadline = time.monotonic() + _PROG_HEAD_STALL_S
             with open(tmp, "wb") as fh:
                 for chunk in resp.iter_content(chunk_size=262144):
@@ -358,7 +455,22 @@ def _youtube_prog_head_warm(
                         break
                     fh.write(chunk)
                     written += len(chunk)
-                    if written >= _PROG_HEAD_BYTES:
+                    if not decided:
+                        head.extend(chunk)
+                        target, decided = _prog_head_target(bytes(head))
+                        if decided and target is None:
+                            # Index is a trailer: keep the playback head only.
+                            head = bytearray()
+                    if decided:
+                        need = target if target is not None else _PROG_HEAD_BYTES
+                        if written >= need:
+                            break
+                    elif written >= _PROG_HEAD_MAX_FILE_BYTES:
+                        logger.info(
+                            "prog head warm: %s no leading moov in %d bytes — "
+                            "keeping the playback head",
+                            vid, written,
+                        )
                         break
         finally:
             try:
@@ -369,9 +481,22 @@ def _youtube_prog_head_warm(
             tmp.unlink(missing_ok=True)
             return False
         os.replace(tmp, bin_path)
-        meta_path.write_text(json.dumps({"total": total, "ts": time.time()}), encoding="utf-8")
+        meta = {"total": total, "ts": time.time()}
+        if decided:
+            # The verdict, not just the bytes: `index_end` is the byte after the
+            # leading moov (or 0 when the index is a trailer, so the head is the
+            # playback head by design). Its ABSENCE means the walk did not
+            # finish, and _prog_head_index_complete() re-warms those.
+            meta["index_end"] = int(target or 0)
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
         _prog_head_enforce_budget()
-        logger.info("prog head warm: %s h=%d bytes=%d", vid, picked_height or prefer_height, written)
+        logger.info(
+            "prog head warm: %s h=%d bytes=%d%s",
+            vid,
+            picked_height or prefer_height,
+            written,
+            f" (leading moov ends at {target})" if target else " (playback head only)",
+        )
         return True
     except Exception as exc:
         logger.info("prog head warm failed %s: %s", vid, exc)
@@ -426,33 +551,73 @@ def _try_prog_head_proxy(
     def _generate():
         head_end = min(end, head_len - 1)
         remaining = head_end - start + 1
-        with open(bin_path, "rb") as fh:
-            fh.seek(start)
-            while remaining > 0:
-                chunk = fh.read(min(262144, remaining))
-                if not chunk:
-                    break
-                yield chunk
-                remaining -= len(chunk)
-        if end >= head_len:
+        # Measured 2026-10-21 (VOD k3gYX1c0wKI, 8.02 MB leading moov): the cached
+        # head left the disk at 8.0 MB/s, and the FIRST byte past it cost 3.2 s —
+        # a fresh mid-file range against googlevideo. The player had been reading
+        # ahead, so that open landed inside the buffering window as a freeze
+        # right after the cached head. Opening it WHILE the head is streaming
+        # costs nothing on the first byte (a thread, not a wait) and removes the
+        # stall from the splice point.
+        splice_from = head_len if end >= head_len else None
+        holder: dict = {}
+        opener = None
+        cancelled = threading.Event()
+        if splice_from is not None:
+            def _open_splice() -> None:
+                try:
+                    resp = _open_upstream_stream(
+                        session,
+                        session.entry_url,
+                        f"bytes={splice_from}-{'' if end == total - 1 else end}",
+                    )
+                    if cancelled.is_set():
+                        try:
+                            resp.close()
+                        except OSError:
+                            pass
+                        return
+                    holder["resp"] = resp
+                except Exception as exc:  # noqa: BLE001 — surfaced at the splice
+                    holder["error"] = exc
+
+            opener = threading.Thread(
+                target=_open_splice, name="prog-head-splice", daemon=True
+            )
+            opener.start()
+        resp = None
+        try:
+            with open(bin_path, "rb") as fh:
+                fh.seek(start)
+                while remaining > 0:
+                    chunk = fh.read(min(262144, remaining))
+                    if not chunk:
+                        break
+                    yield chunk
+                    remaining -= len(chunk)
+            if splice_from is None:
+                return
             from services.preview.hls import (
                 _UPSTREAM_SEGMENT_DEADLINE_SEC,
                 _iter_upstream_bounded,
             )
 
-            resp = _open_upstream_stream(
-                session,
-                session.entry_url,
-                f"bytes={head_len}-{'' if end == total - 1 else end}",
-            )
-            try:
-                # Wall-clock watchdog — same stall bound as segment fetches.
-                for chunk in _iter_upstream_bounded(
-                    resp, _UPSTREAM_SEGMENT_DEADLINE_SEC, session.entry_url[:80]
-                ):
-                    if chunk:
-                        yield chunk
-            finally:
+            opener.join(timeout=_PROG_HEAD_SPLICE_JOIN_S)
+            resp = holder.get("resp")
+            if resp is None:
+                err = holder.get("error")
+                if err is not None:
+                    raise err
+                raise RuntimeError("preview upstream splice did not open in time")
+            # Wall-clock watchdog — same stall bound as segment fetches.
+            for chunk in _iter_upstream_bounded(
+                resp, _UPSTREAM_SEGMENT_DEADLINE_SEC, session.entry_url[:80]
+            ):
+                if chunk:
+                    yield chunk
+        finally:
+            if opener is not None:
+                cancelled.set()
+            if resp is not None:
                 try:
                     resp.close()
                 except OSError:

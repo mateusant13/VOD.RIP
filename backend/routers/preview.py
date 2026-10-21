@@ -1075,6 +1075,67 @@ async def _preview_apply_prefer_height(session_id: str, prefer_height: Optional[
         pass
 
 
+# A preview body is written in chunks for as long as the person watches. The
+# gate that makes background work yield (services/user_activity) expires after
+# QUIET_SEC (8 s), so ONE stamp at request entry covers only the first 8 s of a
+# preview that runs for minutes - after that every warm wave, the archive
+# scheduler and the transcript workers resume behind the very bytes the owner is
+# waiting on. Stamping while bytes actually move keeps the yield for exactly as
+# long as the browser is pulling, and a paused or closed preview stops asking,
+# so the archive resumes on its own within QUIET_SEC.
+_WATCH_STAMP_SEC = 1.0
+
+
+def _watching_stream(gen):
+    """Wrap a preview body iterator so each chunk re-stamps user activity.
+
+    Accepts what the call sites already pass - the generator OBJECT returned by
+    ``open_*_proxy`` - and returns an object of the same kind, so a sync body
+    stays on Starlette's threadpool path and an async body stays on the loop.
+    """
+    from services.user_activity import mark_user_activity
+
+    if hasattr(gen, "__aiter__"):
+
+        async def _aiter():
+            last = time.monotonic()
+            try:
+                async for chunk in gen:
+                    now = time.monotonic()
+                    if now - last >= _WATCH_STAMP_SEC:
+                        mark_user_activity()
+                        last = now
+                    yield chunk
+            finally:
+                aclose = getattr(gen, "aclose", None)
+                if aclose is not None:
+                    try:
+                        await aclose()
+                    except Exception:  # noqa: BLE001 - close must never raise
+                        pass
+
+        return _aiter()
+
+    def _iter():
+        last = time.monotonic()
+        try:
+            for chunk in gen:
+                now = time.monotonic()
+                if now - last >= _WATCH_STAMP_SEC:
+                    mark_user_activity()
+                    last = now
+                yield chunk
+        finally:
+            close = getattr(gen, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - close must never raise
+                    pass
+
+    return _iter()
+
+
 async def _preview_master_response(
     session_id: str,
     range_header: Optional[str],
@@ -1102,7 +1163,7 @@ async def _preview_master_response(
         if ctype and ctype != "application/octet-stream":
             response_headers.setdefault("Content-Type", ctype)
         return StreamingResponse(
-            generate(),
+            _watching_stream(generate()),
             media_type=ctype or "application/octet-stream",
             status_code=status,
             headers=response_headers,
@@ -1171,6 +1232,12 @@ async def preview_hls_master(session_id: str, request: Request):
 @router.get("/api/preview/hls/{session_id}/stream.mp4")
 async def preview_stream_mp4(session_id: str, request: Request):
     """Progressive MP4 proxy — streams googlevideo/CDN with forwarded Range headers."""
+    # A progressive session has no master playlist to stamp the click (that route
+    # answers 409 for it), so this IS the request that says "a person is
+    # watching" - and _watching_stream keeps saying it while the body moves.
+    from services.user_activity import mark_user_activity
+
+    mark_user_activity()
     return await _preview_master_response(
         session_id,
         request.headers.get("range"),
@@ -1181,6 +1248,13 @@ async def preview_stream_mp4(session_id: str, request: Request):
 
 @router.get("/api/preview/hls/{session_id}/resource")
 async def preview_hls_resource(session_id: str, request: Request, id: Optional[str] = None):
+    # HLS playback is a stream of these: manifest, then one per segment. The
+    # master is fetched once, so without this stamp the app stops counting the
+    # preview as "in use" 8 s in (services/user_activity.QUIET_SEC) and every
+    # background chokepoint resumes behind the segment the player is waiting on.
+    from services.user_activity import mark_user_activity
+
+    mark_user_activity()
     range_header = request.headers.get("range")
     loop = asyncio.get_running_loop()
     try:
@@ -1202,7 +1276,7 @@ async def preview_hls_resource(session_id: str, request: Request, id: Optional[s
             if ctype and ctype != "application/octet-stream":
                 response_headers.setdefault("Content-Type", ctype)
             return StreamingResponse(
-                generate(),
+                _watching_stream(generate()),
                 media_type=ctype or "application/octet-stream",
                 status_code=status,
                 headers=response_headers,
@@ -1218,7 +1292,7 @@ async def preview_hls_resource(session_id: str, request: Request, id: Optional[s
             if ctype and ctype != "application/octet-stream":
                 response_headers.setdefault("Content-Type", ctype)
             return StreamingResponse(
-                generate(),
+                _watching_stream(generate()),
                 media_type=ctype or "application/octet-stream",
                 status_code=status,
                 headers=response_headers,
@@ -1239,7 +1313,7 @@ async def preview_hls_resource(session_id: str, request: Request, id: Optional[s
             if ctype and ctype != "application/octet-stream":
                 response_headers.setdefault("Content-Type", ctype)
             return StreamingResponse(
-                generate(),
+                _watching_stream(generate()),
                 media_type=ctype or "application/octet-stream",
                 status_code=status,
                 headers=response_headers,

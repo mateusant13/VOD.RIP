@@ -47,6 +47,42 @@ def main() -> int:
     assert "already running" in out, f"missing first-wins message:\n{out}"
     print(f"OK: second run.py exited 0 ({proc.returncode}) with first-wins message")
 
+    # 2b. The dev-all spawn path sets VODRIP_SKIP_PORT_RELEASE=1. That variable
+    # means "do not TAKE the port from anyone" - it must never mean "do not
+    # ASK". Measured 2026-10-21 (tmp/vodrip-devall-api.log) a spawn that skipped
+    # the guard ran the whole startup first - 39-channel live warm, YouTube sync
+    # warm, detached daemons, an archive chat watchdog - and only then lost the
+    # bind and exited. Every duplicate multiplied the warm storm that was
+    # starving the API it lost to.
+    t = time.monotonic()
+    proc2 = subprocess.run(
+        [sys.executable, "run.py"],
+        cwd=BACKEND,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "VODRIP_SKIP_PORT_RELEASE": "1"},
+    )
+    elapsed2 = time.monotonic() - t
+    out2 = proc2.stdout + proc2.stderr
+    assert proc2.returncode == 0, f"skip-release instance exit={proc2.returncode}\n{out2}"
+    assert "already running" in out2, (
+        "with VODRIP_SKIP_PORT_RELEASE=1 a duplicate spawn must STILL ask the "
+        f"first-wins question:\n{out2}"
+    )
+    assert "Kick & Twitch Downloader" not in out2, (
+        "the duplicate ran the startup banner - it booted the app before "
+        f"discovering the port was taken:\n{out2}"
+    )
+    assert "STARTUP_SYNC_WARM" not in out2, (
+        f"the duplicate ran the startup warm wave:\n{out2}"
+    )
+    assert elapsed2 < 20.0, f"duplicate spawn took {elapsed2:.1f}s to stand down"
+    print(
+        f"OK: duplicate spawn with VODRIP_SKIP_PORT_RELEASE=1 stood down in "
+        f"{elapsed2:.2f}s without booting"
+    )
+
     # 3. The original API survived.
     assert vodrip_api_healthy(PORT), "API was killed by the second instance"
     print(f"OK: API on :{PORT} still alive after second instance ran")

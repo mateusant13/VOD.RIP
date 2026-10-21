@@ -440,7 +440,7 @@ def release_api_port(port: int, *, skip_pid: Optional[int] = None, timeout: floa
         _logger.error("Port %s still busy after shutdown attempt: %s", port, still)
 
 
-def guard_api_port(port: int) -> bool:
+def guard_api_port(port: int, *, timeout: float = 12.0) -> bool:
     """First-wins API port guard — returns True when the caller should exit 0.
 
     A healthy VOD.RIP API on *port* belongs to another supervisor (dev
@@ -452,11 +452,16 @@ def guard_api_port(port: int) -> bool:
     Honors ``VODRIP_TAKE_PORT=1`` — releases the port instead (forced
     takeover, same semantics as the old inline check in run.py). Never
     touches unrelated listeners.
+
+    *timeout* bounds the wait for a listener that exists but is not answering
+    yet (``vodrip_api_healthy``). Callers that only need a fast pre-flight
+    answer pass a short one; a silent port then reads as "boot anyway", which
+    is the correct move for a starting or dying instance.
     """
     if os.environ.get("VODRIP_TAKE_PORT", "").strip() == "1":
         release_api_port(port, skip_pid=os.getpid())
         return False
-    if vodrip_api_healthy(port):
+    if vodrip_api_healthy(port, timeout=timeout):
         print(
             f"VOD.RIP API already running on :{port} — exiting "
             "(set VODRIP_TAKE_PORT=1 to force takeover)"

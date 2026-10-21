@@ -87,7 +87,7 @@ def test_pick_platform_prefers_twitch_then_kick_then_youtube():
     assert instant_preview.pick_platform(_channel()) is None
 
 
-def test_pass_requests_first_six_seconds_and_writes_files(_previews, monkeypatch):
+def test_pass_requests_first_seconds_and_writes_ranked_files(_previews, monkeypatch):
     calls = []
 
     def _dl(url, output_path, start_sec, end_sec):
@@ -95,22 +95,121 @@ def test_pass_requests_first_six_seconds_and_writes_files(_previews, monkeypatch
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(_MP4_MAGIC + b"\x00" * 512)
 
-    monkeypatch.setattr(instant_preview, "_fetch_latest_vod", lambda ch, p: _twitch_vod())
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [_twitch_vod()])
     monkeypatch.setattr(instant_preview, "_download_range", _dl)
 
     instant_preview.run_pass([_channel(twitch="t1", kick="k1")])
 
-    # Twitch wins over Kick, and only the first 6s are requested.
-    assert calls == [("https://www.twitch.tv/videos/1234567890", 0.0, 6.0)]
-    assert (_previews / "ch1.mp4").is_file()
-    sidecar = json.loads((_previews / "ch1.json").read_text("utf-8"))
+    # Twitch wins over Kick, and only the first PREVIEW_DURATION_SEC are requested.
+    assert calls == [(
+        "https://www.twitch.tv/videos/1234567890",
+        0.0,
+        instant_preview.PREVIEW_DURATION_SEC,
+    )]
+    # Ranked stem: channel__platform__vod, so a channel can hold all 8 clips.
+    mp4 = _previews / "ch1__twitch__1234567890.mp4"
+    sidecar_path = _previews / "ch1__twitch__1234567890.json"
+    assert mp4.is_file()
+    sidecar = json.loads(sidecar_path.read_text("utf-8"))
+    assert sidecar["channel_id"] == "ch1"
+    assert sidecar["rank"] == 0
     assert sidecar["platform"] == "twitch"
     assert sidecar["title"] == "Latest Stream"
     assert sidecar["vod_url"] == "https://www.twitch.tv/videos/1234567890"
     assert sidecar["vod_id"] == "1234567890"
     assert sidecar["video_id"] is None
-    assert sidecar["duration_sec"] == 6.0
+    assert sidecar["duration_sec"] == instant_preview.PREVIEW_DURATION_SEC
+    assert sidecar["aliases"] == []
     assert "generated_at" in sidecar
+
+
+def test_pass_caches_the_first_eight_videos_per_platform(_previews, monkeypatch):
+    """Owner contract: PREVIEW_VODS_PER_PLATFORM videos of EACH platform —
+    not one video, not one platform."""
+
+    def _rows(channel, platform, limit=8):
+        return [{
+            "platform": platform,
+            "title": f"vod {i}",
+            "vod_url": f"https://www.twitch.tv/videos/{1000 + i}",
+            "vod_id": str(1000 + i),
+            "video_id": None,
+            "duration_sec": 3600,
+            "created_at": f"2026-10-{20 - i:02d}T10:00:00Z",
+        } for i in range(limit)]
+
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", _rows)
+    monkeypatch.setattr(instant_preview, "_download_range", _fake_download({}))
+
+    instant_preview.run_pass([_channel(twitch="t1")])
+
+    clips = sorted(p.name for p in _previews.glob("*.mp4"))
+    assert len(clips) == instant_preview.PREVIEW_VODS_PER_PLATFORM == 8
+    ranks = sorted(
+        json.loads((_previews / Path(c).with_suffix(".json").name).read_text("utf-8"))["rank"]
+        for c in clips
+    )
+    assert ranks == list(range(8))
+
+
+def test_pass_folds_a_simulcast_into_one_download_with_aliases(_previews, monkeypatch):
+    """The same stream on Twitch and Kick costs ONE clip: downloaded from
+    Twitch (easiest extractor) and the Kick copy is kept as an alias, so a Kick
+    click still finds the Twitch clip."""
+    twitch = {
+        "platform": "twitch", "title": "Ranked grind", "vod_url": "https://www.twitch.tv/videos/555",
+        "vod_id": "555", "video_id": None, "duration_sec": 7200,
+        "created_at": "2026-10-20T10:00:00Z",
+    }
+    kick = {
+        "platform": "kick", "title": "ranked GRIND!", "vod_url": "https://kick.com/x/videos/k-1",
+        "vod_id": "k-1", "video_id": None, "duration_sec": 7205,
+        "created_at": "2026-10-20T10:03:00Z",
+    }
+
+    def _rows(channel, platform, limit=8):
+        return [twitch] if platform == "twitch" else ([kick] if platform == "kick" else [])
+
+    downloads = []
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", _rows)
+    monkeypatch.setattr(
+        instant_preview, "_download_range",
+        lambda url, out, s, e: (downloads.append(url), _fake_download({})(url, out, s, e)),
+    )
+
+    instant_preview.run_pass([_channel(twitch="t1", kick="k1")])
+
+    assert downloads == ["https://www.twitch.tv/videos/555"]
+    sidecar = json.loads((_previews / "ch1__twitch__555.json").read_text("utf-8"))
+    assert sidecar["platform"] == "twitch"
+    assert [a["vod_url"] for a in sidecar["aliases"]] == ["https://kick.com/x/videos/k-1"]
+    assert [a["vod_id"] for a in sidecar["aliases"]] == ["k-1"]
+
+
+def test_pass_fills_rank_zero_for_every_channel_before_rank_one(_previews, monkeypatch):
+    """One channel with slow deep extracts must not starve the other channels'
+    top clip: the pass fills rank by rank."""
+    order: list[str] = []
+
+    def _rows(channel, platform, limit=8):
+        return [{
+            "platform": platform, "title": f"{channel['id']} vod {i}",
+            "vod_url": f"https://www.twitch.tv/videos/{channel['id']}-{i}",
+            "vod_id": f"{channel['id']}-{i}", "video_id": None,
+            "duration_sec": 600, "created_at": f"2026-10-{20 - i:02d}T00:00:00Z",
+        } for i in range(3)]
+
+    def _dl(url, output_path, start_sec, end_sec):
+        order.append(url.rsplit("/", 1)[-1])
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(_MP4_MAGIC)
+
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", _rows)
+    monkeypatch.setattr(instant_preview, "_download_range", _dl)
+
+    instant_preview.run_pass([_channel("a", twitch="t1"), _channel("b", twitch="t2")])
+
+    assert order == ["a-0", "b-0", "a-1", "b-1", "a-2", "b-2"]
 
 
 def test_pass_skips_unchanged_vod(_previews, monkeypatch):
@@ -121,7 +220,7 @@ def test_pass_skips_unchanged_vod(_previews, monkeypatch):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(_MP4_MAGIC + b"\x00" * 256)
 
-    monkeypatch.setattr(instant_preview, "_fetch_latest_vod", lambda ch, p: _twitch_vod())
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [_twitch_vod()])
     monkeypatch.setattr(instant_preview, "_download_range", _dl)
 
     instant_preview.run_pass([_channel(twitch="t1")])
@@ -129,11 +228,99 @@ def test_pass_skips_unchanged_vod(_previews, monkeypatch):
     assert len(downloads) == 1, "same VOD must not re-download on the next pass"
 
 
+def test_pass_drops_the_legacy_pair_only_when_a_ranked_clip_covers_it(_previews, monkeypatch):
+    """The legacy <channel>.mp4 pair is retired once a ranked clip carries the
+    same VOD — and kept when it does not (it may still be the rank-0 clip)."""
+    _previews.mkdir(parents=True, exist_ok=True)
+    (_previews / "ch1.mp4").write_bytes(_MP4_MAGIC)
+    (_previews / "ch1.json").write_text(json.dumps({
+        "platform": "twitch", "vod_url": "https://www.twitch.tv/videos/1234567890",
+        "vod_id": "1234567890", "video_id": None,
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [_twitch_vod()])
+    monkeypatch.setattr(instant_preview, "_download_range", _fake_download({}))
+
+    instant_preview.run_pass([_channel(twitch="t1")])
+
+    # The legacy id matched rank 0, so rank 0 was skipped and the legacy pair
+    # still covers it — nothing was re-downloaded and nothing was lost.
+    assert (_previews / "ch1.mp4").is_file()
+    assert not (_previews / "ch1__twitch__1234567890.mp4").exists()
+
+
+def test_a_youtube_clip_also_warms_the_container_head_for_the_player(_previews, monkeypatch):
+    """The 4 s clip covers the click; it does NOT cover `loadedmetadata`.
+
+    Measured 2026-10-21 (VOD k3gYX1c0wKI): the player could not start until it
+    had the leading `moov`, 8.02 MB in, which cost 8.0 s through the app's own
+    proxy. Warming the head for the VOD we just cached is what turns that into a
+    local read — so the kickoff must fire for YouTube clips only (Twitch/Kick
+    play HLS and have no use for it).
+    """
+    warmed = []
+    monkeypatch.setattr(instant_preview, "_download_range", _fake_download({}))
+    monkeypatch.setattr(
+        instant_preview, "_kick_prog_head_warm", lambda url: warmed.append(url)
+    )
+
+    youtube_vod = {
+        "platform": "youtube", "title": "Latest Stream",
+        "vod_url": "https://www.youtube.com/watch?v=k3gYX1c0wKI",
+        "vod_id": "k3gYX1c0wKI", "video_id": "k3gYX1c0wKI", "duration_sec": 3600,
+    }
+    monkeypatch.setattr(
+        instant_preview, "_fetch_recent_vods",
+        lambda ch, p, limit=8: [youtube_vod] if p == "youtube" else [],
+    )
+
+    instant_preview.run_pass([_channel(youtube="yt1")])
+
+    assert warmed == ["https://www.youtube.com/watch?v=k3gYX1c0wKI"]
+    assert (_previews / "ch1__youtube__k3gYX1c0wKI.mp4").is_file()
+
+
+def test_a_twitch_clip_does_not_warm_a_container_head(_previews, monkeypatch):
+    warmed = []
+    monkeypatch.setattr(instant_preview, "_download_range", _fake_download({}))
+    monkeypatch.setattr(
+        instant_preview, "_kick_prog_head_warm", lambda url: warmed.append(url)
+    )
+    monkeypatch.setattr(
+        instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [_twitch_vod()]
+    )
+
+    instant_preview.run_pass([_channel(twitch="t1")])
+
+    assert warmed == []
+
+
+def test_pass_keeps_the_legacy_pair_when_it_covers_a_different_vod(_previews, monkeypatch):
+    _previews.mkdir(parents=True, exist_ok=True)
+    (_previews / "ch1.mp4").write_bytes(_MP4_MAGIC)
+    (_previews / "ch1.json").write_text(json.dumps({
+        "platform": "twitch", "vod_url": "https://www.twitch.tv/videos/999999",
+        "vod_id": "999999", "video_id": None,
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [_twitch_vod()])
+    monkeypatch.setattr(instant_preview, "_download_range", _fake_download({}))
+
+    instant_preview.run_pass([_channel(twitch="t1")])
+
+    assert (_previews / "ch1.mp4").is_file(), "the legacy clip is a distinct VOD — keep it"
+    assert (_previews / "ch1__twitch__1234567890.mp4").is_file()
+
+
 def test_pass_failure_skips_channel_and_continues(_previews, monkeypatch):
-    def _fetch(channel, platform):
+    def _fetch(channel, platform, limit=8):
         if channel["id"] == "bad":
             raise RuntimeError("GQL 429")
-        return _twitch_vod(vid="999", title="ok")
+        return [{
+            "platform": platform, "title": "ok", "vod_url": "https://www.twitch.tv/videos/999",
+            "vod_id": "999", "video_id": None, "duration_sec": 600,
+            "created_at": None,
+        }]
 
     downloads = []
 
@@ -142,69 +329,145 @@ def test_pass_failure_skips_channel_and_continues(_previews, monkeypatch):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(_MP4_MAGIC + b"\x00" * 128)
 
-    monkeypatch.setattr(instant_preview, "_fetch_latest_vod", _fetch)
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", _fetch)
     monkeypatch.setattr(instant_preview, "_download_range", _dl)
 
     instant_preview.run_pass([_channel("bad", twitch="t1"), _channel("good", twitch="t2")])
 
     assert downloads == ["https://www.twitch.tv/videos/999"]
-    assert not (_previews / "bad.mp4").exists(), "failed channel must be skipped silently"
-    assert (_previews / "good.mp4").exists()
+    assert not (_previews / "bad__twitch__999.mp4").exists(), "failed channel must be skipped silently"
+    assert (_previews / "good__twitch__999.mp4").exists()
 
 
-def test_pass_download_failure_removes_stale_sidecar(_previews, monkeypatch):
-    # A preview exists; the refresh for the SAME channel fails mid-download —
-    # the stale sidecar must not keep advertising a media_url that 404s.
-    (_previews).mkdir(parents=True, exist_ok=True)
-    (_previews / "ch1.mp4").write_bytes(_MP4_MAGIC)
-    (_previews / "ch1.json").write_text(json.dumps({"platform": "twitch"}), encoding="utf-8")
-
-    monkeypatch.setattr(instant_preview, "_fetch_latest_vod", lambda ch, p: _twitch_vod())
+def test_pass_download_failure_leaves_no_sidecar(_previews, monkeypatch):
+    # A failed download must not keep a sidecar advertising a media_url that 404s.
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [_twitch_vod()])
 
     def _fail(url, output_path, start_sec, end_sec):
         raise RuntimeError("ffmpeg failed")
 
     monkeypatch.setattr(instant_preview, "_download_range", _fail)
     instant_preview.run_pass([_channel(twitch="t1")])  # must not raise
-    assert not (_previews / "ch1.json").exists()
+    assert not list(_previews.glob("*.json"))
 
 
 def test_pass_respects_youtube_gate(_previews, monkeypatch):
     yt_hits = []
 
-    def _fetch(channel, platform):
+    def _fetch(channel, platform, limit=8):
         yt_hits.append(platform)
-        return {
+        return [{
             "platform": "youtube", "title": "stream", "vod_url": "https://www.youtube.com/watch?v=ABCDEFGHIJK",
             "vod_id": None, "video_id": "ABCDEFGHIJK", "duration_sec": 7200,
-        }
+            "created_at": None,
+        }]
 
-    monkeypatch.setattr(instant_preview, "_fetch_latest_vod", _fetch)
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", _fetch)
     monkeypatch.setattr(instant_preview, "_download_range", _fake_download({}))
 
     yt_gate.note_youtube_gate("test arm", freeze_sec=60)
     try:
         instant_preview.run_pass([_channel(youtube="y1")])
         assert yt_hits == [], "YouTube must not be hit while the bot-gate freeze is active"
-        assert not (_previews / "ch1.mp4").exists()
+        assert not list(_previews.glob("*.mp4"))
     finally:
         yt_gate.clear_youtube_gate()
 
 
 def test_pass_skips_channel_without_any_slug(_previews, monkeypatch):
     hits = []
-    monkeypatch.setattr(instant_preview, "_fetch_latest_vod", lambda ch, p: hits.append(p))
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: hits.append(p))
     instant_preview.run_pass([_channel(), _channel(twitch="t1")])
     assert hits == ["twitch"], "no platform fetch may happen for a slug-less channel"
 
 
-def test_remove_channel_previews_deletes_files(_previews):
-    (_previews).mkdir(parents=True, exist_ok=True)
+def test_pass_yields_while_the_owner_is_using_the_app(_previews, monkeypatch):
+    """The fill is hours of background downloads; it must stand down for a
+    click and resume on the next pass."""
+    downloads = []
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [_twitch_vod()])
+    monkeypatch.setattr(instant_preview, "_download_range", lambda *a: downloads.append(a))
+    monkeypatch.setattr(instant_preview, "_user_busy", lambda *a, **k: True)
+
+    instant_preview.run_pass([_channel(twitch="t1")])
+
+    assert downloads == []
+
+
+def test_pass_budget_bounds_the_work(_previews, monkeypatch):
+    def _rows(channel, platform, limit=8):
+        return [{
+            "platform": platform, "title": f"vod {i}",
+            "vod_url": f"https://www.twitch.tv/videos/{i}", "vod_id": str(i),
+            "video_id": None, "duration_sec": 600, "created_at": None,
+        } for i in range(5)]
+
+    downloads = []
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", _rows)
+    monkeypatch.setattr(
+        instant_preview, "_download_range",
+        lambda url, out, s, e: (downloads.append(url), _fake_download({})(url, out, s, e)),
+    )
+    monkeypatch.setattr(instant_preview, "PREVIEW_DOWNLOADS_PER_PASS", 2)
+
+    instant_preview.run_pass([_channel(twitch="t1")])
+
+    assert len(downloads) == 2
+
+
+def test_existing_alias_prevents_re_download_when_the_platform_flips(_previews, monkeypatch):
+    """Pass 1 caches the Twitch copy (Kick folded as an alias). Pass 2 sees only
+    the Kick list (Twitch failed) — the same stream must NOT be downloaded again
+    from Kick."""
+    twitch = {
+        "platform": "twitch", "title": "Ranked grind", "vod_url": "https://www.twitch.tv/videos/555",
+        "vod_id": "555", "video_id": None, "duration_sec": 7200,
+        "created_at": "2026-10-20T10:00:00Z",
+    }
+    kick = {
+        "platform": "kick", "title": "Ranked grind", "vod_url": "https://kick.com/x/videos/k-1",
+        "vod_id": "k-1", "video_id": None, "duration_sec": 7200,
+        "created_at": "2026-10-20T10:00:30Z",
+    }
+    downloads = []
+    monkeypatch.setattr(instant_preview, "_download_range",
+                        lambda url, out, s, e: (downloads.append(url), _fake_download({})(url, out, s, e)))
+
+    monkeypatch.setattr(
+        instant_preview, "_fetch_recent_vods",
+        lambda ch, p, limit=8: ([twitch] if p == "twitch" else [kick]),
+    )
+    instant_preview.run_pass([_channel(twitch="t1", kick="k1")])
+    assert downloads == ["https://www.twitch.tv/videos/555"]
+
+    # Twitch listing fails on the second pass; only Kick answers.
+    def _kick_only(ch, p, limit=8):
+        if p == "twitch":
+            raise RuntimeError("GQL 429")
+        return [kick]
+
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", _kick_only)
+    instant_preview.run_pass([_channel(twitch="t1", kick="k1")])
+    assert downloads == ["https://www.twitch.tv/videos/555"], "alias must not be re-downloaded"
+
+
+def test_remove_channel_previews_deletes_every_clip_of_the_channel(_previews, monkeypatch):
+    _previews.mkdir(parents=True, exist_ok=True)
+    for stem in ("ch1__twitch__1", "ch1__kick__2", "ch10__twitch__3"):
+        (_previews / f"{stem}.mp4").write_bytes(_MP4_MAGIC)
+        (_previews / f"{stem}.json").write_text(
+            json.dumps({"channel_id": stem.split("__")[0]}), encoding="utf-8"
+        )
     (_previews / "ch1.mp4").write_bytes(_MP4_MAGIC)
     (_previews / "ch1.json").write_text("{}", encoding="utf-8")
+
     instant_preview.remove_channel_previews("ch1")
+
+    assert not (_previews / "ch1__twitch__1.mp4").exists()
+    assert not (_previews / "ch1__kick__2.mp4").exists()
     assert not (_previews / "ch1.mp4").exists()
-    assert not (_previews / "ch1.json").exists()
+    # A different channel whose id shares the prefix is untouched.
+    assert (_previews / "ch10__twitch__3.mp4").is_file()
     instant_preview.remove_channel_previews("")  # no-op, never raises
 
 
@@ -242,6 +505,9 @@ async def test_previews_status_shape_and_media_range(_previews):
     assert len(previews) == 1
     p = previews[0]
     assert p["channel_id"] == "ch1"
+    assert p["clip_id"] == "ch1"
+    assert p["rank"] == 0
+    assert p["aliases"] == []
     assert p["platform"] == "kick"
     assert p["title"] == "VOD da semana"
     assert p["vod_url"] == "https://kick.com/gaveta/videos/11111111-2222-3333-4444-555555555555"
