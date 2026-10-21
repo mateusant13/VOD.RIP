@@ -6,6 +6,12 @@ import http from "node:http";
 import net from "node:net";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import path from "node:path";
+import {
+  createBoundedLogWriter,
+  tailLogFile,
+  terminateActiveChildren,
+  trackActiveChild,
+} from "./devall_resources.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pyDir = path.join(root, "backend");
@@ -45,7 +51,7 @@ if (!("VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER" in process.env)) {
   process.env.VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER = "1";
 }
 
-const children = [];
+const activeChildren = new Set();
 let apiProcess = null; // current API child — health monitor + graceful exit target
 let apiSpec = null; // last API launch spec — hot-reload respawn source
 let reloading = false; // hot reload in flight: exit handler delegates to reloadApi
@@ -348,18 +354,6 @@ function devAllStartupWaitMs(lock) {
   return Math.max(15000, 120000 - Math.max(0, Date.now() - startedAt));
 }
 
-function truncateIfLarge(filePath) {
-  try {
-    const stat = fs.statSync(filePath);
-    if (stat.size > 10 * 1024 * 1024) {
-      // ponytail: overwrite truncates; no fd juggling needed
-      fs.writeFileSync(filePath, "");
-    }
-  } catch {
-    // file missing or can't stat — first-run is fine
-  }
-}
-
 // --- single-instance lock + attach mode ------------------------------------
 // A second `npm run dev` must NOT kill the running dev-all (its
 // ensurePortFree would taskkill the live API, the old supervisor counts that
@@ -411,33 +405,8 @@ function removeLock() {
 }
 
 async function tailLog(name) {
-  // Poll the owner's log file from the end and print new lines verbatim
-  // (the lines already carry `ISO [api|web] ` tags from attachChildLogger).
   const p = path.join(root, "tmp", `vodrip-devall-${name}.log`);
-  let pos = 0;
-  try {
-    pos = fs.statSync(p).size;
-  } catch {
-    /* file not created yet — start from 0 */
-  }
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
-    await sleep(400);
-    try {
-      const size = fs.statSync(p).size;
-      if (size < pos) pos = 0; // truncated by --kill-logs or rotation
-      if (size > pos) {
-        const fd = fs.openSync(p, "r");
-        const buf = Buffer.alloc(size - pos);
-        fs.readSync(fd, buf, 0, buf.length, pos);
-        fs.closeSync(fd);
-        pos = size;
-        process.stdout.write(buf.toString("utf8"));
-      }
-    } catch {
-      /* file vanished — keep polling */
-    }
-  }
+  await tailLogFile(p);
 }
 
 async function attachToDevAll(lock) {
@@ -507,8 +476,12 @@ function attachChildLogger(label, child) {
     // fall back to terminal-only
   }
   const logPath = path.join(logDir, `vodrip-devall-${label}.log`);
-  truncateIfLarge(logPath);
-  const stream = fs.createWriteStream(logPath, { flags: "a" });
+  let log = null;
+  try {
+    log = createBoundedLogWriter(logPath);
+  } catch (err) {
+    console.error(`[dev] could not open ${label} log: ${err.message}`);
+  }
 
   const tag = () => {
     const ts = new Date().toISOString().replace(/Z$/, ""); // YYYY-MM-DDTHH:MM:SS.fff
@@ -516,13 +489,42 @@ function attachChildLogger(label, child) {
   };
 
   const fwd = (source, dest) => {
+    let sourceClosed = false;
+    let pendingDrain = null;
+    const cleanup = () => {
+      sourceClosed = true;
+      if (pendingDrain) {
+        dest.removeListener("drain", pendingDrain);
+        pendingDrain = null;
+      }
+      dest.removeListener("close", cleanup);
+    };
+    source.once("close", cleanup);
+    source.once("end", cleanup);
+    dest.once("close", cleanup);
+    child.once("close", cleanup);
     source.on("data", (data) => {
       const lines = data.toString().split(/\r?\n/);
+      let blocked = false;
       for (const line of lines) {
         if (!line) continue;
         const t = tag();
-        stream.write(t + line + "\n");
-        dest.write(line + "\n");
+        try {
+          log?.write(t + line + "\n");
+        } catch (err) {
+          try { log?.close(); } catch { /* disk may already be unavailable */ }
+          log = null;
+          console.error(`[dev] could not write ${label} log: ${err.message}`);
+        }
+        if (!dest.write(line + "\n")) blocked = true;
+      }
+      if (blocked && !sourceClosed && !pendingDrain) {
+        source.pause();
+        pendingDrain = () => {
+          pendingDrain = null;
+          if (!sourceClosed) source.resume();
+        };
+        dest.once("drain", pendingDrain);
       }
     });
   };
@@ -531,7 +533,8 @@ function attachChildLogger(label, child) {
   fwd(child.stderr, process.stderr);
 
   child.on("close", () => {
-    stream.end();
+    try { log?.close(); } catch { /* already closed */ }
+    log = null;
   });
 }
 
@@ -693,6 +696,7 @@ function start(label, command, args, cwd, extraEnv = {}) {
     shell: false,
     env: { ...process.env, PORT: String(apiPort), ...extraEnv },
   });
+  trackActiveChild(activeChildren, child);
   if (!disableLog) {
     attachChildLogger(label, child);
   }
@@ -731,7 +735,15 @@ function start(label, command, args, cwd, extraEnv = {}) {
       }
     }
   });
-  children.push(child);
+  child.on("error", (err) => {
+    console.error(`[${label}] failed to spawn: ${err.message}`);
+    if (shuttingDown) return;
+    if (label === "api") {
+      scheduleApiRestart(`spawn failed (${err.code || err.message})`);
+    } else {
+      shutdown(1);
+    }
+  });
   return child;
 }
 
@@ -761,20 +773,16 @@ async function shutdown(code = 0) {
       }
     }
   }
-  for (const child of children) {
-    try {
-      if (process.platform === "win32") {
-        spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-      } else {
-        child.kill("SIGTERM");
-      }
-    } catch {
-      /* ignore */
+  terminateActiveChildren(activeChildren, (child) => {
+    if (process.platform === "win32") {
+      spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } else {
+      child.kill("SIGTERM");
     }
-  }
+  });
   if (ownsLock) removeLock();
   setTimeout(() => process.exit(code), 300);
 }
