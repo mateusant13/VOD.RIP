@@ -30,6 +30,10 @@ function stubFetch(cookieStatus?: object) {
       let body: unknown;
       if (url.includes("/api/settings/recommended")) {
         body = { download_threads: 10, max_cache_mb: 1000 };
+      } else if (url === "/api/entities") {
+        body = { entities: [], cursor: 0, auto_channels: 0 };
+      } else if (url.startsWith("/api/entities/hits?")) {
+        body = { hits: [] };
       } else if (url.includes("/api/disks")) {
         body = {
           drives: [
@@ -190,6 +194,17 @@ describe("SettingsTab", () => {
     await waitFor(() =>
       expect(screen.queryByText(/unsaved changes/)).not.toBeInTheDocument()
     );
+  });
+
+  it("tracks the entity watcher setting in the unsaved-changes chip", async () => {
+    stubFetch();
+    render(<Harness />);
+    expandCard("Saved words");
+    const toggle = await screen.findByLabelText("entity watch enabled");
+    expect(screen.queryByText(/unsaved changes/)).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText(/unsaved changes/)).toBeInTheDocument();
   });
 
   it("steppers emit clamped values via setSettings", () => {

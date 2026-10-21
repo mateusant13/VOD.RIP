@@ -1,12 +1,13 @@
 import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useState } from 'react';
 import {
-  Activity, AlertTriangle, CheckCircle2, ChevronDown, FolderOpen, HardDrive, Languages, Loader2, Mic, Puzzle, RefreshCw, Settings2, ShieldCheck, Sparkles, StopCircle,
+  Activity, AlertTriangle, CheckCircle2, ChevronDown, Eye, FolderOpen, HardDrive, Languages, Loader2, Mic, Puzzle, RefreshCw, Settings2, ShieldCheck, Sparkles, StopCircle,
   type LucideIcon,
 } from 'lucide-react';
 import FieldCaption from './FieldCaption';
 import InfoHint from './InfoHint';
 import CookieBridgeSection, { type BridgeStatus } from './CookieBridgeSection';
 import DiskSection from './DiskSection';
+import EntityWatchSection from './EntityWatchSection';
 import RateGovernorSection from './RateGovernorSection';
 import TranscriptionSection from './TranscriptionSection';
 import NumberField from './NumberField';
@@ -44,6 +45,7 @@ const SETTING_KEYS = [
   'asr_language',
   'cache_dir', 'data_dir',
   'auto_install_extension',
+  'entity_watch_enabled',
   'experimental_ai_enabled',
 ] as const;
 const settingsSignature = (s: AppSettings) =>
@@ -482,6 +484,18 @@ export default function SettingsTab({
         onToggle={() => toggleCard('rate')}
       >
         <RateGovernorSection />
+      </SettingsCard>
+
+      <SettingsCard
+        icon={Eye}
+        title={t('Saved words')}
+        open={!!openCards.entities}
+        onToggle={() => toggleCard('entities')}
+      >
+        <EntityWatchSection
+          enabled={settings.entity_watch_enabled !== false}
+          onEnabledChange={(enabled) => setSettings((prev) => ({ ...prev, entity_watch_enabled: enabled }))}
+        />
       </SettingsCard>
 
 

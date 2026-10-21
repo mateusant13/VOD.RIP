@@ -108,8 +108,8 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   throw new Error(isTimeout ? TIMEOUT_HINT : BACKEND_HINT);
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const res = await apiFetch(path);
+export async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await apiFetch(path, init);
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
@@ -139,11 +139,29 @@ export async function apiPost<T>(path: string, body: unknown, init?: RequestInit
   });
 }
 
-export async function apiDelete<T = void>(path: string, body?: unknown): Promise<T> {
+export async function apiPut<T>(path: string, body: unknown, init?: RequestInit): Promise<T> {
+  const res = await apiFetch(path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    ...init,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
+    throw new ApiError(apiErrorMessage(res, detail, path), res.status);
+  }
+  return res.json().catch(() => {
+    throw new ApiError('Invalid JSON response from backend — check it is running and not proxied', res.status);
+  });
+}
+
+export async function apiDelete<T = void>(path: string, body?: unknown, init?: RequestInit): Promise<T> {
   const res = await apiFetch(path, {
     method: 'DELETE',
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    ...init,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
