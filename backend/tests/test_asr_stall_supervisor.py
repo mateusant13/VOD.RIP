@@ -512,6 +512,18 @@ def _holder():
             "cpu_baseline": None, "error": None}
 
 
+def test_log_never_raises_so_a_watchdog_thread_cannot_be_killed_by_it(logf):
+    """A watchdog thread that dies stops bounding anything, silently.
+
+    A CLOSED file raises ValueError, not OSError — so the old _log caught
+    only OSError and a closed log killed the stall detector mid-release
+    (observed as PytestUnhandledThreadExceptionWarning). _log must swallow
+    both, and a closed file must not stop it logging at all."""
+    logf.close()
+    ws._log(logf, "after close")          # must not raise
+    assert logf.closed
+
+
 def test_pure_state_needs_frozen_marks_and_no_cpu():
     h = _holder()
     assert ws._stall_state(h, 0.0, marks="a", cpu_seconds=10.0) is None

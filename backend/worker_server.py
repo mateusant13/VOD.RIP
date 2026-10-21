@@ -44,11 +44,23 @@ from rotating_log import open_rotating  # noqa: E402  (DISK-06: 5 MB x 3 rotatio
 
 
 def _log(logf, msg: str) -> None:
+    """Log a line to the console and the rotating file. MUST NOT RAISE.
+
+    _log runs on the watchdog threads, and an exception on one of those
+    threads kills the thread — silently removing the very ceiling the
+    watchdog exists to provide. A closed file raises ValueError, not
+    OSError, so catching only OSError let a closed log kill the stall
+    detector mid-release (seen in the suite as
+    PytestUnhandledThreadExceptionWarning). Both are swallowed here.
+    """
     line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except Exception:  # noqa: BLE001 - a dead console must not kill a watchdog
+        pass
     try:
         logf.write(line + "\n")
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 
