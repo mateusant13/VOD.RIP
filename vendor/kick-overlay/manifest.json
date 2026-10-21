@@ -1,15 +1,28 @@
 {
-  "name": "Kick Overlay",
-  "description": "Ad-free Twitch: when a streamer is live on Kick or YouTube too, plays their real full-HD stream over the Twitch player — Twitch ads become invisible and inaudible. Toggle from the toolbar.",
-  "version": "0.8.6",
+  "name": "Kick & YouTube Overlay for Twitch",
+  "description": "Kick & YouTube overlay for Twitch, plus a Twitch adblock: optional HTTP proxy for ad-free HD playlists, VOD CSAI blocking, and a reduced-quality clean-stream fallback when a live ad is already stitched.",
+  "version": "0.8.20",
   "manifest_version": 3,
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
   "permissions": [
     "storage",
-    "activeTab"
+    "activeTab",
+    "declarativeNetRequest",
+    "proxy",
+    "webRequest",
+    "webRequestAuthProvider"
   ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "ko-yt-origin",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
   "host_permissions": [
     "https://www.twitch.tv/*",
     "https://kick.com/*",
@@ -17,7 +30,9 @@
     "https://live-video.net/*",
     "https://*.live-video.net/*",
     "https://*.youtube.com/*",
-    "https://*.googlevideo.com/*"
+    "https://*.googlevideo.com/*",
+    "https://*.ttvnw.net/*",
+    "https://gql.twitch.tv/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -38,6 +53,25 @@
   "content_scripts": [
     {
       "matches": [
+        "https://www.twitch.tv/*"
+      ],
+      "js": [
+        "adblock-bridge.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://www.twitch.tv/*"
+      ],
+      "js": [
+        "twitch-adblock.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
         "https://www.twitch.tv/*",
         "https://www.youtube.com/*",
         "https://m.youtube.com/*",
@@ -51,7 +85,7 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Kick Overlay",
+    "default_title": "Kick & YouTube Overlay for Twitch",
     "default_icon": {
       "16": "images/icon16.png",
       "32": "images/icon32.png",

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Kick Overlay</title>
+  <title>Kick &amp; YouTube Overlay for Twitch</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -47,6 +47,17 @@
       outline: none;
     }
     input[type="text"]:focus { border-color: #772ce8; }
+    input[type="password"] {
+      flex: 1;
+      min-width: 0;
+      background: #18181b;
+      border: 1px solid #2d2d33;
+      color: #efeff1;
+      border-radius: 4px;
+      padding: 5px 7px;
+      outline: none;
+    }
+    input[type="password"]:focus { border-color: #772ce8; }
     button {
       background: #772ce8;
       border: 0;
@@ -74,13 +85,30 @@
 <body>
   <header>
     <img src="images/icon32.png" alt="" />
-    Kick Overlay
+    Kick &amp; YouTube Overlay
   </header>
   <div class="body">
     <div class="row">
       <label for="enabled">Overlay</label>
       <input type="checkbox" id="enabled" />
     </div>
+    <div class="row">
+      <label for="adblock">Twitch adblock</label>
+      <input type="checkbox" id="adblock" title="Reescreve o token e remove linhas de ad dos playlists nativos, sem trocar o player" />
+    </div>
+    <div class="row">
+      <label for="proxyOn" title="Proxy HTTP em região sem ads; o vídeo continua direto">Proxy HD (sem ads)</label>
+      <input type="checkbox" id="proxyOn" />
+    </div>
+    <div class="map">
+      <input type="text" id="proxyHost" placeholder="proxy host:port" autocomplete="off" spellcheck="false" />
+    </div>
+    <div class="map" style="margin-top:6px">
+      <input type="text" id="proxyUser" placeholder="usuário" autocomplete="off" spellcheck="false" />
+      <input type="password" id="proxyPass" placeholder="senha" autocomplete="new-password" />
+      <button id="proxySave">Salvar</button>
+    </div>
+    <div class="hint" id="proxyHint">Proxy HTTP em região sem ads. Só as playlists passam por ele; o vídeo continua direto e o player nativo não muda.</div>
     <div class="row">
       <label for="player">Player</label>
       <select id="player">
@@ -95,7 +123,7 @@
       <button id="save">Save</button>
     </div>
     <div class="map" style="margin-top:6px">
-      <input type="text" id="yt" placeholder="YouTube channel (URL, @handle or UC…)" />
+      <input type="text" id="yt" placeholder="YouTube live/vídeo URL, @handle ou UC…" />
     </div>
     <div class="status" id="status"></div>
     <button id="del" class="danger" style="display:none">Deletar player Twitch</button>

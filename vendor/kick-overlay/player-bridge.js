@@ -66,13 +66,142 @@ if (HLS_MODE) {
   // 'seek'|'seekToLive'|'getState'} in, {t:'ready'} + ~1/s {t:'st'} + {t:'ev'}
   // out. hls.js plays the innertube hlsManifestUrl; native controls visible.
   V.controls = true; // native controls give the yt layer the embed-era UX
+  // 0.8.16: Twitch SSAI ads can appear on ANY token type. A playlist that
+  // looked clean at probe time can turn ad-only on its next refresh (measured
+  // on necros: site/web 15 clean segments -> 15 DCM/Amazon segments). Strip
+  // stitched ad segments in hls.js itself, before they are parsed/buffered.
+  // Keep the last clean playlist while an ad-only refresh is in flight, so
+  // hls.js freezes on the last content frame instead of playing the ad.
+  const cleanPlaylistCache = new Map();
+  const adFilterStats = { strips: 0, adOnly: 0, last: null, lastSignalAt: 0 };
+  let adOnlySignaled = false;
+  const twitchPlaylist = (url) => /(^|\.)ttvnw\.net\//i.test(String(url || ''));
+  const playlistCounts = (text) => {
+    let content = 0;
+    let ads = 0;
+    for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
+      if (!line.startsWith('#EXTINF')) continue;
+      if (/,live\s*$/.test(line)) content++;
+      else ads++;
+    }
+    return { content, ads };
+  };
+  const stripTwitchAds = (text, url) => {
+    if (!text) return text;
+    const counts = playlistCounts(text);
+    if (!counts.ads) {
+      adOnlySignaled = false;
+      return text;
+    }
+    const lines = text.replace(/\r/g, '').split('\n');
+    const out = [];
+    let skipUri = false;
+    let leadingRemoved = 0;
+    let seenContent = false;
+    for (const line of lines) {
+      if (skipUri) {
+        // The segment URI (and optional byte-range tag) belongs to the ad
+        // EXTINF just removed. Tags before that URI are part of the ad too.
+        if (line.startsWith('#EXT-X-BYTERANGE')) continue;
+        if (line.startsWith('#')) continue;
+        skipUri = false;
+        if (!seenContent) leadingRemoved++;
+        continue;
+      }
+      if (line.startsWith('#EXTINF')) {
+        // Twitch marks content segments ",live"; stitched ad segments do not.
+        if (!/,live\s*$/.test(line)) {
+          skipUri = true;
+          continue;
+        }
+        seenContent = true;
+        out.push(line);
+        continue;
+      }
+      if (line.startsWith('#EXT-X-DATERANGE') && /twitch-stitched-ad|X-TV-TWITCH-AD-URL/i.test(line)) {
+        continue;
+      }
+      out.push(line);
+    }
+    let clean = out.join('\n');
+    const cleanCounts = playlistCounts(clean);
+    if (cleanCounts.content === 0) {
+      adFilterStats.adOnly++;
+      adFilterStats.last = { at: Date.now(), kind: 'ad-only', url: String(url).slice(0, 120) };
+      // 0.8.17: an ad-only refresh means this token type has no content right
+      // now. Hls.js can sit in Buffering forever on the stale cached window
+      // (measured on necros: 40s of black while the ad played). Ask the worker
+      // to probe other token types and reload the overlay with a clean one.
+      const now = Date.now();
+      if (!adOnlySignaled || now - adFilterStats.lastSignalAt > 2500) {
+        adOnlySignaled = true;
+        adFilterStats.lastSignalAt = now;
+        post({ t: 'ev', e: 'ad-only', d: String(counts.ads) });
+      }
+      // Reuse the last clean live window if we have one; otherwise hand
+      // hls.js an empty live playlist so it waits instead of buffering an ad.
+      return cleanPlaylistCache.get(url) || '#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n';
+    }
+    adOnlySignaled = false;
+    // Removing leading ad segments shifts hls.js's implicit fragment numbers;
+    // bump MEDIA-SEQUENCE by the same amount so the remaining SNs stay monotonic.
+    if (leadingRemoved) {
+      clean = clean.replace(/#EXT-X-MEDIA-SEQUENCE:(\d+)/, (_m, n) => `#EXT-X-MEDIA-SEQUENCE:${Number(n) + leadingRemoved}`);
+    }
+    cleanPlaylistCache.set(url, clean);
+    adFilterStats.strips++;
+    adFilterStats.last = { at: Date.now(), kind: 'stripped', ads: counts.ads, content: cleanCounts.content, url: String(url).slice(0, 120) };
+    return clean;
+  };
+  class TwitchAdFilterLoader extends Hls.DefaultConfig.loader {
+    load(context, config, callbacks) {
+      const { type, url } = context;
+      if ((type === 'manifest' || type === 'level' || type === 'audioTrack') && twitchPlaylist(url)) {
+        const complete = callbacks.onSuccess;
+        callbacks.onSuccess = (response, stats, successContext, networkDetails) => {
+          try {
+            if (response && typeof response.data === 'string') {
+              const clean = stripTwitchAds(response.data, url);
+              if (clean !== response.data) {
+                response.data = clean;
+                post({ t: 'ev', e: 'adstrip', d: `${adFilterStats.strips}/${adFilterStats.adOnly}` });
+              }
+            }
+          } catch (e) {
+            post({ t: 'ev', e: 'adstrip-error', d: String(e).slice(0, 120) });
+          }
+          complete(response, stats, successContext, networkDetails);
+        };
+      }
+      super.load(context, config, callbacks);
+    }
+  }
   // 0.8.6 pain-1: the yt rewind window is TUNED, not whatever the playlist
-  // grants — liveBackBufferLength anchors the ~20s seekable window the bar,
+  // grants - liveBackBufferLength anchors the ~20s seekable window the bar,
   // the "LIVE -Ns" pill and the edge-clamp all promise (0.8.5 left it at the
   // hls.js default, so the window was shorter than the UI implied).
-  const h = new Hls({ maxBufferLength: 30, liveSyncDurationCount: 3, liveBackBufferLength: 20 });
+  const h = new Hls({ maxBufferLength: 30, liveSyncDurationCount: 3, liveBackBufferLength: 20, pLoader: TwitchAdFilterLoader });
   let currentUrl = null;
   let reloaded = false;
+  // hls.js can start a DVR playlist at its oldest segment (measured: a 30s
+  // window began at currentTime 0 / lat 30). Jump once per load to the live
+  // edge as soon as the seekable range exists. A deliberate user seek later
+  // is not overridden because the flag is only reset by a new load.
+  let liveJumped = false;
+  const jumpToLiveEdge = () => {
+    if (liveJumped) return;
+    try {
+      if (!V.seekable || !V.seekable.length) return;
+      const end = V.seekable.end(V.seekable.length - 1);
+      if (!isFinite(end) || end <= 0) return;
+      const pos = V.currentTime || 0;
+      if (end - pos > 2) V.currentTime = Math.max(0, end - 0.5);
+      liveJumped = true;
+      V.play().catch(() => { /* autoplay policy */ });
+    } catch { /* not ready */ }
+  };
+  h.on(Hls.Events.MANIFEST_PARSED, jumpToLiveEdge);
+  h.on(Hls.Events.LEVEL_LOADED, jumpToLiveEdge);
   const st = () => {
     let dur = 0;
     try { dur = V.duration || 0; } catch { /* not ready */ }
@@ -100,12 +229,27 @@ if (HLS_MODE) {
     // 'Ended' gets its own name: the content side maps an unknown state to
     // NOT-live, which is what stops a dead YouTube layer from pinning a black
     // box over the deleted Twitch player.
-    const state = V.ended ? 'Ended' : V.paused ? (V.readyState === 0 ? 'Idle' : 'Paused') : 'Playing';
+    // readyState < HAVE_CURRENT_DATA means the element is not really producing
+    // frames (measured at a 403 segment stall: paused=false / readyState=0 / no
+    // buffer, which used to be reported as Playing and masked the failure).
+    const state = V.ended
+      ? 'Ended'
+      : V.paused
+        ? (V.readyState === 0 ? 'Idle' : 'Paused')
+        : (V.readyState < 2 ? 'Buffering' : 'Playing');
+    let buffered = 0;
+    try {
+      if (V.buffered && V.buffered.length) buffered = V.buffered.end(V.buffered.length - 1) - pos;
+    } catch { /* not ready */ }
     return {
       state,
       paused: V.paused,
       muted: V.muted,
       volume: V.volume,
+      rs: V.readyState,
+      ns: V.networkState,
+      err: V.error ? V.error.code : null,
+      buffered: isFinite(buffered) ? Math.max(0, buffered) : 0,
       pos,
       lat,
       dur,
@@ -125,6 +269,7 @@ if (HLS_MODE) {
         try {
           currentUrl = m.url;
           reloaded = false;
+          liveJumped = false;
           h.loadSource(m.url);
           h.attachMedia(V);
           V.play().catch(() => { /* autoplay policy — unlock via gesture */ });
@@ -195,6 +340,7 @@ if (HLS_MODE) {
   });
   h.on(Hls.Events.ERROR, (_e, d) => {
     beacon('hls_err', { type: d.type, details: d.details, fatal: !!d.fatal });
+    post({ t: 'ev', e: 'hls', d: String(d.details || d.type || ''), fatal: !!d.fatal, url: String(d.url || '').slice(0, 160) });
     if (d.fatal) {
       post({ t: 'ev', e: 'error', d: String(d.details || d.type) });
       // One reload per url (stale manifest on live switches); then the
@@ -228,7 +374,8 @@ if (HLS_MODE) {
 // A position to apply once the next load() completes (kick-style rewind:
 // switch to the DVR url, then seek within the loaded broadcast).
 let pendingSeek = null;
-let pendingTries = 0; // seek retry budget (1/s) — give up instead of looping
+let pendingTries = 0; // seek retry budget (1/s) - give up instead of looping
+let seekGen = 0;      // cancels a stale retry when a newer seek/live wins
 
 function sendSt() {
   let q = null;
@@ -265,11 +412,31 @@ function sendSt() {
     /* not ready */
   }
   if (!isFinite(pos) || pos < 0 || pos >= 1e15) pos = 0;
+  // getLiveLatency() is the SDK's smoothed latency and does NOT update
+  // immediately after a manual seek (measured: pos dropped 5s at t=0, lat
+  // still read 1.5s until t≈5s). The buffered range end is the real newest
+  // live frame and moves with the seek instantly, so the bar/pill and the
+  // seekToLive target use `buffered.end - pos`. On the DVR/VOD url there is
+  // no live edge: the player can buffer far ahead, which made this formula
+  // report 30s+ "latency" and label the replay "LIVE -38s". A finite
+  // duration identifies that url, where latency is meaningless (0). Live
+  // streams report Infinity here (JSON turns that into null), so the
+  // isFinite check must come before deciding "this is VOD".
   let lat = 0;
-  try {
-    lat = p.getLiveLatency();
-  } catch {
-    /* not ready */
+  if (!(isFinite(dur) && dur > 0)) {
+    try {
+      const b = p.getBuffered();
+      if (b && isFinite(b.end) && isFinite(pos)) lat = Math.max(0, b.end - pos);
+    } catch {
+      /* not ready */
+    }
+    if (!(lat > 0)) {
+      try {
+        lat = p.getLiveLatency();
+      } catch {
+        /* not ready */
+      }
+    }
   }
   if (!isFinite(lat)) lat = 0;
   if (!isFinite(dur) || dur < 0 || dur >= 1e15) dur = 0;
@@ -318,6 +485,7 @@ window.addEventListener('message', (ev) => {
   switch (m.t) {
     case 'load':
       try {
+        seekGen++;
         pendingSeek = null;
         p.load(m.url);
         if (Number.isFinite(m.seekTo) && m.seekTo > 0 && m.seekTo < 1e15) {
@@ -341,11 +509,78 @@ window.addEventListener('message', (ev) => {
     case 'volume':
       try { p.setVolume(m.v); } catch (e) { /* ignore */ }
       break;
-    case 'seekToLive':
+    case 'seek':
+      // IVS owns its own clock: writing video.currentTime (the HLS bridge's
+      // path) is ignored/re-based on a live element, which is why a 5s
+      // rewind looked like a forward jump. getPosition()/seekTo() are the
+      // player's own timeline, so a relative arrow step lands correctly.
       try {
-        const lat = p.getLiveLatency();
-        if (isFinite(lat) && lat > 0) p.seekTo(p.getPosition() + lat);
-        else p.play(); // already at the edge — no MAX-hack (that poisoned pos)
+        if (Number.isFinite(m.s) && m.s >= 0 && m.s < 1e15) {
+          const cur = p.getPosition() || 0;
+          let edge = 0;
+          try {
+            const b = p.getBuffered();
+            if (b && isFinite(b.end)) edge = b.end;
+          } catch { /* not ready */ }
+          if (!(edge > 0)) {
+            const lat = p.getLiveLatency();
+            edge = cur + (isFinite(lat) && lat > 0 ? lat : 0);
+          }
+          const target = Math.max(0, Math.min(m.s, Math.max(0, edge - 0.25)));
+          // IVS drops a seekTo issued while the live buffer is still
+          // attaching (observed: first ArrowLeft after a fresh load did
+          // nothing, second landed). Retry only when the player clearly did
+          // not move: position reached/approached the target, or a live
+          // rewind raised the latency. Same-target retries are harmless.
+          const beforeLat = Math.max(0, edge - cur);
+          const gen = ++seekGen;
+          let tries = 0;
+          const attempt = () => {
+            if (gen !== seekGen) return; // a newer seek/live owns the player
+            try { p.seekTo(target); p.play(); } catch { /* not ready */ }
+            tries++;
+            if (tries >= 3) return;
+            setTimeout(() => {
+              if (gen !== seekGen) return;
+              try {
+                const nowPos = p.getPosition() || 0;
+                let nowLat = 0;
+                try {
+                  const b = p.getBuffered();
+                  if (b && isFinite(b.end)) nowLat = Math.max(0, b.end - nowPos);
+                } catch { /* not ready */ }
+                const ok = Math.abs(nowPos - target) < 3 || nowLat > beforeLat + 2;
+                if (!ok) attempt();
+              } catch { attempt(); }
+            }, 450);
+          };
+          attempt();
+        }
+      } catch (e) { /* ignore */ }
+      break;
+    case 'seekToLive':
+      seekGen++; // a pending ArrowLeft retry must not pull us back again
+      try {
+        // The newest actually-buffered frame is the live edge. getLiveLatency()
+        // lags a manual rewind by several seconds, so `pos + getLiveLatency()`
+        // used to "go live" to a point only just ahead of the rewound playhead.
+        // Buffered end tracks the edge immediately and shares getPosition()'s
+        // timeline. Do NOT use the media element's seekable.end: IVS reports a
+        // sentinel ~2^30 on a live edge and seeking there froze the player.
+        const cur = p.getPosition() || 0;
+        let target = 0;
+        try {
+          const b = p.getBuffered();
+          if (b && isFinite(b.end) && b.end > 0) target = b.end - 0.25;
+        } catch { /* not ready */ }
+        if (!(target > cur)) {
+          try {
+            const lat = p.getLiveLatency();
+            if (isFinite(lat) && lat > 0) target = cur + lat;
+          } catch { /* not ready */ }
+        }
+        if (target > 0 && target > cur + 0.5) p.seekTo(target);
+        p.play(); // already at the edge, or start the seek immediately
       } catch (e) { /* ignore */ }
       break;
     case 'quality':
