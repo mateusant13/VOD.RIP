@@ -44,8 +44,118 @@ interface DirectMSEPlayerActions {
 const SEGMENT_DURATION = 4; // seconds, matches WINDOW_HLS_SEGMENT_SEC
 const INIT_SEGMENT_RESOURCE = 'window-init';
 const SEGMENT_RESOURCE_PREFIX = 'window-seg-';
-const MAX_BUFFER_AHEAD = 30; // seconds to keep buffered ahead
 const MAX_BUFFER_BEHIND = 10; // seconds to keep behind playhead
+const MAX_BUFFER_AHEAD = 30; // seconds to keep ahead of playhead
+const MAX_QUOTA_RETRIES = 1;
+const OPERATION_TIMEOUT_MS = 10000;
+const MIME_TYPE = 'video/mp4; codecs="avc1.4d401e,mp4a.40.2"';
+
+function abortError(): DOMException {
+  return new DOMException('MSE operation was cancelled', 'AbortError');
+}
+
+function throwIfAborted(signal: AbortSignal) {
+  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : abortError();
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
+
+function isQuotaExceeded(error: unknown): boolean {
+  return error instanceof DOMException
+    ? error.name === 'QuotaExceededError'
+    : error instanceof Error && error.name === 'QuotaExceededError';
+}
+
+function waitForMediaSourceOpen(ms: MediaSource, signal: AbortSignal): Promise<void> {
+  if (ms.readyState === 'open') return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      ms.removeEventListener('sourceopen', onOpen);
+      ms.removeEventListener('sourceended', onEnded);
+      signal.removeEventListener('abort', onAbort);
+      window.clearTimeout(timeout);
+    };
+    const finish = (error?: unknown) => {
+      cleanup();
+      if (error) reject(error);
+      else resolve();
+    };
+    const onOpen = () => finish();
+    const onEnded = () => finish(new Error('MediaSource ended before opening'));
+    const onAbort = () => finish(abortError());
+    const timeout = window.setTimeout(
+      () => finish(new Error('Timed out waiting for MediaSource to open')),
+      OPERATION_TIMEOUT_MS,
+    );
+    ms.addEventListener('sourceopen', onOpen);
+    ms.addEventListener('sourceended', onEnded);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+}
+
+function waitForSourceBufferEvent(
+  sb: SourceBuffer,
+  signal: AbortSignal,
+  start: () => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let timeout = 0;
+    const cleanup = () => {
+      sb.removeEventListener('updateend', onUpdateEnd);
+      sb.removeEventListener('error', onError);
+      sb.removeEventListener('abort', onBufferAbort);
+      signal.removeEventListener('abort', onAbort);
+      if (timeout) window.clearTimeout(timeout);
+    };
+    const finish = (error?: unknown) => {
+      cleanup();
+      if (error) reject(error);
+      else resolve();
+    };
+    const onUpdateEnd = () => finish();
+    const onError = () => finish(new Error('SourceBuffer operation failed'));
+    const onBufferAbort = () => finish(abortError());
+    const onAbort = () => finish(abortError());
+    timeout = window.setTimeout(
+      () => finish(new Error('Timed out waiting for SourceBuffer')),
+      OPERATION_TIMEOUT_MS,
+    );
+    sb.addEventListener('updateend', onUpdateEnd, { once: true });
+    sb.addEventListener('error', onError, { once: true });
+    sb.addEventListener('abort', onBufferAbort, { once: true });
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      throwIfAborted(signal);
+      start();
+    } catch (error) {
+      finish(error);
+    }
+  });
+}
+
+function waitForSourceBufferIdle(sb: SourceBuffer, signal: AbortSignal): Promise<void> {
+  if (!sb.updating) return Promise.resolve();
+  return waitForSourceBufferEvent(sb, signal, () => {});
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    const onAbort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => { cleanup(); resolve(value); },
+      (error: unknown) => { cleanup(); reject(error); },
+    );
+  });
+}
 
 function segmentIndexAtTime(time: number): number {
   return Math.floor(time / SEGMENT_DURATION);
@@ -63,15 +173,18 @@ async function fetchSegment(
   resourceId: string,
   signal: AbortSignal
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const res = await fetch(`/api/preview/hls/${sessionId}/resource?id=${resourceId}`, {
-    signal,
-    cache: 'no-cache',
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `HTTP ${res.status}`);
-  }
-  return new Uint8Array(await res.arrayBuffer());
+  const request = (async () => {
+    const res = await fetch(`/api/preview/hls/${sessionId}/resource?id=${resourceId}`, {
+      signal,
+      cache: 'no-cache',
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return new Uint8Array(await res.arrayBuffer());
+  })();
+  return raceWithAbort(request, signal);
 }
 
 export function useDirectMSEPlayer(
@@ -86,107 +199,245 @@ export function useDirectMSEPlayer(
   const sessionIdRef = useRef<string | null>(null);
   const initSegmentRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const appendedSegmentsRef = useRef<Set<number>>(new Set());
-  const appendingRef = useRef(false);
-  const appendQueueRef = useRef<Array<{ segmentIndex: number; data: Uint8Array<ArrayBuffer> }>>([]);
+  const appendQueueRef = useRef<Array<{
+    segmentIndex: number;
+    data: Uint8Array<ArrayBuffer>;
+    generation: number;
+    seekSequence: number;
+    completed: boolean;
+  }>>([]);
+  const drainPromiseRef = useRef<Promise<void> | null>(null);
   const pendingSeekRef = useRef<number | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const generationRef = useRef(0);
+  const seekSequenceRef = useRef(0);
+  const lifecycleAbortRef = useRef<AbortController | null>(null);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const sourceBufferTailRef = useRef<Promise<void>>(Promise.resolve());
+  const objectUrlRef = useRef<string | null>(null);
+  const attachedVideoRef = useRef<HTMLVideoElement | null>(null);
+  const bufferUpdateHandlerRef = useRef<(() => void) | null>(null);
+  const bufferErrorHandlerRef = useRef<(() => void) | null>(null);
 
-  // Codec string for fMP4 (H.264 + AAC)
-  const MIME_TYPE = 'video/mp4; codecs="avc1.4d401e,mp4a.40.2"';
+  const isCurrentGeneration = useCallback((generation: number) =>
+    generationRef.current === generation &&
+    lifecycleAbortRef.current != null &&
+    !lifecycleAbortRef.current.signal.aborted,
+  []);
 
-  // Process append queue
-  const processAppendQueue = useCallback(async () => {
-    if (appendingRef.current || appendQueueRef.current.length === 0) return;
-    if (!sourceBufferRef.current || sourceBufferRef.current.updating) return;
+  const runBufferOperation = useCallback(<T,>(
+    generation: number,
+    operation: (sb: SourceBuffer, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> => {
+    const lifecycle = lifecycleAbortRef.current;
+    if (!lifecycle || !isCurrentGeneration(generation)) return Promise.reject(abortError());
+    const signal = lifecycle.signal;
+    const task = sourceBufferTailRef.current.catch(() => {}).then(async () => {
+      throwIfAborted(signal);
+      if (!isCurrentGeneration(generation)) throw abortError();
+      const sb = sourceBufferRef.current;
+      if (!sb) throw new Error('SourceBuffer is not attached');
+      await waitForSourceBufferIdle(sb, signal);
+      throwIfAborted(signal);
+      if (!isCurrentGeneration(generation)) throw abortError();
+      return operation(sb, signal);
+    });
+    sourceBufferTailRef.current = task.then(() => undefined, () => undefined);
+    return task;
+  }, [isCurrentGeneration]);
 
-    appendingRef.current = true;
-    const sb = sourceBufferRef.current;
-
-    while (appendQueueRef.current.length > 0 && !sb.updating) {
-      const { segmentIndex, data } = appendQueueRef.current.shift()!;
-      try {
-        sb.appendBuffer(data);
-        appendedSegmentsRef.current.add(segmentIndex);
-        // Evict segments beyond the ahead-window relative to the playhead.
-        const playhead = videoRef.current?.currentTime ?? 0;
-        void evictAheadSegments(sb, playhead);
-      } catch (e) {
-        console.error('[MSE] appendBuffer failed:', e);
-        // Re-queue on QuotaExceededError
-        if (e instanceof DOMException && e.name === 'QuotaExceededError') {
-          appendQueueRef.current.unshift({ segmentIndex, data });
-          // Evict old segments and retry
-          await evictOldSegments(sb);
-        }
+  const waitForAppendedSegment = useCallback(async (
+    index: number,
+    generation: number,
+    seekSequence: number,
+    signal: AbortSignal,
+  ) => {
+    const start = Date.now();
+    while (!appendedSegmentsRef.current.has(index)) {
+      throwIfAborted(signal);
+      if (!isCurrentGeneration(generation) || seekSequenceRef.current !== seekSequence) {
+        throw abortError();
       }
+      if (Date.now() - start >= 5000) throw new Error('Segment append timeout');
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, 25);
+        const onAbort = () => {
+          window.clearTimeout(timer);
+          signal.removeEventListener('abort', onAbort);
+          reject(abortError());
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
     }
+  }, [isCurrentGeneration]);
 
-    appendingRef.current = false;
-  }, []);
-
-  // Evict segments behind playhead to free buffer space
-  const evictOldSegments = useCallback(async (sb: SourceBuffer, playhead = 0) => {
-    const evictBefore = playhead - MAX_BUFFER_BEHIND;
-    if (evictBefore <= 0) return;
-
-    for (const idx of appendedSegmentsRef.current) {
-      const { start, end } = segmentTimeRange(idx);
-      if (end <= evictBefore) {
+  const appendOneSegment = useCallback(async (
+    item: { segmentIndex: number; data: Uint8Array<ArrayBuffer>; generation: number; seekSequence: number; completed: boolean },
+  ) => {
+    const { segmentIndex, data, generation, seekSequence } = item;
+    await runBufferOperation(generation, async (sb, signal) => {
+      const isStillWanted = () => isCurrentGeneration(generation)
+        && seekSequenceRef.current === seekSequence;
+      if (!isStillWanted()) throw abortError();
+      let retries = 0;
+      while (true) {
         try {
-          sb.remove(start, end);
-          appendedSegmentsRef.current.delete(idx);
-        } catch (e) {
-          console.warn('[MSE] remove failed:', e);
+          await waitForSourceBufferEvent(sb, signal, () => sb.appendBuffer(data));
+          if (!isStillWanted()) throw abortError();
+          appendedSegmentsRef.current.add(segmentIndex);
+          item.completed = true;
+          const playhead = pendingSeekRef.current ?? attachedVideoRef.current?.currentTime ?? 0;
+          const evictAfter = playhead + MAX_BUFFER_AHEAD;
+          for (const idx of [...appendedSegmentsRef.current]) {
+            const { start, end } = segmentTimeRange(idx);
+            if (start >= evictAfter) {
+              await waitForSourceBufferEvent(sb, signal, () => sb.remove(start, end));
+              appendedSegmentsRef.current.delete(idx);
+            }
+          }
+          return;
+        } catch (error) {
+          if (!isQuotaExceeded(error) || retries >= MAX_QUOTA_RETRIES || !isStillWanted()) throw error;
+          retries += 1;
+          const playhead = attachedVideoRef.current?.currentTime ?? 0;
+          const evictBefore = playhead - MAX_BUFFER_BEHIND;
+          const eligible = [...appendedSegmentsRef.current]
+            .map((idx) => ({ idx, ...segmentTimeRange(idx) }))
+            .filter((segment) => segment.end <= evictBefore)
+            .sort((a, b) => a.end - b.end);
+          if (!eligible.length) {
+            throw new Error('MSE buffer is full and no old segment can be evicted');
+          }
+          // Remove one or more complete old segments, waiting for each updateend.
+          // A second quota failure is a bounded terminal error, never a spin.
+          for (const segment of eligible) {
+            if (!isStillWanted()) throw abortError();
+            await waitForSourceBufferEvent(sb, signal, () => sb.remove(segment.start, segment.end));
+            appendedSegmentsRef.current.delete(segment.idx);
+          }
         }
       }
-    }
-  }, []);
+    });
+  }, [isCurrentGeneration, runBufferOperation]);
 
-  // Evict segments ahead of buffer window
-  const evictAheadSegments = useCallback(async (sb: SourceBuffer, playhead: number) => {
-    const evictAfter = playhead + MAX_BUFFER_AHEAD;
-    for (const idx of appendedSegmentsRef.current) {
-      const { start } = segmentTimeRange(idx);
-      if (start >= evictAfter) {
+  const processAppendQueue = useCallback((generation: number): Promise<void> => {
+    if (drainPromiseRef.current) return drainPromiseRef.current;
+    const drain = (async () => {
+      while (appendQueueRef.current.length > 0 && isCurrentGeneration(generation)) {
+        const item = appendQueueRef.current.shift()!;
         try {
-          sb.remove(start, start + SEGMENT_DURATION);
-          appendedSegmentsRef.current.delete(idx);
-        } catch (e) {
-          console.warn('[MSE] remove ahead failed:', e);
+          await appendOneSegment(item);
+        } catch (error) {
+          if (isAbortError(error) || !isCurrentGeneration(generation)) continue;
+          console.error('[MSE] appendBuffer failed:', error);
+          appendQueueRef.current = [];
+          setError(error instanceof Error ? error.message : 'Segment append failed');
+          throw error;
         }
       }
-    }
-  }, []);
+    })();
+    let ownedDrain: Promise<void>;
+    ownedDrain = drain.finally(() => {
+      if (drainPromiseRef.current === ownedDrain) drainPromiseRef.current = null;
+    });
+    drainPromiseRef.current = ownedDrain;
+    return ownedDrain;
+  }, [appendOneSegment, isCurrentGeneration]);
 
   // Fetch and queue segment
   const fetchAndQueueSegment = useCallback(async (
     sessionId: string,
-    segmentIndex: number
+    segmentIndex: number,
+    generation: number,
+    seekSequence: number,
+    signal: AbortSignal,
   ) => {
+    if (!isCurrentGeneration(generation) || seekSequenceRef.current !== seekSequence) return;
     if (appendedSegmentsRef.current.has(segmentIndex)) return;
-    if (appendQueueRef.current.some(q => q.segmentIndex === segmentIndex)) return;
+    if (appendQueueRef.current.some(q => q.segmentIndex === segmentIndex
+      && q.generation === generation && q.seekSequence === seekSequence)) return;
 
     const resourceId = `${SEGMENT_RESOURCE_PREFIX}${segmentIndex.toString().padStart(3, '0')}`;
-    try {
-      const data = await fetchSegment(sessionId, resourceId, abortControllerRef.current!.signal);
-      appendQueueRef.current.push({ segmentIndex, data });
-      appendQueueRef.current.sort((a: { segmentIndex: number }, b: { segmentIndex: number }) => a.segmentIndex - b.segmentIndex);
-      processAppendQueue();
-    } catch (e) {
-      console.error(`[MSE] fetch segment ${segmentIndex} failed:`, e);
+    const data = await fetchSegment(sessionId, resourceId, signal);
+    if (!isCurrentGeneration(generation) || seekSequenceRef.current !== seekSequence) return;
+    const item = { segmentIndex, data, generation, seekSequence, completed: false };
+    appendQueueRef.current.push(item);
+    appendQueueRef.current.sort((a, b) => a.segmentIndex - b.segmentIndex);
+    await processAppendQueue(generation);
+    if (isCurrentGeneration(generation) && seekSequenceRef.current === seekSequence && !item.completed) {
+      // A fetch can finish at the edge of another drain's completion. Restart
+      // once after that drain releases its lock, then fail instead of hanging.
+      await processAppendQueue(generation);
+      if (!item.completed) {
+        throw new Error(`Segment ${segmentIndex} was not appended`);
+      }
     }
-  }, [processAppendQueue]);
+  }, [isCurrentGeneration, processAppendQueue]);
 
   // Prefetch next N segments
   const prefetchSegments = useCallback(async (
     sessionId: string,
     fromIndex: number,
-    count: number = 3
+    generation: number,
+    seekSequence: number,
+    signal: AbortSignal,
+    count: number = 3,
   ) => {
     await Promise.all(
-      Array.from({ length: count }, (_, i) => fetchAndQueueSegment(sessionId, fromIndex + i))
+      Array.from({ length: count }, (_, i) => fetchAndQueueSegment(
+        sessionId,
+        fromIndex + i,
+        generation,
+        seekSequence,
+        signal,
+      )),
     );
   }, [fetchAndQueueSegment]);
+
+  const destroy = useCallback(() => {
+    generationRef.current += 1;
+    seekSequenceRef.current += 1;
+    lifecycleAbortRef.current?.abort();
+    lifecycleAbortRef.current = null;
+    fetchAbortRef.current?.abort();
+    fetchAbortRef.current = null;
+    drainPromiseRef.current = null;
+    sourceBufferTailRef.current = Promise.resolve();
+
+    const sb = sourceBufferRef.current;
+    if (sb) {
+      if (bufferUpdateHandlerRef.current) sb.removeEventListener('updateend', bufferUpdateHandlerRef.current);
+      if (bufferErrorHandlerRef.current) sb.removeEventListener('error', bufferErrorHandlerRef.current);
+      try { sb.abort(); } catch { /* a buffer may already be idle or detached */ }
+      sourceBufferRef.current = null;
+    }
+    bufferUpdateHandlerRef.current = null;
+    bufferErrorHandlerRef.current = null;
+
+    try { mediaSourceRef.current?.endOfStream(); } catch { /* not open or still updating */ }
+    mediaSourceRef.current = null;
+
+    const url = objectUrlRef.current;
+    const attachedVideo = attachedVideoRef.current;
+    objectUrlRef.current = null;
+    attachedVideoRef.current = null;
+    if (url) URL.revokeObjectURL(url);
+    if (attachedVideo && url && attachedVideo.src === url) {
+      attachedVideo.pause();
+      attachedVideo.removeAttribute('src');
+      attachedVideo.load();
+    }
+
+    initSegmentRef.current = null;
+    appendedSegmentsRef.current.clear();
+    appendQueueRef.current = [];
+    pendingSeekRef.current = null;
+    sessionIdRef.current = null;
+    setReady(false);
+    setBufferedEnd(0);
+  }, []);
 
   // Main attach: init MediaSource, fetch init segment, start buffering
   const attach = useCallback(async (sessionId: string) => {
@@ -200,8 +451,13 @@ export function useDirectMSEPlayer(
     destroy();
 
     sessionIdRef.current = sessionId;
-    abortControllerRef.current = new AbortController();
-    const signal = abortControllerRef.current.signal;
+    const generation = generationRef.current;
+    const lifecycle = new AbortController();
+    const fetchController = new AbortController();
+    lifecycleAbortRef.current = lifecycle;
+    fetchAbortRef.current = fetchController;
+    const signal = lifecycle.signal;
+    const fetchSignal = fetchController.signal;
 
     try {
       setError(null);
@@ -209,64 +465,60 @@ export function useDirectMSEPlayer(
       // 1. Create MediaSource
       const ms = new MediaSource();
       mediaSourceRef.current = ms;
-      video.src = URL.createObjectURL(ms);
-
-      await new Promise<void>((resolve, reject) => {
-        ms.addEventListener('sourceopen', () => resolve(), { once: true });
-        ms.addEventListener('sourceended', () => reject(new Error('MediaSource ended')), { once: true });
-      });
+      const objectUrl = URL.createObjectURL(ms);
+      objectUrlRef.current = objectUrl;
+      attachedVideoRef.current = video;
+      video.src = objectUrl;
+      await waitForMediaSourceOpen(ms, signal);
+      if (!isCurrentGeneration(generation)) return;
 
       // 2. Add SourceBuffer
       const sb = ms.addSourceBuffer(MIME_TYPE);
       sourceBufferRef.current = sb;
 
-      sb.addEventListener('updateend', () => {
-        processAppendQueue();
-        // Update buffered end
+      const onUpdateEnd = () => {
+        if (!isCurrentGeneration(generation)) return;
         if (sb.buffered.length > 0) {
           setBufferedEnd(sb.buffered.end(sb.buffered.length - 1));
         }
-      });
-
-      sb.addEventListener('error', (e) => {
-        console.error('[MSE] SourceBuffer error:', e);
+      };
+      const onBufferError = () => {
+        if (!isCurrentGeneration(generation)) return;
+        console.error('[MSE] SourceBuffer error');
         setError('SourceBuffer error');
-      });
+      };
+      bufferUpdateHandlerRef.current = onUpdateEnd;
+      bufferErrorHandlerRef.current = onBufferError;
+      sb.addEventListener('updateend', onUpdateEnd);
+      sb.addEventListener('error', onBufferError);
 
       // 3. Fetch init segment
-      const initData = await fetchSegment(sessionId, INIT_SEGMENT_RESOURCE, signal);
+      const initData = await fetchSegment(sessionId, INIT_SEGMENT_RESOURCE, fetchSignal);
+      if (!isCurrentGeneration(generation)) return;
       initSegmentRef.current = initData;
 
       // 4. Append init segment
-      sb.appendBuffer(initData);
-      await new Promise<void>((resolve, reject) => {
-        const onUpdateEnd = () => {
-          sb.removeEventListener('updateend', onUpdateEnd);
-          resolve();
-        };
-        const onError = () => {
-          sb.removeEventListener('error', onError);
-          reject(new Error('Init segment append failed'));
-        };
-        sb.addEventListener('updateend', onUpdateEnd, { once: true });
-        sb.addEventListener('error', onError, { once: true });
+      await runBufferOperation(generation, async (sourceBuffer, operationSignal) => {
+        await waitForSourceBufferEvent(sourceBuffer, operationSignal, () => sourceBuffer.appendBuffer(initData));
       });
 
       // 5. Fetch and append first 3 segments (0, 1, 2)
-      await prefetchSegments(sessionId, 0, 3);
+      await prefetchSegments(sessionId, 0, generation, seekSequenceRef.current, fetchSignal, 3);
 
+      if (!isCurrentGeneration(generation)) return;
       setReady(true);
       if (IS_DEV_UI) {
         console.log('[MSE] Player attached, init + first segments queued');
       }
     } catch (e) {
+      if (!isCurrentGeneration(generation) || isAbortError(e)) return;
       const msg = e instanceof Error ? e.message : 'Attach failed';
       console.error('[MSE] attach failed:', e);
       setError(msg);
       destroy();
       throw e;
     }
-  }, [videoRef, fetchAndQueueSegment, prefetchSegments, processAppendQueue]);
+  }, [videoRef, prefetchSegments, runBufferOperation, isCurrentGeneration, destroy]);
 
   // Seek to new time
   const seek = useCallback(async (time: number) => {
@@ -287,7 +539,6 @@ export function useDirectMSEPlayer(
     }
 
     // If we already have this segment buffered, just let video seek natively
-    segmentTimeRange(targetIndex);
     if (sb.buffered.length > 0) {
       for (let i = 0; i < sb.buffered.length; i++) {
         const bufStart = sb.buffered.start(i);
@@ -303,111 +554,59 @@ export function useDirectMSEPlayer(
     }
 
     // Need to load new segment(s)
+    const generation = generationRef.current;
+    const seekSequence = ++seekSequenceRef.current;
     pendingSeekRef.current = targetTime;
 
     try {
       // 1. Abort any in-flight fetches
-      abortControllerRef.current?.abort();
-      abortControllerRef.current = new AbortController();
-
-      // 2. Remove buffered ranges around target (keep small window)
-      const removeStart = Math.max(0, targetTime - 2);
-      const removeEnd = targetTime + MAX_BUFFER_AHEAD;
-      
-      // Remove in chunks to avoid QuotaExceededError during append
-      for (let i = 0; i < sb.buffered.length; i++) {
-        const bs = sb.buffered.start(i);
-        const be = sb.buffered.end(i);
-        if (be > removeStart && bs < removeEnd) {
-          const rStart = Math.max(bs, removeStart);
-          const rEnd = Math.min(be, removeEnd);
-          if (rEnd - rStart > 0.1) {
-            sb.remove(rStart, rEnd);
-          }
-        }
-      }
-
-      // Clear appended segments that were removed
-      for (const idx of appendedSegmentsRef.current) {
-        const { start, end } = segmentTimeRange(idx);
-        if (end > removeStart && start < removeEnd) {
-          appendedSegmentsRef.current.delete(idx);
-        }
-      }
-
-      // 3. Clear append queue
+      fetchAbortRef.current?.abort();
+      const fetchController = new AbortController();
+      fetchAbortRef.current = fetchController;
+      const fetchSignal = fetchController.signal;
       appendQueueRef.current = [];
 
-      // 4. Re-append init segment (required after remove())
-      if (initSegmentRef.current) {
-        sb.appendBuffer(initSegmentRef.current);
-        await new Promise<void>(resolve => {
-          const onUpdateEnd = () => {
-            sb.removeEventListener('updateend', onUpdateEnd);
-            resolve();
-          };
-          sb.addEventListener('updateend', onUpdateEnd, { once: true });
-        });
-      }
-
-      // 5. Fetch and append target segment + next 2
-      await prefetchSegments(sessionId, targetIndex, 3);
-
-      // 6. Wait for target segment to be appended
-      const waitForSegment = async (index: number, timeout = 5000) => {
-        const start = Date.now();
-        while (!appendedSegmentsRef.current.has(index)) {
-          if (Date.now() - start > timeout) throw new Error('Segment append timeout');
-          await new Promise(r => setTimeout(r, 50));
+      // Serialize all removals before the init segment and new media appends.
+      await runBufferOperation(generation, async (sourceBuffer, signal) => {
+        const isCurrentSeek = () => isCurrentGeneration(generation)
+          && seekSequenceRef.current === seekSequence;
+        if (!isCurrentSeek()) throw abortError();
+        let removals = 0;
+        while (sourceBuffer.buffered.length > 0) {
+          if (!isCurrentSeek()) throw abortError();
+          const start = sourceBuffer.buffered.start(0);
+          const end = sourceBuffer.buffered.end(0);
+          if (!(end > start) || removals++ > 100) throw new Error('Could not clear old MSE ranges');
+          await waitForSourceBufferEvent(sourceBuffer, signal, () => sourceBuffer.remove(start, end));
         }
-      };
-      await waitForSegment(targetIndex);
+        appendedSegmentsRef.current.clear();
+        if (initSegmentRef.current) {
+          if (!isCurrentSeek()) throw abortError();
+          await waitForSourceBufferEvent(sourceBuffer, signal, () => sourceBuffer.appendBuffer(initSegmentRef.current!));
+        }
+      });
 
-      pendingSeekRef.current = null;
+      // Fetch and append the target segment and two successors.
+      await prefetchSegments(sessionId, targetIndex, generation, seekSequence, fetchSignal, 3);
+      await waitForAppendedSegment(targetIndex, generation, seekSequence, fetchSignal);
+
+      const attachedVideo = attachedVideoRef.current;
+      if (attachedVideo && isCurrentGeneration(generation) && seekSequenceRef.current === seekSequence) {
+        attachedVideo.currentTime = targetTime;
+      }
+      if (seekSequenceRef.current === seekSequence) pendingSeekRef.current = null;
+      if (isCurrentGeneration(generation) && seekSequenceRef.current === seekSequence) setReady(true);
       if (IS_DEV_UI) {
         console.log('[MSE] seek complete');
       }
     } catch (e) {
+      if (seekSequenceRef.current !== seekSequence || !isCurrentGeneration(generation) || isAbortError(e)) return;
       pendingSeekRef.current = null;
       console.error('[MSE] seek failed:', e);
       setError(e instanceof Error ? e.message : 'Seek failed');
       throw e;
     }
-  }, [fetchAndQueueSegment, prefetchSegments]);
-
-  // Destroy player
-  const destroy = useCallback(() => {
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
-
-    if (sourceBufferRef.current) {
-      try {
-        sourceBufferRef.current.abort();
-      } catch {}
-      sourceBufferRef.current = null;
-    }
-
-    if (mediaSourceRef.current) {
-      try {
-        mediaSourceRef.current.endOfStream();
-      } catch {}
-      mediaSourceRef.current = null;
-    }
-
-    if (videoRef.current && videoRef.current.src) {
-      URL.revokeObjectURL(videoRef.current.src);
-      videoRef.current.src = '';
-    }
-
-    initSegmentRef.current = null;
-    appendedSegmentsRef.current.clear();
-    appendQueueRef.current = [];
-    appendingRef.current = false;
-    sessionIdRef.current = null;
-    pendingSeekRef.current = null;
-    setReady(false);
-    setBufferedEnd(0);
-  }, [videoRef]);
+  }, [isCurrentGeneration, prefetchSegments, runBufferOperation, waitForAppendedSegment]);
 
   // Get buffered range
   const getBufferedRange = useCallback(() => {

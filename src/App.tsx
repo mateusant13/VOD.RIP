@@ -746,6 +746,7 @@ export default function App() {
   // Direct MSE player for YouTube window-HLS (opt-in via VITE_PREVIEW_MSE_DIRECT).
   const msePlayer = useDirectMSEPlayer(previewVideoRef);
   const msePlayerRef = useRef<typeof msePlayer | null>(null);
+  const mseActiveRef = useRef(false);
   msePlayerRef.current = msePlayer;
 
   // Instant preview: if the opened VOD has a local 6s clip, play it right away
@@ -1469,10 +1470,17 @@ export default function App() {
   }, [vodDurationSec]);
 
   // Instant-preview status: fetch once on mount (and again after every channel
-  // save) so an opened VOD that has a local 6s clip plays it instantly. Any
-  // failure silently degrades to an empty map.
+  // save) so an opened VOD that has a local clip plays it instantly. The
+  // backend fills those clips in a background pass, so the page also re-reads
+  // the registry every minute while it is visible — otherwise a page opened
+  // during the fill would never see the clips that landed after it loaded.
+  // Any failure silently degrades to an empty map.
   useEffect(() => {
     void refreshInstantPreviews();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshInstantPreviews();
+    }, 60_000);
+    return () => window.clearInterval(id);
   }, []);
 
   // Keep previewOpenRef in sync
@@ -1529,6 +1537,7 @@ export default function App() {
       setHlsRef(null);
     }
     // Tear down direct-MSE player if it was used for this session.
+    mseActiveRef.current = false;
     msePlayerRef.current?.destroy();
     const video = previewVideoRef.current;
     if (video) {
@@ -1666,7 +1675,7 @@ export default function App() {
         return;
       }
       // MSE-direct: out-of-window seek → tell the MSE player to remux+seek.
-      if (USE_MSE_DIRECT && msePlayerRef.current) {
+      if (mseActiveRef.current && msePlayerRef.current) {
         previewSeekLockedRef.current = true;
         video.pause();
         setPreviewPlaying(false);
@@ -2623,58 +2632,8 @@ export default function App() {
       return;
     }
 
-    // ── Direct MSE path (opt-in, YouTube window-HLS only) ──────────────
-    let attachViaHls: () => void;
-    if (
-      USE_MSE_DIRECT &&
-      youtubePreview &&
-      previewTrimTimelineRef.current &&
-      Hls.isSupported()
-    ) {
-      const sid = previewSessionIdRef.current;
-      if (!sid) {
-        setError("Preview session missing");
-        setPreviewVideoLoading(false);
-        markPreviewError(previewPageUrl, 'session');
-        previewStartTimeoutRef.current?.settle();
-        return;
-      }
-      const mse = msePlayerRef.current;
-      if (!mse) {
-        setError("MSE player unavailable");
-        setPreviewVideoLoading(false);
-        markPreviewError(previewPageUrl, 'playback');
-        previewStartTimeoutRef.current?.settle();
-        return;
-      }
-      mse.attach(sid)
-        .then(() => {
-          if (cancelled) return;
-          // onCanPlay-equivalent: MSE ready → video fires canplay once buffered.
-          video.addEventListener(
-            "canplay",
-            () => {
-              if (cancelled) return;
-              onCanPlay();
-            },
-            { once: true },
-          );
-        })
-        .catch((err: unknown) => {
-          if (cancelled) return;
-          console.error("[MSE] attach failed, falling back to hls.js:", err);
-          // Fall back to hls.js for this session.
-          attachViaHls();
-        });
-      // Expose seek override for window-HLS remux via MSE.
-      cleanup = () => {
-        mse.destroy();
-      };
-      return;
-    }
-
     if (Hls.isSupported()) {
-      attachViaHls = () => {
+      const attachViaHls = () => {
         const dashSegTimeline = previewTrimTimelineRef.current;
       let staleSessionFired = false;
       const markSessionGone = (reason: string) => {
@@ -2907,6 +2866,43 @@ export default function App() {
       };
       return;
       };
+
+      // Define the HLS fallback before selecting the optional MSE path.
+      if (USE_MSE_DIRECT && youtubePreview && previewTrimTimelineRef.current) {
+        const sid = previewSessionIdRef.current;
+        const mse = msePlayerRef.current;
+        if (!sid || !mse) {
+          setError(!sid ? "Preview session missing" : "MSE player unavailable");
+          setPreviewVideoLoading(false);
+          markPreviewError(previewPageUrl, !sid ? 'session' : 'playback');
+          previewStartTimeoutRef.current?.settle();
+          return;
+        }
+        const onMseCanPlay = () => {
+          if (!cancelled) onCanPlay();
+        };
+        mse.attach(sid)
+          .then(() => {
+            if (cancelled) return;
+            mseActiveRef.current = true;
+            // attach waits for appends; canplay may already have fired.
+            if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) onMseCanPlay();
+            else video.addEventListener('canplay', onMseCanPlay, { once: true });
+          })
+          .catch((err: unknown) => {
+            if (cancelled) return;
+            mseActiveRef.current = false;
+            video.removeEventListener('canplay', onMseCanPlay);
+            console.error("[MSE] attach failed, falling back to hls.js:", err);
+            attachViaHls();
+          });
+        cleanup = () => {
+          mseActiveRef.current = false;
+          video.removeEventListener('canplay', onMseCanPlay);
+          mse.destroy();
+        };
+        return;
+      }
       attachViaHls();
       return; // hls.js owns this session — do not fall through to native/unsupported
 
