@@ -634,6 +634,26 @@ def _gate_host(monkeypatch, **over) -> None:
     monkeypatch.setattr(at, "_thread_cpu_fallback", lambda: False)
     monkeypatch.setattr(at, "_gpu_vram_allowance", lambda: 16 * 1024 ** 3)
     monkeypatch.setattr(at, "_parakeet_gpu_allowed", lambda: True)
+
+    class _FreeGovernor:
+        """A governor in a calm mood.
+
+        The gate's fifth condition reads the LIVE governor when the app has one
+        wired (``_GOVERNOR_AVAILABLE``), so these tests inherited the box's real
+        mood: measured 2026-10-21, running tests/test_transcript_pipeline.py
+        first left the governor restrictive (Steady Watcher pressure) and
+        test_gate_allows_a_free_gpu failed on a machine condition it does not
+        test. ``available()`` and the venv are stubbed for the same reason; the
+        conditions these tests DO own are overridden per test, after this.
+        """
+
+        class state:
+            cpu_raw = 0.0
+
+        ram_pause = staticmethod(lambda: False)
+
+    monkeypatch.setattr(at, "_GOVERNOR_AVAILABLE", True, raising=False)
+    monkeypatch.setattr(at, "get_governor", lambda: _FreeGovernor(), raising=False)
     for name, value in over.items():
         monkeypatch.setattr(at, name, value, raising=False)
 
