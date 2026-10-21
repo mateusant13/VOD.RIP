@@ -209,15 +209,21 @@
   function hideNativeVideos() {
     for (const v of document.querySelectorAll('video')) {
       if (overlay.hiddenVideos.some((x) => x.el === v)) continue;
-      overlay.hiddenVideos.push({ el: v, visibility: v.style.visibility });
+      overlay.hiddenVideos.push({ el: v, visibility: v.style.visibility, muted: v.muted });
       try { v.style.visibility = 'hidden'; } catch { /* ignore */ }
+      // Mute every native video, not just the main one: a PBP/ad video can
+      // keep playing audio behind the opaque overlay.
+      try { v.muted = true; } catch { /* ignore */ }
     }
   }
 
   function restoreNativeVideos() {
-    for (const { el, visibility } of overlay.hiddenVideos) {
+    for (const { el, visibility, muted } of overlay.hiddenVideos) {
       try {
-        if (el.isConnected) el.style.visibility = visibility;
+        if (el.isConnected) {
+          el.style.visibility = visibility;
+          if (typeof muted === 'boolean') el.muted = muted;
+        }
       } catch { /* ignore */ }
     }
     overlay.hiddenVideos = [];
@@ -258,10 +264,13 @@
   function restoreHeldMute() {
     if (!overlay.held) return;
     const v = overlay.video && overlay.video.isConnected ? overlay.video : mainVideo();
+    // Restore visibility/first, then apply the pre-hold mute state. Doing it
+    // the other way round lets a stored `muted:true` (captured after ad-hold)
+    // overwrite the real original state.
+    restoreNativeVideos();
     if (v) {
       try { v.muted = overlay.holdWasMuted; } catch { /* ignore */ }
     }
-    restoreNativeVideos();
     overlay.held = false;
   }
 
@@ -281,6 +290,8 @@
         try { document.removeEventListener('pointerdown', overlay.unmuteHandler, true); } catch { /* ignore */ }
         overlay.unmuteHandler = null;
       }
+      overlay.playing = false;
+      overlay.switchTries = 0;
       return;
     }
     try { clearInterval(overlay.positionTimer); } catch { /* ignore */ }
@@ -296,13 +307,16 @@
     }
     try { overlay.frame.remove(); } catch { /* ignore */ }
     const v = overlay.video && overlay.video.isConnected ? overlay.video : mainVideo();
+    // restoreNativeVideos() restores every video's stored state, then the main
+    // video's pre-overlay mute state wins (the stored value can be the mute we
+    // applied in ad-hold/after hiding).
+    restoreNativeVideos();
     if (v) {
       try { v.muted = overlay.wasMuted; } catch { /* ignore */ }
       // Hiding the native video does not normally pause it, but Twitch may
       // pause when the element is occluded. Resume on restore.
       try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch { /* ignore */ }
     }
-    restoreNativeVideos();
     bypassStats.stops++;
     bypassStats.last = { type: 'stop', reason: String(reason || ''), at: Date.now() };
     overlay.frame = null;
@@ -421,7 +435,6 @@
     overlay.adEndTries = 0;
     overlay.playing = false;
     if (!switchSource) overlay.switchTries = 0;
-    try { v.muted = true; } catch { /* ignore */ }
 
     // Small, non-interactive indicator so the reduced-quality player is not
     // mistaken for a broken Twitch player. Positioned in positionOverlay().
@@ -876,6 +889,17 @@
       return info.extinf - info.adExtinf;
     }
 
+    // Live ad bypass must never run for VOD. VOD media segments have no
+    // ",live" suffix, so playlistInfo() reports every VOD segment as an "ad";
+    // without this guard a live->VOD SPA navigation could cover the VOD with
+    // the old channel's live stream. Twitch live media is served from
+    // *.playlist.ttvnw.net/v1/playlist/ or *.playlist.live-video.net/, while
+    // VOD media is a cloudfront index-dvr.m3u8.
+    function isLiveMediaUrl(url) {
+      const u = String(url || '');
+      return /\/v1\/playlist\//.test(u) || /\.playlist\.live-video\.net\//.test(u);
+    }
+
     function parseVariants(masterText) {
       const lines = String(masterText || '').replace(/\r/g, '').split('\n');
       const urls = [];
@@ -1000,6 +1024,16 @@
     let switchBusy = false;
     let lastSwitchAt = 0;
 
+    // A DNS/TLS hang while probing must not leave the native player muted for
+    // the rest of the ad. The probe itself keeps running, but the caller gets
+    // null and restores the native player / asks the watchdog to retry.
+    function withTimeout(promise, ms) {
+      return Promise.race([
+        promise,
+        new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+      ]);
+    }
+
     // The overlay's current source went ad-only mid-pod. Probe the types that
     // are known to stay clean during SSAI (autoplay/android first) and post a
     // fresh ad-start; the page rebuilds the hls.js iframe with it.
@@ -1009,7 +1043,7 @@
       switchBusy = true;
       lastSwitchAt = Date.now();
       try {
-        const url = await findCleanHlsUrl(channel || lastChannel, true);
+        const url = await withTimeout(findCleanHlsUrl(channel || lastChannel, true), 10000);
         if (url && adBypassActive) {
           debugLog('bypass.switch', { channel: channel || lastChannel });
           postBypass({ type: 'ad-start', channel: lastChannel, url, switch: true });
@@ -1032,7 +1066,7 @@
       lastBypassAt = Date.now();
       postBypass({ type: 'ad-hold', channel: lastChannel });
       try {
-        const url = await findCleanHlsUrl(lastChannel);
+        const url = await withTimeout(findCleanHlsUrl(lastChannel), 10000);
         if (url) {
           adBypassActive = true;
           postBypass({ type: 'ad-start', channel: lastChannel, url });
@@ -1236,6 +1270,10 @@
     self.fetch = async function (input, init) {
       const url = typeof input === 'string' ? input : (input && input.url) || '';
       try {
+        // A VOD page reuses the same worker/page after an SPA navigation from
+        // a live channel. Drop the stale live channel so the VOD playlists
+        // can never trigger the live-only bypass ladder.
+        if (typeof url === 'string' && /\/vod\/v2\//.test(url)) lastChannel = null;
         // Clean picture-by-picture masters too. Twitch's 2025 SDA ads can
         // arrive on that player type; skipping them let a PBP master through
         // even though the page token itself had been rewritten to popout.
@@ -1275,21 +1313,18 @@
           const text = await response.clone().text();
           const info = playlistInfo(text);
           const clean = stripAds(text);
+          const liveMedia = isLiveMediaUrl(url);
           if (info.extinf > 0) {
-            if (info.adExtinf > 0) {
+            if (liveMedia && info.adExtinf > 0) {
               // Any stitched ad, not just an all-ad preroll. A midroll can be
               // mixed (e.g. 51 ad segments + 1 content segment in the same
               // refreshed playlist), and the player may already have buffered
               // the ad by the time stripAds() sees it. Cover the native player
               // with the clean hls.js stream immediately; stripAds() still
               // removes future ad segments from the native playlist.
-              // 0.8.18: the overlay is opt-in. Do not mint/probe clean
-              // sources or cover the native player on an ad; that path was the
-              // visible player swap + freeze. The playlist is still stripped
-              // below, and stats still record every ad playlist.
               cleanPlaylistStreak = 0;
               if (AD_BYPASS_ENABLED && !adBypassActive) maybeStartBypass();
-            } else if (adBypassActive) {
+            } else if (liveMedia && adBypassActive) {
               // One clean playlist can still sit next to buffered ad media.
               // Require two consecutive clean refreshes before uncovering the
               // native player, so a midroll tail is not shown.

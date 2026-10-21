@@ -196,3 +196,7 @@ tools/page-trace-extension/
 tools/tmp_scratch_archive.py
 tools/tests/
 vite.profile.config.ts
+# Chrome generates this DNR index whenever the unpacked kick-overlay is loaded;
+# it is build output, not source (regenerates on every load).
+vendor/kick-overlay/_metadata/
+
