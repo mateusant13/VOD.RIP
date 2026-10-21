@@ -68,6 +68,35 @@ needs a defined set of owned namespaces, writer quiescence, complete verificatio
 collision and path-relationship guards, and explicit failure recovery. This remains
 open; cache routing alone is not recorded as migration completion.
 
+## Parked worktrees: ported, superseded, or empty (2026-10-21)
+
+Every branch ahead of `main` was measured two ways, because the usual diff lies
+here: `git diff main..<branch>` shows 44k-85k deleted lines and 129-221 deleted
+files even for branches holding one useful commit, since their merge bases are
+old tips. The three-dot diff (`main...<branch>`) plus `git diff main <branch> --
+<those files>` is what was actually read. **No branch was merged wholesale.**
+
+| lane | result |
+| --- | --- |
+| gatehost-available | **ported** (test-only: Photon gate no longer needs an installed venv) |
+| flake-hunt | **ported** (test-only: private sentinel in the pt-lang search test) |
+| clip-editor | **ported** (the HANDOFF-mini-editor.md that was never committed) |
+| age-park-hold-while-signed-out | **ported** (production: an age-gate park holds while signed out) + 7 tests |
+| shorts-crashfix | **superseded** — main already has the corrected UUID group widths, `content_kind` on `ShortsCandidate`, and the `BackendContentFilter` signatures |
+| shorts-crashfix-review | **ported whole range** (11 commits): Shorts no longer deleted by the clips cache merge, not counted as cached VODs/clips, excluded from both warm queues, settings-side filter restore extracted and tested. Typecheck clean, full suite 1271 passed / 82 files |
+| audio-only-both-sites | **superseded** — main's `services/audio_format.py` + `test_audio_format_single_source.py` already centralise the spec for all three seams. Evidence-only commits reverted |
+| asr-stall-supervisor | **one fragment ported** (`_log` must not raise, `ValueError` from a closed file). `_kill_child_tree` and the `None` vs `""` blind-patch contract already exist in main. Tooling (`run_real_wedge.py`, `probe_jobs.py`) not ported |
+| obsv | **one fragment ported** (`is_sample`: summary/bookkeeping rows are not measurements — the 52% phantom unreachability). The other 8 commits are dated `STATE.md` journal entries |
+| autoresearch/asr-wer | **superseded** — main's `scripts/autoresearch-loop.sh` already has the mutable-set dirty guard and the empty-diff tolerance. Stray fixture commit reverted |
+| ejs-remote-solver | **two test commits ported** (`test_player_client_names.py` + its mutation proof). The both-cache purge and the grant are already in main and documented |
+| live-budget-and-priority | **retire** — zero difference on every file it introduced; main already lacks the 329 lines it removed |
+| 12 dirty-only lanes | nothing to finish: untracked scratch/log files only (`tmp_*`, `_probe*`, `out/`, `.scratch/`). `agent/wt-topology` holds a stale 2026-10-05 inventory snapshot that its generator must re-run |
+
+Consequence for the ledger below: `gpt` CLI review was **not** run for these
+commits (the CLI needs an interactive ChatGPT browser session). Every commit was
+reviewed by reading the diff, tracing its callers, and running its own tests; the
+numbers are recorded here rather than implied.
+
 ## Baseline and limits
 
 - Checkout was already dirty before this work. Existing changes are not attributed
