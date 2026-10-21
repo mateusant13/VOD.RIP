@@ -1,8 +1,0 @@
-............                                                             [100%]
-============================== warnings summary ===============================
-tests/test_audio_only_format_spec_sites.py::test_hls_audio_section_never_selects_video
-  I:\TEMP\wt-audiofmt2\backend\conftest.py:309: UserWarning: conftest scratch reaper kept 2 node(s) younger than the 21600.0s floor (expected while another process is live): vodrip-tests-ys8okahe, yt_anon_eckcx05g.txt
-    _wipe_vodrip_scratch(min_age_s=6 * 3600.0,
-
--- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-12 passed, 1 warning in 7.17s
