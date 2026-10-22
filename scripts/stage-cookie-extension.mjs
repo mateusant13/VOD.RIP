@@ -126,7 +126,16 @@ if (existsSync(installScript)) {
 const overlaySrc = path.join(root, 'vendor', 'kick-overlay');
 const overlayOut = path.join(appOut, 'kick-overlay');
 if (existsSync(path.join(overlaySrc, 'manifest.json')) && existsSync(path.join(overlaySrc, 'content.js'))) {
-  cpSync(overlaySrc, overlayOut, { recursive: true, force: true });
+  // Chrome writes `_metadata/` into an unpacked extension the moment it loads
+  // it (its own indexed-ruleset index for declarativeNetRequest). It is build
+  // output of the BROWSER, not part of what we ship: copying it pollutes the
+  // package with a stale per-machine index and makes the staged tree differ
+  // from run to run. It is gitignored too, so it can only arrive this way.
+  cpSync(overlaySrc, overlayOut, {
+    recursive: true,
+    force: true,
+    filter: (srcPath) => path.basename(srcPath) !== '_metadata',
+  });
   // player.html loads its engine via <script src> OUTSIDE the manifest —
   // verify those too so a partial copy can never ship a black player.
   assertTreeComplete(overlayOut, {

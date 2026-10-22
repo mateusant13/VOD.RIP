@@ -232,9 +232,9 @@ const NOT_CHANNEL = new Set([
   'wallet', 'moderation', 'popout', 'videos', 'clips', 'team', 'tags',
 ]);
 
-// Build marker for the diag stream — lets us tell which code a tab runs
+// Build marker for the diag stream - lets us tell which code a tab runs
 // (content scripts of pre-reload tabs survive extension reloads).
-const KO_VER = '0.8.7';
+const KO_VER = '0.8.20';
 // ONE canonical yt state object: every reset site (boot, teardown, the
 // frame-death watchdog) must agree, or a drained/live flag survives a rebuild.
 function freshYtState() {
@@ -374,6 +374,15 @@ chrome.storage.onChanged.addListener((changes, area) => {
     !!s.enabled !== !!prev.enabled ||
     (s.player || 'kick') !== (prev.player || 'kick') ||
     JSON.stringify(s.mappings || {}) !== JSON.stringify(prev.mappings || {});
+  // ONE deferred re-probe for the whole listener. Firing apply() from the
+  // middle of this handler is a half-updated-state bug: apply() -> probe()
+  // runs synchronously until its first await, so probeYtLayer() read the OLD
+  // KO.ytId, `ensureYtId()` short-circuited on it, and only THEN did the lines
+  // below wipe the id (the mirror takes `m.ytId`, absent on a never-resolved
+  // row) - so the resumed probe saw `!KO.ytId` and bailed with "could not
+  // resolve handle" instead of minting. That is the owner's pain 4 verbatim:
+  // re-pick YouTube, still nothing, because no mint was ever attempted.
+  let needApply = pChanged;
   KO.enabled = !!s.enabled;
   KO.adblock = s.adblock === undefined ? true : !!s.adblock;
   if (typeof s.playerAt === 'number') KO.playerAt = s.playerAt; // popup intent marker (echoes preserve it)
@@ -417,7 +426,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     KO.ytHlsFailed = false;
     KO.ytHlsFailedAt = 0;
     KO.player = 'youtube';
-    fire(apply);
+    needApply = true;
   }
   if (KO.player === KO.playerPreference || nextPlayer !== KO.playerPreference) KO.player = nextPlayer;
   KO.playerPreference = nextPlayer;
@@ -443,7 +452,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     }
   }
   applyVols(s.vols);
-  if (pChanged) fire(apply); // hot toggle / remap / player switch — no page reload
+  // Single fire, after every KO field above has been mirrored: probe() must
+  // never observe the settings object and the live state disagreeing.
+  if (needApply) fire(apply); // hot toggle / remap / player switch — no page reload
 });
 
 // ---- helpers ----------------------------------------------------------------
@@ -2121,7 +2132,15 @@ async function probeYtLayer() {
   } else if (++KO.ytNoEvidence >= 2) {
     KO.ytProbeAt = 0;
   }
-  setBadge('YT', ytHardFail ? '#6b7280' : '#d97706');
+  // Gray for every CONCLUSIVE verdict, amber only while genuinely connecting.
+  // The keep-up clock above already treats both as conclusive, and the comment
+  // at the top of this function calls a stalled embed "a CONCLUSIVE verdict, not
+  // a loading state" - but the badge was keyed on ytHardFail alone, so a frame
+  // that never reached ready within YT_EMBED_GRACE (and whose probe clock had
+  // therefore stopped) still showed the amber "connecting" colour forever. The
+  // colour is the only surface the user has here: amber means "wait", and this
+  // verdict will never change.
+  setBadge('YT', (ytHardFail || embedStalled) ? '#6b7280' : '#d97706');
   hideWrapForProbe();
 }
 

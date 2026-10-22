@@ -10,8 +10,13 @@ const assert = require('assert');
 
 const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
 assert.ok(manifest.host_permissions.includes('https://kick.com/*'), 'manifest permits Kick API fetches');
-const CS_MATCHES = manifest.content_scripts && manifest.content_scripts[0] && manifest.content_scripts[0].matches;
-assert.ok(Array.isArray(CS_MATCHES), 'manifest has content_scripts[0].matches');
+// content.js is no longer content_scripts[0]: 0.8.20 put the adblock bridge and
+// the MAIN-world twitch-adblock entry ahead of it. Find the entry that actually
+// loads content.js instead of assuming an index.
+const CONTENT_CS = (manifest.content_scripts || []).find((cs) => (cs.js || []).includes('content.js'));
+assert.ok(CONTENT_CS, 'manifest has a content_scripts entry that loads content.js');
+const CS_MATCHES = CONTENT_CS.matches;
+assert.ok(Array.isArray(CS_MATCHES), 'the content.js entry declares matches');
 assert.ok(CS_MATCHES.includes('https://www.twitch.tv/*'), 'content script runs on www.twitch.tv');
 assert.ok(CS_MATCHES.includes('https://www.youtube.com/*'), 'content script runs on www.youtube.com');
 assert.ok(CS_MATCHES.includes('https://m.youtube.com/*'), 'content script runs on m.youtube.com');
@@ -21,7 +26,7 @@ assert.ok(Array.isArray(WAR), 'manifest has web_accessible_resources[0].matches'
 assert.ok(WAR.includes('https://www.youtube.com/*'), 'player.html is web-accessible from www.youtube.com');
 assert.ok(WAR.includes('https://m.youtube.com/*'), 'player.html is web-accessible from m.youtube.com');
 assert.ok(WAR.includes('https://youtu.be/*'), 'player.html is web-accessible from youtu.be');
-assert.strictEqual(manifest.version, '0.8.6', 'manifest version is 0.8.6');
+assert.match(manifest.version, /^0\.8\.\d+$/, 'manifest version is a 0.8.x release');
 const swCalls = []; // chrome.runtime.sendMessage recorder
 const badgeTexts = []; // chrome.action.setBadgeText recorder (clipping check)
 const badge = []; // paired {text,color} records — the 0.8.2 status contract
@@ -162,6 +167,12 @@ const chromeStub = {
       if (m && m.type === 'ko-yt-play') {
         const rr = { url: 'https://hls.example/u1' };
         setTimeout(() => cb && cb(rr), 0);
+      } else if (m && m.type === 'ko-resolve-yt') {
+        // The channel-id resolve is a NETWORK round-trip in production (the
+        // service worker fetches the channel page). Stubbing it keeps these
+        // tests about the LAYER logic; without it any probe that needed an id
+        // stopped at ensureYtId and never reached a mint at all.
+        setTimeout(() => cb && cb({ id: 'UCxxxxxxxxxxxxxxxxxxxxxx' }), 0);
       } else {
         cb && cb({ ok: true });
       }
@@ -213,7 +224,12 @@ global.getComputedStyle = () => ({ height: '', maxHeight: '', position: 'static'
 global.fetch = () => Promise.reject(new Error('stub-fetch'));
 
 const src = fs.readFileSync('content.js', 'utf8');
-assert.ok(src.includes("const KO_VER = '0.8.6'"), 'content KO_VER stays 0.8.6, aligned with manifest (P3d — a half-bump would drift green)');
+// One version, read from the manifest: a hardcoded literal is a second source of
+// truth that passes while manifest.json and KO_VER disagree - which is how 0.8.20
+// shipped with a 0.8.7 build marker.
+const KO_VER_IN_SRC = (src.match(/const KO_VER = '([^']+)'/) || [])[1];
+assert.strictEqual(KO_VER_IN_SRC, manifest.version,
+  `content KO_VER (${KO_VER_IN_SRC}) must equal manifest.version (${manifest.version})`);
 const bridgeSrc = fs.readFileSync('player-bridge.js', 'utf8');
 // Run in a Function scope so top-level consts/functions are accessible.
 const scope = {};
@@ -498,7 +514,9 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
       newValue: { enabled: true, player: 'youtube', playerAt: 2000, mappings: h4Mappings },
     },
   }, 'local');
-  // Async fire(apply) -> probe() -> probeYtLayer -> ensureYtHls mint.
+  // Async fire(apply) -> probe() -> ensureYtId (a stubbed round-trip on THIS
+  // harness: sendMessage answers on a timer) -> ensureYtHls mint. The budget
+  // must cover that many hops; it is not a latency claim about production.
   await settle(80);
   const pH4After = swCalls.filter((m) => m && m.type === 'ko-yt-play').length;
   assert.strictEqual(KO.ytHlsFailed, false, 'retry intent with expired backoff must clear the stale mint failure');
