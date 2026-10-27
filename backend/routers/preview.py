@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -259,6 +260,11 @@ _PANEL_LIMIT_MAX = 20_000
 _PANEL_AUDIO_EVENTS_MAX = 20_000
 _PANEL_VIDEO_ID_MAX = 256
 
+# One live create in flight per (platform, url, vod_url) - see preview_live().
+# A click arrives here as three identical POSTs; the other two join this future
+# instead of running the upstream resolution again.
+_LIVE_CREATE_INFLIGHT: dict[str, "asyncio.Future"] = {}
+
 
 def _preview_panel_sync(
     platform: str,
@@ -426,12 +432,69 @@ async def preview_warm(req: PreviewWarmRequest):
     return {"warmed": True}
 
 
+# WARM-BATCH COALESCER.
+#
+# Measured 2026-10-27: the same YouTube video was extracted twice inside one
+# minute ("extract ok video=4i1_y-NtSR4" at 22:30:06 and 22:31:32, and again for
+# kiLLn9dLvEc, h6qFr3R0gVw, paD4IhhHzvw, ...) while the Channels grid was simply
+# open. Every one of those is an InnerTube race on the app's own thread pool, and
+# on a box already at 274 ms disk latency they are what starves the event loop
+# for 12 s at a time - which the listener watchdog then read as death and killed
+# the server over (see runs/TC-20261027-preview-3s.md §41).
+#
+# The client cannot fully prevent this (a tab reopen, a second tab, a settings
+# save each re-post the same list), so the endpoint coalesces: a URL that was
+# queued for a warm inside _WARM_REPEAT_WINDOW_SEC is dropped instead of queued
+# again. This is a DEDUPE, not a cache - it never decides whether a video can
+# play, only whether to spend another extract on it right now.
+_WARM_REPEAT_WINDOW_SEC = 90.0
+_warm_recent: dict[str, float] = {}
+_warm_recent_lock = threading.Lock()
+
+
+def _warm_coalesce(urls: list[str]) -> tuple[list[str], int]:
+    """Drop URLs warmed inside the window. Returns (kept, dropped_count)."""
+    now = time.monotonic()
+    kept: list[str] = []
+    dropped = 0
+    with _warm_recent_lock:
+        # Prune expired entries on every call: the map is bounded by the window
+        # (<= a few hundred keys), so this is a cheap scan and it keeps memory
+        # proportional to CURRENT traffic instead of to traffic ever seen.
+        for k, ts in list(_warm_recent.items()):
+            if (now - ts) >= _WARM_REPEAT_WINDOW_SEC:
+                _warm_recent.pop(k, None)
+        for u in urls:
+            key = u.split("&t=")[0].strip()
+            seen = _warm_recent.get(key)
+            if seen is not None and (now - seen) < _WARM_REPEAT_WINDOW_SEC:
+                dropped += 1
+                continue
+            _warm_recent[key] = now
+            kept.append(u)
+        # Bound the map: 90 s of traffic cannot grow this without a storm, and a
+        # storm must not become a leak.
+        if len(_warm_recent) > 512:
+            for k, ts in list(_warm_recent.items()):
+                if (now - ts) >= _WARM_REPEAT_WINDOW_SEC:
+                    _warm_recent.pop(k, None)
+    return kept, dropped
+
+
 @router.post("/api/preview/warm/batch")
 async def preview_warm_batch(req: PreviewBatchWarmRequest):
     """Fire-and-forget: warm all YouTube URLs in the batch."""
     urls = [u.strip() for u in (req.urls or []) if u.strip()]
     if not urls:
         return {"warmed": 0}
+    urls, _dropped = _warm_coalesce(urls)
+    if _dropped:
+        logger.info(
+            "Batch warm received %d URLs (%d already warmed within %.0fs, dropped)",
+            len(urls) + _dropped, _dropped, _WARM_REPEAT_WINDOW_SEC,
+        )
+    if not urls:
+        return {"warmed": 0, "coalesced": _dropped}
     logger.info("Batch warm received %d URLs", len(urls))
     from deps import INFO_EXECUTOR
     from services.preview_service import kickoff_youtube_batch_warm
@@ -825,6 +888,33 @@ async def preview_live(req: LivePreviewRequest):
                 "HLS master via GET /api/live/{platform} first (login=|slug=|handle=)."
             ),
         )
+
+    # SINGLE-FLIGHT. One click produces three identical POSTs: App.tsx's hover
+    # pre-warm (fires while the pointer is over the badge), the popup's own
+    # create (it only consumes a pre-warm that has ALREADY resolved, so it does
+    # not join one in flight), and - in dev - React StrictMode's double effect.
+    # Measured 2026-10-24 on this box: three concurrent identical POSTs took
+    # 2,060/2,112/2,123 ms, while one alone takes 314 ms - i.e. the same upstream
+    # resolution ran three times and each paid for the other two. The three
+    # callers already share one session when a pre-warm resolves (the popup
+    # consumes it), so returning the same session to all three is the existing
+    # contract, not a new one.
+    #
+    # The join is keyed on what actually identifies the work: platform + URL +
+    # vod_url. A joiner receives the leader's response object; it never starts a
+    # second session and never cancels the leader (asyncio.shield), because a
+    # client-side stall-guard abort must not take the shared resolution with it.
+    key = f"{platform}\x1f{url}\x1f{req.vod_url or ''}"
+    leader = _LIVE_CREATE_INFLIGHT.get(key)
+    if leader is not None:
+        outcome = await asyncio.shield(leader)
+        status_code, payload = outcome
+        if status_code != 200:
+            raise HTTPException(status_code=status_code, detail=payload)
+        return payload
+
+    fut: asyncio.Future = asyncio.get_running_loop().create_future()
+    _LIVE_CREATE_INFLIGHT[key] = fut
     try:
         session = await asyncio.get_running_loop().run_in_executor(
             LIVE_EXECUTOR,
@@ -834,12 +924,24 @@ async def preview_live(req: LivePreviewRequest):
             "live preview session created id=%s platform=%s url=%s",
             session.session_id[:8], platform, url[:100],
         )
-        return _preview_session_response(session)
+        response = await asyncio.get_running_loop().run_in_executor(
+            INFO_EXECUTOR, lambda: _preview_session_response(session)
+        )
+        fut.set_result((200, response))
+        return response
     except ValueError as e:
+        fut.set_result((400, str(e)))
         raise HTTPException(status_code=400, detail=str(e))
+    except asyncio.CancelledError:
+        fut.set_result((503, "preview create cancelled"))
+        raise
     except Exception as e:
         logger.warning("live preview session failed url=%s: %s", url[:100], e)
+        fut.set_result((500, str(e)))
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        # Pop on the leader only: the joiners have already awaited the result.
+        _LIVE_CREATE_INFLIGHT.pop(key, None)
 
 
 # vaft-style midroll rotation — see services/live_capture.probe_twitch_live_master.
