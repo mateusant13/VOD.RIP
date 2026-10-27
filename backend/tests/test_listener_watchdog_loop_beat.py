@@ -47,11 +47,26 @@ def test_an_answer_resets_the_strikes():
     assert run._next_strikes(run._PROBE_ANSWER, 10, 11, 2) == 0
 
 
-def test_a_refused_connection_still_counts_immediately():
-    # No listener at all: nobody can accept, so the beat cannot advance either.
+def test_a_refused_connection_counts_only_when_the_loop_is_frozen():
+    # No listener AND no loop progress: a real zombie, strikes as before.
     assert run._next_strikes(run._PROBE_REFUSED, 10, 10, 0) == 1
     assert run._next_strikes(run._PROBE_REFUSED, 10, 10, 1) == 2
     assert run._next_strikes(run._PROBE_REFUSED, 10, 10, 2) == run._WATCHDOG_STRIKES
+
+
+def test_a_refused_connection_with_a_beating_loop_is_not_a_strike():
+    """The 19:59:50 kill, pinned.
+
+    Measured 2026-10-27: the watchdog exited a process 10 s after it answered
+    `/api/extension/status` with 200, and after ~36 s of probes — during which
+    requests were being served. On Windows a refused connect also happens while
+    the server is up (full accept backlog / transient RST), so the socket shape
+    cannot be the arbiter. Only a frozen loop beat may count a miss.
+    """
+    assert run._next_strikes(run._PROBE_REFUSED, 10, 11, 0) == 0
+    # And it RESETS: a beating loop clears the strikes accumulated before it.
+    assert run._next_strikes(run._PROBE_REFUSED, 10, 11, 2) == 0
+    assert run._next_strikes(run._PROBE_SILENT, 10, 11, 2) == 0
 
 
 def test_silence_with_a_beating_loop_is_never_a_strike():

@@ -65,14 +65,31 @@ def _next_strikes(verdict: str, beat_before: int, beat_after: int, strikes: int)
     Measured 2026-10-27 19:18:18: three 12 s silent probes killed a process that
     had answered a playlist 23 s earlier, while the keeper thread logged on the
     dot every 5 s — starved, not dead. See services/loop_beat.py.
+
+    THE BEAT IS THE ONLY ARBITER (measured 2026-10-27 19:59:50, the kill AFTER
+    the first version of this rule). That version still struck immediately on a
+    REFUSED connect, on the theory that "no listener at all" is unambiguous. It
+    is not: on this box a refused connect also happens while the process is
+    visibly serving — the log shows an answered `/api/extension/status` 10 s
+    before the kill, and the 3 strikes needed ~36 s of probes, so requests were
+    being served throughout. A full accept backlog (or a transient RST) under
+    load answers ECONNREFUSED on a server that is up. Ruling on the socket shape
+    alone therefore kills a live server, which is the exact defect the first
+    version was written to stop.
+
+    So a verdict may DESCRIBE the miss; only a beat that did not move may COUNT
+    it. A truly dead loop freezes the beat, and that still strikes. A truly
+    zombie listener (process alive, loop gone) also freezes it.
     """
     if verdict == _PROBE_ANSWER:
         return 0
-    if verdict == _PROBE_REFUSED:
-        return strikes + 1
     if beat_after > beat_before:
+        # The event loop ran while the socket did not answer: starved, backed
+        # up, or refusing under load — never dead.
         return 0
-    return strikes + 1
+    if verdict in (_PROBE_REFUSED, _PROBE_SILENT):
+        return strikes + 1
+    return 0
 
 
 def _probe_listener_detail(
@@ -199,6 +216,17 @@ def _start_listener_watchdog(host: str, port: int) -> None:
             strikes = _next_strikes(verdict, beat_before, beat_after, strikes)
             if strikes == 0:
                 continue
+            # A strike was previously SILENT until the kill, which is why the
+            # 19:59 incident could not be diagnosed from the log afterwards.
+            # One line per strike, naming the verdict and whether the loop moved.
+            logging.getLogger("VOD.RIP").warning(
+                "listener watchdog: strike %d/%d verdict=%s loop_beat=%d->%d",
+                strikes,
+                _WATCHDOG_STRIKES,
+                verdict,
+                beat_before,
+                beat_after,
+            )
             if strikes >= _WATCHDOG_STRIKES:
                 logging.getLogger("VOD.RIP").error(
                     "listener watchdog: nothing is listening on %s:%d after %d "
