@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -63,6 +64,16 @@ class _PriorityGate:
         self._busy = False
         self._waiters: list = []  # list[[is_high, seq]] in arrival order
         self._seq = 0
+        # WHO holds the gate, and since when. Without this, "the VOD preview
+        # took 8 s to become ready" cannot be split into "waited for the lock"
+        # vs "did the work" - and those two have opposite fixes.
+        self._holder_kind = ""
+        self._holder_since = 0.0
+        # The LAST holder survives its release: an interactive caller that
+        # waits through a whole background turn must be able to name who held
+        # the gate for it, and by the time it is granted that holder is gone.
+        self._last_holder_kind = ""
+        self._last_held_ms = 0
 
     def reset(self) -> None:
         """Test-only: drop waiter bookkeeping. Never releases a live holder."""
@@ -73,6 +84,7 @@ class _PriorityGate:
     @contextlib.contextmanager
     def acquire(self, kind: str = "background"):
         high = kind == self.INTERACTIVE
+        waited_from = time.monotonic()
         with self._cond:
             self._seq += 1
             ticket = [high, self._seq]
@@ -97,6 +109,22 @@ class _PriorityGate:
                     if not self._busy and winner is ticket:
                         self._waiters.remove(ticket)
                         self._busy = True
+                        waited_ms = (time.monotonic() - waited_from) * 1000.0
+                        if high and waited_ms >= 250.0:
+                            # MEASURED QUESTION this answers: a Twitch VOD
+                            # preview reported session_ready open_ms=6170..8070
+                            # while its own POST answered in 328-625 ms. Either
+                            # the mux waited this long for the gate (a fixable
+                            # queueing defect) or it worked this long (a
+                            # different problem). One line, only when it hurts.
+                            logger.info(
+                                "ytdlp gate: interactive waited %dms held=%s held_ms=%d",
+                                int(waited_ms),
+                                self._last_holder_kind or self._holder_kind or "none",
+                                self._last_held_ms,
+                            )
+                        self._holder_kind = kind
+                        self._holder_since = time.monotonic()
                         break
                     self._cond.wait(0.02)
             except BaseException:
@@ -109,6 +137,13 @@ class _PriorityGate:
         finally:
             with self._cond:
                 self._busy = False
+                if self._holder_since:
+                    self._last_holder_kind = self._holder_kind
+                    self._last_held_ms = int(
+                        (time.monotonic() - self._holder_since) * 1000.0
+                    )
+                self._holder_kind = ""
+                self._holder_since = 0.0
                 self._cond.notify_all()
 
 
