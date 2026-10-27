@@ -1,4 +1,10 @@
 # VOD.RIP-remake — Agent Instructions
+## Browser: agent-browser default.
+## Herdr panes (mandatory)
+Cap: one visible pane per canonical project across workspaces/worktrees. Create via `python I:/!manager/tools/herdr-visible-pane-budget.py workspace --cwd <root> --label <id>` only; unknown/already-present projects refuse. Reuse main pane; extra workers headless; no raw create/focus/move/close.
+
+## Mandatory task-resolver and model routing
+Use `.agents/skills/task-resolver/SKILL.md` for every non-trivial software task. At invocation, classify acceptance rows as mechanical or judgment-based and immediately implement/wire any missing task-relevant deterministic gate before dependent product edits. Follow `.agents/skills/task-resolver/references/model-routing.md`; model quota never idles or blocks a lane.
 
 ## consultgpt — Terminal ChatGPT (No API Key)
 
@@ -141,6 +147,37 @@ codeintel search "callers of schedule_youtube_window_hls_mux"
 - Use `--` to separate flags from question: `gpt -f a.py -- "review this"`
 - Progress prints to stderr, response to stdout
 
+## Diagnostics must never flash a console on the owner's desktop
+
+**Owner report, 2026-10-27: "are you the one opening and closing a terminal on my
+screen? fix it." Yes.** Two routine diagnostics did it, and neither was visible
+from inside the agent:
+
+- `subprocess.run(["powershell", "-Command", "Get-CimInstance Win32_Process …"])`
+  to find the API pid;
+- `py-spy record|dump --pid …` for CPU attribution.
+
+Both are **console programs**. A child does not inherit a hidden window from a
+hidden parent: Windows gives a console app its own console unless the *parent*
+sets the flag **at creation time, per call**. So every one of those calls popped a
+black window open and shut on the owner's screen while he was working.
+
+The rule:
+
+1. **Do not spawn a child to ask a question a library answers.** Finding the API
+   pid, its thread count, RSS or CPU is `psutil` — no child, no window.
+2. **If a child is unavoidable, launch it hidden.** Use `tmp/nowin.py`
+   (`run`, `popen`, `pyspy`) — it sets `CREATE_NO_WINDOW` plus a `SW_HIDE`
+   `STARTF_USESHOWWINDOW` on Windows. Never a bare
+   `subprocess.run(["powershell"|"cmd"|"py-spy"|"taskkill", …])`.
+3. **`py-spy` is always `nowin.pyspy([...])`**, never a direct shell call.
+4. Same rule for anything else console-shaped a diagnostic reaches for:
+   `tasklist`, `wmic`, `taskkill`, `ffmpeg`, `yt-dlp` probes.
+
+This is not cosmetic. The owner is watching the screen while these run; a
+diagnostic that takes over his desktop is a diagnostic he will forbid, and then
+the measurements stop happening at all.
+
 ## Testing rule: the FULL user path — never test the backend in isolation
 
 **Testing preview timing or any user-facing behaviour through the backend alone is
@@ -161,6 +198,143 @@ Performance API). Backend-only checks are for *unit* questions ("does this
 function return the right thing?"), never for *latency or freshness* claims.
 If you must isolate a link, say so in the same breath as the number and label it
 backend-only.
+
+## Fleet gate: one heavy lease, machine-wide, before anything expensive
+
+**This box is shared with other projects and other lanes.** Before a heavy build,
+a full test suite, code indexing, a benchmark, or a mutation campaign, ask the
+central gate:
+
+```powershell
+py -3 "I:\!manager\tools\performance-gate.py" status
+```
+
+Then take the **exclusive heavy lease** and release it when the command returns:
+
+```powershell
+py -3 "I:\!manager\tools\performance-gate.py" acquire --kind heavy --owner vod-rip --ttl 1800
+py -3 "I:\!manager\tools\performance-gate.py" release --owner vod-rip
+```
+
+A **bounded** suite may take a light lease (`--kind light --ttl 600`; the TTL is
+capped at 300 s while the gate is amber). Exit codes: `0` green / granted, `1` red
+or refused, `3` usage error or corrupt lease state. `renew --id <lease-id>` keeps a
+long run's lease alive; `validate` is the pre-dispatch check for a token you
+already hold.
+
+**When the gate is RED, do not start those commands.** Keep working on source
+inspection, code and doc edits, and static review — that is not a stop, it is a
+change of instruments.
+
+**Steady Watcher (`http://127.0.0.1:47891/status`) and any battery governor are
+extra signals, not permission.** They describe the local machine's mood; they must
+never authorize heavy work around the central gate — two lanes each reading "my
+machine looks fine" is exactly how the fleet goes red.
+
+Record the gate **status and the metrics it printed at that moment, with the date,
+in the task receipt** — not in this file. Capacity readings (commit pressure, disk
+latency) move minute to minute, so a number written into the reusable instructions
+becomes a stale fact the next agent trusts. Re-run the command instead of quoting
+this paragraph.
+
+## Defects: BUG-HUNT while it is live, postmortem after it is dead
+
+**Active diagnosis stays in BUG-HUNT.** Its evidence artifacts in this repo are
+`runs/DIAG-*.md` (measured diagnosis) and `runs/TC-*.md` (task record: scope,
+invoker, controls, rollback, evidence). The adoption table is in
+[`docs/instrumentation-protocol.md`](docs/instrumentation-protocol.md); the
+task-card / investigate / verify vocabulary is E2/E4/E7 of
+[`docs/unified-procedure.md`](docs/unified-procedure.md); the mutation and red-arm
+machinery is [`docs/laws.md`](docs/laws.md). **Read that protocol before starting a
+hunt — it is not restated here.**
+
+**Once the failure is contained or a meaningful near miss is understood, run the
+postmortem.** Mandatory, not optional, for anything that reached the owner:
+[`.agents/skills/postmortem/SKILL.md`](.agents/skills/postmortem/SKILL.md) — the
+canonical copy, and the path OpenCode discovers (`.omp/skills/postmortem/` is a
+one-line adapter). It carries the workflow, the minimize/replay procedure, the
+receipt template and the repo traps.
+
+Two things carry over from that protocol and are not droppable on a hunt: the cited
+command is **re-run** (a `CACHED GREEN` is not evidence), and the check is shown
+able to **fail** (focused mutation/revert) wherever that is feasible.
+
+**Bounded checks.** One heavy command at a time; an OOM mid-diagnosis destroys the
+evidence you were collecting. Respect the fleet gate above.
+
+### Minimizing a live repro: `tools/delta_minimize.py`
+
+Shrink the trigger with the bounded reducer, not by hand-halving and not by
+guesswork. It is the only reducer in this tree (checked 2026-10-24), and §4 of the
+bug-hunt skill hands its work to it.
+
+```powershell
+py -3 tools/delta_minimize.py --input case.txt --out-dir <lane-scratch> `
+  --cmd '["py","-3","tmp\repro.py","{case}"]' --timeout 20 --max-trials 200
+```
+
+- **The oracle is the reproduction itself.** `FAIL` needs `--fail-rc` (default `1`)
+  *and*, when given, the `--fail-match` signature in the output. A different failure
+  is `UNKNOWN` — a reducer that changed the failure class has found a second bug.
+- **Exit codes are verdicts, never causes:** `0` MINIMIZED · `1` UNKNOWN ·
+  `2` NO-REPRO · `3` USAGE.
+- **Bounded by form:** at most `--max-trials` oracle runs. Each run is bounded on
+  wall clock as a process **tree**, not only as the direct child, and the bound
+  holds when the direct child exits first: on Windows the job object is created
+  **before** the oracle exists, the child is spawned suspended, assigned to the
+  kill-on-close job, and only then resumed, so no oracle code — and no descendant
+  it spawns — can run outside the job (measured 2026-10-24: the child's first
+  instruction reports `IsProcessInJob` true, and a descendant spawned as the
+  root's first act never writes its marker). `taskkill /T` needs a live root and
+  is not used. If the job cannot be created or assigned, the trial refuses with
+  `UNKNOWN` (`tree-guard-unavailable:...`) before any oracle code runs, and a
+  degraded guard can never produce `MINIMIZED`. On POSIX the oracle's own
+  process group is signalled; that branch is unmeasured on this Windows host.
+  Silence before `min(--timeout, --first-output-timeout)` is killed as
+  `first-output-timeout`. Kill and pipe-drain cleanup are themselves bounded, so
+  the ceiling is `max_trials * (--timeout + 5 s)`, not `max_trials * --timeout`,
+  and a trial whose root exits while a descendant holds stdout returns inside
+  that margin (measured 1.12 s at `--timeout 1`, against 8.24 s before). A
+  timeout, a spawn error, an unexpected exit code or an exhausted budget is
+  `UNKNOWN` — never "the bug stopped happening". The report's `tree_guard` field
+  names the mechanism that bounded the tree.
+- **The pair is the finding:** `minimal.txt` (1-minimal failing case) **and**
+  `neighbor.txt` (the single-element removal that PASSES). No passing neighbour
+  means no result, so the verdict is `UNKNOWN`.
+- **Publication is atomic and versioned:** `report.json` is authoritative, is
+  atomically replaced at run start (`INCOMPLETE`) and at the end, and is the
+  commit point. `minimal.txt` and `neighbor.txt` are installed as one pair by a
+  `MINIMIZED` run: each target's previous bytes are read first, and if the second
+  replace — or the write verification — fails, every changed target is restored
+  before the error is reported, so the previous verified pair stays byte-identical
+  (measured 2026-10-24: a read-only `neighbor.txt` fails only the second write and
+  both files are unchanged afterwards; with the restore removed the same control
+  goes RED). Two files cannot be replaced by one atomic syscall, so a consumer
+  must accept the pair only from a `MINIMIZED` report, whose `minimal_sha256` and
+  `neighbor_sha256` bind it; a crash between the two replaces leaves `report.json`
+  at `INCOMPLETE`. A failed run's own report has `artifacts: {}` and makes no
+  result claim — `retained`, `removed` and `elements_out` are null on every
+  non-`MINIMIZED` report, including a `publish-error` — and its archived report is
+  corrected to the same `UNKNOWN` verdict rather than left claiming `MINIMIZED`.
+  Every run that reaches the reducer is archived under `runs/<run_id>/`; the
+  top-level pair is the latest verified one. **One output directory is one
+  writer:** an OS advisory lock is taken before anything is published, so a second
+  concurrent invocation exits `1` with `output-dir-in-use` instead of racing the
+  first one's report, pair and archive, and the kernel drops that lock if a writer
+  dies. Managed output paths that already exist as symlinks or hardlinks are
+  refused.
+- **Deterministic:** element order is preserved, splits are stable, and no clock
+  value enters `report.json`. A non-deterministic oracle invalidates the
+  minimization — say so; do not average it away.
+- Its `--selftest` carries positive, negative and unknown arms plus a Windows
+  `pair-commit` arm that fails if a failed second pair write can split the pair; it
+  is a single-input instrument, not a mutation campaign, and it stays inside the
+  fleet gate above.
+
+The evidence paths do not change: `runs/DIAG-*.md` for the measured diagnosis and
+`runs/TC-*.md` for the task record. The reducer writes only into the `--out-dir`
+you hand it; a managed path that is already a symlink or hardlink is refused
+rather than followed.
 
 ## Browser Extensions
 
@@ -700,3 +874,10 @@ scripts/hash-artifacts.ps1          # proposed: writes *.sha256; reuse scripts/s
 
 
 
+## Owner amendment — worker model routing (2026-10-25)
+
+Agent/reviewer fallback (mandatory): free routes first; then DeepSeek V4.1 Flash through OpenCode Go 1–6 in order, then MiniMax M3.1 through provider `minimax` only. Group similar review tickets; after free reviewers exhaust, use one paid reviewer per distinct subject. Model quota never leaves a lane idle or blocked; reroute and keep other work moving. Full rules: `.agents/skills/task-resolver/references/model-routing.md`.
+
+## Owner amendment — paid worker time budgets (2026-10-25)
+
+Paid DeepSeek and MiniMax lanes use task-sized ceilings, not work quotas: allow at least 300 seconds to first output and 1,800 seconds wall time by default, longer for broader tasks. The live performance lease must outlast the wall ceiling plus cancellation/cleanup margin. If a heavy-process lease cannot cover a task, split the heavy work and continue non-heavy/independent items; never idle or mark the lane blocked for model/lease exhaustion. A timeout triggers route/liveness diagnosis and retry; it does not erase work or prove provider failure.
