@@ -246,7 +246,13 @@ def test_live_session_archive_fields() -> None:
             vod_url="",
         )
         assert sess.is_live is True
-        assert sess.playlist_ttl_sec == 0.5
+        # The live rung TTL is the constant, not a literal: it moved 0.5 → 2.0 s
+        # because the create-time warm and the click are 0.6-1.2 s apart, so a
+        # 0.5 s entry was ALWAYS expired by the time the player asked and the
+        # warm could never be reused (measured 2026-10-27, runs/TC-20261027-preview-3s.md).
+        from services.preview.session import LIVE_MEDIA_PLAYLIST_TTL_SEC
+
+        assert sess.playlist_ttl_sec == LIVE_MEDIA_PLAYLIST_TTL_SEC
         # create_live_session returns immediately with the master URL; bg prewarm
         # resolves the media variant off the POST critical path.
         assert sess.entry_url == "http://cdn.example.com/master.m3u8"

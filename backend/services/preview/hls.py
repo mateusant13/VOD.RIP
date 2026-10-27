@@ -12,6 +12,7 @@ import secrets
 import shutil
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
@@ -30,6 +31,9 @@ from services.ytdlp_hls import _youtube_soft_neg_error
 logger = logging.getLogger(__name__)
 
 from services.preview.session import (
+    LIVE_MASTER_PLAYLIST_TTL_SEC,
+    LIVE_OPEN_WINDOW_SEC,
+    LIVE_PLAYLIST_STALE_GRACE_SEC,
     MAX_SEGMENT_BYTES,
     PLAYLIST_REWRITE_TTL_SEC,
     PreviewSession,
@@ -47,6 +51,7 @@ from services.preview.session import (
     _cache_playlist,
     _MAX_PLAYLIST_CACHE_BYTES,
     _playlist_cache,
+    _playlist_cache_touch,
     _read_cache,
     _request_headers,
     _write_cache,
@@ -61,6 +66,35 @@ from services.preview._state import _validate_proxy_url
 _transplant_inflight: set = set()
 _transplant_lock = threading.Lock()
 
+# Positive evidence that the instant-play prefetch SERVED a click, not merely
+# filled a directory. One line per preview session, emitted by the only two
+# places that can answer from the cross-session prefix cache. Without it,
+# "prefetch is running" and "prefetch is serving" are indistinguishable from the
+# outside - which is exactly how a cache that had never served anything still
+# looked healthy (measured 2026-10-22: 400+ MB of Twitch cache, 0 hits).
+_prefetch_hit_logged: Set[str] = set()
+
+
+def _log_prefetch_hit(session: "PreviewSession", kind: str) -> None:
+    sid = getattr(session, "session_id", "") or ""
+    if not sid or sid in _prefetch_hit_logged:
+        return
+    if len(_prefetch_hit_logged) > 512:
+        _prefetch_hit_logged.clear()
+    _prefetch_hit_logged.add(sid)
+    # vod_url is the user-facing page URL, never a signed media URL: strip the
+    # query anyway so a token can never reach the log.
+    vod = urlparse(getattr(session, "vod_url", "") or "")
+    logger.info(
+        "preview served from prefetch: kind=%s platform=%s vod=%s://%s%s session=%s",
+        kind,
+        getattr(session, "platform", "?"),
+        vod.scheme,
+        vod.netloc,
+        vod.path,
+        sid,
+    )
+
 # A master URL pointing at a media container instead of a playlist. Matched on
 # the path only: query strings on googlevideo URLs contain arbitrary segments.
 _MEDIA_FILE_RE = re.compile(
@@ -73,7 +107,7 @@ def _twitch_refresh_and_remap(session, expired_url: str):
         from services.twitch_gql_service import get_vod_playback_sync
 
         master_url, headers, variants = get_vod_playback_sync(
-            getattr(session, "vod_url", "") or ""
+            getattr(session, "vod_url", "") or "", force_refresh=True
         )
         target_h = int(getattr(session, "prefer_height", 0) or 720) or 720
         best = min(
@@ -307,7 +341,14 @@ def _http_get_bytes(
     """Fetch upstream bytes. curl_cffi must use stream=False or .content is empty."""
     host = urlparse(url).hostname or ""
     if not _host_allowed(host, session):
-        raise PermissionError(f"URL host not allowed for preview: {host}")
+        # Same message contract as session._open_upstream_stream: name the
+        # session and the URL, because the empty-host case is a relative URL
+        # reaching the upstream fetch, not a legitimately blocked host.
+        raise PermissionError(
+            "URL host not allowed for preview: "
+            f"{host or '<empty>'} (session={session.session_id} kind={session.kind} "
+            f"master={str(session.master_url)[:80]!r} url={str(url)[:80]!r})"
+        )
     if not _validate_proxy_url(url):
         raise PermissionError(f"URL resolves to private/internal address: {url[:80]}")
 
@@ -453,6 +494,14 @@ def proxy_master(
         raise ValueError("Preview session not found or expired")
     if session.kind == "progressive":
         raise ValueError("Use open_progressive_proxy for progressive streams")
+    # hls.js asks for the master exactly ONCE per open, so this stamp is the
+    # honest "a person just started watching" clock for the open window that
+    # `_live_stale_rung` is bounded by (see preview.session.LIVE_OPEN_WINDOW_SEC).
+    session.live_open_at = time.time()
+    if getattr(session, "is_live", False):
+        # Someone is watching: keep this session's master from lapsing under the
+        # player's next open (see LIVE_MASTER_KEEPWARM_AGE_SEC below).
+        _start_live_keepwarm()
     if (
         getattr(session, "dash_window_hls", False)
         and not session.custom_master
@@ -478,28 +527,423 @@ def proxy_master(
             session.entry_url or "",
         )
         return data, "application/vnd.apple.mpegurl", {"Cache-Control": "no-cache"}, 200
-    body, ctype, headers, status = proxy_playlist(session_id, session.master_url)
+    # Some create paths store the LOCAL proxy path in `master_url` (the YT
+    # window-HLS and progressive builders do exactly that). Handing a relative
+    # URL to the upstream fetch is not a blocked host — it is no host at all,
+    # and it surfaced as a stock 500 with an empty host name. MEASURED
+    # 2026-10-23: `GET /api/preview/hls/<sid>/master.m3u8 -> 500 "URL host not
+    # allowed for preview: "` on a live click; hls.js treats a failed manifest
+    # as fatal, the popup silently recreated the session and the user watched a
+    # spinner for the difference. Serve the resolved entry instead — the player
+    # reads a media playlist at the manifest URL perfectly well.
+    upstream_master = session.master_url or ""
+    if "://" not in upstream_master:
+        fallback = getattr(session, "entry_url", "") or ""
+        if "://" not in fallback:
+            raise ValueError("Preview session has no upstream master yet")
+        upstream_master = fallback
+    body, ctype, headers, status = proxy_playlist(session_id, upstream_master)
     return body, ctype, headers, status
+# --- one upstream fetch per URL at a time -----------------------------------
+#
+# Two callers ask for the SAME upstream URL on a live click: the session's
+# background prewarm (an attempt to have it ready before the player asks) and
+# the player itself. Each used to run its own cold fetch, so the box paid twice
+# for the same bytes and the two competed for the CPU clamp the watcher gives
+# this process. That is true for playlists AND for fragments — and the fragment
+# is 1 MB+ versus a few hundred KB of playlist.
+#
+# A waiter never starts a second fetch: it waits for the leader (bounded) and
+# then re-reads the cache. The timeout is a liveness guard, not a budget — if
+# the leader is stuck the waiter falls through and fetches for itself, exactly
+# as before.
+_UPSTREAM_INFLIGHT: "dict[str, threading.Event]" = {}
+_UPSTREAM_INFLIGHT_LOCK = threading.Lock()
+_UPSTREAM_JOIN_TIMEOUT_SEC = 20.0
+# A LIVE joiner waits this long for the leader and then fetches its own copy.
+#
+# The 20 s guard above is a liveness guard for a bulk VOD playlist (0.5-2 MB),
+# where duplicating the fetch is the expensive mistake. On the live click path it
+# is the opposite: a live playlist is ~5 KB, and the leader is often a background
+# warm whose upstream socket is stuck in the 15 s connect / 8 s read budget. The
+# player then waits behind it, hls.js aborts the manifest at its own 10 s
+# `manifestLoadingTimeOut`, retries, and joins the same stuck leader again.
+#
+# Measured 2026-10-27 13:30 on the real app with 12 live channels resolving in the
+# background (probe `tmp/probe-chunk.mjs`, page's own resource timings):
+#
+#   master.m3u8@610+10003   live@10617+6480   master.m3u8@17098+10004   …
+#
+# i.e. three consecutive 10 004 ms master requests, each cut off by the PLAYER, while
+# the server sat in `event.wait()`. A live first frame is a 3 s budget; 250 ms is the
+# honest price of trying to be polite.
+LIVE_UPSTREAM_JOIN_WAIT_SEC = 0.25
+# Segments get more room than a playlist (a prewarmed fragment lands in <1 s, and a
+# 70 KB duplicate is not free), but a stuck leader still must not become the
+# player's stall: past this the caller fetches its own copy.
+LIVE_SEGMENT_JOIN_WAIT_SEC = 1.5
+
+
+def _inflight_key(session, upstream_url: str) -> str:
+    return f"{getattr(session, 'session_id', '')}\x1f{upstream_url}"
+
+
+def _inflight_begin(key: str) -> Tuple[threading.Event, bool]:
+    """(event, is_leader). Exactly one caller per key is the leader."""
+    with _UPSTREAM_INFLIGHT_LOCK:
+        existing = _UPSTREAM_INFLIGHT.get(key)
+        if existing is not None:
+            return existing, False
+        event = threading.Event()
+        _UPSTREAM_INFLIGHT[key] = event
+        return event, True
+
+
+def _inflight_finished(key: str, event: threading.Event) -> None:
+    with _UPSTREAM_INFLIGHT_LOCK:
+        if _UPSTREAM_INFLIGHT.get(key) is event:
+            _UPSTREAM_INFLIGHT.pop(key, None)
+    event.set()
+
+
+def _playlist_ttl_for(session, upstream_url: str) -> float:
+    """Cache lifetime for one upstream playlist, per URL role.
+
+    Live sessions have THREE roles and they are not interchangeable:
+    the master (stable rung list, long TTL), the media/rung playlist (moves with
+    the live edge, short TTL), and — for VOD — the shared rewrite default.
+    The master used to fall through to PLAYLIST_REWRITE_TTL_SEC (2 s) for live
+    too, so a create whose warm finished early could still be outlived by a slow
+    click and the player paid the upstream fetch again.
+    """
+    if getattr(session, "is_live", False) and upstream_url == session.master_url:
+        return LIVE_MASTER_PLAYLIST_TTL_SEC
+    ttl = PLAYLIST_REWRITE_TTL_SEC
+    if session.playlist_ttl_sec > 0 and upstream_url != session.master_url:
+        ttl = session.playlist_ttl_sec
+    return ttl
+
+
+def _playlist_cached(session, upstream_url: str, max_age: Optional[float] = None) -> Optional[bytes]:
+    cached = _playlist_cache(session).get(upstream_url)
+    if not cached:
+        return None
+    limit = _playlist_ttl_for(session, upstream_url) if max_age is None else max_age
+    if time.time() - cached[1] < limit:
+        # LRU touch: a playlist the player keeps asking for must not be evicted
+        # in favour of a rung variant fetched once by a refresh thread.
+        _playlist_cache_touch(session, upstream_url)
+        return cached[0]
+    return None
+
+
+# Refreshing a stale rung playlist must never happen on the request thread (that
+# is the latency this exists to remove) and must not pile up one thread per
+# player reload (hls.js reloads the rung every couple of seconds). One small pool
+# plus the existing single-flight key means at most one refresh per URL.
+_PLAYLIST_REFRESH_POOL = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="preview-rung-refresh"
+)
+
+
+def _refresh_playlist_async(session_id: str, upstream_url: str) -> None:
+    """Replace a stale cache entry in the background. Never raises."""
+
+    def _run() -> None:
+        # RECEIPT ON BOTH PATHS (2026-10-27, §36.3 of the run record). The stale-rung
+        # serve returns old bytes INSTANTLY and refreshes behind the player, so if
+        # that background refresh is failing, every stale serve is masking a broken
+        # refresh: the player gets a playlist that gets older and older with nothing
+        # in the log to say why. `logger.debug` was invisible, so a failing refresh
+        # and a successful one looked identical from outside.
+        result = "refreshed"
+        try:
+            session = get_session(session_id)
+            if not session:
+                result = "no-session"
+                return
+            key = _inflight_key(session, upstream_url)
+            event, is_leader = _inflight_begin(key)
+            if not is_leader:
+                result = "inflight"
+                return  # someone else is already refreshing this exact URL
+            try:
+                _proxy_playlist_fetch(session, upstream_url)
+            finally:
+                _inflight_finished(key, event)
+        except Exception as exc:  # noqa: BLE001 - background, must not propagate
+            result = f"failed:{type(exc).__name__}"
+            logger.debug("preview rung refresh failed: %s", exc)
+        finally:
+            try:
+                from services.preview_timing import log_preview_timing
+
+                log_preview_timing(
+                    surface="server",
+                    event="playlist_refresh",
+                    server_ms=0.0,
+                    session_id=session_id or "",
+                    detail=f"result={result} fp={_url_fp(upstream_url)}",
+                )
+            except Exception:
+                pass
+
+    try:
+        _PLAYLIST_REFRESH_POOL.submit(_run)
+    except Exception:  # pragma: no cover - pool shutdown at interpreter exit
+        pass
+
+
+def _live_stale_rung(session, upstream_url: str) -> Optional[bytes]:
+    """Serve a slightly-old live RUNG playlist instantly, refreshing behind it.
+
+    Strictly bounded: live sessions only, never the master, and only inside
+    LIVE_PLAYLIST_STALE_GRACE_SEC past the normal TTL — beyond that the caller
+    blocks on a real fetch exactly as before, because a rung old enough to have
+    lost its fragments is not a shortcut, it is a guaranteed miss.
+    """
+    if not getattr(session, "is_live", False):
+        return None
+    if getattr(session, "master_url", None) == upstream_url:
+        return None
+    # Only inside the OPEN window (stamped by proxy_master, once per open).
+    opened_at = float(getattr(session, "live_open_at", 0.0) or 0.0)
+    if not opened_at or (time.time() - opened_at) > LIVE_OPEN_WINDOW_SEC:
+        return None
+    fresh_limit = _playlist_ttl_for(session, upstream_url) + LIVE_PLAYLIST_STALE_GRACE_SEC
+    body = _playlist_cached(session, upstream_url, max_age=fresh_limit)
+    if body is None:
+        return None
+    try:
+        # Receipt: without this line a stale serve is indistinguishable from a
+        # fresh hit in the timing log, and "did the rung hop leave the click
+        # path?" could only be answered by inference.
+        from services.preview_timing import log_preview_timing
+
+        _entry = _playlist_cache(session).get(upstream_url) or (b"", time.time())
+        log_preview_timing(
+            platform=getattr(session, "platform", "") or "",
+            surface="server",
+            event="playlist_serve",
+            server_ms=0.0,
+            session_id=getattr(session, "session_id", "") or "",
+            detail=(
+                "path=stale_rung "
+                f"age_ms={int((time.time() - _entry[1]) * 1000.0)}"
+            ),
+        )
+    except Exception:
+        pass
+    _refresh_playlist_async(
+        getattr(session, "session_id", "") or "", upstream_url
+    )
+    return body
+
+
+# --- keep the live MASTER warm while someone is watching --------------------
+#
+# The master is the one live playlist still paid for on the click path when its
+# cache lapses. `LIVE_MASTER_PLAYLIST_TTL_SEC = 60` means a session watched for
+# 30 minutes pays an upstream master fetch (Kick: 531 ms measured 2026-10-27,
+# 690-907 ms on other days) roughly every minute, and a click that lands in that
+# gap pays it inside a 3 s budget.
+#
+# Measured 2026-10-27 14:23, the one red arm of the shipped build (live#1
+# 3097 ms): master fetch 531 ms, prewarm resolve 531 ms, segment loop 438 ms,
+# player rung request a 0 ms `cache_hit`. The master fetch is the part a keeper
+# can remove — refresh it BEFORE the TTL lapses, while a human is watching.
+#
+# This does not weaken the 60 s TTL's reason for existing (rung URLs rotate when
+# a stream restarts): the keeper refreshes MORE often than the TTL, so the cached
+# rung list is never older than it is today.
+LIVE_MASTER_KEEPWARM_AGE_SEC = 40.0
+# Only sessions with player activity inside this window are kept warm.
+LIVE_KEEPWARM_IDLE_SEC = 90.0
+LIVE_KEEPWARM_TICK_SEC = 5.0
+_LIVE_KEEPER_STARTED = threading.Event()
+_LIVE_KEEPER_LOCK = threading.Lock()
+
+
+def _url_fp(url: str) -> str:
+    """Short, non-reversible fingerprint of a playlist URL.
+
+    Playlists here carry po_tokens and edge tokens, so the URL itself must never
+    reach a log; but "is the URL the keeper warmed the SAME one the click asked
+    for?" is the whole question, and comparing byte sizes cannot answer it.
+    """
+    try:
+        import hashlib
+
+        return hashlib.sha256((url or "").encode("utf-8")).hexdigest()[:8]
+    except Exception:  # pragma: no cover - hashing a str cannot fail
+        return "?"
+
+
+def _note_keepwarm_refresh(session, role: str, age: float, url: str = "") -> None:
+    """Receipt for the keeper's own refreshes, so they are attributable.
+
+    Without this line a keeper-driven fetch is indistinguishable from any other
+    `upstream_playlist` in the log, and "did the rung get kept warm?" could only
+    be answered by inference — the same gap §19.1 closed for playlist serves.
+    """
+    try:
+        from services.preview_timing import log_preview_timing
+
+        log_preview_timing(
+            platform=getattr(session, "platform", "") or "",
+            surface="server",
+            event="live_keepwarm",
+            server_ms=0.0,
+            session_id=getattr(session, "session_id", "") or "",
+            detail=f"role={role} age_ms={int(age * 1000.0)} fp={_url_fp(url)}",
+        )
+    except Exception:
+        pass
+
+
+def _live_keepwarm_pass() -> None:
+    """One keeper pass: refresh every watched live session's stale master."""
+    from services.preview.session import _manager  # local: avoid an import cycle
+
+    now = time.time()
+    for session in _manager.live_sessions_for_keepwarm(LIVE_KEEPWARM_IDLE_SEC):
+        master = getattr(session, "master_url", None)
+        if not master:
+            continue
+        entry = _playlist_cache(session).get(master)
+        if entry is not None and now - entry[1] >= LIVE_MASTER_KEEPWARM_AGE_SEC:
+            _note_keepwarm_refresh(session, "master", now - entry[1], master)
+            _refresh_playlist_async(session.session_id, master)
+        # The RUNG is deliberately NOT kept warm here. It was implemented and
+        # measured on 2026-10-27 17:2x, and the measurement refuted it: the live
+        # rung URL is re-minted for every master response, so a refresh of the
+        # URL the last player asked for never matches the URL the next click
+        # asks for. Receipts from the real app (`event=playlist_serve path=…
+        # fp=<url sha256 prefix>`): a keeper refresh every 5 s produced
+        # `role=rung age_ms~4900` lines for the watched session while the click
+        # that followed still paid `rung 300 -> 751` and `338 -> 1 081`, and the
+        # rung fingerprints differ per click (`0c9fa9c8`, `1ebee517`,
+        # `2c426f6d`, `31e2207d`, `435d1299`, `6001b45a`, `973b6c93` …). Warming
+        # a URL the next click will not request is load with no budget effect —
+        # the same storm §15.2/§23.1 rejected on the client, reached from the
+        # server side. See TC-20261027 §31.
+
+
+def _start_live_keepwarm() -> None:
+    """Start the keeper thread once, lazily, on the first live master served.
+
+    Started from `proxy_master` rather than at import: a box that never opens a
+    live preview (the whole test suite, most boots) never runs the tick.
+    """
+    with _LIVE_KEEPER_LOCK:
+        if _LIVE_KEEPER_STARTED.is_set():
+            return
+        _LIVE_KEEPER_STARTED.set()
+
+    def _loop() -> None:
+        while True:
+            time.sleep(LIVE_KEEPWARM_TICK_SEC)
+            try:
+                _live_keepwarm_pass()
+            except Exception as exc:  # noqa: BLE001 - a keeper must never die
+                logger.debug("live keepwarm pass failed: %s", exc)
+
+    threading.Thread(target=_loop, daemon=True, name="live-master-keepwarm").start()
+
+
+def _note_live_playlist_serve(
+    session, path: str, started: float, upstream_url: str = ""
+) -> None:
+    """One line per live playlist request, with the TOTAL time the caller waited.
+
+    `upstream_playlist` measures only the fetch, so a request that spent 1.8 s
+    waiting on a join and 0.9 s on the network read exactly like a 0.9 s fetch in
+    the log — and the page's own timeline showed 2 748 ms for a rung with no line
+    that could account for it (measured 2026-10-27 14:19). This closes that gap
+    for lives only; VOD bulk playlists keep their existing events.
+    """
+    if not getattr(session, "is_live", False):
+        return
+    try:
+        from services.preview_timing import log_preview_timing
+
+        log_preview_timing(
+            platform=getattr(session, "platform", "") or "",
+            surface="server",
+            event="playlist_serve",
+            server_ms=(time.monotonic() - started) * 1000.0,
+            session_id=getattr(session, "session_id", "") or "",
+            detail=f"path={path} fp={_url_fp(upstream_url)}",
+        )
+    except Exception:
+        pass
+
+
 def proxy_playlist(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict, int]:
     session = get_session(session_id)
     if not session:
         raise ValueError("Preview session not found or expired")
 
-    now = time.time()
-    cache = _playlist_cache(session)
-    cached = cache.get(upstream_url)
-    # Live sessions: media playlists refresh at 0.5s (lower latency); the
-    # master keeps the module default so it is not re-fetched on every loop.
-    ttl = PLAYLIST_REWRITE_TTL_SEC
-    if session.playlist_ttl_sec > 0 and upstream_url != session.master_url:
-        ttl = session.playlist_ttl_sec
-    if cached and now - cached[1] < ttl:
+    _started = time.monotonic()
+
+    hit = _playlist_cached(session, upstream_url)
+    if hit is not None:
+        _note_live_playlist_serve(session, "cache_hit", _started, upstream_url)
         return (
-            cached[0],
+            hit,
             "application/vnd.apple.mpegurl",
             {"Cache-Control": "no-cache"},
             200,
         )
+
+    # Stale-but-usable: a live rung playlist a few seconds past its TTL is still
+    # the fastest correct answer, and the refresh runs behind this request.
+    stale = _live_stale_rung(session, upstream_url)
+    if stale is not None:
+        _note_live_playlist_serve(session, "stale_rung", _started, upstream_url)
+        return (
+            stale,
+            "application/vnd.apple.mpegurl",
+            {"Cache-Control": "no-cache"},
+            200,
+        )
+
+    # Someone is already fetching this exact URL: wait for them instead of
+    # paying for the same cold upstream fetch twice.
+    key = _inflight_key(session, upstream_url)
+    event, is_leader = _inflight_begin(key)
+    if not is_leader:
+        event.wait(
+            LIVE_UPSTREAM_JOIN_WAIT_SEC
+            if getattr(session, "is_live", False)
+            else _UPSTREAM_JOIN_TIMEOUT_SEC
+        )
+        hit = _playlist_cached(session, upstream_url)
+        if hit is not None:
+            _note_live_playlist_serve(session, "join_hit", _started, upstream_url)
+            return (
+                hit,
+                "application/vnd.apple.mpegurl",
+                {"Cache-Control": "no-cache"},
+                200,
+            )
+        # The leader failed or was too slow: fall through and fetch our own.
+        event, is_leader = _inflight_begin(key)
+        if not is_leader:
+            return _proxy_playlist_fetch(session, upstream_url)
+
+    try:
+        out = _proxy_playlist_fetch(session, upstream_url)
+        _note_live_playlist_serve(session, "fetched", _started, upstream_url)
+        return out
+    finally:
+        _inflight_finished(key, event)
+
+
+def _proxy_playlist_fetch(session, upstream_url: str) -> Tuple[bytes, str, dict, int]:
+    """The actual upstream fetch + cache write for one playlist URL."""
+    now = time.time()
+    cache = _playlist_cache(session)
 
     # Instant-preview prefetch: media playlists of COMPLETED VODs are stored
     # verbatim (a multi-hour VOD playlist is 0.5-2MB — the dominant first-play
@@ -510,6 +954,7 @@ def proxy_playlist(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict
 
     prefetched_pl = lookup_prefetched_playlist(session, upstream_url)
     if prefetched_pl is not None:
+        _log_prefetch_hit(session, "playlist")
         _cache_playlist(session, upstream_url, prefetched_pl, now)
         return (
             prefetched_pl,
@@ -522,7 +967,14 @@ def proxy_playlist(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict
         data, status = _fetch_and_rewrite_playlist_streaming(session, upstream_url)
         if not data.lstrip().startswith(b"#EXTM3U"):
             raise RuntimeError("Upstream playlist body is not HLS m3u8")
-        _cache_playlist(session, upstream_url, data, now)
+        # Stamp with the clock AFTER the fetch, not before it. A live master
+        # fetch on this box takes 0.5-3.9 s, and the TTL it must survive is
+        # 2 s (PLAYLIST_REWRITE_TTL_SEC): stamped from the pre-fetch clock the
+        # entry was born already expired, so the background prewarm could never
+        # be reused by the player's own request and both paid a cold fetch.
+        # Measured 2026-10-26: cache age immediately after a 559 ms fetch was
+        # 559 ms — the whole fetch duration — against a 2 s TTL.
+        _cache_playlist(session, upstream_url, data, time.time())
         return (
             data,
             "application/vnd.apple.mpegurl",
@@ -559,6 +1011,31 @@ def proxy_segment(
     if not session:
         raise ValueError("Preview session not found or expired")
 
+    import time as _time
+
+    _seg_t0 = _time.monotonic()
+
+    def _note_seg(path: str, extra: str = "") -> None:
+        """STAGE TIMING: which path served this segment, and how long it took.
+
+        This is the segment half of the two-axis split. It also labels the four
+        cache buckets with a `path=` value, so a rep can be stated rather than
+        guessed: prefetch_hit / cache_hit / upstream.
+        """
+        try:
+            from services.preview_timing import log_preview_timing
+
+            log_preview_timing(
+                platform=getattr(session, "platform", "") or "",
+                surface="server",
+                event="segment_serve",
+                server_ms=(_time.monotonic() - _seg_t0) * 1000.0,
+                session_id=session_id or "",
+                detail=f"path={path} {extra}".strip(),
+            )
+        except Exception:
+            # Timing must never fail a request that already succeeded.
+            pass
     # Instant-preview prefetch: the first ~8s segments of the 5 newest VODs
     # per (channel, platform) are served from the cross-session prefix cache
     # (raw bytes, byte-identical to upstream — see services/prefetch_cache.py).
@@ -567,25 +1044,57 @@ def proxy_segment(
 
     prefetched = lookup_prefetched_segment(session, upstream_url)
     if prefetched is not None:
+        _log_prefetch_hit(session, "segment")
         body, hdrs, status = _bytes_response_for_range(prefetched, range_header)
+        _note_seg("prefetch_hit", f"bytes={len(body)}")
         return body, _guess_content_type(upstream_url), hdrs, status
 
     cached = _read_cache(session, upstream_url)
     if cached is not None:
         body, hdrs, status = _bytes_response_for_range(cached, range_header)
+        _note_seg("cache_hit", f"bytes={len(body)}")
         return body, _guess_content_type(upstream_url), hdrs, status
 
-    data, ctype, headers, status = _http_get_bytes(
-        session, upstream_url, range_header=range_header
-    )
-    if len(data) > MAX_SEGMENT_BYTES:
-        raise RuntimeError("Preview segment exceeds size limit")
+    # The prewarm thread and the player regularly ask for the SAME fragment at
+    # the same moment (the prewarm warms the tail the player is about to open).
+    # Let the second caller wait for the first and read its cache write instead
+    # of racing it for the same 1 MB+ over the same CPU clamp.
+    key = _inflight_key(session, upstream_url)
+    event, is_leader = _inflight_begin(key)
+    if not is_leader:
+        # Same bound as a live playlist, one size larger: a prewarmed fragment is
+        # there in well under a second, so past 1.5 s the leader is stuck and this
+        # caller fetches its own copy instead of becoming the player's stall.
+        event.wait(
+            LIVE_SEGMENT_JOIN_WAIT_SEC
+            if getattr(session, "is_live", False)
+            else _UPSTREAM_JOIN_TIMEOUT_SEC
+        )
+        cached = _read_cache(session, upstream_url)
+        if cached is not None:
+            body, hdrs, status = _bytes_response_for_range(cached, range_header)
+            return body, _guess_content_type(upstream_url), hdrs, status
+        # Leader failed or was too slow: fetch our own, outside the key.
+        event, is_leader = _inflight_begin(key)
+        if not is_leader:
+            event = None
 
-    if range_header is None and data and not _is_playlist_url(upstream_url):
-        _write_cache(session, upstream_url, data)
-        headers["Cache-Control"] = "public, max-age=3600"
+    try:
+        data, ctype, headers, status = _http_get_bytes(
+            session, upstream_url, range_header=range_header
+        )
+        if len(data) > MAX_SEGMENT_BYTES:
+            raise RuntimeError("Preview segment exceeds size limit")
 
-    return data, ctype, headers, status
+        if range_header is None and data and not _is_playlist_url(upstream_url):
+            _write_cache(session, upstream_url, data)
+            headers["Cache-Control"] = "public, max-age=3600"
+
+        _note_seg("upstream", f"bytes={len(data)} status={status}")
+        return data, ctype, headers, status
+    finally:
+        if event is not None:
+            _inflight_finished(key, event)
 
 
 if __name__ == "__main__":
@@ -612,3 +1121,4 @@ if __name__ == "__main__":
             "https://old.example/seg.ts",
         )
     print("cobalt-transplant: ok")
+

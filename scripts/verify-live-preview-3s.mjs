@@ -1,0 +1,1076 @@
+#!/usr/bin/env node
+/**
+ * scripts/verify-live-preview-3s.mjs - the falsifier for the owner's requirement:
+ *
+ *   "any preview for livestreams or vods and videos in general should be all cold
+ *    or warm less then 3seconds"
+ *   plus "livestreams ... should be shown at start, before user even click the
+ *    channels tab".
+ *
+ * WHY THE BROWSER AND NOT CURL: AGENTS.md makes this binding. A backend-only
+ * timing drops the Vite proxy, the browser's connection pool, module transforms
+ * and the app's own background waves - and the last of those turned out to be the
+ * dominant cost (measured 2026-10-26: /api/health answered in 10,317 ms while the
+ * boot wave ran, and the same endpoint answered in 13 ms once it drained). So this
+ * drives a real Chromium at the app's own URL and reads the page's own
+ * performance timeline.
+ *
+ * ARMS
+ *   startup   the live strip is on the default view with no tab click; records ms
+ *   live      click the first strip entry -> a <video> inside the popup reaches
+ *             HAVE_CURRENT_DATA (readyState >= 2). Asserted < 3000 ms.
+ *   vod       open Channels, expand the first channel row, click its first VOD
+ *             row with a TRUSTED click -> a <video> is decoding AND advancing
+ *             (paused === false). Asserted < 3000 ms. Reported SKIP only when the
+ *             channel genuinely renders no VOD row, and the skip is printed as a
+ *             coverage gap rather than passing silently.
+ *
+ * Exit 0 only when every MEASURED arm is under 3000 ms.
+ */
+import { chromium } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { supervisorRestartsBetween } from './devall_resources.mjs';
+
+const BASE = process.env.VODRIP_UI || 'http://localhost:5173/';
+const LIMIT_MS = Number(process.env.VODRIP_PREVIEW_LIMIT_MS || 3000);
+const REPS = Number(process.env.VODRIP_PREVIEW_REPS || 2);
+/** The central performance gate — see hostSnapshot(). Best-effort, never gating. */
+const GATE_STATUS_SCRIPT = process.env.VODRIP_GATE_TOOL || 'I:/!manager/tools/performance-gate.py';
+
+const runStart = Date.now();
+const results = [];
+let armStart = runStart;
+
+/* SUPERVISOR RESTARTS PER REP.
+ *
+ * A rep is only evidence about the product if the API was not replaced while it
+ * ran. Measured 2026-10-26: the dev supervisor restarted the API 35x/hour
+ * ("restarting in Ns (attempt N, never giving up)"), including mid-rep, and a
+ * rep that straddles a restart measures a cold boot, not a preview. The
+ * historical samples in runs/TC-20261026-*.md carry no timestamps, so that could
+ * not be checked after the fact - from here on every rep records it.
+ *
+ * Read the supervisor's own log; the field is `supervisor_restarts` and
+ * `valid` is false (or null when the log is unreadable) rather than the rep
+ * silently counting as a measurement.
+ */
+const SUPERVISOR_LOG =
+  process.env.VODRIP_SUPERVISOR_LOG ||
+  path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tmp', 'vodrip-devall-supervisor.log');
+
+function supervisorRestartsBetweenWindow(t0, t1) {
+  return supervisorRestartsBetween(SUPERVISOR_LOG, t0, t1);
+}
+
+function markArm() {
+  armStart = Date.now();
+}
+
+function pushResult(r) {
+  const window = [armStart, Date.now()];
+  const restarts = supervisorRestartsBetweenWindow(window[0], window[1]);
+  results.push({
+    ...r,
+    window,
+    supervisor_restarts: restarts,
+    valid: r.attempted ? (restarts === null ? null : restarts === 0) : true,
+  });
+}
+
+function line(name, detail) {
+  console.log(`  ${name.padEnd(9)} ${detail}`);
+}
+
+/** Navigate, or abort the run as NO-VERDICT.
+ *
+ * A navigation that never completes is not a product result. Measured
+ * 2026-10-26, twice: `page.goto: Timeout 60000ms exceeded` escaped as a raw
+ * Playwright stack trace, so the run died with no summary at all. A consumer
+ * reading only the exit code saw "1 = red = the product is too slow"; a
+ * consumer reading the output saw nothing. Both readings are wrong — the UI was
+ * holding :5173 and REFUSING every connection (see the dev-all web watchdog).
+ *
+ * So an unreachable app is now a first-class NO-VERDICT: it blocks the gate,
+ * says in one line that no product claim is being made, and exits 2 instead of
+ * 1. Exit codes therefore stay verdicts: 0 measured-and-under-limit,
+ * 1 measured-and-failed, 2 could-not-observe.
+ */
+// Playwright's JS `Browser` exposes no `.process()` in this version, so the tree
+// is found by parenthood: every direct child of this node process, killed with
+// /T. Used only when a close does not return, i.e. when a leak is already real.
+async function killBrowserTree() {
+  try {
+    const { execFileSync } = await import('node:child_process');
+    const out = execFileSync(
+      'powershell',
+      ['-NoProfile', '-Command',
+        `Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq ${process.pid} } | ForEach-Object { $_.ProcessId }`],
+      { encoding: 'utf8' },
+    );
+    for (const k of out.split(/\s+/).filter(Boolean)) {
+      try { execFileSync('taskkill', ['/PID', k, '/T', '/F'], { stdio: 'ignore' }); } catch { /* gone */ }
+    }
+  } catch { /* nothing to kill */ }
+}
+
+async function navigate(page, arm) {
+  // A DEAD API IS NOT A SLOW ARM. Measured 2026-10-27: five back-to-back runs
+  // left the API not answering (`/api/health` refused), and the next arm then sat
+  // in `page.goto` and was recorded as 24548 ms of "product latency" - a number
+  // that describes the app being down, not a preview. Health is therefore a
+  // precondition of every arm: if it fails, the arm is NO-VERDICT (rc=2), which
+  // blocks the gate without claiming the product is slow.
+  try {
+    const health = await fetch(new URL('api/health', BASE), { signal: AbortSignal.timeout(5000) });
+    if (!health.ok) throw new Error(`HTTP ${health.status}`);
+  } catch (e) {
+    const why = String((e && e.message) || e).split('\n')[0].slice(0, 120);
+    const err = new Error(`API down before arm '${arm}' (${new URL('api/health', BASE).href}: ${why}) - no measurement exists`);
+    err.noVerdict = true;
+    err.arm = arm;
+    throw err;
+  }
+  // The clock for the DOCUMENT starts here, after the health precondition and
+  // immediately before `page.goto`. It used to start before `navigate()` did its
+  // health ping, so every arm was charged for a round trip it labels as product
+  // time: the startup arm reported 247-1 736 ms while a page-side probe of the
+  // same boot measured the strip at 169-189 ms (tmp/probe-startup-split.mjs,
+  // 2026-10-27 17:3x). Same defect class as the derived numbers this file's own
+  // comments call out — the instrument inflating its subject.
+  const t0 = Date.now();
+  try {
+    const resp = await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    if (!resp) throw new Error('no response object');
+    if (resp.status() >= 500) throw new Error(`HTTP ${resp.status()} ${resp.statusText()}`);
+  } catch (e) {
+    const why = String((e && e.message) || e).split('\n')[0].slice(0, 160);
+    const err = new Error(`app unreachable at ${BASE} (${why})`);
+    err.noVerdict = true;
+    err.arm = arm;
+    throw err;
+  }
+  return t0;
+}
+
+async function newPage(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 950 } });
+  // The owner's profile has already completed onboarding. Without this the
+  // full-screen FirstRunWizard intercepts every click, which would make this
+  // script measure the wizard rather than the app (measured 2026-10-26: the
+  // strip's first button was unclickable behind `[data-testid=wizard-always-on]`).
+  await ctx.addInitScript(() => {
+    try {
+      localStorage.setItem('vodrip.onboardingDone', '1');
+    } catch { /* storage disabled: the wizard will show and the arm will report it */ }
+    // PAGE-SIDE STRIP STAMP. `waitForSelector` measures the app PLUS Playwright's
+    // own polling, and the difference is not small: the startup arm reported
+    // 247-1 736 ms while an in-page MutationObserver on the same boot stamped the
+    // strip node at 169-189 ms (tmp/probe-startup-split.mjs, 2026-10-27 17:3x).
+    // An arm that claims to measure the app must not bill the harness to the app,
+    // so the authoritative number is the page's own performance.now() at the
+    // moment the node enters the DOM. The selector wait stays as the fallback
+    // (and as proof the node is really there).
+    window.__stripAt = null;
+    const stamp = () => {
+      if (window.__stripAt === null && document.querySelector('[data-testid="live-now-strip"]')) {
+        window.__stripAt = performance.now();
+      }
+      return window.__stripAt !== null;
+    };
+    const arm = () => {
+      if (stamp()) return;
+      const mo = new MutationObserver(() => {
+        if (stamp()) mo.disconnect();
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+    };
+    if (document.documentElement) arm();
+    else document.addEventListener('DOMContentLoaded', arm, { once: true });
+  });
+  const page = await ctx.newPage();
+  return { ctx, page };
+}
+
+async function waitForStrip(page, t0) {
+  // Returns null instead of throwing. Measured 2026-10-26: this function threw
+  // `page.waitForSelector: Timeout 45000ms exceeded` straight out of two of
+  // three gate runs, so the run died with a raw trace and NO summary - the same
+  // defect class as the uncaught `page.goto`, one layer up. A strip that never
+  // appears is a fact the arm should REPORT (with the reason) rather than an
+  // exception that erases the other arms' results.
+  try {
+    await page.waitForSelector('[data-testid="live-now-strip"]', { timeout: 45000 });
+  } catch {
+    return null;
+  }
+  // Prefer the page's own clock: it is the app's render time, not the harness's
+  // observation latency. `performance.now()` is relative to navigationStart, and
+  // t0 is stamped immediately before `page.goto`, so the two clocks share an
+  // origin to within the protocol handshake.
+  const pageStamp = await page
+    .evaluate(() => (typeof window.__stripAt === 'number' ? window.__stripAt : null))
+    .catch(() => null);
+  return pageStamp === null ? Date.now() - t0 : Math.round(pageStamp);
+}
+
+/**
+ * Pin one live tile by channel label, click it, and measure to HAVE_CURRENT_DATA.
+ *
+ * Extracted so the per-platform arms below measure exactly what live#1/live#2
+ * measure — same selection, same click, same budget — instead of a parallel
+ * implementation that could drift.
+ *
+ * Returns { ms, label } where ms is null when no media arrived in 30 s.
+ */
+function pinTokens(pin) {
+  // A pin is `name` or `platform:name`. The tile label renders the channel name
+  // immediately followed by the platform ("lubu / lubumrYouTube"), so a name-only
+  // pin is ambiguous for a channel that is live on two platforms at once — which
+  // `lubu` was on 2026-10-27 (Twitch AND YouTube), and which meant the YouTube
+  // path could never be selected. `platform:name` requires BOTH tokens.
+  const raw = String(pin || '').toLowerCase().trim();
+  const idx = raw.indexOf(':');
+  if (idx === -1) return [raw];
+  return [raw.slice(0, idx).trim(), raw.slice(idx + 1).trim()].filter(Boolean);
+}
+
+async function measureLiveTile(page, pin) {
+  if (pin) {
+    const tokens = pinTokens(pin);
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const found = await page
+        .evaluate((w) => {
+          const strip = document.querySelector('[data-testid="live-now-strip"]');
+          if (!strip) return false;
+          const labels = (b) => (b.textContent || '').toLowerCase();
+          const btn = [...strip.querySelectorAll('button')].find((b) =>
+            w.every((tok) => labels(b).includes(tok)),
+          );
+          if (!btn || !btn.parentElement) return false;
+          btn.parentElement.insertBefore(btn, btn.parentElement.firstChild);
+          return true;
+        }, tokens)
+        .catch(() => false);
+      if (found) break;
+      await page.waitForTimeout(250);
+    }
+  }
+  const btn = page.locator('[data-testid="live-now-strip"] button').first();
+  const label = (((await btn.textContent().catch(() => '')) || '?')).trim();
+  if (pin) {
+    const low = label.toLowerCase();
+    if (!pinTokens(pin).every((tok) => low.includes(tok))) {
+      return { ms: null, label, pinMiss: true };
+    }
+  }
+  const clickAt = Date.now();
+  await btn.click({ timeout: 30000 }).catch(() => {});
+  let ms = null;
+  try {
+    ms = await mediaReady(page, clickAt);
+  } catch { /* reported by the caller as a failed arm */ }
+  return { ms, label, pinMiss: false };
+}
+
+function mediaReady(page, clickAt, timeout = 30000) {
+  return page
+    .waitForFunction(() => {
+      const popup = document.querySelector('[data-live-popup]');
+      if (!popup) return false;
+      const v = popup.querySelector('video');
+      return !!v && v.readyState >= 2;
+    }, { timeout })
+    .then(() => Date.now() - clickAt);
+}
+
+// A VOD preview plays in the MAIN player, not in [data-live-popup], so the live
+// predicate above can never see it. This one asks for what the owner actually
+// gets: a <video> that is decoding AND advancing. `readyState >= 2` alone is not
+// enough here - it is satisfied by a paused player holding a first frame, which
+// is the "loaded but never starts" symptom this arm exists to catch.
+function playingAny(page, clickAt, timeout = 30000) {
+  return page
+    .waitForFunction(() => {
+      const vids = [...document.querySelectorAll('video')];
+      return vids.some((v) => v.readyState >= 2 && v.paused === false && v.currentTime > 0);
+    }, { timeout })
+    .then(() => Date.now() - clickAt);
+}
+
+// A preview has THREE outcomes, and this script used to know only two: it played, or
+// it did not. Measured 2026-10-26: a gated YouTube preview now FAILS FAST with an
+// explicit reason ("preview resolve skipped: YouTube gate armed (LOGIN_REQUIRED)",
+// PREVIEW_TIMING preview_failed open_ms=2728) and the player is torn down - while the
+// arm sat the whole 30 s and printed "NEVER STARTED PLAYING", which is a different
+// complaint and hides that the product answered in 2.7 s. Distinguish the two.
+async function watchPreview(page, clickAt, watchMs = 10000) {
+  let sawVideo = false;
+  const deadline = Date.now() + watchMs;
+  while (Date.now() < deadline) {
+    const s = await page
+      .evaluate(() => {
+        const vids = [...document.querySelectorAll('video')];
+        return {
+          n: vids.length,
+          playing: vids.some((v) => v.readyState >= 2 && v.paused === false && v.currentTime > 0),
+        };
+      })
+      .catch(() => ({ n: 0, playing: false }));
+    if (s.playing) return { ms: Date.now() - clickAt, failFastMs: null };
+    if (s.n > 0) sawVideo = true;
+    else if (sawVideo) return { ms: null, failFastMs: Date.now() - clickAt };
+    await page.waitForTimeout(150);
+  }
+  return { ms: null, failFastMs: null };
+}
+
+// REAL CHROME, NOT BUNDLED CHROMIUM. Playwright's bundled Chromium is built
+// without proprietary codecs, so it cannot decode an H.264/AAC mp4 - a VOD
+// preview then reports "never started playing" while the app is fine (measured
+// 2026-10-26: this arm said NEVER with bundled Chromium and 1,342 ms with
+// channel: 'chrome' on the very same VOD). Every other probe in this repo
+// already launches `channel: 'chrome'` for that reason.
+const browser = await chromium.launch({
+  channel: process.env.PW_CHANNEL || 'chrome',
+  headless: true,
+  args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'],
+});
+
+// NO RUN MAY OUTLIVE ITS CEILING. A hung arm is an instrument fault, not a
+// product result: without this the process (and its browser) can outlive the
+// measurement indefinitely - measured 2026-10-27, pid 19800 was still running
+// when the batch had already finished. rc=3 means "no verdict, instrument
+// fault", distinct from rc=1 (measured and too slow) and rc=2 (could not observe).
+const WATCHDOG_MS = Number(process.env.VODRIP_VERIFY_WATCHDOG_MS || 600000);
+const watchdog = setTimeout(async () => {
+  // Kill the tree BEFORE exiting, or the watchdog becomes the leak it exists to
+  // prevent: `process.exit` does not close Playwright's browser.
+  await killBrowserTree();
+  console.log(`  INSTRUMENT: run exceeded ${WATCHDOG_MS} ms - exiting 3 (no verdict, nothing is claimed)`);
+  process.exit(3);
+}, WATCHDOG_MS);
+watchdog.unref?.();
+
+try {
+  // ---------------------------------------------------------------- startup --
+  {
+    markArm();
+    const { ctx, page } = await newPage(browser);
+    const t0 = await navigate(page, 'startup');
+    const domMs = Date.now() - t0;
+    const stripMs = await waitForStrip(page, t0);
+    const liveCount = await page.evaluate(() => {
+      const s = document.querySelector('[data-testid="live-now-strip"]');
+      return s ? s.querySelectorAll('button').length : 0;
+    });
+    // WHY IS STARTUP SOMETIMES 1.2 s WHEN A PAGE-SIDE PROBE OF THE SAME BOOT SAYS
+    // 0.2 s? Printed on demand so the two instruments can be compared without
+    // guessing: VODRIP_DEBUG_STARTUP=1.
+    if (process.env.VODRIP_DEBUG_STARTUP) {
+      const marks = await page.evaluate(() => {
+        const nav = performance.getEntriesByType('navigation')[0] || {};
+        const res = performance.getEntriesByType('resource').map((r) => ({
+          n: r.name.split('/').slice(-1)[0].split('?')[0],
+          s: Math.round(r.startTime),
+          e: Math.round(r.responseEnd),
+          kb: Math.round((r.decodedBodySize || 0) / 1024),
+        }));
+        const pick = (frag) => res.find((r) => r.n.includes(frag)) || null;
+        return {
+          dcl: Math.round(nav.domContentLoadedEventEnd || 0),
+          load: Math.round(nav.loadEventEnd || 0),
+          settings: pick('settings'),
+          live: pick('live-status'),
+          timings: res.filter((r) => /api\//.test(r.n)).slice(0, 8),
+          stripAt: window.__stripAt,
+        };
+      });
+      line('startup:debug', JSON.stringify(marks));
+    }
+    // STARTUP IS TIME-BOUND (2026-10-27): this arm used to pass on presence alone
+    // (`ok: liveCount > 0`), so a strip that appeared at 12 s was a PASS while the
+    // owner's requirement is that live is visible at start AND every measured arm is
+    // under the budget. Presence is still required, because a fast strip with no
+    // tile shows no live preview.
+    const startupOverLimit = stripMs !== null && stripMs >= LIMIT_MS;
+    pushResult({
+      arm: 'startup',
+      attempted: true,
+      ok: liveCount > 0 && stripMs !== null && stripMs < LIMIT_MS,
+      value: stripMs,
+      note: stripMs === null
+        ? 'live strip NEVER became visible within 45 s - the app rendered no live surface at all'
+        : startupOverLimit
+          ? `${liveCount} live tile(s) but the strip took ${stripMs} ms, over the ${LIMIT_MS} ms budget; DOM ${domMs} ms`
+          : `${liveCount} live tile(s); DOM ${domMs} ms`,
+    });
+    line('startup', stripMs === null ? `NO STRIP within 45 s (DOM ${domMs} ms) - nothing to measure` : `strip at ${stripMs} ms (DOM ${domMs} ms), ${liveCount} live tile(s)`);
+    await ctx.close();
+  }
+
+  // ------------------------------------------------------------------- live --
+  for (let rep = 0; rep < REPS; rep++) {
+    markArm();
+    const { ctx, page } = await newPage(browser);
+    const t0 = await navigate(page, `live#${rep + 1}`);
+    const stripMs = await waitForStrip(page, t0);
+    if (stripMs === null) {
+      // No strip means there is no channel to click, so this rep produced no
+      // preview measurement at all. Say that, instead of dying on a Playwright
+      // stack trace and throwing away the arms that already ran.
+      pushResult({
+        arm: `live#${rep + 1}`,
+        attempted: true,
+        ok: false,
+        value: null,
+        note: 'live strip never became visible within 45 s - nothing to click',
+      });
+      line(`live#${rep + 1}`, 'NO STRIP within 45 s - nothing to click');
+      await ctx.close();
+      continue;
+    }
+    // PIN (2026-10-27): every run clicked whatever tile happened to be first, so no
+    // two runs were comparable - the same budget measured 0.5 s and 29 s on
+    // different channels, and that spread (30x) is far larger than the 3000 ms
+    // limit, which made every A/B inadmissible. VODRIP_PIN_LIVE pins the tile by
+    // channel label. Implemented as a DOM reorder so the existing `.first()`
+    // selection below stays byte-identical (pure insertion; no line edited).
+    const PIN_LIVE = (process.env.VODRIP_PIN_LIVE || '').split(',')[0].trim();
+    if (PIN_LIVE) {
+      const want = PIN_LIVE.toLowerCase();
+      // Bounded wait, then reorder. A tile that is simply not live cannot be waited
+      // into existence, so this is 3 s, not the arm's 45 s.
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const found = await page.evaluate((w) => {
+          const strip = document.querySelector('[data-testid="live-now-strip"]');
+          if (!strip) return false;
+          const btn = [...strip.querySelectorAll('button')]
+            .find(b => (b.textContent || '').toLowerCase().includes(w));
+          if (!btn || !btn.parentElement) return false;
+          btn.parentElement.insertBefore(btn, btn.parentElement.firstChild);
+          return true;
+        }, want).catch(() => false);
+        if (found) break;
+        await page.waitForTimeout(250);
+      }
+    }
+    const btn = page.locator('[data-testid="live-now-strip"] button').first();
+    const label = (await btn.textContent())?.trim() ?? '?';
+    if (PIN_LIVE && !String(label).toLowerCase().includes(PIN_LIVE.toLowerCase())) {
+      // FAIL CLOSED (2026-10-27): a pinned batch must never contain an unpinned
+      // measurement. Before this, the arm warned and then measured a neighbour,
+      // so a "pinned" run could silently mix channels and still count as an arm.
+      line(`live#${rep + 1}`, `PIN '${PIN_LIVE}' not in the strip (saw '${label}') - arm SKIPPED, not measured`);
+      pushResult({ arm: `live#${rep + 1}`, attempted: true, ok: false, value: null, note: `pin-miss:${label}` });
+      await ctx.close();
+      continue;
+    }
+    const clickAt = Date.now();
+    await btn.click({ timeout: 30000 });
+    let ms = null;
+    try {
+      ms = await mediaReady(page, clickAt);
+    } catch { /* reported below as a failure, not a skip */ }
+    pushResult({ arm: `live#${rep + 1}`, attempted: true, ok: ms !== null && ms < LIMIT_MS, value: ms, note: label });
+    line(`live#${rep + 1}`, ms === null ? `${label}: NO MEDIA within 30 s` : `${ms} ms  ${label}`);
+    await ctx.close();
+  }
+
+  // ------------------------------------------------------- live:<platform> --
+  //
+  // CROSS-PLATFORM COVERAGE (2026-10-27). Until now every live arm measured the
+  // ONE pinned tile, and on this box that was always Kick (`nicklink`). The goal
+  // is "every preview the app offers", and the three platforms are three
+  // different CDNs on the click path (`us-west-2.playback.live-video.net` for
+  // Kick measured 379-2 748 ms for the same 4 KB rung Twitch served in 148-287 ms
+  // on 2026-10-27 15:0x). A budget proven on the fastest platform is not a budget
+  // proven on the app.
+  //
+  // `VODRIP_PIN_LIVE` may therefore be a comma list: the FIRST entry drives
+  // live#1/live#2/live:hover exactly as before (byte-identical semantics, so old
+  // runs stay comparable), and every ADDITIONAL entry gets one arm here.
+  const EXTRA_PINS = (process.env.VODRIP_PIN_LIVE || '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .slice(1);
+  for (const pin of EXTRA_PINS) {
+    markArm();
+    const armName = `live:${pin}`;
+    const { ctx, page } = await newPage(browser);
+    const t0 = await navigate(page, armName);
+    const stripMs = await waitForStrip(page, t0);
+    if (stripMs === null) {
+      pushResult({
+        arm: armName,
+        attempted: true,
+        ok: false,
+        value: null,
+        note: 'live strip never became visible within 45 s - nothing to click',
+      });
+      line(armName, 'NO STRIP within 45 s - nothing to click');
+      await ctx.close();
+      continue;
+    }
+    const { ms, label, pinMiss } = await measureLiveTile(page, pin);
+    if (pinMiss) {
+      // Same fail-closed rule as live#N: a pinned arm never measures a neighbour.
+      line(armName, `PIN '${pin}' not in the strip (saw '${label}') - arm SKIPPED, not measured`);
+      pushResult({ arm: armName, attempted: true, ok: false, value: null, note: `pin-miss:${label}` });
+      await ctx.close();
+      continue;
+    }
+    pushResult({ arm: armName, attempted: true, ok: ms !== null && ms < LIMIT_MS, value: ms, note: label });
+    line(armName, ms === null ? `${label}: NO MEDIA within 30 s` : `${ms} ms  ${label}`);
+    await ctx.close();
+  }
+
+  // ---------------------------------------------------------- url:<label> --
+  //
+  // THE URL CARD — the goal's "general video" path, and the only preview entry
+  // point in this file that had never been measured. Every other arm starts from
+  // the live strip or the Channels grid; this one pastes a URL into the start
+  // view's card and presses Enter, which is how a user previews anything that is
+  // not a saved channel (a YouTube live URL, a one-off VOD, a clip).
+  //
+  // Gated on `VODRIP_URL_PIN=<url>` so the standing gate does not depend on a
+  // third-party video staying online. Measured from the Enter press to a <video>
+  // in the document reaching HAVE_CURRENT_DATA.
+  const URL_PIN = (process.env.VODRIP_URL_PIN || '').trim();
+  if (URL_PIN) {
+    markArm();
+    const { ctx, page } = await newPage(browser);
+    const t0 = await navigate(page, 'url:card');
+    await waitForStrip(page, t0);
+    const input = page.locator('input[placeholder*="LINK" i], input[placeholder*="VOD" i]').first();
+    await input.waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
+    await input.fill(URL_PIN).catch(() => {});
+    const clickAt = Date.now();
+    await input.press('Enter').catch(() => {});
+    // The card is two-step on this build: Enter fetches info, and the preview
+    // pane renders after. Both are inside the measured window on purpose — a
+    // user waits for the frame, not for the extract.
+    const waitFrame = (timeout) =>
+      page
+        .waitForFunction(
+          () => [...document.querySelectorAll('video')].some((v) => v.readyState >= 2),
+          { timeout },
+        )
+        .then(() => true)
+        .catch(() => false);
+    // The card is TWO-STEP on this build: the extract renders `Abrir URL` /
+    // `Ver preview` (seen in the arm's own UI dump, 18:3x), and the preview pane
+    // only exists after the second press. Both presses are inside the measured
+    // window: the user waits for the FRAME, not for the extract.
+    let ms = null;
+    // PHASES, because 31 s and 0.6 s can look identical in one number. `extract`
+    // is the card's own metadata fetch (yt-dlp for YouTube); `preview` is
+    // everything after the second press.
+    const previewBtnReady = await page
+      .waitForFunction(
+        () => [...document.querySelectorAll('button')].some((b) =>
+          /ver preview|watch preview/i.test(b.textContent || ''),
+        ),
+        { timeout: 45000 },
+      )
+      .then(() => Date.now() - clickAt)
+      .catch(() => null);
+    let sawFrame = false;
+    const previewBtn = page
+      .locator('button')
+      .filter({ hasText: /ver preview|watch preview/i })
+      .first();
+    const click2At = Date.now();
+    if (await previewBtn.count().catch(() => 0)) {
+      await previewBtn.click({ timeout: 10000 }).catch(() => {});
+      sawFrame = await waitFrame(30000);
+    }
+    if (sawFrame) ms = Date.now() - clickAt;
+    const phases = `extract=${previewBtnReady === null ? 'n/a' : previewBtnReady}ms preview=${sawFrame ? Date.now() - click2At : 'n/a'}ms`;
+    const mediaCount = await page.evaluate(() => document.querySelectorAll('video').length);
+    if (ms === null && process.env.VODRIP_DEBUG_URL) {
+      // What the card actually offers after the extract, so the second click can
+      // be named instead of guessed at.
+      const ui = await page.evaluate(() => ({
+        buttons: [...document.querySelectorAll('button')]
+          .map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .slice(0, 20),
+        inputs: [...document.querySelectorAll('input')].map((i) => i.placeholder || i.type),
+        error: (document.body.innerText.match(/ERRO|ERROR|falhou|failed/i) || [null])[0],
+      })).catch(() => null);
+      line('url:card:ui', JSON.stringify(ui));
+    }
+    pushResult({
+      arm: 'url:card',
+      attempted: true,
+      ok: ms !== null && ms < LIMIT_MS,
+      value: ms,
+      note:
+        ms === null
+          ? `no <video> reached HAVE_CURRENT_DATA (videos in DOM: ${mediaCount})`
+          : `${URL_PIN.slice(0, 40)} ${phases}`,
+    });
+    line(
+      'url:card',
+      ms === null
+        ? `${URL_PIN.slice(0, 60)}: NO MEDIA (videos in DOM: ${mediaCount}) ${phases}`
+        : `${ms} ms  ${URL_PIN.slice(0, 40)}  ${phases}`,
+    );
+    await ctx.close();
+  }
+
+  // --------------------------------------------------------------- live:hover --
+  //
+  // WHY THIS ARM EXISTS (2026-10-27). live#1 and live#2 click the tile the way an
+  // automation does: hover and click happen in the same few milliseconds, so the
+  // app's own hover warm (`LiveNowStrip.onHover` -> `App.warmLiveTile`) fires
+  // ~0 ms before the click and buys nothing. A PERSON cannot click a tile without
+  // spending time moving the pointer onto it, and that dwell is exactly what the
+  // hover warm was built for.
+  //
+  // So this arm measures the human gesture - hover, dwell, click - and it is
+  // ADDED, not substituted: live#1/live#2 keep measuring the no-dwell click so the
+  // cold number cannot be hidden by a friendlier arm. Both are reported.
+  {
+    const HOVER_MS = Number(process.env.VODRIP_HOVER_MS || 350);
+    const PIN_LIVE = (process.env.VODRIP_PIN_LIVE || '').split(',')[0].trim();
+    markArm();
+    const { ctx, page } = await newPage(browser);
+    // `newPage` does not navigate (the other arms call navigate() themselves) -
+    // without this the arm measured about:blank and reported "no pinned tile".
+    await navigate(page, 'live:hover');
+    await waitForStrip(page, Date.now());
+    let btn = null;
+    try {
+      await page.waitForSelector('[data-testid="live-now-strip"] button', { state: 'visible', timeout: 45000 });
+      if (PIN_LIVE) {
+        const want = PIN_LIVE.toLowerCase();
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline) {
+          const found = await page.evaluate((w) => {
+            const strip = document.querySelector('[data-testid="live-now-strip"]');
+            if (!strip) return false;
+            const b = [...strip.querySelectorAll('button')].find((x) =>
+              (x.textContent || '').toLowerCase().includes(w),
+            );
+            if (!b || !b.parentElement) return false;
+            b.parentElement.insertBefore(b, b.parentElement.firstChild);
+            return true;
+          }, want).catch(() => false);
+          if (found) break;
+          await page.waitForTimeout(250);
+        }
+      }
+      btn = page.locator('[data-testid="live-now-strip"] button').first();
+    } catch {
+      btn = null;
+    }
+    // The strip re-renders when the live-status poll lands, so the first button can
+    // detach between the wait and the read. Bounded re-read instead of a one-shot.
+    let label = '';
+    const labelDeadline = Date.now() + 8000;
+    while (!label && Date.now() < labelDeadline) {
+      label = await page
+        .evaluate(() => {
+          const strip = document.querySelector('[data-testid="live-now-strip"]');
+          const b = strip && strip.querySelector('button');
+          return b ? (b.textContent || '').trim() : '';
+        })
+        .catch(() => '');
+      if (!label) await page.waitForTimeout(200);
+    }
+    if (!label) label = '?';
+    if (!btn || (PIN_LIVE && !label.toLowerCase().includes(PIN_LIVE.toLowerCase()))) {
+      line('live:hover', `no pinned tile to hover (saw '${label}') - arm SKIPPED, not measured`);
+      pushResult({ arm: 'live:hover', attempted: true, ok: false, value: null, note: `pin-miss:${label}` });
+      await ctx.close();
+    } else {
+      await btn.hover({ timeout: 30000 }).catch(() => {});
+      await page.waitForTimeout(HOVER_MS);
+      const clickAt = Date.now();
+      await btn.click({ timeout: 30000 }).catch(() => {});
+      let ms = null;
+      try {
+        ms = await mediaReady(page, clickAt);
+      } catch { /* reported below */ }
+      pushResult({ arm: 'live:hover', attempted: true, ok: ms !== null && ms < LIMIT_MS, value: ms, note: `${label} (hover ${HOVER_MS} ms)` });
+      line('live:hover', ms === null ? `${label}: NO MEDIA within 30 s` : `${ms} ms  ${label} (hover ${HOVER_MS} ms)`);
+      await ctx.close();
+    }
+  }
+
+  // -------------------------------------------------------------------- vod --
+  {
+    markArm();
+    const { ctx, page } = await newPage(browser);
+    const t0 = await navigate(page, 'vod');
+    await waitForStrip(page, t0).catch(() => {});
+    // A VOD preview lives behind a channel: open CANAIS, expand the first
+    // channel row, then click its first VOD row (a row carrying a duration).
+    //
+    // CLICK IT WITH PLAYWRIGHT, NOT WITH evaluate(). Measured 2026-10-26: a
+    // synthetic `el.click()` is not a user activation, so the main <video>
+    // stayed paused and this arm reported 38,774 ms for a preview that starts
+    // playing in 1,342 ms when the click is trusted. A stopped instrument that
+    // reads as a product defect is the same class of error as a green that
+    // cannot go red, so the trusted click is part of the arm.
+    await page.locator('button', { hasText: /^(CANAIS|CHANNELS)$/i }).first().click().catch(() => {});
+    // `data-channel-row` is written as a bare JSX attribute (src/App.tsx:337), and React
+    // serialises a boolean data-* value as the string "true" - so `="true"` is CORRECT.
+    // Measured 2026-10-26 with page.evaluate: 39 `[data-channel-row]` and 39
+    // `[data-channel-row="true"]` on the same page. The selector was never why an arm
+    // skipped; the expand step was. The row list renders at once, but a channel's VOD
+    // rows appear only once its refresh lands, and a fixed 1500 ms sleep raced that.
+    // Wait for the duration text itself instead of guessing how long it takes.
+    let rowsReady = false;
+    try {
+      await page.waitForSelector('[data-channel-row="true"]', { state: 'attached', timeout: 45000 });
+      rowsReady = true;
+    } catch {}
+    // ---- VOD: measure a row that CAN play, and understand a fast failure --------
+    // Two defects were measured in this arm on 2026-10-26; both are fixed here.
+    //
+    // 1. It only knew "played" and "did not play". A gated YouTube row now FAILS FAST
+    //    with an explicit reason (preview_failed open_ms=2728, "preview resolve
+    //    skipped: YouTube gate armed (LOGIN_REQUIRED)") and the player is torn down,
+    //    but the arm waited the full 30 s and printed "NEVER STARTED PLAYING".
+    // 2. It stopped at the FIRST channel with a duration row - a YouTube channel - so a
+    //    playable VOD on another channel was never measured at all. That is a
+    //    PERMANENT FALSE RED: even after the VOD path is fixed, an arm pinned to a
+    //    gated row can never pass.
+    // ---- VOD: one deterministic measurement, on a channel the app can serve ------
+    // Three instrument defects were measured here on 2026-10-26; all are fixed below.
+    //
+    // 1. It only knew "played" and "did not play". A gated YouTube row now FAILS FAST
+    //    with an explicit reason (preview_failed open_ms=2728-3103, "preview resolve
+    //    skipped: YouTube gate armed (LOGIN_REQUIRED)") while the arm sat 30 s and
+    //    printed "NEVER STARTED PLAYING" - a different complaint entirely.
+    // 2. It stopped at the FIRST channel with a duration row, which is a YouTube
+    //    channel, so a playable VOD was never measured: a permanent false red.
+    // 3. Scanning several channels in one page is unusable: the first click opens the
+    //    player, and its own timeline ("00:00:00", "00:34:55", "34:55 354 3.70 GB")
+    //    then becomes the next "smallest duration text", so rows 1..8 measured the
+    //    scrub bar instead of a VOD row (measured: 8 rows, all "no media in 10s").
+    //
+    // So: choose ONE row deterministically - a channel whose row shows Twitch when
+    // there is one (the app can actually serve it), else the first row - expand it,
+    // and click the one duration row that appears. Report the platform in the note so
+    // the number cannot be read as a claim about every platform.
+    let vodMs = null;
+    let vodFailFast = null;
+    let vodLabel = '';
+    let vodPick = 'row0';
+    let pickIdx = 0;
+    if (rowsReady) {
+      const rowTexts = await page.evaluate(() =>
+        [...document.querySelectorAll('[data-channel-row="true"]')].map((el) =>
+          (el.innerText || '').replace(/\s+/g, ' '),
+        ),
+      );
+      const tw = rowTexts.findIndex((t) => /twitch/i.test(t));
+      if (tw >= 0) {
+        pickIdx = tw;
+        vodPick = `row${tw} (Twitch)`;
+      }
+    }
+
+    // DEFECT 3 (closed): with no Twitch channel row the fallback picks row0,
+    // which can be a gated YouTube channel - and then this arm is permanently
+    // RED for a reason that is not the product. Measured 2026-10-26: the VOD
+    // arm could not pass regardless of product quality. Refuse to measure a
+    // row that cannot play, and say so by name; a skip is visible in the gate
+    // (exit 0 requires skipped === 0), so this can never read as a green.
+    const serveableRow = /Twitch/i.test(vodPick);
+    if (rowsReady && !serveableRow) {
+      pushResult({
+        arm: 'vod',
+        attempted: false,
+        ok: false,
+        value: null,
+        note: 'no Twitch channel row - refusing to measure a gated YouTube row',
+      });
+      line('vod', 'SKIP no Twitch channel row (a YouTube row would measure the gate, not the product)');
+    } else if (rowsReady) {
+      await page
+        .locator('[data-channel-row="true"]')
+        .nth(pickIdx)
+        .locator('[role="button"]')
+        .first()
+        .click()
+        .catch(() => {});
+      const ready = await page
+        .waitForFunction(
+          () =>
+            [...document.querySelectorAll('div,button,li,a,[role="button"]')].some((n) =>
+              /\d+:\d{2}/.test(n.innerText || ''),
+            ),
+          null,
+          { timeout: 20000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      if (!ready) {
+        pushResult({ arm: 'vod', attempted: true, ok: false, value: null, note: `${vodPick}: no VOD row rendered` });
+        line('vod', `NO VOD ROW - ${vodPick}`);
+      } else {
+        // MM:SS or H:MM:SS: a 56-minute VOD renders "56:12", which the old H:MM:SS-only
+        // matcher rejected so the wait could see a duration the picker then refused.
+        const handle = await page.evaluateHandle(() => {
+          const nodes = [...document.querySelectorAll('div,button,li,a,[role="button"]')].filter((n) =>
+            /\d+:\d{2}/.test(n.innerText || ''),
+          );
+          if (!nodes.length) return null;
+          // Smallest by text = the row itself, not an ancestor container.
+          nodes.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+          return nodes[0].closest('button,[role="button"],a') || nodes[0];
+        });
+        const vodRow = handle.asElement();
+        if (!vodRow) {
+          pushResult({ arm: 'vod', attempted: true, ok: false, value: null, note: `${vodPick}: no clickable VOD row` });
+          line('vod', `NO CLICKABLE VOD ROW - ${vodPick}`);
+        } else {
+          const label = ((await vodRow.textContent().catch(() => '')) || '').replace(/\s+/g, ' ').trim().slice(0, 50);
+          vodLabel = `${vodPick} ${label}`;
+          const clickAt = Date.now();
+          await vodRow.click({ timeout: 30000 }).catch(() => {});
+          const out = await watchPreview(page, clickAt, 12000);
+          vodMs = out.ms;
+          vodFailFast = out.failFastMs;
+          if (vodMs !== null) {
+            pushResult({ arm: 'vod', attempted: true, ok: vodMs < LIMIT_MS, value: vodMs, note: vodLabel });
+            line('vod', `${vodMs} ms to playing  ${vodLabel}`);
+          } else if (vodFailFast !== null) {
+            // A fast, explicit failure is the right answer for a platform the app cannot
+            // serve - but it is NOT a preview, so the arm stays red and says which it was.
+            pushResult({
+              arm: 'vod',
+              attempted: true,
+              ok: false,
+              value: null,
+              note: `${vodLabel}: ${vodFailFast} ms fail-fast, no playback`,
+            });
+            line('vod', `NO PLAYBACK - ${vodFailFast} ms fail-fast  ${vodLabel}`);
+          } else {
+            pushResult({
+              arm: 'vod',
+              attempted: true,
+              ok: false,
+              value: null,
+              note: `${vodLabel}: no playback and no fail-fast in 12 s`,
+            });
+            line('vod', `NO MEDIA - neither played nor failed within 12 s  ${vodLabel}`);
+          }
+        }
+      }
+    } else {
+      pushResult({ arm: 'vod', attempted: true, ok: false, value: null, note: 'no channel rows rendered at all' });
+      line('vod', 'NO MEDIA - no channel row rendered');
+    }
+    await ctx.close();
+  }
+} catch (e) {
+  // The only path that reaches here without a verdict is `navigate()`: the app
+  // could not be reached at all. Record it as NO-VERDICT and let the summary
+  // below exit 2 - never as a FAIL (a product claim we did not make) and never
+  // as a raw stack trace (which reads as no result at all).
+  if (!e || !e.noVerdict) throw e;
+  pushResult({
+    arm: e.arm || 'boot',
+    attempted: true,
+    ok: false,
+    value: null,
+    unobservable: true,
+    note: e.message,
+  });
+  line(e.arm || 'boot', `NO-VERDICT - ${e.message}`);
+} finally {
+  // A CLOSE THAT HANGS IS A LEAK. Measured 2026-10-27: one run produced no arm
+  // and left `node verify-live-preview-3s.mjs` (pid 19800) plus its headless
+  // Chrome tree (pid 47912, 5 processes) alive for 10+ minutes. Five runs in a
+  // row starved the app they were measuring, so the batch reported the leak as
+  // product latency. The close is now bounded and the tree is killed if it does
+  // not return.
+  const closed = await Promise.race([
+    browser.close().then(() => true).catch(() => false),
+    new Promise((r) => setTimeout(() => r(false), 10000)),
+  ]);
+  if (!closed) {
+    console.log('  INSTRUMENT: browser did not close in 10 s - killing the tree it left behind');
+    await killBrowserTree();
+  }
+}
+
+// A NO-MEDIA arm is a FAILURE, not an exclusion. The first version of this script
+// filtered on `value !== null`, so an arm that never produced media dropped out of
+// `measured` and the gate exited 0 while nothing had played (measured 2026-10-26:
+// two live arms reported "NO MEDIA within 30 s" and the script still exited 0).
+// That is exactly the green that cannot turn red that the protocol forbids, so the
+// distinction is now explicit: `attempted` decides what is judged, `value` is only
+// the number.
+/* HOST STATE, RECORDED AND NOT GATED.
+ *
+ * Measured 2026-10-27: two batches forty minutes apart on the SAME build produced
+ * live#1 212-406 ms and live#1 1784-6327 ms. The second batch also inflated the
+ * arms this work cannot reach - the Twitch VOD row went 335-638 ms -> 1495-8091 ms
+ * and the startup DOM 127-221 ms -> 884-1302 ms - and the performance gate was
+ * reporting `disk-latency-max=59.1 ms` against an amber threshold of 20. The system
+ * disk holds the SQLite archive, the Vite transform cache and the logs, so a busy
+ * disk slows every arm at once.
+ *
+ * The verdict must NOT change on this line: a slow arm on a loaded host is still a
+ * slow arm, and an instrument that excuses itself is the green that cannot turn
+ * red. It exists so a red batch is READ correctly instead of being taken for a
+ * regression in the code. Both readings are best-effort and never throw.
+ */
+function hostSnapshot() {
+  const out = [];
+  try {
+    const gate = execFileSync('py', ['-3', GATE_STATUS_SCRIPT, 'status'], {
+      // 20 s, not 10: on a loaded box the gate itself has to sample disk latency
+      // twice and was timing out (`gate=unreadable`) in 6 of ~20 runs on 2026-10-27.
+      timeout: 20_000,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    const state = (gate.match(/performance-gate:\s*(\w+)/i) || [])[1];
+    const disk = (gate.match(/disk-latency-(?:max|sustained)=([0-9.]+)ms/) || [])[1];
+    if (state) out.push(`gate=${state.toUpperCase()}`);
+    if (disk) out.push(`disk-latency=${disk}ms`);
+  } catch {
+    out.push('gate=unreadable');
+  }
+  return out.join(' ');
+}
+
+/* WHICH UI DID THIS MEASURE?
+ *
+ * Trap found the hard way on 2026-10-27: `scripts/dev-all.mjs` serves the BUILT
+ * bundle (`backend/static/index.html`) whenever that file exists, and skips the Vite
+ * dev server entirely — its own banner says "built bundle, instant — npm run
+ * build-copy to refresh". So a frontend fix in `src/` is invisible to this falsifier
+ * until `npm run build-copy` runs, and the measurement silently describes code from
+ * hours earlier.
+ *
+ * Measured that day: five batches and sixteen green runs were attributed to a strip
+ * pre-warm that was NOT IN THE SERVED BUNDLE (the served HTML, 08:04, contained none
+ * of the new identifiers). The real cause was the backend changes. Grepping the
+ * served HTML for one of your own identifiers is the check; the line below makes the
+ * instrument say it out loud instead of relying on the next reader to remember.
+ *
+ * Not gating: a stale UI is a warning about what the numbers MEAN, not a product
+ * verdict, and this script must stay able to fail on a slow arm.
+ */
+function uiIdentity() {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const built = path.join(repo, 'backend', 'static', 'index.html');
+  const parts = [];
+  try {
+    const builtAt = fs.statSync(built).mtimeMs;
+    parts.push(`ui=built ${new Date(builtAt).toISOString().slice(0, 16).replace('T', ' ')}`);
+    let newest = 0;
+    let newestFile = '';
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (/\.(tsx?|css)$/.test(e.name)) {
+          const m = fs.statSync(full).mtimeMs;
+          if (m > newest) { newest = m; newestFile = path.relative(repo, full); }
+        }
+      }
+    };
+    walk(path.join(repo, 'src'));
+    if (newest > builtAt) {
+      parts.push(
+        `STALE by ${Math.round((newest - builtAt) / 1000)}s (newest source: ${newestFile}) — run \`npm run build-copy\` or the numbers describe the previous build`,
+      );
+    } else {
+      parts.push('current');
+    }
+  } catch {
+    parts.push('ui=unknown (no backend/static/index.html — Vite dev server?)');
+  }
+  return parts.join(' ');
+}
+
+const attempted = results.filter((r) => r.attempted);
+// A NO-VERDICT is neither PASS nor FAIL: the app could not be reached, so the
+// run has no product claim to make. It blocks the gate (rc=2) and is reported
+// separately from `failed`, because "we could not look" and "it was too slow"
+// are different facts and collapsing them is how a dead UI gets recorded as a
+// slow product.
+const unobservable = attempted.filter((r) => r.unobservable === true);
+const failed = attempted.filter((r) => !r.ok && r.unobservable !== true);
+const skipped = results.filter((r) => !r.attempted);
+// A rep that straddled a supervisor restart is not evidence about the product:
+// the API was replaced under it, so the number it produced belongs to a cold
+// boot. It is neither PASS nor FAIL - it is INVALID, and it blocks the gate the
+// same way a skip does. `supervisor_restarts: null` means the supervisor log
+// could not be read, which is also uncertifiable (unknown is not zero).
+const invalid = attempted.filter((r) => r.valid === false && r.unobservable !== true);
+const unknown = attempted.filter((r) => r.valid === null && r.unobservable !== true);
+
+console.log('');
+console.log(
+  `limit ${LIMIT_MS} ms | attempted ${attempted.length} | failed ${failed.length} | skipped ${skipped.length}` +
+    ` | invalid ${invalid.length} | restarts-unknown ${unknown.length} | no-verdict ${unobservable.length}`,
+);
+for (const r of results) {
+  if (!r.attempted) continue;
+  if (r.unobservable === true) {
+    console.log(`  ${r.arm.padEnd(9)} NO-VERDICT (app unreachable - no measurement exists)`);
+    continue;
+  }
+  console.log(
+    `  ${r.arm.padEnd(9)} ${r.value === null ? 'NO MEDIA' : `${r.value} ms`}` +
+      `  supervisor_restarts=${r.supervisor_restarts === null ? 'unknown' : r.supervisor_restarts}` +
+      `  valid=${r.valid}`,
+  );
+}
+for (const f of failed) console.log(`  FAIL ${f.arm}: ${f.value === null ? 'NO MEDIA' : `${f.value} ms`} (${f.note})`);
+for (const s of skipped) console.log(`  SKIP ${s.arm}: ${s.note}`);
+for (const i of invalid) {
+  console.log(
+    `  INVALID ${i.arm}: the API was restarted during this rep ` +
+      `(supervisor_restarts=${i.supervisor_restarts}) - it measures a cold boot, not a preview`,
+  );
+}
+for (const u of unknown) {
+  console.log(
+    `  INVALID ${u.arm}: supervisor restarts unknown (no readable log at ${SUPERVISOR_LOG}). ` +
+      `Point VODRIP_SUPERVISOR_LOG at the supervisor log, or the rep cannot be certified.`,
+  );
+}
+for (const n of unobservable) console.log(`  NO-VERDICT ${n.arm}: ${n.note}`);
+
+// Diagnostic only: it never changes the exit code. See hostSnapshot().
+console.log(`host at measurement: ${hostSnapshot()} (diagnostic, not a gate)`);
+console.log(`ui at measurement: ${uiIdentity()}`);
+
+// Could-not-observe exits 2, not 1. Measured 2026-10-26: two runs died as a raw
+// `page.goto: Timeout 60000ms exceeded` trace while the UI was refusing every
+// connection, and rc=1 made that indistinguishable from "a preview took 4.9 s".
+if (unobservable.length > 0) {
+  console.log('');
+  console.log(
+    'NO-VERDICT: the app could not be reached - this run makes NO claim about preview speed.',
+  );
+  process.exit(failed.length > 0 ? 1 : 2);
+}
+
+// A SKIP is not a pass either. The objective names live AND VOD ("any live/VOD/video
+// preview"), and this script used to exit 0 with `attempted 3 | failed 0 | skipped 1`
+// (measured 2026-10-26) - the VOD clause had never been measured and the gate would
+// have certified it. Both exclusions are now explicit.
+process.exit(
+  failed.length === 0 && skipped.length === 0 && invalid.length === 0 &&
+    unknown.length === 0 && attempted.length >= 1
+    ? 0
+    : 1,
+);

@@ -21,6 +21,7 @@ from services import ytdlp_guard
 from services.http_fingerprint import twitch_http_headers
 import random
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -566,8 +567,64 @@ def _resolve_cloudfront_variants(vod_id: str, video_data: dict) -> List[Dict[str
     return variants
 
 
+# --- short-lived VOD playback cache -----------------------------------------
+#
+# Resolving a Twitch VOD playback URL is TWO serial upstream round trips (GQL
+# PlaybackAccessToken, then Usher) and it sat in front of the first frame:
+# measured 2026-10-27 on the vod arm — create 1166 ms, resolve poll 838 ms,
+# master 133 ms, 430 KB media playlist 220 ms, first fragment 242 ms = 3423 ms,
+# i.e. the resolve alone was two thirds of a preview that missed a 3000 ms budget
+# it otherwise clears by a wide margin. The resolve is also the only part of that
+# chain with multi-second outliers (2.5-3.2 s), and it is IDENTICAL work for the
+# same video id.
+#
+# The cached value is a signed Usher URL, which stays valid for hours, so the TTL
+# is short for cleanliness rather than for correctness (120 s). It is NOT a
+# correctness trap: `force_refresh=True` exists for the one caller that must not
+# be served a URL it already found dead — `preview.hls._twitch_refresh_and_remap`,
+# which compares the refreshed URL against the expired one.
+_VOD_PLAYBACK_CACHE: Dict[str, Tuple[float, Tuple[str, dict, List[Dict[str, Any]]]]] = {}
+_VOD_PLAYBACK_CACHE_TTL_SEC = 120.0
+_VOD_PLAYBACK_CACHE_MAX = 32
+_VOD_PLAYBACK_CACHE_LOCK = threading.Lock()
+
+
+def _vod_cache_get(vid: str) -> Optional[Tuple[str, dict, List[Dict[str, Any]]]]:
+    now = time.time()
+    with _VOD_PLAYBACK_CACHE_LOCK:
+        hit = _VOD_PLAYBACK_CACHE.get(vid)
+        if not hit:
+            return None
+        stamp, value = hit
+        if now - stamp >= _VOD_PLAYBACK_CACHE_TTL_SEC:
+            _VOD_PLAYBACK_CACHE.pop(vid, None)
+            return None
+    master_url, headers, variants = value
+    # Copies: callers adjust headers/allowed_hosts and must not mutate the entry.
+    return master_url, dict(headers or {}), [dict(v) for v in (variants or [])]
+
+
+def _vod_cache_put(
+    vid: str, value: Tuple[str, dict, List[Dict[str, Any]]]
+) -> None:
+    master_url, headers, variants = value
+    # Store COPIES. The entry that was just handed to the caller is the same
+    # object, and callers legitimately adjust headers and variant lists — a
+    # cached reference would let the first caller seed the next one's mutations.
+    entry = (
+        master_url,
+        dict(headers or {}),
+        [dict(v) for v in (variants or [])],
+    )
+    with _VOD_PLAYBACK_CACHE_LOCK:
+        while len(_VOD_PLAYBACK_CACHE) >= _VOD_PLAYBACK_CACHE_MAX:
+            oldest = min(_VOD_PLAYBACK_CACHE, key=lambda k: _VOD_PLAYBACK_CACHE[k][0])
+            _VOD_PLAYBACK_CACHE.pop(oldest, None)
+        _VOD_PLAYBACK_CACHE[vid] = (time.time(), entry)
+
+
 def get_vod_playback_sync(
-    url_or_id: str, *, origin: str = "auto"
+    url_or_id: str, *, origin: str = "auto", force_refresh: bool = False
 ) -> Tuple[str, dict, List[Dict[str, Any]]]:
     """Fast Twitch VOD playback URL via GQL + Usher (no yt-dlp).
 
@@ -583,6 +640,11 @@ def get_vod_playback_sync(
     vid = _extract_video_id(url_or_id)
     if not vid:
         raise ValueError(f"Not a Twitch VOD URL or id: {url_or_id}")
+
+    if not force_refresh:
+        cached_vod = _vod_cache_get(vid)
+        if cached_vod is not None:
+            return cached_vod
 
     data = _gql_persisted(
         "PlaybackAccessToken",
@@ -620,6 +682,7 @@ def get_vod_playback_sync(
             with _GQL_OPENER.open(req, timeout=15) as resp:
                 master_text = resp.read().decode("utf-8", errors="replace")
             variants = _parse_hls_master_variants(master_url, master_text)
+            _vod_cache_put(vid, (master_url, headers, variants))
             return master_url, headers, variants
         except (urllib.error.HTTPError, urllib.error.URLError):
             logger.info("Usher fetch failed for %s — trying cloudfront bypass", vid)
@@ -635,6 +698,7 @@ def get_vod_playback_sync(
     # Use the highest quality variant as the "master" URL placeholder.
     # The synthetic master playlist later built by the caller uses
     # absolute variant URLs, so the base is irrelevant.
+    _vod_cache_put(vid, (cf_variants[0]["url"], cf_headers, cf_variants))
     return cf_variants[0]["url"], cf_headers, cf_variants
 
 

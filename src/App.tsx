@@ -39,7 +39,6 @@ import PreviewQualityMenu from './PreviewQualityMenu';
 import { LivePlayerPopup } from './components/LivePlayerPopup';
 import FirstRunWizard from './components/FirstRunWizard';
 import { syncFromBackend } from './lib/featureFlags';
-import { createConcurrencyLane, type ConcurrencyLane } from './lib/backgroundBudget';
 import { syncPluginsFromBackend, tabsForPlugins, usePlugin } from './lib/plugins';
 import { LiveBadge } from './components/LiveBadge';
 import { liveArchiveContext, appendLivePopup } from './livePlayerLevels';
@@ -100,7 +99,7 @@ import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGat
 import { actionBtnHover, platformPreviewCtrlBtn, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, platformBulkDownloadBtn, type PlatformStyleKey } from './platformStyles';
 import { fmtDuration, formatClipDurationHuman, fmtDateAndAgo, fmtViews, parseVideoTs, formatBytes, basename, sourceQualityOptionLabel } from './formatters';
 import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, UpdateInfo, DownloadState, DownloadsResponse, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
-import { detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, hiddenPlatformCounts, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, channelVodSubline, reorderChannelsById, mapApiChannelItem, channelInsertIndex, estimateDownloadBytes, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, shouldDropChannelFromLivePoll, type StoredChannelLiveStatus } from './channelUtils';
+import { detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, hiddenPlatformCounts, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, channelVodSubline, reorderChannelsById, mapApiChannelItem, channelInsertIndex, estimateDownloadBytes, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
   backendContentForFilter,
@@ -144,6 +143,7 @@ import { PreviewStartTimeout } from './previewStartTimeout';
 import FrameToggle from './components/FrameToggle';
 import FrameOverlay from './components/FrameOverlay';
 import PanelResizer from './components/PanelResizer';
+import LiveNowStrip, { type LiveNowChannel } from './LiveNowStrip';
 import './styles/frame.css';
 import {
   decodeFrameDragPayload,
@@ -157,6 +157,9 @@ import {
 
 interface ChannelLiveStatus {
   channel_id: string;
+  /** Present on the batch endpoint since 2026-10-26: it lets the start view paint
+   *  live tiles without waiting for /api/settings (3.2 MB). */
+  name?: string;
   live: Array<{
     platform: string;
     is_live: boolean;
@@ -424,31 +427,42 @@ const ChannelRow = memo(function ChannelRow({
 
 // ─── APP ─────────────────────────────────────────────────────────────────────
 
-// Ceiling on how many live-status requests the poll wave may keep in flight.
+// The Channels grid polls live status with ONE request for every channel
+// (/api/channels/live-status).
 //
-// A browser allows ~6 connections per origin, so an uncapped wave does not
-// merely run in parallel — it queues the interactive path behind it in the
-// connection pool. Measured on this box (2026-10-14, 39 saved channels): the
-// poll fires 39 '/api/channels/{id}/live' requests in one Promise.all, each
-// taking 0.8-10s, sustaining ~40 fetches in flight with the oldest still
-// pending 10.8s after it was issued.
-//
-// Paired A/B, one page and one session, Latin-square rotated, `click ->
-// playable` (tmp/ab-bg-queue.mjs, tmp/ab-run3.txt):
-//   uncapped   median 17.7s  (n=3, 6.7-21.6s)  background in flight at click 36-40
-//   ceiling 3  median  3.4s  (n=3, 3.1-3.5s)   background in flight at click  3-10
-//   ceiling 2  median  2.2s  (n=3, 1.5-2.3s)   background in flight at click  2-3
-// Ceiling 2 beat ceiling 3 in all three cycles, so 2 is the measured value.
-// The same experiment showed NO gain from lowering the incremental sync's own
-// ceiling (3 -> 2, medians 3.0s vs 3.0s), so that limiter is left as it was.
-const LIVE_POLL_MAX_IN_FLIGHT = 2;
+// The old per-channel wave — 39 '/api/channels/{id}/live' fetches, ceiling 2 in
+// flight — is what made "clicked Canais, ~5s until the livestreams of all
+// appeared": every request that crossed the 60s backend TTL WAITED on a
+// platform fetch (Kick ~0.7s, Twitch ~2s, YouTube ~6s), so badges landed at
+// roughly one per 2.5s and the browser's connection pool was full meanwhile.
+// The batch endpoint answers from the disk-persisted cache and never waits, so
+// the whole grid paints on the first response. The paired A/B that produced the
+// old ceiling (uncapped 17.7s median click->playable vs 2.2s at ceiling 2) was
+// about that wave's pool pressure; the wave is gone, so the lane is too.
 const SYNC_MAX_IN_FLIGHT = 3;
 // App-entry channel sync starts this long after the app opens. The sync used to
 // wait for a click on the Channels tab "so entering the app stays network-quiet";
 // the cost was that the first screen showed the PREVIOUS session's snapshot until
 // the owner clicked. A delay keeps the boot quiet (the first previews get the
 // connection pool) while still updating the grid without any interaction.
-const CHANNEL_STARTUP_SYNC_DELAY_MS = 8000;
+//
+// 8000 -> 1500 (2026-10-22): the owner's complaint was that opening Canais right
+// after boot showed a stale grid. 8s is most of the time it takes to decide the
+// app is "loaded", so the sync landed after the click it was meant to preempt.
+// The wave is capped at 2 in flight, and the live badges no longer share this
+// path at all (one batch request), so 1.5s keeps boot quiet without letting the
+// grid go stale behind the first click.
+//
+// RAISED 1500 -> 20000 (measured 2026-10-26). 1.5s was not "after the first
+// click": the owner clicks the live strip the moment it paints, and the strip now
+// paints at ~1.5s - the same instant the wave starts. The wave is 39 saved
+// channels x (vods + clips + streams) = ~117 `/api/channel/videos` calls, each a
+// yt-dlp channel extraction, and while it ran the API burned 31.2 CPU-seconds per
+// 8 wall seconds with /api/health at 10,317 ms; a live click measured 24,990 ms
+// to first frame and 7,654 ms in the gate. The grid is served from the persisted
+// snapshot meanwhile, so freshness arriving 20s later costs the owner nothing,
+// while a click that lands inside the wave costs seconds it cannot get back.
+const CHANNEL_STARTUP_SYNC_DELAY_MS = 20000;
 // The startup wave runs at a lower concurrency than the tab path (SYNC_MAX_IN_FLIGHT
 // = 3): it is the only wave that shares the connection pool with a first-ever
 // preview attach, and a mid-wave click measured 900ms at 3 vs 52-76ms with the
@@ -456,16 +470,8 @@ const CHANNEL_STARTUP_SYNC_DELAY_MS = 8000;
 const CHANNEL_STARTUP_SYNC_IN_FLIGHT = 2;
 
 // Measurement seam: a paired A/B runs both arms on one page by writing
-// window.__VODRIP_BG_LIMITS__ = { poll } before the Channels tab opens.
+// window.__VODRIP_BG_LIMITS__ = { sync } before the sync runs.
 // Absent (production), the ceiling above is used verbatim.
-function livePollMaxInFlight(): number {
-  const raw = (window as unknown as { __VODRIP_BG_LIMITS__?: { poll?: unknown } }).__VODRIP_BG_LIMITS__;
-  const value = raw ? Number(raw.poll) : NaN;
-  return Number.isFinite(value) && value > 0 ? value : LIVE_POLL_MAX_IN_FLIGHT;
-}
-// Same seam for the incremental channel sync (App.tsx ~5500). The A/B that
-// settles whether the sync wave is what stalls the preview runs both arms
-// on one page; absent in production it resolves to SYNC_MAX_IN_FLIGHT.
 function syncMaxInFlight(): number {
   const raw = (window as unknown as { __VODRIP_BG_LIMITS__?: { sync?: unknown } }).__VODRIP_BG_LIMITS__;
   const value = raw ? Number(raw.sync) : NaN;
@@ -583,6 +589,11 @@ export default function App() {
   const previewYoutubeIframeRef = useRef<HTMLIFrameElement>(null);
   const previewVideoLoadingRef = useRef(false);
   const previewVideoReadyRef = useRef(false);
+  // Live-status poll cadence, shared across effect re-creations: `savedChannels`
+  // lands in waves, and a per-effect counter restarted the fast window (and fired
+  // an immediate request) on every wave. See the poll effect's note.
+  const livePollCountRef = useRef(0);
+  const lastLivePollAtRef = useRef(0);
   /** Hard bound for the 'Starting…' phase — see PreviewStartTimeout. */
   const previewStartTimeoutRef = useRef<PreviewStartTimeout | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
@@ -684,6 +695,8 @@ export default function App() {
     session: PreviewSessionResponse;
   } | null>(null);
   /** Live session pre-warm — created on channel hover, consumed by LivePlayerPopup on mount. */
+  /** URLs whose strip pre-warm POST is in flight (one POST per tile per strip). */
+  const liveStripWarmInFlightRef = useRef<Set<string>>(new Set());
   const liveSessionPrefetchRef = useRef<{
     url: string;
     session: PreviewSessionResponse;
@@ -2323,6 +2336,25 @@ export default function App() {
     });
   }, []);
 
+  // Batch variant of applyLiveStatus: ONE state update and ONE localStorage
+  // write for the whole grid. The per-channel path rewrote the full map once
+  // per channel, i.e. 39 synchronous localStorage serialisations on the frame
+  // the grid paints.
+  const applyLiveStatuses = useCallback((statuses: Record<string, ChannelLiveStatus>) => {
+    const ids = Object.keys(statuses);
+    if (!ids.length) return;
+    setChannelLiveStatuses((prev) => {
+      const next = { ...prev };
+      for (const cid of ids) next[cid] = statuses[cid];
+      persistChannelLiveStatuses(
+        Object.fromEntries(
+          Object.entries(next).map(([cid, s]) => [cid, { ...s, fetched_at: Date.now() }]),
+        ) as unknown as Record<string, StoredChannelLiveStatus>,
+      );
+      return next;
+    });
+  }, []);
+
   // Kick an immediate live-status fetch for a freshly added channel. The
   // backend doesn't know the channel until the 2s-debounced settings POST
   // lands, so the first attempt 404s by design; retry once ~2.5s later,
@@ -2346,96 +2378,95 @@ export default function App() {
     })();
   }, [applyLiveStatus]);
 
-  // Poll live status for every saved channel while the Channels tab is open.
+  // Poll live status for every saved channel while the Channels tab is open —
+  // ONE batch request for the whole grid.
+  //
   // The first poll fires immediately (no setTimeout) so the LIVE badge paints
-  // on the same render the Channels tab opens. Server-side startup warm
-  // (routers.live.warm_all_saved_channel_live_status) ensures the cache
-  // hits in O(1) — first poll typically completes in <50ms.
+  // on the same render the Channels tab opens. The backend answers from its
+  // disk-persisted live-status cache and never waits on a platform fetch, so
+  // this is a single in-memory read: the grid paints all badges at once instead
+  // of filling at one badge per ~2.5s (the old per-channel wave).
   useEffect(() => {
-    // ponytail: hold the live-status polls while the preview player is open —
-    // a full channel grid's poll wave (14+ parallel requests) saturates the
-    // browser's per-host connection pool and starves the preview's manifest
-    // fetch past hls.js's manifestLoadingTimeOut (10s), killing playback.
-    if (tab !== 'channels' || !savedChannels.length || previewOpen) return;
+    // WARM, not lazy. This used to be gated on `tab === 'channels'`, so the
+    // first request only left the browser after the owner clicked Canais - and
+    // on a cold `npm run dev` that request hit a backend which was still
+    // booting, so the grid waited out the boot AND the fetch. Warming here means
+    // the badges are already in state before the click. There is no `tab` in the
+    // dependency list on purpose: switching tabs must not restart the cadence.
+    //
+    // It is ALSO no longer gated on `savedChannels.length` (removed 2026-10-26).
+    // The endpoint is a batch read for EVERY saved channel on the server, so this
+    // client needs no channel list to call it, and waiting for one serialized the
+    // start view behind /api/settings: measured, `savedChannels` lands only after
+    // the 3.2 MB settings payload (4-12 s), and the live strip appeared at 13.2 s
+    // after the DOM was already ready at 0.98 s. The first tick now fires on
+    // mount and the strip paints from this 20 KB response alone.
+    if (previewOpen) return;
     let cancelled = false;
     let timeout: number | null = null;
-    // Ceiling on how many live-status requests this poll wave may keep in
-    // flight (see LIVE_POLL_MAX_IN_FLIGHT). Without it a 39-channel grid
-    // fires 39 fetches in one Promise.all and queues the preview player's
-    // own requests in the browser's connection pool for seconds.
-    const livePollLane: ConcurrencyLane = createConcurrencyLane(livePollMaxInFlight());
-    const FAST_POLL_MS = 3_000;
+    // Shared ACROSS effect re-creations. `savedChannels` arrives in waves during
+    // the startup sync, and every wave changes this effect's dependency list -
+    // and the old body called tick() immediately on each re-creation. Measured
+    // 2026-10-26: /api/channels/live-status was leaving the browser every
+    // ~1.39 s during startup, i.e. one batch request per sync wave, each one
+    // competing with the live-probe and preview-resolve traffic that the 3 s
+    // preview budget depends on. The counter and the last-poll stamp now live
+    // OUTSIDE the effect, so a re-creation resumes the cadence instead of
+    // restarting the fast window, and the immediate-start rule only applies
+    // when we are genuinely due.
+    const FAST_POLL_MS = 1_000;
     const SLOW_POLL_MS = 30_000;
-    const FAST_POLLS = 6;
-    // Backend cache TTL (routers/live.py _LIVE_STATUS_TTL_SEC = 60s): a poll
-    // for a channel we fetched less than this ago is a guaranteed cache hit,
-    // so skip the round trip entirely — badge freshness is bounded by the
-    // backend TTL anyway, and the backend refresh only kicks on request.
-    const BACKEND_TTL_MS = 60_000;
-    let pollCount = 0;
-    const fetchedAt: Record<string, number> = {};
-    const inFlight = new Set<string>();
-    // A 404 whose id is ALSO gone from the saved list (removed from backend
-    // settings, e.g. stale ids left in localStorage) is dropped from the poll
-    // list so it stops 404ing every cycle. A 404 for an id STILL in the list
-    // is the add race — the backend hasn't learned the channel yet (the
-    // frontend persists via a 2s-debounced settings POST) — and must NOT be
-    // dropped. Reset on effect re-run (tab switch / channel-list change), so
-    // a recovered channel gets one retry per visit.
-    // ponytail: no periodic revalidation; re-adding the channel mints a new
-    // id anyway, and backend settings hydrate replaces the list wholesale.
-    const droppedIds = new Set<string>();
-    // Preload the hls.js chunk while the Channels tab renders — the popup's
+    // Detection must be FINER than the budget it certifies. The preview objective
+    // is 3 s, and "this channel is live" is only as fresh as this batch: at the
+    // old 3 s fast cadence a stream that went live right after a tick was painted
+    // up to 3 s late, i.e. the instrument was as coarse as the claim it proves.
+    // 1 s for the first 10 ticks keeps the whole startup window under the budget
+    // and still leaves exactly ONE request per grid per second (the burst defect
+    // fixed above was several chains firing at once, not a steady cadence).
+    const FAST_POLLS = 10;
+    // Preload the hls.js chunk while the Channels tab renders - the popup's
     // dynamic import then resolves from the module cache instead of pulling
     // the ~900KB chunk on the live-click critical path.
     void import('hls.js').catch(() => {});
-    const fetchOne = async (ch: SavedChannel) => {
-      if (inFlight.has(ch.id)) return;
-      inFlight.add(ch.id);
-      try {
-        const status = await apiGet<ChannelLiveStatus>(`/api/channels/${ch.id}/live`);
-        if (!cancelled) {
-          fetchedAt[ch.id] = Date.now();
-          applyLiveStatus(ch.id, status);
-        }
-      } catch (err) {
-        // The live endpoint 404s with detail "Channel not found" when the
-        // channel no longer exists in backend settings. Only drop the id
-        // when it is truly gone from the saved list — a freshly added
-        // channel 404s until the 2s-debounced settings POST teaches the
-        // backend about it, and dropping it on that race would blacklist
-        // the id for the whole visit.
-        if (
-          err instanceof Error &&
-          /not found/i.test(err.message) &&
-          shouldDropChannelFromLivePoll(ch.id, savedChannelsRef.current)
-        ) {
-          droppedIds.add(ch.id);
-        }
-      } finally {
-        inFlight.delete(ch.id);
-      }
-    };
     const tick = async () => {
-      // Schedule the next tick BEFORE awaiting the batch — one slow/cold
-      // channel must not stretch every badge's refresh cadence.
-      pollCount++;
-      const ms = pollCount <= FAST_POLLS ? FAST_POLL_MS : SLOW_POLL_MS;
-      timeout = window.setTimeout(tick, ms);
-      const now = Date.now();
-      const due = savedChannelsRef.current.filter(
-        (ch) =>
-          !droppedIds.has(ch.id) &&
-          (fetchedAt[ch.id] ?? 0) + BACKEND_TTL_MS <= now,
+      livePollCountRef.current++;
+      const pollCount = livePollCountRef.current;
+      lastLivePollAtRef.current = Date.now();
+      let failed = false;
+      try {
+        const res = await apiGet<{ statuses: Record<string, ChannelLiveStatus> }>(
+          '/api/channels/live-status',
+        );
+        if (!cancelled) applyLiveStatuses(res.statuses ?? {});
+      } catch {
+        // A failed batch must never blank the badges - keep the last known
+        // state and let the next tick retry.
+        failed = true;
+      }
+      if (cancelled) return;
+      // Retry FAST after a failure: on a cold boot the first attempts hit a
+      // proxy/API that is not listening yet, and backing off to 30 s exactly
+      // when the server comes up is the "no badges for ages" case this whole
+      // effect exists to remove. Scheduling after the await (instead of before
+      // it) also stops a slow boot-time tick from stacking requests.
+      timeout = window.setTimeout(
+        tick,
+        failed || pollCount <= FAST_POLLS ? FAST_POLL_MS : SLOW_POLL_MS,
       );
-      await Promise.all(due.map((ch) => livePollLane.run(() => fetchOne(ch))));
     };
-    tick();
+    // ONE request for the whole grid, and never two chains' worth at once: a
+    // re-creation inside the cadence waits out the remainder instead of firing.
+    const sinceLast = Date.now() - lastLivePollAtRef.current;
+    if (sinceLast >= FAST_POLL_MS) {
+      void tick();
+    } else {
+      timeout = window.setTimeout(tick, FAST_POLL_MS - sinceLast);
+    }
     return () => {
       cancelled = true;
       if (timeout) window.clearTimeout(timeout);
     };
-  }, [tab, savedChannels.length, previewOpen]);
+  }, [savedChannels.length, previewOpen, applyLiveStatuses]);
 
   useEffect(() => {
     if (!previewOpen || !previewPlayback?.url) return;
@@ -5585,12 +5616,18 @@ export default function App() {
   // still well under the 2.4s cold resolve it replaces; once the wave drains,
   // 52-76ms.
   useEffect(() => {
+    // A preview or a live popup owns the box while it is starting: the startup
+    // wave is ~117 yt-dlp channel extractions and it was measured starving the
+    // player (24,990 ms to first frame). Defer the wave instead of competing
+    // with the thing the owner is actually watching; the re-render when the
+    // popup closes re-arms this timer.
+    if (previewOpen || livePopups.length > 0) return;
     const id = window.setTimeout(
       () => runIncrementalChannelSync(CHANNEL_STARTUP_SYNC_IN_FLIGHT),
       CHANNEL_STARTUP_SYNC_DELAY_MS,
     );
     return () => window.clearTimeout(id);
-  }, [runIncrementalChannelSync]);
+  }, [runIncrementalChannelSync, previewOpen, livePopups.length]);
 
   // Opening the Channels tab still syncs immediately - a late tab switch must
   // not wait out the startup delay, and the shared guard above makes the two
@@ -5610,6 +5647,16 @@ export default function App() {
   const warmBatchChainRef = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
     if (tab !== 'channels') return;
+    // A preview owns the box the moment it opens. Measured 2026-10-27 from the
+    // page's own resource timeline (tmp/probe-vod.mjs): the VOD click happened
+    // while 10-17 /api/preview/warm/batch requests were still chaining past it,
+    // and the player's own POST /api/preview/live|session sat at +432....+713 ms
+    // with master.m3u8 arriving at +908...+2045 ms — the arm that reports 3.0 s
+    // instead of the 0.5 s it costs when it starts first. The same guard the
+    // startup sync effect above uses (`previewOpen || livePopups.length`) is
+    // applied here: warming grid rows nobody is looking at must never race the
+    // thing the owner just clicked. The effect re-arms when the preview closes.
+    if (previewOpen || livePopups.length > 0) return;
     const channels = savedChannels;
     if (!channels.length) return;
     const PER_KIND = 3;
@@ -5689,7 +5736,7 @@ export default function App() {
       // snapshot to enqueue them instead of losing them.
       for (const u of queue.slice(i)) warmingUrlsRef.current.delete(u);
     };
-  }, [savedChannels, tab]);
+  }, [savedChannels, tab, previewOpen, livePopups.length]);
 
   const addChannelFromSlugs = useCallback(async (
     kickSlug: string,
@@ -6003,6 +6050,35 @@ export default function App() {
   // the session is a regular PreviewSession (kind=hls) proxied via the same
   // /api/preview/hls/{sid}/master.m3u8 endpoint.
 
+  /**
+   * Warm a live session WITHOUT taking the single prefetch slot.
+   *
+   * `prefetchLiveSession` below is a one-slot handoff to the popup: starting a
+   * second pre-warm deletes the first session server-side, so it can only serve
+   * ONE tile at a time. The strip has several tiles on screen and the user may
+   * click any of them, so warming through that slot would cancel three of four
+   * warms and then have the popup create a cold session for the tile it clicks.
+   *
+   * This path just asks the backend to create the session. `create_live_session`
+   * dedupes on platform+master URL, so the popup's own POST lands on the same
+   * session — already resolved, already pre-warmed — and returns in ~10 ms.
+   */
+  const warmLiveTile = useCallback(async (entry: ChannelLiveStatus['live'][number]) => {
+    if (!entry?.url) return;
+    if (livePopupsRef.current.some((p) => p.entry.url === entry.url)) return;
+    if (liveStripWarmInFlightRef.current.has(entry.url)) return;
+    liveStripWarmInFlightRef.current.add(entry.url);
+    try {
+      const body: { url: string; is_live: boolean; platform?: string } = { url: entry.url, is_live: true };
+      if (entry.platform) body.platform = entry.platform;
+      await apiPost<PreviewSessionResponse>('/api/preview/live', body);
+    } catch {
+      // Best effort: a failed warm must not affect the tile or the strip.
+    } finally {
+      liveStripWarmInFlightRef.current.delete(entry.url);
+    }
+  }, []);
+
   /** Pre-warm a live session on channel hover — the popup consumes it on mount. */
   const prefetchLiveSession = useCallback(async (entry: ChannelLiveStatus['live'][number]) => {
     if (!entry?.url) return;
@@ -6211,7 +6287,31 @@ export default function App() {
   }, [restorePanelLayout, hydrateSavedChannelsOnce]);
 
   useEffect(() => {
-    loadSettings();
+    // THE 3.3 MB PARSE MUST NOT BLOCK THE FIRST PAINT.
+    //
+    // `/api/settings` is 3 385 559 bytes on this box (measured 2026-10-27 17:4x:
+    // 3 518 KB of it is `saved_channels` carrying each channel's clip/VOD catalog),
+    // and `res.json()` parses that on the main thread. The live strip does not read
+    // a byte of it — it paints from `/api/channels/live-status` alone, by design —
+    // yet it was being held behind the parse: the falsifier's startup arm reported
+    // `strip at 1 205 ms` while its own page-side stamp put the strip's render in
+    // the 200-300 ms range on an idle API, and the arm's resource marks put
+    // `settings` at 270→746 ms in the same window (TC-20261027 §33.2).
+    //
+    // So the initial load waits for the browser to be idle instead of racing the
+    // first paint. Nothing on the start view consumes settings synchronously, and
+    // every consumer already renders after the fetch resolves — this only moves the
+    // work off the paint the owner actually sees.
+    const idle = (
+      globalThis as {
+        requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
+      }
+    ).requestIdleCallback;
+    if (typeof idle === 'function') {
+      idle(() => { void loadSettings(); }, { timeout: 1200 });
+    } else {
+      window.setTimeout(() => { void loadSettings(); }, 0);
+    }
   }, [loadSettings]);
 
   const loadUpdateStatus = useCallback(async (force = false) => {
@@ -6460,6 +6560,86 @@ export default function App() {
     [videoInfo?.qualities],
   );
 
+  // Live content on the start view, BEFORE the Channels tab is opened.
+  //
+  // Owner requirement: live streams must already be visible when the app comes
+  // up. The batch poll above already lands the statuses on mount (it is not
+  // gated on the tab), so this is only a projection of state the app already
+  // holds - no request, no timer, no extra platform traffic. One card per
+  // channel, first live entry, deduped exactly like the grid's badge.
+  const liveNowChannels = useMemo<LiveNowChannel[]>(() => {
+    // Driven by the live-status map, NOT by savedChannels: the strip is the first
+    // thing on screen, and savedChannels only exists once the 3.2 MB /api/settings
+    // payload has landed (measured 2026-10-26: strip appeared at 13.2 s, DOM at
+    // 0.98 s). The batch endpoint now carries each channel's `name`, so this
+    // renders from the 20 KB response alone; savedChannels only upgrades the
+    // display name when it arrives.
+    const names = new Map<string, string>();
+    for (const channel of savedChannels) names.set(String(channel.id), channel.displayName);
+    const out: LiveNowChannel[] = [];
+    for (const [channelId, status] of Object.entries(channelLiveStatuses)) {
+      if (!status?.live?.length) continue;
+      const live = dedupeLiveEntries(status.live).filter((e) => e.is_live === true);
+      if (!live.length) continue;
+      out.push({
+        channelId,
+        channelName: names.get(String(channelId)) || status.name || channelId,
+        entries: live,
+      });
+    }
+    return out;
+  }, [savedChannels, channelLiveStatuses]);
+
+  // Warm the strip's first tile the moment it paints.
+  //
+  // A live first frame is a three-hop upstream chain (master -> media playlist
+  // -> first fragment) and every hop is its own Kick/Twitch fetch, measured
+  // 2026-10-27 at 500-1150 ms each: ~1.5 s when the CDN is healthy, 3 s+ when
+  // it is loaded. A click cannot shorten the chain, so it starts here instead —
+  // the same pre-warm the Channels grid rows already fire on hover. The POST
+  // itself returns in ~11 ms (create is off the critical path by design), so
+  // this cannot slow the strip: the strip has already painted by the time this
+  // runs.
+  // NOTE: the start view deliberately does NOT pre-warm its tiles.
+  //
+  // The idea is sound in isolation — a live first frame is a three-hop upstream
+  // chain (master -> media playlist -> first fragment), each hop its own
+  // Kick/Twitch fetch measured at 500-1,150 ms on 2026-10-27, so ~1.5 s on a
+  // healthy CDN, and the paint-to-click gap is 0.6-1.2 s. It was implemented,
+  // built, and measured, and it was REMOVED because the measurement said so:
+  //
+  //   * warming every tile (limit 4-5): ~35 upstream GETs fired within 300 ms of
+  //     paint. live#1 went 3084 -> 26808 ms and then NO MEDIA within 30 s while
+  //     the vod arm stayed at 332-644 ms — the click's own fetches queued behind
+  //     the warms. 0 of 6 runs green (`tmp/verify-batch-builtui-130213.log`).
+  //   * warming exactly one tile, once per load (a latch, because the status poll
+  //     re-fires the effect): 4 of 6 green with live#1 at 176-415 ms, then two
+  //     runs at 23750/8124 ms with the vod arm still at 525 ms
+  //     (`tmp/verify-batch-onewarm-131257.log`). One extra warm is enough to tip
+  //     this box's live path over when its own background lanes are busy.
+  //
+  // Without any strip pre-warm the same build measured 16 consecutive green runs
+  // (live#1 176-448 ms) purely on the backend fixes.
+  //
+  // RE-TESTED 2026-10-27 14:40, one latched warm for ONE tile, because the reason
+  // the one-tile variant failed is gone: its two bad runs were 23750/8124 ms, the
+  // signature of the 10 s player abort on a stuck single-flight leader, and that
+  // leader is now bounded to 250 ms (`LIVE_UPSTREAM_JOIN_WAIT_SEC`). Measured
+  // through the page (`tmp/probe-chunk.mjs`, first tile, fresh context per rep, so
+  // every rep is a COLD first click):
+  //
+  // RE-TESTED 2026-10-27 14:41 and REMOVED AGAIN, with the 10 s join stall already
+  // fixed, so the earlier excuse no longer applies. One latched warm for ONE tile,
+  // measured through the page (`tmp/probe-chunk.mjs`, first tile, fresh context per
+  // rep = a COLD first click every time):
+  //
+  //   no paint warm   1706 1641 2170 4044 4161  and  217 496 117 338 321 303 152 291
+  //   one tile warmed 4715 2435 4001 8745 2991 729 15836 2697
+  //
+  // The warm does not start the chain early enough to pay for itself: the click
+  // follows the paint by ~0.3 s in automation, and a second live session created
+  // then competes with the click's own create for the same executors and platform
+  // gates. The variance it adds is larger than the hop it removes.
   const channelsSplitActive = channelVodPanelOpen && !previewOpen;
   const showUrlInSidebar = channelsSplitActive;
   const showUrlInPreviewMiddle = previewOpen;
@@ -7581,6 +7761,30 @@ export default function App() {
             {urlTabContent}
             {urlAsideActionBar}
           </>
+        )}
+
+        {/* ═══════════════ LIVE NOW — the start view, before Channels ═══════════════ */}
+        {tab !== 'channels' && liveNowChannels.length > 0 && (
+          <LiveNowStrip
+            channels={liveNowChannels}
+            onHover={(_channel, entry) => {
+              void warmLiveTile(entry as unknown as ChannelLiveStatus['live'][number]);
+            }}
+            onOpen={(channel, entry) => {
+              const saved = savedChannels.find((c) => c.id === channel.channelId) ?? null;
+              // `entry` IS a ChannelLiveStatus['live'][number] at runtime - it comes
+              // straight out of that response and is only narrowed by the strip's
+              // presentational type (which declares the fields it paints). The popup
+              // needs the full record (headers/type) to build its session request
+              // without a second resolve, so the width is restored here.
+              void openLivePreview(
+                entry as unknown as ChannelLiveStatus['live'][number],
+                channel.entries as unknown as ChannelLiveStatus['live'],
+                channel.channelName,
+                saved,
+              );
+            }}
+          />
         )}
 
         {/* ════════════════════════════ CHANNELS TAB ════════════════════════════ */}

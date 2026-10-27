@@ -12,6 +12,9 @@ import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+# `concurrent.futures.TimeoutError` is the one `Future.result(timeout=...)`
+# raises. Aliased so it cannot be confused with a socket read timeout.
+from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -49,6 +52,19 @@ from services.preview.warm import (
 SESSION_TTL_SEC = 1800  # 30 min — long browsing rarely exceeds 30 min; channels page keeps last-touched in localStorage so re-opening is cheap.
 LRU_SIZE_HARD_LIMIT = 12
 _SESSION_DELETE_GRACE_SEC = 3.0
+# A session that is still being READ is never destroyed — not by DELETE, not by
+# the LRU. MEASURED (runs/TC-20261022-vodrip-live-stall.md): the live popup
+# streamed from a session while the warm wave created new ones; the soft LRU
+# evicted it mid-playback, every segment 404'd 3 s later, the <video> fired
+# `emptied` and never recovered ("nada que eu clico como preview carrega de
+# verdade"). The 3 s DELETE grace is too short for a live player: a 5 s segment
+# cadence plus playlist reloads means a healthy stream can be quiet for ~10 s,
+# so protection uses a longer idle window than the byte grace.
+_SESSION_READ_PROTECT_SEC = 15.0
+# ...but "being read" must not be an immortal lease: a page that leaked a
+# session id and keeps polling would pin its cache dir forever. Past this age a
+# closed session is wiped regardless of reads.
+_SESSION_CLOSED_MAX_LINGER_SEC = 300.0
 
 _PERSISTED_SESSION_VERSION = 1
 _PERSISTED_SESSION_MAX_AGE_SEC = SESSION_TTL_SEC
@@ -72,12 +88,74 @@ def _run_ffmpeg_in_session_ctx(session_id: str, fn: Callable[[], None]) -> None:
         fn()
     finally:
         reset_download_context(token)
-# Live sessions refetch media playlists far more often than VODs — a 2s cache
-# adds ~2s of latency to an already ~3-5s live pipeline. Media playlists get
-# this short TTL; the master keeps PLAYLIST_REWRITE_TTL_SEC (see proxy_playlist).
-LIVE_MEDIA_PLAYLIST_TTL_SEC = 0.5
+# Live sessions refetch media playlists far more often than VODs. A LONG TTL is
+# what makes the create-time warm usable by the click.
+#
+# MEASURED 2026-10-27 (Kick, pinned channel, browser trace + server log): the
+# first open pays three SERIAL upstream round trips — master, rung media
+# playlist, first fragment — and each one was 0.15-1.7 s, so the total crossed
+# the 3000 ms budget whenever one of them spiked (live#1 3592 ms in an otherwise
+# green batch). At 0.5 s the rung warm is ALWAYS already expired when the player
+# asks (create -> warm -> click is 0.6-1.2 s), i.e. the warm could never be
+# served; the player refetched every time. 2 s covers the open window and keeps
+# the window at most one segment stale — hls.js then snaps to the live edge on
+# its next reload. The cost is stated, not hidden: a rotate/ad-break inside that
+# window replays up to 2 s of old fragments instead of 0.5 s.
+LIVE_MEDIA_PLAYLIST_TTL_SEC = 2.0
+# Same lever for the master: it is the FIRST thing hls.js asks for and the warm
+# already holds the rewritten text from create. The old value was the shared VOD
+# default (2 s), which a slow create could outlive; the master's rung URLs are
+# stable for the life of a live session (verified 2026-10-27: two consecutive
+# Kick media playlists carried byte-identical segment URLs), so serving it from
+# cache cannot hand the player a dead rung.
+#
+# 60 s, not 10: a Kick master fetch measured 690-907 ms (TTFB 656-797 ms at
+# us-west-2.playback.live-video.net) on EVERY open that missed it, and the misses
+# were the whole first-frame budget. The cost of the longer window is a stream
+# that restarts inside it: the player keeps rung URLs from before the restart and
+# the segment fetch fails. That path is already handled (preview.hls
+# authenticated-URL recovery + the popup's one invisible recreate on a fatal
+# network error), and a restart is rare compared with a re-open.
+LIVE_MASTER_PLAYLIST_TTL_SEC = 60.0
+# How long past its TTL a LIVE RUNG playlist may still be SERVED (from cache,
+# instantly) while a background refresh replaces it.
+#
+# Why this exists at all: the rung fetch is a full upstream round trip and it
+# sits dead centre of the first-frame path — measured on this box at 156-1740 ms
+# on the good runs and multi-second on the bad ones (the same upstream GET
+# distribution that makes a 1080p fragment cost 7 s). A player that opens with a
+# slightly old rung does NOT wait: hls.js computes its start position from that
+# playlist's edge, so it opens a couple of segments further behind live, and the
+# next scheduled rung reload (1-2 s later) brings it to the edge. The user sees a
+# frame sooner and a preview popup that is 2-8 s behind live is invisible.
+# The master is deliberately NOT covered by this grace: a stale rung LIST can
+# point at variants that were retired (403), which is a dead preview, not a slow
+# one.
+LIVE_PLAYLIST_STALE_GRACE_SEC = 8.0
+# How long after the player asks for the master the stale-rung shortcut stays
+# available — i.e. the OPEN window, not the whole session.
+#
+# This bound is the difference between a shortcut and a stall. Serving an old
+# rung is exactly what makes the first frame fast (its segment URLs are the ones
+# the create-time warm already holds, and Kick rotates the CDN edge host on every
+# fresh fetch, so a fresh rung INVALIDATES every cached fragment). But a player
+# kept on that same rung for the whole session never learns about new segments
+# and stops ~one buffer in. hls.js reloads the rung every segment duration, so
+# after this window every request takes the normal path and the player advances
+# again; the window only covers the seconds where the first frame is at stake.
+LIVE_OPEN_WINDOW_SEC = 10.0
 _MAX_REWRITTEN_PLAYLIST_BYTES = 32 * 1024 * 1024  # long YouTube VOD media playlists
 PREWARM_SEGMENT_COUNT = 5
+# How many of those tail fragments are fetched at once. Independent GETs, so the
+# only thing serialising them is this number: the player joins whichever fetch
+# owns its first fragment (hls.py:750), and a queue there is paid by the click.
+PREWARM_PARALLELISM = 5
+# The live popup opens at startLevel 0 (the LOWEST rung) and positions its first
+# fragment `liveSyncDurationCount` (3) segments behind the live edge — so the
+# segments a live click blocks on are the tail of the window, never its head.
+# Kept beside PREWARM_SEGMENT_COUNT because the two are read together by
+# _live_prewarm_targets; LivePlayerPopup.tsx is the other half of this contract.
+LIVE_PREWARM_SYNC_COUNT = 3
 WINDOW_HLS_SEGMENT_SEC = (
     4.0  # HLS segment target duration — short for fast first segment·
 )
@@ -862,11 +940,22 @@ class PreviewManager:
         now = time.time()
         # ponytail: closed sessions get a grace window before cache wipe; open
         # sessions follow the normal SESSION_TTL_SEC.
+        # The grace is measured from the LAST READ, not from the DELETE: a
+        # closed session that is still answering segment requests is a stream
+        # in progress, and wiping it here would bypass the protection
+        # _finalize_delete enforces (both paths must agree or the protection is
+        # only as strong as the quieter one).
         to_wipe: List[str] = []
         stale_open: List[str] = []
         for sid, s in self._sessions.items():
             if s.closed:
-                if now - getattr(s, "closed_at", 0.0) >= _SESSION_DELETE_GRACE_SEC:
+                last_read = max(
+                    getattr(s, "closed_at", 0.0), float(s.last_access or 0.0)
+                )
+                if (
+                    now - last_read >= _SESSION_READ_PROTECT_SEC
+                    or now - getattr(s, "closed_at", 0.0) >= _SESSION_CLOSED_MAX_LINGER_SEC
+                ):
                     to_wipe.append(sid)
             elif now - s.last_access > SESSION_TTL_SEC:
                 stale_open.append(sid)
@@ -877,6 +966,26 @@ class PreviewManager:
 
     def _finalize_delete(self, session_id: str) -> None:
         with self._lock:
+            session = self._sessions.get(session_id)
+            if session is not None and session.closed:
+                now = time.time()
+                last_read = max(
+                    getattr(session, "closed_at", 0.0),
+                    float(session.last_access or 0.0),
+                )
+                idle = now - last_read
+                lived = now - getattr(session, "closed_at", 0.0)
+                if idle < _SESSION_READ_PROTECT_SEC and lived < _SESSION_CLOSED_MAX_LINGER_SEC:
+                    # Still being read: re-arm for the remainder instead of
+                    # pulling the session out from under the player.
+                    timer = threading.Timer(
+                        max(0.05, _SESSION_READ_PROTECT_SEC - idle),
+                        self._finalize_delete,
+                        args=(session_id,),
+                    )
+                    timer.daemon = True
+                    timer.start()
+                    return
             session = self._sessions.pop(session_id, None)
         _PREVIEW_MUX_LOCKS.pop(session_id, None)
         if not session:
@@ -895,6 +1004,66 @@ class PreviewManager:
         except OSError:
             pass
         self._persist_sessions()
+
+    def _enforce_session_lru_locked(self) -> None:
+        """Trim the session table to `_max_sessions`, never evicting a session
+        that is still being READ.
+
+        The caller holds `self._lock`. Two tiers, because "never evict a live
+        stream" and "never grow without bound" are both hard requirements:
+
+          * down to the soft limit, a victim must have been idle for
+            `_SESSION_READ_PROTECT_SEC` — a session answerable right now is a
+            stream in progress, and evicting it is indistinguishable from a
+            DELETE of live playback;
+          * past the hard cap (`_MAX_SESSIONS`) the coldest go regardless:
+            that ceiling exists precisely so protection cannot become a leak.
+        """
+        over = len(self._sessions) - self._max_sessions
+        if over <= 0:
+            return
+        now = time.time()
+        victims: List[Tuple[str, PreviewSession]] = sorted(
+            (
+                (sid, s)
+                for sid, s in self._sessions.items()
+                if now - float(s.last_access or 0.0) >= _SESSION_READ_PROTECT_SEC
+            ),
+            key=lambda item: item[1].last_access,
+        )[:over]
+        hard_over = len(self._sessions) - _MAX_SESSIONS
+        if hard_over > len(victims):
+            chosen = {sid for sid, _ in victims}
+            rest = sorted(
+                ((sid, s) for sid, s in self._sessions.items() if sid not in chosen),
+                key=lambda item: item[1].last_access,
+            )
+            victims.extend(rest[: hard_over - len(victims)])
+        for popped_sid, popped_session in victims:
+            self._sessions.pop(popped_sid, None)
+            cache_dir = popped_session.cache_dir
+            threading.Thread(
+                target=lambda d=cache_dir: shutil.rmtree(d, ignore_errors=True),
+                daemon=True,
+            ).start()
+
+    def live_sessions_for_keepwarm(self, idle_sec: float) -> list:
+        """Live sessions a person is plausibly still watching.
+
+        Used by `hls._live_keepwarm_pass` to re-fetch a live MASTER before its
+        60 s TTL lapses. The bound is `last_access`, not the TTL: a session
+        whose player has not asked for anything for `idle_sec` is left alone,
+        so an abandoned tab costs nothing.
+        """
+        now = time.time()
+        with self._lock:
+            return [
+                s
+                for s in self._sessions.values()
+                if getattr(s, "is_live", False)
+                and not getattr(s, "closed", False)
+                and (now - float(getattr(s, "last_access", 0.0) or 0.0)) <= idle_sec
+            ]
 
     def delete_session(self, session_id: str) -> bool:
         self._maybe_cleanup()
@@ -925,13 +1094,13 @@ class PreviewManager:
         with self._lock:
             session = self._sessions.get(session_id)
         if session:
-            # ponytail: skip touch() on closed sessions — they're in the grace
-            # window after DELETE and we don't want a late GET extending their
-            # life beyond the scheduled wipe.
-            if not session.closed:
-                if session.needs_recovery:
-                    self._recover_persisted_session(session)
-                session.touch()
+            # A CLOSED session is touched too: its wipe is scheduled on IDLE,
+            # so every read has to be visible to the reaper — otherwise the
+            # player's own segment fetches would not count as "still in use"
+            # and the session would be wiped mid-stream.
+            if not session.closed and session.needs_recovery:
+                self._recover_persisted_session(session)
+            session.touch()
         return session
 
     def peek_session(self, session_id: str) -> Optional["PreviewSession"]:
@@ -1011,20 +1180,7 @@ class PreviewManager:
         with self._lock:
             self._sessions[session_id] = session
             session.timing_created_mono = time.monotonic()
-            if len(self._sessions) > self._max_sessions:
-                stale = sorted(
-                    self._sessions.items(),
-                    key=lambda item: item[1].last_access,
-                )[:len(self._sessions) - self._max_sessions]
-                for popped_sid, popped_session in stale:
-                    del self._sessions[popped_sid]
-                    cache_dir = popped_session.cache_dir
-                    threading.Thread(
-                        target=lambda d=cache_dir: shutil.rmtree(
-                            d, ignore_errors=True,
-                        ),
-                        daemon=True,
-                    ).start()
+            self._enforce_session_lru_locked()
         self._persist_sessions()
         return session
 
@@ -1308,21 +1464,7 @@ class PreviewManager:
         with self._lock:
             self._sessions[session_id] = session
             session.timing_created_mono = time.monotonic()  # dynamic attr
-            if len(self._sessions) > self._max_sessions:
-                stale = sorted(
-                    self._sessions.items(),
-                    key=lambda item: item[1].last_access,
-                )[: len(self._sessions) - self._max_sessions]
-                for popped_sid, popped_session in stale:
-                    del self._sessions[popped_sid]
-                    cache_dir = popped_session.cache_dir
-                    threading.Thread(
-                        target=lambda d=cache_dir: shutil.rmtree(
-                            d,
-                            ignore_errors=True,
-                        ),
-                        daemon=True,
-                    ).start()
+            self._enforce_session_lru_locked()
 
         self._persist_sessions()
         return _finalize_youtube_session(session, crop_start)
@@ -1365,6 +1507,21 @@ class PreviewManager:
                     and now - existing.last_access <= SESSION_TTL_SEC
                 ):
                     existing.touch()
+                    # WARM OPEN. The session outlives the popup (SESSION_TTL_SEC
+                    # with dedupe on platform+master), so its playlists are
+                    # already cached — but the live edge moved, and the first
+                    # fragment of the new open is a URL nobody fetched yet.
+                    # Re-warm the tail in the background. Throttled by
+                    # live_prewarm_at so a hover storm (one pre-warm POST per
+                    # hover) cannot start a warm thread per hover.
+                    if now - getattr(existing, "live_prewarm_at", 0.0) > 1.0:
+                        existing.live_prewarm_at = now
+                        threading.Thread(
+                            target=_prewarm_live_edge,
+                            args=(existing.session_id,),
+                            daemon=True,
+                            name=f"live-edge-{existing.session_id[:8]}",
+                        ).start()
                     return existing
         session_id = secrets.token_hex(8)
         cache_dir = preview_root() / session_id
@@ -1392,20 +1549,7 @@ class PreviewManager:
         with self._lock:
             self._sessions[session_id] = session
             session.timing_created_mono = time.monotonic()  # dynamic attr
-            if len(self._sessions) > self._max_sessions:
-                stale = sorted(
-                    self._sessions.items(),
-                    key=lambda item: item[1].last_access,
-                )[: len(self._sessions) - self._max_sessions]
-                for popped_sid, popped_session in stale:
-                    del self._sessions[popped_sid]
-                    cache_dir = popped_session.cache_dir
-                    threading.Thread(
-                        target=lambda d=cache_dir: shutil.rmtree(
-                            d, ignore_errors=True,
-                        ),
-                        daemon=True,
-                    ).start()
+            self._enforce_session_lru_locked()
         # ponytail: warm the master playlist through the proxy so the first
         # browser <video src> request gets an instant 200 instead of cold fetch.
         # The master fetch (proxy_playlist) and the media-entry resolution
@@ -1417,21 +1561,47 @@ class PreviewManager:
             try:
                 return _resolve_preview_entry(session, upstream_url)
             finally:
-                try:
-                    mf.result()
-                except Exception:
-                    pass
+                # CEILING, not a wall clock. This used to be a bare
+                # `mf.result()`: an unbounded wait inside a `finally`, on a
+                # pool task that is an upstream CDN fetch. The fetch is still
+                # allowed to finish and fill the playlist cache - we only stop
+                # waiting on it, and the silence is named with its stage.
+                _bounded_future(
+                    mf, "proxy_playlist", _PREVIEW_RESOLVE_FIRST_OUTPUT_SEC, session
+                )
 
-        # Prewarm off the POST critical path — return session_id immediately so
+        # Prewarm off the POST critical path - return session_id immediately so
         # the popup can attach hls.js while the master/variant resolve runs.
         def _bg_prewarm_live() -> None:
+            pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="live-create")
+            started = time.monotonic()
             try:
-                with ThreadPoolExecutor(
-                    max_workers=2, thread_name_prefix="live-create"
-                ) as pool:
+                try:
                     entry = _resolve_and_warm_master(pool, url)
+                    # The resolve is the part of the prewarm no other timing
+                    # event covers: `live edge prewarm ... wall=` measures only
+                    # the segment loop AFTER it. Measured 2026-10-27 14:03 on a
+                    # slow Kick click (live#1 4509 ms): create at 03:01.248, the
+                    # segment loop's first fetch at 03:03.38 — 2.1 s of resolve
+                    # that produced no line anywhere. Now it does.
+                    logger.info(
+                        "live prewarm resolve session=%s resolve_ms=%.0f",
+                        session_id,
+                        (time.monotonic() - started) * 1000.0,
+                    )
+                finally:
+                    # `with ThreadPoolExecutor(...)` calls shutdown(wait=True)
+                    # on exit, which would re-introduce exactly the unbounded
+                    # wait the ceiling just bounded.
+                    pool.shutdown(wait=False)
                 session.entry_url = entry
                 session.allowed_hosts.update(_hosts_for_url(entry))
+                # The master is now cached; the two fetches the player blocks on
+                # next are the LOWEST rung's media playlist and its tail
+                # segments. Warm them here, in the same background thread, so
+                # they overlap the hover/click gap instead of the first frame.
+                session.live_prewarm_at = time.time()
+                _prewarm_live_edge(session_id)
             except Exception as exc:
                 # Never raise from the prewarm thread (the POST already
                 # returned), but RECORD the reason: a dead/403 master means
@@ -1624,6 +1794,13 @@ class PreviewSession:
     # error so a dead/invalid master surfaces at the poll instead of the
     # player spinning forever on a 403/404 upstream. Cleared on rotate.
     live_upstream_error: Optional[str] = None
+    # Upstream master text, kept by _resolve_preview_entry so the live edge
+    # prewarm can pick a rung WITHOUT a second upstream fetch (see
+    # _prewarm_live_edge).
+    master_text: Optional[str] = None
+    # Monotonic-ish stamp (time.time) of the last live edge prewarm, so a hover
+    # storm cannot start one background warm per hover.
+    live_prewarm_at: float = 0.0
 
     # Instant (pending) create: the session is registered before the upstream
     # resolve finishes, so the click answers in milliseconds instead of holding
@@ -1752,18 +1929,70 @@ def _playlist_cache(session: PreviewSession) -> Dict[str, Tuple[bytes, float]]:
 _MAX_PLAYLIST_CACHE_ENTRIES = 12
 _MAX_PLAYLIST_CACHE_BYTES = 6_000_000
 
+# The cache dict is touched from the request thread (a hit touches an entry), from
+# background rung-refresh threads (they store) and from the eviction pass inside
+# that store. `_playlist_cache_evict` ITERATES the dict while another thread can
+# pop+insert into it, which is the documented way to get
+# `RuntimeError: dictionary changed size during iteration` — inside a request, i.e.
+# a 500 on the click path.
+#
+# HARDENING, NOT A FIX FOR AN OBSERVED CRASH: an 8-writer x 400-insert hammer
+# (tmp/race_playlist_cache.py) did not reproduce it in three runs, because the
+# eviction loop walks ~13 keys in microseconds and the GIL rarely switches inside
+# it. The race is established by inspection only, so it is closed by construction
+# here rather than chased. RLock because a store takes it and then calls eviction,
+# which takes it again.
+_PLAYLIST_CACHE_LOCK = threading.RLock()
+
 
 def _playlist_cache_evict(session: PreviewSession) -> None:
-    """Enforce both bounds, oldest first (dicts keep insertion order)."""
+    with _PLAYLIST_CACHE_LOCK:
+        _playlist_cache_evict_locked(session)
+
+
+def _playlist_cache_evict_locked(session: PreviewSession) -> None:
+    """Enforce both bounds, oldest first (dicts keep insertion order).
+
+    The MASTER is pinned. It is the first thing the player asks for, and on
+    Kick a rung URL ROTATES its CDN edge host on every upstream fetch
+    (`fa723fc1b171.sae11|sae12|sae13.playlist.live-video.net` in one session,
+    measured 2026-10-27), so every rung fetch can be a NEW cache key. Oldest-first
+    eviction therefore threw away the master while it was still hot and the
+    session paid a fresh 690-907 ms master fetch over and over — measured
+    `GET master.m3u8` 6 times in 15 s on one session, each one landing a new rung
+    URL, which invalidated every cached fragment key behind it. A playlist cache
+    that cannot hold the ONE entry every player request depends on is a cache
+    that manufactures its own misses.
+    """
     cache = _playlist_cache(session)
+    protected = getattr(session, "master_url", None)
+
+    def _victim() -> Optional[str]:
+        for key in cache:
+            if key != protected:
+                return key
+        return None
+
     while len(cache) > _MAX_PLAYLIST_CACHE_ENTRIES:
-        cache.pop(next(iter(cache)), None)
+        key = _victim()
+        if key is None:
+            break
+        cache.pop(key, None)
     total = sum(len(v[0]) for v in cache.values())
     while total > _MAX_PLAYLIST_CACHE_BYTES and len(cache) > 1:
-        oldest = next(iter(cache))
-        body = cache.pop(oldest, None)
+        key = _victim() or next(iter(cache))
+        body = cache.pop(key, None)
         if body is not None:
             total -= len(body[0])
+
+
+def _playlist_cache_touch(session: PreviewSession, url: str) -> None:
+    """Mark an entry as just used, so eviction is LRU and not insertion-order."""
+    with _PLAYLIST_CACHE_LOCK:
+        cache = _playlist_cache(session)
+        entry = cache.pop(url, None)
+        if entry is not None:
+            cache[url] = entry
 
 
 def _cache_playlist(
@@ -1784,10 +2013,11 @@ def _cache_playlist(
             getattr(session, "session_id", "?")[:8],
         )
         return False
-    cache = _playlist_cache(session)
-    cache.pop(url, None)  # re-insert at the end = most recently used
-    cache[url] = (body, now)
-    _playlist_cache_evict(session)
+    with _PLAYLIST_CACHE_LOCK:
+        cache = _playlist_cache(session)
+        cache.pop(url, None)  # re-insert at the end = most recently used
+        cache[url] = (body, now)
+        _playlist_cache_evict_locked(session)
     return True
 def _hosts_for_url(url: str) -> Set[str]:
     host = urlparse(url).hostname
@@ -1902,6 +2132,43 @@ def _clamp_range_header(range_header: str, total: int) -> Optional[str]:
 _TWITCH_USHER_CHANNEL_RE = re.compile(r"/api/channel/hls/([A-Za-z0-9_]+)\.m3u8")
 
 
+_UPSTREAM_CFFI_SESSION = None
+_UPSTREAM_CFFI_LOCK = threading.Lock()
+
+
+def _upstream_cffi_session():
+    """One pooled curl_cffi Session for upstream fetches (connection reuse).
+
+    A module-level `curl_cffi.requests.get(...)` builds a NEW Session per call,
+    which means a new TCP connection and a new TLS handshake on every playlist
+    and segment fetch. Measured 2026-10-26 on a Twitch media playlist: ttfb
+    79-171 ms while body+rewrite was 0-16 ms - i.e. the entire cost was
+    connection setup, not transfer or parsing. Set
+    VODRIP_UPSTREAM_KEEPALIVE=1 to opt in. It is OFF by default because the A/B
+    (2026-10-26, 5+5 reps, Twitch VOD 2605813660) was a NULL result: baseline
+    ttfb 171/79/157/94 ms (median 157) vs pooled 203/78/94/78 (median 94), with
+    the fast reps at 78-94 ms in BOTH arms - i.e. the spread is upstream/CDN
+    jitter, not per-fetch handshake cost. An unproven change does not ship on.
+    """
+    global _UPSTREAM_CFFI_SESSION
+    if _UPSTREAM_CFFI_SESSION is None:
+        with _UPSTREAM_CFFI_LOCK:
+            if _UPSTREAM_CFFI_SESSION is None:
+                from curl_cffi import requests as cffi_requests
+
+                _UPSTREAM_CFFI_SESSION = cffi_requests.Session()
+    return _UPSTREAM_CFFI_SESSION
+
+
+def _upstream_keepalive_enabled() -> bool:
+    return os.environ.get("VODRIP_UPSTREAM_KEEPALIVE", "0").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 def _open_upstream_stream(
     session: PreviewSession,
     url: str,
@@ -1912,7 +2179,17 @@ def _open_upstream_stream(
     """Open a streaming HTTP GET to *url*; caller must close the response."""
     host = urlparse(url).hostname or ""
     if not _host_allowed(host, session):
-        raise PermissionError(f"URL host not allowed for preview: {host}")
+        # Name the session and the URL, not just the host: an empty host here
+        # means a RELATIVE url was handed to the upstream fetch (the player then
+        # gets a stock 500 for a state the code should never enter), and
+        # "not allowed for preview: " with nothing after the colon cost a full
+        # session of diagnosis. hls.py raises the same message for the same
+        # reason — keep the two in step.
+        raise PermissionError(
+            "URL host not allowed for preview: "
+            f"{host or '<empty>'} (session={session.session_id} kind={session.kind} "
+            f"master={str(session.master_url)[:80]!r} url={str(url)[:80]!r})"
+        )
     if not _validate_proxy_url(url):
         raise PermissionError(f"URL resolves to private/internal address: {url[:80]}")
     headers = _request_headers(session, range_header, host=host)
@@ -1924,7 +2201,11 @@ def _open_upstream_stream(
         if "googlevideo.com" in url:
             http_version = "v3"  # HTTP/3
 
-        resp = cffi_requests.get(
+        if _upstream_keepalive_enabled():
+            _get = _upstream_cffi_session().get
+        else:
+            _get = cffi_requests.get
+        resp = _get(
             url,
             headers=headers,
             impersonate="chrome",
@@ -2369,6 +2650,16 @@ def preview_session_mux_status(session_id: str) -> Dict[str, object]:
     ready = preview_mux_ready(session)
     if ready and session.mux_status == "pending":
         session.mux_status = "ready"
+    # PER-REP DECLARATION (manager ruling 6): an arm pinned to a YouTube row
+    # measures the GATE, not the product. No other HTTP surface answers "is the
+    # gate armed right now", so the status payload carries it, next to the
+    # platform of the session it belongs to.
+    try:
+        from services.yt_gate import youtube_gate_active as _youtube_gate_active
+
+        _gate_armed = bool(_youtube_gate_active())
+    except Exception:
+        _gate_armed = False
     status = {
         "mux_ready": ready,
         "playlist_ready": preview_playlist_ready(session),
@@ -2382,6 +2673,8 @@ def preview_session_mux_status(session_id: str) -> Dict[str, object]:
         # these two instead of guessing from an empty playlist.
         "resolving": bool(getattr(session, "resolving", False)),
         "resolve_error": str(getattr(session, "resolve_error", "") or ""),
+        "platform": str(getattr(session, "platform", "") or ""),
+        "yt_gate_armed": _gate_armed,
     }
     # User-facing lifecycle truth: sessions die silently at SESSION_TTL_SEC
     # of no access (or LRU eviction) — the poll previously gave the client no
@@ -3054,6 +3347,14 @@ def open_segment_proxy(
 
     prefetched = lookup_prefetched_segment(session, upstream_url)
     if prefetched is not None and _range_satisfiable(prefetched, range_header):
+        # Same one-line-per-session evidence as the playlist/segment proxy paths
+        # (helper lives in hls.py; local import keeps the existing module order).
+        try:
+            from services.preview.hls import _log_prefetch_hit
+
+            _log_prefetch_hit(session, "stream-segment")
+        except Exception:  # noqa: BLE001 - logging must never break playback
+            pass
         return _open_memory_bytes_proxy(
             prefetched,
             _guess_content_type(upstream_url),
@@ -3234,7 +3535,11 @@ def _reextract_youtube_for_preview(full_url: str) -> dict:
             )
         for leg in as_completed(legs):
             try:
-                candidate = leg.result()
+                # Formal bound only: `as_completed` yields futures that are
+                # already done, so this cannot wait meaningfully today - but an
+                # unbounded `.result()` is a wedge BY FORM, and this path has no
+                # reason to be the one exception in the preview code.
+                candidate = leg.result(timeout=1.0)
             except Exception as exc:  # one leg failing must not kill the race
                 logger.debug("preview innertube race leg failed: %s", exc)
                 continue
@@ -3318,6 +3623,14 @@ def _extract_youtube_preview_info(
     except Exception:
         vid = None
     anon_fut = None
+    # Read the gate ONCE, at the top: it decides how long the anonymous probe may
+    # hold this click (below) and whether the auth chain can possibly succeed
+    # (after the anon block). Guarded YouTube previews are a GUARANTEED loss, and
+    # the owner's requirement is verbatim "para de fazer timeout. fail fast ou
+    # sucesso" - so the click must not sit in a spinner waiting out a freeze.
+    from services.yt_gate import youtube_gate_active
+
+    _gate_armed = youtube_gate_active()
     if vid and not warm_light:
         # Staggered hedge: the anonymous probe gets a short solo window (its
         # healthy path lands in <1s — common case starts no chain and burns no
@@ -3327,7 +3640,14 @@ def _extract_youtube_preview_info(
             innertube_extract_360p_anonymous, full_url, read_timeout=3.0
         )
         try:
-            anon_info = anon_fut.result(timeout=_ANON_PROBE_HEAD_START_SEC)
+            # With the gate armed this probe is the LAST chance a preview has, so
+            # it still runs - but it may not spend the click's whole budget
+            # proving a guaranteed loss. A healthy anonymous answer lands in
+            # ~150 ms; 0.8 s is ~5x that. Measured 2026-10-26: the armed-path
+            # failure was open_ms 4,356 / click->fail 4,695 ms, almost all of it
+            # this head start.
+            _anon_wait = min(_ANON_PROBE_HEAD_START_SEC, 0.8) if _gate_armed else _ANON_PROBE_HEAD_START_SEC
+            anon_info = anon_fut.result(timeout=_anon_wait)
         except FuturesTimeoutError:
             anon_info = None
             logger.debug("anonymous 360p slow for %s — hedging with full chain", vid)
@@ -3359,7 +3679,32 @@ def _extract_youtube_preview_info(
             # where the bare anonymous ladder is bot-gated (LOGIN_REQUIRED); a hard fail-fast
             # here 500'd every click on those videos even though the full chain
             # resolves them in ~3s.
-            logger.debug("anonymous 360p miss for %s — falling through to full chain", vid)
+            logger.debug("anonymous 360p miss for %s - falling through to full chain", vid)
+    # A YouTube bot-gate (innertube LOGIN_REQUIRED) is the upstream TELLING us the
+    # auth chain is frozen - that is what armed the freeze. Measured 2026-10-26 on
+    # the live app: a click under an armed gate spent 31,976 / 38,075 / 23,370 ms
+    # inside this function before raising "YouTube preview unavailable for this
+    # video". py-spy during that window put the stack in
+    # _youtube_extract_preview_with_retries -> _try_innertube_info ->
+    # innertube_extract_info -> _race_profiles -> _governor_pace with the main
+    # thread IDLE, so the time was not session.py compute and no amount of local
+    # tuning moves it. Reading the gate verdict is cheaper and more honest than
+    # waiting the freeze out: it answers in ~1 ms.
+    #
+    # Placement matters and is deliberate: this sits AFTER the anonymous 360p
+    # head start, because that ladder is documented to survive the bot-gate
+    # (see "~150ms and survives the bot-gate" above) and a working anon answer
+    # has already returned by here. Only the AUTH CHAIN - the part the gate
+    # actually describes - is skipped, which is why this does not reintroduce
+    # the "hard fail-fast 500'd every click" regression noted below.
+    from services.yt_gate import youtube_gate_active
+
+    if _gate_armed:
+        logger.info(
+            "preview resolve skipped: YouTube gate armed (LOGIN_REQUIRED) vid=%s",
+            (vid or full_url)[:40],
+        )
+        raise RuntimeError("YouTube preview unavailable for this video")
     from deps import settings_mgr
     from services.ytdlp_hls import cached_extract_info, youtube_preview_ytdl_opts
 
@@ -5348,6 +5693,11 @@ def _resolve_preview_entry(
         raise RuntimeError("Upstream returned an empty or invalid HLS playlist")
 
     text = data.decode("utf-8", errors="replace")
+    # Keep the master text on the session: the live edge prewarm
+    # (_prewarm_live_edge) needs the rung list to warm the rung the player
+    # actually opens on, and re-fetching the same master to re-parse it would
+    # spend a second upstream round-trip inside the click's warm window.
+    session.master_text = text
     # Seed the rewritten master — the browser's first master.m3u8 request is
     # served from this probe instead of re-fetching upstream through the proxy.
     try:
@@ -5591,7 +5941,13 @@ def _fetch_and_rewrite_playlist_streaming(
     base = upstream_url.rsplit("/", 1)[0] + "/"
     _m = _ORIGIN_RE.match(upstream_url)
     base_host = (urlparse(_m.group(1)).hostname or "") if _m else ""
+    _stage_t0 = time.monotonic()
     resp = _open_upstream_stream(session, upstream_url)
+    # STAGE TIMING, first axis: connect+TLS+upstream-headers vs body+parse.
+    # The arm was bimodal in a way one "latency" number could not describe
+    # (TTFB 1.3 s with 5.3 s after first byte, and 9.7 s TTFB in another rep),
+    # so this line emits both halves per fetch instead of their sum.
+    _stage_headers = time.monotonic()
     out = bytearray()
     status = resp.status_code
     # A list of fragments, not `pending += chunk`: a 29-hour Twitch DVR
@@ -5644,6 +6000,25 @@ def _fetch_and_rewrite_playlist_streaming(
     if not out:
         raise RuntimeError("Upstream playlist is empty")
     session.touch()
+    try:
+        from services.preview_timing import log_preview_timing
+
+        _stage_done = time.monotonic()
+        log_preview_timing(
+            platform=getattr(session, "platform", "") or "",
+            surface="server",
+            event="upstream_playlist",
+            server_ms=(_stage_done - _stage_t0) * 1000.0,
+            session_id=getattr(session, "session_id", "") or "",
+            detail=(
+                f"ttfb_ms={(_stage_headers - _stage_t0) * 1000.0:.0f} "
+                f"body_ms={(_stage_done - _stage_headers) * 1000.0:.0f} "
+                f"bytes={len(out)} status={status} url={upstream_url[:60]}"
+            ),
+        )
+    except Exception:
+        # Timing must never fail a fetch that already succeeded.
+        pass
     return bytes(out), status
 def _cache_path(session: PreviewSession, url: str) -> Path:
     digest = hashlib.sha256(url.encode()).hexdigest()[:32]
@@ -5761,6 +6136,127 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
     except Exception as exc:
         # ponytail: best-effort — )
         logger.warning("Prewarm failed session=%s: %s", session_id[:8], exc)
+def _live_prewarm_targets(
+    text: str,
+    base_url: str,
+    edge_count: int = PREWARM_SEGMENT_COUNT,
+    sync_count: int = LIVE_PREWARM_SYNC_COUNT,
+) -> Tuple[List[str], List[str]]:
+    """(inits, segments) that a live player requests FIRST, in request order.
+
+    NOT the head of the playlist. A live media playlist is a sliding window: its
+    first line is the OLDEST segment still in the window, which no player ever
+    asks for on open. hls.js here opens at ``startLevel: 0`` (lowest rung) with
+    ``liveSyncDurationCount: 3`` (LivePlayerPopup.tsx), so the one fragment that
+    gates first frame sits ``sync_count`` segments behind the edge. The tail is
+    therefore warmed, sized to span the hover->click gap (~edge_count segment
+    durations of wall clock) so both the sync point and an edge snap are covered.
+
+    Pure and local: the caller owns the network, this owns "which URLs".
+    """
+    inits, segments = _parse_playlist_assets(text, base_url)
+    if not segments:
+        return inits, []
+    span = max(1, edge_count, sync_count + 1)
+    tail = segments[max(0, len(segments) - span):]
+    # dict.fromkeys keeps first-seen order and drops duplicates (a live window
+    # can repeat a URL right after a discontinuity).
+    return list(dict.fromkeys(inits)), list(dict.fromkeys(tail))
+def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT) -> None:
+    """Background: cache the playlist + segments a live click blocks on.
+
+    ``create_live_session`` used to warm the master playlist and the ~720p rung,
+    and no segments at all. But the player opens on the LOWEST rung and, after
+    the master (cached) and the rung playlist (0.5 s TTL, so usually refetched),
+    it blocks on its first fragments — cold upstream fetches of the two terms
+    that dominated click->first-frame. Published segment URLs are immutable, so
+    their bytes stay valid for the session's whole life: warming them ONCE
+    removes those fetches from every open that follows, warm opens included.
+
+    Best-effort by construction: every failure is logged at debug and swallowed
+    — an unreachable edge must never fail a create that already answered 200.
+    """
+    from services.preview.hls import _http_get_bytes, proxy_segment
+
+    try:
+        session = get_session(session_id)
+        if not session or not session.is_live or session.closed:
+            return
+        master = session.master_url or ""
+        text = session.master_text or ""
+        if not text:
+            raw, _, _, _ = _http_get_bytes(session, master)
+            if not raw:
+                return
+            text = raw.decode("utf-8", errors="replace")
+            session.master_text = text
+        # prefer_height=0 has no exact match and nothing at-or-below it, so
+        # _pick_preview_variant falls through to its lowest-height branch —
+        # exactly the rung hls.js opens on. (prefer 720 would warm a rung the
+        # first frame never asks for.)
+        rung = master
+        if "#EXT-X-STREAM-INF" in text:
+            rung = _pick_preview_variant(text, master, 0) or master
+        media, _, _, _ = _http_get_bytes(session, rung)
+        if not media or not media.lstrip().startswith(b"#EXTM3U"):
+            return
+        media_text = media.decode("utf-8", errors="replace")
+        if "#EXT-X-STREAM-INF" in media_text:
+            return  # still a master (nested resolution) — nothing to warm
+        inits, segments = _live_prewarm_targets(media_text, rung, edge_count)
+        if not segments:
+            return
+        # Seed the browser's first media-playlist request from the text already
+        # in hand, the same way _resolve_preview_entry seeds the master: no
+        # second upstream fetch. The 0.5 s live TTL means this only wins when the
+        # click lands inside that window — the segments below are the durable
+        # part, this is the free part.
+        try:
+            _cache_playlist(
+                session, rung, _rewrite_playlist(media_text, session, rung), time.time()
+            )
+        except Exception:  # noqa: BLE001 - a seed that fails is just a cache miss
+            pass
+        stored = 0
+        # PARALLEL (2026-10-27): this loop used to fetch the targets ONE BY ONE,
+        # and that serialisation was being paid by the PLAYER, not just by the
+        # warm. proxy_segment is single-flight per upstream URL, so the first
+        # fragment hls.js asks for often lands on a fetch this thread already
+        # owns - the player then waits for the leader (hls.py:750). Warmed
+        # serially, that wait was the SUM of every fragment queued ahead of it:
+        # measured this session, `live edge prewarm ... segments=5/5` completed
+        # 6.2 s after session create, and a pinned live arm failed at 3794 ms
+        # while the same arm measured 184-944 ms when the warm had finished
+        # first. Independent upstream GETs have no ordering requirement, so a
+        # join now costs one fetch instead of the queue.
+        targets = list(dict.fromkeys(list(inits) + list(segments)))
+        t0 = time.monotonic()
+        per_fetch: List[str] = []
+        if targets:
+            workers = min(len(targets), PREWARM_PARALLELISM)
+            with ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix=f"live-warm-{session_id[:6]}"
+            ) as pool:
+                futures = [(upstream, pool.submit(proxy_segment, session_id, upstream)) for upstream in targets]
+                for upstream, fut in futures:
+                    try:
+                        fut.result()
+                        stored += 1
+                        per_fetch.append(f"ok={int((time.monotonic() - t0) * 1000)}ms")
+                    except Exception as exc:  # noqa: BLE001 - one bad fragment skips itself
+                        logger.debug(
+                            "live edge prewarm skipped %s: %s", upstream[:80], exc
+                        )
+        logger.info(
+            "live edge prewarm session=%s rung=%s segments=%d/%d wall=%dms",
+            session_id[:8],
+            rung.rsplit("/", 1)[-1][:40],
+            stored,
+            len(targets),
+            int((time.monotonic() - t0) * 1000),
+        )
+    except Exception as exc:  # noqa: BLE001 - background warm never raises
+        logger.debug("live edge prewarm failed session=%s: %s", session_id[:8], exc)
 def _heights_from_master_text(text: str) -> List[int]:
     heights: List[int] = []
     for line in text.splitlines():
@@ -5795,6 +6291,19 @@ def session_variant_heights(session: PreviewSession) -> List[int]:
         heights = _heights_from_master_text(session.custom_master)
         if heights:
             return heights
+    # LIVE: the master text is already in memory (the background resolve stores
+    # it as `master_text`), so parsing it costs nothing. Falling through to the
+    # network below put a FULL COLD UPSTREAM PLAYLIST FETCH on the click's
+    # critical path — inside POST /api/preview/live — for a value that comes
+    # back EMPTY for a single-rung live master. MEASURED 2026-10-26: a YouTube
+    # live master is 117-423 KB and 535-838 ms backend-only, and the field it
+    # produced was []; in the page the same fetch was 2.5-8.2 s of the POST and
+    # the player then fetched the identical URL again for itself.
+    if getattr(session, "is_live", False):
+        text = getattr(session, "master_text", None) or ""
+        if text:
+            return _heights_from_master_text(text)
+        return []
     if session.kind == "hls":
         try:
             text = get_master_playlist(session.session_id)
@@ -6015,7 +6524,67 @@ peek_session = _manager.peek_session
 # EMPTY playlist otherwise), so nothing new is asked of it — and no budget is
 # guessed: `_PREVIEW_PENDING_INLINE_WAIT_SEC` is only how long the POST is
 # willing to wait for a WARM resolve to finish, not a timeout on the work.
-_PREVIEW_PENDING_INLINE_WAIT_SEC = 2.5
+#
+# Measured 2026-10-26, real clicks through the Vite proxy (PREVIEW_TIMING
+# platform=YouTube surface=server event=session_created): server_ms 2516 /
+# 2625 / 2500 / 2875 / 3360 / 3921 while the same sessions' resolves were
+# still running at 32-38 s (event=session_resolve_failed open_ms=31976 /
+# 38075). A warm snapshot lands in 0-47 ms and a cold YouTube resolve cannot
+# land in 2.5 s, so that wait was paid IN FULL on every cold click and
+# returned `resolving=true` anyway - the whole 3 s preview budget, spent to
+# learn nothing. `done.wait()` returns the moment the resolve lands, so the
+# value only has to cover the warm case it was written for: 300 ms is ~6x the
+# slowest measured snapshot hit. Cold clicks now answer in ~50-100 ms; the
+# client's existing poll path (App.tsx `res.resolving === true`) carries the
+# resolve, and the status endpoint reports `resolve_error` for failures.
+_PREVIEW_PENDING_INLINE_WAIT_SEC = 0.3
+# FIRST-OUTPUT CEILING for a pending resolve, not a wall clock on the work.
+# The owner's sentence is "e para de fazer timeout. e fail fast ou sucesso": a
+# preview that produces NO event at all must produce an honest failure with a
+# name, instead of sitting in a spinner. Measured 2026-10-26: one VOD rep out of
+# four hung for 30 s while the other three finished in 1.0-4.6 s, i.e. a wait
+# that could be silent indefinitely. 15 s is above the documented honest cost of
+# a cold resolve (8-13 s) so it never converts a slow success into a failure;
+# what it removes is the unbounded case.
+_PREVIEW_RESOLVE_FIRST_OUTPUT_SEC = 15.0
+# The error carries the silence in its own text, so a log line or a client
+# banner cannot confuse it with "the video is gone" or "the gate is armed".
+PREVIEW_NO_OUTPUT_ERROR = "PreviewNoOutput: no media event within {ms} ms"
+
+
+def _bounded_future(fut, stage: str, ceiling_s: float, session=None) -> bool:
+    """Wait on a future under a FIRST-OUTPUT CEILING instead of forever.
+
+    Defect by form: every `.result()` inside the preview path used to be
+    unbounded, so a wedged upstream CDN fetch could hold a pool worker - and,
+    through `ThreadPoolExecutor.__exit__`'s `shutdown(wait=True)`, the thread
+    that called it - indefinitely. A future without a timeout is a wedge
+    waiting for a slow Tuesday, whether or not it happened to wedge today.
+
+    Returns True when the future produced a value (or raised - its exception is
+    deliberately swallowed, the caller owns the result), False when the ceiling
+    expired. On expiry the silence is NAMED with its stage, and recorded on the
+    session when one is supplied, so the status surface cannot report all-green.
+    """
+    try:
+        fut.result(timeout=ceiling_s)
+        return True
+    except FuturesTimeout:
+        ms = int(ceiling_s * 1000)
+        msg = PREVIEW_NO_OUTPUT_ERROR.format(ms=ms) + f" (stage={stage})"
+        if session is not None:
+            try:
+                session.live_upstream_error = msg[:240]
+            except Exception:
+                pass
+        logger.warning(
+            "preview stage %s produced no output within %d ms - not waiting further",
+            stage,
+            ms,
+        )
+        return False
+    except Exception:
+        return True
 # The resolve pool is deliberately separate from PREVIEW_EXECUTOR: a pending
 # resolve is not on any request's critical path, and PREVIEW_EXECUTOR workers
 # are what the attach/segment requests need.
@@ -6203,10 +6772,31 @@ def create_session_pending(
     shell = _pending_session_shell(url, crop_start, crop_end, prefer_height)
     done = threading.Event()
 
+    # FIRST-OUTPUT CEILING. Started before the work is submitted, so it covers a
+    # resolve that never starts (starved pool) exactly as it covers one that
+    # starts and goes silent. It fails the SESSION, not the thread: the resolve
+    # may still land afterwards and adopt, and a late success is not discarded.
+    def _fail_silent() -> None:
+        if not getattr(shell, "resolving", False):
+            return
+        ms = int(_PREVIEW_RESOLVE_FIRST_OUTPUT_SEC * 1000)
+        shell.resolve_error = PREVIEW_NO_OUTPUT_ERROR.format(ms=ms)
+        shell.resolving = False
+        logger.warning(
+            "preview resolve produced no output in %d ms - failing it (url=%s)",
+            ms,
+            url[:90],
+        )
+
+    ceiling = threading.Timer(_PREVIEW_RESOLVE_FIRST_OUTPUT_SEC, _fail_silent)
+    ceiling.daemon = True
+    ceiling.start()
+
     def _job() -> None:
         try:
             _resolve_pending_session(shell, url, crop_start, crop_end, prefer_height)
         finally:
+            ceiling.cancel()
             done.set()
 
     _PENDING_RESOLVE_EXECUTOR.submit(_job)
