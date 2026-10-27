@@ -1,5 +1,6 @@
 """Live stream detection and DVR capture for Kick, Twitch, YouTube."""
 
+import copy
 import json
 import logging
 import random
@@ -445,7 +446,100 @@ def _youtube_info_is_live(info: dict) -> bool:
     return live_status in ("live", "is_live")
 
 
+# ---------------------------------------------------------------------------
+# One extract per handle per window.
+#
+# MEASURED 2026-10-27 with `py-spy record -d 75` against the live API: of 74,841
+# samples, 3,945 (5.3%) sat in extract frames and 3,897 of those were in ONE
+# thread, `live-platform_2`, under
+# `youtube_live_info -> innertube_extract_info -> _collect_merged_innertube_info`
+# — ~39 s of a 75 s window, one extract per YouTube channel per live-status
+# cycle. `extract ok` was 8-12 per minute in the same window.
+#
+# The status cache in routers/live.py is per CHANNEL and lives one layer up, so
+# the same handle is still re-extracted for every other consumer of the same
+# answer (captions/chat viewer, archive watchdog, a second status read that
+# trips a different channel's TTL). This memo is the layer where the duplication
+# is visible: same handle, same window, one extract - shared by everyone.
+#
+# A live URL carries a token that lives for hours, so a 45 s window cannot serve
+# a stale-enough-to-fail manifest; the window is deliberately BELOW the 60 s
+# status TTL so a status cycle still always sees a fresh answer.
+_YT_LIVE_MEMO_TTL_SEC = 45.0
+_YT_LIVE_MEMO_MAX = 64
+_yt_live_memo: dict[str, tuple[float, dict]] = {}
+_yt_live_memo_lock = threading.Lock()
+_yt_live_inflight: dict[str, threading.Lock] = {}
+
+
+def _yt_live_memo_key(handle: str) -> str:
+    return (handle or "").strip().lstrip("@").lower()
+
+
+def _yt_live_memo_get(key: str) -> Optional[dict]:
+    with _yt_live_memo_lock:
+        hit = _yt_live_memo.get(key)
+    if not hit:
+        return None
+    ts, payload = hit
+    if (time.monotonic() - ts) >= _YT_LIVE_MEMO_TTL_SEC:
+        return None
+    return copy.deepcopy(payload)
+
+
+def _yt_live_memo_put(key: str, payload: Optional[dict]) -> None:
+    if not key or payload is None:
+        return  # a hard failure is never memoised: the next caller may succeed
+    # ONLY a confirmed-live answer is memoised. A "not started yet" or a
+    # "reason" payload is a NEGATIVE, and `live_upcoming_backoff` deliberately
+    # re-probes immediately once it is cleared - memoising the negative would
+    # delay a broadcast that just went up by a whole window, which is a worse
+    # defect than the extra extract this memo removes. Pinned by
+    # test_live_upcoming_no_egress::test_a_live_that_starts_is_polled_again_immediately.
+    if payload.get("not_started") or not payload.get("url"):
+        return
+    with _yt_live_memo_lock:
+        _yt_live_memo[key] = (time.monotonic(), copy.deepcopy(payload))
+        if len(_yt_live_memo) > _YT_LIVE_MEMO_MAX:
+            now = time.monotonic()
+            for k, (ts, _p) in list(_yt_live_memo.items()):
+                if (now - ts) >= _YT_LIVE_MEMO_TTL_SEC:
+                    _yt_live_memo.pop(k, None)
+            while len(_yt_live_memo) > _YT_LIVE_MEMO_MAX:
+                oldest = min(_yt_live_memo.items(), key=lambda kv: kv[1][0])[0]
+                _yt_live_memo.pop(oldest, None)
+
+
+def clear_youtube_live_memo() -> None:
+    """Drop the memo (tests, and after a cookie/auth change)."""
+    with _yt_live_memo_lock:
+        _yt_live_memo.clear()
+
+
 def youtube_live_info(handle: str) -> Optional[dict]:
+    """Memoised front door: one extract per handle per 45 s."""
+    key = _yt_live_memo_key(handle)
+    cached = _yt_live_memo_get(key)
+    if cached is not None:
+        logger.debug("youtube_live_info(%r): memo hit", handle)
+        return cached
+    # Single-flight: two callers asking at the same moment share one extract
+    # instead of racing two InnerTube requests for the same answer.
+    with _yt_live_memo_lock:
+        lock = _yt_live_inflight.setdefault(key, threading.Lock())
+    with lock:
+        cached = _yt_live_memo_get(key)
+        if cached is not None:
+            return cached
+        payload = _youtube_live_info_uncached(handle)
+        _yt_live_memo_put(key, payload)
+        if len(_yt_live_inflight) > _YT_LIVE_MEMO_MAX * 4:
+            with _yt_live_memo_lock:
+                _yt_live_inflight.pop(key, None)
+        return copy.deepcopy(payload) if payload is not None else None
+
+
+def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     """Return live-stream metadata dict or None if offline/unavailable.
 
     Resolves ``https://www.youtube.com/@{handle}/live`` → videoId, then

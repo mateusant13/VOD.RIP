@@ -37,6 +37,7 @@ import json
 import logging
 import re
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
@@ -612,6 +613,63 @@ def _existing_ids(channel_id: str) -> set[str]:
     return ids
 
 
+# ---------------------------------------------------------------------------
+# Failure backoff for ONE candidate.
+#
+# Measured 2026-10-27 (runs/TC-20261027-preview-3s.md §42): after the startup
+# warm wave finished, the app kept performing ~8-12 YouTube extracts per minute
+# on a box at 274 ms disk latency. The producer was this pass retrying the same
+# candidates: `yt-dlp: ERROR: [youtube] yuW53Wb8yvE: A pagina precisa ser
+# atualizada` for the SAME ids, pass after pass, each attempt paying a full
+# extract before failing. A failure that is not a gate signal (so it arms no
+# freeze) had no memory at all, so "the next periodic pass retries" meant "every
+# pass, forever".
+#
+# A candidate that fails is now skipped for an exponentially growing window
+# (5 min doubling, capped at 1 h, keyed per candidate, cleared on success). That
+# is the same shape as rate_budget/probe_gate - bounded work, not a pile of
+# retries - and it is deliberately per CANDIDATE: one broken video never delays
+# the healthy ones in the same channel.
+_BACKOFF_BASE_SEC = 300.0
+_BACKOFF_MAX_SEC = 3600.0
+_fail_lock = threading.Lock()
+_failed: dict[str, tuple[float, int]] = {}
+
+
+def _backoff_key(channel_id: str, group: dict) -> str:
+    ids = sorted(_group_ids(group))
+    return f"{channel_id}|" + ",".join(ids) if ids else f"{channel_id}|?{_claim_stem(channel_id, group) or ''}"
+
+
+def _backoff_remaining(key: str) -> float:
+    """Seconds still owed on this candidate's backoff (0.0 = attempt it)."""
+    with _fail_lock:
+        hit = _failed.get(key)
+    if not hit:
+        return 0.0
+    ts, count = hit
+    window = min(_BACKOFF_BASE_SEC * (2 ** max(0, count - 1)), _BACKOFF_MAX_SEC)
+    return max(0.0, window - (time.monotonic() - ts))
+
+
+def _note_candidate_failure(key: str) -> float:
+    """Record a failure; returns the window now owed for it."""
+    with _fail_lock:
+        ts, count = _failed.get(key, (0.0, 0))
+        count += 1
+        _failed[key] = (time.monotonic(), count)
+        if len(_failed) > 4096:  # a pathological channel set must not leak
+            for k, (t, _c) in list(_failed.items()):
+                if (time.monotonic() - t) >= _BACKOFF_MAX_SEC:
+                    _failed.pop(k, None)
+    return min(_BACKOFF_BASE_SEC * (2 ** max(0, count - 1)), _BACKOFF_MAX_SEC)
+
+
+def _clear_candidate_failure(key: str) -> None:
+    with _fail_lock:
+        _failed.pop(key, None)
+
+
 def _group_ids(group: dict) -> set[str]:
     """Every platform identity this group covers."""
     ids: set[str] = set()
@@ -878,16 +936,30 @@ def run_pass(channels) -> None:
                     if sidecar is not None:
                         _re_rank(stem, sidecar, rank)
                 continue
+            backoff_key = _backoff_key(cid, group)
+            owed = _backoff_remaining(backoff_key)
+            if owed > 0.0:
+                # A candidate that just failed is not retried every pass: the
+                # attempt itself costs a full extract, and a box already at
+                # 274 ms disk latency cannot afford the same failure twice a
+                # minute (see the backoff comment above _BACKOFF_BASE_SEC).
+                logger.info(
+                    "instant preview %s rank=%d in backoff for %.0fs more: %s",
+                    cid, rank, owed, group["vod"].get("vod_url") or "",
+                )
+                continue
             try:
                 written = _download_group(cid, group, rank)
                 if written is not None:
                     fresh.append(written)
                     cached_ids.update(_group_ids(group))
                     downloaded += 1
+                    _clear_candidate_failure(backoff_key)
             except Exception as exc:  # noqa: BLE001 — one clip never blocks the rest
+                window = _note_candidate_failure(backoff_key)
                 logger.info(
-                    "instant preview %s rank=%d skipped: %s",
-                    cid, rank, exc,
+                    "instant preview %s rank=%d skipped for %.0fs: %s",
+                    cid, rank, window, exc,
                 )
                 _note_gate_if_youtube(exc)
         if rank == 0:

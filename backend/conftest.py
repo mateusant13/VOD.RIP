@@ -408,3 +408,36 @@ def pytest_collection_modifyitems(config, items):
         # Runs before pytest's own deselect_by_mark (conftest hooks are
         # registered later), so this override takes effect for this run only.
         config.option.markexpr = "real"
+
+
+@pytest.fixture(autouse=True)
+def _clear_module_level_resolve_caches():
+    """Module-level caches must not leak BETWEEN tests.
+
+    `twitch_gql_service` caches a VOD playback resolve for 120 s (it is two
+    upstream round trips in front of the first frame). An intra-file test that
+    resolved the same video id earlier made a later test skip the GQL call it
+    was asserting on — measured 2026-10-27, `test_get_vod_playback_sync_defaults_
+    to_auto` saw `[]` instead of `["auto"]` whenever that file ran twice in one
+    session. The cache is process state, so the isolation belongs here and not
+    in the caller's test.
+    """
+    yield
+    try:
+        from services import twitch_gql_service
+
+        with twitch_gql_service._VOD_PLAYBACK_CACHE_LOCK:
+            twitch_gql_service._VOD_PLAYBACK_CACHE.clear()
+    except Exception:  # pragma: no cover - module not importable in some shards
+        pass
+    # `live_capture` memoises a confirmed-live YouTube answer for 45 s (one
+    # extract per handle per window instead of one per consumer). Same reason as
+    # above: a test that resolved "@somechannel" made the NEXT test see a memo
+    # hit and record zero extracts where it asserts exactly one - measured
+    # 2026-10-27 in test_live_upcoming_no_egress.
+    try:
+        from services import live_capture
+
+        live_capture.clear_youtube_live_memo()
+    except Exception:  # pragma: no cover
+        pass
