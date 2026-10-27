@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import platform
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -555,11 +556,19 @@ async def latest_errors(limit: int = Query(20, ge=1, le=500)) -> dict:
     Mirrors the live-captions error ring: unauthenticated but bounded (max
     500 entries, sanitized — cookies/tokens are stripped on ingest).
     """
-    from services.error_log import get_error_ring
+    from services.error_log import error_log_stats, get_error_ring
 
     # ponytail: unauthenticated but bounded (500 entries, sanitized); gate
     # behind auth when app auth lands (same caveat as live_captions_errors).
-    return {"errors": get_error_ring(limit)}
+    #
+    # On the liveness pool, never inline: reading the JSONL fallback is file
+    # I/O, and this endpoint is read precisely when the app is unwell - the
+    # moment the loop must not be asked to do disk work (2026-10-26 stall).
+    loop = asyncio.get_running_loop()
+    errors = await loop.run_in_executor(LIVENESS_EXECUTOR, get_error_ring, limit)
+    # The bounded queue's own telemetry: drops, pending, and the worst time a
+    # caller ever spent inside record_error (the loop-blocking budget).
+    return {"errors": errors, "stats": error_log_stats()}
 
 
 # Bound on the /api/health probe, in SECONDS.
@@ -570,6 +579,60 @@ async def latest_errors(limit: int = Query(20, ge=1, le=500)) -> dict:
 # probe timeout is a self-inflicted outage. 1.0s leaves 2.5x headroom and
 # sits far above the p50 (15ms) and p99 of a healthy probe.
 _HEALTH_PROBE_BUDGET_SEC = 1.0
+
+# SINGLE FLIGHT, because a deadline on the AWAIT does not free the WORKER.
+#
+# Measured 2026-10-26: the API was restarted by the dev supervisor every 25-90 s
+# ("API silent on :7897 for 60s", "exited with code 1"), and a stall used 0.04
+# cores against 2.4 cores when healthy - it was BLOCKED, not spinning. The cause
+# is this endpoint: `_probe` runs four sqlite reads on the 9.6 GB live archive and
+# they can block for the full busy_timeout (10 s). `asyncio.wait_for` stops
+# WAITING at 1 s, but the executor task keeps running, so each timed-out probe
+# holds one of HEALTH_EXECUTOR's 6 workers for the whole 10 s. The supervisor
+# probes every 2.5 s, so 6 stalled probes exhaust the pool and from then on every
+# /api/health call QUEUES - including the supervisor's own - and three misses get
+# a live API taskkilled, which re-runs the boot warm wave and stalls the next one.
+# A restart loop made of a liveness check.
+#
+# The guard below makes worker occupancy structurally 1 instead of 6: while one
+# probe is inside the sqlite reads every other caller is answered from the last
+# result (or the documented degraded tuple), immediately. The TTL keeps the
+# steady-state cost flat under a supervisor + browser + tooling all polling.
+_HEALTH_PROBE_TTL_SEC = 1.5
+_probe_state_lock = threading.Lock()
+_probe_inflight = False
+_probe_cached: Optional[tuple] = None
+_probe_cached_at = 0.0
+
+
+def _probe_single_flight(read_fn):
+    """Run *read_fn* at most once at a time; serve the last result to everyone else.
+
+    The caller's deadline bounds how long /api/health WAITS; this bounds how long a
+    WORKER is occupied. Those are different failures and only the second one takes
+    the process down: one blocked worker is a degraded diagnostic, six is an
+    endpoint that never answers again.
+
+    Never raises from the guard itself - the health contract is that a hiccup
+    degrades fields to None/False.
+    """
+    global _probe_inflight, _probe_cached, _probe_cached_at
+    now = time.monotonic()
+    with _probe_state_lock:
+        if _probe_cached is not None and (now - _probe_cached_at) < _HEALTH_PROBE_TTL_SEC:
+            return _probe_cached
+        if _probe_inflight:
+            return _probe_cached if _probe_cached is not None else (None, False, False, None, None)
+        _probe_inflight = True
+    try:
+        fields = read_fn()
+        with _probe_state_lock:
+            _probe_cached = fields
+            _probe_cached_at = time.monotonic()
+        return fields
+    finally:
+        with _probe_state_lock:
+            _probe_inflight = False
 
 
 @router.get("/api/health")
@@ -583,7 +646,7 @@ async def health():
     fields to None/False, never raises."""
     from services import archive_db
 
-    def _probe() -> tuple:
+    def _probe_reads() -> tuple:
         # Each sqlite read keeps its own degrade-to-None/False; the whole
         # probe runs on one worker thread so a WAL-busy first-touch (the
         # shared connection serialises behind the write lock) can never
@@ -628,6 +691,11 @@ async def health():
             subs_pot = None
         return pending, worker, background, activity_age, subs_pot
 
+    def _probe() -> tuple:
+        # Single-flight: at most ONE worker may ever be inside the sqlite reads,
+        # so a DB stall can never exhaust HEALTH_EXECUTOR (see the constants above).
+        return _probe_single_flight(_probe_reads)
+
     # LIVENESS MUST NOT DEPEND ON READINESS.
     #
     # Measured 2026-10-14: 5 of 40 probes of this endpoint timed out (a 12.5%
@@ -654,6 +722,7 @@ async def health():
             _HEALTH_PROBE_BUDGET_SEC,
         )
         pending, worker, background, activity_age, subs_pot = None, False, False, None, None
+    from services import loop_beat as _loop_beat
     from services.user_activity import user_is_active
 
     return {
@@ -670,6 +739,16 @@ async def health():
         # false before POSTing /api/exit on a backend file change, so a
         # reload can no longer kill an in-flight preview.
         "busy": user_is_active(),
+        # Age of the event loop's own beat (services.loop_beat), in seconds.
+        # run.py's listener watchdog reads the beat in-process to tell a STARVED
+        # loop from a DEAD one (the 2026-10-27 19:18 kill: three 12 s silent
+        # probes killed a process that had answered 23 s earlier and still lost
+        # every open preview session). Exposing it here is what makes that
+        # mechanism checkable from outside: a healthy app answers with an age
+        # near 0, and a growing age means the loop is not scheduling.
+        "loop_beat_age_s": (
+            None if (self_age := _loop_beat.age()) is None else round(self_age, 3)
+        ),
     }
 
 
@@ -683,7 +762,19 @@ async def app_version():
 
 
 @router.get("/api/update/check")
-async def update_check(force: bool = False):
+def update_check(force: bool = False):
+    """Update check - deliberately a SYNC handler so FastAPI runs it in its
+    threadpool.
+
+    Measured 2026-10-24 (`tmp/scan-onloop-blocking.py`): this was `async def`
+    calling `UpdateChecker.check()`, which is `requests.get(..., timeout=15)`
+    against api.github.com. On the event loop that stalls EVERY other request,
+    including /api/health, for as long as the network takes - up to the full
+    15 s timeout. The UI calls it whenever the Settings tab opens
+    (src/App.tsx loadUpdateStatus), so opening Settings could make the whole
+    API look dead to the browser and to the dev supervisor. A plain `def`
+    moves the same call to the threadpool with no other change.
+    """
     from services.settings import _get_appdata_dir
     from services.updater import UpdateChecker
     try:

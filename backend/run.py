@@ -14,6 +14,7 @@ import traceback
 # bundled bgutil duplicate-register warning (PoTokenProvider BgUtilHTTP already
 # registered) that fires when yt-dlp 2026.07.04 plugin discovery runs twice.
 # getpot_wpc is still blocked by ytdlp_guard.assert_ytdlp_safe().
+from services import loop_beat as _loop_beat
 from services import ytdlp_env  # noqa: F401
 from services.ytdlp_guard import assert_ytdlp_safe
 
@@ -33,6 +34,109 @@ def _install_fatal_hooks() -> None:
 _WATCHDOG_GRACE_SEC = 60.0
 _WATCHDOG_INTERVAL_SEC = 5.0
 _WATCHDOG_STRIKES = 3
+# The liveness budget for one probe. NOT a performance budget, and it must be
+# longer than the app's own worst-case answer: the archive's sqlite busy_timeout
+# is 10 s (`archive_db.py`) and /api/health runs its DB probe on a 2-worker pool,
+# so two WAL-busy probes queue the next one for ~20 s. dev-all.mjs already has
+# the scar for getting this wrong - a 2.5 s probe timeout force-killed a LIVE API
+# mid-request and took six in-flight POST /api/preview/session sockets with it.
+# Measured 2026-10-23 while adding this probe: one healthy /api/health took over
+# 2 s on this governor-throttled box. 12 s + 3 strikes is ~50 s of continuous
+# silence, which a working app cannot produce and a frozen one cannot escape.
+_WATCHDOG_PROBE_TIMEOUT_SEC = 12.0
+
+
+_PROBE_ANSWER = "answer"
+_PROBE_REFUSED = "refused"
+_PROBE_SILENT = "silent"
+
+
+def _next_strikes(verdict: str, beat_before: int, beat_after: int, strikes: int) -> int:
+    """How many consecutive misses to hold after ONE probe.
+
+    THE RULE, and the reason this is a pure function: a listener that refused the
+    connection is gone; a listener that ACCEPTED and then said nothing may simply
+    be late. Killing the late one is worse than waiting — it tears down every
+    preview session the player holds, and the browser then polls dead session ids
+    forever (404 `Unknown preview resource`). So silence only counts as a miss
+    when the loop's own beat did not move while the probe waited; a beating loop
+    resets the count instead.
+
+    Measured 2026-10-27 19:18:18: three 12 s silent probes killed a process that
+    had answered a playlist 23 s earlier, while the keeper thread logged on the
+    dot every 5 s — starved, not dead. See services/loop_beat.py.
+    """
+    if verdict == _PROBE_ANSWER:
+        return 0
+    if verdict == _PROBE_REFUSED:
+        return strikes + 1
+    if beat_after > beat_before:
+        return 0
+    return strikes + 1
+
+
+def _probe_listener_detail(
+    host: str, port: int, timeout: float | None = None
+) -> str:
+    """Same probe as `_probe_listener`, but naming WHY it did not answer.
+
+    Both non-answer shapes must stay distinguishable: a refused connect means no
+    listener at all (a zombie), an accepted-but-silent connect means the loop is
+    blocked or starved (which the beat then rules on).
+    """
+    budget = _WATCHDOG_PROBE_TIMEOUT_SEC if timeout is None else timeout
+    try:
+        with socket.create_connection((host, port), timeout=budget) as sock:
+            sock.settimeout(budget)
+            sock.sendall(
+                b"GET /api/health HTTP/1.0\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            head = sock.recv(64)
+    except (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError):
+        return _PROBE_REFUSED
+    except OSError:
+        # Timeout with the socket open: accepted, never answered.
+        return _PROBE_SILENT
+    return _PROBE_ANSWER if head.startswith(b"HTTP/") else _PROBE_SILENT
+
+
+def _probe_listener(
+    host: str, port: int, timeout: float | None = None
+) -> bool:
+    """Is the HTTP listener ANSWERING, or merely accepting into its backlog?
+
+    A bare TCP connect is not a liveness test on this platform, and measuring
+    that cost hours of owner-visible downtime (2026-10-23). The dev API was
+    deaf: a plain socket connected in 0.7 ms, sent `GET /api/health` and read
+    ZERO bytes for 15 s; uvicorn logged no request at all; two py-spy dumps 3 s
+    apart showed the main thread frozen in
+    `connection_made -> get_local_addr -> getsockname`. `socket.create_connection`
+    answered "healthy" the whole time, because the kernel completes the
+    handshake from the listen backlog without the process ever accepting it.
+    So the watchdog could not fire, and the process sat there holding the
+    archive DB while the owner's screen said the backend was down
+    ("o backend sempre cai, nunca ta on como deve. tem algo esquisito").
+
+    The probe therefore speaks HTTP/1.0 and needs a status line back. ANY
+    status line counts - a 404 or a 500 is an answer, and this function must
+    never be the thing that decides an app is dead for returning the "wrong"
+    code. Only silence, a refused connect or a reset is a miss.
+    """
+    budget = _WATCHDOG_PROBE_TIMEOUT_SEC if timeout is None else timeout
+    try:
+        with socket.create_connection((host, port), timeout=budget) as sock:
+            sock.settimeout(budget)
+            sock.sendall(
+                b"GET /api/health HTTP/1.0\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            head = sock.recv(64)
+    except OSError:
+        return False
+    return head.startswith(b"HTTP/")
 
 
 def _start_listener_watchdog(host: str, port: int) -> None:
@@ -57,19 +161,19 @@ def _start_listener_watchdog(host: str, port: int) -> None:
     `worker_heartbeat`, and a `GET /api/channel/outcome-parks` that never
     answered until the zombie was killed.
 
-    A refused connection means no listener - a busy one still accepts into its
-    backlog - and three refusals 5 s apart cannot be a reload blip.
+    A refused connection means no listener. TWO shapes mean the same thing and
+    both must count as a miss: nothing listening, and a socket that still
+    accepts but never answers (see `_probe_listener` - the kernel honours the
+    handshake from the backlog, so a process frozen inside the event loop looks
+    perfectly alive to a connect-only probe). Three misses 5 s apart cannot be
+    a reload blip.
     """
     if os.environ.get("VODRIP_NO_LISTENER_WATCHDOG") == "1":
         return
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
 
     def _probe() -> bool:
-        try:
-            with socket.create_connection((probe_host, port), timeout=2.0):
-                return True
-        except OSError:
-            return False
+        return _probe_listener(probe_host, port)
 
     def _watch() -> None:
         started = time.monotonic()
@@ -89,10 +193,12 @@ def _start_listener_watchdog(host: str, port: int) -> None:
                 continue
             if time.monotonic() - started < _WATCHDOG_GRACE_SEC:
                 continue
-            if _probe():
-                strikes = 0
+            beat_before = _loop_beat.snapshot()[1]
+            verdict = _probe_listener_detail(probe_host, port)
+            beat_after = _loop_beat.snapshot()[1]
+            strikes = _next_strikes(verdict, beat_before, beat_after, strikes)
+            if strikes == 0:
                 continue
-            strikes += 1
             if strikes >= _WATCHDOG_STRIKES:
                 logging.getLogger("VOD.RIP").error(
                     "listener watchdog: nothing is listening on %s:%d after %d "
@@ -178,9 +284,16 @@ def main():
     # guard_api_port never kills anything: it only reports a healthy VOD.RIP API.
     from services.server_lifecycle import guard_api_port
 
-    # Short timeout: a healthy sibling answers in milliseconds, and a port that
-    # is silent is a starting/dying instance - booting is then the right move.
-    if guard_api_port(port, timeout=4.0):
+    # A HEALTHY SIBLING IS ALLOWED TO BE BUSY. Measured 2026-10-27: this API
+    # serves live segments through the proxy with `PREVIEW_TIMING event=segment_serve
+    # server_ms=7078` for a 7.3 MB body, during which it answers health only after
+    # the fetch completes. The previous 4.0 s guard therefore declared a healthy
+    # server "starting/dying", fell through to release_api_port(), and killed it -
+    # TerminateProcess(handle, 1) at server_lifecycle.py:250 is the only code on
+    # this box that exits with code 1, and it is exactly what the supervisor
+    # reported ("api exited: code=1"). The guard must outlast our own worst case,
+    # or every restart murders the instance it is meant to replace.
+    if guard_api_port(port, timeout=12.0):
         sys.exit(0)
     if os.environ.get("VODRIP_SKIP_PORT_RELEASE", "").strip() != "1":
         from services.server_lifecycle import release_api_port

@@ -5,7 +5,13 @@ Assembles the app, mounts static files, includes all routers, and provides
 the dev ``__main__`` entry point.
 """
 
-from services import ytdlp_env  # noqa: F401 — import order before yt-dlp
+from services import ytdlp_env  # noqa: F401 - import order before yt-dlp
+# Installs the process-wide shared TLS context: any urllib.request.urlopen /
+# http.client.HTTPSConnection in the app would otherwise build a fresh context
+# per call and re-enumerate the Windows certificate store with the GIL held
+# (measured 2026-10-26: a multi-second stall with no Python frame and no
+# faulthandler output). Import for the side effect, before anything can fetch.
+from services import http_opener  # noqa: F401
 from services.ytdlp_guard import assert_ytdlp_safe
 
 import logging
@@ -54,6 +60,11 @@ _chat_dedupe_done = False
 # Defer the chat dedupe past the startup click burst: a pass over the live
 # archive is minutes of reads (see _boot_maintenance) and the app must be
 # instant in the first seconds after a restart, which is exactly when it runs.
+# One loop-beat tick per second. The listener watchdog probes for 12 s, so a
+# beat at 1 Hz is far finer than the question it answers ("did the loop move
+# while the probe waited?") and costs one dict write per second.
+_LOOP_BEAT_INTERVAL_SEC = 1.0
+
 _CHAT_DEDUPE_DELAY_SEC = 300.0
 # Same idea for the display-name warm: it runs yt-dlp extractions and nothing
 # reads its cache until a search, so keep it out of the startup click window.
@@ -833,12 +844,32 @@ async def _app_lifespan(_app: FastAPI):
         except Exception:
             logger.debug("Live status warm skipped", exc_info=True)
 
-    def _live_warm_allowed() -> bool:
+    def _live_preview_enabled() -> bool:
+        """Is the live-preview plugin ON? The PLUGIN registry answers.
+
+        The plugin registry is the source of truth since the plugin model (the
+        owner: "tudo que é adicional é plugin que pode ser habilitado ou
+        desabilitado"). Measured 2026-10-24 on this box: settings.plugins.
+        plugin_live_preview was TRUE while the legacy features["live-preview"] was
+        FALSE, and this gate asked the LEGACY flag — so the live warm and the
+        YouTube snapshot warm were skipped on every boot while the UI showed the
+        plugin enabled. The symptom is the owner's own: the grid and the previews
+        start cold, and the warm pass never ran at all.
+        """
         try:
-            from services.feature_registry import is_enabled as _fe2
-            return _fe2("live-preview")
+            from services.plugin_registry import is_enabled as _plugin_enabled
+
+            return bool(_plugin_enabled("live-preview"))
         except Exception:
-            return False
+            try:
+                from services.feature_registry import is_enabled as _feature_enabled
+
+                return bool(_feature_enabled("live-preview"))
+            except Exception:
+                return False
+
+    def _live_warm_allowed() -> bool:
+        return _live_preview_enabled()
     if _live_warm_allowed():
         threading.Thread(target=_warm_live_guarded, daemon=True, name="live-warm").start()
     else:
@@ -854,12 +885,8 @@ async def _app_lifespan(_app: FastAPI):
             logger.exception("warm crashed")
 
     def _yt_warm_allowed() -> bool:
-        try:
-            from services.feature_registry import is_enabled as _fe3
-            # live-preview drives youtube warm (preview snapshots)
-            return _fe3("live-preview")
-        except Exception:
-            return False
+        # live-preview drives youtube warm (preview snapshots)
+        return _live_preview_enabled()
     if _yt_warm_allowed():
         threading.Thread(target=_warm_youtube_guarded, daemon=True, name="yt-warm").start()
     else:
@@ -1056,6 +1083,44 @@ async def _app_lifespan(_app: FastAPI):
     # installed here, _spawn_detached_worker returns None and the jobs stay
     # queued (crash-safe) until that first explicit request installs it.
     # Source builds retain the in-process fallback.
+    _inprocess_pressure_guard: dict = {"guard": None}
+
+    def _start_inprocess_pressure_guard() -> None:
+        """R2 for the IN-PROCESS archive worker (the app-lifecycle half).
+
+        The detached child is guarded by worker_server, which owns the process
+        and can terminate it. The in-process fallback has no child to signal, so
+        the strongest available stop is `stop_worker()`: the worker loop leaves
+        at its next check and claims nothing more. A thread already inside a
+        native inference cannot be terminated without terminating the API, and
+        that limit is stated in runs/TC-20261022-vodrip-vram-lifecycle.md rather
+        than papered over.
+        """
+        if _inprocess_pressure_guard["guard"] is not None:
+            return
+        try:
+            from services.system_pressure import PressureGuard, pressure_disabled
+
+            if pressure_disabled():
+                return
+
+            def _on_breach(metric: str, value: float) -> None:
+                try:
+                    from services.archive_transcribe import stop_worker
+
+                    stop_worker()
+                    logger.warning(
+                        "in-process archive worker stopped by system pressure (%s=%.0f)",
+                        metric,
+                        value,
+                    )
+                except Exception:
+                    logger.exception("pressure: stop_worker failed")
+
+            _inprocess_pressure_guard["guard"] = PressureGuard(on_breach=_on_breach).start()
+        except Exception:
+            logger.debug("in-process pressure guard not started", exc_info=True)
+
     def _boot_archive_worker() -> None:
         if _warm_shutdown.wait(_BOOT_WARM_GRACE_SEC):
             return
@@ -1109,6 +1174,7 @@ async def _app_lifespan(_app: FastAPI):
                                 "services.archive_transcribe", fromlist=["start_worker"]
                             ).start_worker
                             _start_inprocess_worker()
+                            _start_inprocess_pressure_guard()
                             logger.info(
                                 "Detached worker exited — in-process archive worker started"
                             )
@@ -1130,6 +1196,7 @@ async def _app_lifespan(_app: FastAPI):
                         "services.archive_transcribe", fromlist=["start_worker"]
                     ).start_worker
                     _start_inprocess_worker()
+                    _start_inprocess_pressure_guard()
                     logger.info(
                         "Archive transcribe worker started in-process (%s)",
                         "no pending jobs — nothing to detach" if not pending else "detached spawn failed — fallback",
@@ -1163,8 +1230,25 @@ async def _app_lifespan(_app: FastAPI):
     except Exception:
         logger.debug("Entity watcher start skipped", exc_info=True)
 
+    # Loop beat — one tick per second from THIS loop, read by run.py's listener
+    # watchdog. It exists so the watchdog can tell a starved loop (still
+    # scheduling, just late) from a dead one, instead of killing a live server
+    # under load and taking every open preview session with it (measured
+    # 2026-10-27 19:18:18; see services/loop_beat.py).
+    import asyncio as _asyncio
+
+    from services import loop_beat as _loop_beat
+
+    async def _beat_loop() -> None:
+        while not _warm_shutdown.is_set():
+            _loop_beat.beat()
+            await _asyncio.sleep(_LOOP_BEAT_INTERVAL_SEC)
+
+    _beat_task = _asyncio.create_task(_beat_loop(), name="loop-beat")
+
     yield
     _warm_shutdown.set()
+    _beat_task.cancel()
     try:
         from services.asr_runtime import stop_server
 
