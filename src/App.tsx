@@ -2842,6 +2842,23 @@ export default function App() {
       video.addEventListener('canplay', onCanPlay, { once: true });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         const status = data?.response?.code;
+        // The request that failed may belong to ANOTHER session: a playlist body
+        // carrying stale `/api/preview/hls/<old-sid>/…` URLs makes hls.js report
+        // that 404 against THIS instance. Measured 2026-10-28 (tmp/probe-vod.mjs,
+        // 4 of 5 reps): `session gone: hls 404` fired while the failing URL was
+        // `/api/preview/hls/1c696f14…/resource?id=b55daa06` — a different session
+        // — and the healthy preview was destroyed at 1 156-1 456 ms. Attribute the
+        // failure to a session first; only a CURRENT-session 404 means expiry.
+        const failedUrl = String(
+          (data as { response?: { url?: string }; url?: string })?.response?.url
+            ?? (data as { url?: string })?.url
+            ?? '',
+        );
+        const ownedByCurrentSession = isCurrentPreviewRequest(failedUrl, previewSessionIdRef.current);
+        if ((status === 404 || status === 410) && !ownedByCurrentSession) {
+          // Not ours: ignore it here so a foreign body cannot kill this preview.
+          return;
+        }
         if ((status === 404 || status === 410) && sid === previewSessionIdRef.current) {
           markSessionGone(`hls ${status}`);
           return;
