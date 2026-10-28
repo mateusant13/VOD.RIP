@@ -1010,14 +1010,15 @@ def _audit_playlist_body_sids(served_for: str, body: bytes, upstream_url: str) -
     detail = f"sid={served_for} body_sids={','.join(sids)} foreign={','.join(foreign) or '-'}"
     # A zero is only evidence with a population attached (§57.2): "0 foreign" says
     # nothing unless you know how many serves were audited, and a silent audit and a
-    # clean audit look identical from the log. Every 200 audited serves, say both.
+    # clean audit look identical from the log. Say both on the FIRST audited serve
+    # (so liveness is visible inside one batch, not "eventually") and every 200th.
     global _PLAYLIST_AUDITS, _PLAYLIST_FOREIGN_AUDITS
     with _PLAYLIST_AUDIT_LOCK:
         _PLAYLIST_AUDITS += 1
         if foreign:
             _PLAYLIST_FOREIGN_AUDITS += 1
         population = (_PLAYLIST_AUDITS, _PLAYLIST_FOREIGN_AUDITS)
-    if population[0] % 200 == 0:
+    if population[0] == 1 or population[0] % 200 == 0:
         try:
             logger.info(
                 "preview playlist body audit: %d serves, %d with a foreign sid",

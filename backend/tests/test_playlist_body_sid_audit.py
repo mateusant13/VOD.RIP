@@ -27,7 +27,10 @@ def test_a_self_referential_body_is_quiet(caplog):
         b'#EXT-X-STREAM-INF:BANDWIDTH=1\n/api/preview/hls/aaaa1111/media.m3u8\n'
     )
     hls._audit_playlist_body_sids("aaaa1111", body, "https://cdn/x.m3u8?token=1")
-    assert not [r for r in caplog.records if r.levelno >= logging.INFO]
+    info = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
+    # INFO is reserved for two things: the FIRST/200th population line, and a foreign
+    # id. A self-referential body must produce no foreign line.
+    assert not [m for m in info if "body foreign sid=" in m], info
     assert any("sid=aaaa1111 body_sids=aaaa1111 foreign=-" in r.getMessage() for r in caplog.records)
 
 
@@ -104,12 +107,17 @@ def test_the_audit_reports_its_population_every_200_serves(caplog):
     hls._PLAYLIST_AUDITS = 0
     hls._PLAYLIST_FOREIGN_AUDITS = 0
     body = b"#EXTM3U\n/api/preview/hls/aaaa1111/seg.ts\n"
+    # The FIRST serve reports too, so a batch that audits anything at all shows a
+    # population line - otherwise "0 foreign" and "the audit never ran" look alike.
+    hls._audit_playlist_body_sids("aaaa1111", body, "https://cdn/x")
+    first = [r.getMessage() for r in caplog.records if "serves," in r.getMessage()]
+    assert first == ["preview playlist body audit: 1 serves, 0 with a foreign sid"], first
     for _ in range(199):
         hls._audit_playlist_body_sids("aaaa1111", body, "https://cdn/x")
-    assert not [r for r in caplog.records if "serves," in r.getMessage()]
-    hls._audit_playlist_body_sids("aaaa1111", body, "https://cdn/x")
     summary = [r.getMessage() for r in caplog.records if "serves," in r.getMessage()]
-    assert summary == ["preview playlist body audit: 200 serves, 0 with a foreign sid"], summary
+    assert summary[-1] == "preview playlist body audit: 200 serves, 0 with a foreign sid", summary
+    # 2 through 199 are silent: the population line is a denominator, not a log flood.
+    assert len(summary) == 2, summary
 
 
 def test_the_population_counts_a_foreign_serve(caplog):
