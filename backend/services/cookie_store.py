@@ -5,11 +5,16 @@ kick.com / youtube.com / twitch.tv; this service keeps only the names each
 downloader actually needs (see KEEP_LISTS) and stores values AES-encrypted
 via token_crypto (machine-derived key, no user password).
 
-Storage: same SQLite file as archive_db (%APPDATA%/VOD.RIP/archive.db, or env
-VODRIP_ARCHIVE_DB) but in its own table/connection — the file is shared with
-the archive store while each module keeps the single-writer-per-connection
-pattern that already works in this app. Override with VODRIP_COOKIE_DB (used
-by the module self-check to stay off the real DB).
+Storage: `%APPDATA%/VOD.RIP/cookies.db` — its OWN file, NOT the archive.
+Override with VODRIP_COOKIE_DB (the module self-check uses it to stay off the
+real store).
+
+This module used to default to `archive.db`, the archive's own filename, and
+that collision is why `%APPDATA%\VOD.RIPrchive.db` existed as a 24 KB file
+with one table (`session_cookies`) and no `videos` - a path that lies to every
+reader that resolves "the archive" by name (measured 2026-10-28, fixed in
+`migrate_legacy_cookie_db`, §72). Cookies written under the old name are copied
+across on first open; the old file is left where it is.
 """
 from __future__ import annotations
 

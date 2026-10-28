@@ -56,11 +56,15 @@ os.environ.setdefault("VODRIP_CACHE_DIR", str(_TMP / "cache"))
 # auto-behavior tests still wins (function scope restores afterwards).
 os.environ["VODRIP_DATA_DIR"] = str(_TMP / "data")
 
-# Snapshot of the REAL %APPDATA% archive.db taken here, before any test
-# module import can run the archive/cookie-store self-checks. The cookie
-# store's real file is the same archive.db (VODRIP_COOKIE_DB unset →
-# appdata/archive.db), so one hash covers both stores. test_cookie_bridge.py
-# asserts the file is still byte-identical at the end of a merged run.
+# Snapshots of the files under the REAL %APPDATA%\VOD.RIP taken here, before
+# any test module import can run the archive/cookie-store self-checks.
+#
+# They are TWO files now, and this used to say one: the cookie store defaulted
+# to `archive.db` (the archive's own filename), which is §72's defect. It now
+# defaults to `cookies.db`, and the legacy `archive.db` name may still exist on
+# a machine that has not opened the app since — so both are hashed, and
+# test_cookie_bridge.py asserts each is byte-identical at the end of a merged
+# run.
 def _sha256_or_none(path: Path) -> str | None:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -68,9 +72,9 @@ def _sha256_or_none(path: Path) -> str | None:
         return None
 
 
-REAL_APPDATA_DB_SHA256 = _sha256_or_none(
-    Path(os.environ.get("APPDATA", "")) / "VOD.RIP" / "archive.db"
-)
+_APPDATA_VODRIP = Path(os.environ.get("APPDATA", "")) / "VOD.RIP"
+REAL_APPDATA_DB_SHA256 = _sha256_or_none(_APPDATA_VODRIP / "archive.db")
+REAL_APPDATA_COOKIE_SHA256 = _sha256_or_none(_APPDATA_VODRIP / "cookies.db")
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +96,7 @@ def _restore_vodrip_env():
     os.environ.update(saved)
 
 
-__all__ = ["purge_download_manager", "REAL_APPDATA_DB_SHA256"]
+__all__ = ["purge_download_manager", "REAL_APPDATA_DB_SHA256", "REAL_APPDATA_COOKIE_SHA256"]
 
 
 @pytest.fixture(autouse=True)

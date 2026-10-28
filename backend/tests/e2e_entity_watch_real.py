@@ -20,7 +20,28 @@ from pathlib import Path
 
 APPDATA_VODRIP = Path(os.environ["APPDATA"]) / "VOD.RIP"
 SRC_DB = APPDATA_VODRIP / "archive.db"
-assert SRC_DB.exists(), f"real archive.db missing: {SRC_DB}"
+
+
+def _is_the_archive(path: Path) -> bool:
+    """Presence is not identity (§72): `archive.db` may be the cookie store."""
+    import sqlite3
+
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+    except Exception:
+        return False
+    try:
+        tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    finally:
+        con.close()
+    return "videos" in tables
+
+
+if not SRC_DB.exists() or not _is_the_archive(SRC_DB):
+    raise SystemExit(
+        f"real archive.db missing or not the archive: {SRC_DB} "
+        "(a file with no `videos` table is the cookie store's old default name)"
+    )
 
 tmp = Path(tempfile.mkdtemp(prefix="vodrip-entity-e2e-"))
 dst = tmp / "archive.db"
