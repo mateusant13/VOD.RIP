@@ -662,8 +662,17 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     opts["js_runtimes"] = ytdlp_js_runtimes()
     opts["extractor_args"] = ytdlp_extractor_args(yt_session)
     apply_ytdlp_cookie_opts(opts, yt_session)
+    # Through the guard, not `yt_dlp.YoutubeDL` directly: the guard is where
+    # `sanitize_ytdlp_opts` decides the po_token/fetch_pot and the remote
+    # challenge-solver grant, where `_YTDLP_LOCK` keeps extracts serialised and
+    # where rl_counter counts the request yt_gate throttles on. A direct
+    # construction here silently skipped all four (found by
+    # test_ytdlp_guard_single_funnel, 2026-10-28: the function was renamed to
+    # `_youtube_live_info_uncached` and the stale baseline entry hid it).
+    from services.ytdlp_guard import guarded_youtube_dl
+
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with guarded_youtube_dl(opts) as ydl:
             info = ydl.extract_info(watch_url, download=False)
     except Exception as exc:
         # Classify FIRST: a live that has simply not started yet is an EXPECTED

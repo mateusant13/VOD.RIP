@@ -63,7 +63,6 @@ _KNOWN_UNCONVERTED = frozenset(
     {
         "services/chat_sinks/yt_live.py::_make_ydl",
         "services/live_capture.py::_twitch_live_info_ytdlp_fallback",
-        "services/live_capture.py::youtube_live_info",
         "services/ytdlp_hls.py::ytdlp_section_mux_to_ts",
     }
 )
@@ -198,15 +197,22 @@ def test_the_known_unconverted_list_is_not_stale():
     )
 
 
-def test_the_pinned_count_matches_the_documented_four():
+def test_the_pinned_count_matches_the_documented_number():
     """A tripwire on the list itself, so a blanket-allowlist edit is visible.
 
-    If someone empties ``_KNOWN_UNCONVERTED`` to make the suite green, the four
-    real escapes come back and the count check fires. Cheap, and it turns
-    "someone widened the allowlist" from invisible into a failure.
+    If someone empties ``_KNOWN_UNCONVERTED`` to make the suite green, the real
+    escapes come back and the count check fires. Cheap, and it turns "someone
+    widened the allowlist" from invisible into a failure.
+
+    The number is a RATCHET, not a target: it may only go DOWN, and only in the
+    same commit that converts a site out of the list (2026-10-28: 4 -> 3, when
+    ``live_capture._youtube_live_info_uncached`` was routed through
+    ``guarded_youtube_dl``). Raising it needs a reason in the commit message,
+    because every entry is a hole in ``sanitize_ytdlp_opts`` and the extract
+    lock.
     """
-    assert len(_KNOWN_UNCONVERTED) == 4, (
-        f"_KNOWN_UNCONVERTED has {len(_KNOWN_UNCONVERTED)} entries, expected 4 "
+    assert len(_KNOWN_UNCONVERTED) == 3, (
+        f"_KNOWN_UNCONVERTED has {len(_KNOWN_UNCONVERTED)} entries, expected 3 "
         f"({sorted(_KNOWN_UNCONVERTED)}). Changing the count is a real change "
         f"to the guard's coverage — convert a site, or document why a new one "
         f"is acceptable, and say so in the commit."
