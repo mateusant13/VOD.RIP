@@ -4,7 +4,7 @@
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
   "section": 71,
   "commit": "dbb4388",
-  "verdict": "PROVEN for the falsifier (every arm <3000 ms; VOD arm 401-782 ms, Twitch only). \u00a770 review loop found a data-loss gate (d34bd78) and a lying health field (ac509ef). \u00a771: the YouTube VOD warm was dead in six places (label 'YouTube' compared to slug 'youtube') -> dbb4388, product fix, NOT yet measured (stack stood down by owner's order).",
-  "claimed_at": "2026-10-28T04:59:22+00:00",
+  "verdict": "PROVEN for the falsifier (every arm <3000 ms; VOD arm 401-782 ms, Twitch only). \u00a770: review loop found a data-loss gate (d34bd78) and a lying health field (ac509ef). \u00a771: YouTube VOD warm was dead in six places -> dbb4388; full frontend suite 1330/1330 green (\u00a771.3), product fix not yet measured on a running stack.",
+  "claimed_at": "2026-10-28T15:12:14+00:00",
   "why_this_file": "tools/lane-progress.py reads .opencode/goal.json, which belongs to another harness; this pi session has no goal object. This file is this lane's own record."
 }
