@@ -623,6 +623,24 @@ def _vod_cache_put(
         _VOD_PLAYBACK_CACHE[vid] = (time.time(), entry)
 
 
+# --- one resolve per video id at a time -------------------------------------
+#
+# Two callers ask for the SAME VOD on a click: the hover/expand warm (§52, fired
+# from the row) and the preview create that follows it. The cache is only filled
+# when the leader FINISHES, so a create that arrives mid-warm used to run the
+# whole GQL + Usher round trip a second time and pay the resolve in full.
+# MEASURED 2026-10-28: `session_created server_ms` 203 (warm had completed) versus
+# 359-437 (warm was still in flight) for the same row, and the failed case was the
+# common one because a scripted click arrives ~0-150 ms after the expand.
+#
+# A waiter never starts a second resolve: it waits for the leader (bounded) and
+# re-reads the cache. The timeout is a liveness guard, not a budget — a stuck
+# leader means the waiter does the work itself, exactly as before.
+_VOD_INFLIGHT: "Dict[str, threading.Event]" = {}
+_VOD_INFLIGHT_LOCK = threading.Lock()
+_VOD_JOIN_TIMEOUT_SEC = 20.0
+
+
 def get_vod_playback_sync(
     url_or_id: str, *, origin: str = "auto", force_refresh: bool = False
 ) -> Tuple[str, dict, List[Dict[str, Any]]]:
@@ -646,6 +664,38 @@ def get_vod_playback_sync(
         if cached_vod is not None:
             return cached_vod
 
+    if force_refresh:
+        return _resolve_vod_playback_uncached(vid, url_or_id, origin)
+
+    leader = None
+    with _VOD_INFLIGHT_LOCK:
+        waiter = _VOD_INFLIGHT.get(vid)
+        if waiter is None:
+            leader = threading.Event()
+            _VOD_INFLIGHT[vid] = leader
+        else:
+            leader = None
+    if leader is None:
+        waiter.wait(_VOD_JOIN_TIMEOUT_SEC)
+        followed = _vod_cache_get(vid)
+        if followed is not None:
+            return followed
+        # The leader failed or timed out. Do the work rather than inherit its
+        # failure: a warm that 403'd must not decide a click's fate.
+        return _resolve_vod_playback_uncached(vid, url_or_id, origin)
+    try:
+        return _resolve_vod_playback_uncached(vid, url_or_id, origin)
+    finally:
+        with _VOD_INFLIGHT_LOCK:
+            if _VOD_INFLIGHT.get(vid) is leader:
+                _VOD_INFLIGHT.pop(vid, None)
+        leader.set()
+
+
+def _resolve_vod_playback_uncached(
+    vid: str, url_or_id: str, origin: str
+) -> Tuple[str, dict, List[Dict[str, Any]]]:
+    """The resolve itself: GQL token, then Usher, then the cloudfront bypass."""
     data = _gql_persisted(
         "PlaybackAccessToken",
         VOD_PLAYBACK_TOKEN_HASH,
