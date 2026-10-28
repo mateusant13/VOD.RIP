@@ -8232,6 +8232,13 @@ export default function App() {
                               )}
                             </div>
                           )}
+                          {/* `data-vod-row` / `data-vod-platform` are the acceptance
+                              instrument's stable handles (scripts/verify-live-preview-3s.mjs).
+                              Its vod arm used to hunt for "the shortest element whose text
+                              looks like MM:SS" anywhere in the document, which can land on a
+                              live row's uptime or another channel's list and click something
+                              inert — reported as NO MEDIA, a product verdict for the
+                              instrument's own miss. */}
                           {visibleChannelVideos.map((v, i) => {
                             const fullUrl = buildVodUrl(v);
                             const subline = channelVodSubline(v);
@@ -8250,6 +8257,8 @@ export default function App() {
                                 tabIndex={isSyntheticYt ? -1 : 0}
                                 aria-disabled={isSyntheticYt || undefined}
                                 title={isSyntheticYt ? t('Live chat capture — no video') : undefined}
+                                data-vod-row="true"
+                                data-vod-platform={(v.platform || '').toLowerCase()}
                                 data-youtube-warm={v.platform === 'youtube' && !isMembersOnly && !isClipItem && !isShortItem ? fullUrl : undefined}
                                 onClick={() => {
                                   if (isSyntheticYt) return;

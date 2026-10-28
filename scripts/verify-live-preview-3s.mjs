@@ -345,6 +345,12 @@ const browser = await chromium.launch({
 // measurement indefinitely - measured 2026-10-27, pid 19800 was still running
 // when the batch had already finished. rc=3 means "no verdict, instrument
 // fault", distinct from rc=1 (measured and too slow) and rc=2 (could not observe).
+// Faults that make the RUN uncertifiable (rc=3), as opposed to a measurement that
+// came back too slow (rc=1) or an app that could not be reached (rc=2). A click
+// that never asked the API for a preview is the first entry: it produces no
+// product evidence at all, and reporting it as NO MEDIA blames the app for the
+// instrument's own miss (measured 2026-10-28, batches 84/85).
+const instrumentFaults = [];
 const WATCHDOG_MS = Number(process.env.VODRIP_VERIFY_WATCHDOG_MS || 600000);
 const watchdog = setTimeout(async () => {
   // Kill the tree BEFORE exiting, or the watchdog becomes the leak it exists to
@@ -797,13 +803,17 @@ try {
       });
       line('vod', 'SKIP no Twitch channel row (a YouTube row would measure the gate, not the product)');
     } else if (rowsReady) {
-      await page
-        .locator('[data-channel-row="true"]')
-        .nth(pickIdx)
-        .locator('[role="button"]')
-        .first()
-        .click()
-        .catch(() => {});
+      // Did the click actually ask for a preview session? Without this, an inert
+      // click and a preview that never plays are the same report ("NO MEDIA in
+      // 12 s"). Measured 2026-10-28: batches 84/85 printed NO MEDIA while the API
+      // log carried NO POST /api/preview/session at all for that window - the arm
+      // had clicked something inert and called it a product failure.
+      const sessionPosts = [];
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && r.url().includes('/api/preview/session')) sessionPosts.push(Date.now());
+      });
+      const channelRowLocator = page.locator('[data-channel-row="true"]').nth(pickIdx);
+      await channelRowLocator.locator('[role="button"]').first().click().catch(() => {});
       const ready = await page
         .waitForFunction(
           () =>
@@ -819,26 +829,50 @@ try {
         pushResult({ arm: 'vod', attempted: true, ok: false, value: null, note: `${vodPick}: no VOD row rendered` });
         line('vod', `NO VOD ROW - ${vodPick}`);
       } else {
-        // MM:SS or H:MM:SS: a 56-minute VOD renders "56:12", which the old H:MM:SS-only
-        // matcher rejected so the wait could see a duration the picker then refused.
-        const handle = await page.evaluateHandle(() => {
-          const nodes = [...document.querySelectorAll('div,button,li,a,[role="button"]')].filter((n) =>
-            /\d+:\d{2}/.test(n.innerText || ''),
-          );
-          if (!nodes.length) return null;
-          // Smallest by text = the row itself, not an ancestor container.
-          nodes.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
-          return nodes[0].closest('button,[role="button"],a') || nodes[0];
-        });
-        const vodRow = handle.asElement();
-        if (!vodRow) {
+        // The VOD row has its own stable handle now (`data-vod-row`), scoped to
+        // the channel row that was just expanded, and the Twitch one is preferred
+        // because that is the claim this arm makes. The old heuristic searched the
+        // whole document for "the shortest element whose text looks like MM:SS",
+        // which also matches a live row's uptime and the player's own timeline —
+        // measured 2026-10-28 in batches 84/85: the arm clicked something inert and
+        // printed NO MEDIA, a product verdict for the instrument's own miss.
+        const twitchVodRow = channelRowLocator.locator('[data-vod-row="true"][data-vod-platform="twitch"]').first();
+        const anyVodRow = channelRowLocator.locator('[data-vod-row="true"]').first();
+        let clickVod = null;
+        let vodTextSource = null;
+        if ((await twitchVodRow.count()) > 0) {
+          clickVod = () => twitchVodRow.click({ timeout: 30000 });
+          vodTextSource = twitchVodRow;
+        } else if ((await anyVodRow.count()) > 0) {
+          clickVod = () => anyVodRow.click({ timeout: 30000 });
+          vodTextSource = anyVodRow;
+        } else {
+          // Only where the app rendered no tagged row at all (an older build in
+          // front of this script): keep the old heuristic as a last resort.
+          const handle = await page.evaluateHandle(() => {
+            const nodes = [...document.querySelectorAll('div,button,li,a,[role="button"]')].filter((n) =>
+              /\d+:\d{2}/.test(n.innerText || ''),
+            );
+            if (!nodes.length) return null;
+            nodes.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+            return nodes[0].closest('button,[role="button"],a') || nodes[0];
+          });
+          const fallback = handle.asElement();
+          if (fallback) {
+            clickVod = () => fallback.click({ timeout: 30000 });
+            vodTextSource = fallback;
+          }
+        }
+        if (!clickVod) {
           pushResult({ arm: 'vod', attempted: true, ok: false, value: null, note: `${vodPick}: no clickable VOD row` });
           line('vod', `NO CLICKABLE VOD ROW - ${vodPick}`);
         } else {
-          const label = ((await vodRow.textContent().catch(() => '')) || '').replace(/\s+/g, ' ').trim().slice(0, 50);
+          const label = ((await vodTextSource.textContent().catch(() => '')) || '').replace(/\s+/g, ' ').trim().slice(0, 50);
           vodLabel = `${vodPick} ${label}`;
+
           const clickAt = Date.now();
-          await vodRow.click({ timeout: 30000 }).catch(() => {});
+          const postsBefore = sessionPosts.length;
+          await clickVod().catch(() => {});
           const out = await watchPreview(page, clickAt, 12000);
           vodMs = out.ms;
           vodFailFast = out.failFastMs;
@@ -856,6 +890,21 @@ try {
               note: `${vodLabel}: ${vodFailFast} ms fail-fast, no playback`,
             });
             line('vod', `NO PLAYBACK - ${vodFailFast} ms fail-fast  ${vodLabel}`);
+          } else if (sessionPosts.length === postsBefore) {
+            // The click produced no POST /api/preview/session at all: nothing was
+            // asked of the product, so there is no product verdict to give. This is
+            // an INSTRUMENT FAULT (rc=3), never a FAIL - measured 2026-10-28 in
+            // batches 84/85, where NO MEDIA was printed for a window in which the
+            // API log had no session request whatsoever.
+            instrumentFaults.push(`vod: the click never requested a preview session (${vodLabel})`);
+            pushResult({
+              arm: 'vod',
+              attempted: true,
+              ok: false,
+              value: null,
+              note: `${vodLabel}: INSTRUMENT FAULT - the click asked the API for nothing`,
+            });
+            line('vod', `INSTRUMENT FAULT - the click never requested a preview session  ${vodLabel}`);
           } else {
             pushResult({
               arm: 'vod',
@@ -1068,6 +1117,13 @@ if (unobservable.length > 0) {
 // preview"), and this script used to exit 0 with `attempted 3 | failed 0 | skipped 1`
 // (measured 2026-10-26) - the VOD clause had never been measured and the gate would
 // have certified it. Both exclusions are now explicit.
+if (instrumentFaults.length > 0) {
+  console.log('');
+  for (const f of instrumentFaults) console.log(`  INSTRUMENT FAULT ${f}`);
+  console.log('NO-VERDICT: the instrument did not drive the product - this run claims nothing.');
+  process.exit(3);
+}
+
 process.exit(
   failed.length === 0 && skipped.length === 0 && invalid.length === 0 &&
     unknown.length === 0 && attempted.length >= 1
