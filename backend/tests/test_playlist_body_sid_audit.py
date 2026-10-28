@@ -128,4 +128,26 @@ def test_the_population_counts_a_foreign_serve(caplog):
     hls._audit_playlist_body_sids("aaaa1111", foreign, "https://cdn/x")
     assert (hls._PLAYLIST_AUDITS, hls._PLAYLIST_FOREIGN_AUDITS) == (1, 1)
 
-# marker
+
+
+def test_the_synthetic_master_is_audited(monkeypatch, caplog):
+    """The live arm plays THIS body: a synthetic master that is really a media
+    playlist. Auditing only `proxy_playlist` missed it entirely."""
+    _capture(caplog)
+    hls._PLAYLIST_AUDITS = 0
+    hls._PLAYLIST_FOREIGN_AUDITS = 0
+
+    class _S:
+        session_id = "aaaa1111"
+        kind = "hls"
+        is_live = True
+        custom_master = "#EXTM3U\n/api/preview/hls/bbbb2222/seg1.ts\n"
+        entry_url = "https://cdn/x.m3u8"
+        dash_window_hls = False
+        variant_entries = []
+
+    monkeypatch.setattr(hls, "get_session", lambda sid: _S())
+    monkeypatch.setattr(hls, "_start_live_keepwarm", lambda: None)
+    body, _c, _h, status = hls.proxy_master("aaaa1111")
+    assert status == 200 and b"bbbb2222" in body
+    assert (hls._PLAYLIST_AUDITS, hls._PLAYLIST_FOREIGN_AUDITS) == (1, 1)

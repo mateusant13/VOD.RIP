@@ -624,6 +624,16 @@ def proxy_master(
             "application/vnd.apple.mpegurl",
             session.entry_url or "",
         )
+        # This is the body a live arm actually plays: for a live session the
+        # synthetic "master" IS the media playlist (a rung with real segment URLs),
+        # so hls.js asks for it once and then goes straight to fragments. Auditing
+        # only `proxy_playlist` therefore missed the exact body §56.1 is about —
+        # measured 2026-10-28: one audited serve across a whole five-arm batch while
+        # three master requests were served from this branch.
+        try:
+            _audit_playlist_body_sids(session_id, data, session.entry_url or "")
+        except Exception:  # noqa: BLE001 - never fail a master serve
+            pass
         return data, "application/vnd.apple.mpegurl", {"Cache-Control": "no-cache"}, 200
     # Some create paths store the LOCAL proxy path in `master_url` (the YT
     # window-HLS and progressive builders do exactly that). Handing a relative
