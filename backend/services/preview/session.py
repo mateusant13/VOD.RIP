@@ -5935,14 +5935,23 @@ def _fetch_and_rewrite_playlist_streaming(
     """Stream upstream m3u8 and rewrite line-by-line (long VOD playlists exceed 512KB)."""
     from services.preview.hls import (
         _UPSTREAM_PLAYLIST_DEADLINE_SEC,
+        _UPSTREAM_PLAYLIST_TTFB_SEC,
         _iter_upstream_bounded,
+        _open_with_ttfb,
     )
 
     base = upstream_url.rsplit("/", 1)[0] + "/"
     _m = _ORIGIN_RE.match(upstream_url)
     base_host = (urlparse(_m.group(1)).hostname or "") if _m else ""
     _stage_t0 = time.monotonic()
-    resp = _open_upstream_stream(session, upstream_url)
+    # Headers are bounded separately from the body: `_iter_upstream_bounded`
+    # starts counting only once the response exists, so a host that never sends
+    # headers used to hold this caller for tens of seconds (20.4 s measured).
+    resp = _open_with_ttfb(
+        lambda: _open_upstream_stream(session, upstream_url),
+        _UPSTREAM_PLAYLIST_TTFB_SEC,
+        upstream_url[:80],
+    )
     # STAGE TIMING, first axis: connect+TLS+upstream-headers vs body+parse.
     # The arm was bimodal in a way one "latency" number could not describe
     # (TTFB 1.3 s with 5.3 s after first byte, and 9.7 s TTFB in another rep),

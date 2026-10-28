@@ -1301,6 +1301,35 @@ async def _preview_master_response(
 _PLAYLIST_GZIP_MIN_BYTES = 1024
 
 
+def _hls_proxy_http_error(msg: str) -> HTTPException:
+    """Map a proxy RuntimeError message to the HTTP answer the player deserves.
+
+    Split out of the route so the mapping is testable without driving a whole
+    preview session: a wrong branch here is invisible in a latency probe and
+    reads as "the stream is broken" to the user.
+    """
+    if "exceeds size limit" in msg or "byte cap" in msg:
+        return HTTPException(status_code=413, detail=msg)
+    if "googlevideo" in msg.lower() or "ffmpeg failed" in msg.lower():
+        return HTTPException(
+            status_code=503,
+            detail=msg,
+            headers={"Retry-After": "1"},
+        )
+    # An upstream stall is a retry-me condition, not a broken session: the
+    # playlist path raises this only after it failed to serve a cached or
+    # stale-but-usable rung (measured stalls: 2-20 s TTFB on Twitch's playlist
+    # host). hls.js retries a 5xx promptly; a 502 reads the same to it but
+    # loses the explicit Retry-After contract.
+    if "stalled" in msg.lower() or "timed out" in msg.lower():
+        return HTTPException(
+            status_code=503,
+            detail=msg,
+            headers={"Retry-After": "1"},
+        )
+    return HTTPException(status_code=502, detail=msg)
+
+
 def _playlist_response(
     request: Request,
     data,
@@ -1510,16 +1539,7 @@ async def preview_hls_resource(session_id: str, request: Request, id: Optional[s
             headers={"Retry-After": "1"},
         )
     except RuntimeError as e:
-        msg = str(e)
-        if "exceeds size limit" in msg or "byte cap" in msg:
-            raise HTTPException(status_code=413, detail=msg)
-        if "googlevideo" in msg.lower() or "ffmpeg failed" in msg.lower():
-            raise HTTPException(
-                status_code=503,
-                detail=msg,
-                headers={"Retry-After": "1"},
-            )
-        raise HTTPException(status_code=502, detail=msg)
+        raise _hls_proxy_http_error(str(e))
     except Exception as e:
     # ponytail: best-effort — network errors only
         raise HTTPException(status_code=502, detail=str(e))

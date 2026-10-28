@@ -183,6 +183,76 @@ _UPSTREAM_READ_TIMEOUT_SEC = 8
 _UPSTREAM_PLAYLIST_DEADLINE_SEC = 12.0  # master/media playlists, LL-HLS probes, archive
 _UPSTREAM_SEGMENT_DEADLINE_SEC = 12.0  # segment/key/init fetches (proxy_segment)
 
+# Wall-clock budget for the upstream to send RESPONSE HEADERS (time to first
+# byte) on a playlist fetch. The 12 s deadline above bounds the BODY only —
+# `_read_upstream_body`/`_iter_upstream_bounded` start counting once the
+# response object exists, so header-level stalls were unbounded.
+#
+# Measured 2026-10-28 (§49.3 of runs/TC-20261027-preview-3s.md), Twitch playlist
+# host, one afternoon:
+#   event=upstream_playlist  server_ms / ttfb_ms / status(200)
+#     20453/20453   8578/8578   8000/8000   6969/6969
+#     6000/5703     5844/5844   5657/5657   3640/3640
+# `server_ms == ttfb_ms` in every row: the app was WAITING, not working. The
+# 20.4 s sample is above hls.js's own `manifestLoadingTimeOut` (10 s), so the
+# browser had already abandoned that request while the server held an executor
+# for a response nobody would read. Four seconds is comfortably above a healthy
+# playlist TTFB (172–406 ms measured on this host) and far below the stall.
+_UPSTREAM_PLAYLIST_TTFB_SEC = 4.0
+
+
+class UpstreamTtfbTimeout(RuntimeError):
+    """The upstream sent no response headers inside the TTFB budget.
+
+    Distinct from a body-read timeout so the playlist path can answer with a
+    stale-but-usable rung instead of propagating a hard failure.
+    """
+
+
+def _open_with_ttfb(open_fn, ttfb_sec: float, url_label: str):
+    """Open an upstream response but never wait past ``ttfb_sec`` for headers.
+
+    The request call itself blocks until headers arrive, and neither libcurl's
+    low-speed abort (ceil(connect+read)) nor requests' per-recv timeout bounds
+    THAT stage — a host that trickles header bytes can hold the caller for tens
+    of seconds inside the call, which is what the 20.4 s sample above was. So the
+    call runs in a daemon thread and the caller waits on a wall clock.
+
+    On expiry the abandoned request is reaped in another daemon thread: joined
+    once (bounded), and its response closed as soon as it lands, so a late CDN
+    answer cannot leak a socket or resurrect this request.
+    """
+    box: dict = {}
+
+    def _open() -> None:
+        try:
+            box["resp"] = open_fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller side
+            box["error"] = exc
+
+    worker = threading.Thread(target=_open, name="upstream-ttfb", daemon=True)
+    worker.start()
+    worker.join(timeout=ttfb_sec)
+    if worker.is_alive():
+        def _reap() -> None:
+            worker.join(timeout=_UPSTREAM_READ_TIMEOUT_SEC * 2)
+            late = box.get("resp")
+            if late is not None:
+                try:
+                    late.close()
+                except Exception:  # noqa: BLE001 - closing a stalled stream
+                    pass
+
+        threading.Thread(
+            target=_reap, name="upstream-ttfb-reap", daemon=True,
+        ).start()
+        raise UpstreamTtfbTimeout(
+            f"Upstream sent no response headers within {ttfb_sec:.1f}s for {url_label}"
+        )
+    if "error" in box:
+        raise box["error"]
+    return box.get("resp")
+
 
 def _read_upstream_body(
     resp: object,
@@ -936,6 +1006,47 @@ def proxy_playlist(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict
         out = _proxy_playlist_fetch(session, upstream_url)
         _note_live_playlist_serve(session, "fetched", _started, upstream_url)
         return out
+    except UpstreamTtfbTimeout as exc:
+        # The upstream stalled before sending any headers. A live rung a few
+        # seconds old is still playable (the CDN keeps 5-8 target durations), and
+        # a concurrent `_refresh_playlist_async` may also have filled the cache
+        # while this request waited — try both before failing.
+        hit = _playlist_cached(session, upstream_url)
+        if hit is not None:
+            _note_live_playlist_serve(session, "cache_hit_after_ttfb", _started, upstream_url)
+            return (
+                hit,
+                "application/vnd.apple.mpegurl",
+                {"Cache-Control": "no-cache"},
+                200,
+            )
+        stale = _live_stale_rung(session, upstream_url)
+        if stale is not None:
+            _note_live_playlist_serve(session, "stale_rung_after_ttfb", _started, upstream_url)
+            return (
+                stale,
+                "application/vnd.apple.mpegurl",
+                {"Cache-Control": "no-cache"},
+                200,
+            )
+        # Nothing usable to serve: tell the player to retry promptly instead of
+        # leaving it on a request that will time out at its own 10 s budget.
+        try:
+            from services.preview_timing import log_preview_timing
+
+            log_preview_timing(
+                platform=getattr(session, "platform", "") or "",
+                surface="server",
+                event="playlist_ttfb_timeout",
+                server_ms=(time.monotonic() - _started) * 1000.0,
+                session_id=getattr(session, "session_id", "") or "",
+                detail=f"fp={_url_fp(upstream_url)} no_stale_rung",
+            )
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Upstream playlist stalled: {exc}"
+        ) from exc
     finally:
         _inflight_finished(key, event)
 
