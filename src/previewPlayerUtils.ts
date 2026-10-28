@@ -1296,12 +1296,42 @@ export function snapPreviewHeight(cssPx: number): number {
   return 1080;
 }
 
-/** Max stream height that matches the on-screen player box (logical CSS pixels). */
+/**
+ * Max stream height that matches the on-screen player box (logical CSS pixels).
+ *
+ * Measure the element the VIDEO renders into, not the panel that happens to
+ * contain it. Measured 2026-10-28 (tmp/probe-vod-geom.mjs, real Chrome against
+ * the running app, Twitch VOD 2900774070): the app asked the backend for
+ * `prefer_height: 720` while the `<video>` was 636x353 and decoded 640x360, so
+ * hls.js's own `capLevelToPlayerSize` opened the 360p rung. The backend warmed
+ * the 720p playlist the session had asked for, and the player's request for the
+ * 360p playlist was a guaranteed cache miss: same 430 KB, different key.
+ *
+ * Reading the video's own box makes the ask equal the cap, which is what makes
+ * the warm land (media playlist 0-31 ms instead of 500-937 ms when it does).
+ * The panel is still the fallback for the cold case, before any <video> exists.
+ */
 export function measurePlayerHeightCap(element: HTMLElement | null, aspect = 16 / 9): number {
   if (!element) return PREVIEW_MAIN_DEFAULT_HEIGHT;
-  const r = element.getBoundingClientRect();
+  const median = (el: Element | null): HTMLElement | null => {
+    if (!el) return null;
+    const video = (el as HTMLElement).querySelector?.('video');
+    if (video) return (video.parentElement as HTMLElement) || (video as HTMLElement);
+    return el as HTMLElement;
+  };
+  const box = median(element) || element;
+  const r = box.getBoundingClientRect();
   let h = r.height;
-  if (h < 48 && r.width > 0) h = r.width / aspect;
+  if (r.width > 0) {
+    // A video in a 16:9 box can never be TALLER than width/aspect, whatever the
+    // panel says. Measured 2026-10-28 (real Chrome): the panel rect was tall
+    // enough to snap to 720 while the video inside it rendered 636x353 - so the
+    // ask (720) and hls.js's `capLevelToPlayerSize` (360) disagreed and the warm
+    // was for a rung the player never requested.
+    const byWidth = r.width / aspect;
+    if (!(h > 0)) h = byWidth;
+    else h = Math.min(h, byWidth);
+  }
   return snapPreviewHeight(h);
 }
 
