@@ -1,0 +1,185 @@
+"""The warm must hold the rung the PLAYER opens on, not the rung entry_url names.
+
+hls.js 1.6.2 sorts levels by bitrate internally and starts on the LOWEST one
+whatever order the master lists them in. That fact is measured, not assumed:
+`tests/test_master_lowest_first.py` records the 2026-10-14 A/B (extract order
+2.74 s median, reordered 8.23 s) that refuted "the master order sets the start
+level" and reverted the reordering.
+
+The VOD warm targeted `entry_url` - the prefer_height rung (720p60 for a 720p
+request) - while the browser opened the lowest level. So the media playlist the
+player asked for was a guaranteed cache miss even when the bytes were already in
+memory under a different key. Measured 2026-10-28 (runs/TC-20261027-preview-3s.md
+section 54): a seeded 720p60 playlist, and the browser's own request arriving
+with a different fingerprint for a playlist of the same size.
+
+The invariant pinned here: `_prewarm_open_rung_url` answers the LOWEST level, and
+`_prewarm_session` seeds and warms that rung. Each guard has a revert that must
+redden (rung 5).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from services.preview import session as S
+
+
+VOD_VARIANTS = [
+    # the extract's own order: highest first (measured shape, Twitch VOD)
+    {"height": 1080, "width": 1920, "tbr": 7712.952, "url": "https://cdn.example/1080p60/index-dvr.m3u8"},
+    {"height": 720, "width": 1280, "tbr": 3249.846, "url": "https://cdn.example/720p60/index-dvr.m3u8"},
+    {"height": 480, "width": 853, "tbr": 1347.115, "url": "https://cdn.example/480p/index-dvr.m3u8"},
+    {"height": 360, "width": 640, "tbr": 649.229, "url": "https://cdn.example/360p/index-dvr.m3u8"},
+    {"height": 160, "width": 284, "tbr": 249.336, "url": "https://cdn.example/160p/index-dvr.m3u8"},
+]
+
+
+class _Session:
+    session_id = "sess0123456789"
+    platform = "Twitch"
+    is_live = False
+    kind = "hls"
+    custom_master = None
+    master_url = "https://cdn.example/master.m3u8"
+    entry_url = "https://cdn.example/720p60/index-dvr.m3u8"
+    vod_url = "https://www.twitch.tv/videos/1"
+    prefer_height = 720
+    allowed_hosts = set()
+    resource_map: dict = {}
+    variant_entries: list = []
+
+    def __init__(self):
+        self.allowed_hosts = set()
+        self.resource_map = {}
+        self.variant_entries = [(int(f["height"]), f["url"]) for f in VOD_VARIANTS]
+
+    def touch(self, *a, **k):
+        return None
+
+
+def _master_urls(master: str) -> list:
+    return [ln.strip() for ln in master.splitlines() if ln.strip() and not ln.startswith("#")]
+
+
+def _opening_rung(session, master: str) -> str:
+    """The upstream URL index 0 names, via the session's own resource map.
+
+    A synthetic master never shows the rung's URL: each variant line is our own
+    `/resource?id=<sha>` proxy, which is exactly why the prewarm has to resolve
+    it through `resource_map` instead of pattern-matching the text.
+    """
+    first = _master_urls(master)[0]
+    rid = first.rsplit("id=", 1)[-1]
+    return session.resource_map.get(rid, first)
+
+
+# ---------------------------------------------------------------------------
+# the prewarm must seed the rung the player opens on
+# ---------------------------------------------------------------------------
+
+def _warm_fixture(monkeypatch, *, entry_url: str, open_rung: str):
+    """A session whose master opens on `open_rung` while entry_url is another."""
+    sess = _Session()
+    sess.entry_url = entry_url
+    # synthetic master: variant lines are our own resource proxies
+    sess.custom_master = (
+        "#EXTM3U\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=3249846,RESOLUTION=1280x720\n"
+        "/api/preview/hls/sess0123456789/resource?id=aaaaaaaaaaaaaaaa\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=7712952,RESOLUTION=1920x1080\n"
+        "/api/preview/hls/sess0123456789/resource?id=bbbbbbbbbbbbbbbb\n"
+    )
+    sess.resource_map = {"aaaaaaaaaaaaaaaa": open_rung}
+    sess.playlist_cache = {}
+
+    monkeypatch.setattr(S, "get_session", lambda sid: sess)
+    monkeypatch.setattr(
+        S,
+        "_cache_playlist",
+        lambda session, url, body, now: session.playlist_cache.__setitem__(
+            url, (body, now)
+        )
+        or True,
+    )
+    monkeypatch.setattr(S, "_rewrite_playlist", lambda content, session, url: content)
+
+    media = (
+        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n"
+        "#EXTINF:4.0,\nhttps://cdn.example/seg-0.ts\n"
+    )
+    import services.preview.hls as H
+
+    monkeypatch.setattr(
+        H,
+        "_http_get_bytes",
+        lambda session, url: (media.encode(), "application/vnd.apple.mpegurl", {}, 200),
+    )
+    monkeypatch.setattr(H, "proxy_segment", lambda sid, url: None)
+    return sess
+
+
+def test_the_warm_seeds_the_rung_the_player_opens(monkeypatch):
+    """The measurement's shape: entry_url is 720p, the browser opens 160p."""
+    entry = "https://cdn.example/720p60/index-dvr.m3u8"
+    open_rung = "https://cdn.example/160p/index-dvr.m3u8"
+    sess = _warm_fixture(monkeypatch, entry_url=entry, open_rung=open_rung)
+    S._prewarm_session("sess0123456789", 0.0)
+    assert open_rung in sess.playlist_cache, (
+        "the warm seeded entry_url while the browser opened the lowest level - the "
+        "media playlist the player asks for is then a guaranteed miss"
+    )
+
+
+def test_the_warm_still_seeds_entry_url_when_the_master_is_unavailable(monkeypatch):
+    """No variant table and no master text: fall back to entry_url, never nothing."""
+    entry = "https://cdn.example/720p60/index-dvr.m3u8"
+    sess = _warm_fixture(monkeypatch, entry_url=entry, open_rung=entry)
+    sess.variant_entries = []
+    sess.master_text = ""
+    S._prewarm_session("sess0123456789", 0.0)
+    assert entry in sess.playlist_cache
+
+
+def test_the_open_rung_is_the_lowest_level():
+    sess = _Session()
+    assert S._prewarm_open_rung_url(sess) == VOD_VARIANTS[-1]["url"]
+
+
+def test_the_open_rung_skips_a_progressive_variant():
+    """A progressive variant is not a playlist: warming it would buffer a VOD."""
+    sess = _Session()
+    sess.variant_entries = [
+        (160, "https://cdn.example/whole-160.mp4"),
+        (720, "https://cdn.example/720p60/index-dvr.m3u8"),
+    ]
+    assert (
+        S._prewarm_open_rung_url(sess)
+        == "https://cdn.example/720p60/index-dvr.m3u8"
+    )
+
+
+def test_a_session_without_a_variant_table_falls_back_to_the_master_text():
+    """Rehydrated sessions can lose `variant_entries`; the master is the source."""
+    sess = _Session()
+    sess.variant_entries = []
+    sess.master_url = "https://cdn.example/vod/master.m3u8"
+    sess.master_text = (
+        "#EXTM3U\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=7712952,RESOLUTION=1920x1080\n"
+        "1080p60/index-dvr.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=249336,RESOLUTION=284x160\n"
+        "160p/index-dvr.m3u8\n"
+    )
+    assert (
+        S._prewarm_open_rung_url(sess)
+        == "https://cdn.example/vod/160p/index-dvr.m3u8"
+    )
+
+
+def test_a_session_with_nothing_to_read_answers_empty():
+    """An empty answer means "fall back to entry_url", never "warm nothing"."""
+    sess = _Session()
+    sess.variant_entries = []
+    sess.master_text = ""
+    assert S._prewarm_open_rung_url(sess) == ""

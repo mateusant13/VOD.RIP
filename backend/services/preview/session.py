@@ -774,6 +774,7 @@ def _resolve_playlist_uri(uri: str, base: str, playlist_url: str) -> str:
 
 _BANDWIDTH_RE = re.compile(r"BANDWIDTH=(\d+)")
 _RESOLUTION_RE = re.compile(r"RESOLUTION=(\d+)x(\d+)")
+_RESOURCE_ID_RE = re.compile(r"resource\?id=([0-9a-fA-F]{8,32})")
 _MAX_SESSIONS = 20
 class PreviewManager:
     _max_sessions = LRU_SIZE_HARD_LIMIT
@@ -1993,6 +1994,85 @@ def _playlist_cache_touch(session: PreviewSession, url: str) -> None:
         entry = cache.pop(url, None)
         if entry is not None:
             cache[url] = entry
+
+
+def _playlist_url_fp(url: str) -> str:
+    """Fingerprint (8 hex) of a playlist URL and of its query-stripped form.
+
+    Two Twitch VOD URLs can serve byte-identical playlists and still differ — the
+    CDN host or a signed query changes between extracts. The cache is keyed by
+    the whole URL, so a seed written under one form is a permanent miss for the
+    other. `fp`/`fp_nq` is what tells those two cases apart without logging a URL.
+    """
+    parts = urlparse(url or "")
+    base = (url or "").split("?", 1)[0]
+    return (
+        hashlib.sha256((url or "").encode("utf-8")).hexdigest()[:8]
+        + "/"
+        + hashlib.sha256(base.encode("utf-8")).hexdigest()[:8]
+        + "/"
+        + (parts.hostname or "?")[:14]
+        + "/"
+        + (parts.path or "")[-30:]
+    )
+
+
+# WARMING EVERY VARIANT WAS TRIED AND REVERTED (2026-10-28, measured).
+#
+# Idea: the player opens the highest level its size cap allows (a 640x360 popup
+# opens 360p — measured through the real browser, `tmp/probe-vod.mjs`, Twitch VOD
+# 92271708: warm seeded 160p30, browser asked for 360p30, both 429 660 B), so seed
+# every playlist variant and let whichever one the player opens be a cache hit.
+#
+# It broke playback. Six variants x ~5 000 segments registers ~30 000 resource ids
+# in one session, and the very next arm failed with `resource:404` +
+# `preview_failed reason=main:session` (page timeline, 22:26 run). The warm also
+# competes with the segments it is supposed to fetch first. Do not reintroduce it
+# without a bound on resource_map growth AND a browser arm that plays.
+#
+# The real answer is a hint, not a shotgun: the client knows the player height it
+# caps to (`capLevelToPlayerSize`), so it should ask for THAT height and the warm
+# follows `entry_url`.
+
+
+def _prewarm_open_rung_url(session: PreviewSession) -> str:
+    """The rung hls.js will OPEN ON: the LOWEST level, or "" when unknown.
+
+    hls.js 1.6.2 sorts levels by bitrate internally and starts on the lowest one
+    whatever order the master lists them in (measured 2026-10-14, A/B in
+    `tests/test_master_lowest_first.py`: extract order 2.74 s median, reordered
+    8.23 s — reordering moved the warm's target, not the start level). So the
+    rung the player asks for first is the cheapest rung, and that is what the
+    warm must hold.
+
+    Measured 2026-10-28 (§54, Twitch VOD 2912371546): the warm seeded the
+    prefer_height rung (720p60, `entry_url`), the browser opened on the lowest
+    level, and the media playlist it asked for was a guaranteed cache miss -
+    the bytes were in memory under another key. The LIVE warm has always picked
+    `_pick_preview_variant(text, master, 0)` for exactly this reason; the
+    VOD/archive warm warmed `entry_url` and inherited the mismatch.
+    """
+    entries = [
+        (int(height), url)
+        for height, url in (getattr(session, "variant_entries", None) or [])
+        if url and int(height or 0) > 0 and _is_playlist_url(url)
+    ]
+    if entries:
+        entries.sort(key=lambda t: t[0])
+        return entries[0][1]
+    # No variant table (rehydrated or single-variant session): fall back to the
+    # master text when it carries real upstream URLs.
+    master_text = (getattr(session, "master_text", "") or "").strip()
+    if master_text and "#EXT-X-STREAM-INF" in master_text:
+        try:
+            picked = _pick_preview_variant(
+                master_text, getattr(session, "master_url", "") or "", 0
+            )
+        except Exception:  # noqa: BLE001 - a failed pick is "unknown", not fatal
+            picked = ""
+        if picked and _is_playlist_url(picked):
+            return picked
+    return ""
 
 
 def _cache_playlist(
@@ -3977,26 +4057,22 @@ def _build_synthetic_master_playlist(
         ):
             return _build_youtube_synthetic_hls_master(session, variants, audio_fmt)
     lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-INDEPENDENT-SEGMENTS"]
-    # LOWEST QUALITY FIRST.
+    # EXTRACT ORDER — do NOT sort or reorder.
     #
-    # Measured 2026-10-14: the extract returns variants highest-first, so the
-    # master listed 1920x1080 at index 0 and hls.js started on it. The first
-    # segment of every level is one whole WINDOW_HLS_INITIAL_CHUNK_SEC chunk
-    # muxed at that quality, and the browser cannot raise loadedmetadata until
-    # that chunk has fully arrived:
+    # Measured 2026-10-14, A/B over 10 browser reps with one harness:
+    #   highest-first (extract order) -> median 2.74 s, 4/10 <= 3 s
+    #   lowest-first  (reordered)     -> median 8.23 s, 1/10 <= 3 s
+    # hls.js 1.6.2 sorts levels by bitrate internally and starts on the lowest
+    # one regardless of listing order, so reordering does not move the start
+    # level; it moved the WARM's target instead and cost 3x. That experiment was
+    # reverted, and `tests/test_master_lowest_first.py` pins the revert.
     #
-    #   level0 1080p  6,395,936 bps -> first segment  5,779,496 B
-    #   level1  720p  3,418,918 bps -> first segment  2,797,816 B
-    #   level2  480p  1,465,727 bps -> first segment    813,852 B
-    #   level3  360p    744,652 bps -> first segment    723,048 B
-    #   level4  160p    293,328 bps -> first segment    458,720 B
-    #
-    # Traced in a real browser run: video:loadstart -> video:loadedmetadata took
-    # 5.042 s, and the whole remaining path (loadedmetadata -> canplay ->
-    # playing) was 0.066 s. That 5 s is the 1080p chunk arriving.
-    #
-    # Start on the smallest and let ABR climb: a preview is about the first
-    # frame, not about the bitrate of the first two seconds.
+    # 2026-10-28 (§54) tried the same idea from the other side — order the
+    # preferred rung first so the warm's `entry_url` matches the opening level.
+    # It was reverted unmeasured, for the reason above plus one more: the warm
+    # must follow the player (`_prewarm_open_rung_url` = lowest level), not the
+    # other way round. An order change that makes the player open a rung it
+    # would not otherwise choose is a product decision, not a warm fix.
     for fmt in variants:
         height = int(fmt.get("height") or 0)
         if not height:
@@ -6022,7 +6098,13 @@ def _fetch_and_rewrite_playlist_streaming(
             detail=(
                 f"ttfb_ms={(_stage_headers - _stage_t0) * 1000.0:.0f} "
                 f"body_ms={(_stage_done - _stage_headers) * 1000.0:.0f} "
-                f"bytes={len(out)} status={status} url={upstream_url[:60]}"
+                f"bytes={len(out)} status={status} "
+                # fp, not just the first 60 chars: "is this the SAME url the
+                # prewarm seeded?" cannot be answered from a shared prefix, and
+                # byte size does not settle it either (a VOD master and its
+                # picked variant differ by 100 KB+ without differing in kind).
+                f"fp={_playlist_url_fp(upstream_url)} "
+                f"url={upstream_url[:60]}"
             ),
         )
     except Exception:
@@ -6108,15 +6190,87 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
     from services.preview.hls import _http_get_bytes, proxy_segment
     try:
         session = get_session(session_id)
-        if not session or session.custom_master:
+        if not session:
+            return
+        # A synthetic master normally means the entry URL is a multi-GB media
+        # file, and buffering that is exactly what this guard prevents. Twitch
+        # VOD is the case that made the guard too broad: its master is synthetic
+        # too (the variant list is rebuilt), but its entry URL is a real
+        # `index-dvr.m3u8` — so the warm returned immediately and the player paid
+        # the 278-430 KB media playlist itself, 1 090-1 313 ms of the arm.
+        # Measured 2026-10-28 (session 2b435bdb): `preview master_synthetic`
+        # followed by `upstream_playlist bytes=278810 server_ms=1250`, with no
+        # prewarm line at all.
+        if session.custom_master and not _is_playlist_url(session.entry_url):
             return
 
-        raw, _, _, _ = _http_get_bytes(session, session.entry_url)
+        # WHICH rung to warm is not a detail: it must be the rung the player
+        # opens on, or the warm is a cache entry nobody reads. For a synthetic
+        # master that is index 0 (hls.js attaches there), and the builder now
+        # puts the preferred rung first so index 0 == entry_url in practice —
+        # but a master built before this rule, or a platform whose extract
+        # orders differently, still resolves through here rather than warming a
+        # URL the player never asks for.
+        open_rung = _prewarm_open_rung_url(session) or ""
+        warm_url = ""
+        for candidate in (open_rung, session.entry_url or ""):
+            if candidate and _is_playlist_url(candidate):
+                warm_url = candidate
+                break
+        if not warm_url:
+            return
+        if open_rung and open_rung != session.entry_url:
+            logger.info(
+                "prewarm follows the player session=%s rung=%s entry=%s "
+                "(the browser opens the lowest level, not entry_url)",
+                session_id[:8],
+                _playlist_url_fp(open_rung),
+                _playlist_url_fp(session.entry_url or ""),
+            )
+
+        raw, _, _, _ = _http_get_bytes(session, warm_url)
         if not raw:
             return
 
         text = raw.decode("utf-8", errors="replace")
-        inits, segments = _parse_playlist_assets(text, session.entry_url)
+
+        # Seed the player's own media-playlist request from the bytes already in
+        # hand. The LIVE warm has done this since §16 (`_cache_playlist(rung,
+        # _rewrite_playlist(...))`); the VOD/archive warm did not, so a completed
+        # VOD downloaded its whole media playlist here and then threw the bytes
+        # away — the player asked for the same URL seconds later and paid for it
+        # a second time. Measured 2026-10-28 (§48.2, page timeline on the real
+        # route): 429 960 B in 472-1 090 ms, on the arm that must fit in 3 s.
+        # A completed VOD's playlist does not move, and `playlist_ttl_sec` is 30 s
+        # for one (2 s only while it is still growing), so this is safe to keep.
+        try:
+            _seed_body = _rewrite_playlist(text, session, warm_url).encode("utf-8")
+            _seeded = _cache_playlist(session, warm_url, _seed_body, time.time())
+            # One line per warm: "did the seed land, and for WHICH upstream URL" is
+            # the only way to tell a pointless seed (key mismatch with the player's
+            # request) from a useful one. Kaput seeds fail silently by design.
+            logger.info(
+                "prewarm playlist seed session=%s stored=%s fp=%s text_len=%d "
+                "body_bytes=%d url=%s",
+                session_id[:8],
+                _seeded,
+                _playlist_url_fp(warm_url),
+                len(text),
+                len(_seed_body),
+                (warm_url or "")[:90],
+            )
+        except Exception as exc:  # noqa: BLE001 - a failed seed is just a cache miss
+            # Logged at INFO, not DEBUG: a seed that never lands is invisible
+            # otherwise, and an invisible seed reads exactly like a seed that
+            # works. Measured 2026-10-28 - the first version logged at DEBUG and
+            # the run showed "Prewarm done segments=5" with no seed line, which
+            # could not be told apart from "no seed written at all".
+            logger.info(
+                "prewarm playlist seed FAILED session=%s url=%s err=%s: %s",
+                session_id[:8], (warm_url or "")[:80],
+                type(exc).__name__, exc,
+            )
+        inits, segments = _parse_playlist_assets(text, warm_url)
         targets: list[str] = list(dict.fromkeys(inits))
 
         if segments:
