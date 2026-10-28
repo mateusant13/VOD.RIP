@@ -6205,15 +6205,19 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
             return
 
         # WHICH rung to warm is not a detail: it must be the rung the player
-        # opens on, or the warm is a cache entry nobody reads. For a synthetic
-        # master that is index 0 (hls.js attaches there), and the builder now
-        # puts the preferred rung first so index 0 == entry_url in practice —
-        # but a master built before this rule, or a platform whose extract
-        # orders differently, still resolves through here rather than warming a
-        # URL the player never asks for.
+        # opens on, or the warm is a cache entry nobody reads.
+        #
+        # The player opens the LOWEST level `capLevelToPlayerSize` allows, and that
+        # level is chosen from the session's own `prefer_height` — so the answer is
+        # the ENTRY rung whenever the ask was honest about the box. Warming the
+        # lowest level instead was measured wrong on 2026-10-28 (session 4e014277):
+        # ask 360 -> entry `360p30/index-dvr.m3u8`, warm `160p30/index-dvr.m3u8`,
+        # and the player asked for the rung the warm did NOT hold. The lowest rung
+        # only wins when the ask is a cap nobody renders, which is the bug the
+        # client-side height measurement now closes (§54.4/§54.7).
         open_rung = _prewarm_open_rung_url(session) or ""
         warm_url = ""
-        for candidate in (open_rung, session.entry_url or ""):
+        for candidate in (session.entry_url or "", open_rung):
             if candidate and _is_playlist_url(candidate):
                 warm_url = candidate
                 break
@@ -6222,7 +6226,7 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
         if open_rung and open_rung != session.entry_url:
             logger.info(
                 "prewarm follows the player session=%s rung=%s entry=%s "
-                "(the browser opens the lowest level, not entry_url)",
+                "(entry_url wins when the ask matches the box; lowest is the fallback)",
                 session_id[:8],
                 _playlist_url_fp(open_rung),
                 _playlist_url_fp(session.entry_url or ""),

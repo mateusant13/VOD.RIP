@@ -1,4 +1,23 @@
-"""The warm must hold the rung the PLAYER opens on, not the rung entry_url names.
+"""The warm must hold the rung the PLAYER opens on — which is `entry_url`.
+
+SUPERSEDED IN PART, 2026-10-28, by the measurement below. This file used to pin
+"warm the LOWEST level". That was right for the symptom it was written against and
+wrong as a rule, and the difference matters:
+
+  * Session 4e014277, ask `prefer_height: 360`, box 636x353: the server built
+    `entry_url = 360p30/index-dvr.m3u8`, the warm followed "lowest" to
+    `160p30/index-dvr.m3u8`, and the player asked for the 360p rung the warm did
+    NOT hold — a warm cache hit for a playlist nobody requests.
+  * The lowest level only wins when the ask is a cap the box cannot render. That
+    is now closed on the client (§54.7): the create path waits one bounded frame
+    for the panel, so the ask equals the box (measured: `prefer_height: 720`
+    before, `360` after, for a 636x353 box).
+
+So the invariant pinned here is: `entry_url` wins when it is a playlist, and
+`_prewarm_open_rung_url` (the lowest level) is the fallback for a session whose
+entry is a media file. Each guard has a revert that must redden (rung 5).
+
+History kept because it is why the fallback exists —
 
 hls.js 1.6.2 sorts levels by bitrate internally and starts on the LOWEST one
 whatever order the master lists them in. That fact is measured, not assumed:
@@ -119,16 +138,45 @@ def _warm_fixture(monkeypatch, *, entry_url: str, open_rung: str):
     return sess
 
 
-def test_the_warm_seeds_the_rung_the_player_opens(monkeypatch):
-    """The measurement's shape: entry_url is 720p, the browser opens 160p."""
-    entry = "https://cdn.example/720p60/index-dvr.m3u8"
+def test_the_warm_seeds_the_entry_rung_the_player_opens(monkeypatch):
+    """Session 4e014277's shape: ask 360 -> entry 360p, lowest 160p.
+
+    The player opens the entry rung, so warming the lowest one is a hit nobody
+    reads. Reverting this ordering reddens here.
+    """
+    entry = "https://cdn.example/360p/index-dvr.m3u8"
     open_rung = "https://cdn.example/160p/index-dvr.m3u8"
     sess = _warm_fixture(monkeypatch, entry_url=entry, open_rung=open_rung)
     S._prewarm_session("sess0123456789", 0.0)
-    assert open_rung in sess.playlist_cache, (
-        "the warm seeded entry_url while the browser opened the lowest level - the "
+    assert entry in sess.playlist_cache, (
+        "the warm seeded the lowest level while the player opens entry_url - the "
         "media playlist the player asks for is then a guaranteed miss"
     )
+    assert open_rung not in sess.playlist_cache
+
+
+def test_a_synthetic_master_with_a_media_entry_warms_nothing(monkeypatch):
+    """The guard that precedes the rung choice: a media-file entry is never fetched.
+
+    So the "lowest level" fallback below it is defence, not a path the product
+    takes — a synthetic master whose entry is a playlist is the Twitch VOD case and
+    is warmed; one whose entry is a media file is refused outright.
+    """
+    entry = "https://cdn.example/720p60/index-dvr.mp4"
+    open_rung = "https://cdn.example/160p/index-dvr.m3u8"
+    sess = _warm_fixture(monkeypatch, entry_url=entry, open_rung=open_rung)
+    fetched: list[str] = []
+    MEDIA = b"#EXTM3U"
+    import services.preview.hls as H
+
+    monkeypatch.setattr(
+        H,
+        "_http_get_bytes",
+        lambda session, url: (fetched.append(url) or MEDIA, "", {}, 200),
+    )
+    S._prewarm_session("sess0123456789", 0.0)
+    assert fetched == [], "a multi-GB media entry was buffered by the warm"
+    assert sess.playlist_cache == {}
 
 
 def test_the_warm_still_seeds_entry_url_when_the_master_is_unavailable(monkeypatch):

@@ -83,6 +83,7 @@ import {
   applyVideoLocalSeek,
   reloadWindowHlsAtPosition,
   shieldPreviewBuffering,
+  awaitPlayerBox,
   createPreviewSessionWithRetry,
   pinHlsToLowestLevel,
   waitForPreviewMuxReady,
@@ -2017,10 +2018,16 @@ export default function App() {
         // on it. The old session TTLs out anyway if the delete is slow.
         void apiDelete(`/api/preview/session/${oldSid}`).catch(() => {});
       }
-      const playerCap = measurePlayerHeightCap(
-        previewContainerRef.current ?? previewPanelRef.current,
-        previewVideoAspectRef.current,
+      // COLD opens measure before React commits the panel, so both refs are null
+      // and the cap fell back to 720 while the player rendered into a 636x353 box
+      // - the ask stopped matching the tier hls.js opens, so the backend warmed a
+      // rung the player never requested (measured 2026-10-28: 430 KB / ~0.5 s on
+      // every cold preview). One bounded frame makes the ask equal the cap.
+      const capHost = await awaitPlayerBox(
+        () => previewContainerRef.current ?? previewPanelRef.current,
+        { timeoutMs: 80 },
       );
+      const playerCap = measurePlayerHeightCap(capHost, previewVideoAspectRef.current);
       const previewPreferHeight = initialPreviewPreferHeight(clipPreview, playerCap, {
         youtube: youtubePreview,
         variantHeights: videoInfo?.qualities

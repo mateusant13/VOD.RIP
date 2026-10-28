@@ -1309,10 +1309,29 @@ export function snapPreviewHeight(cssPx: number): number {
  *
  * Reading the video's own box makes the ask equal the cap, which is what makes
  * the warm land (media playlist 0-31 ms instead of 500-937 ms when it does).
- * The panel is still the fallback for the cold case, before any <video> exists.
  */
+/**
+ * The last cap that was measured from a real player box.
+ *
+ * The COLD create path runs before the preview panel exists, so both refs are
+ * null there and the old code answered the 720 default — measured 2026-10-28
+ * (`tmp/probe-vod-geom.mjs` + a one-shot `__capDbg` inside this function): the
+ * create POST asked `prefer_height: 720` while the very same page then attached a
+ * player whose box was 636x353 and whose `<video>` decoded 640x360. hls.js opens
+ * the 360p rung, so the backend warmed a 720p rung the player never asked for and
+ * the media playlist was a guaranteed miss (505 ms, 430 KB).
+ *
+ * Remembering the measured cap turns every preview after the first into an ask
+ * that matches the box. The first preview of a process still asks the default —
+ * unavoidable without a layout to measure — so this narrows the miss, it does not
+ * eliminate it.
+ */
+let lastMeasuredPreviewCap = 0;
+
 export function measurePlayerHeightCap(element: HTMLElement | null, aspect = 16 / 9): number {
-  if (!element) return PREVIEW_MAIN_DEFAULT_HEIGHT;
+  if (!element) {
+    return lastMeasuredPreviewCap || PREVIEW_MAIN_DEFAULT_HEIGHT;
+  }
   const median = (el: Element | null): HTMLElement | null => {
     if (!el) return null;
     const video = (el as HTMLElement).querySelector?.('video');
@@ -1332,7 +1351,47 @@ export function measurePlayerHeightCap(element: HTMLElement | null, aspect = 16 
     if (!(h > 0)) h = byWidth;
     else h = Math.min(h, byWidth);
   }
-  return snapPreviewHeight(h);
+  const cap = snapPreviewHeight(h);
+  lastMeasuredPreviewCap = cap;
+  return cap;
+}
+
+/**
+ * Wait (bounded) for the element that will host the player to exist.
+ *
+ * The preview panel mounts on the same click that creates the session, so a COLD
+ * open measures BEFORE React has committed the panel: both refs are null, the cap
+ * falls back to the 720 default, and the ask stops matching what hls.js will
+ * actually open (`capLevelToPlayerSize` picks the box's tier). Measured
+ * 2026-10-28: ask 720 vs box 636x353 -> the player opened the 360p rung while the
+ * backend had warmed another one, and the media playlist cost 430 KB / ~0.5 s on
+ * every cold preview. One frame of waiting is ~16 ms and buys that back.
+ *
+ * Bounded on purpose: if the panel never appears we must not delay the request,
+ * so a caller gets `null` back after `timeoutMs` and keeps its default.
+ */
+export async function awaitPlayerBox(
+  getBox: () => HTMLElement | null,
+  {
+    timeoutMs = 80,
+    now = () => performance.now(),
+    nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+  }: { timeoutMs?: number; now?: () => number; nextFrame?: () => Promise<void> } = {},
+): Promise<HTMLElement | null> {
+  const existing = getBox();
+  if (existing) return existing;
+  const started = now();
+  for (;;) {
+    await nextFrame();
+    const box = getBox();
+    if (box) return box;
+    if (now() - started >= timeoutMs) return null;
+  }
+}
+
+/** Test seam: the remembered cap is process state, so tests must reset it. */
+export function __resetMeasuredPreviewCap(value = 0): void {
+  lastMeasuredPreviewCap = value;
 }
 
 export type PreviewPreferHeightOpts = {

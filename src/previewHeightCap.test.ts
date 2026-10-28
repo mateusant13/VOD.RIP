@@ -10,7 +10,12 @@
  * 0-31 ms instead of 500-937 ms.
  */
 import { describe, expect, it } from 'vitest';
-import { measurePlayerHeightCap, snapPreviewHeight } from './previewPlayerUtils';
+import {
+  __resetMeasuredPreviewCap,
+  awaitPlayerBox,
+  measurePlayerHeightCap,
+  snapPreviewHeight,
+} from './previewPlayerUtils';
 
 type Box = { height: number; width: number };
 
@@ -61,5 +66,61 @@ describe('measurePlayerHeightCap: aspect bound', () => {
   it('a wide short box still reports what it can show', () => {
     const el = fakeEl({ width: 1280, height: 300 });
     expect(measurePlayerHeightCap(el)).toBe(snapPreviewHeight(300));
+  });
+});
+
+describe('measurePlayerHeightCap: cold create has no element', () => {
+  it('reuses the last measured cap instead of asking the 720 default', () => {
+    __resetMeasuredPreviewCap();
+    // cold: no element at all, nothing measured yet -> the default is all we have
+    expect(measurePlayerHeightCap(null)).toBe(720);
+    // a real box was measured meanwhile (the player attached at 636x353)
+    expect(measurePlayerHeightCap(fakeEl({ width: 636, height: 353 }))).toBe(360);
+    // next cold create: ask for the box we already know, not 720
+    expect(measurePlayerHeightCap(null)).toBe(360);
+  });
+
+  it('the remembered cap never overrides a live measurement', () => {
+    __resetMeasuredPreviewCap();
+    measurePlayerHeightCap(fakeEl({ width: 636, height: 353 }));
+    expect(measurePlayerHeightCap(fakeEl({ width: 1920, height: 1080 }))).toBe(1080);
+  });
+
+  it('reset seam restores the default', () => {
+    __resetMeasuredPreviewCap();
+    expect(measurePlayerHeightCap(null)).toBe(720);
+  });
+});
+
+describe('awaitPlayerBox', () => {
+  it('answers an already-mounted box without waiting a frame', async () => {
+    const box = fakeEl({ width: 636, height: 353 });
+    let frames = 0;
+    const got = await awaitPlayerBox(() => box, { nextFrame: async () => { frames += 1; } });
+    expect(got).toBe(box);
+    expect(frames).toBe(0);
+  });
+
+  it('waits for the panel React commits after the click', async () => {
+    let mounted: HTMLElement | null = null;
+    let frames = 0;
+    const got = await awaitPlayerBox(() => mounted, {
+      nextFrame: async () => { frames += 1; if (frames === 2) mounted = fakeEl({ width: 636, height: 353 }); },
+    });
+    expect(got).not.toBeNull();
+    expect(frames).toBe(2);
+  });
+
+  it('gives up after the timeout instead of stalling the request', async () => {
+    let clock = 0;
+    let frames = 0;
+    const got = await awaitPlayerBox(() => null, {
+      timeoutMs: 80,
+      now: () => clock,
+      nextFrame: async () => { frames += 1; clock += 40; },
+    });
+    expect(got).toBeNull();
+    expect(frames).toBeLessThanOrEqual(3);   // 40, 80 => stops at the bound
+    expect(clock).toBeGreaterThanOrEqual(80);
   });
 });
