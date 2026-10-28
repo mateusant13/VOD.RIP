@@ -749,7 +749,27 @@ async def health():
         "loop_beat_age_s": (
             None if (self_age := _loop_beat.age()) is None else round(self_age, 3)
         ),
+        # §56.1's body-sid audit population (services.preview.hls). A zero only
+        # means something with its denominator, and a log line every 200 serves is
+        # not an answer a person can read on demand: these two counters turn
+        # "did a playlist body ever carry another session's id?" into one request.
+        # `playlist_audits` = playlist bodies audited since process start,
+        # `playlist_foreign_audits` = of those, how many named a foreign session.
+        **_playlist_audit_counters(),
     }
+
+
+def _playlist_audit_counters() -> dict:
+    """Read the preview body-sid audit counters without importing heavy modules."""
+    try:
+        from services.preview import hls as _hls
+
+        return {
+            "playlist_audits": int(getattr(_hls, "_PLAYLIST_AUDITS", 0) or 0),
+            "playlist_foreign_audits": int(getattr(_hls, "_PLAYLIST_FOREIGN_AUDITS", 0) or 0),
+        }
+    except Exception:  # noqa: BLE001 - health must never fail on a diagnostic
+        return {}
 
 
 @router.get("/api/app/version")
