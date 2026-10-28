@@ -3,6 +3,7 @@ import { ApiError, apiPost } from './hooks/useApiClient';
 import { detectUrlPlatform, isClipUrl } from './channelUtils';
 import type { PreviewSessionResponse, PreviewSessionStatusResponse } from './types';
 import { beginPreviewPriorityWindow } from './lib/backgroundBudget';
+import { directApiUrl } from './lib/directApi';
 
 /** Warm response cache — skip recently-warmed URLs to avoid redundant POSTs. */
 const _warmCache = new Map<string, number>();
@@ -174,6 +175,43 @@ export function warmYoutubePreview(url: string, delayMs = 0): void {
 
   if (delayMs <= 0) run();
   else _warmTimers.set(trimmed, window.setTimeout(run, delayMs));
+}
+
+/**
+ * Hover warm for a Twitch VOD's resolve.
+ *
+ * A YouTube row warms InnerTube and a live tile warms its own session, but a
+ * Twitch VOD row used to warm nothing — so the click paid the whole GQL resolve
+ * (measured 409-1 069 ms in `POST /api/preview/session`, §48.2) before it could
+ * ask for a playlist. Short delay so a mouse swept across a grid does not fire,
+ * and the backend coalesces repeats inside its 90 s window.
+ */
+const _warmVodInflight = new Set<string>();
+const _warmVodTimers = new Map<string, number>();
+
+export function warmTwitchVodPreview(url: string, delayMs = 90): void {
+  const trimmed = url.trim();
+  if (!trimmed || isClipUrl(trimmed)) return;
+  const platform = detectUrlPlatform(trimmed);
+  if (platform !== 'twitch' && platform !== 'kick') return;
+  if (_warmVodInflight.has(trimmed)) return;
+  const existing = _warmVodTimers.get(trimmed);
+  if (existing != null) window.clearTimeout(existing);
+
+  const run = () => {
+    _warmVodTimers.delete(trimmed);
+    if (_warmVodInflight.has(trimmed)) return;
+    _warmVodInflight.add(trimmed);
+    void apiPost<{ warmed?: boolean }>('/api/preview/warm/vod', {
+      url: trimmed,
+      platform,
+    })
+      .catch(() => {})
+      .finally(() => { _warmVodInflight.delete(trimmed); });
+  };
+
+  if (delayMs <= 0) run();
+  else _warmVodTimers.set(trimmed, window.setTimeout(run, delayMs));
 }
 
 /**
@@ -385,7 +423,10 @@ export function resolvePreviewPlayback(
   session: { playback_url?: string; master_url: string; kind?: string },
 ): { url: string; kind: 'hls' | 'progressive' } {
   const progressive = isClipPreviewUrl(pageUrl) || session.kind === 'progressive';
-  const url = session.playback_url || session.master_url;
+  // Single funnel for App, ChannelExplorePopup, TwitchClipPopup and the preview
+  // utils: in dev this sends the master (and therefore every variant/segment
+  // resolved against it) straight to the API instead of through the Vite proxy.
+  const url = directApiUrl(session.playback_url || session.master_url);
   return { url, kind: progressive ? 'progressive' : 'hls' };
 }
 

@@ -70,6 +70,7 @@ import {
   warmYoutubePreview,
   warmYoutubePreviewBatch,
   warmYoutubePreviewFull,
+  warmTwitchVodPreview,
   cancelWarmYoutubePreviewFull,
   bindYoutubeChannelScrollWarm,
   clampPreviewTimeToVodTrim,
@@ -8214,6 +8215,11 @@ export default function App() {
                                     // sweeping the list. Cache hit makes the next
                                     // click ~instant from local MP4.
                                     warmYoutubePreviewFull(fullUrl, 1000);
+                                  } else if (!isClipItem && v.platform !== 'youtube') {
+                                    // Twitch/Kick had NO hover warm at all: the click
+                                    // paid the whole resolve before asking for a
+                                    // playlist (409-1 069 ms in POST /api/preview/session).
+                                    warmTwitchVodPreview(fullUrl);
                                   }
                                 }}
                                 onMouseLeave={() => {
@@ -8314,6 +8320,8 @@ export default function App() {
                                     if (v.platform === 'youtube' && !isClipItem) {
                                       warmYoutubePreview(fullUrl);
                                       warmYoutubePreviewFull(fullUrl, 1000);
+                                    } else if (!isClipItem && v.platform !== 'youtube') {
+                                      warmTwitchVodPreview(fullUrl);
                                     }
                                   }}
                                   onClick={(e) => {

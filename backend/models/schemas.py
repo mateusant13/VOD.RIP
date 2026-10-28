@@ -326,6 +326,18 @@ class PreviewBatchWarmRequest(BaseModel):
     prefer_height: int = 360
 
 
+class PreviewVodWarmRequest(BaseModel):
+    """Hover warm for a non-YouTube VOD (Twitch/Kick).
+
+    Only the *resolve* is warmed: the playback URL a click needs before it can
+    ask for a single playlist. Session creation and segment prefetch are
+    deliberately not done here — those own the box the moment a preview opens.
+    """
+
+    url: str
+    platform: str = ""
+
+
 class PreviewSessionCreateRequest(BaseModel):
     url: str
     crop_start: float = 0.0

@@ -16,7 +16,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
-from models.schemas import LivePreviewRequest, LiveRotateRequest, PreviewQualityUpdateRequest, PreviewSeekRequest, PreviewSessionCreateRequest, PreviewSessionResponse, PreviewSessionStatusResponse, PreviewTimingRequest, PreviewWarmRequest, PreviewBatchWarmRequest
+from models.schemas import LivePreviewRequest, LiveRotateRequest, PreviewQualityUpdateRequest, PreviewSeekRequest, PreviewSessionCreateRequest, PreviewSessionResponse, PreviewSessionStatusResponse, PreviewTimingRequest, PreviewWarmRequest, PreviewBatchWarmRequest, PreviewVodWarmRequest
 
 from deps import (
     INFO_EXECUTOR,
@@ -479,6 +479,59 @@ def _warm_coalesce(urls: list[str]) -> tuple[list[str], int]:
                 if (now - ts) >= _WARM_REPEAT_WINDOW_SEC:
                     _warm_recent.pop(k, None)
     return kept, dropped
+
+
+@router.post("/api/preview/warm/vod")
+async def preview_warm_vod(req: PreviewVodWarmRequest):
+    """Fire-and-forget hover warm for a Twitch (or Kick) VOD.
+
+    Why this exists: hover on a YouTube row warms InnerTube in both the grid and
+    the row's Preview button, and a live tile warms its own session — but a
+    Twitch/Kick VOD row warmed **nothing**. The click therefore paid the whole
+    resolve before it could ask for a playlist, and the arm measured 3.5-5.9 s
+    (runs/TC-20261027-preview-3s.md §48.2: POST session 409-1 069 ms before any
+    bytes of media).
+
+    Scope, deliberately: only the *resolve* is warmed (`_VOD_PLAYBACK_CACHE`,
+    120 s TTL). No session is created and no segment is fetched — those own the
+    box the moment a preview opens, and a hover is not a click.
+
+    Coalesced through the same window as the YouTube batch warm so a mouse swept
+    across a grid cannot become a GQL storm.
+    """
+    url = (req.url or "").strip()
+    if not url:
+        return {"warmed": False, "reason": "empty"}
+    platform = (req.platform or "").strip().lower()
+    if not platform:
+        try:
+            from services.ytdlp_service import detect_platform
+
+            platform = (detect_platform(url) or "").lower()
+        except Exception:
+            platform = ""
+    if platform not in ("twitch", "kick"):
+        return {"warmed": False, "reason": f"unsupported_platform:{platform or '?'}"}
+    if platform == "kick":
+        # Kick previews resolve through the capture path, which is not a cheap
+        # GQL call and has its own gate; hovering must not trigger it.
+        return {"warmed": False, "reason": "kick_uses_capture_path"}
+
+    kept, _dropped = _warm_coalesce([url])
+    if not kept:
+        return {"warmed": True, "coalesced": True}
+
+    def _resolve() -> None:
+        try:
+            from services.twitch_gql_service import get_vod_playback_sync
+
+            get_vod_playback_sync(url, origin="auto")
+            logger.info("vod hover warm: resolved %s", url[:80])
+        except Exception as exc:  # noqa: BLE001 - a warm must never raise
+            logger.info("vod hover warm: failed %s (%s)", url[:80], exc)
+
+    threading.Thread(target=_resolve, name="vod-hover-warm", daemon=True).start()
+    return {"warmed": True, "queued": True}
 
 
 @router.post("/api/preview/warm/batch")
