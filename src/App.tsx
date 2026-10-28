@@ -2718,7 +2718,19 @@ export default function App() {
         maxBufferLength: dashSegTimeline ? 60 : 3,
         maxMaxBufferLength: dashSegTimeline ? 180 : 6,
         startFragPrefetch: true,
-        capLevelToPlayerSize: !youtubePreview,
+        // Deliberately OFF, with our own ceiling in `autoLevelCapping` instead.
+        //
+        // hls.js caps by the player's CLIENT height, so a 353 px box forbids the
+        // 360p rung (360 > 353) and drops straight to 160p. Measured 2026-10-28
+        // (tmp/probe-vod.mjs, real Chrome, box 636x353 the whole time): reps
+        // reported `played=284x160` — the ENCODED size, not the layout, which is
+        // why it looked like a CSS bug and was not one. The panel's own height
+        // lands 4-8 px short of the rung it was snapped to, so the player paid a
+        // quarter of the resolution for a rounding difference.
+        // `measurePlayerHeightCap` already snaps with a 48 px tolerance (353 ->
+        // 360), so its answer is the honest ceiling; `syncPreviewLevels` pushes
+        // that to `autoLevelCapping`.
+        capLevelToPlayerSize: false,
         fragLoadingTimeOut: dashSegTimeline ? 90000 : 20000,
         manifestLoadingTimeOut: 10000,
         testBandwidth: false,
@@ -2822,6 +2834,10 @@ export default function App() {
           const hlsIndex = mapped[defaultIndex]?.index ?? defaultIndex;
           if (hls.levels.length > 0 && hlsIndex >= 0 && hlsIndex < hls.levels.length) {
             hls.loadLevel = hlsIndex;
+            // The ceiling hls.js's own ABR must respect. `loadLevel` alone is a
+            // one-shot pick: the next bandwidth sample can move below it, and with
+            // `capLevelToPlayerSize` off nothing else bounds the top.
+            hls.autoLevelCapping = hlsIndex;
           }
           syncPreviewHlsLevels(mapped, defaultIndex);
           const picked = mapped[defaultIndex];
