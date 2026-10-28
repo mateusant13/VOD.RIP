@@ -1298,6 +1298,67 @@ async def _preview_master_response(
     )
 
 
+_PLAYLIST_GZIP_MIN_BYTES = 1024
+
+
+def _playlist_response(
+    request: Request,
+    data,
+    ctype: Optional[str],
+    status: int,
+    extra_headers: Optional[dict],
+) -> Response:
+    """Answer a proxied media playlist, gzipped when it is worth it.
+
+    A 12-hour Twitch VOD's media playlist is ~430 KB of text listing 3 329
+    segments, and the browser downloads and parses ALL of it before it can ask
+    for the first fragment — measured 2026-10-28 on the vod arm: the playlist
+    resource took 472–1 090 ms of the 3 485–5 937 ms to first frame, second only
+    to the 917 KB first segment. Playlists are `#EXTM3U` text, so gzip takes it
+    to ~1/20th of the bytes with no protocol change: hls.js uses XHR, and the
+    browser decompresses `Content-Encoding: gzip` transparently.
+
+    Deliberately narrow, because this route also carries video fragments:
+    only text that actually starts with `#EXTM3U`, only at or above
+    `_PLAYLIST_GZIP_MIN_BYTES` (live rungs are ~4 KB and not worth the CPU), and
+    only when the client advertised gzip. Everything else is returned verbatim
+    through the same headers as before.
+    """
+    import gzip as _gzip
+
+    headers = dict(extra_headers or {})
+    accepts = "gzip" in (request.headers.get("accept-encoding") or "").lower()
+    raw = data if isinstance(data, (bytes, bytearray)) else None
+    if (
+        accepts
+        and raw is not None
+        and len(raw) >= _PLAYLIST_GZIP_MIN_BYTES
+        and raw.lstrip()[:7] == b"#EXTM3U"
+    ):
+        packed = _gzip.compress(bytes(raw), 6)
+        if len(packed) < len(raw):
+            # Content-Length must describe the ENCODED body; FastAPI sets it from
+            # `content`, so drop any upstream copy before handing it the packed
+            # bytes (a stale length makes the browser truncate the playlist).
+            for stale in ("content-length", "content-encoding"):
+                for key in [k for k in headers if k.lower() == stale]:
+                    headers.pop(key, None)
+            headers["Content-Encoding"] = "gzip"
+            headers["Vary"] = "Accept-Encoding"
+            return Response(
+                content=packed,
+                media_type=ctype or "application/vnd.apple.mpegurl",
+                status_code=status,
+                headers=headers,
+            )
+    return Response(
+        content=data,
+        media_type=ctype or "application/vnd.apple.mpegurl",
+        status_code=status,
+        headers=headers,
+    )
+
+
 @router.get("/api/preview/hls/{session_id}/master.m3u8")
 async def preview_hls_master(session_id: str, request: Request):
     # The player pulling the manifest IS the person watching. Marking it makes
@@ -1405,7 +1466,9 @@ async def preview_hls_resource(session_id: str, request: Request, id: Optional[s
                 PREVIEW_STREAM_EXECUTOR,
                 lambda: proxy_playlist(session_id, upstream),
             )
-            return Response(content=data, media_type=ctype, status_code=status, headers=extra_headers)
+            return _playlist_response(
+                request, data, ctype, status, extra_headers,
+            )
         if _is_rangeable_cdn_media(upstream):
             generate, ctype, extra_headers, status, cleanup = await loop.run_in_executor(
                 PREVIEW_STREAM_EXECUTOR,
