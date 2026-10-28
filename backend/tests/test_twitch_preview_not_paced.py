@@ -50,7 +50,10 @@ def test_get_vod_playback_sync_passes_the_origin_to_gql(monkeypatch):
 
     seen: list[str] = []
 
-    def _fake_persisted(operation_name, sha256_hash, variables, *, source="auto"):
+    def _fake_persisted(operation_name, sha256_hash, variables, *, source="auto", **_kw):
+        # `**_kw`: the real seam also carries the caller's own `timeout` budget
+        # (`_GQL_PLAYBACK_TOKEN_TIMEOUT_SEC`), and a fake that refuses it would
+        # test its own signature instead of the origin threading.
         seen.append(source)
         return {
             "videoPlaybackAccessToken": {"signature": "sig", "value": "tok"},
@@ -74,7 +77,10 @@ def test_get_vod_playback_sync_defaults_to_auto(monkeypatch):
 
     seen: list[str] = []
 
-    def _fake_persisted(operation_name, sha256_hash, variables, *, source="auto"):
+    def _fake_persisted(operation_name, sha256_hash, variables, *, source="auto", **_kw):
+        # `**_kw`: the real seam also carries the caller's own `timeout` budget
+        # (`_GQL_PLAYBACK_TOKEN_TIMEOUT_SEC`), and a fake that refuses it would
+        # test its own signature instead of the origin threading.
         seen.append(source)
         return {"videoPlaybackAccessToken": {"signature": "s", "value": "t"}}
 

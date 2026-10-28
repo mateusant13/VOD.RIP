@@ -54,6 +54,31 @@ bandwidth — probes are cheap enough.)
 '''
 TWITCH_GQL_URL = "https://gql.twitch.tv/gql"
 
+# The playback-token query sits on the COLD VOD click path, ahead of everything
+# else, and it had no budget of its own: `_gql_persisted` opens with timeout=20,
+# so one stalled token call could own 20 s of a 3 s preview budget — and because
+# the call was UNGUARDED inside `_resolve_vod_playback_uncached`, a stall did not
+# even fall through to the cloudfront bypass, it failed the whole resolve.
+#
+# Measured 2026-10-28 (`vod resolve phases`, 12 cold resolves): a healthy split is
+# `gql_ms` 312-547 against `usher_ms` 250-594, so the token is a THIRD of the
+# resolve; one resolve read `gql_ms=3234 total_ms=3484` — the token alone was the
+# entire preview budget, with six variants ready the moment it answered.
+# 4.0 s matches `_UPSTREAM_PLAYLIST_TTFB_SEC` in the preview proxy: past that a
+# preview misses its budget anyway, and the bypass is a fair second try rather
+# than a 20 s wait.
+_GQL_PLAYBACK_TOKEN_TIMEOUT_SEC = 4.0
+
+# The bypass asks a DIFFERENT query (`_get_vod_meta_sync` -> `_gql_request`), and
+# that one had no budget either: `_gql_request` opened with `timeout=20`. Measured
+# 2026-10-28 by forcing the token budget to 50 ms on the running app: the guard
+# fired exactly as designed ("playback token failed ... trying the cloudfront
+# bypass") and then the BYPASS hung for the next 30 s, its metadata call waiting on
+# the same degraded GQL. A fallback that can cost six times the budget is not a
+# fallback. The probe pass that follows is already parallel (<=8 workers, 10 s
+# each), so with this bound the whole failing path is <= ~14 s instead of ~30 s.
+_GQL_VOD_META_TIMEOUT_SEC = 4.0
+
 # ONE opener for every outbound call in this module (GQL, Usher, cloudfront).
 #
 # Measured 2026-10-13 with py-spy against a silent API process. The MainThread was
@@ -450,6 +475,7 @@ def _get_vod_meta_sync(
         VOD_META_QUERY,
         {"id": vod_id},
         source=source,
+        timeout=_GQL_VOD_META_TIMEOUT_SEC,
     )
     video = (data or {}).get("video") or {}
     if not video.get("seekPreviewsURL"):
@@ -704,19 +730,39 @@ def _resolve_vod_playback_uncached(
     _t0 = time.monotonic()
     _t_gql = None
     _t_usher = None
-    data = _gql_persisted(
-        "PlaybackAccessToken",
-        VOD_PLAYBACK_TOKEN_HASH,
-        {
-            "isLive": False,
-            "login": "",
-            "isVod": True,
-            "vodID": vid,
-            "playerType": "embed",
-            "platform": "site",
-        },
-        source=origin,
-    )
+    _gql_error = None
+    try:
+        data = _gql_persisted(
+            "PlaybackAccessToken",
+            VOD_PLAYBACK_TOKEN_HASH,
+            {
+                "isLive": False,
+                "login": "",
+                "isVod": True,
+                "vodID": vid,
+                "playerType": "embed",
+                "platform": "site",
+            },
+            source=origin,
+            timeout=_GQL_PLAYBACK_TOKEN_TIMEOUT_SEC,
+        )
+    # Narrowed on purpose: `_gql_persisted` reports every TRANSPORT failure as
+    # RuntimeError (HTTP 4xx/5xx, URLError/timeout) and a socket timeout raised
+    # mid-body arrives as OSError. A TypeError or AttributeError here would be a
+    # programming error in the caller, and swallowing it would hide the bug behind
+    # a slower path - the two `test_twitch_preview_not_paced` fakes proved that by
+    # going green-to-JSONDecodeError instead of failing at the call.
+    except (RuntimeError, OSError) as exc:
+        # A token that stalls or errors is NOT the VOD's verdict: the cloudfront
+        # bypass asks a different query and can still serve the same video. Before
+        # this, the exception propagated out of the resolve, so the click failed
+        # with no attempt at the path that works (measured shape: gql_ms=3234).
+        _gql_error = f"{type(exc).__name__}: {exc}"[:180]
+        logger.info(
+            "vod resolve: playback token failed vid=%s (%s) - trying the cloudfront bypass",
+            vid, _gql_error,
+        )
+        data = {}
     _t_gql = time.monotonic() - _t0
     token_node = data.get("videoPlaybackAccessToken") or data.get("playbackAccessToken") or {}
     sig = token_node.get("signature")
@@ -769,9 +815,10 @@ def _resolve_vod_playback_uncached(
     _t_total = time.monotonic() - _t0
     logger.info(
         "vod resolve phases vid=%s path=cloudfront variants=%d gql_ms=%.0f "
-        "cf_ms=%.0f total_ms=%.0f",
+        "cf_ms=%.0f total_ms=%.0f gql_error=%s",
         vid, len(cf_variants), (_t_gql or 0.0) * 1000.0,
         (_t_total - (_t_gql or 0.0)) * 1000.0, _t_total * 1000.0,
+        _gql_error or "-",
     )
     return cf_variants[0]["url"], cf_headers, cf_variants
 
@@ -919,7 +966,11 @@ def _note_gql_rate_limit(body: Any, kind: str, source: str) -> None:
 
 
 def _gql_request(
-    query: str, variables: Dict[str, Any], *, source: str = "auto"
+    query: str,
+    variables: Dict[str, Any],
+    *,
+    source: str = "auto",
+    timeout: float = 20.0,
 ) -> Dict[str, Any]:
     payload = json.dumps({"query": query, "variables": variables}).encode("utf-8")
     req = urllib.request.Request(
@@ -934,7 +985,7 @@ def _gql_request(
         # GQL request (see services.rl_counter). No DB write, no
         # archive_db import, no lock beyond that counter's own.
         with rl_counter.request_scope("twitch"):
-            with _GQL_OPENER.open(req, timeout=20) as resp:
+            with _GQL_OPENER.open(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")[:200]
@@ -958,6 +1009,7 @@ def _gql_persisted(
     variables: Dict[str, Any],
     *,
     source: str = "auto",
+    timeout: float = 20.0,
 ) -> Dict[str, Any]:
     payload = json.dumps({
         "operationName": operation_name,
@@ -979,7 +1031,7 @@ def _gql_persisted(
         # and is therefore counted twice - which is correct, the platform
         # saw two requests.
         with rl_counter.request_scope("twitch"):
-            with _GQL_OPENER.open(req, timeout=20) as resp:
+            with _GQL_OPENER.open(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")[:200]
