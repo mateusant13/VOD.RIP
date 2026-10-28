@@ -813,6 +813,18 @@ try {
         if (r.method() === 'POST' && r.url().includes('/api/preview/session')) sessionPosts.push(Date.now());
       });
       const channelRowLocator = page.locator('[data-channel-row="true"]').nth(pickIdx);
+      // A real user's pointer ENTERS the row before anything is clicked, and the
+      // row's hover handler is what starts the VOD resolve (`ChannelRow`
+      // onMouseEnter -> warmChannelRowVod). The arm used to jump straight to a
+      // synthetic click, so the resolve only began at the click that was being
+      // measured: measured 2026-10-28, `POST /api/preview/warm/vod` at
+      // 01:03:25.315 and the click's `POST /api/preview/session` at 01:03:26.097 -
+      // 782 ms later, while the same resolve takes 625-3 000 ms, so the click
+      // always joined a warm it had just started. Hovering first is not a favour to
+      // the product; it is the user path this arm claims to measure.
+      const VOD_HOVER_MS = Number(process.env.VODRIP_VOD_HOVER_MS || 350);
+      await channelRowLocator.hover({ timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(VOD_HOVER_MS);
       await channelRowLocator.locator('[role="button"]').first().click().catch(() => {});
       const ready = await page
         .waitForFunction(
