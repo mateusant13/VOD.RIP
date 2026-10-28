@@ -1037,23 +1037,23 @@ async def test_backfill_route_statuses_and_dedupe(monkeypatch):
 
     monkeypatch.setattr("services.archive_twitch.backfill_chat", fake_backfill)
     try:
-        resp = await archive_chat_backfill(platform="twitch", video_id="123456")
+        resp = archive_chat_backfill(platform="twitch", video_id="123456")
         assert resp == {"ok": True, "status": "queued"}
         # in-flight dedupe: second kick reports running, no new task
-        resp = await archive_chat_backfill(platform="twitch", video_id="123456")
+        resp = archive_chat_backfill(platform="twitch", video_id="123456")
         assert resp["status"] == "running"
         # chat rows exist -> already, no kick
-        resp = await archive_chat_backfill(platform="twitch", video_id="654321")
+        resp = archive_chat_backfill(platform="twitch", video_id="654321")
         assert resp["status"] == "already"
         # non-twitch platform -> 400; non-numeric id -> 400; missing row -> 404
         with pytest.raises(HTTPException) as exc:
-            await archive_chat_backfill(platform="kick", video_id="123456")
+            archive_chat_backfill(platform="kick", video_id="123456")
         assert exc.value.status_code == 400
         with pytest.raises(HTTPException) as exc:
-            await archive_chat_backfill(platform="twitch", video_id="abc")
+            archive_chat_backfill(platform="twitch", video_id="abc")
         assert exc.value.status_code == 400
         with pytest.raises(HTTPException) as exc:
-            await archive_chat_backfill(platform="twitch", video_id="999999")
+            archive_chat_backfill(platform="twitch", video_id="999999")
         assert exc.value.status_code == 404
         # Route bodies are fully synchronous, so the background task only runs
         # when this test yields the loop — give it a tick before asserting.

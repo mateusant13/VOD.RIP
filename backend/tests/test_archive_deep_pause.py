@@ -172,7 +172,7 @@ def test_pause_freezes_scanned_and_resume_continues(monkeypatch, fast_pace):
     fresh = _poll(job_id)
     assert fresh["paused"] is False, "a running job starts unpaused"
 
-    assert asyncio.run(archive.archive_search_deep_pause(job_id)) == {"ok": True}
+    assert archive.archive_search_deep_pause(job_id) == {"ok": True}
     # In-flight fetches (<=2 pool workers) may still land — let them settle.
     time.sleep(0.5)
     frozen = _poll(job_id)
@@ -187,7 +187,7 @@ def test_pause_freezes_scanned_and_resume_continues(monkeypatch, fast_pace):
     again = _poll(job_id)
     assert again["scanned"] == frozen["scanned"], "pause must freeze scanned progress"
 
-    assert asyncio.run(archive.archive_search_deep_resume(job_id)) == {"ok": True}
+    assert archive.archive_search_deep_resume(job_id) == {"ok": True}
     final = _wait_terminal(job_id)
     assert final["status"] == "done"
     assert final["paused"] is False
@@ -204,11 +204,11 @@ def test_cancel_while_paused_terminates_as_cancelled_unpaused(monkeypatch, fast_
     job_id = _start(monkeypatch, videos, _cesar_fetch(calls))
 
     _wait_running_poll(job_id, want_scanned=2)
-    assert asyncio.run(archive.archive_search_deep_pause(job_id)) == {"ok": True}
+    assert archive.archive_search_deep_pause(job_id) == {"ok": True}
     time.sleep(0.3)
     assert _poll(job_id)["paused"] is True
 
-    assert asyncio.run(archive.archive_search_deep_cancel(job_id)) == {"ok": True}
+    assert archive.archive_search_deep_cancel(job_id) == {"ok": True}
     final = _wait_terminal(job_id)
     assert final["status"] == "cancelled"
     assert final["paused"] is False, "terminal jobs must not serve stale paused=true"
@@ -217,11 +217,35 @@ def test_cancel_while_paused_terminates_as_cancelled_unpaused(monkeypatch, fast_
     assert len(calls) < 30
 
 
+def test_the_pause_resume_cancel_handlers_are_synchronous_on_purpose():
+    """A sync `def` here is the fix, not an oversight — so pin it.
+
+    All three bodies take `_deep_jobs_lock` and touch job dicts. As `async def`
+    they ran that on the event loop; `570494e` ("a blocking sqlite call on the
+    asyncio loop") converted them, and FastAPI runs a sync handler in its
+    threadpool instead. Turning one back into `async def` re-introduces the
+    freeze this is here to prevent — and the tests below would have to
+    `asyncio.run(...)` again, which is exactly the drift that left seven of
+    these failing.
+    """
+    import inspect
+
+    for fn in (
+        archive.archive_search_deep_pause,
+        archive.archive_search_deep_resume,
+        archive.archive_search_deep_cancel,
+    ):
+        assert not inspect.iscoroutinefunction(fn), (
+            f"{fn.__name__} is async again: it holds _deep_jobs_lock, so an async "
+            "handler runs that lock on the event loop. Keep it a sync def."
+        )
+
+
 def test_pause_resume_404_unknown_job():
     """404 for unknown job ids on both endpoints."""
     for endpoint in (archive.archive_search_deep_pause, archive.archive_search_deep_resume):
         with pytest.raises(Exception) as exc:
-            asyncio.run(endpoint("nope"))
+            endpoint("nope")
         assert exc.value.status_code == 404
 
 
@@ -234,7 +258,7 @@ def test_pause_resume_409_on_finished_job(monkeypatch, fast_pace):
     assert final["status"] == "done"
     for endpoint in (archive.archive_search_deep_pause, archive.archive_search_deep_resume):
         with pytest.raises(Exception) as exc:
-            asyncio.run(endpoint(job_id))
+            endpoint(job_id)
         assert exc.value.status_code == 409
         assert "done" in str(exc.value.detail)
 

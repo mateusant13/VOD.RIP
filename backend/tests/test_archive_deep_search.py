@@ -209,7 +209,7 @@ def test_cancel_stops_sweep(monkeypatch, fast_pace):
             break
         time.sleep(0.025)
     assert calls, "sweep should have started fetching"
-    asyncio.run(archive.archive_search_deep_cancel(job_id))
+    archive.archive_search_deep_cancel(job_id)
     for _ in range(400):
         with archive._deep_jobs_lock:
             status = archive._deep_jobs[job_id]["status"]
@@ -229,7 +229,7 @@ def test_status_and_cancel_404_unknown_job():
         asyncio.run(archive.archive_search_deep_status("nope"))
     assert exc.value.status_code == 404
     with pytest.raises(Exception) as exc:
-        asyncio.run(archive.archive_search_deep_cancel("nope"))
+        archive.archive_search_deep_cancel("nope")
     assert exc.value.status_code == 404
 
 

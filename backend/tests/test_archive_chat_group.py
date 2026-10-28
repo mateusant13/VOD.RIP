@@ -78,7 +78,7 @@ async def test_chat_group_merges_members_and_keeps_platform():
     from routers.archive import archive_chat_window
 
     _seed_group()
-    resp = await archive_chat_window("twitch", "t1", offset=0.0, half=0, limit=5000)
+    resp = archive_chat_window("twitch", "t1", offset=0.0, half=0, limit=5000)
     # Requested platform first, then the rest in dedupe order.
     assert resp["platforms"] == ["twitch", "kick"]
     assert [m["offset_sec"] for m in resp["messages"]] == [10, 20, 30, 40, 50, 60]
@@ -96,7 +96,7 @@ async def test_chat_group_requesting_any_member_resolves_the_same_group():
     from routers.archive import archive_chat_window
 
     _seed_group()
-    resp = await archive_chat_window("kick", "k1", offset=0.0, half=0, limit=5000)
+    resp = archive_chat_window("kick", "k1", offset=0.0, half=0, limit=5000)
     assert resp["platforms"] == ["kick", "twitch"]  # requested first
     assert [m["offset_sec"] for m in resp["messages"]] == [10, 20, 30, 40, 50, 60]
 
@@ -111,7 +111,7 @@ async def test_chat_group_per_platform_keyset_pagination_no_gaps():
     page = 0
     while truncated and page < 10:
         page += 1
-        resp = await archive_chat_window(
+        resp = archive_chat_window(
             "twitch", "t1", offset=0.0, half=0, limit=3, offsets=resume or None,
         )
         for m in resp["messages"]:
@@ -135,7 +135,7 @@ async def test_chat_group_single_member_unchanged():
     _seed_group()
     archive_db.execute("DELETE FROM video_aliases")
     archive_db.execute("DELETE FROM videos WHERE platform='kick'")
-    resp = await archive_chat_window("twitch", "t1", offset=25.0, half=0, limit=5000)
+    resp = archive_chat_window("twitch", "t1", offset=25.0, half=0, limit=5000)
     assert resp["platforms"] == ["twitch"]
     assert [m["offset_sec"] for m in resp["messages"]] == [30, 50]
     assert all(m["platform"] == "twitch" and m["video_id"] == "t1" for m in resp["messages"])
@@ -147,7 +147,7 @@ async def test_chat_group_window_mode_merges_per_member():
     from routers.archive import archive_chat_window
 
     _seed_group()
-    resp = await archive_chat_window("twitch", "t1", offset=25.0, half=10.0, limit=5000)
+    resp = archive_chat_window("twitch", "t1", offset=25.0, half=10.0, limit=5000)
     # ±10s around 25 → twitch 30 + kick 20 only (10 and 40+ fall outside).
     assert {m["offset_sec"] for m in resp["messages"]} == {20, 30}
     assert resp["truncated"] is False
@@ -161,7 +161,7 @@ async def test_chat_group_honors_video_aliases_override():
     # The alias re-maps kick to a DIFFERENT canonical key — the group must
     # follow the override, so twitch is alone again.
     archive_db.set_alias("kick", "k1", "ck-other")
-    resp = await archive_chat_window("twitch", "t1", offset=0.0, half=0, limit=5000)
+    resp = archive_chat_window("twitch", "t1", offset=0.0, half=0, limit=5000)
     assert resp["platforms"] == ["twitch"]
     assert all(m["platform"] == "twitch" for m in resp["messages"])
 
@@ -172,7 +172,7 @@ async def test_chat_group_orphan_video_is_single_member():
     _seed_group()
     archive_db.execute("DELETE FROM video_aliases")
     archive_db.execute("UPDATE videos SET canonical_key = NULL")
-    resp = await archive_chat_window("twitch", "t1", offset=0.0, half=0, limit=5000)
+    resp = archive_chat_window("twitch", "t1", offset=0.0, half=0, limit=5000)
     assert resp["platforms"] == ["twitch"]
     assert all(m["platform"] == "twitch" for m in resp["messages"])
 
@@ -184,7 +184,7 @@ async def test_chat_group_unknown_offsets_segments_are_dropped():
     # Malformed / unknown-platform segments must not break the request; the
     # known kick segment still applies (kick resumes at 40 → 40,60 delivered
     # merged with twitch rows, sliced to the 3-row page).
-    resp = await archive_chat_window(
+    resp = archive_chat_window(
         "twitch", "t1", offset=0.0, half=0, limit=3,
         offsets="youtube:5,garbage,kick:40",
     )
