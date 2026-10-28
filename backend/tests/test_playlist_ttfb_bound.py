@@ -186,3 +186,107 @@ def test_the_session_playlist_fetch_is_wrapped_in_the_bound(monkeypatch):
             )
     finally:
         release.set()
+
+
+# ---------------------------------------------------------------------------
+# Segments: the same header-level bound, a larger budget, and the timing split
+# that tells a slow CDN response apart from a slow transfer.
+# ---------------------------------------------------------------------------
+
+def _bare_session(**attrs):
+    base = dict(
+        session_id="s", platform="Twitch", is_live=True, kind="hls",
+        master_url="https://x/master.m3u8", allowed_hosts=None,
+        touch=lambda *a, **k: None,
+    )
+    base.update(attrs)
+    return type("S", (), base)()
+
+
+def _stub_fetch_guards(monkeypatch):
+    """Keep the fetch path's policy checks out of the TTFB test."""
+    monkeypatch.setattr(H, "_host_allowed", lambda host, s: True)
+    monkeypatch.setattr(H, "_validate_proxy_url", lambda url: True)
+    monkeypatch.setattr(H, "_request_headers", lambda s, r, host=None: {})
+
+
+def test_a_stalled_segment_headers_wait_is_bounded(monkeypatch):
+    """A segment whose headers never arrive must not wait out the 12 s body
+    deadline: that budget starts only once a response object exists."""
+    _stub_fetch_guards(monkeypatch)
+    release = threading.Event()
+
+    def _hang(url, **kwargs):
+        release.wait(5)
+        raise AssertionError("the segment open should have been bounded")
+
+    monkeypatch.setattr(
+        H, "_get_upstream_session", lambda: type("P", (), {"get": staticmethod(_hang)})()
+    )
+    # Two very different budgets, and the error names the one that was used:
+    # a test that only asserted "a timeout happened" stays green when the segment
+    # budget is silently replaced by the playlist's (measured: rc=0 on that revert).
+    monkeypatch.setattr(H, "_UPSTREAM_SEGMENT_TTFB_SEC", 0.2)
+    monkeypatch.setattr(H, "_UPSTREAM_PLAYLIST_TTFB_SEC", 1.5)
+    try:
+        with pytest.raises(H.UpstreamTtfbTimeout) as excinfo:
+            H._http_get_bytes(_bare_session(), "https://video.example/seg-1.ts")
+        assert "within 0.2s" in str(excinfo.value), str(excinfo.value)
+    finally:
+        release.set()
+
+
+def test_the_segment_budget_is_larger_than_the_playlist_budget():
+    """A 7 MB fragment is not a 4 KB rung; the two budgets must not be one number."""
+    assert H._UPSTREAM_SEGMENT_TTFB_SEC > H._UPSTREAM_PLAYLIST_TTFB_SEC
+
+
+def test_a_segment_stall_is_reported_as_retryable(monkeypatch):
+    """proxy_segment must translate the timeout into the wording the route maps
+    to 503 + Retry-After, not leak a bare failure."""
+    monkeypatch.setattr(H, "get_session", lambda sid: _bare_session())
+    monkeypatch.setattr(H, "_read_cache", lambda s, u: None)
+    monkeypatch.setattr(H, "_inflight_begin", lambda key: (threading.Event(), True))
+    monkeypatch.setattr(H, "_inflight_finished", lambda key, event: None)
+
+    import services.prefetch_cache as P
+
+    monkeypatch.setattr(P, "lookup_prefetched_segment", lambda s, u: None)
+
+    def _boom(*a, **k):
+        raise H.UpstreamTtfbTimeout("Upstream sent no response headers within 6.0s for seg")
+
+    monkeypatch.setattr(H, "_http_get_bytes", _boom)
+    with pytest.raises(RuntimeError) as excinfo:
+        H.proxy_segment("sid", "https://video.example/seg-1.ts")
+    assert "stalled" in str(excinfo.value).lower()
+
+
+def test_ttfb_and_body_are_timed_apart(monkeypatch):
+    """The out-param is what makes a 6.5 s segment line diagnosable."""
+    _stub_fetch_guards(monkeypatch)
+
+    class _Resp:
+        status_code = 200
+        headers = {"Content-Type": "video/mp2t"}
+
+        def close(self):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, n):
+            return iter([b"abc"])
+
+    monkeypatch.setattr(
+        H, "_get_upstream_session",
+        lambda: type("P", (), {"get": staticmethod(lambda url, **k: _Resp())})(),
+    )
+    monkeypatch.setattr(H, "_read_upstream_body", lambda resp, mb, dl, lbl: [b"abc"])
+    monkeypatch.setattr(H, "_guess_content_type", lambda url, ct="": "video/mp2t")
+
+    timing: dict = {}
+    H._http_get_bytes(_bare_session(), "https://video.example/seg-1.ts", timing=timing)
+    assert "ttfb_ms" in timing and "body_ms" in timing
+    assert timing["ttfb_ms"] >= 0.0 and timing["body_ms"] >= 0.0

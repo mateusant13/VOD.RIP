@@ -200,6 +200,13 @@ _UPSTREAM_SEGMENT_DEADLINE_SEC = 12.0  # segment/key/init fetches (proxy_segment
 # playlist TTFB (172–406 ms measured on this host) and far below the stall.
 _UPSTREAM_PLAYLIST_TTFB_SEC = 4.0
 
+# Segments/keys/init get a larger header budget than playlists: a healthy CDN
+# answers headers in <1 s, but a 7 MB YouTube fragment on a busy edge is not the
+# same request shape as a 4 KB rung. Measured stalls on this path were 5.8-6.5 s
+# of a `segment_serve` that had produced no bytes yet, so the budget must sit
+# above healthy and below the stall.
+_UPSTREAM_SEGMENT_TTFB_SEC = 6.0
+
 
 class UpstreamTtfbTimeout(RuntimeError):
     """The upstream sent no response headers inside the TTFB budget.
@@ -407,8 +414,15 @@ def _http_get_bytes(
     range_header: Optional[str] = None,
     *,
     _retried: bool = False,
+    timing: Optional[dict] = None,
 ) -> Tuple[bytes, str, dict, int]:
-    """Fetch upstream bytes. curl_cffi must use stream=False or .content is empty."""
+    """Fetch upstream bytes. curl_cffi must use stream=False or .content is empty.
+
+    ``timing`` is an optional out-param: when a dict is passed it is filled with
+    ``ttfb_ms`` (time until response headers). TTFB and body are timed apart
+    because a slow segment line can be a slow CDN *response* or a slow transfer,
+    and those two need opposite fixes.
+    """
     host = urlparse(url).hostname or ""
     if not _host_allowed(host, session):
         # Same message contract as session._open_upstream_stream: name the
@@ -433,39 +447,51 @@ def _http_get_bytes(
         else (_MAX_REWRITTEN_PLAYLIST_BYTES if is_playlist else MAX_SEGMENT_BYTES)
     )
     timeout = (_UPSTREAM_CONNECT_TIMEOUT_SEC, _UPSTREAM_READ_TIMEOUT_SEC)
-    try:
-        # QUIC/HTTP3 for googlevideo CDN — not supported by pooled session,
-        # fall back to per-request for googlevideo hosts.
-        http_version = None
-        if "googlevideo.com" in url:
-            http_version = "v3"
 
-        http_pool = _get_upstream_session()
-        if http_version:
-            # Per-request with explicit http_version (QUIC not poolable)
-            try:
-                from curl_cffi import requests as cffi_requests
-                resp = cffi_requests.get(
-                    url,
-                    headers=headers,
-                    impersonate="chrome",
-                    stream=True,
-                    timeout=timeout,
-                    http_version=http_version,
-                )
-            except ImportError:
-                import requests
-                resp = requests.get(url, headers=headers, stream=True, timeout=timeout)
-        else:
+    def _do_get():
+        try:
+            # QUIC/HTTP3 for googlevideo CDN — not supported by pooled session,
+            # fall back to per-request for googlevideo hosts.
+            http_version = None
+            if "googlevideo.com" in url:
+                http_version = "v3"
+
+            http_pool = _get_upstream_session()
+            if http_version:
+                # Per-request with explicit http_version (QUIC not poolable)
+                try:
+                    from curl_cffi import requests as cffi_requests
+                    return cffi_requests.get(
+                        url,
+                        headers=headers,
+                        impersonate="chrome",
+                        stream=True,
+                        timeout=timeout,
+                        http_version=http_version,
+                    )
+                except ImportError:
+                    import requests
+                    return requests.get(url, headers=headers, stream=True, timeout=timeout)
             # Pooled connection — avoids TCP+TLS handshake per segment
             if hasattr(http_pool, 'get'):
-                resp = http_pool.get(url, headers=headers, stream=True, timeout=timeout)
-            else:
-                import requests
-                resp = requests.get(url, headers=headers, stream=True, timeout=timeout)
-    except ImportError:
-        import requests
-        resp = requests.get(url, headers=headers, stream=True, timeout=timeout)
+                return http_pool.get(url, headers=headers, stream=True, timeout=timeout)
+            import requests
+            return requests.get(url, headers=headers, stream=True, timeout=timeout)
+        except ImportError:
+            import requests
+            return requests.get(url, headers=headers, stream=True, timeout=timeout)
+
+    # Header-level stalls are bounded for BOTH kinds: playlists on the tighter
+    # 4 s budget, segments/keys on a larger one. Measured on the segment path:
+    # 6 532 / 6 094 / 5 782 ms of `segment_serve path=upstream`, all of it paid
+    # before a single byte of video reached the player.
+    _ttfb_budget = (
+        _UPSTREAM_PLAYLIST_TTFB_SEC if is_playlist else _UPSTREAM_SEGMENT_TTFB_SEC
+    )
+    _open_t0 = time.monotonic()
+    resp = _open_with_ttfb(_do_get, _ttfb_budget, url[:80])
+    if timing is not None:
+        timing["ttfb_ms"] = (time.monotonic() - _open_t0) * 1000.0
 
     if resp.status_code in _AUTH_ERROR_CODES:
         if not _retried and session.platform == "YouTube":
@@ -513,6 +539,8 @@ def _http_get_bytes(
         else _UPSTREAM_PLAYLIST_DEADLINE_SEC
     )
     chunks = _read_upstream_body(resp, max_bytes, deadline_sec, url[:80])
+    if timing is not None:
+        timing["body_ms"] = (time.monotonic() - _open_t0) * 1000.0 - timing.get("ttfb_ms", 0.0)
     try:
         resp.close()
     except OSError:
@@ -1191,8 +1219,9 @@ def proxy_segment(
             event = None
 
     try:
+        _seg_timing: dict = {}
         data, ctype, headers, status = _http_get_bytes(
-            session, upstream_url, range_header=range_header
+            session, upstream_url, range_header=range_header, timing=_seg_timing
         )
         if len(data) > MAX_SEGMENT_BYTES:
             raise RuntimeError("Preview segment exceeds size limit")
@@ -1201,8 +1230,24 @@ def proxy_segment(
             _write_cache(session, upstream_url, data)
             headers["Cache-Control"] = "public, max-age=3600"
 
-        _note_seg("upstream", f"bytes={len(data)} status={status}")
+        _note_seg(
+            "upstream",
+            "bytes=%d status=%s ttfb_ms=%.0f body_ms=%.0f"
+            % (
+                len(data),
+                status,
+                _seg_timing.get("ttfb_ms", 0.0),
+                _seg_timing.get("body_ms", 0.0),
+            ),
+        )
         return data, ctype, headers, status
+    except UpstreamTtfbTimeout as exc:
+        # Same contract as the playlist path: a stall with no bytes is a
+        # retry-me condition, not a broken segment. hls.js retries a 5xx
+        # fragment promptly; before this, the caller waited out the full body
+        # deadline (measured 5.8-6.5 s per stalled segment).
+        _note_seg("upstream_ttfb_timeout")
+        raise RuntimeError(f"Upstream segment stalled: {exc}") from exc
     finally:
         if event is not None:
             _inflight_finished(key, event)

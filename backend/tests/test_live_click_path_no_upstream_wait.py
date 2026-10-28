@@ -162,7 +162,7 @@ def test_concurrent_segment_requests_fetch_upstream_once(monkeypatch):
     state = {"calls": 0}
     store: dict[str, bytes] = {}
 
-    def fake_bytes(session, url, range_header=None):
+    def fake_bytes(session, url, range_header=None, **kwargs):
         state["calls"] += 1
         time.sleep(1.0)
         return b"\x00" * 1024, "video/mp4", {}, 200
@@ -607,7 +607,7 @@ def test_a_stuck_segment_leader_is_bounded_too(monkeypatch):
     state = {"calls": 0}
     store: dict[str, bytes] = {}
 
-    def stuck_bytes(session, url, range_header=None):
+    def stuck_bytes(session, url, range_header=None, **kwargs):
         state["calls"] += 1
         time.sleep(3.0 if state["calls"] == 1 else 0.02)
         return bytes(1024), "video/mp4", {}, 200
