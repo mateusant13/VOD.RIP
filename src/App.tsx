@@ -85,6 +85,7 @@ import {
   shieldPreviewBuffering,
   awaitPlayerBox,
   createPreviewSessionWithRetry,
+  warmChannelRowVod,
   isCurrentPreviewRequest,
   pinHlsToLowestLevel,
   waitForPreviewMuxReady,
@@ -367,7 +368,18 @@ const ChannelRow = memo(function ChannelRow({
       <div
         role="button"
         tabIndex={0}
-        onClick={() => toggleChannelSelection(ch.id)}
+        onMouseEnter={() => warmChannelRowVod(ch)}
+        onClick={() => {
+          // Expand is the click that REVEALS the VOD rows, and the row click that
+          // follows it is a separate gesture (100-1 000 ms later in the measured
+          // arm: `status` polls alone take 373 ms). Starting the resolve here is
+          // what can land before that second click; a hover cannot, because a
+          // scripted click moves and clicks in the same frame (measured
+          // 2026-10-28: warm resolved 429 ms AFTER session_created). Idempotent
+          // and coalesced for 90 s, so expand-then-hover pays once.
+          if (!selected) warmChannelRowVod(ch);
+          toggleChannelSelection(ch.id);
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();

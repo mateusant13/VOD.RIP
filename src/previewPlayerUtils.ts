@@ -215,6 +215,39 @@ export function warmTwitchVodPreview(url: string, delayMs = 90): void {
 }
 
 /**
+ * Warm the newest Twitch VOD of a channel as soon as the user points at the row.
+ *
+ * The measured cost of the `vod` arm is dominated by the Twitch resolve, not by
+ * the playlist: `POST /api/preview/session` 458 ms plus the resolve re-read 238-472
+ * ms (2026-10-28, page timeline, `tmp/probe-vod.mjs`). Pointing at the ROW happens
+ * before the click that expands it, and the row already carries the VOD list from
+ * the boot payload, so one coalesced resolve can start for the row the click is
+ * about to reveal. The 90 s coalescer (`_warm_coalesce`) makes a repeated hover
+ * free, and Kick is refused by the endpoint itself (its preview is a capture).
+ *
+ * Bounded on purpose: ONE url per hover, the newest Twitch VOD, never a clip.
+ */
+/** The one row a channel hover may warm: the newest Twitch VOD, never a clip. */
+export function pickChannelRowVodToWarm(ch: {
+  vodVideos?: ReadonlyArray<{ platform?: string; url?: string; content_kind?: string }>;
+}): string | null {
+  for (const v of ch.vodVideos ?? []) {
+    if (v.platform !== 'twitch') continue;
+    if (v.content_kind === 'clip') continue;
+    if (!v.url) continue;
+    return v.url;
+  }
+  return null;
+}
+
+export function warmChannelRowVod(ch: {
+  vodVideos?: ReadonlyArray<{ platform?: string; url?: string; content_kind?: string }>;
+}): void {
+  const url = pickChannelRowVodToWarm(ch);
+  if (url) warmTwitchVodPreview(url, 0);
+}
+
+/**
  * Hover-triggered full-VOD mux warm. Heavier than `warmYoutubePreview` —
  * fires a backend job that downloads and muxes the entire VOD at the chosen
  * quality into the persistent cache. By the time the user clicks, the cache
