@@ -86,6 +86,7 @@ import {
   awaitPlayerBox,
   createPreviewSessionWithRetry,
   warmChannelRowVod,
+  channelRowWarmKind,
   isCurrentPreviewRequest,
   pinHlsToLowestLevel,
   waitForPreviewMuxReady,
@@ -103,7 +104,7 @@ import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGat
 import { actionBtnHover, platformPreviewCtrlBtn, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, platformBulkDownloadBtn, type PlatformStyleKey } from './platformStyles';
 import { fmtDuration, formatClipDurationHuman, fmtDateAndAgo, fmtViews, parseVideoTs, formatBytes, basename, sourceQualityOptionLabel } from './formatters';
 import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, UpdateInfo, DownloadState, DownloadsResponse, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
-import { detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, hiddenPlatformCounts, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, channelVodSubline, reorderChannelsById, mapApiChannelItem, channelInsertIndex, estimateDownloadBytes, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
+import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, hiddenPlatformCounts, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, channelVodSubline, reorderChannelsById, mapApiChannelItem, channelInsertIndex, estimateDownloadBytes, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
   backendContentForFilter,
@@ -2319,7 +2320,7 @@ export default function App() {
       // uses, instead of a bare substring. And the clip-like check covers the
       // Shorts tab too: this list must never take the long-VOD warm path for a
       // Short, which is the stall openExplorePlayer already guards against.
-      .filter((v) => v.platform === 'youtube' && isPublicVideo(v)
+      .filter((v) => isYoutubePlatformLabel(v.platform) && isPublicVideo(v)
         && v.content_kind !== 'clip' && !isShortsVideo(v)
         && !isClipLikeFilter(channelContentFilter))
       .filter((v) => !warmedUrlsRef.current.has(buildVodUrl(v)))
@@ -3783,7 +3784,7 @@ export default function App() {
     notePreviewGesture();
     pauseAllExplorePopups();
     const vodUrl = buildVodUrl(v);
-    if (v.platform === 'youtube') {
+    if (isYoutubePlatformLabel(v.platform)) {
       warmYoutubePreview(vodUrl);
       warmYoutubePreviewFull(vodUrl, 500);
     }
@@ -8259,7 +8260,7 @@ export default function App() {
                                 title={isSyntheticYt ? t('Live chat capture — no video') : undefined}
                                 data-vod-row="true"
                                 data-vod-platform={(v.platform || '').toLowerCase()}
-                                data-youtube-warm={v.platform === 'youtube' && !isMembersOnly && !isClipItem && !isShortItem ? fullUrl : undefined}
+                                data-youtube-warm={isYoutubePlatformLabel(v.platform) && !isMembersOnly && !isClipItem && !isShortItem ? fullUrl : undefined}
                                 onClick={() => {
                                   if (isSyntheticYt) return;
                                   selectVod(fullUrl, {
@@ -8276,7 +8277,17 @@ export default function App() {
                                   skipNetwork: true,
                                 })}}
                                 onMouseEnter={() => {
-                                  if (v.platform === 'youtube' && !isMembersOnly && !isClipItem) {
+                                  // The platform is the UI LABEL ('YouTube'), so this
+                                  // decision lives in one tested helper: comparing the
+                                  // label to the lowercase slug here made the YouTube
+                                  // branch dead and sent YouTube rows down the Twitch
+                                  // warm, which refuses a YouTube URL (2026-10-28).
+                                  const warmKind = channelRowWarmKind(v.platform, {
+                                    membersOnly: isMembersOnly,
+                                    clip: isClipItem,
+                                    short: isShortItem,
+                                  });
+                                  if (warmKind === 'youtube') {
                                     warmYoutubePreview(fullUrl);
                                     // ponytail: longer-delay full-VOD mux on hover.
                                     // Fires after ~1s of mouse rest so it only runs
@@ -8284,7 +8295,7 @@ export default function App() {
                                     // sweeping the list. Cache hit makes the next
                                     // click ~instant from local MP4.
                                     warmYoutubePreviewFull(fullUrl, 1000);
-                                  } else if (!isClipItem && v.platform !== 'youtube') {
+                                  } else if (warmKind === 'vod') {
                                     // Twitch/Kick had NO hover warm at all: the click
                                     // paid the whole resolve before asking for a
                                     // playlist (409-1 069 ms in POST /api/preview/session).
@@ -8292,7 +8303,7 @@ export default function App() {
                                   }
                                 }}
                                 onMouseLeave={() => {
-                                  if (v.platform === 'youtube' && !isMembersOnly) cancelWarmYoutubePreviewFull(fullUrl);
+                                  if (isYoutubePlatformLabel(v.platform) && !isMembersOnly) cancelWarmYoutubePreviewFull(fullUrl);
                                 }}
                                 onKeyDown={(e) => {
                                   if (isSyntheticYt) return;
@@ -8386,10 +8397,13 @@ export default function App() {
                                   type="button"
                                   title={isClipItem ? t('Preview clip') : t('Preview VOD')}
                                   onMouseEnter={() => {
-                                    if (v.platform === 'youtube' && !isClipItem) {
+                                    // Same decision as the row body - one helper, one
+                                    // spelling rule (the platform is the UI LABEL).
+                                    const warmKind = channelRowWarmKind(v.platform, { clip: isClipItem });
+                                    if (warmKind === 'youtube') {
                                       warmYoutubePreview(fullUrl);
                                       warmYoutubePreviewFull(fullUrl, 1000);
-                                    } else if (!isClipItem && v.platform !== 'youtube') {
+                                    } else if (warmKind === 'vod') {
                                       warmTwitchVodPreview(fullUrl);
                                     }
                                   }}

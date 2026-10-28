@@ -263,6 +263,35 @@ export function pickChannelRowVodToWarm(ch: {
   return null;
 }
 
+/**
+ * What a mouse over a channel VOD row should warm — as a DECISION, not as three
+ * copies of a comparison.
+ *
+ * Both call sites (the row body and its Preview button) tested
+ * `v.platform === 'youtube'` against a label that is always `'YouTube'`, so the
+ * YouTube branch was dead and the `else` branch called the Twitch warm, which
+ * refuses a YouTube URL by design (`warmTwitchVodPreview` returns early for any
+ * non-Twitch/Kick URL). Net effect: a YouTube VOD row warmed nothing at all, and
+ * the click paid the whole cold resolve. Found 2026-10-28 while reviewing the
+ * acceptance harness's `data-vod-platform`, which lowercases the label.
+ *
+ * `'youtube'`: warm the light preview, then the full mux after a rest (~1 s).
+ * `'vod'`:     Twitch/Kick - one coalesced resolve, no session.
+ * `'none'`:    a clip, a members-only row, or a Short: nothing is warmable.
+ */
+export type ChannelRowWarmKind = 'youtube' | 'vod' | 'none';
+
+export function channelRowWarmKind(
+  platform: string | undefined,
+  flags: { membersOnly?: boolean; clip?: boolean; short?: boolean } = {},
+): ChannelRowWarmKind {
+  if (flags.clip || flags.membersOnly || flags.short) return 'none';
+  const p = (platform ?? '').trim().toLowerCase();
+  if (p === 'youtube') return 'youtube';
+  if (p === 'twitch' || p === 'kick') return 'vod';
+  return 'none';
+}
+
 export function warmChannelRowVod(ch: {
   id?: string;
   vodVideos?: ReadonlyArray<{ platform?: string; url?: string; content_kind?: string }>;

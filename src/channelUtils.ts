@@ -136,6 +136,33 @@ function youtubeCanonicalUrl(id: string, preferShorts: boolean): string {
     : `https://www.youtube.com/watch?v=${id}`;
 }
 
+/**
+ * Channel rows arrive with the UI LABEL, not a slug.
+ *
+ * `/api/channel/videos` sends `"platform": "YouTube"` / `"Twitch"` / `"Kick"`, and
+ * this module's own filters compare those labels (`v.platform === 'Kick'` above).
+ * App.tsx nevertheless compared `v.platform === 'youtube'` in SIX places, so on a
+ * real row every one of them was dead:
+ *
+ *   * the channel-list YouTube batch warm never selected anything;
+ *   * `data-youtube-warm` was never rendered, so the scroll-bound warm bound no
+ *     rows;
+ *   * the row's own hover took the `else` branch and called the Twitch warm, which
+ *     refuses a YouTube URL - so a YouTube VOD row warmed NOTHING.
+ *
+ * Measured on the wire 2026-10-28 (`backend/routers/channels.py:912`). Same defect
+ * class as `pickChannelRowVodToWarm` (§67) - a fixture that agrees with the code
+ * instead of with the wire keeps it green, so the predicate is shared and tested
+ * with the label spelling.
+ */
+export function isYoutubePlatformLabel(platform?: string | null): boolean {
+  return (platform ?? '').trim().toLowerCase() === 'youtube';
+}
+
+export function isTwitchPlatformLabel(platform?: string | null): boolean {
+  return (platform ?? '').trim().toLowerCase() === 'twitch';
+}
+
 export function mapApiChannelItem(v: ChannelVideo & { thumbnail?: string | null }): ChannelVideo {
   return {
     ...v,
