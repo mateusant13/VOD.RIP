@@ -1328,6 +1328,11 @@ export function snapPreviewHeight(cssPx: number): number {
  */
 let lastMeasuredPreviewCap = 0;
 
+/** Below this the box is "not laid out yet" rather than a small player: 160p is
+ *  the smallest tier this app serves, so a 160-high rect carries no usable signal
+ *  (it snaps to 0, and a 0 cap makes hls.js open the lowest level). */
+const MIN_MEASURABLE_BOX_H = 180;
+
 export function measurePlayerHeightCap(element: HTMLElement | null, aspect = 16 / 9): number {
   if (!element) {
     return lastMeasuredPreviewCap || PREVIEW_MAIN_DEFAULT_HEIGHT;
@@ -1350,6 +1355,16 @@ export function measurePlayerHeightCap(element: HTMLElement | null, aspect = 16 
     const byWidth = r.width / aspect;
     if (!(h > 0)) h = byWidth;
     else h = Math.min(h, byWidth);
+  }
+  // A box that has not been laid out yet is NOT a measurement. The attach path
+  // runs one React commit after the element exists, so its rect can still be 0x0
+  // (or 284x160 for a player that has not been sized), and snapping that gives a
+  // cap of the smallest tier: hls.js then opens 160p while the warm holds the
+  // 360p the box will actually render, which is a guaranteed miss.
+  // Measured 2026-10-28 (tmp/probe-vod.mjs, 6 reps): 3 reps opened 284x160 and
+  // cost ~1.1 s more than the reps that opened 640x360.
+  if (!(h >= MIN_MEASURABLE_BOX_H)) {
+    return lastMeasuredPreviewCap || PREVIEW_MAIN_DEFAULT_HEIGHT;
   }
   const cap = snapPreviewHeight(h);
   lastMeasuredPreviewCap = cap;

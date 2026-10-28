@@ -9,7 +9,7 @@
  * (same ~430 KB body, different URL key). Aligned, the media playlist costs
  * 0-31 ms instead of 500-937 ms.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   __resetMeasuredPreviewCap,
   awaitPlayerBox,
@@ -31,6 +31,8 @@ function fakeEl(rect: Box, opts: { video?: Box } = {}): HTMLElement {
     querySelector: (sel: string) => (sel === 'video' ? video : null),
   } as unknown as HTMLElement;
 }
+
+beforeEach(() => __resetMeasuredPreviewCap());
 
 describe('measurePlayerHeightCap', () => {
   it('reads the video box, not the panel that contains it', () => {
@@ -122,5 +124,26 @@ describe('awaitPlayerBox', () => {
     expect(got).toBeNull();
     expect(frames).toBeLessThanOrEqual(3);   // 40, 80 => stops at the bound
     expect(clock).toBeGreaterThanOrEqual(80);
+  });
+});
+
+describe('measurePlayerHeightCap: an unlaid-out box is not a measurement', () => {
+  it('a 0x0 rect falls back to the remembered cap, not to the smallest tier', () => {
+    __resetMeasuredPreviewCap();
+    measurePlayerHeightCap(fakeEl({ width: 636, height: 353 }));   // a real box: 360
+    // the attach path can see the element before layout: rect still 0x0
+    expect(measurePlayerHeightCap(fakeEl({ width: 0, height: 0 }))).toBe(360);
+    expect(measurePlayerHeightCap(fakeEl({ width: 100, height: 20 }))).toBe(360);
+  });
+
+  it('a sub-tier box (284x160) is not a usable cap either', () => {
+    __resetMeasuredPreviewCap();
+    measurePlayerHeightCap(fakeEl({ width: 636, height: 353 }));
+    expect(measurePlayerHeightCap(fakeEl({ width: 284, height: 160 }))).toBe(360);
+  });
+
+  it('with nothing remembered, an unlaid-out box keeps the 720 default', () => {
+    __resetMeasuredPreviewCap();
+    expect(measurePlayerHeightCap(fakeEl({ width: 0, height: 0 }))).toBe(720);
   });
 });
