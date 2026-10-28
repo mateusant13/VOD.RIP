@@ -878,6 +878,33 @@ def _enqueue_transcriptions() -> None:
         enqueued += 1
 
 
+def _owner_took_over(stage: str) -> bool:
+    """True when the pass should stop because the owner is using the app.
+
+    The scheduler loop already refuses to START a pass while the owner is
+    clicking (``wait_until_idle``), but a pass that started during a quiet
+    moment keeps running for minutes — Twitch/Kick/YouTube ingest, two chat
+    backfills, the original-title sweep and the transcription top-up — and the
+    owner clicking 10 s later lands in the middle of it. Measured 2026-10-28:
+    with the owner's game running and one such pass in flight, the API process
+    carried 4.25 cores across 125 threads and the standing falsifier's live
+    arms inflated together (startup 1 842 → 3 186 ms, gaules 1 647 → 5 145 ms)
+    — the same build that had just passed all six arms.
+
+    Stopping between legs is the bounded answer: the pass is idempotent and the
+    next cycle resumes it, so nothing is lost and nothing is starved.
+    """
+    try:
+        from services.user_activity import user_is_active
+
+        if user_is_active():
+            logger.info("archive scheduler: yielding to the owner before %s", stage)
+            return True
+    except Exception:  # noqa: BLE001 — a gate must never break a pass
+        return False
+    return False
+
+
 def _run_pass() -> None:
     channels = _channels()
     if not channels:
@@ -890,9 +917,17 @@ def _run_pass() -> None:
         logger.debug("channel priority prune failed", exc_info=True)
     channels = _ordered_channels(channels)
     for ch in channels:
+        if _owner_took_over("ingest"):
+            return
         _ingest_twitch(ch)
+        if _owner_took_over("kick ingest"):
+            return
         _ingest_kick(ch)
+        if _owner_took_over("youtube ingest"):
+            return
         _ingest_youtube(ch)
+    if _owner_took_over("instant-preview kick"):
+        return
     # Instant previews (first 6s of each channel's newest VOD, one platform
     # per channel) — kicked on a background thread so a download never blocks
     # this pass; a channel add/edit (kick_scheduler_pass) also refreshes it.
@@ -902,6 +937,8 @@ def _run_pass() -> None:
         refresh_async(channels)
     except Exception:  # noqa: BLE001 — the kick must never break a pass
         logger.debug("instant preview kick failed", exc_info=True)
+    if _owner_took_over("prefetch kick"):
+        return
     # Instant-preview PREFETCH — first ~8s of the 5 newest VODs per
     # (channel, platform), served by proxy_segment/proxy_playlist. Also a
     # background worker (one at a time): fetches are bounded but must never
@@ -912,9 +949,15 @@ def _run_pass() -> None:
         kick_prefetch_pass(channels)
     except Exception:  # noqa: BLE001 — the kick must never break a pass
         logger.debug("prefetch kick failed", exc_info=True)
+    if _owner_took_over("chat backfill"):
+        return
     _backfill_twitch_chat(channels)
     _backfill_youtube_chat()
+    if _owner_took_over("original-title sweep"):
+        return
     _backfill_original_titles(channels)
+    if _owner_took_over("transcribe top-up"):
+        return
     _enqueue_transcriptions()
 
 
