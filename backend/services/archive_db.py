@@ -1830,30 +1830,84 @@ _SEARCH_CACHE_MAX = 32
 # A cached entry is a whole hit list; cap the list too so the cache's memory
 # ceiling is MAX x MAX_HITS regardless of what limit a caller asks for.
 _SEARCH_CACHE_MAX_HITS = 400
-# key -> (stored_at, hits, channel_hint)
-_search_cache: dict[tuple, tuple[float, list[dict], Optional[str]]] = {}
+# key -> (stored_at, hits, channel_hint, tables)
+_search_cache: dict[tuple, tuple[float, list[dict], Optional[str], tuple]] = {}
 _search_cache_lock = threading.Lock()
-_search_gen = 0
-# Matches a write aimed at a searchable content table. \b after the name
-# keeps transcripts_vocab / messages_fts (word-char '_' follows) out.
+# PER-TABLE generations. A single global counter retired every memoised search
+# on EVERY content write, and this archive is written continuously (chat
+# ingest, transcribe). Measured 2026-10-24 on the live archive: the identical
+# call returned 9 ms once and 6 159 ms minutes later - the cache was correct,
+# and almost never usable. A chat write cannot change a transcript-only hit
+# list, so it must not evict one.
+_SEARCH_GEN_TABLES = ("messages", "transcripts", "videos")
+_search_gen: dict[str, int] = {t: 0 for t in _SEARCH_GEN_TABLES}
+# Matches a write aimed at a searchable content table, capturing WHICH table.
+# \b after the name keeps transcripts_vocab / messages_fts (word-char '_'
+# follows) out.
 _SEARCHABLE_WRITE_RE = re.compile(
     r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+"
-    r"(?:main\.)?(?:messages|transcripts|videos)\b",
+    r"(?:main\.)?(?P<table>messages|transcripts|videos)\b",
     re.IGNORECASE,
 )
 
 
-def _bump_search_gen() -> None:
-    """Retire every memoised search (called under _lock by execute())."""
-    global _search_gen
+def _search_tables_for_source(source: str) -> tuple:
+    """The content tables a search of *source* actually reads.
+
+    'videos' is always included: every hit list is joined against videos for
+    the title and platform filters, so a title change is visible in a
+    transcript search too.
+    """
+    wanted = {s.strip() for s in (source or "both").split(",") if s.strip()} or {"both"}
+    tables = ["videos"]
+    if "both" in wanted or "chat" in wanted:
+        tables.append("messages")
+    if "both" in wanted or "transcript" in wanted:
+        tables.append("transcripts")
+    return tuple(tables)
+
+
+def _bump_search_gen(table: Optional[str] = None) -> None:
+    """Advance the generation and retire only the entries the write can affect.
+
+    With no table (a batch writer that does not name one) every generation
+    advances and the whole cache is dropped: over-invalidation is safe, and
+    missing a writer would be a correctness regression.
+    """
     with _search_cache_lock:
-        _search_gen += 1
+        if table in _search_gen:
+            _search_gen[table] += 1
+            for key in [k for k, v in _search_cache.items() if len(v) < 4 or table in v[3]]:
+                _search_cache.pop(key, None)
+            return
+        for t in _SEARCH_GEN_TABLES:
+            _search_gen[t] += 1
         _search_cache.clear()
 
 
-def _search_gen_now() -> int:
+def _search_gen_now(tables: Optional[tuple] = None) -> tuple:
+    """A hashable snapshot of the generations one result depends on."""
     with _search_cache_lock:
-        return _search_gen
+        return tuple(_search_gen[t] for t in (tables or _SEARCH_GEN_TABLES))
+
+
+def _search_gen_now_locked(tables: Optional[tuple] = None) -> tuple:
+    """Generation snapshot for a caller that ALREADY holds `_search_cache_lock`.
+
+    `_search_cache_lock` is a plain `threading.Lock()`, not an RLock, so re-acquiring it
+    from the same thread is a deterministic self-deadlock - never a slow read. Measured
+    2026-10-25: `search()` held the lock at :5044 to make "compare generations and publish"
+    atomic against `_bump_search_gen`, then called `_search_gen_now()` at :5048, which
+    re-acquired the same lock at :1890 and parked forever. The module self-check calls
+    `search()` at :7916, so what surfaced as "pytest collection hangs" was this deadlock -
+    reproduced on an empty temp archive, with the self-check disabled.
+
+    The answer is this locked helper rather than dropping the hold (the comparison and the
+    publish must stay in ONE hold or a write can land between them and memoise stale hits)
+    and rather than promoting the lock to an RLock (that would silently hide any future
+    re-entry instead of keeping the contract explicit).
+    """
+    return tuple(_search_gen[t] for t in (tables or _SEARCH_GEN_TABLES))
 
 
 def execute(sql: str, params: Any = ()) -> sqlite3.Cursor:
@@ -1863,7 +1917,8 @@ def execute(sql: str, params: Any = ()) -> sqlite3.Cursor:
         cur = conn.execute(sql, _bind(params))
         conn.commit()
         if _SEARCHABLE_WRITE_RE.search(sql):
-            _bump_search_gen()
+            m = _SEARCHABLE_WRITE_RE.search(sql)
+            _bump_search_gen((m.group("table") or "").lower() if m else None)
         # A write invalidates the hot-read snapshot: a cached liveness/snapshot
         # value must never outlive the write that changed it.
         invalidate_snapshot()
@@ -2483,9 +2538,12 @@ def insert_messages(platform: str, video_id: str, rows: Iterable[dict]) -> int:
         # vocab/bigram warm probe sees the new count, not a stale one.
         _bump_content_ref("messages")
         _bump_content_ref("messages_fts")
-        # Own transaction via conn.execute() — never reaches the execute()
+        # Own transaction via conn.execute() - never reaches the execute()
         # funnel that bumps the search generation (see _SEARCH_CACHE_TTL_S).
-        _bump_search_gen()
+        # Named, so a chat write retires chat-dependent entries only: chat
+        # ingest is the continuous writer that made the cache unusable
+        # (measured 2026-10-24: 9 ms and 6 159 ms for the same call).
+        _bump_search_gen("messages")
     return accepted
 
 
@@ -3046,7 +3104,7 @@ def insert_transcript(
         # one transaction), so it never passes through the execute() funnel
         # that bumps the search generation. Without this a memoised search
         # would keep serving hits from before the insert.
-        _bump_search_gen()
+        _bump_search_gen("transcripts")
     return count
 
 
@@ -3393,11 +3451,37 @@ def maybe_enqueue_transcribe(platform: str, video_id: str, *, archive_path: Opti
     try:
         enqueue_job(job_id, "transcribe", plat, vid, priority=priority)
         return True
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, ValueError):
         return False
 
 
+# Live rows are placeholders, not VODs: twitch-live-xqc-1785720177829,
+# kick-live-sorr-1785..., youtube-live-.... The VOD transcribe path can never
+# resolve them - the live queue carried "ValueError: Not a Twitch VOD URL or
+# id: twitch-live-xqc-1785720177829" as a job failure. Rejected at the door
+# with a reason, so it never occupies a queue slot or burns an attempt.
+_LIVE_PLACEHOLDER_RE = re.compile(r"^(?:twitch|kick|youtube)-live-", re.IGNORECASE)
+
+
+def is_live_placeholder(video_id: str) -> bool:
+    """True for a live-row placeholder id, which is never a transcribable VOD.
+
+    Exposed so a caller can FILTER BEFORE enqueueing: the door check below is the
+    last line of defence, and reaching it is an exception, which is how one live
+    row took down a whole scheduler pass (measured 2026-10-28: `archive scheduler
+    pass failed` twice in three minutes, `ValueError: live placeholder
+    'twitch-live-kingsman265_twitch-1793148843000' cannot be transcribed`, and
+    every pass that hit it enqueued no transcriptions at all).
+    """
+    return bool(_LIVE_PLACEHOLDER_RE.match(video_id or ""))
+
+
 def enqueue_job(job_id: str, kind: str, platform: str, video_id: str, *, priority: int = 0) -> None:
+    if kind == "transcribe" and is_live_placeholder(video_id):
+        raise ValueError(
+            f"live placeholder {video_id!r} cannot be transcribed as a VOD - "
+            "the VOD id must be enqueued once the stream ends"
+        )
     now = _now_iso()
     execute(
         """INSERT INTO archive_jobs (id, kind, platform, video_id, status,
@@ -4849,6 +4933,54 @@ def _spam_penalty(text: str) -> float:
     return _SPAM_DOWNWEIGHT
 
 
+# Cached coverage snapshot: the search box may ask once per page load, and the
+# numbers move over hours, not seconds.
+_coverage_cache: dict[str, tuple[float, dict]] = {}
+
+
+def transcript_coverage(ttl_s: float = 60.0) -> dict:
+    """How much of the archive the transcript index can actually answer for.
+
+    A search answers with full confidence about the part of the archive it can
+    see. Measured 2026-10-24: 5,714 of 18,978 videos had a transcript (30.1 %),
+    with Twitch at 2.3 % and Kick at 1.3 % - so a transcript search was, in
+    practice, a YouTube search. Returning the number lets the UI say what it
+    did not look at instead of implying the whole archive was covered.
+    """
+    now = time.monotonic()
+    cached = _coverage_cache.get("v")
+    if cached is not None and now - cached[0] < ttl_s:
+        return dict(cached[1])
+    try:
+        rows = query(
+            """
+            SELECT v.platform,
+                   COUNT(*) AS videos,
+                   SUM(CASE WHEN EXISTS (
+                           SELECT 1 FROM transcripts t WHERE t.video_id = v.video_id
+                       ) THEN 1 ELSE 0 END) AS with_transcript
+            FROM videos v
+            GROUP BY v.platform
+            """
+        )
+    except sqlite3.Error:
+        return {}
+    by_platform = {
+        str(r["platform"]): {
+            "videos": int(r["videos"] or 0),
+            "with_transcript": int(r["with_transcript"] or 0),
+        }
+        for r in rows
+    }
+    data = {
+        "videos": sum(p["videos"] for p in by_platform.values()),
+        "with_transcript": sum(p["with_transcript"] for p in by_platform.values()),
+        "by_platform": by_platform,
+    }
+    _coverage_cache["v"] = (now, data)
+    return dict(data)
+
+
 def search(
     q: str,
     *,
@@ -4904,7 +5036,8 @@ def search(
             _channel_hint_out=_channel_hint_out,
             username=username,
         )
-    gen = _search_gen_now()
+    search_tables = _search_tables_for_source(source)
+    gen = _search_gen_now(search_tables)
     # _channel_hint_out is part of the KEY, not just replayed: passing the box
     # turns on the implicit channel-scope pass, which strips the slug token
     # from q and filters by channel — a different result set, not a different
@@ -4941,16 +5074,18 @@ def search(
     hint = _channel_hint_out[0] if _channel_hint_out else None
     if len(hits) <= _SEARCH_CACHE_MAX_HITS:
         with _search_cache_lock:
-            # Publish only if no content write landed while the search ran —
+            # Publish only if no content write landed while the search ran -
             # gen is the same counter execute() bumps, so a mismatch means
             # these hits are already stale and must not be memoised.
-            if _search_gen == gen:
+            # `_search_gen_now_locked`: this thread already holds the lock, so the
+            # acquiring variant would deadlock on it (see its docstring).
+            if _search_gen_now_locked(search_tables) == gen:
                 if len(_search_cache) >= _SEARCH_CACHE_MAX:
                     # FIFO eviction: dicts keep insertion order, and a cache
                     # hit does not refresh it (a refresh would let a hot
                     # entry pin the whole budget).
                     _search_cache.pop(next(iter(_search_cache)), None)
-                _search_cache[key] = (time.monotonic(), hits, hint)
+                _search_cache[key] = (time.monotonic(), hits, hint, search_tables)
     return list(hits)
 
 

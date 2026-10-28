@@ -833,6 +833,16 @@ def _enqueue_transcriptions() -> None:
             break
         vid = r["video_id"]
         plat = r["platform"]
+        # A live row is a PLACEHOLDER, not a video: its id only becomes a VOD id
+        # once the stream ends. `enqueue_job` refuses it by raising, and that
+        # exception used to escape `_run_pass` - so ONE placeholder in the
+        # candidate window failed the whole pass and enqueued NOTHING (measured
+        # 2026-10-28 00:05 and 00:07 on the same box: `archive scheduler pass
+        # failed` on `twitch-live-kingsman265_twitch-1793148843000`, with the
+        # transcription top-up skipped each time). Filter here, and keep the
+        # door check as the last line of defence rather than the only one.
+        if archive_db.is_live_placeholder(vid):
+            continue
         latest = archive_db.latest_job(plat, vid, kind="transcribe")
         job_id = f"transcribe-{plat}-{vid}"
         # Routing is decided by the SAME verdict the worker will consult
@@ -875,6 +885,13 @@ def _enqueue_transcriptions() -> None:
             )
         except sqlite3.IntegrityError:
             continue  # already queued by a search — nothing new
+        except ValueError as exc:
+            # Any other door rejection (a shape we do not yet know about) is a
+            # reason to skip ONE row, never to abandon the pass. A single bad
+            # candidate must not cost the archive every transcription it had
+            # queued behind it.
+            logger.warning("scheduler transcribe enqueue refused %s/%s: %s", plat, vid, exc)
+            continue
         enqueued += 1
 
 
