@@ -79,3 +79,8 @@ def test_health_survives_a_broken_counter(monkeypatch):
     monkeypatch.setattr(PT, "vod_warm_miss_counters", _boom)
     payload = asyncio.run(system.health())     # must not raise
     assert "vod_warm_misses" not in payload
+    # A broken counter must be DISTINGUISHABLE from "no misses yet": before this,
+    # both produced a payload with the fields simply absent, so a broken counter
+    # read as a healthy zero (found by the mandated review of §67, 2026-10-28).
+    assert "counter exploded" in payload.get("vod_warm_misses_error", "")
+    assert payload["vod_warm_misses_error"].startswith("RuntimeError:")

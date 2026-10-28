@@ -765,13 +765,21 @@ async def health():
 
 
 def _vod_warm_miss_counters() -> dict:
-    """Read the VOD-warm-miss counters (§58.3). Degrades to {} on any fault."""
+    """Read the VOD-warm-miss counters (§58.3). Never raises, never lies.
+
+    A fault used to degrade to `{}`, which is INDISTINGUISHABLE on the wire from
+    "no misses recorded yet" - a broken counter would read as a healthy zero, the
+    same class as a status field describing a file that no longer exists.
+    Found by the mandated review of §67 (2026-10-28). The numbers are still
+    omitted (a diagnostic must not invent a count) and the fault gets its own
+    field, carrying the exception type so a reader knows what broke.
+    """
     try:
         from services.preview_timing import vod_warm_miss_counters
 
         return vod_warm_miss_counters()
-    except Exception:  # noqa: BLE001 - health must never fail on a diagnostic
-        return {}
+    except Exception as exc:  # noqa: BLE001 - health must never fail on a diagnostic
+        return {"vod_warm_misses_error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
 def _playlist_audit_counters() -> dict:
