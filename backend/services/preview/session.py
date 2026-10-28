@@ -6253,14 +6253,27 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
             # One line per warm: "did the seed land, and for WHICH upstream URL" is
             # the only way to tell a pointless seed (key mismatch with the player's
             # request) from a useful one. Kaput seeds fail silently by design.
+            # `body_sid` / `cache_dict` are the two facts that tell a correct
+            # session-scoped seed from a crossover (§56.1): the body must name
+            # THIS session, and every playlist cached for this session must live
+            # in one dict identity. Measured 2026-10-29: two sessions for the same
+            # Twitch VOD were created ~50 ms apart, both seeded, and the later
+            # session then SERVED a body naming the earlier one - which is the
+            # `404 Unknown preview resource` class at its root.
+            _body_sids = sorted({
+                _m.group(1).decode("ascii", "replace")
+                for _m in re.finditer(rb"/api/preview/hls/([0-9a-f]{8,})/", _seed_body)
+            })
             logger.info(
                 "prewarm playlist seed session=%s stored=%s fp=%s text_len=%d "
-                "body_bytes=%d url=%s",
+                "body_bytes=%d body_sid=%s cache_dict=%x url=%s",
                 session_id[:8],
                 _seeded,
                 _playlist_url_fp(warm_url),
                 len(text),
                 len(_seed_body),
+                ",".join(_body_sids) or "-",
+                id(getattr(session, "rewritten_playlists", None) or {}),
                 (warm_url or "")[:90],
             )
         except Exception as exc:  # noqa: BLE001 - a failed seed is just a cache miss
@@ -6851,6 +6864,34 @@ def _adopt_resolved_session(shell: PreviewSession, resolved: PreviewSession) -> 
                       if isinstance(value, str) else value)
                 for key, value in resource_map.items()
             }
+        # The rewritten playlists came across by REFERENCE from `resolved`, and
+        # every line in them already names the OLD id. Missing this is the root of
+        # §56.1: the shell then served a media playlist whose segment URLs pointed
+        # at the session that no longer exists, the page requested them, and each
+        # one answered `404 Unknown preview resource` — while the preview itself
+        # was healthy. Two call sites were patched around the symptom (§56,
+        # `578bdb1` + `545de81`) before this line existed.
+        # MEASURED 2026-10-29 with the body-sid audit (`/api/health`
+        # playlist_foreign_audits): 9 foreign serves in one batch, every one of
+        # them exactly this pair — shell `f2a166d8` serving bodies rewritten for
+        # `2dbdc908`, `5be707ad` for `cb280f6b`, `a1a24ee8` for `8372f74f`,
+        # `d8b07c9e` for `57d4497d` — and the seed lines showed both ids sharing
+        # one `rewritten_playlists` identity, which is what adoption does.
+        old_bytes = old_id.encode("ascii", "ignore")
+        new_bytes = shell.session_id.encode("ascii", "ignore")
+        cached = getattr(shell, "rewritten_playlists", None)
+        if isinstance(cached, dict) and old_bytes:
+            fixed: Dict[str, Tuple[bytes, float]] = {}
+            for key, entry in list(cached.items()):
+                try:
+                    body, stamp = entry
+                except (TypeError, ValueError):
+                    fixed[key] = entry  # unknown shape: leave it alone
+                    continue
+                if isinstance(body, (bytes, bytearray)) and old_bytes in body:
+                    body = bytes(body).replace(old_bytes, new_bytes)
+                fixed[key] = (body, stamp)
+            shell.rewritten_playlists = fixed
     # Drop the duplicate registration. Do NOT delete_session(): that schedules
     # an rmtree of cache_dir, which the shell now owns (both point at the same
     # directory). The background mux jobs the resolve started are re-armed
