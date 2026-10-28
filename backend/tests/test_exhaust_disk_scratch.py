@@ -226,6 +226,45 @@ def test_hygiene_sweeps_legacy_yt_transcribe_dirs(tmp_path):
     assert not stale.exists() and not kick.exists()
 
 
+# --- two families this repo creates and never reaped (measured 2026-10-28) --
+
+def test_hygiene_sweeps_stale_shard_and_pending_dirs(tmp_path):
+    """`vodrip-shards-*` (16-bit PCM shards, archive_transcribe) and
+    `vodrip-pending-*` (this app's preview pending shell, session.py) were both
+    created under tempfile.gettempdir() and swept by nothing. Measured on this
+    box 2026-10-28: 326.7 MB of shards from the previous night, still there."""
+    shards = tmp_path / "vodrip-shards-alo0zpsm"
+    shards.mkdir()
+    (shards / "shard_000000.i16").write_bytes(bytes(64))
+    pending = tmp_path / "vodrip-pending-ur0fs4__"
+    pending.mkdir()
+    old = time.time() - 25 * 3600
+    for d in (shards, pending):
+        os.utime(d, (old, old))
+
+    stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
+
+    assert stats["transcribe_scratch"] == 2
+    assert not shards.exists() and not pending.exists()
+
+
+def test_hygiene_never_sweeps_a_live_shard_or_pending_dir(tmp_path):
+    """A running transcription writes its shard dir continuously, and a pending
+    preview shell lives seconds. Age is the only thing that separates them from
+    orphans, so the fresh pair must survive."""
+    shards = tmp_path / "vodrip-shards-active"
+    shards.mkdir()
+    (shards / "shard_000000.i16").write_bytes(bytes(64))
+    pending = tmp_path / "vodrip-pending-live"
+    pending.mkdir()
+
+    stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
+
+    assert stats["transcribe_scratch"] == 0
+    assert shards.exists() and (shards / "shard_000000.i16").exists()
+    assert pending.exists()
+
+
 # --- fix-on-sight: transcribe selfcheck gate ----------------------------
 
 def test_transcribe_selfcheck_gated_behind_env():

@@ -93,6 +93,25 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
                     removed += 1
     stats["transcribe"] = removed
 
+    # 2b) vodrip-shards-* and vodrip-pending-*: two families this repo creates
+    #     under tempfile.gettempdir() and never reaped. Measured 2026-10-28 on
+    #     this box: `vodrip-shards-alo0zpsm` held 326.7 MB / 35 files of 16-bit
+    #     PCM (`archive_transcribe.py:3016, 4140, 4506, 4572`) written 23:43 the
+    #     night before and still there. `vodrip-pending-*` is this app's own
+    #     preview shell (`preview/session.py:6790`): a few KB each, but one per
+    #     killed click, and it is created during the latency-critical path.
+    #     Same 24 h age gate as everything else in this function: a RUNNING job
+    #     writes its dir continuously, and a pending shell lives seconds, so a
+    #     day-old entry of either family is an orphan by construction.
+    removed = 0
+    for pat in ("vodrip-shards-*", "vodrip-pending-*"):
+        for entry in temp_dir.glob(pat):
+            if entry.is_dir() and _stale(entry, orphan_cutoff):
+                shutil.rmtree(entry, ignore_errors=True)
+                if not entry.exists():
+                    removed += 1
+    stats["transcribe_scratch"] = removed
+
     # 3) vodrip_cookie_selfcheck_* .db leftovers from killed module
     #    self-checks (normal runs clean up after themselves).
     removed = 0
@@ -326,6 +345,15 @@ if os.environ.get("VODRIP_DISK_HYGIENE_SELFCHECK") == "1":
         _new.mkdir()
         _transcribe = _tmp / "vodrip-transcribe-abc"
         _transcribe.mkdir()
+        _shards = _tmp / "vodrip-shards-selfcheck"
+        _shards.mkdir()
+        (_shards / "shard_000000.i16").write_bytes(bytes(64))
+        _shards_fresh = _tmp / "vodrip-shards-active"
+        _shards_fresh.mkdir()
+        _pending = _tmp / "vodrip-pending-selfcheck"
+        _pending.mkdir()
+        _pending_fresh = _tmp / "vodrip-pending-live"
+        _pending_fresh.mkdir()
         _selfcheck_db = _tmp / "vodrip_cookie_selfcheck_123.db"
         _selfcheck_db.write_bytes(b"x")
         _settings_tmp = _app / "settings_old.tmp"
@@ -341,7 +369,7 @@ if os.environ.get("VODRIP_DISK_HYGIENE_SELFCHECK") == "1":
         # 7 days), keep the fresh ones current.
         _old_cutoff = time.time() - 2 * 86400
         _settings_cutoff = time.time() - 8 * 86400
-        for _p in (_old, _transcribe, _selfcheck_db):
+        for _p in (_old, _transcribe, _shards, _pending, _selfcheck_db):
             os.utime(_p, (_old_cutoff, _old_cutoff))
         os.utime(_settings_tmp, (_settings_cutoff, _settings_cutoff))
         # Pin the routed preview root (now the DATA root) and the legacy
@@ -361,6 +389,13 @@ if os.environ.get("VODRIP_DISK_HYGIENE_SELFCHECK") == "1":
                     os.environ[_name] = _saved
         assert _stats["kd_preview"] == 1, f"stale session dir must be swept: {_stats}"
         assert _stats["transcribe"] == 1, f"stale transcribe dir must be swept: {_stats}"
+        assert _stats["transcribe_scratch"] == 2, (
+            f"both stale scratch dirs (shards + pending shell) must be swept: {_stats}"
+        )
+        assert not _shards.exists(), "stale shard dir must be swept"
+        assert not _pending.exists(), "stale pending shell must be swept"
+        assert _shards_fresh.exists(), "a shard dir being written right now must survive"
+        assert _pending_fresh.exists(), "a live pending shell must survive"
         assert _stats["cookie_selfcheck"] == 1, f"stale selfcheck db must be swept: {_stats}"
         assert _stats["settings_tmp"] == 1, f"stale settings tmp must be swept: {_stats}"
         assert _new.exists(), "fresh session dir must never be swept"
