@@ -85,6 +85,7 @@ import {
   shieldPreviewBuffering,
   awaitPlayerBox,
   createPreviewSessionWithRetry,
+  isCurrentPreviewRequest,
   pinHlsToLowestLevel,
   waitForPreviewMuxReady,
   waitForPreviewSessionResolved,
@@ -2734,9 +2735,16 @@ export default function App() {
         // this, a player that comes back after a backend restart retries the
         // same dead manifest URLs forever and the user sees only INFO 404 lines.
         xhrSetup: (xhr) => {
+          const requestUrl = xhr.responseURL || '';
           xhr.addEventListener('readystatechange', () => {
             if (xhr.readyState === 4 && (xhr.status === 404 || xhr.status === 410)) {
               try {
+                // Scope to THIS session: the previous click's session is deleted on
+                // open, and its in-flight requests 404 afterwards. Treating that as
+                // this preview expiring killed a healthy second preview at 2 022 ms
+                // (measured 2026-10-28, session c728aa94).
+                const url = xhr.responseURL || requestUrl;
+                if (!isCurrentPreviewRequest(url, previewSessionIdRef.current)) return;
                 const body = xhr.responseText || '';
                 if (body.includes('not found or expired')
                   || body.includes('Unknown preview resource')) {

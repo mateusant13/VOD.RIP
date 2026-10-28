@@ -1389,6 +1389,27 @@ export async function awaitPlayerBox(
   }
 }
 
+/**
+ * Does this preview request belong to the session currently on screen?
+ *
+ * The stale-session 404 handler used to tear the player down for ANY 404/410 whose
+ * body said "Unknown preview resource", including one belonging to the session the
+ * previous click had just deleted. Measured 2026-10-28 (probe-vod.mjs, second
+ * preview in one page, session c728aa94): the new preview was playing its first
+ * segment when the OLD session's in-flight request 404'd, and the healthy preview
+ * was killed with `preview_failed reason=main:session` after 2 022 ms.
+ *
+ * The hls.js ERROR path already scoped itself (`sid === previewSessionIdRef`); the
+ * xhr path did not. Anything that cannot be attributed (no session in the URL) is
+ * treated as current, so a real expiry still reports.
+ */
+export function isCurrentPreviewRequest(url: string, currentSessionId: string | null): boolean {
+  const match = /\/api\/preview\/hls\/([0-9a-f]{8,})(?:\/|\?|$)/i.exec(url || '');
+  if (!match) return true;
+  if (!currentSessionId) return true;
+  return match[1].toLowerCase() === currentSessionId.toLowerCase();
+}
+
 /** Test seam: the remembered cap is process state, so tests must reset it. */
 export function __resetMeasuredPreviewCap(value = 0): void {
   lastMeasuredPreviewCap = value;
