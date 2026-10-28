@@ -202,9 +202,13 @@ def test_hygiene_sweeps_worker_audio_dirs(tmp_path):
     the same glob that reaps the e2e scratch (24 h orphan guard)."""
     stale = tmp_path / "vodrip-transcribe-twitch-2833943352-"
     stale.mkdir()
-    (stale / "audio.wav").write_bytes(b"x")
+    wav = stale / "audio.wav"
+    wav.write_bytes(b"x")
     old = time.time() - 25 * 3600
-    os.utime(stale, (old, old))
+    # Dir AND child: a child written after the cutoff is a live job (the gate
+    # checks the whole subtree, not just the dir mtime).
+    for p_ in (stale, wav):
+        os.utime(p_, (old, old))
     fresh = tmp_path / "vodrip-transcribe-youtube-aaaaaaaaaaa-"
     fresh.mkdir()
     stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
@@ -235,11 +239,14 @@ def test_hygiene_sweeps_stale_shard_and_pending_dirs(tmp_path):
     box 2026-10-28: 326.7 MB of shards from the previous night, still there."""
     shards = tmp_path / "vodrip-shards-alo0zpsm"
     shards.mkdir()
-    (shards / "shard_000000.i16").write_bytes(bytes(64))
+    shard_file = shards / "shard_000000.i16"
+    shard_file.write_bytes(bytes(64))
     pending = tmp_path / "vodrip-pending-ur0fs4__"
     pending.mkdir()
     old = time.time() - 25 * 3600
-    for d in (shards, pending):
+    # The CHILD is aged too: a dir whose mtime is old but whose file was written
+    # after the cutoff is a live job (see the test below), not an orphan.
+    for d in (shards, shard_file, pending):
         os.utime(d, (old, old))
 
     stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
@@ -263,6 +270,29 @@ def test_hygiene_never_sweeps_a_live_shard_or_pending_dir(tmp_path):
     assert stats["transcribe_scratch"] == 0
     assert shards.exists() and (shards / "shard_000000.i16").exists()
     assert pending.exists()
+
+
+def test_hygiene_keeps_a_dir_whose_child_was_written_after_the_cutoff(tmp_path):
+    """A directory's mtime does NOT move when a child file is written.
+
+    Found by the mandated consultgpt review (2026-10-28): the shards family is
+    written by a job that appends to the SAME shard files, so its parent dir can
+    look days old while the job is running. Deleting on dir mtime alone would
+    destroy a live transcription's audio. The gate now requires the whole subtree
+    to be older than the cutoff.
+    """
+    live = tmp_path / "vodrip-shards-running"
+    live.mkdir()
+    child = live / "shard_000000.i16"
+    child.write_bytes(bytes(64))
+    old = time.time() - 25 * 3600
+    os.utime(live, (old, old))          # dir looks 25 h old …
+    # … while the child it holds was written seconds ago (the default mtime).
+
+    stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
+
+    assert stats["transcribe_scratch"] == 0
+    assert child.exists(), "a live job's shard file must never be swept"
 
 
 # --- fix-on-sight: transcribe selfcheck gate ----------------------------

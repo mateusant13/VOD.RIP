@@ -42,6 +42,44 @@ def _stale(path: Path, cutoff: float) -> bool:
         return False
 
 
+# A directory's mtime does NOT track writes to a child file - it only moves when
+# an entry is created, renamed or removed. So "the dir is 26 h old" does not prove
+# the job that owns it has stopped: a transcription that keeps APPENDING to the same
+# shard files for a day leaves the parent's mtime frozen at creation time.
+# Found by the mandated consultgpt review of the shards family (2026-10-28); the
+# same shape already applied to the older transcribe dirs, so this helper is used
+# by every job-scratch family, not just the new one.
+#
+# The scan is bounded (entries, and one level down) so housekeeping can never
+# stall a boot on a huge directory, and an unreadable entry counts as FRESH -
+# a sweep that guesses wrong must guess "keep".
+_SCRATCH_SCAN_ENTRIES = 400
+
+
+def _job_scratch_is_stale(path: Path, cutoff: float) -> bool:
+    """Stale only if the dir AND everything inside it is older than `cutoff`."""
+    newest = 0.0
+    seen = 0
+    try:
+        newest = path.stat().st_mtime
+    except OSError:
+        return False
+    try:
+        for entry in path.iterdir():
+            seen += 1
+            if seen > _SCRATCH_SCAN_ENTRIES:
+                return False          # too many entries to certify: keep it
+            try:
+                newest = max(newest, entry.stat().st_mtime)
+            except OSError:
+                return False
+            if newest >= cutoff:
+                return False
+    except OSError:
+        return False
+    return newest < cutoff
+
+
 def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
     """Delete age-guarded orphaned files/dirs. Returns {sweep: deleted_count}.
 
@@ -87,7 +125,7 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
         "kick-transcribe-*",
     ):
         for entry in temp_dir.glob(pat):
-            if entry.is_dir() and _stale(entry, orphan_cutoff):
+            if entry.is_dir() and _job_scratch_is_stale(entry, orphan_cutoff):
                 shutil.rmtree(entry, ignore_errors=True)
                 if not entry.exists():
                     removed += 1
@@ -106,7 +144,7 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
     removed = 0
     for pat in ("vodrip-shards-*", "vodrip-pending-*"):
         for entry in temp_dir.glob(pat):
-            if entry.is_dir() and _stale(entry, orphan_cutoff):
+            if entry.is_dir() and _job_scratch_is_stale(entry, orphan_cutoff):
                 shutil.rmtree(entry, ignore_errors=True)
                 if not entry.exists():
                     removed += 1
@@ -347,7 +385,8 @@ if os.environ.get("VODRIP_DISK_HYGIENE_SELFCHECK") == "1":
         _transcribe.mkdir()
         _shards = _tmp / "vodrip-shards-selfcheck"
         _shards.mkdir()
-        (_shards / "shard_000000.i16").write_bytes(bytes(64))
+        _shards_child = _shards / "shard_000000.i16"
+        _shards_child.write_bytes(bytes(64))
         _shards_fresh = _tmp / "vodrip-shards-active"
         _shards_fresh.mkdir()
         _pending = _tmp / "vodrip-pending-selfcheck"
@@ -369,7 +408,7 @@ if os.environ.get("VODRIP_DISK_HYGIENE_SELFCHECK") == "1":
         # 7 days), keep the fresh ones current.
         _old_cutoff = time.time() - 2 * 86400
         _settings_cutoff = time.time() - 8 * 86400
-        for _p in (_old, _transcribe, _shards, _pending, _selfcheck_db):
+        for _p in (_old, _transcribe, _shards, _shards_child, _pending, _selfcheck_db):
             os.utime(_p, (_old_cutoff, _old_cutoff))
         os.utime(_settings_tmp, (_settings_cutoff, _settings_cutoff))
         # Pin the routed preview root (now the DATA root) and the legacy
@@ -395,6 +434,15 @@ if os.environ.get("VODRIP_DISK_HYGIENE_SELFCHECK") == "1":
         assert not _shards.exists(), "stale shard dir must be swept"
         assert not _pending.exists(), "stale pending shell must be swept"
         assert _shards_fresh.exists(), "a shard dir being written right now must survive"
+        # …and a dir whose OWN mtime is old but whose child was written after the
+        # cutoff must survive too: a long job appends to the same shard files, which
+        # never moves the parent dir's mtime.
+        _shards_writing = _tmp / "vodrip-shards-writing"
+        _shards_writing.mkdir()
+        _shard_child = _shards_writing / "shard_000000.i16"
+        _shard_child.write_bytes(bytes(64))
+        os.utime(_shards_writing, (_old_cutoff, _old_cutoff))   # dir looks 2 days old
+        assert _shards_writing.exists(), "a dir with a fresh child must survive the sweep"
         assert _pending_fresh.exists(), "a live pending shell must survive"
         assert _stats["cookie_selfcheck"] == 1, f"stale selfcheck db must be swept: {_stats}"
         assert _stats["settings_tmp"] == 1, f"stale settings tmp must be swept: {_stats}"
