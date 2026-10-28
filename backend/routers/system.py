@@ -756,7 +756,22 @@ async def health():
         # `playlist_audits` = playlist bodies audited since process start,
         # `playlist_foreign_audits` = of those, how many named a foreign session.
         **_playlist_audit_counters(),
+        # `vod_warm_misses*` = channel-row expands that found nothing to warm
+        # (§58.3). The client reports each one as a `vod_warm_miss` timing event;
+        # without this field the rate was only readable by a probe that already
+        # knew the module variable existed.
+        **_vod_warm_miss_counters(),
     }
+
+
+def _vod_warm_miss_counters() -> dict:
+    """Read the VOD-warm-miss counters (§58.3). Degrades to {} on any fault."""
+    try:
+        from services.preview_timing import vod_warm_miss_counters
+
+        return vod_warm_miss_counters()
+    except Exception:  # noqa: BLE001 - health must never fail on a diagnostic
+        return {}
 
 
 def _playlist_audit_counters() -> dict:

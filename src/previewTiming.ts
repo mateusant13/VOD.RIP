@@ -102,6 +102,25 @@ function emitTiming(payload: TimingPayload): void {
   });
 }
 
+/**
+ * A channel-row VOD warm that found nothing to warm (§58.3).
+ *
+ * The expand gesture fires, no warm goes out, and the only evidence used to be
+ * `session_created` coming back at 313-328 ms instead of ~200 ms — a number that
+ * could equally mean "the warm was slow". Reported through the same coalesced
+ * lane as every other milestone, so it costs no socket of its own, and the
+ * backend counts it into `/api/health` (`vod_warm_misses`) so the rate is
+ * readable on demand instead of living in a console log.
+ */
+export function noteChannelRowVodWarmMiss(channelId: string, vodCount: number): void {
+  emitTiming({
+    platform: 'twitch',
+    surface: 'main',
+    event: 'vod_warm_miss',
+    detail: `channel=${channelId || '?'} vod_videos=${vodCount}`,
+  });
+}
+
 /** Gesture start (pointerdown/click) captured before React mount so the
  *  click→markOpen gap (main-thread stalls, re-render storms) is measurable. */
 let _gestureStartMs = 0;

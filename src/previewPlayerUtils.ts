@@ -4,6 +4,7 @@ import { detectUrlPlatform, isClipUrl } from './channelUtils';
 import type { PreviewSessionResponse, PreviewSessionStatusResponse } from './types';
 import { beginPreviewPriorityWindow } from './lib/backgroundBudget';
 import { directApiUrl } from './lib/directApi';
+import { noteChannelRowVodWarmMiss } from './previewTiming';
 
 /** Warm response cache — skip recently-warmed URLs to avoid redundant POSTs. */
 const _warmCache = new Map<string, number>();
@@ -228,11 +229,33 @@ export function warmTwitchVodPreview(url: string, delayMs = 90): void {
  * Bounded on purpose: ONE url per hover, the newest Twitch VOD, never a clip.
  */
 /** The one row a channel hover may warm: the newest Twitch VOD, never a clip. */
+/**
+ * The platform on a channel item is the UI LABEL, not a slug.
+ *
+ * Measured on the wire 2026-10-28 (`backend/routers/channels.py:703` emits
+ * `"platform": "Twitch"`; every other reader in `src/` compares `'Twitch'` —
+ * `channelUtils.ts:421`, `App.tsx:1271`). This picker alone compared the
+ * lowercase `'twitch'`, so it matched NOTHING and silently returned null for
+ * every real row: the expand/hover VOD warm (§52, §58) never fired once, and
+ * every VOD click paid the cold resolve.
+ *
+ * It stayed invisible because the unit fixtures were lowercase — a test that
+ * agreed with the code instead of with the wire (§60.2). The `vod_warm_miss`
+ * counter (§58.3) exposed it on the first live population: 14 of 16 expands
+ * reported a miss while the row carried 144-377 VOD entries.
+ *
+ * Accepts either spelling: the label is what the API sends today, and a slug
+ * must not be able to break the warm if that ever changes.
+ */
+function isTwitchPlatform(platform: string | undefined): boolean {
+  return (platform ?? '').trim().toLowerCase() === 'twitch';
+}
+
 export function pickChannelRowVodToWarm(ch: {
   vodVideos?: ReadonlyArray<{ platform?: string; url?: string; content_kind?: string }>;
 }): string | null {
   for (const v of ch.vodVideos ?? []) {
-    if (v.platform !== 'twitch') continue;
+    if (!isTwitchPlatform(v.platform)) continue;
     if (v.content_kind === 'clip') continue;
     if (!v.url) continue;
     return v.url;
@@ -261,6 +284,12 @@ export function warmChannelRowVod(ch: {
       'vod warm skipped: row has no warmable vod entry',
       { channel: ch.id ?? '?', vodVideos: ch.vodVideos?.length ?? 0 },
     );
+    // ...and the same fact on the wire: a counter in a module variable is
+    // readable only by a probe that already knows to look for it, which is how
+    // §58.3 stayed UNVERIFIED. The backend aggregates this into `/api/health`
+    // (`vod_warm_misses`), so "how often does the expanded row have no vod list
+    // yet" is a number anyone can read on demand.
+    noteChannelRowVodWarmMiss(ch.id ?? '', ch.vodVideos?.length ?? 0);
   } catch {
     /* logging must never be the failure */
   }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 from typing import Optional
 
 logger = logging.getLogger("VOD.RIP.preview_timing")
@@ -49,6 +50,71 @@ def _platform_label(platform: str) -> str:
     return p
 
 
+# ── VOD warm misses (§58.3) ────────────────────────────────────────────────
+#
+# A channel-row expand that finds no warmable VOD entry is a SILENT miss: the
+# gesture fires, no warm goes out, and the click later pays the cold resolve.
+# Until this counter existed the only evidence was `session_created` returning at
+# 313-328 ms instead of ~200 ms — which could equally mean "the warm was slow".
+# The client reports each miss as a `vod_warm_miss` timing event; the population
+# lives here so `/api/health` can answer "how often" on demand, the same rule §61
+# applied to the playlist-body audit.
+_VOD_WARM_MISS_LOCK = threading.Lock()
+_VOD_WARM_MISSES = 0
+_VOD_WARM_MISS_EMPTY_ROW = 0          # the row carried NO vodVideos yet
+_VOD_WARM_MISS_NO_TWITCH_ENTRY = 0    # the row carried VODs, none warmable
+_VOD_WARM_MISS_LAST_CHANNEL = ""
+
+
+def note_vod_warm_miss(detail: str = "") -> None:
+    """Count one expand that produced no warm. `detail` is the client's own
+    `channel=<id> vod_videos=<n>` string; it decides which of the two causes the
+    miss belongs to, and an unparseable detail still counts (a total that
+    silently drops events is the defect this whole section is about)."""
+    global _VOD_WARM_MISSES, _VOD_WARM_MISS_EMPTY_ROW, _VOD_WARM_MISS_NO_TWITCH_ENTRY
+    global _VOD_WARM_MISS_LAST_CHANNEL
+    vod_videos = None
+    channel = ""
+    for part in (detail or "").split():
+        key, _, value = part.partition("=")
+        if key == "vod_videos":
+            try:
+                vod_videos = int(value)
+            except (TypeError, ValueError):
+                vod_videos = None
+        elif key == "channel":
+            channel = value
+    with _VOD_WARM_MISS_LOCK:
+        _VOD_WARM_MISSES += 1
+        if vod_videos == 0:
+            _VOD_WARM_MISS_EMPTY_ROW += 1
+        elif vod_videos is not None:
+            _VOD_WARM_MISS_NO_TWITCH_ENTRY += 1
+        if channel:
+            _VOD_WARM_MISS_LAST_CHANNEL = channel
+
+
+def vod_warm_miss_counters() -> dict:
+    """Snapshot for `/api/health`. Reads the counters, never resets them."""
+    with _VOD_WARM_MISS_LOCK:
+        return {
+            "vod_warm_misses": _VOD_WARM_MISSES,
+            "vod_warm_misses_empty_row": _VOD_WARM_MISS_EMPTY_ROW,
+            "vod_warm_misses_no_twitch_entry": _VOD_WARM_MISS_NO_TWITCH_ENTRY,
+            "vod_warm_misses_last_channel": _VOD_WARM_MISS_LAST_CHANNEL,
+        }
+
+
+def __reset_vod_warm_misses_for_tests() -> None:
+    global _VOD_WARM_MISSES, _VOD_WARM_MISS_EMPTY_ROW, _VOD_WARM_MISS_NO_TWITCH_ENTRY
+    global _VOD_WARM_MISS_LAST_CHANNEL
+    with _VOD_WARM_MISS_LOCK:
+        _VOD_WARM_MISSES = 0
+        _VOD_WARM_MISS_EMPTY_ROW = 0
+        _VOD_WARM_MISS_NO_TWITCH_ENTRY = 0
+        _VOD_WARM_MISS_LAST_CHANNEL = ""
+
+
 def log_preview_timing(
     *,
     platform: str,
@@ -78,6 +144,8 @@ def log_preview_timing(
         parts.append(f"sid={sid}")
     if detail:
         parts.append(detail)
+    if (event or "").strip().lower() == "vod_warm_miss":
+        note_vod_warm_miss(detail)
     line = " ".join(parts)
     logger.info(line)
     # ponytail: uvicorn dev config swallows child loggers — mirror to inherited stdout.
