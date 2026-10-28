@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 70,
-  "commit": "ac509ef",
-  "verdict": "PROVEN: falsifier green on every arm under 3000 ms (batch-83/-86/-90/-91 rc=0, VOD arm 401-782 ms). \u00a770: the mandated gpt review of the temp sweep found a data-loss gate (dir mtime ignores child writes) -> d34bd78; it also found /api/health could not tell a broken counter from zero misses -> ac509ef.",
-  "claimed_at": "2026-10-28T04:54:48+00:00",
+  "section": 71,
+  "commit": "dbb4388",
+  "verdict": "PROVEN for the falsifier (every arm <3000 ms; VOD arm 401-782 ms, Twitch only). \u00a770 review loop found a data-loss gate (d34bd78) and a lying health field (ac509ef). \u00a771: the YouTube VOD warm was dead in six places (label 'YouTube' compared to slug 'youtube') -> dbb4388, product fix, NOT yet measured (stack stood down by owner's order).",
+  "claimed_at": "2026-10-28T04:59:22+00:00",
   "why_this_file": "tools/lane-progress.py reads .opencode/goal.json, which belongs to another harness; this pi session has no goal object. This file is this lane's own record."
 }
