@@ -118,6 +118,120 @@ def test_a_real_archive_at_that_path_is_never_copied(appdata):
     assert "session_cookies" in tables and "videos" in tables
 
 
+def test_a_file_too_big_to_be_a_cookie_store_is_refused_without_copying(appdata, monkeypatch):
+    """The copy is bounded: the bound must refuse BEFORE any byte is copied.
+
+    Without this, the size guard could be deleted and every other test would
+    still pass (it did: reverting the bound left 9/9 green) - and the first
+    thing the unguarded probe would do on a real machine is copy the ~10 GB
+    archive into the temp dir at startup.
+    """
+    legacy = appdata / CS.LEGACY_COOKIE_DB_NAME
+    with open(legacy, "wb") as fh:                       # sparse, costs no disk
+        fh.truncate(CS._LEGACY_PROBE_MAX_BYTES + 1)
+
+    # RECORD, do not raise: the probe wraps its copy in `except Exception`
+    # (a probe must never break startup), so a raised AssertionError would be
+    # swallowed and the test would pass while the copy happened.
+    copies: list = []
+    monkeypatch.setattr(CS.shutil, "copy2", lambda *a, **k: copies.append(a[0]))
+    assert CS.migrate_legacy_cookie_db(CS._db_path()) is False
+    assert copies == [], f"the probe copied a file it should have refused: {copies}"
+    assert not (appdata / CS.COOKIE_DB_NAME).exists()
+
+
+def test_a_transient_copy_failure_is_retried_rather_than_stranding_the_cookies(appdata, monkeypatch):
+    """Windows answers a concurrent open with a sharing violation, not a tear.
+
+    A single failed copy would leave the cookies in the legacy file until the
+    next `get_conn` - and on the one run that could have migrated them. One
+    retry is the fix; this proves the retry is what makes it succeed.
+    """
+    legacy = appdata / CS.LEGACY_COOKIE_DB_NAME
+    _make_cookie_db(legacy)
+
+    real_copy = CS.shutil.copy2
+    calls: list = []
+
+    def flaky(src, dst, *a, **k):
+        calls.append(src)
+        if len(calls) == 1:
+            raise PermissionError(13, "sharing violation")
+        return real_copy(src, dst, *a, **k)
+
+    monkeypatch.setattr(CS.shutil, "copy2", flaky)
+    assert CS.migrate_legacy_cookie_db(CS._db_path()) is True
+    assert len(calls) == 2, f"expected one retry, saw {len(calls)} attempts"
+    assert (appdata / CS.COOKIE_DB_NAME).exists()
+
+
+def test_the_probe_does_not_touch_the_archive_it_inspects(appdata):
+    """A guard that modifies what it is guarding is not a guard.
+
+    A WAL-mode archive carries `-wal`/`-shm` siblings, and a plain `mode=ro`
+    sqlite open locks it and materialises/expands that `-shm`. Measured
+    2026-10-28: an existing 32-byte `-shm` became 32 KiB, which a disk-usage
+    test noticed before anyone noticed the side effect (`test_disk_router`
+    started failing on a fake archive it had just written). The probe now reads
+    a copy, so not even a lock is taken.
+    """
+    legacy = appdata / CS.LEGACY_COOKIE_DB_NAME
+    _make_archive_db(legacy)
+    # The writer connection stays OPEN: a clean close checkpoints and deletes
+    # `-wal`, and an archive with no `-wal`/`-shm` cannot show the side effect.
+    # This is also the realistic shape — the live archive is open while the app
+    # probes the app-data directory.
+    writer = sqlite3.connect(str(legacy))
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("INSERT INTO videos VALUES ('wal','twitch')")
+        writer.commit()
+        before = {p.name: p.stat().st_size for p in sorted(appdata.glob("archive.db*"))}
+        assert "archive.db-wal" in before, f"fixture must be in WAL mode: {before}"
+
+        assert CS.migrate_legacy_cookie_db(CS._db_path()) is False
+
+        after = {p.name: p.stat().st_size for p in sorted(appdata.glob("archive.db*"))}
+        assert after == before, f"the probe changed the archive: {before} -> {after}"
+        assert not (appdata / CS.COOKIE_DB_NAME).exists()
+    finally:
+        writer.close()
+
+
+def test_a_cookie_store_that_only_reached_the_wal_is_still_migrated(appdata):
+    """The probe must honour `-wal`, so it reads a COPY instead of `immutable=1`.
+
+    A killed process leaves the newest schema and rows in `-wal` only. A
+    decision probe opened with `immutable=1` does not read the WAL, so it sees
+    no `session_cookies` table and silently skips a store that IS a store — the
+    owner's cookies would then look "never exported". Reading a byte copy gets
+    both properties: the original is not touched and the WAL counts.
+    """
+    legacy = appdata / CS.LEGACY_COOKIE_DB_NAME
+    writer = sqlite3.connect(str(legacy))
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.executescript(CS.SCHEMA)
+        writer.execute(
+            "INSERT INTO session_cookies (platform, name, domain, path, secure, "
+            "http_only, value_enc, expires, updated_at) "
+            "VALUES ('twitch','auth-token','.twitch.tv','/',1,1,'enc',NULL,'2026-10-28T00:00:00Z')"
+        )
+        writer.commit()
+        assert legacy.with_name("archive.db-wal").stat().st_size > 0
+
+        assert CS.migrate_legacy_cookie_db(CS._db_path()) is True
+    finally:
+        writer.close()
+
+    con = sqlite3.connect(str(appdata / CS.COOKIE_DB_NAME))
+    try:
+        rows = con.execute("SELECT platform, name FROM session_cookies").fetchall()
+    finally:
+        con.close()
+    assert rows == [("twitch", "auth-token")]
+
+
 def test_migration_is_skipped_when_the_new_file_already_exists(appdata):
     legacy = appdata / CS.LEGACY_COOKIE_DB_NAME
     _make_cookie_db(legacy)

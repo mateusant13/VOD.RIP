@@ -21,7 +21,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -124,6 +126,63 @@ def _tables(path: Path) -> set:
             pass
 
 
+# A cookie store is ~24 KB (measured 2026-10-28: 24 576 B, one table). The live
+# archive is ~10 GB. The probe below copies the candidate before opening it, so
+# this bound is what keeps a real archive from ever being copied: above it the
+# file is left alone without a single read of its pages.
+_LEGACY_PROBE_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _legacy_probe_tables(legacy: Path) -> set:
+    """Table names of `legacy`, decided **on a copy** - the original is never opened.
+
+    Why a copy and not `immutable=1` on the original: `immutable=1` does keep
+    sqlite from locking the file and from creating/resizing `-shm`, but it also
+    means an uncheckpointed `-wal` is not read - so a real cookie store whose
+    schema only reached the WAL would read as "not a cookie store" and be
+    silently skipped. Reading a byte copy gets both properties: nothing is
+    written to or locked in the original, and the WAL is honoured.
+
+    (A plain `mode=ro` open of the original is NOT acceptable: measured
+    2026-10-28, it expanded an archive's 32-byte `-shm` to its 32 KiB mapping
+    size and made `test_disk_router` fail on a file it had just written.)
+
+    Cost is bounded twice: `_LEGACY_PROBE_MAX_BYTES` refuses without copying, and
+    `-shm` is not copied at all (it is a mapped index, rebuilt on demand).
+    """
+    files = [legacy]
+    wal = legacy.with_name(legacy.name + "-wal")
+    if wal.is_file():
+        files.append(wal)
+    try:
+        total = sum(f.stat().st_size for f in files)
+    except OSError:
+        return set()
+    if total > _LEGACY_PROBE_MAX_BYTES:
+        return set()          # far too big to be a cookie store: leave it alone
+    tmp = Path(tempfile.mkdtemp(prefix="vodrip-legacy-probe-"))
+    try:
+        # One retry, because the source may be open in another process: Windows
+        # answers a concurrent read with a sharing violation rather than with a
+        # torn copy. A failed probe is not unsafe, but it strands the cookies
+        # until the next `get_conn` (migrate runs there), so a transient lock
+        # should not be the answer on the one run that could have migrated.
+        for attempt in (0, 1):
+            try:
+                for f in files:
+                    shutil.copy2(f, tmp / f.name)
+                break
+            except OSError:
+                if attempt:
+                    raise
+                time.sleep(0.05)
+        return _tables(tmp / legacy.name)
+    except Exception:  # noqa: BLE001 - a probe that fails decides nothing
+        return set()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def migrate_legacy_cookie_db(path: Path) -> bool:
     """Copy cookies out of the old `archive.db` name, if that is what it is.
 
@@ -142,7 +201,7 @@ def migrate_legacy_cookie_db(path: Path) -> bool:
     legacy = path.parent / LEGACY_COOKIE_DB_NAME
     if path.exists() or not legacy.is_file():
         return False
-    tables = _tables(legacy)
+    tables = _legacy_probe_tables(legacy)
     if "session_cookies" not in tables or "videos" in tables:
         return False
     try:

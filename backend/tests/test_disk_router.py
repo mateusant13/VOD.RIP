@@ -62,14 +62,24 @@ def _write(path: Path, size: int) -> None:
 # --- usage -----------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_usage_reports_every_category(scratch_env, client):
+async def test_usage_reports_every_category(scratch_env, client, monkeypatch):
     a = scratch_env.appdata
     _write(a / "archive" / "kick" / "a.mp4", 1000)
     _write(a / "archive" / "kick" / "b.mp4", 2000)
     _write(a / "whisper-models" / "parakeet" / "model.onnx", 4096)
-    _write(a / "archive.db", 512)
-    _write(a / "archive.db-wal", 256)
-    _write(a / "archive.db-shm", 32)
+    # The Database row is measured on a path NOTHING ELSE opens. The real one
+    # cannot be used here: app.py's throttled activity stamp
+    # (`_stamp_app_activity` -> `archive_db.worker_heartbeat`) opens
+    # VODRIP_ARCHIVE_DB on a background thread during a request, and sqlite
+    # then materialises/expands the -shm mapping (measured 2026-10-28: 32 B ->
+    # 32 KiB) and may checkpoint the -wal away on close. So the sizes of a
+    # WAL triple are not this test's to predict - the ROUTE's arithmetic is
+    # (db + -wal + -shm), and that is what this asserts.
+    scratch_db = scratch_env.tmp / "synthetic-db" / "archive.db"
+    _write(scratch_db, 512)
+    _write(scratch_db.with_name("archive.db-wal"), 256)
+    _write(scratch_db.with_name("archive.db-shm"), 32)
+    monkeypatch.setattr(disk, "_db_path", lambda: scratch_db)
     _write(a / "logs" / "app.log", 64)
     _write(a / "logs" / "nested" / "x.log", 32)
     _write(scratch_env.tmp / "kd_preview" / "sess" / "seg.ts", 128)
