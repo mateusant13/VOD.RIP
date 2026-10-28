@@ -977,7 +977,58 @@ def _note_live_playlist_serve(
         pass
 
 
+_PLAYLIST_BODY_SID_RE = re.compile(rb"/api/preview/hls/([0-9a-f]{8,})(?:/|\?|\"|$)", re.I)
+
+
+def _audit_playlist_body_sids(served_for: str, body: bytes, upstream_url: str) -> None:
+    """Say WHO the playlist body points at, once per serve (§56.1's settling line).
+
+    The open question it exists to answer: a page can receive a playlist whose
+    lines carry **another session's** resource ids. `_resource_id` is
+    `sha256(upstream)[:16]`, so a foreign id is not random — it means the body was
+    built for (or served from) a different session and the URL happens to be
+    identical. That is invisible from the outside: some sessions answer 200 for it
+    and some 404, and the 404 path was chased through two call sites (§56, `578bdb1`
+    and `545de81`) before the *root* was recorded as UNKNOWN.
+
+    So: one line per serve, and the foreign case at INFO because that is the one a
+    human greps for. `foreign=-` means the body is entirely self-referential and
+    that serve cannot produce the symptom.
+    """
+    if not body or b"/api/preview/hls/" not in body:
+        return
+    sids = sorted(
+        {m.group(1).decode("ascii", "replace").lower() for m in _PLAYLIST_BODY_SID_RE.finditer(body)}
+    )
+    if not sids:
+        return
+    here = (served_for or "").lower()
+    foreign = [s for s in sids if s != here]
+    detail = f"sid={served_for} body_sids={','.join(sids)} foreign={','.join(foreign) or '-'}"
+    try:
+        if foreign:
+            logger.info(
+                "preview playlist body foreign sid=%s body_sids=%s url_fp=%s",
+                served_for,
+                ",".join(sids),
+                _url_fp(upstream_url),
+            )
+        else:
+            logger.debug("preview playlist body %s", detail)
+    except Exception:  # noqa: BLE001 - an audit line must never fail a serve
+        pass
+
+
 def proxy_playlist(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict, int]:
+    out = _proxy_playlist_inner(session_id, upstream_url)
+    try:
+        _audit_playlist_body_sids(session_id, out[0], upstream_url)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict, int]:
     session = get_session(session_id)
     if not session:
         raise ValueError("Preview session not found or expired")
