@@ -1657,7 +1657,12 @@ def _original_throttle_wait() -> None:
         time.sleep(remaining)
 
 
-def backfill_original_titles(channel: str, *, limit: int = 20) -> dict:
+def backfill_original_titles(
+    channel: str,
+    *,
+    limit: int = 20,
+    should_pause: Optional[Callable[[], bool]] = None,
+) -> dict:
     """Fetch original (non-auto-translated) titles for a channel's YouTube rows.
 
     Wired into the channel sync path AFTER the walk: every sync fills rows
@@ -1670,12 +1675,25 @@ def backfill_original_titles(channel: str, *, limit: int = 20) -> dict:
     set_original_title; the stored `title` is never touched. original_language
     is the WS-3 channel-detection clue (column contract: videos.original_language).
 
-    Returns a report dict {candidates, fetched, skipped, no_language}."""
+    ``should_pause`` is consulted BEFORE each network fetch. The scheduler's
+    whole-archive sweep passes one so a pass can yield to the owner instead of
+    holding a core for an hour (measured 2026-10-28: that sweep was 57 % of the
+    API's residual CPU, caught mid-TLS-handshake). A paused report carries
+    ``paused: True`` and the next pass resumes; the interactive path (channel
+    sync, limit=20) passes nothing and is unchanged.
+
+    Returns a report dict {candidates, fetched, skipped, no_language, paused}."""
     from services.youtube_innertube import innertube_original_meta
 
     candidates = archive_db.videos_missing_original_title(PLATFORM, channel, limit)
-    report = {"candidates": len(candidates), "fetched": 0, "skipped": 0, "no_language": 0}
+    report = {
+        "candidates": len(candidates), "fetched": 0, "skipped": 0,
+        "no_language": 0, "paused": False,
+    }
     for row in candidates:
+        if should_pause is not None and should_pause():
+            report["paused"] = True
+            break
         video_id = str(row.get("video_id") or "")
         # Only real 11-char YouTube ids reach the network (flat-playlist
         # fakes / synthetic watchdog rows never do).

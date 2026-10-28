@@ -551,7 +551,24 @@ def _backfill_youtube_chat() -> None:
 # English-translated forever. One daemon sweep thread at a time — the
 # backfill's global fetch throttle serializes anyway — restarted each pass
 # until every saved YouTube channel is drained.
+#
+# BOUNDED, because unbounded it is a background core thief. Measured
+# 2026-10-28 with the owner playing a game: `orig-titles-sweep` was 57 % of
+# the API's residual CPU (per-thread `GetThreadTimes`), caught mid-TLS-
+# handshake, sweeping EVERY archive slug at 100 rows per channel with a 1.5 s
+# min gap — a 19-channel / 2 585-row backlog is ~64 minutes of near-constant
+# InnerTube work, restarted by every scheduler pass. A pass now (a) yields to
+# the owner before each channel, (b) stops after a wall-clock budget and a
+# channel cap, and (c) logs one summary line so the pace is observable
+# instead of invisible. The backlog still drains — just at a pace a click
+# does not have to queue behind.
 ORIG_TITLES_SWEEP_LIMIT = 100
+ORIG_TITLES_CHANNELS_PER_PASS = 3
+ORIG_TITLES_PASS_BUDGET_SEC = 240.0
+# How long one pass will wait for the owner to go quiet before giving up on
+# this pass. Bounded on purpose (same contract as user_activity.wait_until_idle):
+# an app left open with a stray request must still advance the archive.
+ORIG_TITLES_IDLE_WAIT_SEC = 45.0
 _orig_titles_lock = threading.Lock()
 _orig_titles_thread: Optional[threading.Thread] = None
 
@@ -569,6 +586,7 @@ def _backfill_original_titles(channels: list) -> None:
 
 
 def _orig_titles_worker(channels: list) -> None:
+    from services import user_activity
     from services.archive_ytdlp import backfill_original_titles
 
     slugs = {(ch.get("youtubeSlug") or "").strip().lower() for ch in channels}
@@ -581,11 +599,46 @@ def _orig_titles_worker(channels: list) -> None:
     ):
         if r["slug"]:
             slugs.add(r["slug"])
+
+    def _owner_busy() -> bool:
+        """True when the owner is using the app RIGHT NOW.
+
+        Sampling (not waiting) inside the backfill loop is what keeps a pass
+        from running for an hour: the pass stops at the next video instead of
+        finishing a 100-row channel first.
+        """
+        return user_activity.user_is_active()
+
+    started = time.monotonic()
+    swept = paused = 0
+    fetched = 0
     for slug in slugs:
+        if time.monotonic() - started >= ORIG_TITLES_PASS_BUDGET_SEC:
+            break
+        if swept >= ORIG_TITLES_CHANNELS_PER_PASS:
+            break
+        # Yield to the owner before starting a channel, but never starve the
+        # archive: the wait is bounded and the pass proceeds after it.
+        user_activity.wait_until_idle(
+            quiet_sec=5.0, max_wait_s=ORIG_TITLES_IDLE_WAIT_SEC,
+        )
         try:
-            backfill_original_titles(slug, limit=ORIG_TITLES_SWEEP_LIMIT)
+            report = backfill_original_titles(
+                slug, limit=ORIG_TITLES_SWEEP_LIMIT, should_pause=_owner_busy,
+            )
+            swept += 1
+            fetched += int(report.get("fetched") or 0)
+            if report.get("paused"):
+                paused += 1
         except Exception as exc:  # noqa: BLE001 — one bad channel never blocks the rest
             logger.debug("orig-title sweep failed for %s: %s", slug, exc)
+    if swept:
+        logger.info(
+            "orig-title sweep: %d channel(s), %d fetched, %d paused, %.0fs "
+            "(budget %.0fs, %d/%d channels this pass)",
+            swept, fetched, paused, time.monotonic() - started,
+            ORIG_TITLES_PASS_BUDGET_SEC, swept, len(slugs),
+        )
 
 
 def _transcribe_video_candidate(platform: str, video_id: str) -> bool:
