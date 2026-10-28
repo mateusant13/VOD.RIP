@@ -2,19 +2,20 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 73,
-  "commit": "babfb62",
+  "section": 74,
+  "commit": "640299e",
   "verdict": "Falsifier PROVEN (every arm <3000 ms; VOD arm 401-782 ms, Twitch only). \u00a770 review loop: data-loss gate d34bd78 + lying health field ac509ef. \u00a771: YouTube VOD warm dead in six places dbb4388 (frontend suite 1330/1330). \u00a772: cookie store was named archive.db, which broke test_preview_panel collection -> e214fc8 (preview area 465 passed).",
-  "claimed_at": "2026-10-28T16:31:20+00:00",
+  "claimed_at": "2026-10-28T16:42:25+00:00",
   "why_this_file": "tools/lane-progress.py reads .opencode/goal.json, which belongs to another harness; this pi session has no goal object. This file is this lane's own record.",
   "phase": "closed-for-now",
   "verification": {
     "frontend_full": "1330/1330 (52.78 s, \u00a771.3)",
-    "backend_cookie_store_path": "11 passed",
-    "backend_cookie_all": "124 passed",
-    "backend_disk_router": "11 passed",
-    "backend_api_integration_health": "30 passed",
-    "bounded_area_20_files": "213 passed / 1 failed (that failure is \u00a773.2, now fixed) / 1 flake (\u00a773.5)"
+    "live_ytdlp_area": "287 passed / 1 deselected (was 284/3 failed)",
+    "cookie_store_path": "11 passed",
+    "cookie_all": "124 passed",
+    "disk_router": "11 passed",
+    "api_integration_health": "30 passed",
+    "bounded_area_20_files": "213 passed / 1 fixed (\u00a773.2) / 1 flake (\u00a773.5)"
   },
   "open_non_claims": [
     "owner's own Chrome profile (extension path + exported cookies)",
