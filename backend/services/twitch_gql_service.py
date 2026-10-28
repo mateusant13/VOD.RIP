@@ -696,6 +696,14 @@ def _resolve_vod_playback_uncached(
     vid: str, url_or_id: str, origin: str
 ) -> Tuple[str, dict, List[Dict[str, Any]]]:
     """The resolve itself: GQL token, then Usher, then the cloudfront bypass."""
+    # Phase split, MEASURED not guessed: a cold VOD click was 8,568 ms against
+    # 299-842 ms warm (runs/TC-20261027-preview-3s.md §64.5) and nothing in the
+    # log said WHICH phase owned it. One line per cold resolve, three numbers,
+    # no extra request: gql = playback access token, usher = master playlist
+    # fetch, cf = cloudfront bypass (only when usher failed).
+    _t0 = time.monotonic()
+    _t_gql = None
+    _t_usher = None
     data = _gql_persisted(
         "PlaybackAccessToken",
         VOD_PLAYBACK_TOKEN_HASH,
@@ -709,6 +717,7 @@ def _resolve_vod_playback_uncached(
         },
         source=origin,
     )
+    _t_gql = time.monotonic() - _t0
     token_node = data.get("videoPlaybackAccessToken") or data.get("playbackAccessToken") or {}
     sig = token_node.get("signature")
     token = token_node.get("value")
@@ -733,6 +742,14 @@ def _resolve_vod_playback_uncached(
                 master_text = resp.read().decode("utf-8", errors="replace")
             variants = _parse_hls_master_variants(master_url, master_text)
             _vod_cache_put(vid, (master_url, headers, variants))
+            _t_usher = time.monotonic() - _t0
+            logger.info(
+                "vod resolve phases vid=%s path=usher variants=%d gql_ms=%.0f "
+                "usher_ms=%.0f total_ms=%.0f",
+                vid, len(variants), (_t_gql or 0.0) * 1000.0,
+                ((_t_usher or 0.0) - (_t_gql or 0.0)) * 1000.0,
+                (_t_usher or 0.0) * 1000.0,
+            )
             return master_url, headers, variants
         except (urllib.error.HTTPError, urllib.error.URLError):
             logger.info("Usher fetch failed for %s — trying cloudfront bypass", vid)
@@ -749,6 +766,13 @@ def _resolve_vod_playback_uncached(
     # The synthetic master playlist later built by the caller uses
     # absolute variant URLs, so the base is irrelevant.
     _vod_cache_put(vid, (cf_variants[0]["url"], cf_headers, cf_variants))
+    _t_total = time.monotonic() - _t0
+    logger.info(
+        "vod resolve phases vid=%s path=cloudfront variants=%d gql_ms=%.0f "
+        "cf_ms=%.0f total_ms=%.0f",
+        vid, len(cf_variants), (_t_gql or 0.0) * 1000.0,
+        (_t_total - (_t_gql or 0.0)) * 1000.0, _t_total * 1000.0,
+    )
     return cf_variants[0]["url"], cf_headers, cf_variants
 
 
