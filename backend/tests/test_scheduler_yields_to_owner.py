@@ -107,3 +107,29 @@ def test_a_click_during_chat_backfill_stops_before_the_sweep(legs, monkeypatch):
     sched._run_pass()
     assert "_backfill_original_titles" not in calls
     assert "_enqueue_transcriptions" not in calls
+
+
+def test_the_yield_cannot_starve_the_archive_forever(legs, monkeypatch):
+    """`mark_user_activity` stays fresh for as long as someone WATCHES a stream,
+    so an unbounded gate would abort every pass for the whole session. After
+    _OWNER_YIELD_MAX_CONSECUTIVE skipped passes the gate must open by itself."""
+    calls, state = legs
+    state["busy"] = True
+    monkeypatch.setattr(sched, "_owner_yield_streak", 0)
+    for _ in range(sched._OWNER_YIELD_MAX_CONSECUTIVE):
+        sched._run_pass()
+    assert calls == [], "the first N passes must still yield"
+    sched._run_pass()  # the bound is reached: this one runs anyway
+    assert calls, "the archive must not be starved by a long watching session"
+
+
+def test_the_streak_resets_once_the_owner_is_idle(legs, monkeypatch):
+    calls, state = legs
+    state["busy"] = True
+    monkeypatch.setattr(sched, "_owner_yield_streak", 0)
+    sched._run_pass()
+    assert calls == []
+    state["busy"] = False
+    sched._run_pass()
+    assert calls, "a quiet owner must run a full pass"
+    assert sched._owner_yield_streak == 0, "the streak must be cleared by a quiet pass"

@@ -878,6 +878,11 @@ def _enqueue_transcriptions() -> None:
         enqueued += 1
 
 
+_OWNER_YIELD_MAX_CONSECUTIVE = 3
+_owner_yield_streak = 0
+_owner_yield_lock = threading.Lock()
+
+
 def _owner_took_over(stage: str) -> bool:
     """True when the pass should stop because the owner is using the app.
 
@@ -892,17 +897,40 @@ def _owner_took_over(stage: str) -> bool:
     — the same build that had just passed all six arms.
 
     Stopping between legs is the bounded answer: the pass is idempotent and the
-    next cycle resumes it, so nothing is lost and nothing is starved.
+    next cycle resumes it.
+
+    **BOUNDED, because a gate that can starve the archive is a bug, and this one
+    could.** ``mark_user_activity`` fires for as long as someone is WATCHING a
+    stream, so an unbounded gate would abort every pass for the whole session and
+    the archive would only advance after the tab closed. After
+    ``_OWNER_YIELD_MAX_CONSECUTIVE`` skipped passes the gate opens anyway and
+    logs that it did — the same contract as ``wait_until_idle``'s ``max_wait_s``.
     """
+    global _owner_yield_streak
     try:
         from services.user_activity import user_is_active
 
-        if user_is_active():
-            logger.info("archive scheduler: yielding to the owner before %s", stage)
-            return True
+        if not user_is_active():
+            with _owner_yield_lock:
+                _owner_yield_streak = 0
+            return False
+        with _owner_yield_lock:
+            _owner_yield_streak += 1
+            streak = _owner_yield_streak
+        if streak > _OWNER_YIELD_MAX_CONSECUTIVE:
+            logger.info(
+                "archive scheduler: %d passes yielded to the owner — running this "
+                "one anyway before %s (the archive must still advance)",
+                streak - 1, stage,
+            )
+            return False
+        logger.info(
+            "archive scheduler: yielding to the owner before %s (%d/%d)",
+            stage, streak, _OWNER_YIELD_MAX_CONSECUTIVE,
+        )
+        return True
     except Exception:  # noqa: BLE001 — a gate must never break a pass
         return False
-    return False
 
 
 def _run_pass() -> None:
