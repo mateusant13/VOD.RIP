@@ -76,11 +76,88 @@ CREATE INDEX IF NOT EXISTS idx_session_cookies_platform ON session_cookies(platf
 """
 
 
+# The cookie store is NOT the archive, and it must not be NAMED like one.
+#
+# This default used to be `archive.db`, i.e. the exact filename that every other
+# reader - archive_db's migration chain, `backend/tests/test_preview_panel.py`,
+# AGENTS.md's own "live archive.db lives on H:" section - treats as the video
+# archive. Measured on this box 2026-10-28: `%APPDATA%\VOD.RIPrchive.db` is
+# 24 KB with ONE table (`session_cookies`) and no `videos`/`transcripts`, so a
+# reader that resolved the archive there saw an "archive" with no videos, and
+# the panel test died at COLLECTION with `no such table: transcripts`.
+#
+# A path that lies is worse than a path that is missing: the live app resolves
+# the archive through `disk_hygiene.data_dir()` (H:) so nothing was corrupted
+# here, but the collision is one fallback away from writing cookies into a real
+# archive, or reading an empty one as the owner's library.
+COOKIE_DB_NAME = "cookies.db"
+# What the name used to be, kept ONLY so an existing install keeps its cookies.
+LEGACY_COOKIE_DB_NAME = "archive.db"
+
+
 def _db_path() -> Path:
     override = os.environ.get("VODRIP_COOKIE_DB", "").strip()
     if override:
         return Path(override)
-    return _get_appdata_dir() / "archive.db"
+    return _get_appdata_dir() / COOKIE_DB_NAME
+
+
+def _tables(path: Path) -> set:
+    """Table names in `path`, read-only. Empty set on any failure."""
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+    except Exception:  # noqa: BLE001 - a probe must never break startup
+        return set()
+    try:
+        return {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    except Exception:  # noqa: BLE001
+        return set()
+    finally:
+        try:
+            con.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def migrate_legacy_cookie_db(path: Path) -> bool:
+    """Copy cookies out of the old `archive.db` name, if that is what it is.
+
+    Returns True when a migration happened. Three rules, all load-bearing:
+
+    * **Only a cookie store is migrated.** The file must carry `session_cookies`
+      and must NOT carry `videos`; a real archive is never copied, never
+      modified and never deleted - the owner's data is not ours to move.
+    * **The legacy file is left exactly as it is.** This writes the new file and
+      says so in one log line; a migration that deletes its source is a bug.
+    * **sqlite's backup API, not a file copy.** The legacy file is WAL, so a
+      byte copy can miss rows still in `-wal`.
+    """
+    if os.environ.get("VODRIP_COOKIE_DB", "").strip():
+        return False          # an explicit path is the user's answer, not a guess
+    legacy = path.parent / LEGACY_COOKIE_DB_NAME
+    if path.exists() or not legacy.is_file():
+        return False
+    tables = _tables(legacy)
+    if "session_cookies" not in tables or "videos" in tables:
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        src = sqlite3.connect(f"file:{legacy}?mode=ro", uri=True, timeout=10.0)
+        try:
+            dst = sqlite3.connect(str(path), timeout=10.0)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+    except Exception as exc:  # noqa: BLE001 - never block startup on a migration
+        logger.warning("cookie store migration failed (%s): %s", legacy, exc)
+        return False
+    logger.info(
+        "cookie store migrated %s -> %s (legacy file left in place)", legacy, path
+    )
+    return True
 
 
 _lock = threading.RLock()
@@ -105,6 +182,7 @@ def get_conn() -> sqlite3.Connection:
         if _conn is None:
             path = _db_path()
             path.parent.mkdir(parents=True, exist_ok=True)
+            migrate_legacy_cookie_db(path)
             # check_same_thread=False: download workers + ASGI request threads
             # (and pytest's per-test loop threads) all share this one lazy
             # connection; every access is serialized by _lock below, same

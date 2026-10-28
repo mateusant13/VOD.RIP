@@ -54,6 +54,39 @@ if not SRC_DB.exists():
         allow_module_level=True,
     )
 
+# THE PATH IS NAMED archive.db; THAT DOES NOT MAKE IT THE ARCHIVE.
+#
+# Measured 2026-10-28: `%APPDATA%\VOD.RIPrchive.db` existed as a 24 KB file with
+# ONE table (`session_cookies`) - the cookie store, which used to default to this
+# very filename - and this module died at COLLECTION with
+# `no such table: transcripts` because it trusted the name. Presence is not
+# identity: probe the schema, and skip (not fail) when the file cannot be the
+# archive the panel test needs.
+def _looks_like_the_archive(path: Path) -> bool:
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+    except Exception:
+        return False
+    try:
+        tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    except Exception:
+        return False
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
+    return "videos" in tables and "transcripts" in tables
+
+
+if SRC_DB.exists() and not _looks_like_the_archive(SRC_DB):
+    pytest.skip(
+        f"{SRC_DB} exists but is not the video archive (no videos/transcripts "
+        "tables) - it is the cookie store's old default filename; this module "
+        "needs the live archive",
+        allow_module_level=True,
+    )
+
 if not _wants_real_archive_copy():
     pytest.skip(
         "134MB archive.db copy is opt-in (-m real or this file)",
