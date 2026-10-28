@@ -96,3 +96,28 @@ def test_the_wrapper_returns_the_inner_answer_untouched(monkeypatch):
     sentinel = (b"#EXTM3U", "application/vnd.apple.mpegurl", {"Cache-Control": "no-cache"}, 200)
     monkeypatch.setattr(hls, "_proxy_playlist_inner", lambda sid, url: sentinel)
     assert hls.proxy_playlist("sid", "https://cdn/x") is sentinel
+
+
+def test_the_audit_reports_its_population_every_200_serves(caplog):
+    """A zero needs a denominator: "0 foreign" without "out of N" is not evidence."""
+    _capture(caplog)
+    hls._PLAYLIST_AUDITS = 0
+    hls._PLAYLIST_FOREIGN_AUDITS = 0
+    body = b"#EXTM3U\n/api/preview/hls/aaaa1111/seg.ts\n"
+    for _ in range(199):
+        hls._audit_playlist_body_sids("aaaa1111", body, "https://cdn/x")
+    assert not [r for r in caplog.records if "serves," in r.getMessage()]
+    hls._audit_playlist_body_sids("aaaa1111", body, "https://cdn/x")
+    summary = [r.getMessage() for r in caplog.records if "serves," in r.getMessage()]
+    assert summary == ["preview playlist body audit: 200 serves, 0 with a foreign sid"], summary
+
+
+def test_the_population_counts_a_foreign_serve(caplog):
+    _capture(caplog)
+    hls._PLAYLIST_AUDITS = 0
+    hls._PLAYLIST_FOREIGN_AUDITS = 0
+    foreign = b"#EXTM3U\n/api/preview/hls/bbbb2222/seg.ts\n"
+    hls._audit_playlist_body_sids("aaaa1111", foreign, "https://cdn/x")
+    assert (hls._PLAYLIST_AUDITS, hls._PLAYLIST_FOREIGN_AUDITS) == (1, 1)
+
+# marker

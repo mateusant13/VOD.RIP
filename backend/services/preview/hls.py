@@ -978,6 +978,9 @@ def _note_live_playlist_serve(
 
 
 _PLAYLIST_BODY_SID_RE = re.compile(rb"/api/preview/hls/([0-9a-f]{8,})(?:/|\?|\"|$)", re.I)
+_PLAYLIST_AUDITS = 0
+_PLAYLIST_FOREIGN_AUDITS = 0
+_PLAYLIST_AUDIT_LOCK = threading.Lock()
 
 
 def _audit_playlist_body_sids(served_for: str, body: bytes, upstream_url: str) -> None:
@@ -1005,6 +1008,24 @@ def _audit_playlist_body_sids(served_for: str, body: bytes, upstream_url: str) -
     here = (served_for or "").lower()
     foreign = [s for s in sids if s != here]
     detail = f"sid={served_for} body_sids={','.join(sids)} foreign={','.join(foreign) or '-'}"
+    # A zero is only evidence with a population attached (§57.2): "0 foreign" says
+    # nothing unless you know how many serves were audited, and a silent audit and a
+    # clean audit look identical from the log. Every 200 audited serves, say both.
+    global _PLAYLIST_AUDITS, _PLAYLIST_FOREIGN_AUDITS
+    with _PLAYLIST_AUDIT_LOCK:
+        _PLAYLIST_AUDITS += 1
+        if foreign:
+            _PLAYLIST_FOREIGN_AUDITS += 1
+        population = (_PLAYLIST_AUDITS, _PLAYLIST_FOREIGN_AUDITS)
+    if population[0] % 200 == 0:
+        try:
+            logger.info(
+                "preview playlist body audit: %d serves, %d with a foreign sid",
+                population[0],
+                population[1],
+            )
+        except Exception:  # noqa: BLE001
+            pass
     try:
         if foreign:
             logger.info(
