@@ -241,10 +241,35 @@ export function pickChannelRowVodToWarm(ch: {
 }
 
 export function warmChannelRowVod(ch: {
+  id?: string;
   vodVideos?: ReadonlyArray<{ platform?: string; url?: string; content_kind?: string }>;
 }): void {
   const url = pickChannelRowVodToWarm(ch);
-  if (url) warmTwitchVodPreview(url, 0);
+  if (url) {
+    warmTwitchVodPreview(url, 0);
+    return;
+  }
+  // A MISS is the interesting case, and until now it was invisible: the expand
+  // fired, no warm went out, and the only evidence was `session_created` coming
+  // back at 313-328 ms instead of ~200 ms (§58.3) - a number that could equally
+  // mean "the warm was slow". One line per gesture makes "the row had no VOD
+  // list loaded yet" a measurement instead of an inference. Never throws: a
+  // warm is best-effort and must not break the expand it rides on.
+  try {
+    warmChannelRowVodMisses += 1;
+    console.info(
+      'vod warm skipped: row has no warmable vod entry',
+      { channel: ch.id ?? '?', vodVideos: ch.vodVideos?.length ?? 0 },
+    );
+  } catch {
+    /* logging must never be the failure */
+  }
+}
+
+/** Test/probe surface: how many expands found nothing worth warming (§58.3). */
+export let warmChannelRowVodMisses = 0;
+export function __resetWarmChannelRowVodMisses(value = 0): void {
+  warmChannelRowVodMisses = value;
 }
 
 /**
