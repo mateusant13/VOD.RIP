@@ -3,7 +3,7 @@
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
   "section": 81,
-  "commit": "91d49b6",
+  "commit": "f751bd4",
   "verdict": "§81. The VOD arm's cold seconds were OUR OWN traffic plus a flat CDN probe, not the client: the arm's own request timeline (VODRIP_DEBUG_VOD=1) shows the server taking 2 062/4 457/7 881 ms to answer POST /api/preview/session, and the resolve phase log names it (gql_ms=3531 on the bad run). Fixes: (1) the cloudfront bypass probes the standard layout first and the upload-non-partner layout only when that is dead — cf_ms 1 594-4 515 -> 454-467 ms for the same 5 variants, with a mutation-checked test; (2) the YouTube warm chain re-checks 'is a preview open' at SEND time instead of only when the effect arms — 11 chained warm/batch POSTs used to fire in the 50 ms around a click. VOD arm after: 2 053-2 725 ms over four consecutive runs (was 4 426-5 625). Live arms remain upstream-bound and variances 272-4 322 ms.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -34,7 +34,8 @@
     "vod_server_side": "four cold POST /api/preview/session for the same Twitch VOD: 236/336/328/236 ms — the gate's 4 082-7 099 ms open_ms is client-side, not the resolve",
     "vod_arm_after_§81": "built bundle @7897, four runs: 2 053 / 2 071 / 2 268 / 2 725 ms on row6 (Twitch); one fully green gate (startup 194, live#1 1 253, live#2 748, live:hover 117, vod 2 725, exit 0)",
     "cloudfront_bypass_two_wave": "in-process on 2881301515 / 2865333751: cf 467 / 454 ms, 5 variants each (was cf_ms 4 344 / 4 406); test_cloudfront_variant_waves 2 passed, mutation RED->green",
-    "vod_debug_timeline": "VODRIP_DEBUG_VOD=1: POST session -> session 200 = 2 062 / 4 457 / 7 881 ms on cold runs; resolve log gql_ms=3531 on the 4 457 ms run"
+    "vod_debug_timeline": "VODRIP_DEBUG_VOD=1: POST session -> session 200 = 2 062 / 4 457 / 7 881 ms on cold runs; resolve log gql_ms=3531 on the 4 457 ms run",
+    "falsifier_after_§81": "built bundle @7897, two consecutive runs exit 0 / failed 0: startup 334+189, live#1 1802, live#2 99, live:hover 285, vod 2760+2422 (limit 3000) at cpu=54% of 20"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
