@@ -868,6 +868,10 @@ LIVE_MASTER_KEEPWARM_AGE_SEC = 40.0
 # Only sessions with player activity inside this window are kept warm.
 LIVE_KEEPWARM_IDLE_SEC = 90.0
 LIVE_KEEPWARM_TICK_SEC = 5.0
+# Masters refreshed per tick for live sessions nobody is watching YET (tiles).
+# See `_live_keepwarm_pass`: bounded so a Channels page full of live tiles cannot
+# turn the 5 s tick into an upstream storm.
+LIVE_TILE_MASTER_REFRESH_PER_PASS = 2
 _LIVE_KEEPER_STARTED = threading.Event()
 _LIVE_KEEPER_LOCK = threading.Lock()
 
@@ -910,11 +914,31 @@ def _note_keepwarm_refresh(session, role: str, age: float, url: str = "") -> Non
 
 
 def _live_keepwarm_pass() -> None:
-    """One keeper pass: refresh every watched live session's stale master."""
+    """One keeper pass: refresh stale live masters, watched sessions first.
+
+    Two populations, in this order:
+
+    1. Sessions a player is actively asking from (`live_sessions_for_keepwarm`) —
+       the original behaviour, unchanged.
+    2. Sessions a TILE can be clicked from (`live_sessions_by_touch`) — added
+       2026-10-30 after measuring the FIRST click on an un-clicked live tile pay
+       the master upstream fetch inside its 3 s budget:
+
+           GET /api/preview/hls/<sid>/master.m3u8   click+281 -> click+3108
+
+       2 827 ms for a body the keeper serves in ~25 ms on a watched session. The
+       tile sessions exist from boot warm; nothing refreshed them because their
+       `last_access` was never touched by a player.
+
+    The tile half is capped per pass (`LIVE_TILE_MASTER_REFRESH_PER_PASS`): a
+    tick is 5 s and the master TTL is 60 s, so a cap of 2 walks a dozen tiles
+    inside the TTL at ≤24 upstream fetches/min instead of one per tile per tick.
+    """
     from services.preview.session import _manager  # local: avoid an import cycle
 
     now = time.time()
-    for session in _manager.live_sessions_for_keepwarm(LIVE_KEEPWARM_IDLE_SEC):
+    watched_sessions = _manager.live_sessions_for_keepwarm(LIVE_KEEPWARM_IDLE_SEC)
+    for session in watched_sessions:
         master = getattr(session, "master_url", None)
         if not master:
             continue
@@ -922,6 +946,29 @@ def _live_keepwarm_pass() -> None:
         if entry is not None and now - entry[1] >= LIVE_MASTER_KEEPWARM_AGE_SEC:
             _note_keepwarm_refresh(session, "master", now - entry[1], master)
             _refresh_playlist_async(session.session_id, master)
+
+    budget = LIVE_TILE_MASTER_REFRESH_PER_PASS
+    watched = set(id(s) for s in watched_sessions)
+    for session in _manager.live_sessions_by_touch():
+        if budget <= 0:
+            break
+        if id(session) in watched:
+            continue  # already handled above this pass
+        master = getattr(session, "master_url", None)
+        if not master:
+            continue
+        entry = _playlist_cache(session).get(master)
+        # `entry is None` is the COLD case, and it is the one that costs the most:
+        # the cache is per process (in-memory), so every restart leaves each live
+        # tile without a master and the first click after a restart pays the full
+        # upstream fetch. Warming it here is what the boot warm could not do.
+        if entry is not None and now - entry[1] < LIVE_MASTER_KEEPWARM_AGE_SEC:
+            continue
+        _note_keepwarm_refresh(
+            session, "tile-master", 0.0 if entry is None else now - entry[1], master
+        )
+        _refresh_playlist_async(session.session_id, master)
+        budget -= 1
         # The RUNG is deliberately NOT kept warm here. It was implemented and
         # measured on 2026-10-27 17:2x, and the measurement refuted it: the live
         # rung URL is re-minted for every master response, so a refresh of the

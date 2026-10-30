@@ -1066,6 +1066,35 @@ class PreviewManager:
                 and (now - float(getattr(s, "last_access", 0.0) or 0.0)) <= idle_sec
             ]
 
+    def live_sessions_by_touch(self) -> list:
+        """Live sessions a TILE can be clicked from, oldest-touched first.
+
+        MEASURED DEFECT this addresses (2026-10-30): the click path pays a live
+        MASTER fetch whenever the cached master lapsed, and `live_sessions_for_keepwarm`
+        only refreshes masters for sessions whose player asked for something in the
+        last 90 s. A home/Channels tile nobody has clicked yet is exactly the wrong
+        side of that filter, so the FIRST click on it went upstream for the master:
+
+            GET /api/preview/hls/<sid>/master.m3u8   click+281 -> click+3108  (2 827 ms)
+            (the same route the keeper keeps at ~25 ms on a watched session)
+
+        and that 2.8 s is inside the owner's 3 s budget for the whole preview.
+
+        Sorted oldest-touched first, and NOT capped here: which masters are
+        actually stale is the playlist cache's business (`preview.hls`), and the
+        caller caps its own refreshes per pass so the 5 s tick cannot become an
+        upstream storm. Oldest-touched first is fair between tiles.
+        """
+        with self._lock:
+            rows = [
+                s
+                for s in self._sessions.values()
+                if getattr(s, "is_live", False)
+                and not getattr(s, "closed", False)
+            ]
+        rows.sort(key=lambda s: float(getattr(s, "last_access", 0.0) or 0.0))
+        return rows
+
     def delete_session(self, session_id: str) -> bool:
         self._maybe_cleanup()
         # ponytail: mark closed + schedule the actual wipe after the grace
@@ -1485,6 +1514,21 @@ class PreviewManager:
         self._cleanup_stale_sessions()
         from services.preview.hls import proxy_playlist
 
+        # Start the live master keeper on the FIRST live session of this process,
+        # not only on the first master served. It used to be started from
+        # `proxy_master` alone, which meant a freshly booted app had no keeper
+        # until somebody had already clicked: every live tile sat in the cache
+        # with no master, and the first click after every restart paid the full
+        # upstream fetch (measured 2026-10-30: 2 827 ms on the master route).
+        # `_start_live_keepwarm` is idempotent and starts nothing when it is
+        # already running, so calling it per create costs one set-check.
+        try:
+            from services.preview.hls import _start_live_keepwarm
+
+            _start_live_keepwarm()
+        except Exception:  # noqa: BLE001 - a keeper must never fail a create
+            pass
+
         url = (url or "").strip()
         if not url.lower().startswith(("http://", "https://")):
             raise ValueError("Live preview requires an http(s) HLS URL")
@@ -1498,6 +1542,40 @@ class PreviewManager:
         # ever shows up in metrics.
         now = time.time()
         platform_key = (platform or "").strip().lower()
+        # PURE INSERTION (2026-10-28): stable-key dedupe, BEFORE the exact-URL
+        # scan below. The scan below is left completely untouched; this only
+        # catches the case it structurally cannot catch - a re-resolved live
+        # URL for the SAME stream, whose query was re-signed. Measured cause of
+        # the last 3 s tail: session 066050d9 created twice, then a brand new
+        # dddcde17 one second later, so one click paid create+master twice.
+        # Fail-closed: `_live_dedupe_key` keeps every parameter it does not
+        # recognise, so an unrecognised volatile parameter yields a MISS (today's
+        # behaviour) and never folds two different streams into one session.
+        _stable_key = _live_dedupe_key(url)
+        if _stable_key:
+            with self._lock:
+                for _sid, existing in self._sessions.items():
+                    if (
+                        existing.is_live
+                        and not existing.closed
+                        and (existing.platform or "").strip().lower() == platform_key
+                        and _live_dedupe_key(existing.master_url) == _stable_key
+                        and now - existing.last_access <= SESSION_TTL_SEC
+                    ):
+                        existing.touch()
+                        logger.info(
+                            "live dedupe STABLE KEY hit id=%s platform=%s key=%s"
+                            " (the exact-URL scan missed; re-resolve collision)",
+                            existing.session_id,
+                            platform_key,
+                            _stable_key,
+                        )
+                        return existing
+            logger.info(
+                "live dedupe stable key=%s no-hit platform=%s (creating)",
+                _stable_key,
+                platform_key,
+            )
         with self._lock:
             for _sid, existing in self._sessions.items():
                 if (
@@ -2099,6 +2177,114 @@ def _cache_playlist(
         cache[url] = (body, now)
         _playlist_cache_evict_locked(session)
     return True
+# Query parameters that are re-issued on every resolve of the SAME live stream.
+# Both live platforms sign their master URL with short-lived material, so a
+# whole-URL comparison makes every re-resolve look like a different stream.
+# Anything NOT listed here is treated as identity and kept in the key: an
+# unknown volatile parameter therefore causes a dedupe MISS (a duplicate
+# session, i.e. what already happens today) and can never cause a wrong match
+# onto a different stream. That direction is deliberate.
+_VOLATILE_LIVE_PARAMS = frozenset({
+    # YouTube (googlevideo manifest): expiry, client/fingerprint, throttling
+    "expire", "expire_in", "ei", "ip", "ipbits", "itag", "mt", "mh", "mm",
+    "mn", "ms", "mv", "mvi", "pl", "initcwndbps", "spc", "vprv", "svpuc",
+    "ns", "gir", "clen", "dur", "lmt", "fvip", "c", "txp", "n", "sparams",
+    "sig", "lsig", "lsparams", "cpn", "keepalive", "requiressl", "source",
+    "host", "ratebypass", "mime", "gcr", "adformat", "xpc", "bui", "bsp",
+    "bwm", "ctier", "beids", "aitags", "alr", "cms_redirect", "txp",
+    # Twitch (usher.ttvnw.net): per-request cache buster + signed token pair
+    "p", "token", "sig", "nauth", "nauthsig", "ts", "tkn",
+})
+
+# Path segments that carry the identity of a stream. YouTube's live manifest
+# puts EVERYTHING in the path (`/api/manifest/hls_variant/id=<vid>/expire/<e>/…`),
+# so a whole-path key is re-signed just like a whole-URL key. Measured by the
+# gate in tmp/test-live-key.py: same video id, two resolves, whole-path key
+# DIFFERED before this, which would have left the dedupe broken on YouTube.
+_IDENTITY_PARAM_NAMES = frozenset({
+    "id", "video_id", "videoid", "channel", "channel_id", "channelid",
+    "live_id", "cid",
+})
+_PATH_PARAM_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# YouTube also emits SLASH-style manifest paths
+# (`/api/manifest/hls_playlist/expire/17931/ei/abc/ip/1.2.3.4/id/AbC123/...`),
+# where the parameter name and its value are two separate segments. Measured
+# 2026-10-28: without pair handling the `expire` value stayed in the key, so one
+# of five clicks missed the stable key and paid a second master fetch
+# (media 1340 ms against 311-551 ms for the four hits).
+_SLASH_PARAM_NAMES = _VOLATILE_LIVE_PARAMS | frozenset({
+    "id", "video_id", "videoid", "channel", "channel_id", "channelid",
+    "live_id", "cid",
+})
+
+
+def _live_dedupe_key(url: str) -> str:
+    """Stable stream identity for a LIVE upstream URL (added 2026-10-28).
+
+    Why this exists, measured: one user click created live session 066050d9,
+    created it again 8.4 s later (same id - so the frontend retried), then
+    created a NEW id dddcde17 one second after that. The click paid
+    create+master twice. The only thing that differed between the retry's URL
+    and the original was the volatile query, so `existing.master_url == url`
+    could never match a re-resolved URL.
+
+    Identity = scheme + host + port + path + every query parameter that is NOT
+    in `_VOLATILE_LIVE_PARAMS`, sorted. Returns "" when the URL carries no host,
+    in which case callers fall back to the exact comparison they already do.
+    """
+    try:
+        from urllib.parse import parse_qsl as _parse_qsl, urlencode as _urlencode
+        parsed = urlparse(url or "")
+    except Exception:
+        return ""
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return ""
+    try:
+        port = parsed.port or ""
+    except ValueError:
+        port = ""
+    keep = []
+    for name, value in _parse_qsl(parsed.query or "", keep_blank_values=True):
+        if name.strip().lower() in _VOLATILE_LIVE_PARAMS:
+            continue
+        keep.append((name, value))
+    keep.sort()
+    # Split the path into its structural prefix and its manifest parameters.
+    # Twitch keeps no `k=v` segments, so its whole path survives; YouTube keeps
+    # `/api/manifest/hls_variant` and then only the identity segments.
+    _struct = []
+    _pairs = []
+    _segs = [s for s in (parsed.path or "/").split("/") if s]
+    _i = 0
+    while _i < len(_segs):
+        _seg = _segs[_i]
+        _low = _seg.strip().lower()
+        if _PATH_PARAM_RE.match(_seg):
+            _name, _, _value = _seg.partition("=")
+            _pairs.append((_name.strip().lower(), _value))
+            _i += 1
+            continue
+        if _low in _SLASH_PARAM_NAMES and _i + 1 < len(_segs):
+            _pairs.append((_low, _segs[_i + 1]))
+            _i += 2
+            continue
+        _struct.append(_seg)
+        _i += 1
+    _ident = [p for p in _pairs if p[0] in _IDENTITY_PARAM_NAMES]
+    if _pairs and not _ident:
+        # Param-shaped path with no identity segment: the key could fold two
+        # different streams together. FAIL CLOSED - exact matching only.
+        return ""
+    _ident.sort()
+    _path = "/" + "/".join(_struct)
+    _query = _urlencode(keep)
+    _idq = _urlencode(_ident)
+    _base = f"{parsed.scheme.lower()}://{host}:{port}{_path}"
+    _tail = "&".join(p for p in (_query, _idq) if p)
+    return f"{_base}?{_tail}" if _tail else _base
+
+
 def _hosts_for_url(url: str) -> Set[str]:
     host = urlparse(url).hostname
     return {host} if host else set()
