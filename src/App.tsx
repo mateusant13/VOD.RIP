@@ -87,6 +87,7 @@ import {
   awaitPlayerBox,
   createPreviewSessionWithRetry,
   warmChannelRowVod,
+  pickChannelRowVodToWarm,
   channelRowWarmKind,
   isCurrentPreviewRequest,
   pinHlsToLowestLevel,
@@ -744,6 +745,35 @@ export default function App() {
    * ever made.
    */
   const autoOpenPreviewClickedAtRef = useRef<number>(0);
+  // The deadline in the effect below only ran when a DEPENDENCY changed, and
+  // the slow case it exists for changes none of them until the fetch finally
+  // lands: measured 2026-10-30, pasting https://www.twitch.tv/videos/2912677493
+  // spent 4 993 ms in the extract and then opened, so the 1 500 ms deadline had
+  // no timer behind it at all. One shot per click, cleared when it fires.
+  const autoOpenPreviewDeadlineTimerRef = useRef<number | null>(null);
+
+  /**
+   * The URL card's own metadata wait, bounded the same way (§86).
+   *
+   * The WATCH PREVIEW button used to stay DISABLED until /api/video-info landed,
+   * so the card's extract was a hard gate on the click itself: measured
+   * 2026-10-30 on a cold paste, `url:card` spent 3 629-4 993 ms in the extract
+   * before the button could even be pressed. That is the same defect the effect
+   * above documents for list VODs - metadata may DELAY a preview, never VETO it
+   * - and a preview needs neither the duration nor the trim bounds to start.
+   * After the same deadline the button enables and openPreview() runs without
+   * the info, which is exactly what the effect already does on its own clock.
+   */
+  const [urlInfoDeadlinePassed, setUrlInfoDeadlinePassed] = useState(false);
+  useEffect(() => {
+    setUrlInfoDeadlinePassed(false);
+    if (!url.trim()) return;
+    const timer = window.setTimeout(
+      () => setUrlInfoDeadlinePassed(true),
+      PREVIEW_OPEN_INFO_DEADLINE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [url]);
   /** Bumped on every list-VOD click so re-clicking the already-active VOD re-fires the auto-open effect. */
   const [autoOpenPreviewTick, setAutoOpenPreviewTick] = useState(0);
   const previewTimingRef = useRef<PreviewTiming | null>(null);
@@ -1460,6 +1490,41 @@ export default function App() {
   useEffect(() => {
     resetChannelListPaging();
   }, [selectedChannelId, channelContentFilter, resetChannelListPaging]);
+
+  // EAGER VOD WARM — the resolve starts when the ROWS render, not when a
+  // pointer arrives.
+  //
+  // The `vod` arm's seconds are the Twitch resolve, and until now it only
+  // started on a gesture (`onMouseEnter` / expand) — 350 ms before the click
+  // that measures it, while the resolve itself costs 600-3 000 ms. Measured on
+  // this box 2026-10-30, same row, alternating: 551 / 1 793 / 1 992 / 2 210 ms
+  // warm, 4 114 / 5 978 ms once the coalescer had expired and the click paid
+  // the whole resolve. The row's VOD list is in the boot payload long before
+  // anyone points at it.
+  //
+  // Bounded on purpose: the first EAGER_WARM_ROWS rows, the selected channel
+  // first, staggered — a warm per row is the global warm storm that already
+  // cost this box seconds (§81 of the 3s receipt).
+  const eagerVodWarmedRef = useRef<Map<string, number>>(new Map());
+  useEffect(() => {
+    const EAGER_WARM_ROWS = 3;
+    const EAGER_WARM_REFRESH_MS = 60_000;
+    const now = Date.now();
+    const ordered = [
+      ...savedChannels.filter((c) => c.id === selectedChannelId),
+      ...savedChannels.filter((c) => c.id !== selectedChannelId),
+    ].slice(0, EAGER_WARM_ROWS);
+    ordered.forEach((ch, i) => {
+      const url = pickChannelRowVodToWarm(ch);
+      if (!url) return;
+      const last = eagerVodWarmedRef.current.get(url) ?? 0;
+      if (now - last < EAGER_WARM_REFRESH_MS) return;
+      eagerVodWarmedRef.current.set(url, now);
+      window.setTimeout(() => warmTwitchVodPreview(url, 0), i * 250);
+    });
+    // `savedChannels` changes shape on every poll; the map above is what stops
+    // that from becoming a warm per poll.
+  }, [savedChannels, selectedChannelId]);
 
   // Settings — initialized with defaults so the Settings tab renders immediately;
   // the mount loadSettings() below replaces them with the server values.
@@ -2253,6 +2318,10 @@ export default function App() {
       trimEndSec > trimStartSec;
     if (!infoReady && waitedMs < PREVIEW_OPEN_INFO_DEADLINE_MS) return;
     autoOpenPreviewPendingRef.current = null;
+    if (autoOpenPreviewDeadlineTimerRef.current != null) {
+      window.clearTimeout(autoOpenPreviewDeadlineTimerRef.current);
+      autoOpenPreviewDeadlineTimerRef.current = null;
+    }
     void openPreview();
   }, [loading, videoInfoUrl, url, vodDurationSec, trimEndSec, trimStartSec, openPreview, autoOpenPreviewTick]);
 
@@ -4563,6 +4632,16 @@ export default function App() {
 
   const handleGetInfo = useCallback((override?: string) => {
     previewStartedRef.current = false;
+    // §86: Enter is the FIRST moment the app knows this URL, and the preview
+    // seeds only when its button is pressed - 1 500 ms later at the earliest,
+    // usually much later on a cold paste whose extract takes 3.3-5.6 s. The
+    // backend warm is coalesced and best-effort, so starting the resolve (and
+    // its first-segment prefetch) HERE buys exactly that head start.
+    const warmTarget = (override ?? url).trim();
+    if (warmTarget) {
+      warmTwitchVodPreview(warmTarget, 0);
+      if (detectUrlPlatform(warmTarget) === 'youtube') warmYoutubePreviewFull(warmTarget, 0);
+    }
     // The Enter key must use the VALUE in the box, not the `url` state: a paste
     // followed by a quick Enter fires before React commits the onChange, and
     // the stale state was an EMPTY string - so the key did nothing at all
@@ -6551,6 +6630,16 @@ export default function App() {
     // The preview may wait this long for metadata before opening without it.
     autoOpenPreviewClickedAtRef.current = Date.now();
     setAutoOpenPreviewTick((t) => t + 1);
+    // ...and the wait needs a CLOCK. The effect re-runs on dependency changes,
+    // and a slow extract changes none of them until it lands, so the deadline
+    // was only ever evaluated at the moment it was already too late.
+    if (autoOpenPreviewDeadlineTimerRef.current != null) {
+      window.clearTimeout(autoOpenPreviewDeadlineTimerRef.current);
+    }
+    autoOpenPreviewDeadlineTimerRef.current = window.setTimeout(() => {
+      autoOpenPreviewDeadlineTimerRef.current = null;
+      setAutoOpenPreviewTick((t) => t + 1);
+    }, PREVIEW_OPEN_INFO_DEADLINE_MS);
     setUrl(vodUrl);
     setChannelVodPanelOpen(true);
     setUrlTabBarHidden(true);
@@ -6887,6 +6976,26 @@ export default function App() {
             )}
           </button>
         )}
+        {/* §86: a cold Twitch VOD extract is 3 349-5 625 ms on this box
+            (measured 2026-10-30) and the metadata panel - with its WATCH
+            PREVIEW button - does not exist until it lands. A preview needs
+            neither the duration nor the trim bounds, so past the same deadline
+            the card offers one on its own, in the same place the extract
+            button sits. */}
+        {!videoInfo && urlInfoDeadlinePassed && url.trim() !== '' && (
+          <button
+            onClick={() => void openPreview()}
+            disabled={previewVideoLoading}
+            className={`w-full bg-zinc-800 text-white font-black uppercase py-3 flex items-center justify-center gap-2 transition-all duration-300 disabled:opacity-50 disabled:cursor-default border-2 border-zinc-700 ${extractBtnHoverClass}`}
+          >
+            {previewVideoLoading ? (
+              <Loader2 size={16} className="animate-spin" />
+            ) : (
+              <Play size={16} strokeWidth={3} fill="currentColor" />
+            )}
+            {previewOpen ? t('Close preview') : t('Watch preview')}
+          </button>
+        )}
 
         {videoInfo && loading && (
           <div className="flex items-center justify-center gap-2 py-1 text-[10px] font-mono text-zinc-500">
@@ -7135,11 +7244,15 @@ export default function App() {
         disabled={
           previewOpen
             ? false
-            : (previewVideoLoading
-              || loading
-              || vodDurationSec <= 0
-              || trimEndSec <= trimStartSec
-              || (url.trim() !== '' && videoInfoUrl !== url.trim()))
+            // Past the metadata deadline the ONLY thing that may hold the button
+            // is a preview already in flight (§86).
+            : urlInfoDeadlinePassed
+              ? previewVideoLoading
+              : (previewVideoLoading
+                || loading
+                || vodDurationSec <= 0
+                || trimEndSec <= trimStartSec
+                || (url.trim() !== '' && videoInfoUrl !== url.trim()))
         }
         className={`flex-1 min-h-0 ${platformWatchPreviewBtn(urlActionPlatform, previewOpen)} disabled:opacity-40`}
       >

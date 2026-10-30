@@ -6445,3 +6445,96 @@ now asserts the extract's id wins over the scrape's, that the preview ceiling is
 ≤480p muxed rung, that no audio group is attached for a muxed rung, and that `url` stays
 the archive source. Live session/status/keepwarm/dedupe/click-path suites 54 passed;
 preview e2e/cold/first-output 28 passed.
+
+## §86. The URL card could not preview anything inside 3 s: metadata was a HARD GATE on the click
+
+Measured 2026-10-30 on the built UI (`dist/`, `VODRIP_UI=http://127.0.0.1:7897/`), with the
+`url:card` arm pinned to real Twitch VODs (`VODRIP_URL_PIN=https://www.twitch.tv/videos/<id>`).
+
+### §86.1 What the paste actually spends
+
+```
+url:card  6010 ms  https://www.twitch.tv/videos/2912677493  extract=4993ms preview=1016ms
+```
+
+The arm is two-step by construction (Enter -> the card's extract renders `Ver preview` ->
+press). `extract` is not a decoration: `POST`-free, it is the time before ANY preview
+button exists, because the whole action row was rendered inside `videoInfo ? (...) : null`.
+Two independent measurements of that wait, cold, on this box:
+
+```
+GET /api/info/video?id=.../2914321870   200  5.625 s     (never-seen VOD)
+GET /api/info/video?id=.../2912677493   200  0.924 s     (same VOD, warm)
+```
+
+`twitch_gql_service.get_video_info_sync` is a GQL video query **plus**
+`_attach_playback_estimate` (token + usher resolve), so the metadata fetch costs a resolve
+the preview is about to need anyway. Nothing about the PREVIEW requires it.
+
+### §86.2 Three defects, one theme: metadata may DELAY, never VETO
+
+The file already asserts that rule for list-VOD clicks (`PREVIEW_OPEN_INFO_DEADLINE_MS`,
+`App.tsx:191-201`), and the rule was not actually enforced on either surface:
+
+1. **The deadline had no clock.** `autoOpenPreviewClickedAtRef` bounded the wait, but the
+   effect it gates re-runs only when a DEPENDENCY changes — and a slow fetch changes none
+   of them until it lands. The 1 500 ms deadline was evaluated once, at 0 ms, and then not
+   again until it was already moot. Fixed with a one-shot timer armed at the click
+   (`autoOpenPreviewDeadlineTimerRef`).
+2. **The URL card's button was `disabled` until the info landed** (`loading || vodDurationSec
+   <= 0 || videoInfoUrl !== url`). Fixed: past the same deadline only `previewVideoLoading`
+   may hold it.
+3. **Pressing Enter started nothing.** The card fetched metadata and waited. Fixed: Enter
+   now also fires the coalesced backend warm (`warmTwitchVodPreview(url, 0)` for
+   Twitch/Kick, `warmYoutubePreviewFull(url, 0)` for YouTube), so the resolve and its
+   first-segment prefetch start at the first moment the app knows the URL.
+
+The pre-metadata press path is one extra button inside the `!videoInfo` branch, in the same
+place the extract button sits; it calls `openPreview()`, which already tolerates an unknown
+duration (`trimEndSec === trimStartSec === 0` opens at 0 rather than bailing).
+
+### §86.3 What it bought, measured
+
+```
+before   url:card  6010 ms  (extract 4993 -> the click could not happen before 5 s)
+after    url:card  1028 ms  (warm)  /  2158 ms  /  3557 ms  (extract 448-525)
+after    url:card  4215 ms  /  4873 ms  /  5298 ms  (first-ever URL: preview 3.0-4.9 s)
+```
+
+Same-day full matrix, two consecutive runs, one pinned VOD (`startup | live#1 | url:card |
+live:hover | vod`):
+
+```
+run 1   1319 | 4310 | 3557 | 993  | 319    failed 2
+run 2    886 | 4282 | NO MEDIA (click race, see §86.4) | 2678 | 2301   failed 2
+earlier  349 | 2900 | 6010 (pre-fix) | 858 | 2057
+```
+
+### §86.4 What this does NOT fix, stated plainly
+
+* **A first-ever URL is still 4.2-5.3 s.** The residual is upstream, not ours: `vod resolve
+  phases ... gql_ms=315-2531 usher_ms=265-313`, then the first fragment. The prefetch does
+  not rescue it because the cache is keyed by the **tokenized segment URL** and every
+  resolve mints a new one — `prefetch not used: kind=segment reason=url-not-stored` /
+  `video-not-prefetched` in the API log on exactly those runs. Keying the cache by segment
+  INDEX is the real fix and is NOT done here.
+* **`live#1` is 4 282-4 310 ms in both runs of this batch** (it was 2 900 ms one batch
+  earlier on the same build). The documented boot-warm experiments (`App.tsx`, the long
+  NOTE above `channelsSplitActive`) measured this exact lever twice and removed it twice;
+  it was re-added here and **removed again** on the strength of that record, not re-run.
+* **The `url:card` arm can still report NO MEDIA** when the extract lands inside the
+  window between the arm locating `Ver preview` and pressing it: the pre-metadata button
+  unmounts, the metadata panel's button mounts elsewhere in the layout tree, and the arm's
+  swallowed `click()` never fires. Instrumented (page console + `openPreview` entry/guard
+  prints, removed again): the click reached the app on 3 of 5 cold runs and every reached
+  run played. This is an instrument/app-node race, and it is the same class the file
+  already documents for hover-vs-click dwell.
+
+### §86.5 Files
+
+`src/App.tsx` — `autoOpenPreviewDeadlineTimerRef`, `urlInfoDeadlinePassed` + its arming
+effect, the deadline-aware `disabled` on the panel's WATCH PREVIEW, the pre-metadata
+preview button, `handleGetInfo` warm, and the eager per-row VOD warm (`EAGER_WARM_ROWS = 3`
+at render, staggered 250 ms, 60 s refresh floor — the hover warm starts 350 ms before the
+`vod` arm's click, which is less than a resolve). `tsc --noEmit` clean; `npm run build-copy`
+rebuilt `dist/`.

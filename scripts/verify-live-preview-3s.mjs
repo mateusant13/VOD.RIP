@@ -287,12 +287,38 @@ async function measureLiveTile(page, pin) {
     }
   }
   const clickAt = Date.now();
+  const trace = debugLiveMarks(page, clickAt);
   await btn.click({ timeout: 30000 }).catch(() => {});
   let ms = null;
   try {
     ms = await mediaReady(page, clickAt);
   } catch { /* reported by the caller as a failed arm */ }
+  if (trace) console.log(`  live-trace ${label.slice(0, 24)} | ${trace()}`);
   return { ms, label, pinMiss: false };
+}
+
+/**
+ * Per-request waterfall for one live click, opt-in with `VODRIP_DEBUG_LIVE=1`.
+ *
+ * A live click's seconds have three candidate hops — the session create, the
+ * media playlist and the first fragment — and the arm's single number cannot
+ * say which one spent them. Returns null when the flag is off, so the arm's
+ * output shape is unchanged for every ordinary run.
+ */
+function debugLiveMarks(page, clickAt) {
+  if (!process.env.VODRIP_DEBUG_LIVE) return null;
+  const marks = [];
+  page.on('request', (r) => {
+    const u = r.url();
+    if (!u.includes('/api/preview/') && !/\.(m3u8|ts)(\?|$)/.test(u)) return;
+    marks.push(`+${Date.now() - clickAt}ms ${r.method()} ${u.split('/api/').pop().split('?')[0].slice(0, 34)}`);
+  });
+  page.on('response', (r) => {
+    const u = r.url();
+    if (!u.includes('/api/preview/')) return;
+    marks.push(`+${Date.now() - clickAt}ms <-${r.status()} ${u.split('/api/').pop().split('?')[0].slice(0, 30)}`);
+  });
+  return () => marks.join(' | ');
 }
 
 function mediaReady(page, clickAt, timeout = 30000) {
@@ -508,11 +534,13 @@ try {
       continue;
     }
     const clickAt = Date.now();
+    const trace = debugLiveMarks(page, clickAt);
     await btn.click({ timeout: 30000 });
     let ms = null;
     try {
       ms = await mediaReady(page, clickAt);
     } catch { /* reported below as a failure, not a skip */ }
+    if (trace) line(`live#${rep + 1}`, `trace ${trace()}`);
     pushResult({ arm: `live#${rep + 1}`, attempted: true, ok: ms !== null && ms < LIMIT_MS, value: ms, note: label });
     line(`live#${rep + 1}`, ms === null ? `${label}: NO MEDIA within 30 s` : `${ms} ms  ${label}`);
     await ctx.close();
