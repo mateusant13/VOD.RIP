@@ -184,6 +184,21 @@ async function newPage(browser) {
       }
       return window.__stripAt !== null;
     };
+    // LONG TASKS, so a strip that appears 1.4 s after `/api/channels/live-status`
+    // can be ATTRIBUTED instead of guessed at. Measured 2026-10-30: live-status
+    // ended at 976 ms and the strip entered the DOM at 2 440 ms on a box with 14 of
+    // 20 cores busy; the only way to tell "the app has not decided yet" from "the
+    // main thread was blocked" is the task list.
+    window.__longTasks = [];
+    try {
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          window.__longTasks.push([Math.round(e.startTime), Math.round(e.duration)]);
+        }
+      }).observe({ type: 'longtask', buffered: true });
+    } catch {
+      /* longtask is Chromium-only; the debug block simply shows nothing */
+    }
     const arm = () => {
       if (stamp()) return;
       const mo = new MutationObserver(() => {
@@ -384,8 +399,12 @@ try {
     if (process.env.VODRIP_DEBUG_STARTUP) {
       const marks = await page.evaluate(() => {
         const nav = performance.getEntriesByType('navigation')[0] || {};
+        // `u` keeps the full URL: `n` is only the last path segment, so filtering
+        // on `/api/` against `n` matched NOTHING and the debug block always printed
+        // an empty `timings` list (measured 2026-10-30).
         const res = performance.getEntriesByType('resource').map((r) => ({
           n: r.name.split('/').slice(-1)[0].split('?')[0],
+          u: r.name,
           s: Math.round(r.startTime),
           e: Math.round(r.responseEnd),
           kb: Math.round((r.decodedBodySize || 0) / 1024),
@@ -396,8 +415,15 @@ try {
           load: Math.round(nav.loadEventEnd || 0),
           settings: pick('settings'),
           live: pick('live-status'),
-          timings: res.filter((r) => /api\//.test(r.n)).slice(0, 8),
+          timings: res
+            .filter((r) => /\/api\//.test(r.u))
+            .sort((a, b) => a.s - b.s)
+            .slice(0, 10)
+            .map((r) => `${r.n}@${r.s}-${r.e}(${r.kb}kb)`),
           stripAt: window.__stripAt,
+          // >=16 ms, not >=50: React 18 renders concurrently, so 850 ms of work can be
+          // invisible as "long tasks" while still being the thing the strip waits for.
+          longTasks: (window.__longTasks || []).filter((t) => t[1] >= 16),
         };
       });
       line('startup:debug', JSON.stringify(marks));
