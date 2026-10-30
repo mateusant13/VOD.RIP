@@ -109,3 +109,28 @@ def test_an_in_place_vector_drop_reopens_the_cycle(archive):
 
     rows = archive.missing_embedding_segments(limit=4000)
     assert len(rows) == 20, "a dropped vector must be queued again"
+
+
+def test_the_backfill_spends_a_bounded_share_per_process(archive, monkeypatch):
+    """A 3.2 M-segment backlog must not become hours of background CPU.
+
+    Measured 2026-10-30 on the real archive: 3 245 268 segments without a
+    vector. Pacing alone still kept ~2.8 cores busy for hours and the owner
+    felt it as desktop stutter, so one process spends a fixed share and then
+    stops; the queue resumes on the next boot.
+    """
+    import numpy as np
+    import services.archive_embed as ae
+
+    monkeypatch.setattr(
+        ae, "embed_texts",
+        lambda texts, prefix: np.ones((len(texts), 4), dtype=np.float32),
+    )
+    monkeypatch.setattr(ae, "_BACKFILL_PACE_S", 0.0)
+    monkeypatch.setattr(ae, "_BACKFILL_SESSION_CAP", 256)
+    monkeypatch.setattr(ae, "_backfill_session_done", 0)
+
+    _add_segments(archive, "v9", 600, embed=False)
+    first = ae.backfill_missing(max_segments=4000)
+    assert first == 256, "one process embeds exactly its share, not the backlog"
+    assert ae.backfill_missing(max_segments=4000) == 0, "the share is spent for good"

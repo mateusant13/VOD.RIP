@@ -452,11 +452,14 @@ def _http_get_bytes(
 
     def _do_get():
         try:
-            # QUIC/HTTP3 for googlevideo CDN — not supported by pooled session,
-            # fall back to per-request for googlevideo hosts.
+            # NO per-request QUIC (2026-10-30). googlevideo used to be fetched
+            # with http_version="v3" and no connection pooling, which pays a
+            # fresh QUIC handshake on EVERY fragment. Measured on cold
+            # googlevideo fragments with the same client: v3 4.6-7.5 MB/s,
+            # pooled HTTP/1.1 6.5-8.5 MB/s — and the pooled path also reuses the
+            # connection. The one fragment a live click blocks on is 9-11 MB, so
+            # that difference is the budget.
             http_version = None
-            if "googlevideo.com" in url:
-                http_version = "v3"
 
             http_pool = _get_upstream_session()
             if http_version:
@@ -825,9 +828,16 @@ def _live_stale_rung(session, upstream_url: str) -> Optional[bytes]:
         return None
     if getattr(session, "master_url", None) == upstream_url:
         return None
-    # Only inside the OPEN window (stamped by proxy_master, once per open).
+    # The OPEN-window gate used to be the only way in, and it closed the door on
+    # exactly the sessions this exists for: a TILE session nobody has clicked yet
+    # has `live_open_at == 0`, so a rung the keeper refreshed 3 s ago was ignored
+    # and the click paid the CDN again (measured 2026-10-30: `path=fetched
+    # server_ms=735/1032/1141/1219/1469/1625` for the same two fingerprints,
+    # ~2.5 s apart, every one of them inside a 3 s arm). The cache entry is the
+    # real bound, not the click: `LIVE_PLAYLIST_STALE_GRACE_SEC` (8 s) past a
+    # 2 s TTL still names fragments well inside the CDN's live window.
     opened_at = float(getattr(session, "live_open_at", 0.0) or 0.0)
-    if not opened_at or (time.time() - opened_at) > LIVE_OPEN_WINDOW_SEC:
+    if opened_at and (time.time() - opened_at) > LIVE_OPEN_WINDOW_SEC:
         return None
     fresh_limit = _playlist_ttl_for(session, upstream_url) + LIVE_PLAYLIST_STALE_GRACE_SEC
     body = _playlist_cached(session, upstream_url, max_age=fresh_limit)
@@ -938,6 +948,46 @@ def _note_keepwarm_refresh(session, role: str, age: float, url: str = "") -> Non
         pass
 
 
+_MASTER_RUNG_ID_RE = re.compile(rb"id=([0-9a-f]{16})")
+
+
+def _warm_cached_master_rung(session) -> str:
+    """Warm the RUNG the cached master points at, for a tile nobody clicked yet.
+
+    §31 refuted a keeper that re-fetched "the rung the last player asked for":
+    the live rung URL is re-minted per master response, so the URL it warmed was
+    never the URL the next click asked for. The fix is not to abandon rung
+    warming — it is to warm the rung of the master that is ACTUALLY CACHED,
+    because the click reads that same cached body (master TTL 60 s) and therefore
+    asks for exactly these URLs.
+
+    Bounded to ONE rung per call, same budget as the master refresh. Returns a
+    fingerprint of the warmed URL ("" when there was nothing to do) so the
+    keeper's receipt can attribute it.
+    """
+    master = getattr(session, "master_url", None)
+    if not master:
+        return ""
+    entry = _playlist_cache(session).get(master)
+    if not entry:
+        return ""
+    rmap = getattr(session, "resource_map", None) or {}
+    for m in _MASTER_RUNG_ID_RE.finditer(entry[0]):
+        rid = m.group(1).decode("ascii", "replace")
+        upstream = rmap.get(rid)
+        if not upstream or not upstream.startswith("http"):
+            continue
+        if upstream == master:
+            continue
+        existing = _playlist_cache(session).get(upstream)
+        ttl = _playlist_ttl_for(session, upstream)
+        if existing is not None and (time.time() - existing[1]) < ttl * 0.5:
+            continue  # already fresh enough: do not spend an upstream fetch
+        _refresh_playlist_async(session.session_id, upstream, touch=False)
+        return _url_fp(upstream)
+    return ""
+
+
 def _live_keepwarm_pass() -> None:
     """One keeper pass: refresh stale live masters, watched sessions first.
 
@@ -1021,6 +1071,12 @@ def _live_keepwarm_pass() -> None:
         # every 40 s forever, uncapped (review 2026-10-30).
         warm(session, master, "tile-master", entry, touch=False)
         budget -= 1
+        # ...and the rung that master points at, so the click does not pay the
+        # CDN for a ~5 KB body the keeper could have held (measured: the rung
+        # fetch was 0.9-2.3 s of the arm's 3 s budget, ttfb 1484 ms).
+        rung_fp = _warm_cached_master_rung(session)
+        if rung_fp:
+            _note_keepwarm_refresh(session, "tile-rung", 0.0, rung_fp)
         # The RUNG is deliberately NOT kept warm here. It was implemented and
         # measured on 2026-10-27 17:2x, and the measurement refuted it: the live
         # rung URL is re-minted for every master response, so a refresh of the

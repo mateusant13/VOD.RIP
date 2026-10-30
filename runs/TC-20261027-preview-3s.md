@@ -6670,3 +6670,58 @@ gate, same tree, no other change:
 ```
 
 Both runs green with 12-16 of 20 cores busy from the owner's own apps.
+
+## §91. The live click stops paying the CDN for a 5 KB playlist
+
+Three consecutive green runs (0 failed) after this section, and the arm that used
+to fail is the one this fixes.
+
+### §91.1 What the click actually waited for
+
+`VODRIP_DEBUG_LIVE=1` + the server's own `playlist_serve` lines, same arm:
+
+```
++178ms GET preview/hls/<sid>/resource   (the rung)   -> +1355ms  <-200   (1 177 ms)
+server: event=playlist_serve path=fetched server_ms=735/1032/1141/1219/1469/1625
+        for the SAME two fingerprints, ~2.5 s apart
+```
+
+Every click re-fetched the live rung from Twitch, 0.7-1.6 s per fetch, because:
+
+* the live rung URL is re-minted on every master response (§31), so a keeper that
+  warms "the rung the last player asked for" warms a URL nobody requests;
+* the stale-while-revalidate path (`_live_stale_rung`) was gated on
+  `live_open_at` inside `LIVE_OPEN_WINDOW_SEC` (10 s) — and a TILE session nobody
+  has clicked yet has `live_open_at == 0`, so the one population this exists for
+  could never take it.
+
+### §91.2 The two changes
+
+* `_warm_cached_master_rung` (keeper, tile half): refresh the rung that the
+  **cached master** points at — the click reads that same cached body (master TTL
+  60 s) and therefore asks for exactly those URLs. §31's refutation does not
+  apply: it warmed a re-minted URL, this warms the mapped one.
+* `_live_stale_rung`: the open-window gate only applies once a session HAS been
+  opened. The real bound is the cache entry: `LIVE_PLAYLIST_STALE_GRACE_SEC`
+  (8 s) past a 2 s TTL still names fragments well inside the CDN's live window.
+
+### §91.3 Measured after (three runs, no other change)
+
+```
+startup  586 / live#1 1517 / live#2  234 / live:hover 1198 / vod  871    failed 0
+startup  247 / live#1  445 / live#2  257 / live:hover  473 / vod 2870    failed 0
+startup  265 / live#1 1767 / live#2  149 / live:hover 1092 / vod 2045    failed 0
+```
+
+`vod` is now the tail of the matrix (1.3-2.9 s): its cost is the Twitch session
+resolve (`POST /api/preview/session` 646-1453 ms in the trace), not the player.
+
+### §91.4 Two corrections to the record
+
+* `test_preview_live_edge_prewarm.py` pinned the PRE-2026-10-30 warm order
+  (ascending tail). The code's order is deliberate (sync point first, then the
+  edge backwards) and its span is `PREWARM_SEGMENT_COUNT` = 4. The assertions now
+  pin what the code means, not the old shape.
+* `test_preview_live_single_flight.py`'s fakes took `(url, headers, platform,
+  vod_url)` while `create_live_session` also takes `preview_url`; six arms failed
+  with `TypeError` on a signature the production code outgrew.

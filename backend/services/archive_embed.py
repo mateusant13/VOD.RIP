@@ -65,6 +65,15 @@ _BACKFILL_PASS_BUDGET_S = float(os.environ.get("VODRIP_EMBED_BACKFILL_BUDGET_S",
 # in the same query). The lock is exclusive-create with a staleness steal, so
 # a crashed holder never wedges the queue.
 _BACKFILL_LOCK_STALE_S = 900.0
+# Total work one PROCESS may do, ever. Measured 2026-10-30 on the real archive:
+# 5 207 085 transcripts, 1 961 817 embeddings -> a 3 245 268-segment backlog.
+# Pacing alone still burned the box (2.8 cores for hours, and the owner felt it
+# as desktop stutter); a bounded budget turns the same work into a few minutes
+# per boot, after which the queue waits for the next start. Semantic search
+# still embeds what a query actually needs (its own inline cap) - the eager
+# sweep is a warm-up, not an obligation. 0 disables the cap (previous rule).
+_BACKFILL_SESSION_CAP = int(os.environ.get("VODRIP_EMBED_BACKFILL_TOTAL", "20000"))
+_backfill_session_done = 0
 
 
 def _cache_inputs() -> tuple[str, str, str, str]:
@@ -345,6 +354,9 @@ def _backfill_locked(
     min_missing: int,
     max_segments: int,
 ) -> int:
+    global _backfill_session_done
+    if _BACKFILL_SESSION_CAP and _backfill_session_done >= _BACKFILL_SESSION_CAP:
+        return 0  # this boot's share is spent; the caller's loop stops here
     missing = archive_db.missing_embedding_segments(limit=max_segments)
     if not missing or len(missing) < min_missing:
         return 0
@@ -370,6 +382,9 @@ def _backfill_locked(
             ]
         )
         done += len(batch)
+        _backfill_session_done += len(batch)
+        if _BACKFILL_SESSION_CAP and _backfill_session_done >= _BACKFILL_SESSION_CAP:
+            break
         if _BACKFILL_PACE_S > 0:
             # Yield the cores back to the desktop between batches.
             time.sleep(_BACKFILL_PACE_S)

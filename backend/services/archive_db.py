@@ -6606,7 +6606,13 @@ def missing_embedding_segments(limit: int = 0) -> list[sqlite3.Row]:
     return []
 
 
-_EMBED_BACKFILL_CAP = 50_000  # segments embedded inline per semantic query
+# Segments embedded INLINE, inside one semantic query. It used to be 50 000,
+# which cannot finish: 50k texts is ~390 ONNX batches, and the pass has a 12 s
+# budget it can only check BETWEEN phases — so the search always timed out
+# after doing minutes of work nobody could use. 2 000 is a few batches (the
+# first search over fresh content stays interactive); the background backfill
+# covers the rest within its own bounded budget.
+_EMBED_BACKFILL_CAP = 2_000
 # Hard time budget for the semantic pass. The 300s wedge that killed the
 # listener was a RAM blow-up: the matrix used to be copied out of its mmap
 # (2.8GB) and converted to an fp16 GPU tensor (another 1.4GB this box
