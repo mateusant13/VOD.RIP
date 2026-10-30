@@ -7257,3 +7257,64 @@ upstream handshake.
 
 The earlier "once in ten" tail in §100 was measured with `G:` full; it is not present in any of the
 thirty runs above.
+
+## §102. The decision core is now a proof, not an opinion (Bend 2)
+
+The owner's second order (2026-10-29): the repos must use Bend 2 -- LAWS as claims, PROOF as
+discharge, a gate that refuses an undischarged claim. For vodrip the contract is satisfied end to end.
+
+```
+bash tools/bend_verify.sh
+  == bend 2.0.39 / Lean 4.34.0 ==
+  ALL PROOFS CHECK
+  PASS: every law in LAWS.bend checks (proofs in PROOF.bend).
+  PASS: negative control NEGATIVE.bend fails on retry_decides_is_the_session_silence, as it must.
+  PASS: negative control NEGATIVE_SELECT.bend fails on choose_the_candidate_that_exists, as it must.
+  PASS: law inventory matches the pinned 14 laws.
+  PASS: LAWS.bend alone reports its laws as open claims: Error: 14 TODOs found.
+  PASS: tamper probe A is detected (proof state is checked, not assumed).
+  PASS: tamper probe B is detected (proof state is checked, not assumed).
+  == gate green ==                                                          (rc=0)
+py -3 tools/bend_proof_ledger.py
+  ledger: green rc=0 judge=bend 2.0.39 laws=14 -> .bend-ledger/runs.jsonl
+```
+
+### §102.1 What the 14 laws say
+| family | laws | the production decision it pins |
+|---|---|---|
+| 1 source selection | 4 | `snapshot_store.load_closest` / `warm._get_session_snapshot_closest`: take the candidate that EXISTS, the better-ranked one when both do, NOTHING when none does |
+| 2 one ceiling | 1 | `previewDeadlineFire` reports at most one of first-output / total (a double teardown aborts the retry's own create POST) |
+| 3 judged by first output | 2 | a late first byte is `first-output`, never `total`; a fully silent stage is SILENCE, never a wall-clock overrun |
+| 4 retry escalation | 4 | `previewDeadlineRetry` escalates exactly on (session AND silence) -- extensional pin plus the three exclusions |
+| 5 retry scope | 3 | `previewRetryAfterError`'s counter advances only for the SAME media under a RETRY; every other failure starts at zero |
+
+### §102.2 The monotone step: `LAWS.bend` used to be a non-parsing draft
+`bend bias/LAWS.bend` failed with `expected : a filled definition ... observed : better_from` -- a def
+used before it was defined (Bend 2.0.39 requires definition before use). The file now parses, and it
+ships **claims only**: `bend bend_core/LAWS.bend` prints `Error: 14 TODOs found` (rc=1), which the gate
+asserts, because a claim file that answers `ALL PROOFS CHECK` on its own would mean the review
+separation had silently collapsed.
+
+### §102.3 The mirrors, and both were watched RED
+| law family | mirror | tamper | result |
+|---|---|---|---|
+| 1 | `backend/tests/test_preview_selection_law.py` (5 tests) | invert the tie-break flag in `load_closest`'s score | `FAILED ... AssertionError: a tie must break toward the lower height / assert 1080 == 360` |
+| 2 + 3 + 4 + 5 | `src/previewRetryLaw.test.ts` (12 tests) | make a `firstOutputAtMs === null` stage answer `total` | `FAILED ... judge_deadline_never_fires_both` and `expected 'total' to be 'first-output'` (4 tests) |
+
+Both were reverted byte-identically and re-ran green (5 + 12 = 17 mirror tests). A first tamper
+attempt -- replacing `-stored` with `stored` in the same score -- did **not** move the mirror, and
+that is recorded rather than hidden: with a tie-break that never decides anything in this grid the
+tamper is outside the law's reach, so it is not a control. Using the flag inversion, which the mirror
+does decide, is what proves the binding.
+
+### §102.4 The gate bites the real claim file
+A copy of `LAWS.bend` under `tmp/bendtamper/` with one claim falsified
+(`choose(False{}, False{}, a_best) == True{}`) and the unmodified `PROOF.bend` beside it:
+
+```
+- observed : True{}
+Location: Laws.choose_nothing_when_no_candidate_exists
+```
+
+The kernel stops at the named proof and reports the observed term -- a "proof" that cannot exist is
+not accepted, and the failure names the law a reader can go and read.

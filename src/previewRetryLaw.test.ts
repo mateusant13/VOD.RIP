@@ -16,8 +16,12 @@
  *   judge_deadline_judges_silence_by_the_first_output_time:
  *       the first-output ceiling is judged on the ARRIVAL TIME of the first
  *       byte, not on the total elapsed time
- *   judge_deadline_reports_no_first_output_while_silent:
- *       a stage with no output at all is not reported as "first-output"
+ *   judge_deadline_reports_silence_when_nothing_arrived:
+ *       a stage with no output at all is reported as SILENCE, never as a
+ *       wall-clock overrun (the name this law carried in its first draft --
+ *       judge_deadline_reports_no_first_output_while_silent -- is gone; the
+ *       model was corrected to match previewDeadlineFire, see the law's own
+ *       header)
  *   retry_decides_is_the_session_silence:
  *       retry_decides(session, stalled) == session AND stalled
  *   retry_escalates_on_the_session_silence
