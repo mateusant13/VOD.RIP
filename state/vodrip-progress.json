@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 77,
-  "commit": "d3f0c7f",
-  "verdict": "§77. THE PASTE PATH, measured for the first time by the gate's own url:card arm (VODRIP_URL_PIN). It was 12409 ms and ended in NO MEDIA. Three defects: (1) the card asked yt-dlp for a full player extract (11208 ms) when the merged InnerTube resolve answers the same video in 2.3-3.3 s with every VideoInfo field; (2) the paste resolve was tagged as background work and the rate governor QUEUED it (third call in one process: 20370 ms); (3) a progressive preview whose mux was pending 503'd once and the app waited out its 20 s start watchdog. After: extract 2207-2880 ms end to end, warm paste 977-1072 ms, and the arm paints at 6.2-7.0 s. STILL OVER THE LINE and not claimed: the paste arm pays the server's cold full-file mux (~2 s) on top of the extract. Live strip 0.3-2.2 s, VOD 0.3-0.8 s.",
+  "section": 78,
+  "commit": "66a77e8",
+  "verdict": "§78. THE GOVERNOR CRASH, found while chasing the variance the owner feels as \"sometimes it takes 5 seconds\". Two uncatchable Windows access violations in 1.5 h, both on the governor-sampler thread inside torch.cuda.mem_get_info (cuMemGetInfo needs a CUDA context current on THAT thread; the governor creates none). Each killed the API and the supervisor restarted it cold, which is exactly when the arms inflated: startup 1515 -> 2493 ms, vod 959 -> 6673 ms, 3-6 arms failing. The probe now answers from the cached nvidia-smi snapshot, then NVML, and never touches a CUDA context (identical values, 17 094 934 528 / 8.1e9, measured). A module-level assert pins the delegate. The batch-size test was measuring the box instead of the arithmetic (its 8 GiB stub matched the real card, so the governor headroom term it was written to exclude leaked in and 32 became 3); the governor view is now pinned and the coupling itself is pinned by a new case. STILL NOT CLAIMED: the remaining over-3000 ms arms correlate with box stutter (system_pressure logged stutter_ms=494 and stopped transcription) and slow upstream manifests (upstream_playlist server_ms 1922-3719), not with app-side preview work, which measured 17-201 ms throughout.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -25,11 +25,14 @@
     "backend_three_chunks": "A 1020 passed / B 1056 passed / C 772 passed (2848 total, 8 failed)",
     "backend_failures_remaining": "all pre-existing and outside the §77 diff: 3 need a GPU or model cache this box does not have free (test_gpu_batching, test_photon_asr_weights, test_preview_asr_worker), 2 pin App.tsx strings that no longer exist (test_sync_ceiling_is_measured_not_guessed, test_telemetry_does_not_spend_the_click_connections), 1 is order-dependent (test_ytdlp_download_opts passes alone), 2 are network-dependent (test_original_titles, and the asr fetch-ceiling timing assertion)",
     "paste_end_to_end": "cold 2880 ms / warm 1072 ms through the real app (TestClient, live InnerTube)",
-    "url_card_arm": "6219-6992 ms (extract 2207-4919 + preview 2073-4011)"
+    "url_card_arm": "6219-6992 ms (extract 2207-4919 + preview 2073-4011)",
+    "governor_probe": "test_gpu_batching + test_resource_governor 27 passed; + outcomes + asr_device 64 passed; HEAD's governor restored and re-run: 14 passed (the failure came from the probe going live, not the test)",
+    "falsifier_after_§76": "settled box 7/7 green (startup 1546-1900, live 1385-2655, vod 891-1337); box stuttering 3/7 with system_pressure stutter_ms=494 in the same window"
   },
   "open_non_claims": [
+    "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
     "url:card is over 3000 ms: a cold paste pays the server's full-file mux",
     "the owner's own Chrome profile (extension path + exported cookies)",
-    "a quiet host: arms move with archive ingest running on the same box"
+    "the archive's own CPU (350-440% in the API process) still competes with a click; throttling it further is an owner decision"
   ]
 }
