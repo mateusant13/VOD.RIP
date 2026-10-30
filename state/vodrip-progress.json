@@ -2,25 +2,29 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 75,
-  "commit": "62179e7",
-  "verdict": "Falsifier PROVEN (every arm <3000 ms; VOD arm 401-782 ms, Twitch only). \u00a770 review loop: data-loss gate d34bd78 + lying health field ac509ef. \u00a771: YouTube VOD warm dead in six places dbb4388 (frontend suite 1330/1330). \u00a772: cookie store was named archive.db, which broke test_preview_panel collection -> e214fc8 (preview area 465 passed).",
+  "section": 76,
+  "commit": "b0566da",
+  "verdict": "§76. THE CLICK NO LONGER WAITS BEHIND THE APP'S OWN REQUESTS. Measured with a real Chromium click probe (tmp/probe_click_sockets.mjs): during a live-tile click the app had 4-10 API requests in flight, peak 18 during the boot wave, and the browser hands sockets out FIFO - the player's session/master/first-segment queued behind polls and warm POSTs the app had started before the click. backgroundSignal()/abortBackgroundRequests() now give every not-awaited request a signal, and beginPreviewPriorityWindow() aborts them the moment a preview opens. Peak inflight after: 4-9, url-card warm 3969 -> 716 ms. Also fixed: Enter in the URL box read React state, so paste-then-quick-Enter issued NO request (0 /api/info) - it now reads the input value. Gate 7/7 green: startup 1436, live 1095-1392, live:hover 1282, vod 817. Per-request timeline of one live click: session 100 ms, master 137-265 ms, first segment 511-584 ms (the dominant cost), total 1.1-1.25 s. §76 BEND: docs/bend ported (sha256 identical to I:\\!manager\\docs\\bend), bend_core/LAWS.bend 12 laws + PROOF.bend ALL PROOFS CHECK + 2 negative controls each naming its law, tools/bend_verify.sh gate, ledger; mirrors src/previewRetryLaw.test.ts + backend/tests/test_preview_selection_law.py watched RED under 5 mutations. The 3000 ms budget is deliberately not a law. §76 GOALS: the hand-rolled goal tooling (tools/goal-loop.mjs, .opencode/goal.json, .pi/goals) is deleted - the harness's native goal governs.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
-  "why_this_file": "tools/lane-progress.py reads .opencode/goal.json, which belongs to another harness; this pi session has no goal object. This file is this lane's own record.",
-  "phase": "closed-for-now",
+  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
+  "phase": "bend-landed",
   "verification": {
-    "frontend_full": "1330/1330 (52.78 s, \u00a771.3)",
+    "frontend_full": "1330/1330 (52.78 s, §71.3)",
     "archive_area": "284 passed / 2 deselected (was 271/12 failed)",
-    "live_ytdlp_area": "287 passed (\u00a774)",
+    "live_ytdlp_area": "287 passed (§74)",
     "cookie_store_path": "11 passed",
     "cookie_all": "124 passed",
     "disk_router": "11 passed",
     "api_integration_health": "30 passed",
-    "bounded_area_20_files": "213 passed / 1 fixed (\u00a773.2) / 1 flake (\u00a773.5)"
+    "bounded_area_20_files": "213 passed / 1 fixed (§73.2) / 1 flake (§73.5)",
+    "frontend_full_after": "1342/1342 (91 files, 47.67 s)",
+    "falsifier_after": "7/7 arms green, limit 3000 ms, 0 failed",
+    "click_timeline": "live click 1.1-1.25 s end to end (real Chromium, built bundle)",
+    "bend_gate": "PROOF.bend --verdict = ALL PROOFS CHECK; LAWS.bend alone = 12 TODOs; both controls RED naming their law"
   },
   "open_non_claims": [
-    "owner's own Chrome profile (extension path + exported cookies)",
-    "a quiet host",
-    "\u00a771 not yet measured on a running stack"
+    "the owner's own Chrome profile (extension path + exported cookies)",
+    "a quiet host: arms move 0.8-4.4 s with archive ingest running on the same box",
+    "first-segment fetch (511-584 ms) is upstream CDN time inside the reviewer's budget"
   ]
 }
