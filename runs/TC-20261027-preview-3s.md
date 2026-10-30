@@ -6820,5 +6820,11 @@ segments from Twitch and re-resolves YouTube), not a structural regression —
 runs 1-3 of the same build were clean.
 
 Consequence for reading this receipt: a green/red gate line is only meaningful
-with `cpu` and the upstream legs beside it. `scripts/verify-live-preview-3s.mjs`
-does not print either yet.
+with the host state beside it. The gate DOES print `cpu=` (and `gate=`/disk) —
+`hostSnapshot()`, one line at the end — but it seeded that baseline at module
+load, so browser launch and page warm-up were inside the average and a run
+carrying the archive ingest read the same cpu as a quiet one. The baseline is
+now re-seeded at the first arm (`scripts/verify-live-preview-3s.mjs`), so the
+number is the one the arms lived under. The upstream legs are still only in the
+API log (`event=upstream_playlist server_ms ttfb_ms body_ms`); the gate cannot
+see them without that log.

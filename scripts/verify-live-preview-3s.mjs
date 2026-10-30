@@ -410,6 +410,12 @@ watchdog.unref?.();
 try {
   // ---------------------------------------------------------------- startup --
   {
+    // Re-seed the CPU baseline HERE, not only at module load: the end-of-run
+    // `cpu=` reading is otherwise diluted by the browser launch and the page
+    // warm-up, and a run that measured 6 266 ms of strip while the box was
+    // carrying the archive ingest reported the same cpu= as a quiet one
+    // (§92.6). Seeded here, the number is the one the arms were measured under.
+    cpuSeed();
     markArm();
     const { ctx, page } = await newPage(browser);
     const t0 = await navigate(page, 'startup');
