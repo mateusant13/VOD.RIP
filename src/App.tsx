@@ -2121,6 +2121,11 @@ export default function App() {
         () => previewContainerRef.current ?? previewPanelRef.current,
         { timeoutMs: 80 },
       );
+      // The click path's own hops, so a slow open can be attributed instead of
+      // guessed at: `player_box` is the pre-POST frame wait (measured 2026-10-30
+      // as ~1.1 s of the 3.7 s the client saw while the box was at cpu=70%) and
+      // `session_created` is the POST plus its parse.
+      timing.mark('player_box');
       const playerCap = measurePlayerHeightCap(capHost, previewVideoAspectRef.current);
       const previewPreferHeight = initialPreviewPreferHeight(clipPreview, playerCap, {
         youtube: youtubePreview,
@@ -2140,6 +2145,8 @@ export default function App() {
         crop_end: end,
         prefer_height: previewPreferHeight,
       }, guard.signal ?? undefined);
+      if (prefetched) timing.mark('session_prefetched');
+      else timing.mark('session_created');
       // INSTANT CREATE: the POST answers before the upstream resolve finishes,
       // so this body holds placeholders (no variants, trim_timeline=false,
       // duration 0). Wait for the resolve, then refetch the full session and
