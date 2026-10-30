@@ -6791,3 +6791,34 @@ test `test_orig_titles_sweep_pacing.py` already pinned the new shape. 20 passed.
 The live arms still fail on some runs and the cause is **not** isolated: one
 batch read `live#3 16 550 ms`, another `live#1 NO MEDIA within 30 s`, on the same
 build whose other runs were `126-1 901 ms` for every arm. Not claimed as fixed.
+
+### §92.6 The tail of the batch is the upstream, measured on the server side
+
+Six more runs after §92.2, then a cool-down run, degraded monotonically — and the
+server tells the same story as the client:
+
+```
+run 1-3   failed 0 | failed 0 | failed 0      (5 arms each)
+run 4     vod 4 773                                     (Twitch)
+run 5     live#1 3 711 / live:hover 6 049 / vod 3 631   (Twitch)
+run 6     live#1 5 141 / vod 7 096                      (Twitch)
+cool-down startup 6 266 / live#1 9 091 / live#2 27 069 / vod 5 936
+```
+
+The server's own legs in that window:
+
+```
+15:10:31  upstream_playlist YouTube server_ms=6 672  ttfb_ms=3 859  body_ms=2 813
+15:10:34  upstream_playlist Twitch  server_ms=1 110  ttfb_ms=1 063
+15:10:48  segment_serve     Twitch  server_ms=1 859  path=upstream bytes=916 876
+```
+
+TTFB of 3.9 s on a 5 KB playlist is the upstream, not this app: the vault/pump
+code in front of it measured 0-250 ms in the same log. So the late-run failures
+are the measurement hammering the same CDN from one IP (each run pulls ~1 MB
+segments from Twitch and re-resolves YouTube), not a structural regression —
+runs 1-3 of the same build were clean.
+
+Consequence for reading this receipt: a green/red gate line is only meaningful
+with `cpu` and the upstream legs beside it. `scripts/verify-live-preview-3s.mjs`
+does not print either yet.

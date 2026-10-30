@@ -54,6 +54,7 @@
     "the VOD arm's spread is the popup waiting for its player to reach a ready state on a loaded box; warming VODs on ROW RENDER (not on expand) is the candidate fix, not made",
     "§80.3's 'the VOD arm's variance is client-side' is REFUTED by §81: the 236-336 ms samples were the fast tail of the GQL token, not the population the arm measures",
     "the Kick arm was measured through tmp/live_platform_probe.mjs on a live public channel (adawgsgottaeat) because no saved Kick channel was live; the gate's own Kick pin had no tile to click",
-    "the vod arm is 3 134 ms (+134 over the limit) on the same box; it is the VOD/GQL path and not covered by §83's live change"
+    "the vod arm is 3 134 ms (+134 over the limit) on the same box; it is the VOD/GQL path and not covered by §83's live change",
+    "§92.6: repeated gate runs degrade the upstream itself (youtube upstream_playlist ttfb 3 859 ms, body 2 813 ms; twitch playlist 1 031-1 110 ms, segment 1 859 ms at 15:10) while the app's own proxy legs measured 0-250 ms; six runs of one build went 0/0/0 failed then 1/3/2, and a cool-down run failed 4. The gate needs to print cpu and upstream legs beside each arm before a red line can be attributed."
   ]
 }
