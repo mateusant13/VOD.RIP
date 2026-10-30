@@ -6828,3 +6828,55 @@ now re-seeded at the first arm (`scripts/verify-live-preview-3s.mjs`), so the
 number is the one the arms lived under. The upstream legs are still only in the
 API log (`event=upstream_playlist server_ms ttfb_ms body_ms`); the gate cannot
 see them without that log.
+
+## §93. The status poll was a 1 500-file directory scan, and the strip queued behind it
+
+`GET /api/previews/status` called `instant_preview.list_previews()`, which
+globs the previews directory and `json.loads` every sidecar on EVERY call — one
+`glob`, one `json.loads` and one `is_file` per cached clip, ~1 500 files on this
+box. The UI polls it on mount and after every channel save, and the falsifier's
+arms load five fresh pages in a row.
+
+```
+before (cpu=83% of 20, 17 busy)   GET /api/previews/status  134 631 B   1 191-3 876 ms
+after  (cpu~70%)                  cold scan                    134 631 B     982 ms
+                                  every later call                           4-8 ms
+```
+
+Two layers, both self-invalidating (no hook to forget):
+`list_previews()` keys a cache on the previews directory's `st_mtime_ns`, and
+`_scan_previews()` keeps a per-file `(mtime_ns, sidecar)` map so an added clip
+re-reads one sidecar, not 1 500. The scan is also single-flight, because five
+fresh pages used to run five scans at once.
+
+What that moved, same box, no other change:
+
+```
+before this fix   startup 7 660 / live#1 9 140 / live#2 8 096 / hover NO MEDIA / vod NO MEDIA
+                  (suite 5/5 failed, cpu=83%)
+after             startup   418 / live#1 2 920 / live#2 1 174 / hover   449 / vod   605
+                  (0 failed, cpu=70%)
+```
+
+The strip was the visible casualty: DOM ready in 473 ms while the strip took
+7 660 ms, because the listing scan held the threadpool the strip's own fetches
+needed.
+
+### §93.1 What is still over budget, and where its time goes
+
+`live#1` remains the tail (2 920-4 542 ms across runs at cpu=66-70%). Its own
+marks, from the app's log:
+
+```
+15:22:30.064  preview_open        click→open = 15 ms
+15:22:32.289  session_created     server_ms = 2 203 ms      (Twitch GQL resolve)
+15:22:33.334  session_pending     open_ms    = 3 714 ms     (client saw it 1.1 s later)
+15:22:34.151  segment_serve       server_ms =   359 ms
+```
+
+Server leg measured directly, five sequential creates of that VOD: `3 415 /
+701 / 367 / 949 / 1 319` ms. Warm-then-create: `warm/vod` 81 ms (queues), create
+330 ms with `resolving`, resolved 213 ms later. So the cost is the Twitch GQL
+resolve plus the client's own ~1.1 s between the server answering and the click
+handler marking `session_pending` (main-thread starvation: `awaitPlayerBox`
+before the POST).

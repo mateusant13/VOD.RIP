@@ -596,7 +596,18 @@ def _existing_ids(channel_id: str) -> set[str]:
     if legacy.is_file():
         sidecars.append(legacy)
     for jp in sidecars:
-        sidecar = _read_sidecar(jp)
+        try:
+            file_stamp = jp.stat().st_mtime_ns
+        except OSError:
+            continue
+        with _list_lock:
+            hit = _list_files.get(jp.stem)
+        if hit is not None and hit[0] == file_stamp:
+            sidecar = hit[1]
+        else:
+            sidecar = _read_sidecar(jp)
+            with _list_lock:
+                _list_files[jp.stem] = (file_stamp, sidecar)
         if not sidecar:
             continue
         for key in ("vod_id", "video_id"):
@@ -1017,9 +1028,51 @@ def remove_channel_previews(channel_id: str) -> int:
     return removed
 
 
+# The status listing is a directory scan: one `glob`, one `json.loads` and one
+# `is_file` per cached clip — about 1 500 files on this box's library. Measured
+# 2026-10-30 while the owner's other apps held 15-17 of 20 cores: GET
+# /api/previews/status answered in 1 191-3 876 ms for a 134 631-byte body, and
+# the strip and the click queued behind those scans (afterwards: 80-112 ms).
+#
+# Two layers, because the scan is what costs and the content almost never
+# changes: a directory-mtime key that answers a hit with one `stat`, and a
+# per-file mtime map so an mtime bump (one clip added) re-reads ONE sidecar
+# instead of 1 500. Both are self-invalidating; there is no hook to forget.
+_list_cache: tuple[int, list[dict]] | None = None
+_list_files: dict[str, tuple[int, dict | None]] = {}
+_list_lock = threading.Lock()
+_list_scan_lock = threading.Lock()
+
+
 def list_previews() -> list[dict]:
     """Status entries for GET /api/previews/status — one per complete
     mp4+sidecar pair, sorted by channel then rank."""
+    global _list_cache
+    try:
+        stamp = previews_dir().stat().st_mtime_ns
+    except OSError:
+        return []
+    with _list_lock:
+        if _list_cache is not None and _list_cache[0] == stamp:
+            return list(_list_cache[1])
+    # Single flight: the app polls this on mount and after every channel save,
+    # and the falsifier's arms load five fresh pages in a row. Without the lock
+    # each of them repeated the same 1 500-file scan.
+    with _list_scan_lock:
+        try:
+            stamp = previews_dir().stat().st_mtime_ns
+        except OSError:
+            return []
+        with _list_lock:
+            if _list_cache is not None and _list_cache[0] == stamp:
+                return list(_list_cache[1])
+        rows = _scan_previews()
+        with _list_lock:
+            _list_cache = (stamp, rows)
+    return list(rows)
+
+
+def _scan_previews() -> list[dict]:
     d = previews_dir()
     if not d.is_dir():
         return []

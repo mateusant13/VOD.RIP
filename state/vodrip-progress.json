@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 92,
+  "section": 93,
   "commit": "7a9c625",
-  "verdict": "§92. The click stopped waiting for what it does not need: a parseable URL opens the preview without the 1 500 ms metadata deadline, and the background warm wave is capped at 2 concurrent extracts instead of 6. Measured: post-restart six-way warm gave vod 4 989/5 711 and live:hover 3 168/4 405; two-way gives startup 1 359 / live#1 1 401 / live#2 723 / live:hover 150 / vod 316, and the next run 707/954/328/831/530 with 0 failed. A 0.8 s upstream join was measured WORSE and reverted to 0.25. url:card stays extract-bound; occasional live-arm tail failures (16 550 ms, NO MEDIA) are not isolated.",
+  "verdict": "§93. The strip was queueing behind a 1 500-file directory scan: GET /api/previews/status cost 1 191-3 876 ms on every poll. It is now mtime-keyed with a per-file sidecar map and single-flight (cold 982 ms, then 4-8 ms). Same box, same run: startup 7 660 -> 418 ms, live#1 9 140 -> 2 920, and 5/5 failures -> 0. live#1 remains the tail (2 920-4 542 ms at cpu 66-70%): Twitch GQL resolve 367-3 415 ms plus ~1.1 s of client-side gap before the session POST.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -41,7 +41,9 @@
     "gate_after_live_rendition": "built bundle @7897, three runs: startup 1 748 / live#1 2 237 / hover 822 / vod 3 134 (FAIL +134, VOD/GQL path, §81); the two runs before the full gate: live#1 3 172 and 1 706",
     "falsifier_after_§92": "three runs before the warm cap: 1/6 and 2/6 failed (live 3.9-4.6 s); after: run 1 startup 1 359/live#1 1 401/live#2 723/hover 150/vod 316 (0 failed), run 2 707/954/328/126/831/530 (0 failed); then a batch with live#3 16 550 ms and live#1 NO MEDIA on the same build",
     "warm_concurrency": "preview warm batch semaphore 6 -> 2 (backend/routers/preview.py)",
-    "url_card_after_paste_bypass": "user-like probe (real Chromium, paste+Enter, frame time) 2 145 / 3 111 / 2 128 / 2 535 ms; the gate's url:card arm stays 3 000-6 997 because the cold extract dominates it"
+    "url_card_after_paste_bypass": "user-like probe (real Chromium, paste+Enter, frame time) 2 145 / 3 111 / 2 128 / 2 535 ms; the gate's url:card arm stays 3 000-6 997 because the cold extract dominates it",
+    "previews_status_cache": "before 1 191-3 876 ms per call (134 631 B, ~1 500 files); after cold 982 ms, warm 4-8 ms; test_instant_preview 23 passed",
+    "gate_after_§93": "cpu=70% (14 busy): startup 418 / live#1 2 920 / live#2 1 174 / hover 449 / vod 605, 0 failed. Three more runs at cpu=66-67%: 1, 2 and 3 failures, all on live#1/live#2/vod (Twitch GQL resolve)"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
