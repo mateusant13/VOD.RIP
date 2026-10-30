@@ -32,6 +32,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+// Declared here, not beside cpuSeed(): the seed runs at module top level and a
+// `let` in a function-scoped block below would be in its temporal dead zone.
+let CPU_SNAPSHOT = null;
 import { supervisorRestartsBetween } from './devall_resources.mjs';
 
 const BASE = process.env.VODRIP_UI || 'http://localhost:5173/';
@@ -334,6 +338,7 @@ async function watchPreview(page, clickAt, watchMs = 10000) {
 // 2026-10-26: this arm said NEVER with bundled Chromium and 1,342 ms with
 // channel: 'chrome' on the very same VOD). Every other probe in this repo
 // already launches `channel: 'chrome'` for that reason.
+cpuSeed(); // baseline for the CPU reading in hostSnapshot(); see its comment
 const browser = await chromium.launch({
   channel: process.env.PW_CHANNEL || 'chrome',
   headless: true,
@@ -989,8 +994,42 @@ try {
  * red. It exists so a red batch is READ correctly instead of being taken for a
  * regression in the code. Both readings are best-effort and never throw.
  */
+/* CPU UTILISATION SINCE THE RUN STARTED.
+ *
+ * Measured 2026-10-30: a batch reported `gate=GREEN disk-latency=0.2ms` and
+ * failed 6 of 6 arms, while the top five processes alone were holding 1 301 %
+ * of CPU (a game plus two python workers). Disk latency said nothing about that,
+ * so the red batch read like a product regression when it was a machine one.
+ *
+ * Same contract as the disk reading: RECORDED, NEVER GATED. It cannot excuse an
+ * arm; it exists so a red batch is attributed to the box or to the code.
+ */
+function cpuTimes() {
+  let idle = 0;
+  let total = 0;
+  for (const cpu of os.cpus()) {
+    const t = cpu.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  return { idle, total };
+}
+function cpuSeed() {
+  CPU_SNAPSHOT = cpuTimes();
+}
+function cpuSince() {
+  if (!CPU_SNAPSHOT) return null;
+  const now = cpuTimes();
+  const dt = now.total - CPU_SNAPSHOT.total;
+  if (dt <= 0) return null;
+  const used = 1 - (now.idle - CPU_SNAPSHOT.idle) / dt;
+  return { pct: Math.round(used * 100), cores: os.cpus().length };
+}
+
 function hostSnapshot() {
   const out = [];
+  const cpu = cpuSince();
+  if (cpu) out.push(`cpu=${cpu.pct}% of ${cpu.cores} (${Math.round((cpu.pct * cpu.cores) / 100)} busy)`);
   try {
     const gate = execFileSync('py', ['-3', GATE_STATUS_SCRIPT, 'status'], {
       // 20 s, not 10: on a loaded box the gate itself has to sample disk latency
