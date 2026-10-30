@@ -349,6 +349,9 @@ def _twitch_live_info_ytdlp_fallback(login: str) -> Optional[dict]:
         h = int(f.get("height") or 0)
         if best is None or (h <= 720 and h > int(best.get("height") or 0)):
             best = f
+    # EXPERIMENT (§83): the preview decodes what it is given, and YouTube live
+    # gives a per-itag m3u8 for every rendition. Shielded behind an env flag
+    # until measured.
     if not best:
         best = next((f for f in candidates), None)
     if not best:
@@ -539,6 +542,68 @@ def youtube_live_info(handle: str) -> Optional[dict]:
         return copy.deepcopy(payload) if payload is not None else None
 
 
+# Live extraction ORDER (2026-10-30, measured): the companion extension's
+# cookie jar is what makes YouTube answer at all. Same URL, same second —
+# without cookies yt-dlp dies at "Sign in to confirm you're not a bot"; with
+# ``%APPDATA%\VOD.RIP\bridge-cookies\youtube.txt`` it returns ``is_live`` True.
+# InnerTube does not carry that jar, so for LIVE it is no longer the primary
+# path: it answered LOGIN_REQUIRED while the cookie-authenticated extract
+# succeeded. yt-dlp also lists every per-itag rendition, which is what lets a
+# preview open small (see ``_live_preview_renditions``).
+_PREFER_YTDLP_FOR_LIVE = True
+
+# A preview's first frame is a DECODE event, not a byte event. Measured on this
+# box 2026-10-30 (@gaules/live): the DVR manifest served 1080p60 and the popup
+# burned 5 247-9 150 ms between the first appended fragment and the first
+# painted frame, while the 360p rendition's fragment arrives in 244 ms and
+# decodes trivially. Highest rendition at or below this height wins.
+LIVE_PREVIEW_MAX_HEIGHT = 480
+# Above the cap we still take the smallest available, because a large rendition
+# is what costs the seconds; it is a ceiling on quality, never a floor.
+def _attach_preview_renditions(
+    payload: dict, low: Optional[dict], audio_fmt: Optional[dict]
+) -> None:
+    """Add the small rendition + audio the PREVIEW should open with.
+
+    ``url`` stays the best stream: the live download route records archives at
+    the best available quality and must not inherit the preview's ceiling.
+    """
+    if low and low.get("url"):
+        payload["preview_url"] = low["url"]
+        payload["preview_height"] = int(low.get("height") or 0)
+    if audio_fmt and audio_fmt.get("url"):
+        payload["audio_url"] = audio_fmt["url"]
+
+
+def _live_preview_renditions(
+    formats: list,
+) -> tuple[Optional[dict], Optional[dict]]:
+    """(video rendition for the preview, audio rendition) from a live format list."""
+    videos = [
+        f for f in formats
+        if f.get("url")
+        and int(f.get("height") or 0) > 0
+        and f.get("vcodec") not in ("none",)
+    ]
+    audio = [
+        f for f in formats
+        if f.get("url") and f.get("acodec") not in ("none", None)
+        and int(f.get("height") or 0) == 0
+    ]
+    low = None
+    for f in videos:
+        h = int(f.get("height") or 0)
+        if h <= LIVE_PREVIEW_MAX_HEIGHT and (low is None or h > int(low.get("height") or 0)):
+            low = f
+    if low is None and videos:
+        low = min(videos, key=lambda f: int(f.get("height") or 0))
+    # AUDIO-ONLY ONLY. A muxed rendition listed as the audio track would play
+    # its own video inside the EXT-X-MEDIA group (double decode, double sound).
+    # YouTube's HLS rungs (91-94, 300/301) are all muxed, so this is normally
+    # empty and the preview plays `preview_url` alone, with its own audio.
+    return low, (audio[0] if audio else None)
+
+
 def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     """Return live-stream metadata dict or None if offline/unavailable.
 
@@ -572,7 +637,16 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
         return {"reason": "Could not find videoId in live page"}
 
     vid = vid_match.group(1).decode()
-    watch_url = f"https://www.youtube.com/watch?v={vid}"
+    # EXTRACT THE /live URL, not the scraped id (measured 2026-10-30). The
+    # page scrape matched a videoId from anywhere on the channel page — for
+    # @gaules it returned `thCz3sGHzHQ` (the channel's latest VOD) while the
+    # live broadcast was `Pu7xsoh-K6k`, so every badge poll extracted a
+    # finished video and answered "Stream is not live" for a channel that was
+    # ON AIR (yt-dlp on the /live URL: `is_live` True, 6 muxed HLS rungs
+    # 144p-1080p). The tab extractor resolves the redirect itself and is the
+    # only resolver that was right. `vid` stays for backoff bookkeeping until
+    # the extract reports its own id.
+    watch_url = live_url
 
     # A live that has not started must not be re-probed on the badge cadence.
     #
@@ -621,7 +695,7 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     except Exception as exc:
         logger.debug("youtube_live_info(%r) innertube failed: %s", handle, exc)
         info = None
-    if info and _youtube_info_is_live(info):
+    if info and _youtube_info_is_live(info) and not _PREFER_YTDLP_FOR_LIVE:
         # The stream is actually up: drop any backoff this id was carrying.
         live_upcoming_backoff.note_started(vid)
         candidates = [
@@ -636,7 +710,8 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
         if not best:
             best = next((f for f in candidates), None)
         if best:
-            return {
+            low, audio_fmt = _live_preview_renditions(info.get("formats") or [])
+            payload = {
                 "url": best["url"],
                 "headers": dict(info.get("http_headers") or {}),
                 "title": info.get("title") or handle,
@@ -647,6 +722,8 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
                 # actual video instead of a synthetic id.
                 "videoId": vid,
             }
+            _attach_preview_renditions(payload, low, audio_fmt)
+            return payload
 
     # Fallback: yt-dlp — wire the app's YouTube auth (cookies / PO
     # token / visitor data) or every live extract dies at the bot wall.
@@ -704,6 +781,8 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
 
     # A stream that is genuinely up: clear any backoff, so a live that finally
     # started is never held back by the ladder it climbed before it went live.
+    # The extract's OWN id wins: a scrape can name a different video.
+    vid = (info or {}).get("id") or vid
     live_upcoming_backoff.note_started(vid)
 
     if not info or not info.get("is_live"):
@@ -715,22 +794,27 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
         return {"reason": "Stream is not live"}
 
     formats = info.get("formats") or []
-    # Pick best m3u8 at ≤720p
+    # Best m3u8 at ≤720p — ORDER-INDEPENDENT. The old loop latched on the FIRST
+    # rendition whenever the list began with a low rung (`best is None` on entry
+    # one, and nothing above 720 could ever replace it), so the archive download
+    # took whatever yt-dlp happened to list first: the same stream gave 144p or
+    # 1080p depending on list order.
     candidates = [
         f for f in formats
         if f.get("protocol") in ("m3u8", "m3u8_native")
     ]
-    best = None
-    for f in candidates:
-        h = int(f.get("height") or 0)
-        if best is None or (h <= 720 and h > int(best.get("height") or 0)):
-            best = f
-    if not best:
-        best = next((f for f in candidates), None)
+    graded = [f for f in candidates if int(f.get("height") or 0) > 0]
+    capped = [f for f in graded if int(f.get("height") or 0) <= 720]
+    best = max(
+        capped or graded or candidates,
+        key=lambda f: int(f.get("height") or 0),
+        default=None,
+    )
     if not best:
         return {"reason": "No suitable HLS format found"}
 
-    return {
+    low, audio_fmt = _live_preview_renditions(formats)
+    payload = {
         "url": best["url"],
         "headers": dict(info.get("http_headers") or {}),
         "title": info.get("title") or handle,
@@ -738,6 +822,8 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
         "platform": "YouTube",
         "videoId": vid,
     }
+    _attach_preview_renditions(payload, low, audio_fmt)
+    return payload
 
 
 # ---------------------------------------------------------------------------

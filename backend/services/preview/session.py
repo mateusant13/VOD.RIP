@@ -145,7 +145,12 @@ LIVE_PLAYLIST_STALE_GRACE_SEC = 8.0
 # again; the window only covers the seconds where the first frame is at stake.
 LIVE_OPEN_WINDOW_SEC = 10.0
 _MAX_REWRITTEN_PLAYLIST_BYTES = 32 * 1024 * 1024  # long YouTube VOD media playlists
-PREWARM_SEGMENT_COUNT = 5
+# Warmed tail fragments: init + the ONE the player opens on (edge-3).
+# Measured 2026-10-30: warming five 4-11 MB googlevideo fragments put 25-50 MB
+# of background GETs on the same link the click's fragment needs, and the click
+# landed LAST (7 444 ms in one run, 480/623 ms in the two beside it). The other
+# tail fragments are fetched by the player itself, after the first frame.
+PREWARM_SEGMENT_COUNT = 1
 # How many of those tail fragments are fetched at once. Independent GETs, so the
 # only thing serialising them is this number: the player joins whichever fetch
 # owns its first fragment (hls.py:750), and a queue there is paid by the click.
@@ -1510,6 +1515,9 @@ class PreviewManager:
         headers: dict,
         platform: str,
         vod_url: Optional[str] = None,
+        preview_url: str = "",
+        audio_url: str = "",
+        preview_height: int = 0,
     ) -> "PreviewSession":
         self._cleanup_stale_sessions()
         from services.preview.hls import proxy_playlist
@@ -1532,6 +1540,25 @@ class PreviewManager:
         url = (url or "").strip()
         if not url.lower().startswith(("http://", "https://")):
             raise ValueError("Live preview requires an http(s) HLS URL")
+
+        def _ensure_preview_master(target: "PreviewSession") -> None:
+            """Every live session this create returns plays the SMALL rendition.
+
+            Applied on the fresh path AND on both dedupe hits: a session opened
+            before this ceiling existed (or opened through an older pre-warm)
+            would otherwise keep serving the DVR manifest, and the dedupe hit is
+            the hot path once the strip has warmed the tiles.
+            """
+            if not preview_url or target.custom_master:
+                return
+            if preview_url == url:
+                return
+            try:
+                _apply_live_preview_master(
+                    target, preview_url, audio_url or None, preview_height
+                )
+            except Exception as exc:  # noqa: BLE001 - a ceiling must never fail a create
+                logger.debug("live preview master failed: %s", exc)
         # Dedupe: an ACTIVE live session for the same platform+master URL is
         # reused — duplicate popups / rapid re-clicks must not spawn parallel
         # backend sessions (each pins a LIVE_EXECUTOR worker and a 30min-TTL
@@ -1590,6 +1617,7 @@ class PreviewManager:
                             platform_key,
                             _stable_key,
                         )
+                        _ensure_preview_master(existing)
                         return existing
             logger.info(
                 "live dedupe stable key=%s no-hit platform=%s (creating)",
@@ -1621,6 +1649,7 @@ class PreviewManager:
                             daemon=True,
                             name=f"live-edge-{existing.session_id[:8]}",
                         ).start()
+                    _ensure_preview_master(existing)
                     return existing
         session_id = secrets.token_hex(8)
         cache_dir = preview_root() / session_id
@@ -1645,6 +1674,7 @@ class PreviewManager:
             # response so the live popup can clamp its quality menu).
             anonymous=(platform or "").lower() == "youtube" and _youtube_preview_is_anonymous(),
         )
+        _ensure_preview_master(session)
         with self._lock:
             self._sessions[session_id] = session
             session.timing_created_mono = time.monotonic()  # dynamic attr
@@ -1676,7 +1706,9 @@ class PreviewManager:
             started = time.monotonic()
             try:
                 try:
-                    entry = _resolve_and_warm_master(pool, url)
+                    entry = _resolve_and_warm_master(
+                        pool, (session.entry_url if session.custom_master else url) or url
+                    )
                     # The resolve is the part of the prewarm no other timing
                     # event covers: `live edge prewarm ... wall=` measures only
                     # the segment loop AFTER it. Measured 2026-10-27 14:03 on a
@@ -4372,6 +4404,54 @@ def _youtube_needs_dash_window_hls(
     if not _youtube_is_dash_separate_audio(formats, yt_info):
         return False
     return True
+def _apply_live_preview_master(
+    session: PreviewSession,
+    video_url: str,
+    audio_url: Optional[str],
+    height: int,
+) -> None:
+    """Point a live preview at a SMALL rendition (+ its audio) instead of the DVR manifest.
+
+    A live preview's first frame is a DECODE event, not a byte event. Measured
+    on this box 2026-10-30 against @gaules/live: the DVR manifest served
+    1080p60 and the popup burned 5 247-9 150 ms between the first appended
+    fragment and the first painted frame, while the 360p rendition's fragment
+    is 376 KB / 244 ms and decodes trivially. YouTube signs one m3u8 per
+    quality and they are video-only, so the audio comes beside it as an
+    ``#EXT-X-MEDIA`` group — the same shape this module already builds for
+    YouTube VOD DASH previews.
+    """
+    group = "live-audio"
+    lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-INDEPENDENT-SEGMENTS"]
+    if audio_url:
+        session.allowed_hosts.update(_hosts_for_url(audio_url))
+        lines.append(
+            f'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="{group}",NAME="main",'
+            f'DEFAULT=YES,AUTOSELECT=YES,URI="{_proxy_url(session, audio_url)}"'
+        )
+    session.allowed_hosts.update(_hosts_for_url(video_url))
+    h = int(height or 0)
+    w = int(round(h * 16 / 9)) if h else 0
+    res = f",RESOLUTION={w}x{h}" if h else ""
+    audio_attr = f',AUDIO="{group}"' if audio_url else ""
+    codecs = "avc1.4d401e,mp4a.40.2" if audio_url else "avc1.4d401e"
+    lines.append(
+        f'#EXT-X-STREAM-INF:BANDWIDTH=1200000{res},CODECS="{codecs}"{audio_attr}'
+    )
+    lines.append(_proxy_url(session, video_url))
+    session.custom_master = "\n".join(lines) + "\n"
+    session.variant_entries = [(h, video_url)]
+    session.variant_muxed = {h: not audio_url}
+    session.preview_audio_url = audio_url or None
+    session.entry_url = video_url
+    logger.info(
+        "live preview master id=%s height=%s audio=%s",
+        session.session_id[:8],
+        h or "?",
+        "yes" if audio_url else "no",
+    )
+
+
 def _apply_youtube_custom_master(
     session: PreviewSession,
     variant_formats: List[dict],
@@ -6698,9 +6778,19 @@ def _live_prewarm_targets(
         return inits, []
     span = max(1, edge_count, sync_count + 1)
     tail = segments[max(0, len(segments) - span):]
+    # ORDER MATTERS (2026-10-30): the player blocks on the sync point and on
+    # nothing else, so that fragment is warmed FIRST and alone, and the rest of
+    # the tail follows it. Measured cost of not doing this: five 4-11 MB
+    # googlevideo fragments fetched at once, so the one the player joins
+    # finished last (`segment_serve body_ms=2500` for a fragment that a lone
+    # fetch pulls in 234-400 ms on the same box).
+    ordered: List[str] = []
+    if len(tail) > sync_count:
+        ordered.append(tail[len(tail) - 1 - sync_count])
+    ordered.extend(reversed([u for u in tail if u not in ordered]))
     # dict.fromkeys keeps first-seen order and drops duplicates (a live window
     # can repeat a URL right after a discontinuity).
-    return list(dict.fromkeys(inits)), list(dict.fromkeys(tail))
+    return list(dict.fromkeys(inits)), list(dict.fromkeys(ordered))
 def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT) -> None:
     """Background: cache the playlist + segments a live click blocks on.
 
@@ -6745,6 +6835,7 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
         inits, segments = _live_prewarm_targets(media_text, rung, edge_count)
         if not segments:
             return
+        head_len = len(dict.fromkeys(inits)) + 1  # init(s) + the sync point
         # Seed the browser's first media-playlist request from the text already
         # in hand, the same way _resolve_preview_entry seeds the master: no
         # second upstream fetch. The 0.5 s live TTL means this only wins when the
@@ -6772,20 +6863,39 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
         t0 = time.monotonic()
         per_fetch: List[str] = []
         if targets:
-            workers = min(len(targets), PREWARM_PARALLELISM)
-            with ThreadPoolExecutor(
-                max_workers=workers, thread_name_prefix=f"live-warm-{session_id[:6]}"
-            ) as pool:
-                futures = [(upstream, pool.submit(proxy_segment, session_id, upstream)) for upstream in targets]
-                for upstream, fut in futures:
-                    try:
-                        fut.result()
-                        stored += 1
-                        per_fetch.append(f"ok={int((time.monotonic() - t0) * 1000)}ms")
-                    except Exception as exc:  # noqa: BLE001 - one bad fragment skips itself
-                        logger.debug(
-                            "live edge prewarm skipped %s: %s", upstream[:80], exc
-                        )
+            # The head of `targets` is the init + the ONE fragment the player
+            # blocks on. It is fetched with no competitor, because a fetch that
+            # shares the link with four other multi-MB GETs is what the click
+            # ends up joining (measured: 2.5 s for 3.7 MB through this path vs
+            # 234 ms for the same bytes alone).
+            head, rest = targets[: head_len], targets[head_len:]
+            for upstream in head:
+                try:
+                    proxy_segment(session_id, upstream)
+                    stored += 1
+                    per_fetch.append(f"ok={int((time.monotonic() - t0) * 1000)}ms")
+                except Exception as exc:  # noqa: BLE001 - one bad fragment skips itself
+                    logger.debug("live edge prewarm skipped %s: %s", upstream[:80], exc)
+            if rest:
+                with ThreadPoolExecutor(
+                    max_workers=min(len(rest), PREWARM_PARALLELISM),
+                    thread_name_prefix=f"live-warm-{session_id[:6]}",
+                ) as pool:
+                    futures = [
+                        (upstream, pool.submit(proxy_segment, session_id, upstream))
+                        for upstream in rest
+                    ]
+                    for upstream, fut in futures:
+                        try:
+                            fut.result()
+                            stored += 1
+                            per_fetch.append(
+                                f"ok={int((time.monotonic() - t0) * 1000)}ms"
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug(
+                                "live edge prewarm skipped %s: %s", upstream[:80], exc
+                            )
         logger.info(
             "live edge prewarm session=%s rung=%s segments=%d/%d wall=%dms",
             session_id[:8],

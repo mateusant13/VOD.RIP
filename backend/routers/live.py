@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -36,6 +36,13 @@ class LiveStatus(BaseModel):
     headers: dict = {}
     type: str = "hls"
     reason: Optional[str] = None
+    # The rendition the PREVIEW should open with, when it differs from `url`
+    # (YouTube live publishes one signed m3u8 per quality). `url` stays the
+    # best stream: the download route records archives and must not inherit a
+    # preview ceiling. Empty = no separate rendition, use `url`.
+    preview_url: str = ""
+    preview_height: int = 0
+    audio_url: str = ""
 
 
 class LiveDownloadRequest(BaseModel):
@@ -263,6 +270,9 @@ def check_live_status(
         url=info.get("url", ""),
         headers=info.get("headers", {}),
         type="hls",
+        preview_url=info.get("preview_url", "") or "",
+        preview_height=int(info.get("preview_height") or 0),
+        audio_url=info.get("audio_url", "") or "",
     )
 
 
@@ -337,17 +347,27 @@ _LIVE_STATUS_LOCK = threading.Lock()
 _LIVE_RECENTLY_ADDED: dict[str, float] = {}
 _LIVE_RECENTLY_ADDED_WINDOW_SEC = 60.0
 # Refreshes run on a dedicated pool, sized so a full saved-channel list
-# refreshes in ONE wave instead of queueing 4-at-a-time. 16 covers the common
-# 8-16 saved-channel list; beyond that the extra workers just queue, and the
-# 4s TTL-trip wait (above) has already given up by then. This pool is NOT the
-# shared anyio threadpool, so widening it does not steal slots from sync
-# routes — that is exactly the starvation the old 20s/4-worker setting caused.
-_LIVE_WARM_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="live-warm")
+# refreshes in ONE wave instead of queueing 4-at-a-time.
+#
+# MEASURED 2026-10-26, 39 saved channels: the unconditional 16-worker wave drove
+# this process to 31.2 CPU-seconds per 8 wall seconds (~4 cores, 167 threads) and
+# every OTHER request queued behind it - `/api/health` answered in 10,317 ms and
+# 4,488 / 3,088 / 1,899 ms on consecutive probes, `/api/settings` (3.2 MB) in
+# 11,756 ms, and a live click took 24,990 ms to first frame. The wave could never
+# keep up anyway: 39 channels against a 60 s TTL always left `stale: 12`, so the
+# pool was spending the whole box re-probing the same staleness rather than
+# finishing a cycle. Concurrency is therefore bounded to what this box can
+# actually serve, and both knobs are env-tunable so the bound can be raised
+# deliberately instead of being a constant nobody can measure against.
+_LIVE_WARM_WORKERS = max(1, int(os.environ.get("VODRIP_LIVE_WARM_WORKERS", "6") or 6))
+_LIVE_PLATFORM_WORKERS = max(1, int(os.environ.get("VODRIP_LIVE_PLATFORM_WORKERS", "3") or 3))
+_LIVE_WARM_POOL = ThreadPoolExecutor(max_workers=_LIVE_WARM_WORKERS, thread_name_prefix="live-warm")
 # Platform fetches inside one channel run concurrently across this pool (the
-# warm pool + this pool bound total concurrency: 4 channels x 3 platforms
-# queue onto 6 workers). Kick/Twitch/YouTube are independent CDNs/APIs, so
-# serializing them per channel only multiplied wall time for no reason.
-_PLATFORM_FETCH_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="live-platform")
+# warm pool + this pool bound total concurrency). Kick/Twitch/YouTube are
+# independent CDNs/APIs, so serializing them per channel only multiplied wall
+# time for no reason - but every one of them is CPU-heavy in-process (yt-dlp
+# plus the remote JS challenge solver), which is what saturates the box.
+_PLATFORM_FETCH_POOL = ThreadPoolExecutor(max_workers=_LIVE_PLATFORM_WORKERS, thread_name_prefix="live-platform")
 
 # --- persisted last-known live status -------------------------------------
 #
@@ -535,6 +555,10 @@ def _fetch_channel_live_payload(
             # Real videoId — archive watchdog anchors chat-capture video
             # rows to it. Frontend ignores unknown keys.
             "videoId": yt_info.get("videoId"),
+            # Small rendition + audio for the popup (see LiveStatus).
+            "preview_url": yt_info.get("preview_url", "") or "",
+            "preview_height": int(yt_info.get("preview_height") or 0),
+            "audio_url": yt_info.get("audio_url", "") or "",
         })
     return {"live": live, "channel_id": str(channel.get("id") or "")}
 
@@ -817,6 +841,67 @@ def warm_all_saved_channel_live_status() -> None:
         ).start()
     if count:
         logger.info("live warm: %d channel(s) burst launched (%dx%d)", count, n_chan, n_plat)
+
+
+@router.get("/channels/live-status")
+def channels_live_status_batch() -> dict:
+    """Live status for EVERY saved channel in ONE request, always from cache.
+
+    Why this exists: the Channels tab used to poll one channel at a time
+    (``/api/channels/{id}/live``), so a 39-channel grid meant 39 requests, and
+    each request that crossed the 60s TTL WAITED on a platform fetch (Kick
+    ~0.7s, Twitch ~2s, YouTube ~6s). The owner saw "clicked Canais, ~5s until
+    the livestreams of all appeared" — that wait was this wave, not the cache.
+
+    This endpoint never waits: it returns whatever the cache holds (the cache
+    is persisted to disk, so a restart paints immediately) and kicks a
+    background refresh for anything stale or missing. The next poll — 3s
+    later on the fast cadence — picks the refreshed entry up. Staleness is
+    bounded by ``_LIVE_STATUS_MAX_STALE_SEC``: past that a channel reports
+    unknown rather than a days-old "LIVE" lie.
+
+    Response: ``{"statuses": {channel_id: {live: [...], channel_id: ...}},
+    "stale": <n>}`` — same per-channel payload shape as the single endpoint.
+    """
+    try:
+        settings = settings_mgr.get()
+    except Exception:
+        logger.debug("live batch: settings unavailable", exc_info=True)
+        return {"statuses": {}, "stale": 0}
+    channels = settings.saved_channels or []
+    now = time.monotonic()
+    statuses: Dict[str, dict] = {}
+    refresh: list = []
+    with _LIVE_STATUS_LOCK:
+        for ch in channels:
+            cid = str(ch.get("id") or "")
+            if not cid:
+                continue
+            # The display name travels with the status so the START VIEW can paint
+            # live tiles from this 20 KB response alone, without waiting for
+            # /api/settings - which carries the whole saved-channel graph and was
+            # measured at 3.2 MB / 4-12 s on 2026-10-26. The strip is the first
+            # thing the owner sees; it must not be serialized behind that blob.
+            name = str(ch.get("displayName") or "")
+            cached = _LIVE_STATUS_CACHE.get(cid)
+            if not cached:
+                statuses[cid] = {"live": [], "channel_id": cid, "name": name}
+                refresh.append((cid, ch))
+                continue
+            ts, payload = cached
+            age = now - ts
+            if age >= _LIVE_STATUS_MAX_STALE_SEC:
+                payload = {"live": [], "channel_id": cid}
+            if age >= _LIVE_STATUS_TTL_SEC:
+                refresh.append((cid, ch))
+            # Copy, never mutate: the cached dict is shared with every other reader.
+            payload = dict(payload)
+            payload["name"] = name
+            statuses[cid] = payload
+    # Background only — never block the request path on a platform fetch.
+    for cid, ch in refresh:
+        _submit_refresh(cid, ch)
+    return {"statuses": statuses, "stale": len(refresh)}
 
 
 @router.get("/channels/{channel_id}/live")

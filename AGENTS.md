@@ -8,6 +8,42 @@ law with a negative control that must fail, every law mirrored to the real produ
 The `< 3000 ms` preview requirement is a **budget, never a law**: `scripts/verify-live-preview-3s.mjs`
 is the falsifier; Bend proves the pure decision core under it (`src/previewRetry.ts`,
 `src/instantPreview.ts`, `src/previewStartTimeout.ts`).
+## Companion cookie extension — installed automatically, and it IS the auth path
+The app ships its own Chromium extension (`vendor/cookie-extension/src/`, manifest +
+`background.js` + `modules/cookie_bridge.mjs`; a second unpacked overlay lives in
+`vendor/kick-overlay/`). It is not a nicety: **without its cookie jar YouTube refuses to
+extract**. Measured 2026-10-30, same URL and same second, `yt-dlp` on
+`https://www.youtube.com/@gaules/live`:
+
+| arm | result |
+|---|---|
+| no cookies | `ERROR: [youtube] … Sign in to confirm you're not a bot` |
+| `%APPDATA%\VOD.RIP\bridge-cookies\youtube.txt` (written by the extension) | `is_live True`, 6 muxed HLS rungs 144p-1080p |
+
+What it does: the service worker collects cookies for `kick.com`, `youtube.com`,
+`twitch.tv` only, keeps only names in the keep-lists (`modules/cookie_bridge.mjs`
+`KEEP_LISTS`, which MUST mirror `backend/services/cookie_store.py` `KEEP_LISTS`), and
+POSTs them to the local bridge (`/api/session/cookies*`, `backend/routers/cookie_bridge.py`)
+on change, on page-complete, at install/startup, and on a 10-minute alarm. The backend
+re-applies the same keep-list, encrypts with `token_crypto` into
+`%APPDATA%\VOD.RIP\cookies.db` (NOT `archive.db`), and exports the Netscape jar the
+extractors read.
+
+**Auto-install (no dragging a folder).** `docs/extension-auto-install.md` is the source of
+truth. Entry point `POST /api/session/cookies/auto-install` → `_materialize_ext_src()`
+stages the unpacked folder at `%APPDATA%\VOD.RIP\cookie-extension\VOD.RIP-cookies\` →
+`backend/scripts/cookie_extension_auto_install.ps1` drives Chrome's own
+`chrome://extensions` page with UIA (alpha-0 window, focus bounce, Load unpacked, folder
+picker by automation id, verified by reading the profile's `Secure Preferences`).
+Frontend trigger: `src/lib/cookieAutoInstall.ts`. It is **not** a policy bypass — it is
+UIA automation of the manual developer-mode load, because Chrome refuses anything else on
+an unmanaged machine. Detect a live install by `GET /api/session/cookies/status`
+(`auto_install.installed`, `extension_id`, `platforms.<p>.count`).
+
+**Rule for every performance/auth claim:** measure BOTH arms, cookies on and cookies off,
+and say which one the number came from. A single-arm number is not a measurement of the
+product the owner runs.
+
 ## Browser: agent-browser default.
 ## Herdr panes (mandatory)
 Cap: one visible pane per canonical project across workspaces/worktrees. Create via `python I:/!manager/tools/herdr-visible-pane-budget.py workspace --cwd <root> --label <id>` only; unknown/already-present projects refuse. Reuse main pane; extra workers headless; no raw create/focus/move/close.

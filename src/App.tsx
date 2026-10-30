@@ -176,6 +176,14 @@ interface ChannelLiveStatus {
     thumbnail_url?: string;
     viewer_count?: number;
     started_at?: string;
+    /** Small rendition + its audio, when the platform signs one per quality
+     *  (YouTube live). The popup opens on it: a preview's first frame is a
+     *  DECODE event, and the best rendition costs seconds of VP9/AVC work the
+     *  user never asked to see in a hover thumbnail. `url` stays untouched —
+     *  the download route records archives at full quality. */
+    preview_url?: string;
+    preview_height?: number;
+    audio_url?: string;
   }>;
 }
 
@@ -6175,8 +6183,11 @@ export default function App() {
     if (liveStripWarmInFlightRef.current.has(entry.url)) return;
     liveStripWarmInFlightRef.current.add(entry.url);
     try {
-      const body: { url: string; is_live: boolean; platform?: string } = { url: entry.url, is_live: true };
+      const body: { url: string; is_live: boolean; platform?: string; preview_url?: string; preview_height?: number; audio_url?: string } = { url: entry.url, is_live: true };
       if (entry.platform) body.platform = entry.platform;
+      if (entry.preview_url) body.preview_url = entry.preview_url;
+      if (entry.preview_height) body.preview_height = entry.preview_height;
+      if (entry.audio_url) body.audio_url = entry.audio_url;
       await apiPost<PreviewSessionResponse>('/api/preview/live', body, { signal: backgroundSignal() });
     } catch {
       // Best effort: a failed warm must not affect the tile or the strip.
@@ -6205,8 +6216,11 @@ export default function App() {
     liveSessionPrefetchRef.current = null;
     livePrefetchInFlightRef.current = entry.url;
     try {
-      const body: { url: string; is_live: boolean; platform?: string } = { url: entry.url, is_live: true };
+      const body: { url: string; is_live: boolean; platform?: string; preview_url?: string; preview_height?: number; audio_url?: string } = { url: entry.url, is_live: true };
       if (entry.platform) body.platform = entry.platform;
+      if (entry.preview_url) body.preview_url = entry.preview_url;
+      if (entry.preview_height) body.preview_height = entry.preview_height;
+      if (entry.audio_url) body.audio_url = entry.audio_url;
       const res = await apiPost<PreviewSessionResponse>('/api/preview/live', body);
       if (res?.session_id) {
         liveSessionPrefetchRef.current = { url: entry.url, session: res };

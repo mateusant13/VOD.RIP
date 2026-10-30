@@ -969,10 +969,37 @@ async def preview_live(req: LivePreviewRequest):
     fut: asyncio.Future = asyncio.get_running_loop().create_future()
     _LIVE_CREATE_INFLIGHT[key] = fut
     try:
+        # Where a slow live click spends its seconds is not visible from the arm:
+        # `POST /api/preview/live` answering 3.8 s later (measured 2026-10-30,
+        # live#1 trace +28ms -> +3 784ms) is either LIVE_EXECUTOR queueing or the
+        # upstream chain itself, and the two want opposite fixes. The stamp below
+        # separates them, for a slow create only.
+        _t_submit = time.monotonic()
+        _t_started = [0.0]
+
+        def _create_with_stamp():
+            _t_started[0] = time.monotonic()
+            return create_live_session(
+                url,
+                req.headers or {},
+                platform,
+                req.vod_url or None,
+                preview_url=req.preview_url or "",
+                audio_url=req.audio_url or "",
+                preview_height=int(req.preview_height or 0),
+            )
+
         session = await asyncio.get_running_loop().run_in_executor(
-            LIVE_EXECUTOR,
-            lambda: create_live_session(url, req.headers or {}, platform, req.vod_url or None),
+            LIVE_EXECUTOR, _create_with_stamp
         )
+        _t_done = time.monotonic()
+        _queue_ms = (_t_started[0] - _t_submit) * 1000.0 if _t_started[0] else -1.0
+        _work_ms = (_t_done - _t_started[0]) * 1000.0 if _t_started[0] else -1.0
+        if (_t_done - _t_submit) > 0.5:
+            logger.info(
+                "live preview create TIMED id=%s platform=%s total_ms=%.0f queue_ms=%.0f work_ms=%.0f",
+                session.session_id[:8], platform, (_t_done - _t_submit) * 1000.0, _queue_ms, _work_ms,
+            )
         logger.info(
             "live preview session created id=%s platform=%s url=%s",
             session.session_id[:8], platform, url[:100],

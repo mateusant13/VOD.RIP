@@ -254,31 +254,62 @@ def test_rotate_honors_explicit_player_type(monkeypatch) -> None:
 
 
 def test_youtube_live_info_returns_video_id(monkeypatch) -> None:
-    """youtube_live_info must surface the real videoId it already extracts
-    from the /live redirect page — the archive watchdog stores it as
-    video_id so rows link to the actual video (mocked fetch: no network)."""
+    """The videoId comes from the EXTRACT, never from the page scrape.
+
+    Measured 2026-10-30: the /live page scrape matched a videoId from anywhere
+    on the channel page — for @gaules it returned the channel's latest VOD
+    (`thCz3sGHzHQ`) while the broadcast was `Pu7xsoh-K6k`, so every badge poll
+    extracted a finished video and answered "Stream is not live" for a channel
+    that was ON AIR. The scrape id is deliberately DIFFERENT here from the
+    extract id: a regression that prefers it fails this test.
+    """
+    from contextlib import contextmanager
+
     from services.live_capture import youtube_live_info
 
     class FakeResp:
-        content = b'"videoId": "AbCdEfGhIjK"' + b' "videoId":"ZZZZZZZZZZZ"'
+        content = b'"videoId": "AbCdEfGhIjK"'
 
     monkeypatch.setattr("services.live_capture.requests.get",
                         lambda *a, **k: FakeResp())
-    monkeypatch.setattr(
-        "services.youtube_innertube.innertube_extract_info",
-        lambda url, timeout=None: {
-            "title": "Test Live",
-            "viewer_count": 42,
-            "is_live": True,
-            "live_status": "is_live",
-            "http_headers": {"User-Agent": "x"},
-            "formats": [{"protocol": "m3u8", "height": 720,
-                          "url": "https://cdn.example.com/live.m3u8"}],
-        })
+
+    class FakeYdl:
+        def extract_info(self, url, download=False):
+            assert "/live" in url, f"must extract the /live URL, got {url}"
+            return {
+                "id": "ExtractedLive",
+                "title": "Test Live",
+                "viewer_count": 42,
+                "is_live": True,
+                "live_status": "is_live",
+                "http_headers": {"User-Agent": "x"},
+                "formats": [
+                    {"format_id": "93", "protocol": "m3u8_native", "height": 360,
+                     "vcodec": "avc1.4D401E", "acodec": "mp4a.40.2", "tbr": 962.0,
+                     "url": "https://cdn.example.com/93.m3u8"},
+                    {"format_id": "301", "protocol": "m3u8_native", "height": 1080,
+                     "vcodec": "avc1.64002A", "acodec": "mp4a.40.2", "tbr": 5552.0,
+                     "url": "https://cdn.example.com/301.m3u8"},
+                ],
+            }
+
+    @contextmanager
+    def _fake_guard(opts):
+        yield FakeYdl()
+
+    monkeypatch.setattr("services.ytdlp_guard.guarded_youtube_dl", _fake_guard)
     out = youtube_live_info("@somechannel")
     assert out is not None
-    assert out.get("videoId") == "AbCdEfGhIjK"
-    assert out["url"] == "https://cdn.example.com/live.m3u8"
+    assert out.get("videoId") == "ExtractedLive"
+    # The preview opens on the small MUXED rung and carries no audio group
+    # (a muxed playlist listed as audio would decode itself twice).
+    assert out["preview_height"] == 360
+    assert out["preview_url"] == "https://cdn.example.com/93.m3u8"
+    assert not out.get("audio_url")
+    # `url` stays the archive source and honours the ≤720p policy, so the
+    # 1080p rung is not chosen here (only a ≤720p rung is) — but it is picked
+    # by HEIGHT, never by list order.
+    assert out["url"] == "https://cdn.example.com/93.m3u8"
     assert out["platform"] == "YouTube"
 
 

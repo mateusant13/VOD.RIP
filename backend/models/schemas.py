@@ -428,6 +428,13 @@ class LivePreviewRequest(BaseModel):
     title: str = ""
     # Channel's current (in-progress) VOD URL — REPLAY/DVR archive source.
     vod_url: str = ""
+    # Small rendition the preview should open with, plus the audio stream that
+    # goes beside it. YouTube live signs one m3u8 per quality; `url` is the
+    # best (archive source) and these are the preview's ceiling. Both empty =
+    # no separate rendition, play `url` as-is.
+    preview_url: str = ""
+    preview_height: int = 0
+    audio_url: str = ""
 
 
 class LiveRotateRequest(BaseModel):
