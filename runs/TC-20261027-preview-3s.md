@@ -7011,5 +7011,5 @@ click+225 ms, and the vod arm sits at **759-907 ms** across three consecutive cl
 same row (was 533-5888 ms).
 
 GATE, and this is the part that matters: **4 consecutive runs, 6/6 arms each, 0 failed —
-at textcpu=93 %, 96 %, 97 %, 98 % of 20 (19-20 cores busy)**. The same gate on the same box
+at cpu=93 %, 96 %, 97 %, 98 % of 20 (19-20 cores busy)**. The same gate on the same box
 was failing 1-2 arms per run at 57-75 % busy before this section.
