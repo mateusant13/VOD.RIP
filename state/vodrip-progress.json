@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 76,
-  "commit": "b0566da",
-  "verdict": "§76. THE CLICK NO LONGER WAITS BEHIND THE APP'S OWN REQUESTS. Measured with a real Chromium click probe (tmp/probe_click_sockets.mjs): during a live-tile click the app had 4-10 API requests in flight, peak 18 during the boot wave, and the browser hands sockets out FIFO - the player's session/master/first-segment queued behind polls and warm POSTs the app had started before the click. backgroundSignal()/abortBackgroundRequests() now give every not-awaited request a signal, and beginPreviewPriorityWindow() aborts them the moment a preview opens. Peak inflight after: 4-9, url-card warm 3969 -> 716 ms. Also fixed: Enter in the URL box read React state, so paste-then-quick-Enter issued NO request (0 /api/info) - it now reads the input value. Gate 7/7 green: startup 1436, live 1095-1392, live:hover 1282, vod 817. Per-request timeline of one live click: session 100 ms, master 137-265 ms, first segment 511-584 ms (the dominant cost), total 1.1-1.25 s. §76 BEND: docs/bend ported (sha256 identical to I:\\!manager\\docs\\bend), bend_core/LAWS.bend 12 laws + PROOF.bend ALL PROOFS CHECK + 2 negative controls each naming its law, tools/bend_verify.sh gate, ledger; mirrors src/previewRetryLaw.test.ts + backend/tests/test_preview_selection_law.py watched RED under 5 mutations. The 3000 ms budget is deliberately not a law. §76 GOALS: the hand-rolled goal tooling (tools/goal-loop.mjs, .opencode/goal.json, .pi/goals) is deleted - the harness's native goal governs.",
+  "section": 77,
+  "commit": "d3f0c7f",
+  "verdict": "§77. THE PASTE PATH, measured for the first time by the gate's own url:card arm (VODRIP_URL_PIN). It was 12409 ms and ended in NO MEDIA. Three defects: (1) the card asked yt-dlp for a full player extract (11208 ms) when the merged InnerTube resolve answers the same video in 2.3-3.3 s with every VideoInfo field; (2) the paste resolve was tagged as background work and the rate governor QUEUED it (third call in one process: 20370 ms); (3) a progressive preview whose mux was pending 503'd once and the app waited out its 20 s start watchdog. After: extract 2207-2880 ms end to end, warm paste 977-1072 ms, and the arm paints at 6.2-7.0 s. STILL OVER THE LINE and not claimed: the paste arm pays the server's cold full-file mux (~2 s) on top of the extract. Live strip 0.3-2.2 s, VOD 0.3-0.8 s.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -20,11 +20,16 @@
     "frontend_full_after": "1342/1342 (91 files, 47.67 s)",
     "falsifier_after": "7/7 arms green, limit 3000 ms, 0 failed",
     "click_timeline": "live click 1.1-1.25 s end to end (real Chromium, built bundle)",
-    "bend_gate": "PROOF.bend --verdict = ALL PROOFS CHECK; LAWS.bend alone = 12 TODOs; both controls RED naming their law"
+    "bend_gate": "PROOF.bend --verdict = ALL PROOFS CHECK; LAWS.bend alone = 12 TODOs; both controls RED naming their law",
+    "frontend_full_after_paste": "1342/1342 (91 files, 49.7 s), tsc --noEmit clean",
+    "backend_three_chunks": "A 1020 passed / B 1056 passed / C 772 passed (2848 total, 8 failed)",
+    "backend_failures_remaining": "all pre-existing and outside the §77 diff: 3 need a GPU or model cache this box does not have free (test_gpu_batching, test_photon_asr_weights, test_preview_asr_worker), 2 pin App.tsx strings that no longer exist (test_sync_ceiling_is_measured_not_guessed, test_telemetry_does_not_spend_the_click_connections), 1 is order-dependent (test_ytdlp_download_opts passes alone), 2 are network-dependent (test_original_titles, and the asr fetch-ceiling timing assertion)",
+    "paste_end_to_end": "cold 2880 ms / warm 1072 ms through the real app (TestClient, live InnerTube)",
+    "url_card_arm": "6219-6992 ms (extract 2207-4919 + preview 2073-4011)"
   },
   "open_non_claims": [
+    "url:card is over 3000 ms: a cold paste pays the server's full-file mux",
     "the owner's own Chrome profile (extension path + exported cookies)",
-    "a quiet host: arms move 0.8-4.4 s with archive ingest running on the same box",
-    "first-segment fetch (511-584 ms) is upstream CDN time inside the reviewer's budget"
+    "a quiet host: arms move with archive ingest running on the same box"
   ]
 }
