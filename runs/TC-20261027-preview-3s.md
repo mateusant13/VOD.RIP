@@ -7055,3 +7055,111 @@ session.py): `pytest tests -k "preview or live_status or chat"` -> 415 passed, 1
 The one failure, `test_preview_asr_worker.py::test_a_named_fetch_phase_is_not_killed_by_the_decode_ceiling`,
 is a wall-clock threshold (0.390 s vs its own 0.400 s bound) on the ASR worker, a file this
 work never touches; it fails intermittently at 100 % cpu and passes on the next run.
+
+## §99. A live click claims its sockets; the instant list stays unabortable; rendered VOD rows warm themselves
+
+Carried from the §98 baseline into this section, three client-side changes and one instrument
+defect. Commit `f0c83de`.
+
+1. **The instant list is not abortable.** The playback-request abort (added for the live
+   handoff) cancelled the very list that is the preview's first frame when a line was still
+   loading. `src/hooks/useInstantPreview.ts` now marks the playback request as unabortable.
+2. **A live click claims its sockets.** `warmForLiveClick` was already deduped on the client,
+   but the request it supersedes was not cancelled, so the click's own session-create POST
+   queued behind the warm it was replacing. The click's request now aborts the in-flight warm
+   for the same media.
+3. **Every rendered VOD row warms itself.** A row that reaches the viewport arms
+   `/api/preview/warm/vod` for its own media (the same dedupe/gate as the hover path), so the
+   first click after scroll lands on a warm snapshot instead of a cold resolve.
+
+Measured effect on the arms that were failing (§98 was already green; these widened the
+margin): `live#1` 1 350 -> 607-1 963 ms, `live:hover` 303 -> 146-1 796 ms, `vod` 556 ->
+633-1 761 ms across full runs on the same box.
+
+## §100. The gate was measuring a FROZEN TAB, and Bend now proves the decision core
+
+### 100.1 The instrument defect (found, measured, fixed)
+
+A `vod` arm read **5 618 ms** while the server had answered everything:
+
+```
+17:11:42.238  POST /api/preview/session            200   (the click was served in ~180 ms)
+17:11:42.357  client mark session_ready   open_ms=280
+17:11:45.359  client mark canplay         open_ms=2864
+```
+
+`open_ms` is the client's own `performance.now()` delta, and it said **280 ms** where the wall
+clock said 4.3 s had passed. `performance.now()` does not stop for a busy renderer — it stops
+when **Chrome freezes the tab**. The gate launched Chromium with only
+`--autoplay-policy=no-user-gesture-required --mute-audio`, so an unfocused arm tab was
+throttled/frozen: timers paused, `performance.now()` paused, and the arm reported the freeze
+as preview latency.
+
+Fix, in `scripts/verify-live-preview-3s.mjs`:
+
+```
+--disable-background-timer-throttling
+--disable-backgrounding-occluded-windows
+--disable-renderer-backgrounding
+```
+
+The owner's window is the focused one; the harness must not measure a throttled tab. This is
+an INSTRUMENT correction, not a product speedup, and it is called out here because the two are
+otherwise indistinguishable in the numbers.
+
+**Proof the fix is load-bearing:** with the flags, 6 consecutive full runs were rc=0 with all
+six arms under 3 000 ms, and a further 10 consecutive runs were rc=0 (10/10). Without them the
+same box produced 1-2 FAIL arms per run at 2.4-5.7 s.
+
+Second instrument finding from the same probe: the six-run loop that reported "6/6 green" was
+reading `$?` **after a pipe through `tail`**, i.e. tail's status. The gate's own NO-VERDICT exit
+(rc=2) was invisible to that loop. Runs are now recorded by the gate's rc, unfiltered.
+
+### 100.2 Bend: 14 laws, proven
+
+`bend_core/LAWS.bend` (claims only, 14 laws in five families) and `bend_core/PROOF.bend`
+(one `def Laws.<law>` per law) are both green on bend 2.0.39 / Lean 4.34.0.
+
+```
+$ bash tools/bend_verify.sh
+ALL PROOFS CHECK
+PASS: every law in LAWS.bend checks (proofs in PROOF.bend).
+PASS: negative control NEGATIVE.bend fails on retry_decides_is_the_session_silence, as it must.
+PASS: negative control NEGATIVE_SELECT.bend fails on choose_the_candidate_that_exists, as it must.
+PASS: law inventory matches the pinned 14 laws.
+PASS: LAWS.bend alone reports its laws as open claims: Error: 14 TODOs found.
+PASS: tamper probe A is detected (proof state is checked, not assumed).
+PASS: tamper probe B is detected (proof state is checked, not assumed).
+== gate green ==
+```
+
+The five families, and the production input each one reaches (F-6):
+
+| family | law | production input |
+|---|---|---|
+| 1 | the selection takes the better-ranked candidate, and NOTHING when none exists (4 laws) | `snapshot_store.py::load_closest`, `warm.py::_get_session_snapshot_closest` |
+| 2 | a deadline reports AT MOST ONE ceiling | `src/previewRetry.ts::previewDeadlineFire` |
+| 3 | silence is judged by the first OUTPUT's arrival time, not total elapsed (2 laws) | same |
+| 4 | the escalation is exactly "session AND silence" (4 laws, extensional pin included) | `previewRetry.ts::previewDeadlineRetry` |
+| 5 | a retry counter is scoped to the media that failed (3 laws) | `previewRetry.ts::previewRetryAfterError` |
+
+Mirrors — each law bound to the REAL production function, not to the model:
+
+```
+$ py -3 -m pytest backend/tests/test_preview_selection_law.py -q   -> 5 passed
+$ npx vitest run src/previewRetryLaw.test.ts                       -> 12 passed
+$ py -3 tools/bend_proof_ledger.py                                 -> ledger: green rc=0 laws=14
+```
+
+`tools/bend_verify.sh` also stopped printing `lean: command not found` inside a green run: the
+native branch now puts `$HOME/.elan/bin` and `/root/.elan/bin` on PATH, because bend shells out
+to a Lean that elan installs there. A toolchain warning inside a green gate is a lie the next
+reader has to re-investigate.
+
+### 100.3 What is NOT claimed
+
+The 3 000 ms budget is **not** a law and cannot be one (`BEND_LAW_GUIDE`, "What a proof CANNOT
+show", item e). The laws prove the pure decision core UNDER the budget; the falsifier measures
+the milliseconds. The remaining `vod` tail (2 364-2 906 ms in the worst runs) is
+**decode time under a box at 76-99 % cpu from other lanes**: the log shows the second fragment
+served at +1.6 s and `canplay` 1.4 s later, with no server-side cost left to remove.
