@@ -2319,7 +2319,17 @@ export default function App() {
       videoInfoUrl === pendingUrl &&
       vodDurationSec > 0 &&
       trimEndSec > trimStartSec;
-    if (!infoReady && waitedMs < PREVIEW_OPEN_INFO_DEADLINE_MS) return;
+    // A URL that already names a video does not need metadata to OPEN: the
+    // session resolve takes only the URL, and `openPreview` fetches the duration
+    // in the background on its own. Waiting the full deadline for a paste was
+    // measured on the goal arm (2026-10-30, `url:card`): 1 500 ms of dead wait
+    // before the first byte, so the arm read 3 056-5 995 ms on a path whose
+    // server legs are 312 ms (session) + 47 ms (playlist) + 625 ms (segment).
+    // Unparseable text keeps the deadline -- there the preview genuinely cannot
+    // start until the extract says what the thing is.
+    const parseableUrl = !!detectUrlPlatform(pendingUrl) || isClipUrl(pendingUrl) || /^\d+$/.test(pendingUrl.trim());
+    const infoDeadline = parseableUrl ? 0 : PREVIEW_OPEN_INFO_DEADLINE_MS;
+    if (!infoReady && waitedMs < infoDeadline) return;
     autoOpenPreviewPendingRef.current = null;
     if (autoOpenPreviewDeadlineTimerRef.current != null) {
       window.clearTimeout(autoOpenPreviewDeadlineTimerRef.current);

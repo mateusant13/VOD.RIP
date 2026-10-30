@@ -6725,3 +6725,69 @@ resolve (`POST /api/preview/session` 646-1453 ms in the trace), not the player.
 * `test_preview_live_single_flight.py`'s fakes took `(url, headers, platform,
   vod_url)` while `create_live_session` also takes `preview_url`; six arms failed
   with `TypeError` on a signature the production code outgrew.
+
+## §92. The click stops waiting for things it does not need
+
+### §92.1 A parseable URL no longer sits out the metadata deadline
+
+`src/App.tsx` (auto-open effect): the URL card opened its preview through a
+1 500 ms `PREVIEW_OPEN_INFO_DEADLINE_MS` wait for `info/video` metadata. None of
+that metadata is needed to open: `POST /api/preview/session` takes only the URL,
+and `openPreview` fetches the duration in the background on its own.
+
+```
+before   if (!infoReady && waitedMs < PREVIEW_OPEN_INFO_DEADLINE_MS) return;
+after    const parseableUrl = !!detectUrlPlatform(pendingUrl) || isClipUrl(pendingUrl)
+                             || /^\d+$/.test(pendingUrl.trim());
+         const infoDeadline = parseableUrl ? 0 : PREVIEW_OPEN_INFO_DEADLINE_MS;
+```
+
+Unparseable text keeps the deadline: there the preview genuinely cannot start
+until the extract says what the thing is.
+
+Measured through a real Chromium (throwaway probe, paste + Enter, time to
+`<video>` frames): `2145 / 3111 / 2128` ms and `2535` ms in an earlier run.
+
+Honest bound: the gate's own `url:card` arm did **not** improve from this — it
+read `3000-6997` ms cold, because what dominates that arm is the cold InnerTube
+extract (2.2-4.9 s, `§88`), not the wait. The wait is gone; the extract is the
+arm. `url:card` stays an open non-claim.
+
+### §92.2 Background warm waves can no longer own the box while a person clicks
+
+`backend/routers/preview.py`: `asyncio.Semaphore(min(6, len(urls)))` ->
+`min(2, len(urls))` in the warm batch. Six simultaneous background extracts is
+what a click queued behind right after the app starts.
+
+```
+post-restart, six-way warm   vod 4 989 / 5 711   live:hover 3 168 / 4 405   live#1 3 919
+post-restart, two-way warm   startup 1 359  live#1 1 401  live#2 723  live:hover 150  vod 316
+next run, two-way warm       startup   707  live#1   954  live#2 328  live:hover 831  vod 530
+                             limit 3000 ms | attempted 6 | failed 0
+```
+
+### §92.3 A change that was measured and REFUSED
+
+`LIVE_UPSTREAM_JOIN_WAIT_SEC` 0.25 -> 0.8 (wait for an in-flight fetch instead of
+duplicating it) made the live arms **worse**, not better:
+
+```
+0.8 s join   live#1 3 919 / live#2 4 603 / live#1 1 688 / live#2 1 747 / live#2 4 438
+0.25 s       live#1   954 / live#2   328 / live#3   126 / live#1 1 400 / live#2   156
+```
+
+Reverted to 0.25. The leader is often a keeper fetch that is itself stalled, so
+waiting for it only delays the fetcher. Do not retry this without a measurement.
+
+### §92.4 A stale test pin, fixed on sight
+
+`backend/tests/test_original_titles.py` asserted the report shape from before
+`backfill_original_titles` grew `paused` (the producer documents it:
+`archive_ytdlp.py` §1660, "a paused report carries `paused: True`"). The sibling
+test `test_orig_titles_sweep_pacing.py` already pinned the new shape. 20 passed.
+
+### §92.5 What is still open after this section
+
+The live arms still fail on some runs and the cause is **not** isolated: one
+batch read `live#3 16 550 ms`, another `live#1 NO MEDIA within 30 s`, on the same
+build whose other runs were `126-1 901 ms` for every arm. Not claimed as fixed.

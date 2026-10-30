@@ -552,7 +552,13 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
     from deps import INFO_EXECUTOR
     from services.preview_service import kickoff_youtube_batch_warm
 
-    sem = asyncio.Semaphore(min(6, len(urls)))
+    # CONCURRENCY 2, not 6. Six simultaneous background extracts (each a yt-dlp
+    # resolve holding the GIL in bursts) is what a click queues behind right
+    # after the app starts, and the goal arm measured it: a fresh restart made
+    # `vod` 4 989-5 711 ms and `live:hover` 3 168-4 405 ms on runs whose settled
+    # siblings were 320-800 ms. The wave still finishes; it just cannot own the
+    # box while a person is clicking.
+    sem = asyncio.Semaphore(min(2, len(urls)))
 
     async def _warm_one(url: str) -> None:
         async with sem:

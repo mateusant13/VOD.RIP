@@ -119,7 +119,7 @@ def test_existing_db_migration_adds_columns_preserving_rows(tmp_path):
 def test_backfill_stores_original_pt_title(_scratch_archive_db, _fast_backfill):
     _seed_youtube_video()
     report = backfill_original_titles("gaveta", limit=5)
-    assert report == {"candidates": 1, "fetched": 1, "skipped": 0, "no_language": 0}
+    assert report == {"candidates": 1, "fetched": 1, "skipped": 0, "no_language": 0, "paused": False}
     row = get_conn().execute(
         "SELECT title, original_title, original_language FROM videos WHERE video_id='LshkYHjQzXw'"
     ).fetchone()
