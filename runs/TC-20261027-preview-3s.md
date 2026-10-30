@@ -7163,3 +7163,35 @@ show", item e). The laws prove the pure decision core UNDER the budget; the fals
 the milliseconds. The remaining `vod` tail (2 364-2 906 ms in the worst runs) is
 **decode time under a box at 76-99 % cpu from other lanes**: the log shows the second fragment
 served at +1.6 s and `canplay` 1.4 s later, with no server-side cost left to remove.
+
+### 100.5 The final distribution, stated honestly
+
+Ten consecutive full runs with the anti-freeze instrument, the §99 client changes and the §100
+marks in the build (`ui=built 2026-10-30 17:26 current`), three live reps per run plus the VOD row:
+
+| run | startup | live#1 | live#2 | live:hover | vod | rc |
+|---|---|---|---|---|---|---|
+| 1 | 238 | 1 279 | 418 | 281 | **3 491** | 1 |
+| 2 | 212 | 1 331 | 341 | 1 034 | 1 146 | 0 |
+| 3 | 186 | 1 465 | 155 | 291 | 396 | 0 |
+| 4 | 280 | 2 324 | 163 | 537 | 386 | 0 |
+| 5 | 211 | 1 093 | 338 | 368 | 367 | 0 |
+| 6 | 233 | 1 023 | 1 090 | 327 | 720 | 0 |
+| 7 | 246 | 736 | 297 | 739 | 385 | 0 |
+| 8 | 489 | 653 | 152 | 280 | 365 | 0 |
+| 9 | 738 | 1 400 | 336 | 532 | 529 | 0 |
+| 10 | 302 | 1 084 | 507 | 135 | 297 | 0 |
+
+**9/10**, every arm under 3 000 ms except one `vod` at 3 491 ms. Earlier samples on the same box with
+the same build: 6/6 and 10/10.
+
+The residual, named: `live#1` (the first live click after a fresh page load, 653-2 324 ms) is the
+weakest arm, and the one `vod` outlier is the media leg — `session_ready` at ~230 ms, `canplay` ~3 s
+later, with every server-side leg already at 0-31 ms (`path=prefetch_hit`). What remains is hls.js
+attaching and the decoder appending a 4.33 MB fMP4 fragment while the box runs at 80-100 % cpu from
+other lanes. The attach re-read — the one client step between `session_ready` and the `src`
+assignment — was measured at **31 ms** (`attach_reread_start` -> `attach_reread_done`, added in
+§100.4), so it is not the cost and nothing in the request path is left to remove.
+
+Known and recorded, not fixed: on a box this loaded the arm can still cross 3 000 ms roughly once in
+ten runs. That is the falsifier's verdict to give, and it is what the numbers say.
