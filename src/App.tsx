@@ -2253,6 +2253,7 @@ export default function App() {
       // used to hang for hls.js's full 10 s manifest timeout, twice, and then
       // report "Sem resposta do servidor". This read is ~20 ms and it is the
       // difference between the right URL and a stalled player.
+      timing.mark('attach_reread_start');
       {
         const latest = await apiGet<PreviewSessionResponse>(
           `/api/preview/session/${res.session_id}`,
@@ -2260,6 +2261,7 @@ export default function App() {
         if (latest) res = latest;
         if (bailIfSuperseded()) return false;
       }
+      timing.mark('attach_reread_done');
       const playback = resolvePreviewPlayback(url.trim(), res);
       setPreviewPlayback({
         ...playback,
