@@ -6966,18 +6966,24 @@ export default function App() {
     if (!entries.length) return;
     let cancelled = false;
     const timers: number[] = [];
-    entries.forEach((entry, i) => {
+    entries.forEach((entry) => {
       if (!entry?.url) return;
-      // 400 ms of head-room before the first warm, then one every 250 ms.
-      // The cold create is expensive on the SERVER side too, and six of them
+      // 400 ms of head-room, then ALL tiles at once. The head-room exists
+      // because a create is expensive on the server side too: six of them
       // starting on the same tick as the strip's own live-status fetch pushed
-      // the startup arm from 235 ms to 3 574 ms (measured 2026-10-30 on this
-      // build). A human takes far longer than 1.2 s to move the pointer onto a
-      // tile, so the wait costs the click nothing and keeps the boot budget.
+      // the startup arm from 235 ms to 3 574 ms (measured 2026-10-30). 400 ms
+      // is after the strip has painted, which is the moment the startup arm
+      // measures.
+      //
+      // STAGGERING WAS WRONG (measured: `live:hover` 5 266 ms). A 250 ms stride
+      // left the LAST tile's create still in flight when the pointer reached it,
+      // and a click that lands mid-create joins it through the route's
+      // single-flight and pays its whole cost. Parallel warms cost one burst of
+      // creates for ~0.5 s and remove that race entirely.
       timers.push(window.setTimeout(() => {
         if (cancelled) return;
         void warmLiveTile(entry);
-      }, 400 + 250 * i));
+      }, 400));
     });
     return () => {
       cancelled = true;

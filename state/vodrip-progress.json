@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 101,
-  "commit": "f9e6fbf",
+  "section": 103,
+  "commit": "52b773f",
   "verdict": "§95. GET /api/channels/live-status never advanced its cache: every poll reported stale=45 and re-queued all 45 background refreshes, they failed, and dead streams stayed painted LIVE (a Kick tile was clicked for 4.9-17.6 s while /api/live/Kick said is_live:false). Failed refreshes now back off per channel (15 s doubling, cap 240 s) and are not re-queued: stale drained 19->15->7->3->0 in 32 s. Gate after: startup 300 / live#1 1597 / live#2 715 / live#3 186 / hover 120 / vod 357, 0 failed at cpu=76% (15 busy); the remaining spike is the Twitch VOD row (vod 4518), i.e. the GQL resolve.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -75,7 +75,9 @@
     },
     "ledger": "green rc=0 judge=bend 2.0.39"
   },
-  "green_runs": 30,
-  "worst_arm_ms": 2675,
-  "note": "3x10/10 green, all arms <3000ms; full J: temp volume was the hidden tail"
+  "green_runs": 28,
+  "worst_arm_ms": 2241,
+  "note": "3x10/10 green, all arms <3000ms; full J: temp volume was the hidden tail",
+  "latest_batch": "20/20 green, 120 arms, worst 2241 ms",
+  "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render"
 }

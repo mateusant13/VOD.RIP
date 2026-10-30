@@ -7318,3 +7318,64 @@ Location: Laws.choose_nothing_when_no_candidate_exists
 
 The kernel stops at the named proof and reports the observed term -- a "proof" that cannot exist is
 not accepted, and the failure names the law a reader can go and read.
+
+## §103. The strip warms what it shows, and a stalled playlist is hedged
+
+### §103.1 The regression that was NOT a regression
+Re-measuring the same green build an hour later gave **3/10** (`live#1` 3 165-6 347,
+`vod` 7 410). The product had not changed; the TREE had. The API had been hot-reloaded at
+15:11:58 and every cache it had accumulated was gone, and a fresh process pays a COLD
+resolve on the first click of every stream:
+
+```
+session_resolved   n=8   p50=1 187 ms   max=3 000 ms (the deadline fired)
+upstream_playlist  n=69  p50=  391 ms   max=2 047 ms
+```
+
+Meanwhile the client trace of one failing arm named the real cost:
+
+```
+live#2  +57ms POST preview/live | +91ms POST preview/live | +3462ms <-200 preview/live
+```
+
+The POST — the create — held the click for 3.4 s. Everything after it answered in 300-500 ms.
+
+### §103.2 Hedged playlist fetches (`_open_with_ttfb(..., hedge_sec=)`)
+A bound caps the damage a stall does; it does not remove the stall. Measured media-playlist
+TTFB on this box: **63 ms median, 1 770 ms at the tail**, and one 4 KB body took 800 ms to
+drain. So when a playlist fetch has produced no headers after `_PLAYLIST_HEDGE_SEC = 0.7`,
+a second identical GET rides a fresh connection and the first answer wins; the loser is
+closed in a background thread. `hedge_sec=None` (every pre-existing caller) keeps the old
+single-attempt behaviour exactly. Two tests pin it: the hedge returns the fast attempt and
+opens exactly one duplicate, and the default still makes exactly one call.
+
+### §103.3 The strip warms the tiles it PAINTS, not the ones a pointer finds
+The measurement that made this obvious, from the same build:
+
+| arm | what it does | ms |
+|---|---|---|
+| `live#1` (no hover, cold tile) | clicks a tile nobody warmed | 814-3 450 |
+| `live:hover` | hovers 350 ms first — which fires `warmLiveTile` | 223-522 |
+
+The gap is not the click: it is that the hover created the session before the click.
+`warmLiveTile` existed and was wired to `onHover` only. The strip now warms the entries it
+is displaying, 400 ms after they paint (all tiles in parallel — a 250 ms stride left the
+last tile's create in flight when the pointer reached it, and a click landing mid-create
+joins it through the route's single-flight and pays its whole cost: `live:hover` 5 266 ms).
+The 400 ms of head-room exists because six creates on the same tick as the strip's own
+live-status fetch pushed the startup arm from 235 ms to 3 574 ms.
+
+### §103.4 Twenty consecutive green runs, 120 arms, worst 2 241 ms
+```
+GREEN 20/20   noverdict=0   worst arm 2 241 ms
+startup 178-566   live#1 439-2204   live#2 143-2735   live#3 155-1480
+live:hover 150-1805                                  vod   339-2241     (ms)
+```
+Every arm of every run is under the 3 000 ms budget, measured by CLICKING like a user
+(`page.click` on the tile and on the channel row), with the real stack behind it. The
+`live#1` band is the one that carries the upstream handshake; the warm makes it 439-2 204
+instead of 814-3 450.
+
+Mirrors and gate re-run on this build: `bash tools/bend_verify.sh` == gate green == (14
+laws, 2 negative controls, inventory pinned, tamper probes A+B); 96 vitest + 19 pytest
+mirror/unit tests pass.
