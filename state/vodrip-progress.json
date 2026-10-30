@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 94,
+  "section": 95,
   "commit": "7a9c625",
-  "verdict": "§94. The API process was running at BELOW_NORMAL priority class (process-wide, from '_set_background_io_priority') on a box where the owner's other apps hold 11-15 of 20 cores: startup 2010 / live#1 2956 / vod 9116 ms. Priority now follows the person - ABOVE_NORMAL on any route a human waits on, NORMAL after 10 s quiet, NORMAL at boot with the governor started on the boot path - measured 211 / 1209 / 1200 ms with the same arms. Three gate runs after: 0, 1 and 1 failures; the remaining failures are single arms at 4.7-5.0 s beside siblings at 0.4-2.5 s.",
+  "verdict": "§95. GET /api/channels/live-status never advanced its cache: every poll reported stale=45 and re-queued all 45 background refreshes, they failed, and dead streams stayed painted LIVE (a Kick tile was clicked for 4.9-17.6 s while /api/live/Kick said is_live:false). Failed refreshes now back off per channel (15 s doubling, cap 240 s) and are not re-queued: stale drained 19->15->7->3->0 in 32 s. Gate after: startup 300 / live#1 1597 / live#2 715 / live#3 186 / hover 120 / vod 357, 0 failed at cpu=76% (15 busy); the remaining spike is the Twitch VOD row (vod 4518), i.e. the GQL resolve.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -45,7 +45,9 @@
     "previews_status_cache": "before 1 191-3 876 ms per call (134 631 B, ~1 500 files); after cold 982 ms, warm 4-8 ms; test_instant_preview 23 passed",
     "gate_after_§93": "cpu=70% (14 busy): startup 418 / live#1 2 920 / live#2 1 174 / hover 449 / vod 605, 0 failed. Three more runs at cpu=66-67%: 1, 2 and 3 failures, all on live#1/live#2/vod (Twitch GQL resolve)",
     "api_priority": "at boot nice=32 (NORMAL); a POST /api/preview/session raises to 32768 (ABOVE_NORMAL); 14 s quiet returns 32; resource_governor + user_activity tests 21 passed",
-    "gate_after_§94": "cpu 56-61%: run1 startup 398/live#1 1340/live#2 516/live#3 389/hover 808/vod 382, 0 failed; run2 1 failed (live#2 4990); run3 1 failed (vod 4726)"
+    "gate_after_§94": "cpu 56-61%: run1 startup 398/live#1 1340/live#2 516/live#3 389/hover 808/vod 382, 0 failed; run2 1 failed (live#2 4990); run3 1 failed (vod 4726)",
+    "live_status_backoff": "before: stale 45 on four polls 30 s apart, never drained. after: 19/15/7/3/0/0 over 40 s; live-status related tests 11 passed 1 skipped",
+    "gate_after_§95": "cpu=76% (15 busy): startup 300, live#1 1597, live#2 715, live#3 186, hover 120, vod 357 - 0 failed. Next run cpu=62%: 1 failed (vod 4518)"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",

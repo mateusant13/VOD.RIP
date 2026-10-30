@@ -657,6 +657,29 @@ def _submit_refresh(
     return fut
 
 
+# A refresh that FAILED is not re-queued on the next poll. Without this, the
+# batch endpoint saw every channel stale, queued all 45 of them on EVERY poll,
+# they all failed again (the platforms throttle a box that asks for 45 channels
+# a second), the cache timestamp never advanced, and the loop was permanent —
+# measured 2026-10-30: `/api/channels/live-status` reported `stale: 45` on four
+# polls 30 s apart, with dead streams still painted LIVE, while every preview arm
+# on the same box sat above 3 s. Backoff is per channel and bounded.
+_LIVE_REFRESH_BACKOFF: Dict[str, tuple] = {}  # cid -> (retry_at_monotonic, fails)
+_LIVE_REFRESH_BACKOFF_BASE_SEC = 15.0
+_LIVE_REFRESH_BACKOFF_MAX_SEC = 240.0
+
+
+def _refresh_backing_off(channel_id: str) -> bool:
+    entry = _LIVE_REFRESH_BACKOFF.get(channel_id)
+    return bool(entry) and time.monotonic() < entry[0]
+
+
+def _note_refresh_failure(channel_id: str) -> None:
+    fails = (_LIVE_REFRESH_BACKOFF.get(channel_id) or (0.0, 0))[1] + 1
+    delay = min(_LIVE_REFRESH_BACKOFF_MAX_SEC, _LIVE_REFRESH_BACKOFF_BASE_SEC * (2 ** min(fails - 1, 4)))
+    _LIVE_REFRESH_BACKOFF[channel_id] = (time.monotonic() + delay, fails)
+
+
 def _refresh_channel_live_cache(
     channel_id: str,
     channel: dict,
@@ -671,6 +694,7 @@ def _refresh_channel_live_cache(
             # (tests stub _fetch_channel_live_payload(channel)).
             payload = _fetch_channel_live_payload(channel)
     except Exception as exc:
+        _note_refresh_failure(channel_id)
         logger.debug("live_status refresh failed for %s: %s", channel_id, exc)
         # Keep stale cache rather than wiping it; transient failures shouldn't
         # erase a confirmed-live state from the UI — but only within the
@@ -683,6 +707,7 @@ def _refresh_channel_live_cache(
             if cached_live:
                 return cached[1]
         return {"live": [], "channel_id": channel_id}
+    _LIVE_REFRESH_BACKOFF.pop(channel_id, None)
     with _LIVE_STATUS_LOCK:
         _LIVE_STATUS_CACHE[channel_id] = (time.monotonic(), payload)
         _LIVE_RECENTLY_ADDED.pop(channel_id, None)  # fast-path consumed
@@ -892,7 +917,7 @@ def channels_live_status_batch() -> dict:
             age = now - ts
             if age >= _LIVE_STATUS_MAX_STALE_SEC:
                 payload = {"live": [], "channel_id": cid}
-            if age >= _LIVE_STATUS_TTL_SEC:
+            if age >= _LIVE_STATUS_TTL_SEC and not _refresh_backing_off(cid):
                 refresh.append((cid, ch))
             # Copy, never mutate: the cached dict is shared with every other reader.
             payload = dict(payload)

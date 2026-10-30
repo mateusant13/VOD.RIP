@@ -6925,3 +6925,34 @@ startup 2312 live#1 1658  live#2 1964  live#3 2479  hover 2234 vod 4726    faile
 
 The remaining failures are single arms at 4.7-5.0 s while their siblings on the
 same run are 0.4-2.5 s — one stalled upstream fetch, not the click path.
+
+## §95. The live-status cache never advanced, and every poll re-queued 45 refreshes
+
+`GET /api/channels/live-status` answers from cache and queues a background
+refresh for anything older than `_LIVE_STATUS_TTL_SEC` (60 s). Measured
+2026-10-30: four polls 30 s apart all reported **`stale: 45`** — every saved
+channel, every time — with dead streams still painted LIVE (`/api/live/Kick?slug=
+titiltei` answered `is_live: false` while the strip showed the tile). A failed
+refresh widened nothing: the cache timestamp never advanced, so the next poll
+queued all 45 again, they failed again, forever. That is a permanent background
+load on the box the preview budget is measured on.
+
+Now a failed refresh backs off per channel (`15 s`, doubling, capped at
+`240 s`; cleared on success) and a backing-off channel is not re-queued. The
+cache drains instead of looping:
+
+```
+before   stale 45, 45, 45, 45   (30 s apart, never moves)
+after    +0s 19  →  +8s 15  →  +16s 7  →  +24s 3  →  +32s 0  →  +40s 0
+```
+
+Three gate runs on the same box right after:
+
+```
+startup  300  live#1 1597  live#2  715  live#3  186  hover 120  vod  357   failed 0  (cpu 76%, 15 busy)
+startup  246  live#1 1232  live#2  879  live#3  277  hover 525  vod 4518   failed 1  (cpu 62%)
+```
+
+The live arms are now consistently 0.1-1.6 s even at cpu=76%; the one arm that
+still spikes is the Twitch VOD row (`vod` 4 518 ms), whose cost is the GQL
+resolve (`session_created server_ms` 437-2 203 ms measured directly).
