@@ -40,6 +40,7 @@ import { platformButtonShadow, platformPreviewCtrlBtn, type PlatformStyleKey } f
 import { createTwitchAdRotationHandler, twitchAdBlockHlsConfig } from '../twitchAdBlock';
 import {
   filterLiveLevels,
+  isSmallPreview,
   liveBroadcastPositionSec,
   liveChatSlugFromUrl,
   livePanelSizeFromAspect,
@@ -50,6 +51,7 @@ import {
 } from '../livePlayerLevels';
 import LiveChatPanel, { LIVE_CHAT_PANEL_W } from './LiveChatPanel';
 import { usePlugin } from '../lib/plugins';
+import { directApiUrl } from '../lib/directApi';
 import { EnablePluginPrompt } from './EnablePluginPrompt';
 import TwitchLogoIcon from './TwitchLogoIcon';
 import TwitchClipPopup from './TwitchClipPopup';
@@ -143,6 +145,10 @@ interface CaptionBlock {
 const REPLAY_RESNAPSHOT_MS = 30_000;
 /** Live popup start ceiling, including session creation and first frame. */
 const FIRST_FRAME_STALL_MS = 60_000;
+/** Owner rule (2026-10-20): "o preview é sempre pequeno... pode ser 480p. DE
+ *  QUALQUER FORMA, assim que o preview de verdade começar, deve ser 1080p".
+ *  The predicate and its width live in livePlayerLevels.ts (unit-tested there);
+ *  this component only feeds it the measured video width. */
 /** Live session POST stall budget per attempt — after this the attempt is
  *  aborted and the next retry (or fallback entry) takes over. 15s covers
  *  cold-backend wake + transcode ramp without pinning the spinner. */
@@ -523,7 +529,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
   /** Cache-busted archive snapshot URL — each new URL forces a fresh ENDLIST snapshot. */
   const replaySnapshotUrl = useCallback((sid: string) => {
-    return `/api/preview/hls/${sid}/resource?id=replay-playlist&t=${Date.now()}`;
+    return directApiUrl(`/api/preview/hls/${sid}/resource?id=replay-playlist&t=${Date.now()}`);
   }, []);
 
   const channelUrl = useMemo(() => {
@@ -577,6 +583,28 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   }, [activeEntry.url, activeEntry.platform, channel, channelSlug]);
   const [captionsAvailable, setCaptionsAvailable] = useState(false);
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
+  /** Alt+C toggles the caption overlay — the shortcut the owner reaches for
+   *  while the player has focus somewhere else in the popup. Bound to the
+   *  window (the popup owns no focus by default) and inert while a text field
+   *  is focused: on a layout with dead keys Alt+C types ©, and a shortcut that
+   *  eats a character is worse than none. A no-op when the gate says captions
+   *  are unavailable — there is nothing to switch on. */
+  useEffect(() => {
+    if (!captionsAvailable) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key !== 'c' && e.key !== 'C') return;
+      const el = document.activeElement;
+      if (
+        el instanceof HTMLElement
+        && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+      ) return;
+      e.preventDefault();
+      setCaptionsEnabled((on) => !on);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [captionsAvailable]);
   // Backend NLLB translate gate — the /available contract exposes
   // translation_available (false in the slim frozen base). When false the
   // in-player language selector is disabled (captions still stream in the
@@ -951,11 +979,20 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // pin once the forward buffer crosses QUALITY_PIN_BUFFER_SEC.
   const qualityPinArmedRef = useRef(false);
   const qualityPinTimerRef = useRef<number | null>(null);
+  /** True while the VIDEO area is "the small preview" (see
+   *  SMALL_PREVIEW_MAX_VIDEO_W). Read inside applyQualityPolicy through a ref so
+   *  the callback stays reference-stable — it is in createHlsPlayer's dep list,
+   *  and a new identity there destroys and rebuilds the player (the CC-toggle
+   *  cascade this file already has a comment about). */
+  const smallPreviewRef = useRef(true);
   const applyQualityPolicy = useCallback(() => {
     if (!qualityPinArmedRef.current) return; // warm-up — never switch on a shallow buffer
     const hls = hlsRef.current;
     if (!hls || modeRef.current !== 'live' || !hls.levels || hls.levels.length === 0) return;
-    const multi = liveQualityCountNow() > 1;
+    // A small docked preview is a multi-player-shaped demand on the box even
+    // when it is the only popup open: the owner asked for 480p there and
+    // 1080p only once the preview is expanded. Same ladder, one predicate.
+    const multi = liveQualityCountNow() > 1 || smallPreviewRef.current;
     const idx = qualityLevelForPolicy(hls.levels, multi);
     if (idx < 0) return;
     hls.currentLevel = idx;
@@ -975,6 +1012,20 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     }
     applyQualityPolicy();
   }, [applyQualityPolicy]);
+
+  /** Expansion is the owner's 480p→1080p trigger: resizing the popup past the
+   *  small-video width, or entering fullscreen, must land SOURCE without a
+   *  pause. The switch rides the SAME armed-buffer gate every other level
+   *  change uses (a pin on a shallow live-edge buffer is what made playback
+   *  stall 3s in), and only runs when "small" actually flips, so a drag across
+   *  the threshold is one switch, not a level thrash. */
+  useEffect(() => {
+    const videoW = size.w - (chatOpen ? LIVE_CHAT_PANEL_W : 0);
+    const small = isSmallPreview(videoW, isFullscreen);
+    if (smallPreviewRef.current === small) return;
+    smallPreviewRef.current = small;
+    applyQualityPolicy();
+  }, [size.w, chatOpen, isFullscreen, applyQualityPolicy]);
 
   // Registry membership: register on mount (notifies every player — this one
   // no-ops until its manifest parses), unregister on unmount (reverts the
@@ -1256,8 +1307,16 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       },
       playlistLoadPolicy: {
         default: {
-          maxTimeToFirstByteMs: 5000,
-          maxLoadTimeMs: 8000,
+          // 2 500, not 5 000 (2026-10-30). The LIVE arm's cost is two serial
+          // upstream round-trips — master then the lowest rung's media playlist
+          // — measured at 459 ms + 639 ms on a healthy click (probe
+          // tmp/probe-live-click.mjs, session 1194109c). A STALLED first byte on
+          // either one used to hold the arm for 5 s before the retry, which is
+          // where `live:hover 3 307 ms` and `live#1 4 204 ms` came from: the
+          // retry on a fresh socket is immediate, so waiting is strictly worse
+          // than re-asking inside a 3 s budget.
+          maxTimeToFirstByteMs: 2500,
+          maxLoadTimeMs: 5000,
           timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
           errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
         },
@@ -1682,24 +1741,40 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // the whole broadcast from the start instead of sitting at 1s until
       // the first REPLAY switch. No archive → the request 404s and the rail
       // stays off (same as a live stream with no DVR).
-      fetch(replaySnapshotUrl(res.session_id))
-        .then((r) => (r.ok ? r.text() : ''))
-        .then((text) => {
-          if (isCancelled) return;
-          const total = parsePlaylistTotalSec(text);
-          if (total > 0) {
-            setArchiveDuration(total);
-            archiveReadyRef.current = true;
-            setArchiveReady(true);
-          }
-        })
-        .catch(() => {});
+      // MEASURED 2026-10-26 (real browser, own network timeline): with no DVR
+      // archive this request costs 2,756 ms to return 404 - the most expensive
+      // single request on the click path, more than preview/live (1,464 ms) or
+      // master.m3u8 (1,993 ms) - because the backend resolves the archive
+      // UPSTREAM only to discover there is none. It used to fire before the
+      // player attached, inside the exact window the owner waits in. It now
+      // runs after playback actually starts (or 4s later if it never does), so
+      // a negative answer can no longer queue ahead of the first frame.
+      let archiveProbeStarted = false;
+      const probeLiveArchive = () => {
+        if (archiveProbeStarted || isCancelled) return;
+        archiveProbeStarted = true;
+        fetch(replaySnapshotUrl(res.session_id))
+          .then((r) => (r.ok ? r.text() : ''))
+          .then((text) => {
+            if (isCancelled) return;
+            const total = parsePlaylistTotalSec(text);
+            if (total > 0) {
+              setArchiveDuration(total);
+              archiveReadyRef.current = true;
+              setArchiveReady(true);
+            }
+          })
+          .catch(() => {});
+      };
 
       // Attach player to video element
       const video = videoRef.current;
       if (!video) { setLoading(false); return; }
+      // The archive probe rides the first real playback, never the click.
+      video.addEventListener('playing', probeLiveArchive, { once: true });
+      window.setTimeout(probeLiveArchive, 4000);
 
-      const src = res.master_url || res.playback_url;
+      const src = directApiUrl(res.master_url || res.playback_url);
       // Live sessions return playback_url == master_url (both .m3u8) — decide by kind, not presence.
       const isHls = res.kind === 'hls' || !!src && src.includes('.m3u8');
       if (src && !isHls) {
@@ -1977,7 +2052,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     setMode('live');
     setLoading(true);
     setError(null);
-    const src = sess.master_url || sess.playback_url;
+    const src = directApiUrl(sess.master_url || sess.playback_url);
     if (!src) { setLoading(false); return; }
     void createHlsPlayer(src, -1).then((hls) => {
       if (hls && modeRef.current === 'live') {
@@ -2798,6 +2873,22 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                     className={captionsEnabled ? ccBtnLit : `${transportBtn} opacity-40`}
                   >
                     <Captions size={15} />
+                    {/* Working-or-not dot — the owner asked to SEE whether live
+                        captions are actually flowing, not just whether the
+                        toggle is on. green = a caption block arrived on this
+                        stream; red = the toggle is on and the backend has sent
+                        nothing yet. `captionsHeard` is reset per caption stream
+                        (a reconnect clears it), so red means "this stream", not
+                        "this popup". */}
+                    <span
+                      aria-hidden="true"
+                      data-caption-dot={captionsEnabled ? (captionsHeard ? 'live' : 'waiting') : 'off'}
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        captionsEnabled
+                          ? captionsHeard ? 'bg-emerald-400' : 'bg-red-500'
+                          : 'bg-zinc-500'
+                      }`}
+                    />
                   </button>
                   {/* Caption language — per-session translate-target override
                       (pt-BR / English / Español) for the live captions,

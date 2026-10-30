@@ -396,7 +396,16 @@ async function watchPreview(page, clickAt, watchMs = 10000) {
 // channel: 'chrome' on the very same VOD). Every other probe in this repo
 // already launches `channel: 'chrome'` for that reason.
 cpuSeed(); // baseline for the CPU reading in hostSnapshot(); see its comment
-const browser = await chromium.launch({
+// A BROWSER THAT CANNOT START IS A NO-VERDICT, NOT A STACK TRACE (2026-10-30).
+// Measured: with the box's temp volume full (`G:\Temp`, 0 MB free) Chromium
+// aborted at launch with `Failed to create cache directory ... Espaço
+// insuficiente no disco`, node printed an uncaught exception, and a batch loop
+// read five runs as "green" because it never parsed the arm table. The arm
+// table is the only thing a caller may trust, so a launch failure now prints the
+// same NO-VERDICT line an unreachable app prints, and exits 3.
+let browser;
+try {
+  browser = await chromium.launch({
   channel: process.env.PW_CHANNEL || 'chrome',
   headless: true,
   args: [
@@ -412,7 +421,13 @@ const browser = await chromium.launch({
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
   ],
-});
+  });
+} catch (err) {
+  console.log('');
+  console.log(`NO-VERDICT: the browser could not start — ${String(err && err.message || err).split('\n')[0]}`);
+  console.log('  (a full temp volume is the usual cause: Chromium writes its profile there)');
+  process.exit(3);
+}
 
 // NO RUN MAY OUTLIVE ITS CEILING. A hung arm is an instrument fault, not a
 // product result: without this the process (and its browser) can outlive the

@@ -6655,8 +6655,19 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
         # only wins when the ask is a cap nobody renders, which is the bug the
         # client-side height measurement now closes (§54.4/§54.7).
         open_rung = _prewarm_open_rung_url(session) or ""
+        # THE FIRST FRAGMENT IS THE LOWEST RUNG, so the warm targets THAT rung.
+        #
+        # Measured 2026-10-30 (Twitch VOD 2913537299, session 26109fd6): the
+        # served master carries 1080p/720p/480p/360p/160p; the player opened
+        # 720p (`/resource?id=a60dfed8...`, BANDWIDTH 3417758 -> a 4.33 MB
+        # ten-second fragment), this warm held the same 720p, every server leg
+        # answered in 0-31 ms (`path=prefetch_hit`) and `canplay` still landed
+        # 3.6 s after `session_ready`. The append and decode of that fragment IS
+        # the cost. The client now pins the player to the cheapest mapped level
+        # until the first frame is on screen (previewFirstFrameSeenRef in
+        # src/App.tsx) and climbs afterwards, so the warm holds THAT rung.
         warm_url = ""
-        for candidate in (session.entry_url or "", open_rung):
+        for candidate in (open_rung, session.entry_url or ""):
             if candidate and _is_playlist_url(candidate):
                 warm_url = candidate
                 break
@@ -6664,8 +6675,8 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
             return
         if open_rung and open_rung != session.entry_url:
             logger.info(
-                "prewarm follows the player session=%s rung=%s entry=%s "
-                "(entry_url wins when the ask matches the box; lowest is the fallback)",
+                "prewarm follows the FIRST FRAME session=%s rung=%s entry=%s "
+                "(the lowest rung holds the first fragment; the entry rung is the climb)",
                 session_id[:8],
                 _playlist_url_fp(open_rung),
                 _playlist_url_fp(session.entry_url or ""),

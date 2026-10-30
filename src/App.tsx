@@ -716,6 +716,22 @@ export default function App() {
   /** Menu selection — may exceed on-screen playback height until fullscreen. */
   const previewRequestedHeightRef = useRef(0);
   const previewAppliedHeightRef = useRef(0);
+  /** FALSE until the FIRST frame of this preview has been shown. While it is
+   *  false the player is pinned to the LOWEST rung, and only after the first
+   *  frame does the ABR get the captured default.
+   *
+   *  WHY (measured 2026-10-30, this box, Twitch VOD 2913537299): the warm and
+   *  the player both opened 1280x720 (`/resource?id=a60dfed8...`, BANDWIDTH
+   *  3417758 = a 4.33 MB ten-second fragment). Every server leg answered in
+   *  0-31 ms (`path=prefetch_hit`) and `canplay` still landed 3.6 s after
+   *  `session_ready` — the cost is appending and decoding that first fragment
+   *  under load. The same ladder carries 480p (1.44 Mbps) and 360p (0.71 Mbps);
+   *  a preview's first second does not need 720p, and every fast-start player
+   *  (YouTube included) opens on the cheapest rung and climbs. */
+  const previewFirstFrameSeenRef = useRef(false);
+  /** Set by the preview effect so the first-frame handler can re-apply the
+   *  captured default rung without re-running the effect. */
+  const previewApplyDefaultLevelRef = useRef<(() => void) | null>(null);
   const previewExtractSourceRef = useRef('');
   const previewSessionIdRef = useRef<string | null>(null);
   /** YouTube Extract Info — session created in parallel so Watch Preview attaches instantly. */
@@ -1692,6 +1708,7 @@ export default function App() {
     previewAppliedHeightRef.current = 0;
     previewInitialSeekDoneRef.current = false;
     previewInitialPlayDoneRef.current = false;
+    previewFirstFrameSeenRef.current = false;
     if (sid) {
       try { await apiDelete(`/api/preview/session/${sid}`); } catch { /* ignore */ }
     }
@@ -2062,6 +2079,7 @@ export default function App() {
     setPreviewTrimEnd(end);
     previewInitialSeekDoneRef.current = false;
     previewInitialPlayDoneRef.current = false;
+    previewFirstFrameSeenRef.current = false;
     previewVolumeRef.current = PREVIEW_DEFAULT_VOLUME;
     setPreviewVolume(PREVIEW_DEFAULT_VOLUME);
     setPreviewMuted(false);
@@ -2738,6 +2756,8 @@ export default function App() {
     };
     const onFirstPlaying = () => {
       previewTimingRef.current?.markFirstPlayable();
+      previewApplyDefaultLevelRef.current?.();
+      previewApplyDefaultLevelRef.current = null;
     };
     video.addEventListener('playing', onFirstPlaying, { once: true });
 
@@ -2884,8 +2904,24 @@ export default function App() {
         // 360), so its answer is the honest ceiling; `syncPreviewLevels` pushes
         // that to `autoLevelCapping`.
         capLevelToPlayerSize: false,
-        fragLoadingTimeOut: dashSegTimeline ? 90000 : 20000,
-        manifestLoadingTimeOut: 10000,
+        // FAST-FAIL LOADERS (2026-10-30). hls.js 1.6 deprecated
+        // fragLoadingTimeOut/manifestLoadingTimeOut in favour of the policy
+        // objects; the old pair left a STALLED master or media playlist holding
+        // the arm for the full 10 s. Measured outliers on this box (vod arm
+        // 3 360-5 618 ms) all had one thing in common: a single playlist request
+        // that took seconds while every other leg answered in milliseconds. A
+        // retry on a fresh socket is cheap and usually immediate, so a slow
+        // first byte is worth abandoning at 3 s and handing to the retry, which
+        // is what the policy below does (0 ms backoff, two attempts). Muxed
+        // window-HLS keeps its long budget: its playlist is produced by OUR
+        // mux, and giving up on it early would abandon work that is about to
+        // land.
+        fragLoadPolicy: dashSegTimeline
+          ? { default: { maxTimeToFirstByteMs: 20000, maxLoadTimeMs: 90000, timeoutRetry: { maxNumRetry: 1, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 2, retryDelayMs: 500, maxRetryDelayMs: 2000 } } }
+          : { default: { maxTimeToFirstByteMs: 3000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 300, maxRetryDelayMs: 2000 } } },
+        playlistLoadPolicy: dashSegTimeline
+          ? { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 30000, timeoutRetry: { maxNumRetry: 1, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 2, retryDelayMs: 500, maxRetryDelayMs: 2000 } } }
+          : { default: { maxTimeToFirstByteMs: 3000, maxLoadTimeMs: 6000, timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 300, maxRetryDelayMs: 2000 } } },
         testBandwidth: false,
         ...twitchAdBlockHlsConfig({
           // vaft midroll rotation: on repeated ad-tainted refreshes the
@@ -2982,9 +3018,14 @@ export default function App() {
         const grew = maxH > maxMenuHeight;
         if (grew) maxMenuHeight = maxH;
         setPreviewLevels(mapped);
+        // While the first frame has not been shown, the load target is the
+        // CHEAPEST rung the ladder offers (`mapped[0]` is sorted cheapest
+        // first); the default the box deserves is applied the moment playback
+        // starts. See `previewFirstFrameSeenRef`.
+        const targetIndex = previewFirstFrameSeenRef.current ? defaultIndex : 0;
         if (!levelsInitialized || applyDefault || grew) {
           levelsInitialized = true;
-          const hlsIndex = mapped[defaultIndex]?.index ?? defaultIndex;
+          const hlsIndex = mapped[targetIndex]?.index ?? mapped[defaultIndex]?.index ?? defaultIndex;
           if (hls.levels.length > 0 && hlsIndex >= 0 && hlsIndex < hls.levels.length) {
             hls.loadLevel = hlsIndex;
             // The ceiling hls.js's own ABR must respect. `loadLevel` alone is a
@@ -2992,10 +3033,17 @@ export default function App() {
             // `capLevelToPlayerSize` off nothing else bounds the top.
             hls.autoLevelCapping = hlsIndex;
           }
-          syncPreviewHlsLevels(mapped, defaultIndex);
-          const picked = mapped[defaultIndex];
+          syncPreviewHlsLevels(mapped, targetIndex);
+          const picked = mapped[targetIndex];
           if (picked?.height) previewAppliedHeightRef.current = picked.height;
         }
+      };
+
+      // Called once the first frame is on screen: apply the captured default
+      // rung (the one the player box and the session's own height ask for).
+      previewApplyDefaultLevelRef.current = () => {
+        previewFirstFrameSeenRef.current = true;
+        syncPreviewLevels(hls.levels, true);
       };
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
