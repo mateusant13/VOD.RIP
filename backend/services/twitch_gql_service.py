@@ -563,12 +563,28 @@ def _resolve_cloudfront_variants(vod_id: str, video_data: dict) -> List[Dict[str
     # timeouts — a sub-only VOD drained 70-140s behind the play button.
     # Parallel probe caps the drain at ~10s while every responsive tier is
     # still returned (quality selection preserved).
-    with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as pool:
-        ok_flags = list(pool.map(_responsive, [c[4] for c in candidates]))
+    #
+    # TWO WAVES, not one flat pass (measured 2026-10-30: `cf_ms` 1 594-4 515 ms
+    # on the cloudfront path, and that path is what a cold first click on a
+    # sub-only VOD pays). The upload-non-partner URLs only exist for videos
+    # uploaded outside the standard CDN layout, so on every ordinary VOD the 7
+    # extra probes are dead weight that the two waves below no longer pay —
+    # unless the standard layout is dead, where they are the whole point.
+    def _probe(group: List[Tuple[str, int, int, int, str]]) -> List[Tuple[Tuple[str, int, int, int, str], bool]]:
+        if not group:
+            return []
+        with ThreadPoolExecutor(max_workers=min(8, len(group))) as pool:
+            return list(zip(group, pool.map(_responsive, [c[4] for c in group])))
+
+    standard = candidates[: len(_RESOLUTION_CANDIDATES)]
+    partner = candidates[len(_RESOLUTION_CANDIDATES):]
+    probed = _probe(standard)
+    if not any(ok for _, ok in probed):
+        probed.extend(_probe(partner))
 
     variants: List[Dict[str, Any]] = []
     seen_heights: set = set()
-    for (res_key, height, fps, tbr, url), ok in zip(candidates, ok_flags):
+    for (res_key, height, fps, tbr, url), ok in probed:
         if not ok or height in seen_heights:
             continue
         seen_heights.add(height)
@@ -593,7 +609,7 @@ def _resolve_cloudfront_variants(vod_id: str, video_data: dict) -> List[Dict[str
     return variants
 
 
-# --- short-lived VOD playback cache -----------------------------------------
+# --- short-lived VOD playback cache (cold-start probe) -----------------------------------------
 #
 # Resolving a Twitch VOD playback URL is TWO serial upstream round trips (GQL
 # PlaybackAccessToken, then Usher) and it sat in front of the first frame:

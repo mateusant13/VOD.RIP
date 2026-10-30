@@ -840,8 +840,25 @@ try {
       // log carried NO POST /api/preview/session at all for that window - the arm
       // had clicked something inert and called it a product failure.
       const sessionPosts = [];
+      // The arm can only say "5 009 ms", which does not distinguish a slow server
+      // from a slow player. `VODRIP_DEBUG_VOD=1` records WHO answered and WHEN, so
+      // the same number comes with its phases: warm POST -> session POST -> session
+      // RESPONSE -> first playlist/segment. Measured 2026-10-30: the arm was 5 009 ms
+      // cold and 492 ms warm on the same row, and without these marks the difference
+      // could only be guessed at.
+      const vodTimeline = [];
+      const DEBUG_VOD = !!process.env.VODRIP_DEBUG_VOD;
+      const markVod = (label) => { if (DEBUG_VOD) vodTimeline.push({ label, at: Date.now() }); };
       page.on('request', (r) => {
-        if (r.method() === 'POST' && r.url().includes('/api/preview/session')) sessionPosts.push(Date.now());
+        const u = r.url();
+        if (r.method() === 'POST' && u.includes('/api/preview/session')) sessionPosts.push(Date.now());
+        if (u.includes('/api/preview/warm')) markVod(`warm ${u.split('/api/')[1].split('?')[0]}`);
+        if (r.method() === 'POST' && u.includes('/api/preview/session')) markVod('POST session');
+        if (/\.(m3u8|ts)(\?|$)/.test(u)) markVod(`GET ${u.split('/').pop().split('?')[0].slice(0, 24)}`);
+      });
+      page.on('response', (r) => {
+        const u = r.url();
+        if (u.includes('/api/preview/session')) markVod(`session ${r.status()}`);
       });
       const channelRowLocator = page.locator('[data-channel-row="true"]').nth(pickIdx);
       // A real user's pointer ENTERS the row before anything is clicked, and the
@@ -919,6 +936,10 @@ try {
           const out = await watchPreview(page, clickAt, 12000);
           vodMs = out.ms;
           vodFailFast = out.failFastMs;
+          if (DEBUG_VOD) {
+            const base = vodTimeline.length ? vodTimeline[0].at : clickAt;
+            console.log(`  vod-trace ${vodTimeline.map((m) => `+${m.at - base}ms ${m.label}`).join(' | ')}`);
+          }
           if (vodMs !== null) {
             pushResult({ arm: 'vod', attempted: true, ok: vodMs < LIMIT_MS, value: vodMs, note: vodLabel });
             line('vod', `${vodMs} ms to playing  ${vodLabel}`);

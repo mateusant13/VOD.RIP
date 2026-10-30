@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 80,
+  "section": 81,
   "commit": "91d49b6",
-  "verdict": "§79/§79.1/§79.2/§80. The first click on a live TILE was paying the master upstream fetch: 2 827 ms (click+281 -> click+3108) because `live_sessions_for_keepwarm` only refreshes sessions a player asked from in the last 90 s and a warm tile has never been asked for anything. The keeper now also walks live_sessions_by_touch, capped at 2 tile masters per 5 s tick, without stamping last_access; a stable-key dedupe hit adopts the freshly signed URL; the start view preloads the player module. Review (ReviewKeeper, gpt still dead) found 1 blocker + 2 majors + 1 minor, all fixed. After: master route 93-258 ms, chain 199-2 126 ms. The gate also records CPU contention now. py-spy names the remaining stall: a 6-thread yt-dlp channel pool + 9 innertube threads + 14 chat_history SQLite queries contending for CPU inside the API process while the owner's game holds 11-15 of 20 cores.",
+  "verdict": "§81. The VOD arm's cold seconds were OUR OWN traffic plus a flat CDN probe, not the client: the arm's own request timeline (VODRIP_DEBUG_VOD=1) shows the server taking 2 062/4 457/7 881 ms to answer POST /api/preview/session, and the resolve phase log names it (gql_ms=3531 on the bad run). Fixes: (1) the cloudfront bypass probes the standard layout first and the upload-non-partner layout only when that is dead — cf_ms 1 594-4 515 -> 454-467 ms for the same 5 variants, with a mutation-checked test; (2) the YouTube warm chain re-checks 'is a preview open' at SEND time instead of only when the effect arms — 11 chained warm/batch POSTs used to fire in the 50 ms around a click. VOD arm after: 2 053-2 725 ms over four consecutive runs (was 4 426-5 625). Live arms remain upstream-bound and variances 272-4 322 ms.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -31,7 +31,10 @@
     "live_tile_keepwarm": "test_live_tile_master_keepwarm 8 passed; test_live_dedupe_stable_key 2 passed; test_live_click_path_no_upstream_wait 25 passed; hls area 47 passed",
     "falsifier_after_§79": "same build, three batches: 0/6 and 1/7 and 3/7 failures at cpu=57-62% of 20 cores; green batch startup 1 830, live 1 573-2 119, vod 399; failing batch live 2 165-4 417",
     "owner_first_pump": "test_caption_pump_stops_while_the_owner_is_using_the_app (parks with the cursor unmoved, drains after); caption/governor 35 passed; owner-yield family 31 passed",
-    "vod_server_side": "four cold POST /api/preview/session for the same Twitch VOD: 236/336/328/236 ms — the gate's 4 082-7 099 ms open_ms is client-side, not the resolve"
+    "vod_server_side": "four cold POST /api/preview/session for the same Twitch VOD: 236/336/328/236 ms — the gate's 4 082-7 099 ms open_ms is client-side, not the resolve",
+    "vod_arm_after_§81": "built bundle @7897, four runs: 2 053 / 2 071 / 2 268 / 2 725 ms on row6 (Twitch); one fully green gate (startup 194, live#1 1 253, live#2 748, live:hover 117, vod 2 725, exit 0)",
+    "cloudfront_bypass_two_wave": "in-process on 2881301515 / 2865333751: cf 467 / 454 ms, 5 variants each (was cf_ms 4 344 / 4 406); test_cloudfront_variant_waves 2 passed, mutation RED->green",
+    "vod_debug_timeline": "VODRIP_DEBUG_VOD=1: POST session -> session 200 = 2 062 / 4 457 / 7 881 ms on cold runs; resolve log gql_ms=3531 on the 4 457 ms run"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
@@ -41,6 +44,7 @@
     "the gate is red on a box whose other tenants hold 14-15 of 20 cores; the preview path itself measured 199-2 126 ms in the same windows (chain probe, six clicks)",
     "startup arm stalls AFTER the DOM (strip 6 742 ms with DOM 772 ms) under that contention; its own waterfall on a passing run is dcl 819, settings 1 004->1 535, live-status 906->1 456, strip 2 182",
     "the stall between runs is CPU contention inside the API process (py-spy: 6-thread yt-dlp channel pool, innertube_0..8, 14 concurrent chat_history_for_channel queries), not a blocked event loop; moving yt-dlp enumeration out of the API or pacing it against user_activity is not done",
-    "the VOD arm's spread is the popup waiting for its player to reach a ready state on a loaded box; warming VODs on ROW RENDER (not on expand) is the candidate fix, not made"
+    "the VOD arm's spread is the popup waiting for its player to reach a ready state on a loaded box; warming VODs on ROW RENDER (not on expand) is the candidate fix, not made",
+    "§80.3's 'the VOD arm's variance is client-side' is REFUTED by §81: the 236-336 ms samples were the fast tail of the GQL token, not the population the arm measures"
   ]
 }

@@ -5733,6 +5733,12 @@ export default function App() {
   const warmedUrlsRef = useRef<Set<string>>(new Set());
   const warmingUrlsRef = useRef<Set<string>>(new Set());
   const warmBatchChainRef = useRef<Promise<void>>(Promise.resolve());
+  // How many live popups are on screen RIGHT NOW, readable from a chained
+  // callback that was created when there were none.
+  const livePopupCountRef = useRef(0);
+  useEffect(() => {
+    livePopupCountRef.current = livePopups.length;
+  }, [livePopups.length]);
   useEffect(() => {
     if (tab !== 'channels') return;
     // A preview owns the box the moment it opens. Measured 2026-10-27 from the
@@ -5779,6 +5785,17 @@ export default function App() {
 
     const sendBatch = (urls: string[]) => {
       const request = warmBatchChainRef.current.then(async () => {
+        // Checked at SEND time, not only when the effect armed (measured
+        // 2026-10-30): the effect's own guard runs once, and the chain it leaves
+        // behind kept firing 11 batches in the 50 ms around a VOD click — 44
+        // YouTube resolves racing the thing the owner just clicked. A queued
+        // batch is background work whose reason may be gone by the time it runs,
+        // so it asks again. The reservations are released either way, or those
+        // URLs would never be warmed at all.
+        if (previewOpenRef.current || livePopupCountRef.current > 0) {
+          for (const u of urls) warmingUrlsRef.current.delete(u);
+          return;
+        }
         try {
           const response = await fetch('/api/preview/warm/batch', {
             method: 'POST',
@@ -6692,6 +6709,7 @@ export default function App() {
     }
     return out;
   }, [savedChannels, channelLiveStatuses]);
+
 
   // Warm the strip's first tile the moment it paints.
   //
