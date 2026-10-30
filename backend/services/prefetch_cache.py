@@ -1,7 +1,7 @@
-"""Instant-preview PREFETCH — first ~8s of the 5 newest VODs per (channel, platform).
+"""Instant-preview PREFETCH - first ~8s of the 8 newest VODs per (channel, platform).
 
 The archive scheduler kicks a background pass (``kick_prefetch_pass``) that,
-for every saved channel x platform, takes the 5 most recent VODs (from the
+for every saved channel x platform, takes the 8 most recent VODs (from the
 archive ``videos`` table — the same rows the ingest legs wrote) and resolves
 each through the SAME preview machinery the browser uses
 (``resolve_stream_info`` + preview-session helpers), then stores the RAW
@@ -27,7 +27,7 @@ usher MASTER is per-session tokenized), so a URL-keyed cache hits across
 sessions. YouTube googlevideo URLs are stable within the resolved-stream
 cache window (1h) — the freshness gate matches that window.
 
-Eviction: each pass keeps only the 5 most recent per (channel, platform)
+Eviction: each pass keeps only the 8 most recent per (channel, platform)
 (union across saved channels); anything else on that platform is dropped when
 a newer VOD appears. A global byte budget bounds disk: past the budget the
 LEAST-recently-demanded dirs go first, ranked by max(fetched_at, last_hit).
@@ -48,6 +48,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 from services import archive_db
 from services.disk_hygiene import data_dir
@@ -67,7 +68,7 @@ logger = logging.getLogger(__name__)
 PLATFORM_ORDER = ("twitch", "kick", "youtube")
 _SLUG_KEYS = {"twitch": "twitchSlug", "kick": "kickSlug", "youtube": "youtubeSlug"}
 
-PREFETCH_PER_PLATFORM = 5      # most recent VODs per (channel, platform)
+PREFETCH_PER_PLATFORM = 8      # most recent VODs per (channel, platform) — owner asked for the last 8
 PREFETCH_PREFIX_SEC = 8.0      # first-play seconds to cache
 PREFETCH_MAX_SEGMENTS = 6      # hard cap on segments per VOD (segments can be 10s+)
 PREFETCH_MAX_VIDEO_BYTES = 16 * 1024 * 1024  # per-VOD byte cap (1x 720p60 10s seg ≈ 4.3MB)
@@ -75,13 +76,25 @@ PREFETCH_FRESH_SEC = 3600.0    # re-fetch at most hourly — matches resolve-cac
 PREFETCH_FAILED_BACKOFF_SEC = 3600.0  # don't retry a failed VOD within an hour
 PREFETCH_HIT_PERSIST_SEC = 60.0  # throttle: >=60s between last_hit manifest writes per video
 PREFETCH_HIT_MAP_MAX = 1024      # bound in-memory throttle keys; manifests remain authoritative
-PREFETCH_MAX_BYTES = 750 * 1024 * 1024  # global disk budget
+PREFETCH_MAX_BYTES = 1200 * 1024 * 1024  # global disk budget (8/channel raised the working set)
 PREFETCH_PER_PASS = 4          # attempt budget per scheduler pass (like other legs)
 # The variant the frontend pins for the FIRST play (previewPlayerUtils:
 # twitch/kick start at 720p, youtube fast-starts at 360p).
 PREFETCH_HEIGHT_BY_PLATFORM = {"twitch": 720, "kick": 720, "youtube": 360}
 
 _TWITCH_VOD_RE = re.compile(r"twitch\.tv/(?:[^/]+/)?videos/(\d+)", re.I)
+# A Twitch preview session's ``vod_url`` is not always the PAGE url. When the
+# resolve has already run, the session carries the signed USHER manifest the
+# player actually uses:
+#   https://usher.ttvnw.net/vod/v2/2895993306.m3u8?allow_source=true&...
+# (seen in this box's own log twice: 2026-10-15 05:04:14 and 2026-10-23 22:29:45,
+# both as "Preview resolved https://usher.ttvnw.net/vod/v2/<id>.m3u8").
+# The page-only regex above returns None for that shape, so the prefetch cache
+# logged "no video id" and skipped the VOD entirely - the click then paid the
+# full resolve + first-segment cost the prefetch exists to remove. Measured
+# 2026-10-26: the same key function HITS the page shape and MISSES the usher
+# shape, which is what made the coverage gap a bug rather than a budget.
+_TWITCH_USHER_VOD_RE = re.compile(r"usher\.ttvnw\.net/vod/(?:v\d+/)?(\d+)", re.I)
 _KICK_VOD_RE = re.compile(r"/videos/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})", re.I)
 
 _worker_thread: Optional[threading.Thread] = None
@@ -89,6 +102,10 @@ _worker_lock = threading.Lock()
 _manifest_lock = threading.Lock()
 _hit_persist_lock = threading.Lock()
 _hit_persist_ts: Dict[Tuple[str, str], float] = {}  # last manifest last_hit write (throttle gate)
+# Bounded set of "<session>:<kind>" already explained by _log_miss, so the
+# hot segment path cannot spam the log for a VOD whose URL isn't in the prefix.
+_miss_log_lock = threading.Lock()
+_miss_logged: set = set()
 
 
 def prefetch_root() -> Path:
@@ -136,7 +153,7 @@ def _platform_video_id(session: PreviewSession) -> Optional[Tuple[str, str]]:
         return None
     platform = (getattr(session, "platform", None) or "").strip().lower()
     if platform == "twitch":
-        m = _TWITCH_VOD_RE.search(url)
+        m = _TWITCH_VOD_RE.search(url) or _TWITCH_USHER_VOD_RE.search(url)
         return ("twitch", m.group(1)) if m else None
     if platform == "kick":
         m = _KICK_VOD_RE.search(url)
@@ -202,6 +219,61 @@ def _note_demand(platform: str, video_id: str) -> None:
         logger.debug("prefetch demand persist failed", exc_info=True)
 
 
+def _log_miss(
+    session: PreviewSession,
+    kind: str,
+    reason: str,
+    key: Optional[Tuple[str, str]] = None,
+    sought: str = "",
+) -> None:
+    """One bounded line per (session, kind) explaining why the prefix cache did
+    NOT answer - the other half of ``_log_prefetch_hit``.
+
+    Without it, "prefetch filled 800MB" and "prefetch served this click" are
+    indistinguishable from the log (measured 2026-10-22: a real click on a
+    prefetched Twitch VOD produced 0 hit lines and there was no way to tell
+    whether the session had no video id, the video was never prefetched, or the
+    requested URL simply was not one of the stored ones). Bounded: at most three
+    lines per preview session (playlist / segment / no-key), because the segment
+    hot path is called for every segment of the VOD and only the prefix is
+    stored.
+
+    ``sought`` is logged as scheme-less host + path only - a Twitch/Kick segment
+    URL can carry a signature in its query and that must never reach the log.
+    """
+    sid = getattr(session, "session_id", "") or ""
+    if not sid:
+        return
+    token = f"{sid}:{kind}"
+    with _miss_log_lock:
+        if token in _miss_logged:
+            return
+        if len(_miss_logged) > 1024:
+            _miss_logged.clear()
+        _miss_logged.add(token)
+    vod = urlparse(getattr(session, "vod_url", "") or "")
+    stored = ""
+    if key:
+        try:
+            stored = str(len(list(_video_dir(key[0], key[1]).glob("seg_*.bin"))))
+        except OSError:
+            stored = "?"
+    urlu = urlparse(sought) if sought else None
+    logger.info(
+        "prefetch not used: kind=%s reason=%s platform=%s vod=%s://%s%s"
+        " sought=%s stored_segments=%s session=%s",
+        kind,
+        reason,
+        getattr(session, "platform", "?"),
+        vod.scheme,
+        vod.netloc,
+        vod.path,
+        (urlu.netloc + urlu.path) if urlu else "-",
+        stored or "-",
+        sid,
+    )
+
+
 def lookup_prefetched_segment(
     session: PreviewSession, upstream_url: str
 ) -> Optional[bytes]:
@@ -214,6 +286,10 @@ def lookup_prefetched_segment(
         return None
     key = _platform_video_id(session)
     if not key:
+        # Only a session that HAS a VOD url but yields no id is suspicious
+        # (live/clip sessions legitimately have nothing to key on).
+        if (getattr(session, "vod_url", None) or "").strip():
+            _log_miss(session, "segment", "no-video-id")
         return None
     path = _segment_path(key[0], key[1], upstream_url)
     try:
@@ -221,6 +297,13 @@ def lookup_prefetched_segment(
             data = path.read_bytes()
             _note_demand(key[0], key[1])
             return data
+        _log_miss(
+            session,
+            "segment",
+            "url-not-stored" if _video_dir(key[0], key[1]).is_dir() else "video-not-prefetched",
+            key,
+            upstream_url,
+        )
     except OSError:
         return None
     return None
@@ -239,13 +322,23 @@ def lookup_prefetched_playlist(
         return None
     key = _platform_video_id(session)
     if not key:
+        if (getattr(session, "vod_url", None) or "").strip():
+            _log_miss(session, "playlist", "no-video-id")
         return None
     path = _playlist_path(key[0], key[1], upstream_url)
     try:
         if not path.is_file():
+            _log_miss(
+                session,
+                "playlist",
+                "url-not-stored" if _video_dir(key[0], key[1]).is_dir() else "video-not-prefetched",
+                key,
+                upstream_url,
+            )
             return None
         text = path.read_text(encoding="utf-8", errors="replace")
         if "#EXT-X-ENDLIST" not in text:  # belt-and-suspenders: complete only
+            _log_miss(session, "playlist", "not-complete", key, upstream_url)
             return None
         rewritten = _rewrite_playlist(text, session, upstream_url)
     except Exception:
@@ -269,8 +362,27 @@ def _prefetch_url_for(platform: str, video_id: str, channel: dict) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
-def _make_hls_session(url: str, raw_entry: str, headers: dict, platform: str, prefer_height: int) -> PreviewSession:
-    """Throwaway (unregistered) session for the fetch leg — never in the registry."""
+def _make_hls_session(
+    url: str,
+    raw_entry: str,
+    headers: dict,
+    platform: str,
+    prefer_height: int,
+    variant_entries: Optional[List[Tuple[int, str]]] = None,
+) -> PreviewSession:
+    """Throwaway (unregistered) session for the fetch leg — never in the registry.
+
+    ``variant_entries`` is what makes the prefetch store the RIGHT ladder. Without
+    it ``_resolve_preview_entry`` fetches the master and re-picks a variant by
+    parsing it (``_pick_preview_variant``), which on Twitch's cloudfront master
+    lands on the ``chunked/`` ladder while the real preview session — which gets
+    its ladder from the resolver as ``variant_entries`` — pins ``720p60/``.
+    Measured 2026-10-22: the prefetch held
+    ``.../<hash>/chunked/0.ts`` (1 segment, 10.3MB) while a real click asked for
+    ``.../<hash>/720p60/0.ts``, so every click logged
+    ``prefetch not used: reason=url-not-stored`` and 833MB of Twitch cache served
+    nothing. Passing the resolver's own ladder here is what makes the two agree.
+    """
     digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:10]
     return PreviewSession(
         session_id=f"prefetch-{platform}-{digest}",
@@ -285,6 +397,7 @@ def _make_hls_session(url: str, raw_entry: str, headers: dict, platform: str, pr
         crop_start=0.0,
         crop_end=PREFETCH_PREFIX_SEC,
         prefer_height=prefer_height,
+        variant_entries=list(variant_entries or []),
     )
 
 
@@ -394,21 +507,59 @@ def _prefetch_video(platform: str, video_id: str, channel: dict) -> bool:
             return False
     url = _prefetch_url_for(platform, video_id, channel)
     try:
-        raw_entry, headers, plat, _variants, kind, _yt = resolve_stream_info(
+        raw_entry, headers, plat, variants, kind, _yt = resolve_stream_info(
             url, prefer_height=prefer_height
         )
     except Exception:
         return False
     if kind != "hls":
         return False  # progressive MP4 (twitch clip) — no HLS segments to cache
-    session = _make_hls_session(url, raw_entry, headers, plat, prefer_height)
-    try:
-        # Follow the master to the default preview variant's media playlist
-        # (the exact one the frontend pins for first play).
-        session.entry_url = _resolve_preview_entry(session, raw_entry, prefer_height)
-    except Exception:
-        return False
-    return _prefetch_hls_leg(session, platform, video_id, channel)
+    # The resolver's ladder, exactly as the preview session receives it. Without
+    # this the fetch leg re-derives a variant from the master and can land on a
+    # different ladder than the click will ask for (see _make_hls_session).
+    ladder: List[Tuple[int, str]] = []
+    for fmt in variants or []:
+        try:
+            h = int(fmt.get("height") or 0)
+        except (TypeError, ValueError):
+            continue
+        u = fmt.get("url") or ""
+        if h > 0 and u:
+            ladder.append((h, u))
+    # WHICH rungs to store. The preview asks for a rung derived from the PLAYER
+    # BOX, not from the platform: `initialPreviewPreferHeight` caps the ladder at
+    # the measured player height, so a 636x353 preview asks for 360 while a tall
+    # one asks for 720. Storing {platform height, lowest} - the rule until
+    # 2026-10-30 - therefore stored 720 and 160 and the click asked for 360:
+    # `prefetch not used: kind=segment reason=url-not-stored` in the API log on
+    # exactly the first-contact runs, and the click paid the CDN for a fragment
+    # that was already on disk under another height. Measured 2026-10-30: a
+    # first-ever Twitch VOD preview took 4 215-5 298 ms while the same URL warm
+    # took 997-2 158 ms.
+    #
+    # So store every rung a preview can plausibly ask for - everything at or
+    # below `prefer_height`, ascending so the cheap rungs land first - and let
+    # the per-VOD byte cap stop the walk. On Twitch that is 160/360/480/720
+    # (0.4 + 1 + 1.8 + 3.6 MB of prefix), still well inside
+    # PREFETCH_MAX_VIDEO_BYTES = 16 MB.
+    if ladder:
+        wanted = sorted({h for h, _u in ladder if h <= prefer_height} or {prefer_height})
+        if prefer_height not in wanted:
+            wanted.append(prefer_height)
+    else:
+        wanted = [prefer_height]
+    stored_any = False
+    for height in wanted:
+        leg = _make_hls_session(
+            url, raw_entry, headers, plat, height, variant_entries=ladder
+        )
+        try:
+            leg.entry_url = _resolve_preview_entry(leg, raw_entry, height)
+        except Exception:
+            continue
+        if _prefetch_hls_leg(leg, platform, video_id, channel):
+            stored_any = True
+    return stored_any
 
 
 def _prefetch_youtube(video_id: str, channel: dict, prefer_height: int) -> bool:
@@ -550,7 +701,17 @@ def _platform_enabled(channel: dict, platform: str) -> bool:
 
 
 def _recent_video_rows(platform: str, channel: dict) -> List[dict]:
-    """The 5 most recent archived VODs of this saved channel on one platform."""
+    """The 8 most recent archived VODs of this saved channel on one platform.
+
+    Synthetic live-watchdog ids (`twitch-live-<slug>-<ts>`, `kick-live-...`,
+    `youtube-live-...`) are excluded, not just the YouTube ones. They are the
+    NEWEST rows for a channel that is still live, so they won the `LIMIT 8` and
+    filled the selection with rows that can never resolve - measured 2026-10-22:
+    the probe asked for `https://www.twitch.tv/videos/twitch-live-surtepi-...`
+    and yt-dlp answered `[twitch:stream] videos: videos does not exist`, so the
+    pass spent its whole budget on them and Twitch prefetch stayed at 0 bytes.
+    `channels.py:114` already applies the same three-prefix rule.
+    """
     slug = (channel.get(_SLUG_KEYS[platform]) or "").strip().lower()
     if not slug:
         return []
@@ -560,7 +721,10 @@ def _recent_video_rows(platform: str, channel: dict) -> List[dict]:
             for r in archive_db.query(
                 """SELECT video_id FROM videos
                    WHERE platform = ? AND lower(channel) = lower(?)
-                     AND video_id <> '' AND video_id NOT LIKE 'youtube-live-%'
+                     AND video_id <> ''
+                     AND video_id NOT LIKE 'twitch-live-%'
+                     AND video_id NOT LIKE 'kick-live-%'
+                     AND video_id NOT LIKE 'youtube-live-%'
                    ORDER BY started_at DESC, created_at DESC LIMIT ?""",
                 (platform, slug, PREFETCH_PER_PLATFORM),
             )
@@ -640,10 +804,21 @@ def run_prefetch_pass(channels: list) -> dict:
     stats = {"fetched": 0, "fresh": 0, "failed": 0, "attempted": 0, "evicted": 0}
     for platform in PLATFORM_ORDER:
         keep: set = set()
+        enabled_any = False
         for channel in channels or ():
             if not _platform_enabled(channel, platform):
                 continue
+            enabled_any = True
             keep.update(r["video_id"] for r in _recent_video_rows(platform, channel))
+        if not enabled_any:
+            # Switching a platform OFF is not evidence that its cached videos
+            # went stale: `keep` is empty because the filter excludes those
+            # channels, not because the videos aged out. Evicting here wiped
+            # 400+ MB of healthy Twitch cache the moment the flag flipped
+            # (measured 2026-10-22: disk twitch 400 MB on 10-14 -> 0.0 MB, and
+            # re-enabling the platform then had to re-warm from nothing).
+            # The global byte budget in _enforce_budget() still bounds the cache.
+            continue
         stats["evicted"] += _evict_platform(platform, keep)
     budget = PREFETCH_PER_PASS
     for platform in PLATFORM_ORDER:
@@ -665,9 +840,20 @@ def run_prefetch_pass(channels: list) -> dict:
                     stats["fetched"] += 1
                 else:
                     stats["failed"] += 1
+                    # Name it. A failed attempt used to be counted and then
+                    # vanish: the summary below only printed when something was
+                    # fetched or evicted, so a pass that attempted 4 and failed 4
+                    # wrote NOTHING at all, and the only trace left was a
+                    # 65-byte `{"failed_at": ...}` manifest nobody reads. That is
+                    # how "the prefetch is running" and "the prefetch is serving"
+                    # became indistinguishable from the log.
+                    logger.info(
+                        "prefetch %s/%s: FAILED (backing off %.0fs)",
+                        platform, video_id, PREFETCH_FAILED_BACKOFF_SEC,
+                    )
                     _touch_manifest(platform, video_id, channel, fetched=False)
     totals = _enforce_budget()
-    if stats["fetched"] or stats["evicted"]:
+    if stats["attempted"] or stats["evicted"]:
         logger.info(
             "prefetch pass: fetched=%d fresh=%d failed=%d evicted=%d disk=%s",
             stats["fetched"], stats["fresh"], stats["failed"], stats["evicted"],

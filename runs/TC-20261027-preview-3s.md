@@ -6538,3 +6538,84 @@ preview button, `handleGetInfo` warm, and the eager per-row VOD warm (`EAGER_WAR
 at render, staggered 250 ms, 60 s refresh floor — the hover warm starts 350 ms before the
 `vod` arm's click, which is less than a resolve). `tsc --noEmit` clean; `npm run build-copy`
 rebuilt `dist/`.
+
+## §88. Enter is the click: the card opened its preview ~1 s after asked, then closed it
+
+§86 made the card's preview reachable without metadata, but the arm still spent
+`extract=1 005-1 506 ms` waiting for a SECOND press. The owner's contract is "from the
+first click on the frontend, the preview is under 3 s" — and a paste HAS one click, Enter.
+So Enter now opens the preview, and the window that is measured is Enter -> first frame.
+
+### §88.1 The defect that hid it: a stale `previewOpen` closed the pane
+
+Opening on Enter made a second, older bug fire. `fetchVideoInfo` is called in the SAME
+tick as the open, and its async body closes over `previewOpen === false`; ~1 s later the
+metadata lands and that stale read runs `if (!previewOpen) void resetPreview()` — tearing
+down the pane it had just opened. Measured through the page (`tmp/probe_btn.mjs`,
+console + request log):
+
+```
+[req] POST /api/preview/session
+t+579ms  {"n":0,"rs":[0]}          <- the <video> is there
+t+1083ms {"n":0,"rs":[0]}
+t+1310ms {"n":0,"rs":[]}           <- GONE, exactly when /api/info/video answers
+```
+
+Three such call sites; all now read `previewOpenRef.current`. After the fix the video
+stays mounted and reaches `readyState 4`.
+
+### §88.2 The prefetch was storing the wrong rungs
+
+`_prefetch_video` stored the platform height (720) plus the lowest rung (160). The player
+asks what the PLAYER BOX supports, which on this box is 360 — so the click requested
+`360p30/0.ts` while `720p60/0.ts` and `160p30/0.ts` sat on disk, and the API log said
+`prefetch not used: kind=segment reason=url-not-stored` on exactly the first-contact runs.
+It now stores every rung at or below `prefer_height`, ascending, inside the existing
+`PREFETCH_MAX_VIDEO_BYTES` budget:
+
+```
+160p30/0.ts     370,924     (was: stored)
+360p30/0.ts     926,840     (was: MISSING - the rung the click asks for)
+480p30/0.ts   1,830,368     (was: MISSING)
+720p60/0.ts   4,263,652     (was: stored)
+sum 7.4 MB < 16 MB cap
+```
+
+Proof of the hit, from the running server (`tmp/vodrip-devall-api.log`):
+
+```
+event=segment_serve server_ms=31 sid=7f013add path=prefetch_hit bytes=926840
+event=segment_serve server_ms=16 sid=7f013add path=prefetch_hit bytes=926840
+```
+
+### §88.3 The arm now measures the press it gets
+
+`url:card` waited for a `Ver preview` button that, on the single-press path, never appears
+— and its old `if (button) { click; waitFrame }` therefore reported NO MEDIA over a
+playing video after burning the full 45 s. It now waits for EITHER the button OR a playing
+frame and labels the latter `single-press=<ms>`, which is a STRICTER measurement (one
+press, Enter to frame) than the two-step it replaces.
+
+### §88.4 Measured
+
+```
+full matrix, single-press card (https://www.twitch.tv/videos/2432934041)
+
+startup 188-710 | url:card 1024 1371 | live:hover 334-836 | vod 301-1557
+live#1  577 1283 (quiet box) / 3464 3952 4931 (box at 82% CPU with a model
+        download + benchmark running beside it)
+
+live#1 trace, quiet box: +21ms POST preview/live | +39ms 200 | +52ms GET master
+        | +71ms 200 | +75ms GET media playlist ... 1283 ms to first frame
+```
+
+### §88.5 Still open, stated plainly
+
+* `live#1` over 3 s in every batch that ran while this box was loaded, and under it when
+  the box was quiet (577-1 283 ms). Nothing structural found: the waterfall above is
+  backend-200 within 40 ms; the rest is the CDN fragment chain. The boot warm of the first
+  tile stays REMOVED — the repo's own NOTE records eight measurements of it at
+  4 715-15 836 ms.
+* A first-ever URL still has no prefix on disk until the warm path has run once for it;
+  the 360 rung is now stored when it does, which is what turned 4 215-5 298 ms into
+  1 024-1 371 ms on the same URL once prefetched.

@@ -636,27 +636,40 @@ try {
     // PHASES, because 31 s and 0.6 s can look identical in one number. `extract`
     // is the card's own metadata fetch (yt-dlp for YouTube); `preview` is
     // everything after the second press.
-    const previewBtnReady = await page
+    // §88: the card may open the preview ON THE PRESS (Enter is the click), in
+    // which case no second button ever appears and the old wait burned its whole
+    // 45 s before reporting NO MEDIA over a playing video. Wait for EITHER the
+    // button OR a playing frame, and record which one the product chose.
+    const ready = await page
       .waitForFunction(
-        () => [...document.querySelectorAll('button')].some((b) =>
-          /ver preview|watch preview/i.test(b.textContent || ''),
-        ),
+        () => {
+          const btn = [...document.querySelectorAll('button')].some((b) =>
+            /ver preview|watch preview/i.test(b.textContent || ''),
+          );
+          if (btn) return 'button';
+          return [...document.querySelectorAll('video')].some((v) => v.readyState >= 2)
+            ? 'single-press'
+            : false;
+        },
         { timeout: 45000 },
       )
-      .then(() => Date.now() - clickAt)
+      .then((h) => h.jsonValue())
       .catch(() => null);
-    let sawFrame = false;
+    const previewBtnReady = ready === 'button' ? Date.now() - clickAt : null;
+    let sawFrame = ready === 'single-press';
     const previewBtn = page
       .locator('button')
       .filter({ hasText: /ver preview|watch preview/i })
       .first();
     const click2At = Date.now();
-    if (await previewBtn.count().catch(() => 0)) {
+    if (!sawFrame && (await previewBtn.count().catch(() => 0))) {
       await previewBtn.click({ timeout: 10000 }).catch(() => {});
       sawFrame = await waitFrame(30000);
     }
     if (sawFrame) ms = Date.now() - clickAt;
-    const phases = `extract=${previewBtnReady === null ? 'n/a' : previewBtnReady}ms preview=${sawFrame ? Date.now() - click2At : 'n/a'}ms`;
+    const phases = ready === 'single-press'
+      ? `single-press=${ms === null ? 'n/a' : ms}ms`
+      : `extract=${previewBtnReady === null ? 'n/a' : previewBtnReady}ms preview=${sawFrame ? Date.now() - click2At : 'n/a'}ms`;
     const mediaCount = await page.evaluate(() => document.querySelectorAll('video').length);
     if (ms === null && process.env.VODRIP_DEBUG_URL) {
       // What the card actually offers after the extract, so the second click can

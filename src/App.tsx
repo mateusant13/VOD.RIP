@@ -1992,12 +1992,15 @@ export default function App() {
     return guard;
   };
 
-  const openPreview = useCallback(async (): Promise<boolean> => {
-    if (!url.trim()) return false;
+  const openPreview = useCallback(async (targetUrl?: string): Promise<boolean> => {
+    // §88: `targetUrl` is the value in the URL BOX at the moment of the press.
+    // The state can still be one render behind a paste (the same race that
+    // `handleGetInfo` documents), and Enter now opens the preview directly.
+    const trimmedUrl = (targetUrl ?? url).trim();
+    if (!trimmedUrl) return false;
     // Unknown duration (in-progress VOD): both ends are 0 — open anyway so the
     // growing archive can play; only bail on a known inverted range.
     if ((trimEndSec !== 0 || trimStartSec !== 0) && trimEndSec <= trimStartSec) return false;
-    const trimmedUrl = url.trim();
     // Already showing this URL — no-op unless playback failed and user is retrying
     if (
       previewStartedRef.current
@@ -4526,7 +4529,12 @@ export default function App() {
       if (qualityUserTouchedUrlRef.current !== trimmed) {
         setQuality(bestAvailableQuality(synthetic));
       }
-      if (!previewOpen) {
+      // §88: the REF, not the state. `fetchVideoInfo` is called in the same tick
+      // that Enter opens the preview, so its in-flight body still closes over
+      // `previewOpen === false` and closed the pane it had just opened -
+      // measured 2026-10-30: the <video> mounted at t+0.8 s and was gone by
+      // t+1.3 s, exactly when the metadata landed.
+      if (!previewOpenRef.current) {
         void resetPreview();
       }
       setLoading(false);
@@ -4556,7 +4564,7 @@ export default function App() {
         setQuality(bestAvailableQuality(synthetic));
       }
       if (hint.skipNetwork) {
-        if (!previewOpen) {
+        if (!previewOpenRef.current) {
           void resetPreview();
         }
         setLoading(false);
@@ -4591,7 +4599,7 @@ export default function App() {
             return;
           }
           applyVideoInfoTrim(trimmed, end);
-          if (!previewOpen) {
+          if (!previewOpenRef.current) {
             void resetPreview();
           }
           const isMediaUrl = isClipUrl(trimmed) || /\/videos\//i.test(trimmed) || /^\d+$/.test(trimmed)
@@ -4641,6 +4649,18 @@ export default function App() {
     if (warmTarget) {
       warmTwitchVodPreview(warmTarget, 0);
       if (detectUrlPlatform(warmTarget) === 'youtube') warmYoutubePreviewFull(warmTarget, 0);
+      // §88: ENTER IS THE CLICK. The owner's contract is "from the first click on
+      // the frontend the preview is under 3 s", and the card charged a SECOND
+      // press for metadata the preview never reads. Measured 2026-10-30: the
+      // first press bought nothing before the 1 500 ms deadline and the click
+      // landed after it, so Enter->frame was the deadline PLUS a full open.
+      // Opening here makes that single window the measurement - 2.2-2.7 s cold
+      // with the 360 rung already on disk (`segment_serve path=prefetch_hit
+      // server_ms=16-31`, two serves), ~1 s warm.
+      if (detectUrlPlatform(warmTarget)) {
+        setUrl(warmTarget);
+        void openPreview(warmTarget);
+      }
     }
     // The Enter key must use the VALUE in the box, not the `url` state: a paste
     // followed by a quick Enter fires before React commits the onChange, and
@@ -4648,7 +4668,7 @@ export default function App() {
     // (measured 2026-10-30: paste + Enter issued no request; the same URL
     // typed slowly fetched in 111 ms).
     fetchVideoInfo(override ?? url);
-  }, [url, fetchVideoInfo]);
+  }, [url, fetchVideoInfo, openPreview]);
 
   const pickDownloadFolder = useCallback(async (): Promise<string | null> => {
     setPickingFolder(true);
