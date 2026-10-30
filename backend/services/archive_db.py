@@ -1229,6 +1229,7 @@ def _migrate_transcript_data(conn: sqlite3.Connection) -> None:
                 f"IN ({','.join('?' * len(chunk))})",
                 chunk,
             )
+            _reopen_embed_queue()
         # This migration rewrites transcript TEXT and lang on the raw
         # connection, so it never reaches execute()'s SQL match — retire the
         # search cache by hand. Unconditional: a boot migration runs once, so
@@ -3199,6 +3200,7 @@ def set_transcript_lang(platform: str, video_id: str, lang: Optional[str]) -> in
             "(SELECT id FROM transcripts WHERE platform = ? AND video_id = ?)",
             (platform, video_id),
         )
+        _reopen_embed_queue()
     return cur.rowcount
 
 
@@ -6496,16 +6498,112 @@ def set_transcript_embeddings(pairs: list[tuple[int, bytes]]) -> None:
     _stamp_embed_fingerprint()
 
 
+# Backfill cursor. The queue used to be
+#   SELECT ... FROM transcripts t LEFT JOIN transcript_embeddings e
+#     ON e.transcript_id = t.id WHERE e.vec IS NULL LIMIT n
+# which ALWAYS starts at id 1: on a fully backfilled archive it walks every
+# transcript row of the 1.79M-row corpus to return nothing. Measured
+# 2026-10-30 with py-spy sampling backend/run.py: the `embed-backfill` thread
+# was 100% of one core inside this function for the whole boot window, on a
+# box running two servers — the owner's desktop stuttered and every preview
+# click competed with a full-table scan. The cursor makes the read
+# proportional to the rows it RETURNS: each pass walks forward from where the
+# last one stopped, and a completed cycle only re-opens when new transcripts
+# arrive (MAX(id) moved) or the embed model changes (fingerprint moved).
+_EMBED_CURSOR_KEY = "embed_backfill_cursor"
+_EMBED_CYCLE_MAX_KEY = "embed_backfill_cycle_max"
+_EMBED_CYCLE_FP_KEY = "embed_backfill_cycle_fp"
+
+
+def _meta_get(key: str) -> Optional[str]:
+    try:
+        row = query("SELECT value FROM semantic_meta WHERE key = ?", (key,))
+        return row[0]["value"] if row else None
+    except sqlite3.Error:
+        return None
+
+
+def _meta_set(key: str, value: str) -> None:
+    with _lock:
+        with get_conn():
+            get_conn().execute(
+                "INSERT INTO semantic_meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+
+def _reopen_embed_queue() -> None:
+    """Re-open the backfill cycle after vectors are dropped IN PLACE.
+
+    ``missing_embedding_segments`` stops walking once a full cycle found
+    nothing and no new ids arrived (that is what keeps a healthy archive
+    free). A bulk ``DELETE FROM transcript_embeddings`` breaks that
+    assumption on rows whose ids already existed - re-transcribed videos and
+    the lang-migration rewrite both drop vectors that way - so every such
+    site must reset the cycle or those segments are never re-embedded and
+    semantic search quietly serves stale gaps.
+    """
+    try:
+        _meta_set(_EMBED_CYCLE_MAX_KEY, "0")
+        _meta_set(_EMBED_CURSOR_KEY, "0")
+    except Exception:  # noqa: BLE001 - reopening must never fail a write path
+        pass
+
+
 def missing_embedding_segments(limit: int = 0) -> list[sqlite3.Row]:
-    """Transcript rows without a stored vector (backfill work queue)."""
+    """Transcript rows without a stored vector, read FORWARD from a cursor.
+
+    Returns [] the moment a full cycle is complete and nothing new has been
+    ingested, so a healthy archive costs one MAX(id) lookup per pass instead
+    of a full scan.
+    """
+    try:
+        top_row = query("SELECT MAX(id) AS mx FROM transcripts")
+        top = int((top_row[0]["mx"] or 0)) if top_row else 0
+    except sqlite3.Error:
+        top = 0
+    try:
+        from services import archive_embed  # lazy: no import cycle
+
+        fingerprint = archive_embed.embed_fingerprint() or ""
+    except Exception:  # noqa: BLE001 - a missing fingerprint must not stop the queue
+        fingerprint = ""
+
+    cycle_fp = _meta_get(_EMBED_CYCLE_FP_KEY) or ""
+    if fingerprint and cycle_fp and fingerprint != cycle_fp:
+        # The model changed: every stored vector is stale, so the whole corpus
+        # is the queue again. Cheap (two writes) and happens once per swap.
+        _meta_set(_EMBED_CURSOR_KEY, "0")
+        _meta_set(_EMBED_CYCLE_MAX_KEY, "0")
+        _meta_set(_EMBED_CYCLE_FP_KEY, fingerprint)
+        cycle_fp = fingerprint
+
+    cycle_max = int(_meta_get(_EMBED_CYCLE_MAX_KEY) or 0)
+    cursor = int(_meta_get(_EMBED_CURSOR_KEY) or 0)
+    if cursor <= 0 and top <= cycle_max:
+        return []  # a full walk found nothing and nothing new was ingested
+    start = cursor
+
     sql = (
         "SELECT t.id AS transcript_id, t.text AS text FROM transcripts t "
-        "LEFT JOIN transcript_embeddings e ON e.transcript_id = t.id "
-        "WHERE e.vec IS NULL"
+        "WHERE t.id > ? AND NOT EXISTS ("
+        "  SELECT 1 FROM transcript_embeddings e WHERE e.transcript_id = t.id) "
+        "ORDER BY t.id"
     )
-    if limit:
-        sql += f" LIMIT {int(limit)}"
-    return query(sql)
+    sql += f" LIMIT {int(limit)}" if limit else ""
+    rows = query(sql, (start,))
+    if rows:
+        _meta_set(_EMBED_CURSOR_KEY, str(int(rows[-1]["transcript_id"])))
+        if not cycle_fp and fingerprint:
+            _meta_set(_EMBED_CYCLE_FP_KEY, fingerprint)
+        return rows
+    # End of the range: the cycle is complete as of this MAX(id).
+    _meta_set(_EMBED_CURSOR_KEY, "0")
+    _meta_set(_EMBED_CYCLE_MAX_KEY, str(top))
+    if fingerprint:
+        _meta_set(_EMBED_CYCLE_FP_KEY, fingerprint)
+    return []
 
 
 _EMBED_BACKFILL_CAP = 50_000  # segments embedded inline per semantic query

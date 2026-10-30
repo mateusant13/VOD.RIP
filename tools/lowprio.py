@@ -10,6 +10,9 @@ the child AND every process it spawns:
      box has), so a thread-pool explosion cannot spread over every core.
   3. A governor: when the machine's own idle time drops below a floor for a
      few seconds, the child tree is SUSPENDED until the desktop breathes again.
+  4. A DISK budget: the run refuses to start when the drive it writes to is
+     nearly full, and is suspended/killed if it eats past the watch floor. A
+     benchmark that fills the system drive is not a benchmark, it is damage.
 
 Thread-pool env caps are set too (OMP/MKL/NUMEXPR/TOKENIZERS), because most
 benchmark lag is one library defaulting to `nproc` workers.
@@ -28,6 +31,7 @@ import argparse
 import os
 import shutil
 import sys
+import tempfile
 import time
 
 import psutil
@@ -69,6 +73,18 @@ def main(argv: list[str] | None = None) -> int:
         help="system idle %% that must stay available; below it the child is paused (default 45)",
     )
     ap.add_argument("--no-idle-class", action="store_true", help="use BELOW_NORMAL instead of IDLE")
+    ap.add_argument(
+        "--min-free-gb",
+        type=float,
+        default=20.0,
+        help="refuse to start below this much free space on the target drive (default 20)",
+    )
+    ap.add_argument(
+        "--watch-gb",
+        type=float,
+        default=12.0,
+        help="pause the child when free space drops below this (default 12)",
+    )
     ap.add_argument("command", nargs=argparse.REMAINDER, help="-- <command> [args...]")
     args = ap.parse_args(argv)
 
@@ -77,6 +93,26 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("no command given (use: -- <command> [args...])")
 
     cores = pick_cores(max(1, min(args.cores, psutil.cpu_count(logical=True) or 1)))
+    # Where the work will write: the cwd's drive plus the temp drive (models,
+    # caches and scratch files default there even when the cwd looks roomy).
+    drives = {}
+    for target in {os.getcwd(), tempfile.gettempdir()}:
+        drive = os.path.splitdrive(os.path.abspath(target))[0] or os.path.abspath(target)[:1]
+        try:
+            drives[drive] = shutil.disk_usage(target)
+        except OSError:
+            pass
+    for drive, usage in drives.items():
+        free_gb = usage.free / 1e9
+        print(f"[lowprio] disk {drive} free {free_gb:.1f} GB", flush=True)
+        if free_gb < args.min_free_gb:
+            print(
+                f"[lowprio] REFUSING: {drive} has {free_gb:.1f} GB free, below the "
+                f"--min-free-gb {args.min_free_gb:.0f} GB floor. Clean up first.",
+                file=sys.stderr,
+            )
+            return 2
+
     env = os.environ.copy()
     env.update(
         {
@@ -110,6 +146,20 @@ def main(argv: list[str] | None = None) -> int:
                 apply_limits(proc, cores, idle=not args.no_idle_class)
             except psutil.Error:
                 break  # child (or its tree) already gone
+            starved_disk = [
+                (d, shutil.disk_usage(d if d else ".").free / 1e9)
+                for d in drives
+                if shutil.disk_usage(d if d else ".").free / 1e9 < args.watch_gb
+            ]
+            if starved_disk:
+                detail = ", ".join(f"{d} {free:.1f} GB" for d, free in starved_disk)
+                try:
+                    proc.suspend()
+                    suspended = True
+                except psutil.Error:
+                    pass
+                print(f"[lowprio] DISK FLOOR hit ({detail}) — child paused; free space or stop it", flush=True)
+                break
             if idle < args.min_free_cpu:
                 low_since = low_since or time.time()
                 if not suspended and time.time() - low_since > 3:

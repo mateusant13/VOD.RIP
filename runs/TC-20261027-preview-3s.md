@@ -6619,3 +6619,54 @@ live#1 trace, quiet box: +21ms POST preview/live | +39ms 200 | +52ms GET master
 * A first-ever URL still has no prefix on disk until the warm path has run once for it;
   the 360 rung is now stored when it does, which is what turned 4 215-5 298 ms into
   1 024-1 371 ms on the same URL once prefetched.
+
+## §90. The box, not the preview: a duplicate server + a 3.2 M-segment backfill
+
+Every red arm in §88/§89 came from the HOST, and the cause was ours, twice.
+
+### §90.1 Two servers, both embedding
+
+`py-spy dump` on both `backend/run.py` processes: the only ACTIVE thread in each
+was `embed-backfill` → `missing_embedding_segments` → `query(archive_db.py)`,
+and it sampled there for 5 of 5 dumps. Measured on the real archive
+(`H:/VOD.RIP-data/archive.db`, 11.3 GB):
+
+```
+transcripts            5 207 085
+embeddings stored      1 961 817
+MISSING segments       3 245 268        (COUNT over NOT EXISTS = 3 210 ms)
+old queue, LIMIT 4000   2 400 ms/pass   <- walks from id 1, every pass, every boot
+```
+
+25 000 batches of ONNX inference per full pass, in TWO processes: 3.2 cores +
+0.9 cores of sustained background work. That is the stutter, and it is also why
+gate runs measured `startup 43 973 ms` and `vod +7505 ms session 200`.
+
+### §90.2 Four fixes
+
+* `missing_embedding_segments` walks FORWARD from a cursor kept in
+  `semantic_meta`, and a completed cycle returns `[]` after one `MAX(id)`
+  lookup. Same query, same rows: `2 400 ms` → `0 ms` when the cycle is done.
+* `_reopen_embed_queue()` at both in-place vector drop sites (the lang
+  migration and `set_transcript_lang`): those delete vectors on ids that
+  already exist, so the completed-cycle gate would otherwise never see them and
+  semantic search would silently keep the gap.
+* `backfill_missing` paces itself: 150 ms between 128-segment batches
+  (`VODRIP_EMBED_BACKFILL_PACE_MS`) and a 20 s pass ceiling
+  (`VODRIP_EMBED_BACKFILL_BUDGET_S`), so a 3.2 M backlog is a trickle instead
+  of a wall of CPU.
+* A cross-process lock (`<db>.embed-backfill.lock`, 15 min staleness steal):
+  one backfiller per archive no matter how many servers the tree starts.
+
+### §90.3 Measured after
+
+```
+killed the duplicate `run.py` (no listening port, still burning 0.9-1.7 cores)
+host 97% CPU / 15 busy cores  ->  26% CPU / 4 busy cores
+
+gate, same tree, no other change:
+  startup 321 / live#1 1379 / live#2 314 / live:hover 512 / vod 515   failed 0
+  startup 186 / live#1  798 / live#2 183 / live#3 297 / live:hover 513 / vod 1172   failed 0
+```
+
+Both runs green with 12-16 of 20 cores busy from the owner's own apps.

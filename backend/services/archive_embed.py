@@ -34,6 +34,7 @@ from __future__ import annotations
 import functools
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -45,6 +46,25 @@ _QUERY_PREFIX = "query: "
 _PASSAGE_PREFIX = "passage: "
 _BATCH = 128
 _MAX_TOKENS = 512
+# Pacing for the BACKFILL pass only (never for an interactive query). The
+# owner's archive had 3 245 268 of 5 207 085 segments un-embedded on
+# 2026-10-30: 25 000 batches of ONNX inference, i.e. hours of every core,
+# restarted on each boot by each running server. Two servers did it at once
+# and the desktop stuttered continuously. The sleep costs nothing when the
+# queue is short (a hop of 150 ms per 128 segments is invisible next to the
+# inference itself) and turns a wall of CPU into a background trickle.
+_BACKFILL_PACE_S = float(os.environ.get("VODRIP_EMBED_BACKFILL_PACE_MS", "150")) / 1000.0
+# Wall-clock ceiling for ONE pass. Without it a pass keeps the GIL busy for
+# as long as the backlog lasts; with it the caller re-checks the owner's
+# activity between passes (app.py's loop already does) and a click never
+# waits behind an unbounded run.
+_BACKFILL_PASS_BUDGET_S = float(os.environ.get("VODRIP_EMBED_BACKFILL_BUDGET_S", "20"))
+# One backfiller per archive file, across PROCESSES. Measured 2026-10-30: two
+# `run.py` instances were alive in the same tree and both ran the backfill, so
+# the box paid 2x for work one process could do (py-spy: 3.2 cores + 0.9 cores
+# in the same query). The lock is exclusive-create with a staleness steal, so
+# a crashed holder never wedges the queue.
+_BACKFILL_LOCK_STALE_S = 900.0
 
 
 def _cache_inputs() -> tuple[str, str, str, str]:
@@ -275,6 +295,56 @@ def backfill_missing(
     """
     from services import archive_db  # lazy: no import cycle at module scope
 
+    lock = _acquire_backfill_lock()
+    if lock is None:
+        return 0  # another process owns the queue
+    try:
+        return _backfill_locked(archive_db, interrupt, min_missing, max_segments)
+    finally:
+        _release_backfill_lock(lock)
+
+
+def _backfill_lock_path() -> Optional[Path]:
+    try:
+        from services import archive_db
+
+        return Path(str(archive_db._db_path()) + ".embed-backfill.lock")
+    except Exception:  # noqa: BLE001 - a lock we cannot place must not stop work
+        return None
+
+
+def _acquire_backfill_lock() -> Optional[Path]:
+    path = _backfill_lock_path()
+    if path is None:
+        return None
+    try:
+        if path.exists() and time.time() - path.stat().st_mtime > _BACKFILL_LOCK_STALE_S:
+            path.unlink(missing_ok=True)  # stale holder: a dead process
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return path
+    except FileExistsError:
+        return None
+    except OSError:
+        return path  # cannot lock (permissions/AV): proceed, never wedge
+
+
+def _release_backfill_lock(path: Optional[Path]) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _backfill_locked(
+    archive_db,
+    interrupt: Optional[threading.Event],
+    min_missing: int,
+    max_segments: int,
+) -> int:
     missing = archive_db.missing_embedding_segments(limit=max_segments)
     if not missing or len(missing) < min_missing:
         return 0
@@ -283,9 +353,12 @@ def backfill_missing(
     if probe is None:
         return 0
     done = 0
+    started = time.monotonic()
     for i in range(0, len(missing), _BATCH):
         if interrupt is not None and interrupt.is_set():
             break
+        if time.monotonic() - started > _BACKFILL_PASS_BUDGET_S:
+            break  # the caller re-checks the owner's activity and resumes
         batch = missing[i : i + _BATCH]
         vecs = embed_texts([r["text"] for r in batch], _PASSAGE_PREFIX)
         if vecs is None:
@@ -297,4 +370,7 @@ def backfill_missing(
             ]
         )
         done += len(batch)
+        if _BACKFILL_PACE_S > 0:
+            # Yield the cores back to the desktop between batches.
+            time.sleep(_BACKFILL_PACE_S)
     return done
