@@ -7397,6 +7397,9 @@ def _resolve_pending_session(
     crop_end: float,
     prefer_height: int,
 ) -> None:
+    # The resolve's own duration, so a client-side `open_ms` that outruns the
+    # POST can be attributed to the resolve instead of guessed at.
+    _resolve_started = time.monotonic()
     try:
         resolved = _manager.create_session(
             url,
@@ -7418,6 +7421,16 @@ def _resolve_pending_session(
         return
     try:
         _adopt_resolved_session(shell, resolved)
+        from services.preview_timing import log_preview_timing
+
+        log_preview_timing(
+            platform=getattr(shell, "platform", "") or "",
+            surface="server",
+            event="session_resolved",
+            server_ms=(time.monotonic() - _resolve_started) * 1000.0,
+            session_id=shell.session_id,
+            detail="kind=%s" % (getattr(shell, "kind", "") or ""),
+        )
     except Exception:  # noqa: BLE001 - never leave a shell resolving forever
         logger.warning(
             "preview pending adopt failed sid=%s", shell.session_id[:8], exc_info=True

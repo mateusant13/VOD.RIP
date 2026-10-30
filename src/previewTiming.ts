@@ -84,21 +84,41 @@ export function __resetTimingBufferForTests(): void {
   _flushScheduled = false;
 }
 
+/** Coalescing window for the beacon. */
+export const TIMING_FLUSH_MS = 300;
+
+function flushTiming(): void {
+  _flushScheduled = false;
+  const batch = _pending;
+  _pending = [];
+  if (!batch.length) return;
+  void _timingLane.run(() => apiPost<{ ok: boolean; accepted?: number }>(
+    '/api/preview/timing',
+    batch.length === 1 ? batch[0] : { events: batch },
+  )).catch(() => {});
+}
+
 function emitTiming(payload: TimingPayload): void {
   _pending.push(payload);
   if (_flushScheduled) return;
   _flushScheduled = true;
-  // void: the click path never waits for the upload. A microtask so several
-  // marks in the same tick coalesce into ONE post.
-  void Promise.resolve().then(() => {
-    _flushScheduled = false;
-    const batch = _pending;
-    _pending = [];
-    if (!batch.length) return;
-    void _timingLane.run(() => apiPost<{ ok: boolean; accepted?: number }>(
-      '/api/preview/timing',
-      batch.length === 1 ? batch[0] : { events: batch },
-    )).catch(() => {});
+  // NOT a microtask. Measured 2026-10-30 with an in-flight counter on the click:
+  // the marks for ONE preview open were landing as several `preview/timing`
+  // POSTs, and at click+234 ms the browser held 7 requests to this origin of
+  // Chrome's ~6-connection budget (`settings`, two `preview/warm/vod`,
+  // `preview/timing`, the session POST, the instant clip's media). The click's
+  // own requests queue behind telemetry it does not need.
+  // A 300 ms window folds the whole open into one POST, off the click path.
+  if (typeof window === 'undefined') return;
+  window.setTimeout(() => {
+    if (_pending.length) flushTiming();
+  }, TIMING_FLUSH_MS);
+}
+
+// A closed tab must not swallow the last window.
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    if (_pending.length) flushTiming();
   });
 }
 

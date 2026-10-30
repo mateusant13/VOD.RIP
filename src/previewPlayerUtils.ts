@@ -189,12 +189,21 @@ export function warmYoutubePreview(url: string, delayMs = 0): void {
  */
 const _warmVodInflight = new Set<string>();
 const _warmVodTimers = new Map<string, number>();
+// A COMPLETED warm is not repeated. The backend coalesces inside 90 s, but the
+// request still costs a socket, and Chrome gives this origin ~6: measured
+// 2026-10-30 with an in-flight counter on a row click, two `preview/warm/vod`
+// POSTs were open at click+234 ms next to the session POST, the instant clip's
+// media and `settings`. Same 90 s window as `_warm_coalesce` on the server.
+const _warmVodDone = new Map<string, number>();
+const WARM_VOD_DONE_TTL_MS = 90_000;
 
 export function warmTwitchVodPreview(url: string, delayMs = 90): void {
   const trimmed = url.trim();
   if (!trimmed || isClipUrl(trimmed)) return;
   const platform = detectUrlPlatform(trimmed);
   if (platform !== 'twitch' && platform !== 'kick') return;
+  const doneAt = _warmVodDone.get(trimmed);
+  if (doneAt !== undefined && Date.now() - doneAt < WARM_VOD_DONE_TTL_MS) return;
   if (_warmVodInflight.has(trimmed)) return;
   const existing = _warmVodTimers.get(trimmed);
   if (existing != null) window.clearTimeout(existing);
@@ -207,6 +216,7 @@ export function warmTwitchVodPreview(url: string, delayMs = 90): void {
       url: trimmed,
       platform,
     })
+      .then(() => { _warmVodDone.set(trimmed, Date.now()); })
       .catch(() => {})
       .finally(() => { _warmVodInflight.delete(trimmed); });
   };

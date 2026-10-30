@@ -354,6 +354,8 @@ function playingAny(page, clickAt, timeout = 30000) {
 // complaint and hides that the product answered in 2.7 s. Distinguish the two.
 async function watchPreview(page, clickAt, watchMs = 10000) {
   let sawVideo = false;
+  const debugVideos = !!process.env.VODRIP_DEBUG_VIDEOS;
+  const trace = [];
   const deadline = Date.now() + watchMs;
   while (Date.now() < deadline) {
     const s = await page
@@ -362,10 +364,21 @@ async function watchPreview(page, clickAt, watchMs = 10000) {
         return {
           n: vids.length,
           playing: vids.some((v) => v.readyState >= 2 && v.paused === false && v.currentTime > 0),
+          detail: vids.map((v) => ({
+            src: (v.currentSrc || v.src || '').split('/').slice(-1)[0].slice(0, 24),
+            rs: v.readyState,
+            paused: v.paused,
+            t: Math.round(v.currentTime * 100) / 100,
+            z: getComputedStyle(v).zIndex,
+          })),
         };
       })
       .catch(() => ({ n: 0, playing: false }));
-    if (s.playing) return { ms: Date.now() - clickAt, failFastMs: null };
+    if (debugVideos) trace.push(`+${Date.now() - clickAt}ms ${JSON.stringify(s.detail)}`);
+    if (s.playing) {
+      if (debugVideos) console.log(`  watch-trace ${trace.join(' | ')}`);
+      return { ms: Date.now() - clickAt, failFastMs: null };
+    }
     if (s.n > 0) sawVideo = true;
     else if (sawVideo) return { ms: null, failFastMs: Date.now() - clickAt };
     await page.waitForTimeout(150);
@@ -907,6 +920,17 @@ try {
         const u = r.url();
         if (u.includes('/api/preview/session')) markVod(`session ${r.status()}`);
       });
+      // IN-FLIGHT COUNT: Chrome gives one origin ~6 connections. If the click's
+      // own requests (media, session POST, master) are queueing behind a boot
+      // storm, the number says so, and the fix is request pressure, not the server.
+      const inflightMap = new Map();
+      let inflight = 0;
+      let inflightPeak = 0;
+      const inflightSamples = [];
+      page.on('request', (r) => { inflight += 1; inflightPeak = Math.max(inflightPeak, inflight); inflightMap.set(r, r.url().split('/api/')[1] || r.url().slice(0, 40)); });
+      const settle = (r) => { inflight = Math.max(0, inflight - 1); inflightMap.delete(r); };
+      page.on('requestfinished', settle);
+      page.on('requestfailed', settle);
       const channelRowLocator = page.locator('[data-channel-row="true"]').nth(pickIdx);
       // A real user's pointer ENTERS the row before anything is clicked, and the
       // row's hover handler is what starts the VOD resolve (`ChannelRow`
@@ -980,6 +1004,13 @@ try {
           const clickAt = Date.now();
           const postsBefore = sessionPosts.length;
           await clickVod().catch(() => {});
+          if (process.env.VODRIP_DEBUG_VIDEOS) {
+            for (const d of [0, 150, 300, 600]) {
+              if (d) await page.waitForTimeout(150);
+              inflightSamples.push(`+${Date.now() - clickAt}ms in-flight=${inflight} peak=${inflightPeak} [${[...inflightMap.values()].slice(0, 6).join(' ; ')}]`);
+            }
+            console.log(`  inflight-trace ${inflightSamples.join(' | ')}`);
+          }
           const out = await watchPreview(page, clickAt, 12000);
           vodMs = out.ms;
           vodFailFast = out.failFastMs;

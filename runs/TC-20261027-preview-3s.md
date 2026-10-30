@@ -6982,3 +6982,34 @@ Measured after the restart: `/api/health` 10, 3, 3, 4, 3 ms over five probes, an
 after each of the following gate runs (it read 90 s before). Gate sample: 4 runs, 3 green
 (one `live#1` at 9447 ms whose server side logged `session_ready open_ms=245` — the time
 was in the renderer, not the API), cpu 57-67 % of 20.
+
+## §97. The click was queueing behind telemetry and duplicate warms (~6 connections per origin)
+
+An in-flight counter on the click (added to the gate's vod arm, `VODRIP_DEBUG_VIDEOS=1`)
+showed the browser holding **7 requests to the API origin at click+234 ms**, of which the
+click itself needed two:
+
+```
++234ms in-flight=7 [settings ; preview/warm/vod ; preview/timing ; preview/session ;
+                    previews/<clip>/media ; preview/warm/vod]
+```
+
+Chrome allows ~6 connections per origin, so the session POST and the instant clip were
+waiting behind requests the click does not need. Two of those were self-inflicted:
+
+1. `preview/timing` — the beacon flushed on a MICROTASK, so every mark chain (each one
+   after an `await`) became its own POST: a single preview open sent several.
+2. `preview/warm/vod` — the client deduped IN-FLIGHT warms but not COMPLETED ones, so the
+   hover warm and the click's own warm for the same URL both went out.
+
+Fixes: `emitTiming` buffers for `TIMING_FLUSH_MS = 300` (one POST per open, off the click
+path, `pagehide` flushes the tail), and `warmTwitchVodPreview` remembers completed warms for
+90 s — the same window as the backend's `_warm_coalesce`.
+
+Measured after: the trace reads `in-flight=2 [preview/session ; previews/<clip>/media]` at
+click+225 ms, and the vod arm sits at **759-907 ms** across three consecutive clicks on the
+same row (was 533-5888 ms).
+
+GATE, and this is the part that matters: **4 consecutive runs, 6/6 arms each, 0 failed —
+at textcpu=93 %, 96 %, 97 %, 98 % of 20 (19-20 cores busy)**. The same gate on the same box
+was failing 1-2 arms per run at 57-75 % busy before this section.
