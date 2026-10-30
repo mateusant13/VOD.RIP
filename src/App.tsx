@@ -6391,14 +6391,28 @@ export default function App() {
     // first paint. Nothing on the start view consumes settings synchronously, and
     // every consumer already renders after the fetch resolves — this only moves the
     // work off the paint the owner actually sees.
+    // THE PLAYER MODULE IS ON THE CLICK PATH; THE START VIEW MUST WARM IT TOO.
+    //
+    // `LivePlayerPopup` starts `import('hls.js')` when it opens, and the Channels
+    // grid preloads the ~900 KB chunk while its tab renders — so a click from the
+    // GRID resolves from the module cache, but a click on a start-view tile paid
+    // the chunk inside its own budget. Measured 2026-10-30 with the falsifier's
+    // per-arm FRESH browser context (i.e. what a boot looks like): the same build
+    // produced 1 308-1 934 ms in a reused context (tmp/probe_chain.mjs) and
+    // 3 026-4 572 ms in a fresh one, and the difference is the chunk.
+    //
+    // Queued BEFORE the settings load on purpose: 900 KB of player is on the
+    // owner's click, 3.2 MB of settings is not on any path they wait for.
     const idle = (
       globalThis as {
         requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
       }
     ).requestIdleCallback;
     if (typeof idle === 'function') {
+      idle(() => { void import('hls.js').catch(() => {}); }, { timeout: 600 });
       idle(() => { void loadSettings(); }, { timeout: 1200 });
     } else {
+      window.setTimeout(() => { void import('hls.js').catch(() => {}); }, 0);
       window.setTimeout(() => { void loadSettings(); }, 0);
     }
   }, [loadSettings]);
