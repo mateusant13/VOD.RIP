@@ -6943,6 +6943,48 @@ export default function App() {
     return out;
   }, [savedChannels, channelLiveStatuses]);
 
+  // WARM THE STRIP AT RENDER, NOT ON HOVER (2026-10-30).
+  //
+  // The owner's requirement is that a livestream preview plays in under 3 s from
+  // the FIRST click, and the measurement says the first click is the expensive
+  // one: `live#1` on a tile nobody hovered ran 814-3 450 ms, while `live:hover`
+  // (350 ms of pointer over the tile, which fires `warmLiveTile`) ran 223-522 ms.
+  // The difference is not the click - it is that the hover created the session
+  // before it. A cold create pays the upstream resolve plus the master and rung
+  // fetch; a session that already exists answers in ~10 ms.
+  //
+  // So the tiles the strip is DISPLAYING are warmed as soon as they are on
+  // screen: the user cannot click a tile that is not painted, which makes this
+  // the exact population worth spending a create on, and it is bounded (the
+  // strip shows at most a handful). The warms are staggered 250 ms apart and
+  // stop as soon as a popup owns the URL (`warmLiveTile` already refuses those
+  // and de-dupes in flight), because six concurrent creates at boot are what
+  // starved the startup fetch in the first place.
+  useEffect(() => {
+    if (tab === 'channels') return;
+    const entries = liveNowChannels.flatMap((c) => c.entries as unknown as ChannelLiveStatus['live']);
+    if (!entries.length) return;
+    let cancelled = false;
+    const timers: number[] = [];
+    entries.forEach((entry, i) => {
+      if (!entry?.url) return;
+      // 400 ms of head-room before the first warm, then one every 250 ms.
+      // The cold create is expensive on the SERVER side too, and six of them
+      // starting on the same tick as the strip's own live-status fetch pushed
+      // the startup arm from 235 ms to 3 574 ms (measured 2026-10-30 on this
+      // build). A human takes far longer than 1.2 s to move the pointer onto a
+      // tile, so the wait costs the click nothing and keeps the boot budget.
+      timers.push(window.setTimeout(() => {
+        if (cancelled) return;
+        void warmLiveTile(entry);
+      }, 400 + 250 * i));
+    });
+    return () => {
+      cancelled = true;
+      for (const t of timers) window.clearTimeout(t);
+    };
+  }, [liveNowChannels, tab, warmLiveTile]);
+
 
   // Warm the strip's first tile the moment it paints.
   //

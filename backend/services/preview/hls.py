@@ -201,6 +201,12 @@ _UPSTREAM_SEGMENT_DEADLINE_SEC = 12.0  # segment/key/init fetches (proxy_segment
 # for a response nobody would read. Four seconds is comfortably above a healthy
 # playlist TTFB (172–406 ms measured on this host) and far below the stall.
 _UPSTREAM_PLAYLIST_TTFB_SEC = 4.0
+# The delay before a second identical playlist GET rides a fresh connection.
+# Measured media-playlist TTFB on this box: 63 ms median, 1 770 ms at the tail.
+# 700 ms is an order of magnitude above the healthy path (so a normal fetch is
+# never duplicated) and well inside the 3 s budget (so the hedge can still win
+# the race and be READ before the deadline).
+_PLAYLIST_HEDGE_SEC = 0.7
 
 # Segments/keys/init get a larger header budget than playlists: a healthy CDN
 # answers headers in <1 s, but a 7 MB YouTube fragment on a busy edge is not the
@@ -218,7 +224,7 @@ class UpstreamTtfbTimeout(RuntimeError):
     """
 
 
-def _open_with_ttfb(open_fn, ttfb_sec: float, url_label: str):
+def _open_with_ttfb(open_fn, ttfb_sec: float, url_label: str, hedge_sec: Optional[float] = None):
     """Open an upstream response but never wait past ``ttfb_sec`` for headers.
 
     The request call itself blocks until headers arrive, and neither libcurl's
@@ -230,25 +236,58 @@ def _open_with_ttfb(open_fn, ttfb_sec: float, url_label: str):
     On expiry the abandoned request is reaped in another daemon thread: joined
     once (bounded), and its response closed as soon as it lands, so a late CDN
     answer cannot leak a socket or resurrect this request.
+
+    HEDGED REQUESTS (``hedge_sec``). A bound only limits the DAMAGE a stall can
+    do; it does not remove the stall. Measured on this box (2026-10-30, box at
+    60% CPU): one live click spent 1 770 ms inside a single media-playlist fetch
+    and 941 ms inside the next, against a 63 ms median for the same request -
+    the tail is a stalled CONNECTION, and no timeout turns a stalled connection
+    into a fast one. So when the first attempt has not produced headers after
+    ``hedge_sec``, a SECOND identical GET is started on a fresh connection and
+    the first one to answer wins; the loser is closed as soon as it lands. The
+    request is idempotent (a playlist GET), and the extra cost is paid only on
+    the slow path, in bytes that were going to be discarded anyway.
+
+    ``hedge_sec=None`` (the default, and every pre-existing caller) keeps the
+    old single-attempt behaviour exactly.
     """
     box: dict = {}
+    done = threading.Event()
+    lock = threading.Lock()
+    losers: list = []
 
     def _open() -> None:
         try:
-            box["resp"] = open_fn()
+            resp = open_fn()
         except BaseException as exc:  # noqa: BLE001 - re-raised on the caller side
-            box["error"] = exc
+            with lock:
+                if not done.is_set():
+                    box["error"] = exc
+                    done.set()
+            return
+        with lock:
+            if done.is_set():
+                # Another attempt won the race: this response must not leak.
+                losers.append(resp)
+                return
+            box["resp"] = resp
+            done.set()
 
     worker = threading.Thread(target=_open, name="upstream-ttfb", daemon=True)
     worker.start()
-    worker.join(timeout=ttfb_sec)
-    if worker.is_alive():
+    started = time.monotonic()
+    hedged = False
+    if hedge_sec is not None and not done.wait(hedge_sec):
+        hedged = True
+        threading.Thread(target=_open, name="upstream-ttfb-hedge", daemon=True).start()
+    remaining = ttfb_sec - (time.monotonic() - started)
+    if not done.wait(max(0.0, remaining)):
         def _reap() -> None:
-            worker.join(timeout=_UPSTREAM_READ_TIMEOUT_SEC * 2)
+            done.wait(_UPSTREAM_READ_TIMEOUT_SEC * 2)
             late = box.get("resp")
-            if late is not None:
+            for r in ([late] if late is not None else []) + losers:
                 try:
-                    late.close()
+                    r.close()
                 except Exception:  # noqa: BLE001 - closing a stalled stream
                     pass
 
@@ -258,7 +297,17 @@ def _open_with_ttfb(open_fn, ttfb_sec: float, url_label: str):
         raise UpstreamTtfbTimeout(
             f"Upstream sent no response headers within {ttfb_sec:.1f}s for {url_label}"
         )
-    if "error" in box:
+    if losers:
+        # Close the hedged loser in the background: it may still be opening.
+        def _close_losers() -> None:
+            for r in losers:
+                try:
+                    r.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        threading.Thread(target=_close_losers, name="upstream-hedge-close", daemon=True).start()
+    if "error" in box and done.is_set() and box.get("resp") is None:
         raise box["error"]
     return box.get("resp")
 
@@ -494,7 +543,16 @@ def _http_get_bytes(
         _UPSTREAM_PLAYLIST_TTFB_SEC if is_playlist else _UPSTREAM_SEGMENT_TTFB_SEC
     )
     _open_t0 = time.monotonic()
-    resp = _open_with_ttfb(_do_get, _ttfb_budget, url[:80])
+    # A playlist is a few KB and is on EVERY click's critical path, so it is the
+    # one fetch worth hedging (see _open_with_ttfb). Segments are megabytes:
+    # duplicating one would trade bandwidth for a tail that the TTFB bound
+    # already caps.
+    resp = _open_with_ttfb(
+        _do_get,
+        _ttfb_budget,
+        url[:80],
+        hedge_sec=_PLAYLIST_HEDGE_SEC if is_playlist else None,
+    )
     if timing is not None:
         timing["ttfb_ms"] = (time.monotonic() - _open_t0) * 1000.0
 

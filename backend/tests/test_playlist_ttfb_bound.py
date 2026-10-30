@@ -45,6 +45,50 @@ def test_a_slow_open_raises_instead_of_waiting():
         release.set()
 
 
+def test_a_stalled_first_attempt_is_hedged_and_the_second_one_wins():
+    """A stall is capped by the timeout; only a hedge makes the click FAST.
+
+    Measured 2026-10-30: one live click spent 1 770 ms inside a single
+    media-playlist fetch (63 ms median for the same request). The bound turns a
+    4 s stall into a retry; the hedge turns it into a parallel bet, so the
+    healthy connection's answer is what the player gets. Both attempts are
+    opened, the fast one is returned, and the stalled one never becomes the
+    caller's response.
+    """
+    release = threading.Event()
+    marker = object()
+    calls: list[int] = []
+    guard = threading.Lock()
+
+    def _open():
+        with guard:
+            calls.append(1)
+            attempt = len(calls)
+        if attempt == 1:
+            release.wait(5)          # the stalled connection
+        return marker                # the healthy one
+
+    try:
+        got = H._open_with_ttfb(_open, 2.0, "hedged.example/x.m3u8", hedge_sec=0.1)
+    finally:
+        release.set()
+    assert got is marker, "the fast attempt must be the one returned"
+    assert len(calls) == 2, f"exactly one hedge must be opened, got {len(calls)} attempts"
+
+
+def test_a_hedge_does_not_change_the_single_attempt_default():
+    """`hedge_sec=None` keeps the old behaviour: one call, no duplicate GET."""
+    calls: list[int] = []
+    marker = object()
+
+    def _open():
+        calls.append(1)
+        return marker
+
+    assert H._open_with_ttfb(_open, 0.5, "u") is marker
+    assert len(calls) == 1
+
+
 def test_a_late_response_is_reaped_not_leaked():
     """The abandoned request must be closed when it finally lands."""
     started = threading.Event()
