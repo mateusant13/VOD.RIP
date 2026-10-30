@@ -43,12 +43,26 @@ _MAX_DOMAIN_LEN = 253
 _MAX_PATH_LEN = 4096
 
 # Per-platform keep-lists — the ONLY cookie names the bridge accepts/stores.
-# kick.com: auth_token (+ g_session keeps the Kick session alive).
-# youtube.com: the SID family the innertube client needs (plus the
-# visitor-id cookie yt-dlp falls back to when the account is logged out).
+#
+# kick.com: the names the site ACTUALLY sets. Measured 2026-10-30 over CDP
+#   against the owner's live profile (Storage.getCookies, names only): the
+#   browser holds `kick_session`, `kick_session_id` and `session_token` — it
+#   holds NO `auth_token` and NO `g_session`. Those two names are the 2024
+#   spelling and are kept only so an import from an old jar still lands; on
+#   their own they made the bridge store ZERO Kick cookies while the owner was
+#   logged in, which is why Kick downloads ran anonymous (no sub-only, no
+#   age-gated) with `kick: {count: 0}` in /api/session/cookies/status.
+#   Deliberately NOT included: `cf_clearance` (Cloudflare clears it on a UA/IP
+#   mismatch, so replaying it in a yt-dlp jar turns a 200 into a 403).
+# youtube.com: the SID family the innertube client needs, plus the
+#   visitor-id cookie yt-dlp falls back to, plus PREF (region/hl and the
+#   consent bit — without it the consent wall replays on every request).
 # twitch.tv: auth-token (session token) + sp (device id, needed for GQL requests).
 KEEP_LISTS: dict[str, frozenset[str]] = {
-    "kick": frozenset({"auth_token", "g_session"}),
+    "kick": frozenset({
+        "kick_session", "kick_session_id", "session_token",
+        "auth_token", "g_session",
+    }),
     "youtube": frozenset({
         "SID", "__Secure-1PAPISID", "__Secure-3PAPISID", "APISID", "SAPISID",
         "HSID", "SSID", "__Secure-1PSID", "__Secure-3PSID", "VISITOR_INFO1_LIVE",
@@ -62,6 +76,7 @@ KEEP_LISTS: dict[str, frozenset[str]] = {
         # answers that with a bot gate and a 360p-only ladder.
         "__Secure-1PSIDTS", "__Secure-3PSIDTS",
         "__Secure-1PSIDCC", "__Secure-3PSIDCC", "SIDCC", "LOGIN_INFO",
+        "PREF",
     }),
     "twitch": frozenset({"auth-token", "sp"}),
 }

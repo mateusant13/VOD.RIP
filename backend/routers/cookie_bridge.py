@@ -399,7 +399,21 @@ def _materialize_ext_src() -> Path:
                     target.mkdir(parents=True, exist_ok=True)
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(name))
+                payload = zf.read(name)
+                # NEVER truncate-write a file a loaded extension is serving:
+                # a browser fetching background.js mid-write reads a partial
+                # script and the SW registration dies with "Service worker
+                # registration failed. Status code: 10" (kErrorNetwork).
+                # Identical bytes are left alone; changed bytes land through
+                # a temp file + os.replace, which is atomic on NTFS.
+                try:
+                    if target.read_bytes() == payload:
+                        continue
+                except OSError:
+                    pass
+                tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+                tmp.write_bytes(payload)
+                os.replace(tmp, target)
         _bundle_bg_if_module(src)
         return src
     except (OSError, KeyError, zipfile.BadZipFile):
@@ -436,81 +450,23 @@ def _firefox_ext_src(src: Path) -> Path:
     return dest
 
 
-_UPDATE_BADGE_FIX_OLD = re.compile(
-    r"const updateBadgeCounter = async \(\) => \{\n"
-    r"[^}]*?const \[tab\] = await chrome\.tabs\.query[\s\S]*?\n\};"
-)
-_UPDATE_BADGE_FIX_NEW = """const updateBadgeCounter = async () => {
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab) {
-      return;
-    }
-    const { id: tabId, url: urlString } = tab;
-    if (!urlString) {
-      chrome.action.setBadgeText({ tabId, text: '' });
-      return;
-    }
-    const url = new URL(urlString);
-    const cookies = await getAllCookies({
-      url: url.href,
-      partitionKey: { topLevelSite: url.origin },
-    });
-    chrome.action.setBadgeText({ tabId, text: cookies.length.toFixed() });
-  } catch {
-    // tab may have closed between query and badge write — ignore
-  }
-};"""
+def _write_atomic(path: Path, data: bytes) -> None:
+    """Replace *path* without ever exposing a partial file.
 
-_GUARD_PATCH_OLD = re.compile(r"\nconst updateBadgeCounter = async \(\) => \{\n")
-_GUARD_PATCH_NEW = """
-
-// Defensive: never surface an uncaught error in the SW console. Every known
-// failure mode has its own try/catch; this is the last net for browser
-// quirks and extension-API throws (degrades to a yellow warning instead of
-// the red "background.js:0" unhandled error).
-self.addEventListener('unhandledrejection', (e) => {
-  e.preventDefault();
-  console.warn('[vodrip] unhandled rejection (non-fatal):', e.reason);
-});
-self.addEventListener('error', (e) => {
-  e.preventDefault();
-  console.warn('[vodrip] uncaught error (non-fatal):', e.error || e.message);
-});
-
-const updateBadgeCounter = async () => {
-"""
-
-_NOTIF_CALLBACK_OLD = re.compile(
-    r"chrome\.notifications\.create\('updated', \{\n[\s\S]*?\n    \}\);"
-)
-_NOTIF_CALLBACK_NEW = """    chrome.notifications.create('updated', {
-      type: 'basic',
-      title: 'VOD RIP Get Cookies',
-      message: `Updated from ${previousVersion} to ${currentVersion}`,
-      iconUrl: '/images/icon128.png',
-    }, () => { /* consume chrome.runtime.lastError (icon missing on some builds) */ });"""
-
-_ONMESSAGE_FIX_OLD = re.compile(
-    r"chrome\.runtime\.onMessage\.addListener\(async \(message, sender, sendResponse\) => \{\n"
-    r"[\s\S]*?\n\}\);"
-)
-_ONMESSAGE_FIX_NEW = """chrome.runtime.onMessage.addListener(async (message, sender, sendResponse) => {
-  const { type, target, data } = message || {};
-  if (target !== 'background') return;
-  if (type === 'save') {
-    const { text, name, format, saveAs } = data || {};
-    try {
-      await saveToFile(text, name, format, saveAs);
-      sendResponse('done');
-    } catch (err) {
-      console.warn('[vodrip] save failed:', err);
-      sendResponse('error');
-    }
-    return true;
-  }
-  return true;
-});"""
+    A loaded unpacked extension is served straight off disk, so a truncate +
+    write of background.js makes a browser that fetches it mid-write read a
+    partial script — the service worker registration then fails with
+    "Service worker registration failed. Status code: 10". Temp file +
+    os.replace is atomic on NTFS (same volume, one directory).
+    """
+    try:
+        if path.read_bytes() == data:
+            return
+    except OSError:
+        pass
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
 
 
 def _bundle_bg_if_module(src: Path) -> None:
@@ -522,39 +478,48 @@ def _bundle_bg_if_module(src: Path) -> None:
     background.js (no imports, no "type": "module") removes module loading
     from registration entirely. Idempotent: skips once the manifest is
     adjusted.
+
+    The trigger is `"type": "module"`, NOT the file extension. This shipped
+    with `"service_worker": "background.js"` + `"type": "module"`, and the
+    old `sw.endswith(".mjs")` test skipped it — so the packed extension kept a
+    module SW and Chrome 151+ answered exactly that registration failure on
+    the owner's machine while the unpacked tree (Chromium 153) loaded fine.
     """
     try:
         manifest_path = src / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         bg = manifest.get("background") or {}
         sw = bg.get("service_worker") or ""
-        if not sw.endswith(".mjs") or bg.get("type") != "module":
+        if not sw or bg.get("type") != "module":
             return
         esbuild = Path(__file__).resolve().parents[2] / "node_modules" / "esbuild" / "bin" / "esbuild"
         if not esbuild.exists():
             return
         bg_src_path = src / sw
-        text = bg_src_path.read_text(encoding="utf-8")
-        # Extension badge race: chrome.action.setBadgeText({tabId}) rejects with
-        # "No tab with id: N" (unhandled promise) when the tab closes between
-        # tabs.query and the badge write — the catch in the original code then
-        # re-set the badge and re-threw. Wrap the whole counter in one catch.
-        text = _UPDATE_BADGE_FIX_OLD.sub(_UPDATE_BADGE_FIX_NEW, text, count=1)
-        # SW console hygiene: catch-all guard, notifications lastError consumer,
-        # and a try/catch around the save handler (all async listeners).
-        text = _GUARD_PATCH_OLD.sub(_GUARD_PATCH_NEW, text, count=1)
-        text = _NOTIF_CALLBACK_OLD.sub(_NOTIF_CALLBACK_NEW, text, count=1)
-        text = _ONMESSAGE_FIX_OLD.sub(_ONMESSAGE_FIX_NEW, text, count=1)
-        bg_src_path.write_text(text, encoding="utf-8")
-        out = src / (sw[:-4] + ".js")
+        # The four source patches that used to run here (badge race, SW guard,
+        # notifications lastError, onMessage reply) are GONE: the vendored
+        # source already carries every one of them, and re-applying them
+        # mangled the script. Measured 2026-10-30: the notification patch took
+        # the already-patched block and produced
+        #   X [ERROR] Unexpected ")"   background.js:215:1
+        # which is exactly the "background.js failed to parse" that shows up in
+        # chrome://extensions next to the registration error. Only the bundle
+        # remains, and it must build or this raises.
+        # The bundle must not be written onto the file esbuild is reading, and
+        # it must not collide with the module source name when that is already
+        # `background.js` (this extension's case).
+        out = src / ("background.bundle.js" if sw.endswith(".js") else sw[:-4] + ".js")
         subprocess.run(
             ["node", str(esbuild), str(bg_src_path), "--bundle", "--format=iife", f"--outfile={out}"],
             check=True, capture_output=True, timeout=60,
         )
         manifest["background"]["service_worker"] = out.name
         manifest["background"].pop("type", None)
-        manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        _write_atomic(manifest_path, json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8"))
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
+        # Never silent: a failed rebundle leaves a module SW behind, which is
+        # the very failure this function exists to prevent.
+        logger.warning("extension rebundle skipped (%s): %s", src, exc)
         return
 
 
@@ -1197,6 +1162,21 @@ def _youtube_authenticated() -> bool:
         return bool(youtube_session_configured())
     except Exception:
         return False
+
+
+@router.get("/api/session/cookies/keep")
+async def session_cookies_keep(request: Request):
+    """The cookie names the bridge accepts, per platform — the ONE source.
+
+    The extension used to carry a hand-maintained mirror of KEEP_LISTS and the
+    two drifted: the mirror still asked for Kick's 2024 spelling
+    (`auth_token`/`g_session`) while the live site writes `kick_session` /
+    `kick_session_id` / `session_token`, so the extension filtered away every
+    Kick cookie and the bridge stored zero while the owner was logged in.
+    The mirror stays only as an offline fallback; this endpoint is the truth.
+    """
+    _require_loopback(request)
+    return {platform: sorted(names) for platform, names in cookie_store.KEEP_LISTS.items()}
 
 
 @router.get("/api/session/cookies/status")
