@@ -728,8 +728,22 @@ def test_the_keepwarm_age_is_a_value_not_a_formula(monkeypatch):
     )
 
 
-def test_the_keeper_ignores_sessions_nobody_is_watching(monkeypatch):
-    """An abandoned tab must not be kept warm forever: `last_access` is the bound."""
+def test_the_keeper_stops_warming_an_abandoned_session(monkeypatch):
+    """An abandoned tab must not be kept warm forever.
+
+    CONTRACT CHANGED 2026-10-30 (§79). The bound is no longer `last_access` at the
+    90 s watched window: a live TILE that nobody has clicked yet has never
+    `last_access`-ed at all, and that is exactly the population whose first click
+    paid the 2 827 ms master fetch. The keeper now also warms tile sessions, so
+    the bound that matters is LIVE_KEEPWARM_TILE_MAX_IDLE_SEC — past it the popup
+    is gone and the session is only waiting for the reaper. What must NOT happen
+    (and is pinned here) is a refresh of a session past that bound.
+
+    The cost of the widened rule is bounded twice: per pass by
+    LIVE_TILE_MASTER_REFRESH_PER_PASS, and the refresh does NOT stamp
+    `last_access` (`touch=False`), so a warmed tile never promotes itself into the
+    uncapped watched set.
+    """
     calls = {"n": 0}
 
     def fetch(session, url):
@@ -746,9 +760,9 @@ def test_the_keeper_ignores_sessions_nobody_is_watching(monkeypatch):
     cache = H._playlist_cache(sess)
     body, _stamp = cache[sess.master_url]
     cache[sess.master_url] = (body, time.time() - (H.LIVE_MASTER_KEEPWARM_AGE_SEC + 5.0))
-    sess.last_access = time.time() - (H.LIVE_KEEPWARM_IDLE_SEC + 30.0)
+    sess.last_access = time.time() - (H.LIVE_KEEPWARM_TILE_MAX_IDLE_SEC + 60.0)
 
     H._live_keepwarm_pass()
     time.sleep(0.3)
-    assert calls["n"] == 1, "the keeper refreshed a session whose player went away"
+    assert calls["n"] == 1, "the keeper refreshed a session past the abandoned bound"
 

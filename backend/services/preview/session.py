@@ -1563,6 +1563,26 @@ class PreviewManager:
                         and now - existing.last_access <= SESSION_TTL_SEC
                     ):
                         existing.touch()
+                        # THE FRESH URL WINS (review 2026-10-30). This branch
+                        # exists BECAUSE the two URLs differ — they are the same
+                        # stream signed a second time — so keeping the old
+                        # `master_url` hands the player (and the keeper) a URL
+                        # whose signature may already be expired, which is the
+                        # exact failure this dedupe was meant to prevent.
+                        if existing.master_url != url:
+                            # Already under `self._lock` (a plain Lock, NOT
+                            # reentrant): assign in place, never re-acquire.
+                            existing.master_url = url
+                            existing.entry_url = url
+                            # The cached master is keyed by URL, so a new URL is a
+                            # cold entry: warm it now instead of making the click
+                            # pay the fetch.
+                            threading.Thread(
+                                target=_prewarm_live_edge,
+                                args=(existing.session_id,),
+                                daemon=True,
+                                name=f"live-edge-{existing.session_id[:8]}",
+                            ).start()
                         logger.info(
                             "live dedupe STABLE KEY hit id=%s platform=%s key=%s"
                             " (the exact-URL scan missed; re-resolve collision)",

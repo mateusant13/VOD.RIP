@@ -6,6 +6,7 @@ import math
 import os
 import queue
 import random
+import sys
 import re
 import socket
 import secrets
@@ -57,6 +58,7 @@ from services.preview.session import (
     _write_cache,
     _youtube_refresh_and_remap,
     get_session,
+    peek_session,
 )
 from services.preview._state import _validate_proxy_url
 # Twitch CloudFront URLs handed out at preview-start can turn 403 mid-stream
@@ -754,8 +756,17 @@ _PLAYLIST_REFRESH_POOL = ThreadPoolExecutor(
 )
 
 
-def _refresh_playlist_async(session_id: str, upstream_url: str) -> None:
-    """Replace a stale cache entry in the background. Never raises."""
+def _refresh_playlist_async(
+    session_id: str, upstream_url: str, *, touch: bool = True
+) -> None:
+    """Replace a stale cache entry in the background. Never raises.
+
+    `touch=False` is for the KEEPER. `get_session` stamps `last_access`, which is
+    the app's only record of "a player is asking for this", and the keeper is not
+    a player: refreshing an un-clicked tile through `get_session` would promote
+    that tile into `live_sessions_for_keepwarm`'s uncapped set and make an
+    abandoned session cost a fetch every 40 s forever. Found by review 2026-10-30.
+    """
 
     def _run() -> None:
         # RECEIPT ON BOTH PATHS (2026-10-27, §36.3 of the run record). The stale-rung
@@ -766,7 +777,7 @@ def _refresh_playlist_async(session_id: str, upstream_url: str) -> None:
         # and a successful one looked identical from outside.
         result = "refreshed"
         try:
-            session = get_session(session_id)
+            session = get_session(session_id) if touch else peek_session(session_id)
             if not session:
                 result = "no-session"
                 return
@@ -872,8 +883,22 @@ LIVE_KEEPWARM_TICK_SEC = 5.0
 # See `_live_keepwarm_pass`: bounded so a Channels page full of live tiles cannot
 # turn the 5 s tick into an upstream storm.
 LIVE_TILE_MASTER_REFRESH_PER_PASS = 2
+# A session nobody has touched for longer than this is ABANDONED (popup closed
+# and the reaper has not got to it yet) and must never be warmed: review
+# 2026-10-30 measured the pass re-fetching a 120 s-idle session forever.
+LIVE_KEEPWARM_TILE_MAX_IDLE_SEC = 600.0
+# A COLD master (no cache entry at all) is retried no more often than this. A
+# fetch that fails writes nothing, so without a floor the 5 s tick retries a
+# dead upstream twelve times a minute per session.
+LIVE_KEEPWARM_COLD_RETRY_SEC = 30.0
+# session_id -> monotonic stamp of the last COLD attempt (never grows unbounded:
+# one entry per live session, dropped when the session is).
+_LIVE_COLD_ATTEMPTS: dict = {}
 _LIVE_KEEPER_STARTED = threading.Event()
 _LIVE_KEEPER_LOCK = threading.Lock()
+# Decided at import, not per call: the tick is a daemon that outlives any one
+# test, so "am I under pytest" must not depend on which test is running.
+_KEEPER_DISABLED = "pytest" in sys.modules or bool(os.environ.get("VODRIP_NO_LIVE_KEEPER"))
 
 
 def _url_fp(url: str) -> str:
@@ -937,37 +962,64 @@ def _live_keepwarm_pass() -> None:
     from services.preview.session import _manager  # local: avoid an import cycle
 
     now = time.time()
+    monotonic = time.monotonic()
+
+    def cold_allowed(session) -> bool:
+        """Has this session's COLD master been attempted recently?"""
+        last = _LIVE_COLD_ATTEMPTS.get(session.session_id, 0.0)
+        return monotonic - last >= LIVE_KEEPWARM_COLD_RETRY_SEC
+
+    def warm(session, master, role: str, entry, *, touch: bool) -> None:
+        if entry is None:
+            _LIVE_COLD_ATTEMPTS[session.session_id] = monotonic
+        _note_keepwarm_refresh(
+            session, role, 0.0 if entry is None else now - entry[1], master
+        )
+        _refresh_playlist_async(session.session_id, master, touch=touch)
+
+    live_ids = set()
     watched_sessions = _manager.live_sessions_for_keepwarm(LIVE_KEEPWARM_IDLE_SEC)
     for session in watched_sessions:
         master = getattr(session, "master_url", None)
         if not master:
             continue
+        live_ids.add(session.session_id)
         entry = _playlist_cache(session).get(master)
-        if entry is not None and now - entry[1] >= LIVE_MASTER_KEEPWARM_AGE_SEC:
-            _note_keepwarm_refresh(session, "master", now - entry[1], master)
-            _refresh_playlist_async(session.session_id, master)
+        # COLD IS COVERED HERE TOO (review 2026-10-30): this loop used to refresh
+        # only an entry that already existed, so a session inside its first 90 s —
+        # exactly the window a fresh create lives in, when the create's own warm
+        # may have failed or been cut — was warmed by NEITHER loop and the first
+        # click paid the full upstream fetch.
+        if entry is None:
+            if cold_allowed(session):
+                warm(session, master, "master", entry, touch=True)
+            continue
+        if now - entry[1] >= LIVE_MASTER_KEEPWARM_AGE_SEC:
+            warm(session, master, "master", entry, touch=True)
 
     budget = LIVE_TILE_MASTER_REFRESH_PER_PASS
-    watched = set(id(s) for s in watched_sessions)
     for session in _manager.live_sessions_by_touch():
         if budget <= 0:
             break
-        if id(session) in watched:
+        if session.session_id in live_ids:
             continue  # already handled above this pass
         master = getattr(session, "master_url", None)
         if not master:
             continue
+        idle = now - float(getattr(session, "last_access", 0.0) or 0.0)
+        if idle > LIVE_KEEPWARM_TILE_MAX_IDLE_SEC:
+            _LIVE_COLD_ATTEMPTS.pop(session.session_id, None)
+            continue  # abandoned: a closed popup the reaper has not reached yet
         entry = _playlist_cache(session).get(master)
-        # `entry is None` is the COLD case, and it is the one that costs the most:
-        # the cache is per process (in-memory), so every restart leaves each live
-        # tile without a master and the first click after a restart pays the full
-        # upstream fetch. Warming it here is what the boot warm could not do.
-        if entry is not None and now - entry[1] < LIVE_MASTER_KEEPWARM_AGE_SEC:
+        if entry is None:
+            if not cold_allowed(session):
+                continue
+        elif now - entry[1] < LIVE_MASTER_KEEPWARM_AGE_SEC:
             continue
-        _note_keepwarm_refresh(
-            session, "tile-master", 0.0 if entry is None else now - entry[1], master
-        )
-        _refresh_playlist_async(session.session_id, master)
+        # `touch=False`: the keeper is not a player. Stamping `last_access` here
+        # would move this tile into the watched set and then it would be re-fetched
+        # every 40 s forever, uncapped (review 2026-10-30).
+        warm(session, master, "tile-master", entry, touch=False)
         budget -= 1
         # The RUNG is deliberately NOT kept warm here. It was implemented and
         # measured on 2026-10-27 17:2x, and the measurement refuted it: the live
@@ -987,23 +1039,37 @@ def _live_keepwarm_pass() -> None:
 def _start_live_keepwarm() -> None:
     """Start the keeper thread once, lazily, on the first live master served.
 
-    Started from `proxy_master` rather than at import: a box that never opens a
-    live preview (the whole test suite, most boots) never runs the tick.
+    Started from `proxy_master` and from the first live `create`, rather than at
+    import: a box that never opens a live preview never runs the tick.
+
+    UNDER PYTEST IT DOES NOT START AT ALL (review 2026-10-30). The event is a
+    module global that outlives a test, so once any test created a live session
+    the 5 s tick kept firing inside the pytest process and could land on another
+    test's monkeypatched `_refresh_playlist_async` / `_manager._sessions`. The
+    tests call `_live_keepwarm_pass()` directly, which is what they actually mean.
     """
+    if _KEEPER_DISABLED:
+        return
     with _LIVE_KEEPER_LOCK:
         if _LIVE_KEEPER_STARTED.is_set():
             return
+
+        def _loop() -> None:
+            while True:
+                time.sleep(LIVE_KEEPWARM_TICK_SEC)
+                try:
+                    _live_keepwarm_pass()
+                except Exception as exc:  # noqa: BLE001 - a keeper must never die
+                    logger.debug("live keepwarm pass failed: %s", exc)
+
+        # The event is set only AFTER the thread is really up: setting it first
+        # meant a failed start was permanent and silent (review 2026-10-30).
+        try:
+            threading.Thread(target=_loop, daemon=True, name="live-master-keepwarm").start()
+        except Exception as exc:  # noqa: BLE001 - a keeper must never fail a create
+            logger.warning("live keepwarm thread could not start: %s", exc)
+            return
         _LIVE_KEEPER_STARTED.set()
-
-    def _loop() -> None:
-        while True:
-            time.sleep(LIVE_KEEPWARM_TICK_SEC)
-            try:
-                _live_keepwarm_pass()
-            except Exception as exc:  # noqa: BLE001 - a keeper must never die
-                logger.debug("live keepwarm pass failed: %s", exc)
-
-    threading.Thread(target=_loop, daemon=True, name="live-master-keepwarm").start()
 
 
 def _note_live_playlist_serve(
