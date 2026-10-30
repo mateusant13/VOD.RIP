@@ -44,6 +44,7 @@ const REPS = Number(process.env.VODRIP_PREVIEW_REPS || 2);
 /** The central performance gate — see hostSnapshot(). Best-effort, never gating. */
 const GATE_STATUS_SCRIPT = process.env.VODRIP_GATE_TOOL || 'I:/!manager/tools/performance-gate.py';
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const runStart = Date.now();
 const results = [];
 let armStart = runStart;
@@ -396,6 +397,40 @@ async function watchPreview(page, clickAt, watchMs = 10000) {
 // channel: 'chrome' on the very same VOD). Every other probe in this repo
 // already launches `channel: 'chrome'` for that reason.
 cpuSeed(); // baseline for the CPU reading in hostSnapshot(); see its comment
+// THE BROWSER NEEDS SOMEWHERE TO WRITE ITS PROFILE, AND A FULL TEMP VOLUME IS
+// SILENT (2026-10-30). Measured on this box: `G:\Temp` (TEMP) held 0 MB free,
+// Chromium aborted with `Failed to create cache directory ... Espaço
+// insuficiente no disco`, and five runs in a row produced NO arm table at all -
+// a caller reading only the summary counted them as green. Chromium writes
+// 50-100 MB per profile, so the harness now checks the volume it is about to
+// use and moves the browser's temp to the repo's own `tmp/` when the default is
+// too full or not writable, PRINTING which directory it chose. A measurement
+// whose environment is broken is not a measurement.
+function ensureBrowserTemp() {
+  const fsMod = fs;
+  const probe = (dir) => {
+    try {
+      fsMod.mkdirSync(dir, { recursive: true });
+      const st = fsMod.statfsSync(dir);
+      return Math.round((st.bavail * st.bsize) / 1e6);
+    } catch {
+      return -1;
+    }
+  };
+  const base = process.env.TEMP || process.env.TMP || '';
+  const freeMb = base ? probe(base) : -1;
+  if (freeMb >= 300) return base;
+  const local = path.join(REPO_ROOT, 'tmp', 'pwtemp');
+  const localFree = probe(local);
+  if (localFree < 0) return base;
+  process.env.TEMP = local;
+  process.env.TMP = local;
+  console.log(
+    `browser temp: ${base || '<unset>'} has ${freeMb < 0 ? 'no usable space' : `${freeMb} MB free`} -> using ${local} (${localFree} MB free)`,
+  );
+  return local;
+}
+
 // A BROWSER THAT CANNOT START IS A NO-VERDICT, NOT A STACK TRACE (2026-10-30).
 // Measured: with the box's temp volume full (`G:\Temp`, 0 MB free) Chromium
 // aborted at launch with `Failed to create cache directory ... Espaço
@@ -403,6 +438,7 @@ cpuSeed(); // baseline for the CPU reading in hostSnapshot(); see its comment
 // read five runs as "green" because it never parsed the arm table. The arm
 // table is the only thing a caller may trust, so a launch failure now prints the
 // same NO-VERDICT line an unreachable app prints, and exits 3.
+ensureBrowserTemp();
 let browser;
 try {
   browser = await chromium.launch({

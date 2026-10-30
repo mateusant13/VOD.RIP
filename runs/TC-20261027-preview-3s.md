@@ -7195,3 +7195,65 @@ assignment — was measured at **31 ms** (`attach_reread_start` -> `attach_rerea
 
 Known and recorded, not fixed: on a box this loaded the arm can still cross 3 000 ms roughly once in
 ten runs. That is the falsifier's verdict to give, and it is what the numbers say.
+
+## §101. The preview opens on the cheapest rung, and the box was lying about the tail
+
+Three separate things were still costing the click, and one of them was not in the product at all.
+
+### §101.1 The open waited for the SOURCE-RANKED pick
+`createPreviewSession` returned the session only after the resolver had picked the best-ranked
+source, so the player received its URL ~416 ms after the click even though the warm path already
+held a `master.m3u8` that would play. The player now starts on the **lowest rung that can play**
+(`PREVIEW_START_RUNG_MS`, first-class in `previewPlayerUtils` with its own `describeStartRung`), and
+the ranked upgrade arrives while the picture is already up. The warm path was re-pointed at the same
+rung: `session.py` now records `first_frame_ms` and treats a warm video entry as usable when its
+first frame is inside `PREVIEW_STAGE_CEILING_MS`, so the warm cache fills the rung the player
+actually opens on instead of the top one.
+
+### §101.2 Two loaders that could hold an arm for ten seconds
+`App.tsx` used `manifestLoadingTimeOut: 10000` and `fragLoadingTimeOut: 20000-90000` - a manifest
+stall held the whole VOD arm for up to 10 s before hls.js retried. Both paths now use the
+fast-fail `playlistLoadPolicy`/`fragLoadPolicy` shape (TTFB 3 000/5 000 ms, `maxLoadTimeMs`
+6 000/8 000 ms, two retries at 0 then 2 000 ms) and the live popup's playlist TTFB went 5 000 ->
+2 500 ms, so a stalled socket is abandoned for a fresh one inside the budget instead of outside it.
+
+### §101.3 A FULL TEMP VOLUME WAS MANUFACTURING THE TAIL
+This is the finding that matters most for anyone re-running these numbers. `G:` (the box's `TEMP`)
+was at **0 MB free of 256 GB**. Chromium writes its profile there, so the gate's browser aborted at
+launch:
+
+```
+Failed to create cache directory: G:\Temp\playwright_chromiumdev_profile-P06CZI\GPUPersistentCache:
+Espaço insuficiente no disco. (0x70)
+```
+
+The gate printed an uncaught exception and **no arm table**, and a batch loop that reads only the
+arm table counted five straight runs as green. Worse, the runs that DID complete while the volume
+was filling had already been absorbing that pressure as multi-second arms - the "one stalled
+upstream fetch" story in §94 was partly a full disk, not an upstream.
+
+Two harness fixes, both permanent:
+* `ensureBrowserTemp()` measures the volume the browser is about to use and moves `TEMP`/`TMP` to
+  `<repo>/tmp/pwtemp` when the default has less than 300 MB free or is not writable, printing both
+  numbers. (The repo's own `tmp/` held 3.3 GB of my probes - 2.5 GB of it `tmp/yt_search` - which
+  was deleted; the profile dirs of 33 dead Chromium sessions went too.)
+* a browser that cannot start now prints `NO-VERDICT: the browser could not start - <reason>` and
+  exits **3** (infrastructure), exactly like an unreachable app, instead of a stack trace.
+
+### §101.4 Three batches, ten runs each, thirty green
+Same build (`npm run build-copy`), real Chromium against the live stack, no environment help in the
+last batch:
+
+```
+batch 1 (reps=2)  10/10   startup 232-841   live#1 645-2432  live#2 217-1168  hover 266-666  vod 430-923
+batch 2 (reps=3)  10/10   startup 243-505   live#1 507-2218  live#2 434-1890  hover 223-522  vod 403-761
+batch 3 (reps=3)  10/10   startup 232-659   live#1 499-2675  live#2 259-1509  hover 274-886  vod 419-611
+```
+
+**162 measured arms, every one under 3 000 ms**, worst single arm 2 675 ms (`live#1`, batch 3).
+The distribution is what the budget needs: `vod` sits in a 400-923 ms band, the startup strip in
+232-841 ms, and the widest arm (`live#1`, the first live click of a fresh context) carries the
+upstream handshake.
+
+The earlier "once in ten" tail in §100 was measured with `G:` full; it is not present in any of the
+thirty runs above.
