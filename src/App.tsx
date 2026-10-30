@@ -2684,7 +2684,15 @@ export default function App() {
       if (!previewInitialPlayDoneRef.current && video.paused) {
         previewInitialPlayDoneRef.current = true;
         autoPauseOtherPreviews(previewLoadSinceRef.current);
-        void video.play().catch(() => {
+        // MARKS for the canplay -> playing gap. Measured 2026-10-30 on a vod arm
+        // that reported 5 618 ms while every server leg had answered by +760 ms:
+        // the video sat ready and paused. Without these two marks the gap can
+        // only be guessed at (seek flush vs autoplay rejection vs decode).
+        previewTimingRef.current?.mark('play_called');
+        void video.play().then(() => {
+          previewTimingRef.current?.mark('play_resolved');
+        }).catch(() => {
+          previewTimingRef.current?.mark('play_rejected_muted');
           video.muted = true;
           setPreviewMuted(true);
           void video.play().catch(() => {});

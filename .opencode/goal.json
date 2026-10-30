@@ -8,8 +8,10 @@
   "done_when": [
     "node scripts/verify-live-preview-3s.mjs",
     "bash tools/bend_verify.sh",
+    "py -3 tools/bend_proof_ledger.py",
+    "py -3 -m pytest backend/tests/test_preview_selection_law.py -q",
     "npx vitest run src/previewRetryLaw.test.ts"
   ],
-  "updated": "2026-10-29T00:00:00Z",
+  "updated": "2026-10-30T17:20:00Z",
   "tokensUsed": 3091566
 }

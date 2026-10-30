@@ -115,6 +115,15 @@ if command -v wsl >/dev/null 2>&1; then
   }
 else
   # POSIX (CI): the workflow installs the toolchain on PATH.
+  #
+  # The elan bin dir is added because bend SHELLS OUT to a Lean toolchain that
+  # elan installs there: measured 2026-10-30, `bash tools/bend_verify.sh` from
+  # inside the distro printed `lean: command not found` while bend itself was
+  # on PATH at /usr/local/bin. The gate still passed (bend carries its own
+  # kernel) but a toolchain warning inside a green run is a lie the next reader
+  # has to re-investigate.
+  PATH="$HOME/.elan/bin:/root/.elan/bin:$PATH"
+  export PATH
   REPO="$REPO_WIN"
   if ! command -v bend >/dev/null 2>&1; then
     echo "FAIL: bend is not on PATH. Install it (https://bend-lang.com/install.sh) or set up the WSL distro."

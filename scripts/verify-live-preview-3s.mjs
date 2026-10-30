@@ -399,7 +399,19 @@ cpuSeed(); // baseline for the CPU reading in hostSnapshot(); see its comment
 const browser = await chromium.launch({
   channel: process.env.PW_CHANNEL || 'chrome',
   headless: true,
-  args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'],
+  args: [
+    '--autoplay-policy=no-user-gesture-required', '--mute-audio',
+    // THE CLOCK IS AN INSTRUMENT AND A FROZEN TAB STOPS IT. Measured
+    // 2026-10-30 (session af7d138b): the app answered the click in 100 ms,
+    // `performance.now()` advanced 344 ms, and 4.3 s of wall time passed
+    // before the client sent its next request - Chrome had frozen the
+    // unfocused tab. The owner's window is the focused one, so the harness
+    // must not measure a throttled tab: without these three flags the arm
+    // can read 5 617 ms on a click the server served in 100 ms.
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+  ],
 });
 
 // NO RUN MAY OUTLIVE ITS CEILING. A hung arm is an instrument fault, not a

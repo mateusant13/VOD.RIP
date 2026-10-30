@@ -200,3 +200,4 @@ vite.profile.config.ts
 # it is build output, not source (regenerates on every load).
 vendor/kick-overlay/_metadata/
 
+.bend-ledger/
