@@ -153,6 +153,23 @@ def test_caption_pump_stops_while_the_owner_is_using_the_app(monkeypatch, fast_p
     assert stats["processed"] == 0
     assert stats["cursor"] == 1, "the cursor must not advance past the unprocessed video"
 
+    # AND THE ENUMERATE IS GATED TOO. py-spy's GIL holder was `_deep_enumerate`
+    # (yt-dlp's `_union_rss_shorts`), which runs BEFORE the per-video loop — a
+    # loop-only gate would still pay a three-tab yt-dlp walk on every pass.
+    enumerated: list[str] = []
+    archive._deep_enumerate_cache.clear()
+    monkeypatch.setattr(
+        archive,
+        "_deep_enumerate",
+        lambda handle: (enumerated.append(handle) or ([], False, 0)),
+    )
+    archive._run_channel_caption_ingest("deepchan", budget=10)
+    assert enumerated == [], "the enumerate ran while the owner was using the app"
+    # Put the real seam back before the drain half below.
+    monkeypatch.setattr(
+        archive, "_deep_enumerate", lambda handle: (videos, False, len(videos))
+    )
+
     # The owner goes quiet: the very same pump drains from where it parked.
     monkeypatch.setattr(archive, "_owner_is_active", lambda: False)
     stats2 = archive._run_channel_caption_ingest("deepchan", budget=10)

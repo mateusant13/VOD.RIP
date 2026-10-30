@@ -2028,6 +2028,21 @@ def _run_channel_caption_ingest(
         now = time.monotonic()
         cached = _deep_enumerate_cache.get(norm)
         if cached is None or now - cached[0] >= _DEEP_ENUM_CACHE_TTL_S:
+            # THE ENUMERATE IS THE EXPENSIVE HALF (measured 2026-10-30, §80.2).
+            # py-spy's GIL holder was `_deep_enumerate` → `_union_rss_shorts` →
+            # yt-dlp, and it runs BEFORE the per-video loop — so the owner gate
+            # inside that loop never protected it. A pass that starts while the
+            # owner is clicking must not begin a three-tab enumeration at all.
+            # Nothing is marked: the cache stays cold and the next quiet pass
+            # enumerates normally.
+            if _owner_is_active():
+                _row = _deep_jobs_caption_get(norm)
+                return {
+                    "scanned": 0,
+                    "no_transcript": 0,
+                    "processed": 0,
+                    "cursor": int(_row.get("cursor") or 0) if _row else 0,
+                }
             try:
                 raw_videos, truncated, _enumerated_total = _deep_enumerate(handle)
             except Exception as exc:
