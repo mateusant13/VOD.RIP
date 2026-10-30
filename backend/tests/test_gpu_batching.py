@@ -159,11 +159,41 @@ def _fresh_vram(free_bytes: int) -> None:
     at._vram_free_at = time.monotonic()
 
 
+def _stub_governor(monkeypatch, *, vram_free: int = 0, headroom: int = 0) -> None:
+    """Pin the governor's VRAM view instead of letting it read the real card.
+
+    MEASURED 2026-10-30: this file's expectations are computed from a STUBBED
+    free-VRAM number, but `_parakeet_batch_size` also subtracts the governor's
+    headroom term `max(0, head - _GPU_VRAM_HEADROOM)` whenever the governor's
+    own free-VRAM reading is within 2 GiB of the stub. On this box the real
+    card is 17 GiB with ~8.8 GiB free, so a stubbed 8 GiB matched reality, the
+    headroom (5.1 GiB) came through, and the test asserted 32 against the
+    production-derived 3 — it was measuring the box, not the arithmetic. With
+    the governor view pinned, every case below is deterministic on any GPU.
+    """
+    class _GovState:
+        pass
+
+    state = _GovState()
+    state.vram_free = int(vram_free)
+    state.vram_headroom = int(headroom)
+
+    class _Gov:
+        pass
+
+    _Gov.state = state
+    monkeypatch.setattr(at, "_GOVERNOR_AVAILABLE", True)
+    monkeypatch.setattr(at, "get_governor", lambda: _Gov)
+
+
 def test_batch_size_respects_free_vram_minus_reservation(monkeypatch):
     """batch = (free - caption reservation - model - safety) // per-window,
     clamped [1, 32]; unknown free VRAM stays sequential."""
     monkeypatch.setattr(at, "_parakeet_provider", lambda: "cuda")
     monkeypatch.delenv(at.PARAKEET_BATCH_ENV, raising=False)
+    # Governor agrees with nothing (free 0) -> its headroom term stays out of
+    # the arithmetic, which is what the expectations below describe.
+    _stub_governor(monkeypatch)
     saved = (at._vram_free_bytes, at._vram_free_at)
     try:
         _fresh_vram(8 * GIB)
@@ -191,6 +221,20 @@ def test_batch_size_respects_free_vram_minus_reservation(monkeypatch):
         monkeypatch.setenv(at.PARAKEET_BATCH_ENV, "4")
         _fresh_vram(16 * GIB)
         assert at._parakeet_batch_size() == 4
+        # the governor's headroom DOES apply once its own reading agrees with
+        # this call's free VRAM: that coupling is live in production (measured
+        # on this box: 8.8 GiB free, 5.1 GiB headroom -> batch 6, not 32), and
+        # a silent loss of it would hand the caption worker's GPU away.
+        monkeypatch.delenv(at.PARAKEET_BATCH_ENV, raising=False)
+        _fresh_vram(16 * GIB)
+        _stub_governor(monkeypatch, vram_free=16 * GIB, headroom=6 * GIB)
+        expected = (
+            16 * GIB - at._PARAKEET_GPU_VRAM_EST - at._PARAAKEET_BATCH_VRAM_SAFETY
+            - (6 * GIB - at._GPU_VRAM_HEADROOM)
+        ) // at._PARAAKEET_WINDOW_VRAM_EST
+        assert at._parakeet_batch_size() == max(1, min(expected, at._PARAAKEET_BATCH_MAX)), (
+            "the governor headroom term must still shrink the batch"
+        )
     finally:
         at._vram_free_bytes, at._vram_free_at = saved
 

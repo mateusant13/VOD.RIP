@@ -11,7 +11,7 @@ P2:
  - VRAM headroom max(4GiB,30%), per-chunk budget
  - network semaphore 2..8 keep pool 8
  - immutable GovernorState frozen dataclass swapped atomically
- - NVML/torch.cuda primary before nvidia-smi
+ - VRAM from nvidia-smi, then NVML; NEVER torch.cuda (no CUDA context on this thread)
  - disk I/O background priority
  - battery/thermal 40% cap
 
@@ -63,7 +63,7 @@ class GovernorState:
     gpu_ewma_slow: float
     gpu_raw: float
 
-# --- probes: reuse stdlib, psutil if present, torch.cuda/NVML before nvidia-smi ---
+# --- probes: reuse stdlib, psutil if present; VRAM from nvidia-smi then NVML ---
 
 def _probe_system_cpu() -> float:
     try:
@@ -161,19 +161,26 @@ def _probe_ram() -> Tuple[int,int,float]:
         pass
     return 0,0,0.0
 
-def _probe_vram() -> Tuple[int,int]:
-    """(total, free) bytes, 0,0 if unknown"""
-    # primary: torch.cuda
-    try:
-        import importlib
+def _probe_vram_without_torch() -> Tuple[int,int]:
+    """VRAM (total, free) WITHOUT importing torch.
 
-        torch = importlib.import_module("torch")
-        if torch.cuda.is_available() and torch.cuda.device_count() > 0:
-            free_b, total_b = torch.cuda.mem_get_info()
-            return int(total_b), int(free_b)
+    PURE INSERTION 2026-10-27. Measured root cause of the mid-run stall:
+    GET /api/system/presence -> get_governor() -> ResourceGovernor.__init__ ->
+    _probe_vram -> importlib.import_module("torch") ran ON the FastAPI
+    event-loop thread and held the GIL for ~20 s (py-spy dump: MainThread
+    active+gil inside torch/_prims/__init__.py). While it ran, /api/health
+    timed out and preview arms returned NO-VERDICT - an unmeasurable run, not a
+    slow preview. The nvidia-smi snapshot below reports the same device and the
+    same two fields, so when torch is not ALREADY imported we answer from it and
+    never pay the import here.
+    """
+    try:
+        snap = _nvidia_smi_snapshot()
+        if snap is not None and snap.get("vram") is not None:
+            return snap["vram"]
     except Exception:
         pass
-    # second: NVML ctypes
+    # NVML ctypes, still no CUDA context of our own.
     try:
         # load nvml
         dll = ctypes.CDLL("nvcuda.dll") if os.name=="nt" else ctypes.CDLL("libnvidia-ml.so.1")
@@ -205,13 +212,41 @@ def _probe_vram() -> Tuple[int,int]:
             pass
     except Exception:
         pass
-    # fallback: nvidia-smi CLI — reuse the shared cached snapshot so the
-    # every-5th-tick VRAM probe does not spawn its own subprocess on top of
-    # the per-tick util probe.
-    snap = _nvidia_smi_snapshot()
-    if snap is not None and snap["vram"] is not None:
-        return snap["vram"]
-    return 0,0
+    return 0, 0
+
+
+def _probe_vram() -> Tuple[int,int]:
+    """(total, free) bytes, 0,0 if unknown. NEVER touches a CUDA context.
+
+    MEASURED 2026-10-30, twice in 1.5 h, both times on this governor thread:
+
+        Windows fatal exception: access violation
+          File "site-packages/torch/cuda/memory.py", line 836 in mem_get_info
+          File "services/resource_governor.py", line 200 in _probe_vram
+
+    An access violation is not catchable: the API dies, the supervisor
+    restarts it, and every preview measured afterwards pays a cold process
+    (measured on the standing falsifier: startup 1515 -> 2493 ms, vod
+    959 -> 6673 ms, 3-6 arms failing while the server came back).
+
+    `mem_get_info()` is `cuMemGetInfo`, which needs a CUDA context CURRENT ON
+    THIS THREAD. This thread creates none; the ASR worker owns the primary
+    context. So the call touched a context it does not own — the classic way to
+    get an access violation out of CUDA. A passive sampler has no business
+    creating or touching a context, and it does not need to: nvidia-smi reports
+    the same device and the same two fields through a subprocess with no CUDA
+    state at all (measured on this box: identical 17 094 934 528 / 8 113 881 088
+    from both paths, 0 ms on a cache hit).
+    """
+    return _probe_vram_without_torch()
+
+
+# Self-check: the probe must CALL the context-free path. A reinstated
+# `torch.cuda.mem_get_info()` here kills the API on this box (measured above),
+# and it cannot be caught, so the invariant is pinned where it is cheap.
+assert "_probe_vram_without_torch" in _probe_vram.__code__.co_names, (
+    "the governor VRAM probe must stay on the CUDA-context-free path"
+)
 
 def _probe_gpu_util() -> float:
     snap = _nvidia_smi_snapshot()
