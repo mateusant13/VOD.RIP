@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 78,
-  "commit": "66a77e8",
-  "verdict": "§78. THE GOVERNOR CRASH, found while chasing the variance the owner feels as \"sometimes it takes 5 seconds\". Two uncatchable Windows access violations in 1.5 h, both on the governor-sampler thread inside torch.cuda.mem_get_info (cuMemGetInfo needs a CUDA context current on THAT thread; the governor creates none). Each killed the API and the supervisor restarted it cold, which is exactly when the arms inflated: startup 1515 -> 2493 ms, vod 959 -> 6673 ms, 3-6 arms failing. The probe now answers from the cached nvidia-smi snapshot, then NVML, and never touches a CUDA context (identical values, 17 094 934 528 / 8.1e9, measured). A module-level assert pins the delegate. The batch-size test was measuring the box instead of the arithmetic (its 8 GiB stub matched the real card, so the governor headroom term it was written to exclude leaked in and 32 became 3); the governor view is now pinned and the coupling itself is pinned by a new case. STILL NOT CLAIMED: the remaining over-3000 ms arms correlate with box stutter (system_pressure logged stutter_ms=494 and stopped transcription) and slow upstream manifests (upstream_playlist server_ms 1922-3719), not with app-side preview work, which measured 17-201 ms throughout.",
+  "section": 80,
+  "commit": "e998fc6",
+  "verdict": "§79/§80. The first click on a live TILE was paying the master upstream fetch: GET /api/preview/hls/<sid>/master.m3u8 measured 2 827 ms (click+281 -> click+3108) because `live_sessions_for_keepwarm` only refreshes sessions a player asked from in the last 90 s, and a warm tile has never been asked for anything; the cache is per process, so every restart also left each tile without a master. The keeper now also walks `live_sessions_by_touch` (all open live sessions, oldest first), capped at 2 tile masters per 5 s tick, and it starts on the first live create instead of on the first master served. After: master route 93/149/196/205/218/258 ms, chain 2 126/778/309/1 212/199/966 ms, no upstream storm (1-11 upstream_playlist/min between gate runs). The gate also records CPU contention now (`os.cpus()` deltas seeded at launch), because a batch reported gate=GREEN disk=0.2ms while failing 6 of 6 arms with 1 301 % CPU held by other processes.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -27,12 +27,16 @@
     "paste_end_to_end": "cold 2880 ms / warm 1072 ms through the real app (TestClient, live InnerTube)",
     "url_card_arm": "6219-6992 ms (extract 2207-4919 + preview 2073-4011)",
     "governor_probe": "test_gpu_batching + test_resource_governor 27 passed; + outcomes + asr_device 64 passed; HEAD's governor restored and re-run: 14 passed (the failure came from the probe going live, not the test)",
-    "falsifier_after_§76": "settled box 7/7 green (startup 1546-1900, live 1385-2655, vod 891-1337); box stuttering 3/7 with system_pressure stutter_ms=494 in the same window"
+    "falsifier_after_§76": "settled box 7/7 green (startup 1546-1900, live 1385-2655, vod 891-1337); box stuttering 3/7 with system_pressure stutter_ms=494 in the same window",
+    "live_tile_keepwarm": "backend/tests/test_live_tile_master_keepwarm.py 4 passed (watched still refreshed, VOD excluded, oldest-first + cap=2, fresh tile master untouched); hls area 18 passed",
+    "falsifier_after_§79": "bimodal WITH the box loaded: 5/6 (startup 2 031, live 2 061-3 049, vod 2 111) then 3/6 (startup 6 742 with DOM 772) on the SAME build, with cpu=70-75% of 20 (14-15 busy) printed in both"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
     "url:card is over 3000 ms: a cold paste pays the server's full-file mux",
     "the owner's own Chrome profile (extension path + exported cookies)",
-    "the archive's own CPU (350-440% in the API process) still competes with a click; throttling it further is an owner decision"
+    "the archive's own CPU (350-440% in the API process) still competes with a click; throttling it further is an owner decision",
+    "the gate is red on a box whose other tenants hold 14-15 of 20 cores; the preview path itself measured 199-2 126 ms in the same windows (chain probe, six clicks)",
+    "startup arm stalls AFTER the DOM (strip 6 742 ms with DOM 772 ms) under that contention; its own waterfall on a passing run is dcl 819, settings 1 004->1 535, live-status 906->1 456, strip 2 182"
   ]
 }
