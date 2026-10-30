@@ -2,7 +2,7 @@ import Hls from 'hls.js';
 import { ApiError, apiPost } from './hooks/useApiClient';
 import { detectUrlPlatform, isClipUrl } from './channelUtils';
 import type { PreviewSessionResponse, PreviewSessionStatusResponse } from './types';
-import { beginPreviewPriorityWindow } from './lib/backgroundBudget';
+import { beginPreviewPriorityWindow, backgroundSignal } from './lib/backgroundBudget';
 import { directApiUrl } from './lib/directApi';
 import { noteChannelRowVodWarmMiss } from './previewTiming';
 
@@ -168,7 +168,7 @@ export function warmYoutubePreview(url: string, delayMs = 0): void {
     _warmTimers.delete(trimmed);
     if (_warmInflight.has(trimmed)) return;
     _warmInflight.add(trimmed);
-    void apiPost<{ warmed?: boolean }>('/api/preview/warm', { url: trimmed })
+    void apiPost<{ warmed?: boolean }>('/api/preview/warm', { url: trimmed }, { signal: backgroundSignal() })
       .then(() => { _warmCache.set(trimmed, Date.now()); _persistWarmCache(); })
       .catch(() => {})
       .finally(() => { _warmInflight.delete(trimmed); });

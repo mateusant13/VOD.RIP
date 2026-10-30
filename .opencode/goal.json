@@ -1,0 +1,15 @@
+{
+  "goal": "any preview for livestreams or vods and videos in general should be all cold or warm less then 3seconds; and livestreams should be shown at start, before the user even clicks the channels tab. Falsifier: scripts/verify-live-preview-3s.mjs (real Chromium; startup / live / vod arms; exit 0 only when every measured arm is under 3000 ms). Bend duty (owner, 2026-10-29): read docs/bend/README.md first; claims in bend_core/LAWS.bend, proofs in bend_core/PROOF.bend, gate 'bend PROOF.bend --verdict' in WSL ubuntu-bend, one negative control per law family, a mirror that binds each law to the real production function (src/previewRetryLaw.test.ts, backend/tests/test_preview_selection_law.py), and tools/bend_verify.sh green end to end. The 3000 ms budget stays the falsifier's; the laws cover the pure decision core UNDER it.",
+  "status": "active",
+  "done": false,
+  "count": 6,
+  "max": 8,
+  "evidence": [],
+  "done_when": [
+    "node scripts/verify-live-preview-3s.mjs",
+    "bash tools/bend_verify.sh",
+    "npx vitest run src/previewRetryLaw.test.ts"
+  ],
+  "updated": "2026-10-29T00:00:00Z",
+  "tokensUsed": 3091566
+}

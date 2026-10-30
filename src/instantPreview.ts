@@ -14,6 +14,8 @@
  * blocked.
  */
 
+import { backgroundSignal } from './lib/backgroundBudget';
+
 export interface InstantPreviewAlias {
   platform: 'twitch' | 'kick' | 'youtube';
   vod_url: string;
@@ -115,7 +117,8 @@ export function refreshInstantPreviews(force = false): Promise<void> {
     return Promise.resolve();
   }
   if (inflight) return inflight;
-  inflight = fetch('/api/previews/status', { cache: 'no-cache' })
+  // A registry poll nobody is waiting on: a preview click frees this socket.
+  inflight = fetch('/api/previews/status', { cache: 'no-cache', signal: backgroundSignal() })
     .then((res) => {
       if (!res.ok) return null;
       return res.json().catch(() => null) as Promise<Partial<InstantPreviewsResponse> | null>;

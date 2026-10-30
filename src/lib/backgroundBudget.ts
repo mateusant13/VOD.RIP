@@ -133,9 +133,45 @@ function _seamShared(): number | null {
 const PRIORITY_WINDOW_MS = 2500;
 let _priorityUntil = 0;
 
+/**
+ * ABORT ON CLICK, not just "hold fewer".
+ *
+ * The budget above limits how many requests the app HOLDS; it cannot take back
+ * the ones already queued, and the browser hands sockets out FIFO. Measured
+ * 2026-10-30 with the click probe (`api_peak_during_click` 8-10 on this box):
+ * a live click was still landing behind background polls and warm POSTs that
+ * had asked for those sockets first. So every request the owner is NOT waiting
+ * on carries a signal from here, and the click aborts the lot - the socket is
+ * released the instant the player wants it, instead of when the poll finishes.
+ *
+ * Only background traffic may use this signal: aborting a request somebody is
+ * waiting on would turn "a bit slow" into "failed".
+ */
+const _bgAbort = new Set<AbortController>();
+
+/** A signal for a request the owner is NOT waiting on. */
+export function backgroundSignal(): AbortSignal {
+  const controller = new AbortController();
+  _bgAbort.add(controller);
+  controller.signal.addEventListener('abort', () => { _bgAbort.delete(controller); }, { once: true });
+  return controller.signal;
+}
+
+/** Free every socket a background request is holding. Returns how many. */
+export function abortBackgroundRequests(): number {
+  const controllers = [..._bgAbort];
+  _bgAbort.clear();
+  for (const controller of controllers) controller.abort();
+  return controllers.length;
+}
+
 /** Open a window in which the background waves hold at most one socket. */
 export function beginPreviewPriorityWindow(ms: number = PRIORITY_WINDOW_MS): void {
-  _priorityUntil = Math.max(_priorityUntil, Date.now() + ms);
+  const now = Date.now();
+  const alreadyOpen = now < _priorityUntil;
+  _priorityUntil = Math.max(_priorityUntil, now + ms);
+  // This is a PREVIEW OPENING. Anything the app is doing for itself goes now.
+  if (!alreadyOpen) abortBackgroundRequests();
 }
 
 /** True while a preview is opening - the measurement reads this. */

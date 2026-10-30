@@ -1,0 +1,451 @@
+# The preview decision core of VOD.RIP -- CLAIMS ONLY.
+#
+# THE OWNER'S GOAL (2026-10-27/29), verbatim:
+#     *"any preview for livestreams or vods and videos in general should be all
+#       cold or warm less then 3 seconds; and livestreams should be shown at
+#       start, before the user even clicks the channels tab."*
+#
+# WHY THESE ARE LAWS AND NOT TESTS. A green test says "these inputs passed".
+# A law says "this holds for EVERY input in the modelled domain, and here is
+# the proof the Lean kernel accepted". The preview path's historical failure
+# mode is exactly the one a sample cannot catch: the deadline machine, the
+# retry escalation and the source selection are pure functions whose wrong
+# answers look like "slow" or "flaky" and are therefore blamed on the network.
+#
+# WHAT A LAW IS NOT, HERE, AND WHY IT MATTERS (BEND_LAW_GUIDE, "What a proof
+# CANNOT show", item e):
+#     **The 3000 ms budget is NOT a law.** A proof certifies a statement over
+#     a model; it never certifies a millisecond. The honest artifact for the
+#     budget is the MEASURED FALSIFIER
+#     (`scripts/verify-live-preview-3s.mjs`, real Chromium, exit 0 only when
+#     every measured arm is under 3000 ms), and it stays the instrument. Bend
+#     proves the pure decision core UNDER that budget; the falsifier measures
+#     the milliseconds. Neither substitutes for the other.
+#
+# THE SPLIT (the same one as consultgpt, 2026-10-28). This file holds
+# DECLARATIONS and the model the claims mention. The PROOFS live in
+# `bend_core/PROOF.bend`, one `def Laws.<law name>` per claim -- the shape
+# Bend 2 documents upstream. Measured on bend 2.0.39 in THIS repository
+# (2026-10-29): `bend PROOF.bend --verdict` prints ALL PROOFS CHECK (rc=0),
+# `bend LAWS.bend` alone reports "N TODOs found" (rc=1), and a NEGATIVE
+# control fails naming the law it falsifies in `Location:`.
+#
+# WHO WRITES WHAT. The upstream convention is "a human writes the laws, an
+# agent writes the proofs". That is a convention, not a capability limit: an
+# agent can author either side. What the split buys is REVIEW SEPARATION --
+# a change to a claim is a different diff from a change to how that claim is
+# discharged, so neither can ride in unreviewed behind the other.
+#
+# SCOPE AND GAPS, recorded here rather than hidden:
+#
+#   1. These laws verify the DECLARED statements over the pure model below,
+#      NOT the intent behind them, and NOT the I/O-bound parts of the preview
+#      pipeline (the session-create POST, the mux, the fragment fetch). Those
+#      are the falsifier's job.
+#   2. THE BINDING TO PRODUCTION IS A MIRROR, not this file: each law has a
+#      sibling `src/*.test.ts` that runs the REAL production function over the
+#      same grid the law quantifies. A mirror is load-bearing only if
+#      neutralising the fix makes the same grid VIOLATE the law -- each one
+#      was watched failing before it was accepted.
+#   3. REACHABILITY (F-6). A law whose premise production cannot satisfy
+#      certifies nothing. Every law below names, in its header, the production
+#      input that reaches it. A claim with no reachable input is recorded as
+#      prose, not shipped as a dead proof.
+#   4. Each negative control lives in its OWN file, because the kernel stops
+#      at the FIRST failing law: two false claims in one file leave the second
+#      unexercised -- a control that is not a control.
+#
+# Verify:  bash tools/bend_verify.sh          (laws + proofs + controls + guards)
+#          cd bend_core && bend PROOF.bend --verdict   (the proof gate)
+#          cd bend_core && bend LAWS.bend              (statements alone: every
+#                                                       law reports as an open
+#                                                       claim)
+# Toolchain, friction log and known limitations: docs/bend/BEND_PROOFS_REFERENCE.md
+#                                             docs/bend/BEND_LAW_GUIDE.md
+
+import Base
+
+# ===========================================================================
+# THE MODEL
+#
+# The preview pipeline's decision core is pure, and this is its model. The
+# three decisions the owner names are:
+#
+#   * WHICH SOURCE to use for a preview (warm first, then the better rank).
+#   * WHICH CEILING a stage trips when it runs out of time (first-output,
+#     never both).
+#   * WHAT THE NEXT CLICK does (retry the stage, or escalate the whole
+#     pipeline) and how the attempt counter moves.
+#
+# WHY EVERY QUANTITY HERE IS A `Bool` OR A SMALL `Nat`.
+#
+# Bend's kernel has to REASON about the model's values, and it can only reason
+# about what it can case-split. The real production code compares NUMBERS
+# (a rank, two ceilings in milliseconds) and Bend's `Nat` is unary Peano
+# arithmetic: a full ordering proof over `Nat` needs lemmas (consultgpt
+# proved `Nat.min_le_r`, `Nat.le_trans`, `Nat.le_min` for exactly that), and a
+# `Nat` inside a `List` is not even a legal `Quant` ("expected : Quant,
+# observed : Data"). So the model keeps the DECISION STRUCTURE and abstracts
+# the comparison itself to a `Bool` the caller computes:
+#
+#   * "is this candidate warmer than the other"      -> Bool
+#   * "does this candidate have the better rank"      -> Bool
+#   * "has the first output arrived"                  -> Bool
+#   * "did the first output arrive too late"          -> Bool
+#   * "did the elapsed time reach the ceiling"        -> Bool
+#
+# The arithmetic that turns milliseconds into those flags stays in the
+# production code and is bound by the MIRROR, not by this file. The law
+# quantifies over EVERY flag combination, which is a strictly stronger claim
+# than sampling any number of milliseconds.
+#
+# THE MEASURED BEND 2.0.39 RULES THIS FILE IS SHAPED BY (all measured in this
+# repository on 2026-10-29, probes in `tmp/probe_*.bend`):
+#   * a def is elaborated in FILE ORDER and may only call defs FILLED above it
+#     ("expected : a filled definition ... observed : <name>");
+#   * a def body is AFFINE: a value may be consumed AT MOST ONCE unless the
+#     argument carries the `+` annotation ("observed : b (consumed more than
+#     once)");
+#   * a `match` cannot scrutinise a COMPUTED value, so every decision is a
+#     `Bool.pick` or a `match` on a destructured value;
+#   * a `match` on `Nat` needs a catch-all arm ("expected : cases for Succ");
+#   * a recursive call's SHRINKING argument must come FIRST ("expected : a
+#     decreasing self-call"), and a self-call nested inside another call's
+#     arguments does not satisfy the checker -- so folds are written as
+#     tail-recursive helpers over the list, with the accumulator last.
+#
+# THE MODEL HAS ITS OWN LIST TYPE because the Base `List<a>` demands a
+# `Quant` as the first argument of its functions and a `Data` type is not a
+# `Quant`.
+# ===========================================================================
+
+type Fire is Data:
+  Fire{first: Bool, total: Bool}
+
+type Retry is Data:
+  Retry{escalate: Bool}
+
+# ---------------------------------------------------------------------------
+# Accessors. Bend's `match` is the only way to read a field, so each getter is
+# its own def -- and a def may only call EARLIER defs, so the order below is
+# part of the model, not a style choice.
+# ---------------------------------------------------------------------------
+
+def Fire.is_first(f: Fire) -> Bool:
+  match f:
+    case Fire{first, total}:
+      first
+
+def Fire.is_total(f: Fire) -> Bool:
+  match f:
+    case Fire{first, total}:
+      total
+
+def Retry.is_escalate(r: Retry) -> Bool:
+  match r:
+    case Retry{escalate}:
+      escalate
+
+# ===========================================================================
+# LAW FAMILY 1 -- THE SOURCE SELECTION TAKES THE BEST CANDIDATE, AND TAKES
+# NOTHING WHEN THERE IS NONE.
+#
+# THE OWNER'S PROMISE: from the FIRST CLICK, the preview reaches playing
+# media. The pipeline holds CANDIDATE sources for a preview (a prebuilt warm
+# snapshot at the wanted height, a snapshot at the closest other height, a cold
+# remote extract). The selection must take the BEST candidate that exists and
+# must never take a worse one.
+#
+# THE RULE: between two candidates, the one that EXISTS wins over the one that
+# does not; when both exist, the better-ranked one wins; when neither exists,
+# the selection returns NOTHING (the cold path runs -- never a wrong pick).
+#
+# PRODUCTION INPUT THAT REACHES IT: the warm-snapshot selection in
+# `backend/services/preview/snapshot_store.py::load_closest` (and its RAM twin
+# `backend/services/preview/warm.py::_get_session_snapshot_closest`): both
+# score the candidates by `(|stored - want|, 0 if stored <= want else 1,
+# -stored)` and take the minimum, so the closest height wins and a tie breaks
+# toward the LOWER height (never upscale the first frame). A miss returns
+# None, which is the cold path. The mirror is
+# `backend/tests/test_preview_selection_law.py`.
+#
+# REJECTS: a selection that returns a candidate when NONE exists -- the
+# preview would play a stale clip instead of starting cold. And a selection
+# that ignores the rank and takes the first candidate it sees.
+#
+# NOTE ON THE MODEL'S SIZE. The production selection ranks N candidates; this
+# model ranks TWO, because a law over two candidates with an explicit
+# "exists" flag per candidate already pins every decision the production
+# ranking makes, and the mirror checks the N=2 case against the real N-way
+# function. The eight rows of the table are covered by the four laws below
+# (each law covers both values of the free binder), which is the extensional
+# coverage the guide asks for -- the model is pinned, not merely constrained.
+# ===========================================================================
+
+# Which candidate does the selection take? `True{}` = take the FIRST.
+#   a_has  -- the first candidate exists
+#   b_has  -- the second candidate exists
+#   a_best -- the first candidate is better ranked than the second
+def choose(a_has: Bool, b_has: Bool, a_best: Bool) -> Bool:
+  match a_has:
+    case True{}:
+      match b_has:
+        case True{}:
+          a_best
+        case False{}:
+          True{}
+    case False{}:
+      False{}
+
+# The only candidate that exists is taken.
+#
+# REJECTS: a selection that ignores existence and prefers by rank alone.
+law choose_the_candidate_that_exists:
+  for a_best: Bool
+  {choose(True{}, False{}, a_best) == True{} : Bool}
+
+# The second candidate is taken when the first does not exist.
+#
+# REJECTS: a selection that answers the first candidate it sees.
+law choose_the_second_candidate_when_only_it_exists:
+  for a_best: Bool
+  {choose(False{}, True{}, a_best) == False{} : Bool}
+
+# When both exist, the better-ranked one is taken.
+#
+# REJECTS: a selection that ignores the rank (it would answer a constant).
+law choose_the_better_rank_when_both_exist:
+  for a_best: Bool
+  {choose(True{}, True{}, a_best) == a_best : Bool}
+
+# When neither exists, NOTHING is taken -- the cold path runs.
+#
+# REJECTS: a selection that returns a stale candidate when the cold path
+# should have run (the preview would play the wrong media).
+law choose_nothing_when_no_candidate_exists:
+  for a_best: Bool
+  {choose(False{}, False{}, a_best) == False{} : Bool}
+
+# ===========================================================================
+# LAW FAMILY 2 -- A DEADLINE FIRES AT MOST ONE CEILING.
+#
+# THE OWNER'S PROMISE: a preview that never starts must not wait forever, and
+# must not be killed twice (a double teardown aborts the in-flight create POST
+# of the RETRY that is already starting -- the second abort kills the
+# survivor).
+#
+# THE RULE: a stage trips AT MOST ONE ceiling.
+#
+# THE PREMISE PRODUCTION SUPPLIES: `first_output_ceiling <= total_ceiling`
+# always (`PREVIEW_FIRST_OUTPUT_CEILING_MS` <= `PREVIEW_STAGE_TOTAL_CEILING_MS`
+# for both stages in `src/previewRetry.ts`). That is a premise, not a theorem
+# here, and the TS side pins it with a test.
+#
+# REJECTS: a judgement that reports BOTH ceilings at once (a teardown that
+# aborts twice).
+# ===========================================================================
+
+# Which ceiling a stage trips.
+#
+#   no_output -- no first output has arrived at all
+#   late      -- the first output arrived at or after the first-output ceiling
+#   silent    -- the elapsed time reached the first-output ceiling
+#   total_hit -- the elapsed time reached the total ceiling
+#
+# The COMPARISONS are made by the caller (a model def may consume its
+# arguments once each; the law body may consume a binder twice), which keeps
+# the decision table here and the arithmetic in the claim, so a mirror can
+# compare the two halves separately.
+def judge_deadline(no_output: Bool, late: Bool, silent: Bool, total_hit: Bool) -> Fire:
+  match no_output:
+    case True{}:
+      Fire{silent, False{}}
+    case False{}:
+      match late:
+        case True{}:
+          Fire{True{}, False{}}
+        case False{}:
+          Fire{False{}, total_hit}
+
+# Does the judgement report BOTH ceilings? The `+` annotations are the
+# documented escape from Bend's affine typing (a value used more than once
+# must be marked `+`), needed because the judgement is asked about twice.
+def fires_both(+no_output: Bool, +late: Bool, +silent: Bool, +total_hit: Bool) -> Bool:
+  Bool.and(Fire.is_first(judge_deadline(no_output, late, silent, total_hit)),
+           Fire.is_total(judge_deadline(no_output, late, silent, total_hit)))
+
+# A deadline reports AT MOST ONE ceiling.
+#
+# REJECTS: the double-fire judge described above (reports first AND total).
+law judge_deadline_never_fires_both:
+  for no_output: Bool
+  for late: Bool
+  for silent: Bool
+  for total_hit: Bool
+  {fires_both(no_output, late, silent, total_hit) == False{} : Bool}
+
+# ===========================================================================
+# LAW FAMILY 3 -- THE DEADLINE IS JUDGED BY THE FIRST OUTPUT, NOT BY TOTAL
+# ELAPSED TIME.
+#
+# THE OWNER'S PROMISE: "slow" and "never arriving" are different defects with
+# different fixes, and the preview must not spend the user's click on the
+# wrong one. A stage that produced output at 46 s on a 45 s silence ceiling
+# was SILENT for 45 s -- that is a stall, whatever arrived later.
+#
+# THE RULE: the first-output ceiling is judged on the ARRIVAL TIME of the
+# first byte, not on the total elapsed time. If the first output arrived at
+# or after the first-output ceiling, the fire is `first-output`, whatever the
+# total elapsed time says.
+#
+# PRODUCTION INPUT THAT REACHES IT: `previewDeadlineFire` in
+# `src/previewRetry.ts` -- `firstOutputAtMs >= firstOutputCeiling` returns
+# `'first-output'` before the total ceiling is ever consulted.
+#
+# REJECTS: a judge that only looks at the total elapsed time: with the output
+# late, it would answer `total` and the caller would retry the stage instead
+# of escalating -- the "the retry made it worse" bug.
+# ===========================================================================
+
+law judge_deadline_judges_silence_by_the_first_output_time:
+  for late: Bool
+  for silent: Bool
+  for total_hit: Bool
+  {Fire.is_first(judge_deadline(False{}, late, silent, total_hit)) == late : Bool}
+
+# While nothing has arrived at all, the SILENCE ceiling is the one that fires
+# -- and only it. This is the fail-fast contract the owner asked for ("fail
+# fast or success"): a stage that produced NOTHING and has reached the
+# silence ceiling is reported as silence, never as a wall-clock overrun.
+#
+# (This law is the one that corrected the model. The first draft of this file
+# reported a fully-silent stage as `total`, which contradicted the production
+# code `previewDeadlineFire` -- `firstOutputAtMs === null` returns
+# 'first-output' when the elapsed time reached the silence ceiling -- and the
+# MIRROR (src/previewRetryLaw.test.ts) caught the disagreement by running the
+# real function. The model was wrong, not the production code.)
+law judge_deadline_reports_silence_when_nothing_arrived:
+  for silent: Bool
+  for total_hit: Bool
+  {Fire.is_first(judge_deadline(True{}, False{}, silent, total_hit)) == silent : Bool}
+
+# ===========================================================================
+# LAW FAMILY 4 -- THE RETRY ESCALATION IS EXACTLY ONE RULE.
+#
+# THE OWNER'S PROMISE: a RETRY click must actually fix the preview, and the
+# SECOND failure must not keep repeating the request that did not land.
+#
+# THE RULE (from `src/previewRetry.ts::previewDeadlineRetry`): a session-stage
+# SILENCE (the create POST never answered) escalates to a full re-run --
+# because a stage retry would re-issue the very request that did not land.
+# Every other combination (session timeout, playback silence, playback
+# timeout) retries the stage.
+#
+# PRODUCTION INPUT THAT REACHES IT: `previewDeadlineRetry(stage, outcome)`.
+#
+# REJECTS: an escalation that fires for a PLAYBACK silence. The create
+# succeeded there -- the session exists -- so the right answer is a stage
+# retry; an implementation that escalates on any silence re-muxes a session
+# that was already fine, which is exactly the "the retry made it worse" bug.
+#
+# REJECTS (second control): a rule that escalates for a session TIMEOUT (the
+# create DID answer, so the stage can be re-run).
+# ===========================================================================
+
+# Does the retry ESCALATE to a full pipeline re-run?
+#   session -- the failure happened in the session stage
+#   stalled -- the stage was spent in silence (no output at all)
+def retry_decides(session: Bool, stalled: Bool) -> Bool:
+  match session:
+    case True{}:
+      stalled
+    case False{}:
+      False{}
+
+# The escalation rule is EXACTLY "session AND silence" -- the extensional
+# form (F-6b). A constant `True{}` fails at (playback, silence) and a
+# constant `False{}` fails at (session, silence); this law pins the function,
+# not merely an implication about it.
+law retry_decides_is_the_session_silence:
+  for session: Bool
+  for stalled: Bool
+  {retry_decides(session, stalled) == Bool.and(session, stalled) : Bool}
+
+# The session SILENCE escalates to a full re-run.
+#
+# REJECTS: an implementation that never escalates (the retry repeats the
+# request that did not land forever).
+law retry_escalates_on_the_session_silence:
+  {retry_decides(True{}, True{}) == True{} : Bool}
+
+# A session TIMEOUT does NOT escalate (the create answered; the stage can be
+# re-run).
+#
+# REJECTS: the "escalate on every session failure" implementation.
+law retry_does_not_escalate_on_the_session_timeout:
+  {retry_decides(True{}, False{}) == False{} : Bool}
+
+# A PLAYBACK silence does NOT escalate (the session exists).
+#
+# REJECTS: the "escalate on any silence" implementation (see header).
+law retry_does_not_escalate_on_the_playback_silence:
+  {retry_decides(False{}, True{}) == False{} : Bool}
+
+# ===========================================================================
+# LAW FAMILY 5 -- A RETRY IS SCOPED TO THE MEDIA THAT FAILED.
+#
+# THE OWNER'S PROMISE: pressing RETRY on one preview must not reset -- or
+# re-run -- another media's retry state. The scope guard is the `url` field
+# of the retry state (`src/previewRetry.ts::previewRetryAfterError`).
+#
+# THE RULE: the attempt counter advances ONLY when the failure happened to
+# the SAME media AND it happened while a RETRY was in flight. Every other
+# failure starts at zero.
+#
+# PRODUCTION INPUT THAT REACHES IT: `previewRetryAfterError(prev, url, stage,
+# wasRetry)` -- `attempts = wasRetry && prev?.url === url ? prev.attempts + 1
+# : 0`.
+#
+# REJECTS: a counter that advances on every failure. With the first failure
+# on media A and the second on media B, the state for B must carry attempts =
+# 0; an implementation that increments unconditionally carries 1.
+# ===========================================================================
+
+# The attempt counter after a failure.
+#   same_media -- the failure happened to the media the counter belongs to
+#   was_retry  -- the failure happened while a RETRY was in flight
+#   prev       -- the counter before the failure
+def next_attempts(same_media: Bool, was_retry: Bool, prev: Nat) -> Nat:
+  match same_media:
+    case True{}:
+      match was_retry:
+        case True{}:
+          (1n + prev : Nat)
+        case False{}:
+          0n
+    case False{}:
+      0n
+
+# A failure on a DIFFERENT media resets the counter.
+#
+# REJECTS: the unconditional increment described above.
+law retry_attempts_reset_on_a_different_media:
+  for was_retry: Bool
+  for prev: Nat
+  {next_attempts(False{}, was_retry, prev) == 0n : Nat}
+
+# A FRESH failure (not a retry) on the same media also starts at zero -- the
+# first click is a stage retry, not a full one.
+#
+# REJECTS: an implementation that counts a manual open as a failed retry.
+law retry_attempts_reset_on_a_fresh_failure:
+  for prev: Nat
+  {next_attempts(True{}, False{}, prev) == 0n : Nat}
+
+# A retry of the SAME media advances the counter.
+#
+# REJECTS: an implementation that never advances the counter (a retry that
+# repeats the same stage forever -- the "the button does nothing" defect).
+law retry_attempts_advance_on_the_same_media:
+  for prev: Nat
+  {next_attempts(True{}, True{}, prev) == (1n + prev : Nat) : Nat}

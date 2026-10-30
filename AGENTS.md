@@ -1,4 +1,13 @@
 # VOD.RIP-remake — Agent Instructions
+## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
+`docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,
+sha256 in that file). Read it, then `docs/bend/BEND_PROOFS_REFERENCE.md`, then
+`docs/bend/BEND_LAW_GUIDE.md`. The contract in one line: claims in `LAWS.bend`, proofs in
+`PROOF.bend`, gate `bend PROOF.bend --verdict` in WSL `ubuntu-bend` (never `--check-only`), every
+law with a negative control that must fail, every law mirrored to the real production function.
+The `< 3000 ms` preview requirement is a **budget, never a law**: `scripts/verify-live-preview-3s.mjs`
+is the falsifier; Bend proves the pure decision core under it (`src/previewRetry.ts`,
+`src/instantPreview.ts`, `src/previewStartTimeout.ts`).
 ## Browser: agent-browser default.
 ## Herdr panes (mandatory)
 Cap: one visible pane per canonical project across workspaces/worktrees. Create via `python I:/!manager/tools/herdr-visible-pane-budget.py workspace --cwd <root> --label <id>` only; unknown/already-present projects refuse. Reuse main pane; extra workers headless; no raw create/focus/move/close.

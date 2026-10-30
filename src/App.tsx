@@ -38,6 +38,7 @@ import LocalFilePopup, { type LocalFilePopupItem } from './LocalFilePopup';
 import PreviewQualityMenu from './PreviewQualityMenu';
 import { LivePlayerPopup } from './components/LivePlayerPopup';
 import FirstRunWizard from './components/FirstRunWizard';
+import { backgroundSignal } from './lib/backgroundBudget';
 import { syncFromBackend } from './lib/featureFlags';
 import { syncPluginsFromBackend, tabsForPlugins, usePlugin } from './lib/plugins';
 import { LiveBadge } from './components/LiveBadge';
@@ -2458,6 +2459,8 @@ export default function App() {
       try {
         const res = await apiGet<{ statuses: Record<string, ChannelLiveStatus> }>(
           '/api/channels/live-status',
+          // A poll nobody is waiting on: the click must be able to free it.
+          { signal: backgroundSignal() },
         );
         if (!cancelled) applyLiveStatuses(res.statuses ?? {});
       } catch {
@@ -4532,9 +4535,14 @@ export default function App() {
     }
   }, [previewOpen, resetPreview, savedChannels, applyVideoInfoTrim, videoInfoUrl]);
 
-  const handleGetInfo = useCallback(() => {
+  const handleGetInfo = useCallback((override?: string) => {
     previewStartedRef.current = false;
-    fetchVideoInfo(url);
+    // The Enter key must use the VALUE in the box, not the `url` state: a paste
+    // followed by a quick Enter fires before React commits the onChange, and
+    // the stale state was an EMPTY string - so the key did nothing at all
+    // (measured 2026-10-30: paste + Enter issued no request; the same URL
+    // typed slowly fetched in 111 ms).
+    fetchVideoInfo(override ?? url);
   }, [url, fetchVideoInfo]);
 
   const pickDownloadFolder = useCallback(async (): Promise<string | null> => {
@@ -5758,6 +5766,7 @@ export default function App() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ urls, prefer_height: 360 }),
+            signal: backgroundSignal(),
           });
           if (response.ok) {
             for (const u of urls) {
@@ -6133,7 +6142,7 @@ export default function App() {
     try {
       const body: { url: string; is_live: boolean; platform?: string } = { url: entry.url, is_live: true };
       if (entry.platform) body.platform = entry.platform;
-      await apiPost<PreviewSessionResponse>('/api/preview/live', body);
+      await apiPost<PreviewSessionResponse>('/api/preview/live', body, { signal: backgroundSignal() });
     } catch {
       // Best effort: a failed warm must not affect the tile or the strip.
     } finally {
@@ -6790,7 +6799,7 @@ export default function App() {
               }
             }}
             placeholder={urlFetched ? t('VOD or clip link') : t('PASTE VOD OR CLIP LINK...')}
-            onKeyDown={(e) => e.key === 'Enter' && handleGetInfo()}
+            onKeyDown={(e) => e.key === 'Enter' && handleGetInfo(e.currentTarget.value)}
             className={urlInputClass}
           />
           {url && (
@@ -6803,7 +6812,7 @@ export default function App() {
 
         {!videoInfo && (
           <button
-            onClick={handleGetInfo}
+            onClick={() => handleGetInfo()}
             disabled={!url || loading}
             className={`w-full bg-zinc-800 text-white font-black uppercase py-3 flex items-center justify-center gap-2 transition-all duration-300 disabled:opacity-50 disabled:cursor-default border-2 border-zinc-700 ${extractBtnHoverClass}`}
           >
