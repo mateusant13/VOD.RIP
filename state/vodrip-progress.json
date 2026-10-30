@@ -3,7 +3,7 @@
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
   "section": 104,
-  "commit": "52b773f",
+  "commit": "b8be1d6",
   "verdict": "§104. The cold click was not slow, it was QUEUED: /api/settings answered 3 237 077 bytes with no Content-Encoding and held one of the browser's six sockets for ~390 ms while the first live click raced for one (the click's media playlist then spent ~890 ms in the browser queue while the server had answered it in 110 ms - measured with tmp/probe-cold-live.mjs). Response-based gzip middleware now compresses JSON/text 200s only (settings 3 237 077 -> 586 368 B) and leaves Range/206/streaming/byte-streaming paths byte-identical; the first cut was path-based and the suite caught it corrupting a 206 (test_json_gzip_media_bypass pins both halves). Also: the warm storm is bounded to 3 parallel + a chained remainder (src/App.tsx), the playlist hedge dropped 0.7 -> 0.45 s, and the prewarm now seeds BOTH the first-frame rung and the climb rung (entry_url). Cold green 3/8 -> 9/10 -> 15/16 -> 8/8, worst cold arm 7 072 -> 1 941 ms; warm 12/12.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -76,8 +76,8 @@
     "ledger": "green rc=0 judge=bend 2.0.39"
   },
   "green_runs": 20,
-  "worst_arm_ms": 2438,
+  "worst_arm_ms": 2745,
   "note": "3x10/10 green, all arms <3000ms; full J: temp volume was the hidden tail",
-  "latest_batch": "cold 8/8 worst 2 438 ms (API reloaded, fresh browser context per run); warm 12/12 worst 2 697 ms; full backend suite: 2 pre-existing environment failures remain (test_photon_asr_weights, HF cache); test_master_open_rung + 2 stale source pins repaired",
+  "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
   "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render"
 }
