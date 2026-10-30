@@ -391,6 +391,19 @@ async def _app_lifespan(_app: FastAPI):
 
     threading.Thread(target=_boot_maintenance, daemon=True, name="boot-maintenance").start()
 
+    # Start the resource governor on the BOOT path, not on the first
+    # `/api/presence` poll: it owns the process priority class (NORMAL at rest,
+    # ABOVE_NORMAL while a person waits — see resource_governor), and until its
+    # sampler runs, this process keeps whatever class it inherited. Measured
+    # 2026-10-30: a fresh boot sat at BELOW_NORMAL (psutil nice 16384) and the
+    # preview arms paid for it.
+    try:
+        from services.resource_governor import get_governor
+
+        get_governor()
+    except Exception:
+        logger.debug("resource governor start skipped", exc_info=True)
+
     # Warm the YouTube chat display-name cache: resolve a bounded batch of
     # UC channel ids (the @handle-only rows) to the names viewers see, so
     # the USER search filter matches displayed names from the first search.

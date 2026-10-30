@@ -373,6 +373,77 @@ def _probe_power_limited() -> bool:
         pass
     return False
 
+# --- the owner's click outranks every other process on the box ------------
+#
+# Windows gives a process ONE class, shared by all its threads, and the scheduler
+# hands CPU to the higher class first. Measured 2026-10-30 on this box with the
+# owner's other apps holding 11-15 of 20 cores, same build, same VOD/live arms:
+#
+#   API at BELOW_NORMAL   startup 2010 / live#1 2956 / vod 9116 ms   (cpu 73%)
+#   API at ABOVE_NORMAL   startup  211 / live#1 1209 / vod 1200 ms   (cpu 57%)
+#
+# So the preview path's budget is decided by the class, and the class must
+# follow the person: raised when a route a human waits on is entered, dropped
+# back to NORMAL by the governor's tick once the app has been quiet for
+# `_PRIORITY_HOLD_SEC`. NORMAL (not BELOW_NORMAL) at rest, because the archive
+# work that must yield is demoted per THREAD below — lowering the class would
+# starve the very requests the preview waits on.
+_NORMAL_PRIORITY_CLASS = 0x00000020
+_ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
+_PRIORITY_HOLD_SEC = 10.0
+_priority_lock = threading.Lock()
+_priority_state: Optional[int] = None
+
+
+def _set_priority_class(cls: int) -> None:
+    """Best-effort `SetPriorityClass`; never raises, never fails a request."""
+    global _priority_state
+    if os.name != "nt":
+        return
+    with _priority_lock:
+        try:
+            kernel32 = ctypes.windll.kernel32
+            # 64-bit safety: HANDLE is pointer-sized. Without restype the
+            # pseudo-handle is truncated and the call silently fails (the same
+            # trap archive_transcribe documents).
+            get_cur = kernel32.GetCurrentProcess
+            get_cur.restype = ctypes.c_void_p
+            # Read the CLASS, never a cached guess: something else on this box
+            # (a worker start, an external launcher) can change it behind us,
+            # and a cache that says "already NORMAL" would then never correct
+            # it. GetPriorityClass is the authority.
+            get_prio = kernel32.GetPriorityClass
+            get_prio.argtypes = [ctypes.c_void_p]
+            get_prio.restype = ctypes.c_uint32
+            current = int(get_prio(get_cur()) or 0)
+            _priority_state = current
+            if current == cls:
+                return
+            set_prio = kernel32.SetPriorityClass
+            set_prio.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            set_prio.restype = ctypes.c_int
+            if set_prio(get_cur(), cls):
+                _priority_state = cls
+        except Exception:
+            pass
+
+
+def set_interactive_priority(active: bool) -> None:
+    """Raise the process to ABOVE_NORMAL while a person is waiting on it."""
+    _set_priority_class(_ABOVE_NORMAL_PRIORITY_CLASS if active else _NORMAL_PRIORITY_CLASS)
+
+
+def _settle_priority() -> None:
+    """Called by the governor tick: drop back to NORMAL once the app is quiet."""
+    try:
+        from services.user_activity import seconds_since_user_activity
+
+        if seconds_since_user_activity() > _PRIORITY_HOLD_SEC:
+            set_interactive_priority(False)
+    except Exception:
+        pass
+
+
 def _set_background_io_priority() -> None:
     # best-effort: lower I/O / CPU priority for worker threads
     try:
@@ -383,12 +454,17 @@ def _set_background_io_priority() -> None:
                 # ponytail: full I/O prio needs NtSetInformationThread; upgrade path is win32 API via pywin32
                 THREAD_MODE_BACKGROUND_BEGIN = 0x00010000
                 kernel32 = ctypes.windll.kernel32
-                # Try SetPriorityClass to BELOW_NORMAL if not already
-                # No-op if fails
-                try:
-                    kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x00004000)  # BELOW_NORMAL
-                except Exception:
-                    pass
+                # NO PROCESS-WIDE DEMOTION. This used to call
+                # `SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL)` from the
+                # comment "lower ... for worker threads" — but the *process*
+                # class is shared by every thread, so the whole API (including
+                # the preview click: session create, playlist, segment proxy)
+                # ran BELOW every other process on the box. Measured 2026-10-30:
+                # `psutil.Process(api).nice() == 16384` (BELOW_NORMAL_PRIORITY_
+                # CLASS) while the owner's other apps held 13-17 of 20 cores, and
+                # GET /api/previews/status answered 1 191-3 876 ms for a 134 KB
+                # body. The background thread this function is named for is
+                # demoted below, per thread, which is the lever it wanted.
                 # Try SetThreadPriority with background mode
                 try:
                     kernel32.SetThreadPriority(kernel32.GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)
@@ -626,6 +702,10 @@ class ResourceGovernor:
         try: self._probe_own()
         except Exception: pass
         def _run():
+            # Start from NORMAL, deterministically: the class this process
+            # inherits at spawn is not ours to trust (measured 2026-10-30: a
+            # fresh boot reported BELOW_NORMAL until the first tick).
+            set_interactive_priority(False)
             _set_background_io_priority()
             while not self._stop.is_set():
                 if self._stop.wait(_TICK_S):
@@ -634,6 +714,7 @@ class ResourceGovernor:
                     self.tick()
                 except Exception:
                     continue
+                _settle_priority()
         self._thread = threading.Thread(target=_run, name="governor-sampler", daemon=True)
         self._thread.start()
 

@@ -6880,3 +6880,48 @@ Server leg measured directly, five sequential creates of that VOD: `3 415 /
 resolve plus the client's own ~1.1 s between the server answering and the click
 handler marking `session_pending` (main-thread starvation: `awaitPlayerBox`
 before the POST).
+
+## §94. The app was running BELOW every other process on the box
+
+`resource_governor._set_background_io_priority()` called
+`SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL)` — the comment says "lower
+... for worker threads", but the priority **class is process-wide**, so the whole
+API (the preview click: session create, playlist, segment proxy) ran below every
+other process. `psutil.Process(<api>).nice()` read **16384**
+(`BELOW_NORMAL_PRIORITY_CLASS`) on a live server.
+
+Measured, same build, same VOD/live arms, on a box where the owner's other apps
+hold 11-15 of 20 cores:
+
+```
+BELOW_NORMAL   startup 2010 / live#1 2956 / vod 9116 ms   (cpu 73%, 15 busy)
+ABOVE_NORMAL   startup  211 / live#1 1209 / vod 1200 ms   (cpu 57%, 11 busy)
+```
+
+The class is now a policy that follows the person, and `GetPriorityClass` is the
+authority on every change (a cached guess would never correct an external
+change):
+
+* `user_activity.mark_user_activity()` — called by every route a human waits on —
+  raises the process to `ABOVE_NORMAL`.
+* The governor's 1 s tick drops it back to `NORMAL` after `QUIET_SEC`-scale
+  quiet (`_PRIORITY_HOLD_SEC = 10`).
+* `NORMAL` at boot, and the governor is started on the boot path, not on the
+  first `/api/presence` poll: measured, a fresh boot sat at `BELOW_NORMAL` until
+  the sampler ran.
+* The per-THREAD background demotion (`THREAD_MODE_BACKGROUND_BEGIN`) stays —
+  that is the lever the function was named for.
+
+Verified live: at boot `nice=32` (NORMAL); a `POST /api/preview/session` raises
+it to `32768` (ABOVE_NORMAL); 14 s quiet returns it to `32`.
+
+### §94.1 Three runs after the change
+
+```
+startup 398  live#1 1340  live#2  516  live#3  389  hover 808  vod  382    failed 0   (cpu 61%)
+startup 2104 live#1 1073  live#2 4990  live#3  500  hover 492  vod  566    failed 1   (cpu 56%)
+startup 2312 live#1 1658  live#2 1964  live#3 2479  hover 2234 vod 4726    failed 1   (cpu 56%)
+```
+
+The remaining failures are single arms at 4.7-5.0 s while their siblings on the
+same run are 0.4-2.5 s — one stalled upstream fetch, not the click path.

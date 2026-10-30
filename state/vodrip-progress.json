@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 93,
+  "section": 94,
   "commit": "7a9c625",
-  "verdict": "§93. The strip was queueing behind a 1 500-file directory scan: GET /api/previews/status cost 1 191-3 876 ms on every poll. It is now mtime-keyed with a per-file sidecar map and single-flight (cold 982 ms, then 4-8 ms). Same box, same run: startup 7 660 -> 418 ms, live#1 9 140 -> 2 920, and 5/5 failures -> 0. live#1 remains the tail (2 920-4 542 ms at cpu 66-70%): Twitch GQL resolve 367-3 415 ms plus ~1.1 s of client-side gap before the session POST.",
+  "verdict": "§94. The API process was running at BELOW_NORMAL priority class (process-wide, from '_set_background_io_priority') on a box where the owner's other apps hold 11-15 of 20 cores: startup 2010 / live#1 2956 / vod 9116 ms. Priority now follows the person - ABOVE_NORMAL on any route a human waits on, NORMAL after 10 s quiet, NORMAL at boot with the governor started on the boot path - measured 211 / 1209 / 1200 ms with the same arms. Three gate runs after: 0, 1 and 1 failures; the remaining failures are single arms at 4.7-5.0 s beside siblings at 0.4-2.5 s.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -43,7 +43,9 @@
     "warm_concurrency": "preview warm batch semaphore 6 -> 2 (backend/routers/preview.py)",
     "url_card_after_paste_bypass": "user-like probe (real Chromium, paste+Enter, frame time) 2 145 / 3 111 / 2 128 / 2 535 ms; the gate's url:card arm stays 3 000-6 997 because the cold extract dominates it",
     "previews_status_cache": "before 1 191-3 876 ms per call (134 631 B, ~1 500 files); after cold 982 ms, warm 4-8 ms; test_instant_preview 23 passed",
-    "gate_after_§93": "cpu=70% (14 busy): startup 418 / live#1 2 920 / live#2 1 174 / hover 449 / vod 605, 0 failed. Three more runs at cpu=66-67%: 1, 2 and 3 failures, all on live#1/live#2/vod (Twitch GQL resolve)"
+    "gate_after_§93": "cpu=70% (14 busy): startup 418 / live#1 2 920 / live#2 1 174 / hover 449 / vod 605, 0 failed. Three more runs at cpu=66-67%: 1, 2 and 3 failures, all on live#1/live#2/vod (Twitch GQL resolve)",
+    "api_priority": "at boot nice=32 (NORMAL); a POST /api/preview/session raises to 32768 (ABOVE_NORMAL); 14 s quiet returns 32; resource_governor + user_activity tests 21 passed",
+    "gate_after_§94": "cpu 56-61%: run1 startup 398/live#1 1340/live#2 516/live#3 389/hover 808/vod 382, 0 failed; run2 1 failed (live#2 4990); run3 1 failed (vod 4726)"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
