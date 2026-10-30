@@ -271,19 +271,53 @@ def test_the_documented_knobs_are_the_ones_the_code_reads():
     text = contracts.read_text(encoding="utf-8", errors="replace")
     src = _TRANSCRIBE.read_text(encoding="utf-8")
     tree = ast.parse(src)
+    # A knob may be read by a module other than the transcribe path: the scan
+    # used to look only at `_TRANSCRIBE`, so VODRIP_ARCHIVE_SELFCHECK — read by
+    # archive_db.py:8166 and set by conftest.py:24 — was reported as "code never
+    # reads it" (measured 2026-10-30). Read every backend module that declares
+    # a VODRIP_* knob constant, not one hand-picked file.
+    trees = [tree]
+    for other in sorted((_BACKEND_ROOT / "services").glob("*.py")):
+        if other == _TRANSCRIBE:
+            continue
+        try:
+            trees.append(ast.parse(other.read_text(encoding="utf-8")))
+        except (OSError, SyntaxError):
+            continue
     # The ENV VAR NAME is the string VALUE of the assignment, not the constant's
     # identifier: `WORKERS_ENV = "VODRIP_TRANSCRIBE_WORKERS"` documents the knob
     # VODRIP_TRANSCRIBE_WORKERS. Comparing against the identifier name is the
     # bug this comment exists to prevent.
     live_knobs = {
         node.value.value
-        for node in ast.walk(tree)
+        for t in trees
+        for node in ast.walk(t)
         if isinstance(node, ast.Assign)
         and isinstance(node.targets[0], ast.Name)
         and isinstance(node.value, ast.Constant)
         and isinstance(node.value.value, str)
         and node.value.value.startswith("VODRIP_")
     }
+    # A knob read as a LITERAL (`os.environ.get("VODRIP_X", "0")`) has no
+    # constant to find: archive_db.py:8166 reads VODRIP_ARCHIVE_SELFCHECK that
+    # way, so the constant scan alone called it unread. Collect literal
+    # environ keys too.
+    for t in trees:
+        for node in ast.walk(t):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "get"
+                and isinstance(func.value, ast.Attribute)
+                and func.value.attr == "environ"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and node.args[0].value.startswith("VODRIP_")
+            ):
+                live_knobs.add(node.args[0].value)
     claimed = set(re.findall(r"VODRIP_[A-Z0-9_]+", text))
     unknown = claimed - live_knobs - set(RETIRED_KNOBS)
     # todo.md is a historical design + backlog doc and also names knobs owned by

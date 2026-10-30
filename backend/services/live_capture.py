@@ -669,10 +669,13 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     # construction here silently skipped all four (found by
     # test_ytdlp_guard_single_funnel, 2026-10-28: the function was renamed to
     # `_youtube_live_info_uncached` and the stale baseline entry hid it).
-    from services.ytdlp_guard import guarded_youtube_dl
+    # Bind the MODULE, not the function: tests patch the seam on the module, and
+    # a local name binding makes that patch invisible (the repo's own guard,
+    # tests/test_guard_binding_seam.py, is what caught this).
+    from services import ytdlp_guard
 
     try:
-        with guarded_youtube_dl(opts) as ydl:
+        with ytdlp_guard.guarded_youtube_dl(opts) as ydl:
             info = ydl.extract_info(watch_url, download=False)
     except Exception as exc:
         # Classify FIRST: a live that has simply not started yet is an EXPECTED

@@ -187,13 +187,15 @@ def test_fallback_priority_youtube_over_twitch_over_kick():
     assert archive_db.transcript_source("kick", "k-fb") == ("twitch", "t-fb")
 
 
-async def test_archive_transcript_router_serves_twin():
+def test_archive_transcript_router_serves_twin():
     from routers.archive import archive_transcript
 
     _seed_video("twitch", "tw2", "ck-router")
     _seed_video("youtube", "yt2", "ck-router")
     _seed_rows("youtube", "yt2", [(0.0, 1.0, "router twin")])
-    resp = await archive_transcript("twitch", "tw2")
+    # the handler is SYNC: it reads sqlite on the request thread, so awaiting it
+    # raises "object dict can't be used in 'await' expression"
+    resp = archive_transcript("twitch", "tw2")
     assert resp["source_platform"] == "youtube"
     assert resp["source_video_id"] == "yt2"
     assert [s["text"] for s in resp["segments"]] == ["router twin"]

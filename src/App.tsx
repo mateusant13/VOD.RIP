@@ -613,6 +613,9 @@ export default function App() {
   const lastLivePollAtRef = useRef(0);
   /** Hard bound for the 'Starting…' phase — see PreviewStartTimeout. */
   const previewStartTimeoutRef = useRef<PreviewStartTimeout | null>(null);
+  // Bounded re-attach budget for a progressive source that failed while the
+  // server was still muxing it. Reset by the attach effect on every new session.
+  const progressiveErrorRetriesRef = useRef(0);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [previewVolume, setPreviewVolume] = useState(PREVIEW_DEFAULT_VOLUME);
@@ -2544,6 +2547,7 @@ export default function App() {
     const onCanPlay = () => {
       // Playback genuinely started — any in-flight retry succeeded.
       previewRetryingRef.current = false;
+      progressiveErrorRetriesRef.current = 0;
       setPreviewRetryBoth(null);
       previewStartTimeoutRef.current?.markReady();
       setPreviewVideoReady(true);
@@ -2580,6 +2584,20 @@ export default function App() {
     // so a dead source must surface here or the spinner never terminates.
     const onNativeError = () => {
       if (cancelled) return;
+      // A progressive source that fails is usually the server still MUXING it
+      // (PreviewMuxPending → 503 + Retry-After, documented as "poll /status
+      // then retry stream.mp4"). The 20 s start watchdog used to be the only
+      // recovery, so a cold pasted VOD sat on a dead element for the whole
+      // window — measured 2026-10-30, `url:card` arm: NO MEDIA at 30 s with
+      // `kind=progressive` and one 503 in the API log. Re-attach at once,
+      // bounded, instead of waiting out the watchdog.
+      if (playbackKind === 'progressive' && progressiveErrorRetriesRef.current < 4) {
+        progressiveErrorRetriesRef.current += 1;
+        window.setTimeout(() => {
+          if (!cancelled) setPreviewRetryTick((t) => t + 1);
+        }, 150 * progressiveErrorRetriesRef.current);  // 150/300/450/600 ms: a mux that lands in ~1 s must not cost 4 s of backoff
+        return;
+      }
       setError(t('Preview playback failed — try again'));
       setPreviewVideoLoading(false);
       previewStartedRef.current = false;

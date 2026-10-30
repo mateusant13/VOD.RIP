@@ -46,10 +46,20 @@ def _seed_video(platform: str, vid: str, **kwargs) -> None:
 
 
 def _make_running_job(platform: str, vid: str) -> dict:
-    """Enqueue a transcribe job and force it to 'running' (bypasses the
-    internal claim machinery so _process_job can be called directly)."""
+    """Create a transcribe job row at 'running' and return it.
+
+    Inserted DIRECTLY, not through `enqueue_job`: since 2026-10-28 that door
+    refuses a live placeholder by raising (the scheduler filters before it
+    calls), and these tests model the rows that skip still has to survive — a
+    job queued before the door existed, or by a path that does not filter.
+    """
     job_id = f"transcribe-{platform}-{vid}"
-    archive_db.enqueue_job(job_id, "transcribe", platform, vid)
+    now = archive_db._now_iso()
+    archive_db.execute(
+        "INSERT INTO archive_jobs (id, kind, platform, video_id, status, priority,"
+        " created_at, updated_at, heartbeat) VALUES (?, 'transcribe', ?, ?, 'queued', 0, ?, ?, ?)",
+        (job_id, platform, vid, now, now, now),
+    )
     archive_db.update_job(job_id, status="running")
     rows = archive_db.query("SELECT * FROM archive_jobs WHERE id=?", (job_id,))
     return dict(rows[0])

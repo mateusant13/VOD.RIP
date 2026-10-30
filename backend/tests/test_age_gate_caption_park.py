@@ -270,7 +270,7 @@ def test_park_reason_names_the_cause_and_the_remedy(monkeypatch, fast_pace, no_s
     assert "cookie bridge" in low, f"must name the remedy, got: {reason}"
 
     # And it reaches the user through the videos API.
-    body = asyncio.run(archive.archive_videos(platform="youtube"))
+    body = archive.archive_videos(platform="youtube")  # sync since the router stopped being async
     row = [v for v in body["videos"] if v.get("video_id") == "VzuPKrGl0z8"]
     assert row, "parked video missing from the videos API"
     assert row[0]["captions_parked_reason"] == reason

@@ -209,14 +209,22 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
             raise
 
     def _enrich():
-        """Merged multi-client InnerTube resolve — the 720p/1080p/source tiers.
+        """Merged multi-client InnerTube resolve — the metadata for a paste.
 
         Never raises: a failed enrichment costs quality tiers, not the request.
         """
         try:
             from services.youtube_innertube import innertube_extract_info
 
-            return innertube_extract_info(full_url, timeout=12.0, preview_fast=False)
+            # source="user": a person is waiting on this paste, and the
+            # governor only ever queues the AUTO pool. Calls left on the
+            # default "auto" were paced as background work — measured
+            # 2026-10-30: three resolves in one process took 2304, 862 and
+            # 20370 ms, the third one waiting out the learned ceiling before
+            # it even started.
+            return innertube_extract_info(
+                full_url, timeout=12.0, preview_fast=False, source="user",
+            )
         except Exception as exc:
             logger.debug("YouTube quality enrichment failed: %s", exc)
             return None
@@ -228,77 +236,25 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
     from deps import INFO_EXECUTOR
 
     if platform == "YouTube":
-        # SOTA-02+UX: the preview extract and the quality enrichment are two
-        # independent resolves of the same video. Cold clicks used to pay both
-        # back to back (~8s + ~12s worst case); capped ladders still fan the
-        # enrichment out here, but a cached ladder already reaching >=720p
-        # never submits it at all (skip guard below — the warm click, the
-        # frequent path, pays zero InnerTube). cached_extract_info's own
-        # single-flight still dedupes the extract side, and the enrichment is
-        # a plain network fan-out (it never submits to INFO_EXECUTOR), so
-        # there is no nested-pool deadlock.
-        info_task = loop.run_in_executor(INFO_EXECUTOR, _extract)
-        info = await info_task
-        # UX skip guard: a cached ladder already reaching >=720p is the full
-        # set the player returned — the InnerTube pass would add no quality
-        # label and no size entry the UI shows (measured on dQw4w9WgXcQ /
-        # 4kyvGbRpV7M / 9bZkp7q19f0: identical qualities AND identical
-        # size_by_quality). In that case never SUBMIT _enrich: the warm click
-        # (the frequent path) pays zero InnerTube. Capped ladders (the cold
-        # case the merge exists for) still fan out here.
-        def _ladder_capped() -> bool:
-            try:
-                return max(
-                    (
-                        int(f.get("height") or 0)
-                        for f in (info.get("formats") or [])
-                        if (f.get("vcodec") or "none") != "none"
-                    ),
-                    default=0,
-                ) < 720
-            except (TypeError, ValueError):
-                return True
-        rich_task = (
-            loop.run_in_executor(INFO_EXECUTOR, _enrich) if _ladder_capped() else None
-        )
-        if rich_task is not None:
-            # The enrichment is a QUALITY-ONLY pass (720/1080 tiers on top of a
-            # capped ladder) and it fans out several InnerTube clients at up to
-            # 12 s. Blocking the paste on it is what made /api/info/video answer
-            # in 14-24 s (measured 2026-10-21). The owner's rule is <=3 s or
-            # fail, and a capped ladder is a perfectly usable answer: keep it,
-            # cap the enrichment, and let the preview's own resolve supply the
-            # full ladder (it runs the same multi-client pass).
-            try:
-                rich = await asyncio.wait_for(rich_task, timeout=3.0)
-            except Exception:  # noqa: BLE001 - timeout or enrichment failure
-                rich = None
-        else:
-            rich = None
+        # MEASURED 2026-10-30 (the `url:card` arm of
+        # scripts/verify-live-preview-3s.mjs): pasting `watch?v=aqz-KE-bpKQ` and
+        # pressing Enter answered in 12409 ms, of which 11208 ms was this
+        # yt-dlp player extract. The merged InnerTube resolve — already here
+        # for quality — answered the same video in 2471-3293 ms carrying every
+        # field VideoInfo has: title, duration, thumbnail, upload_date and
+        # created_at, uploader, view_count, and a 2160..360 ladder whose URLs
+        # carry `clen` (so size_by_quality_from_formats works unchanged).
+        # A paste needs metadata, not a player resolve, so ask InnerTube FIRST
+        # and pay yt-dlp only when it cannot answer at all.
+        info = await loop.run_in_executor(INFO_EXECUTOR, _enrich)
+        if not (isinstance(info, dict) and info.get("title") and info.get("formats")):
+            info = await loop.run_in_executor(INFO_EXECUTOR, _extract)
     else:
         info = await loop.run_in_executor(INFO_EXECUTOR, _extract)
-        rich = None
     if info is None:
         raise ValueError("Could not extract video info")
 
     formats = list(info.get("formats") or [])
-    # Fast YouTube extraction may return only the muxed 360p stream.  That is
-    # useful for instant playback but must not become the download quality list.
-    # Merge adaptive formats from the multi-client InnerTube resolver so the UI
-    # exposes 720p/1080p/source tiers even though those need audio muxing.
-    if rich:
-        by_key = {
-            (str(f.get("format_id") or ""), int(f.get("height") or 0), str(f.get("url") or "")): f
-            for f in formats
-        }
-        for fmt in rich.get("formats") or []:
-            key = (
-                str(fmt.get("format_id") or ""),
-                int(fmt.get("height") or 0),
-                str(fmt.get("url") or ""),
-            )
-            by_key.setdefault(key, fmt)
-        formats = list(by_key.values())
 
     try:
         dur = float(info.get("duration") or 0)
@@ -310,18 +266,7 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
     # response that just landed carries the same videoDetails.lengthSeconds
     # and microformat dates, so use it and only re-probe when it is missing
     # or carries no microformat (i.e. we genuinely still don't know).
-    if 0 < dur < 90 and rich:
-        try:
-            rich_dur = float(rich.get("duration") or 0)
-        except (TypeError, ValueError):
-            rich_dur = 0.0
-        if rich_dur > dur:
-            info["duration"] = int(rich_dur)
-            dur = rich_dur
-    has_microformat = bool(
-        (info.get("created_at") or info.get("upload_date"))
-        or (rich and (rich.get("created_at") or rich.get("upload_date")))
-    )
+    has_microformat = bool(info.get("created_at") or info.get("upload_date"))
     if 0 < dur < 90 and not has_microformat:
         from services.youtube_innertube import extract_video_id, innertube_video_row_metadata
 
@@ -336,41 +281,6 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
                 if fallback > dur:
                     info["duration"] = int(fallback)
     formats = list(info.get("formats") or [])
-    # Fast YouTube extraction may return only the muxed 360p stream.  That is
-    # useful for instant playback but must not become the download quality list.
-    # Merge adaptive formats from the multi-client InnerTube resolver so the UI
-    # exposes 720p/1080p/source tiers even though those need audio muxing.
-    if platform == "YouTube":
-        # rich is None when the lazy-submit skip guard held (cached ladder
-        # already >=720p): the InnerTube pass would add no quality label and
-        # no size entry the UI shows (measured on dQw4w9WgXcQ / 4kyvGbRpV7M /
-        # 9bZkp7q19f0: identical qualities AND identical size_by_quality).
-        # The guard lives at submission time, so no second height scan here.
-        if rich:
-            try:
-                cached_max_height = max(
-                    (
-                        int(f.get("height") or 0)
-                        for f in formats
-                        if (f.get("vcodec") or "none") != "none"
-                    ),
-                    default=0,
-                )
-            except (TypeError, ValueError):
-                cached_max_height = 0
-            if cached_max_height < 720:
-                by_key = {
-                    (str(f.get("format_id") or ""), int(f.get("height") or 0), str(f.get("url") or "")): f
-                    for f in formats
-                }
-                for fmt in rich.get("formats") or []:
-                    key = (
-                        str(fmt.get("format_id") or ""),
-                        int(fmt.get("height") or 0),
-                        str(fmt.get("url") or ""),
-                    )
-                    by_key.setdefault(key, fmt)
-                formats = list(by_key.values())
     # WS-4: prefer the archived original title over the en-serving yt-dlp
     # copy (the walk stores hl=en translations). Archived row = instant DB
     # read; otherwise one cheap hl-free InnerTube player fetch, persisted so

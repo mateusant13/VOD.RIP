@@ -237,7 +237,7 @@ def test_dedupe_route_exposes_content_groups(scratch_db, tmp_path):
     _register(archive_dir, "v2", same=True)
     _register(archive_dir, "v3", same=False)
 
-    resp = asyncio.run(archive_dedupe())
+    resp = archive_dedupe()  # sync handler since the router stopped being async
     assert "groups" in resp, "legacy canonical-key groups must stay"
     groups = resp["content_groups"]
     assert len(groups) == 1

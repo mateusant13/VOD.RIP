@@ -1,15 +1,20 @@
 """/api/info/video resolve scheduling.
 
-SOTA-02 contract: on a capped ladder the extract and the InnerTube
-enrichment overlap (barrier-proved); on a >=720p cached ladder the
-enrichment is never submitted at all (UX skip guard).
+The paste path answers from InnerTube, and pays yt-dlp only when InnerTube
+cannot answer at all.
+
+Why this and not the older "extract first, then enrich" overlap (measured
+2026-10-30, `url:card` arm of scripts/verify-live-preview-3s.mjs): pasting
+`watch?v=aqz-KE-bpKQ` and pressing Enter answered in 12409 ms, of which
+11208 ms was the yt-dlp player extract, while the merged InnerTube resolve
+answered the same video in 2471-3293 ms carrying every field VideoInfo has.
+So the contract asserted here is: a successful paste runs EXACTLY ONE resolve,
+and it is the fast one.
 """
 
 from __future__ import annotations
 
 import asyncio
-import threading
-import time
 
 import pytest
 
@@ -37,173 +42,157 @@ def _formats(prefix: str, heights: list[int]) -> list[dict]:
     ]
 
 
-class _Side:
-    """One fake resolve: blocks on a shared barrier, then returns."""
-
-    def __init__(self, barrier: threading.Barrier, info: dict) -> None:
-        self.barrier = barrier
-        self.info = info
-        self.calls = 0
-
-    def __call__(self, *_args, **_kwargs) -> dict:
-        self.calls += 1
-        # A serial implementation deadlocks here instead of passing: only one
-        # side is ever running, so the barrier can never reach its party count.
-        self.barrier.wait(timeout=10.0)
-        return self.info
-
-
 @pytest.fixture
 def _scratch(monkeypatch, tmp_path):
     monkeypatch.setattr(yd, "_get_cache_dir", lambda: tmp_path)
     # WS-4's original-title preference would otherwise hit the network.
-    monkeypatch.setattr(it, "innertube_original_meta", lambda *a, **k: None)
+    monkeypatch.setattr("services.youtube_innertube.innertube_original_meta", lambda *a, **k: None)
     return tmp_path
 
 
-def test_capped_ladder_enriches_in_one_pass(_scratch, monkeypatch):
-    """Capped ladder (360 only): the InnerTube enrichment runs after the
-    extract, in the same request, and both ladders land in the merge.
-    Order is asserted; zero InnerTube calls is the full-ladder test below."""
+def _recording(monkeypatch, *, inner: dict | None, extract: dict | None = None):
+    """Wire both resolves to record their calls; return the call log."""
     calls: list[str] = []
 
-    def extract(*_a, **_k):
-        calls.append("extract")
-        return {
+    def _enrich(*_a, **k):
+        # the paste path asks as a USER (the rate governor must not queue it)
+        assert k.get("source") == "user", k.get("source")
+        calls.append("innertube")
+        return dict(inner) if inner is not None else None
+
+    def _extract(*_a, **_k):
+        calls.append("ytdlp")
+        if extract is None:
+            raise AssertionError("yt-dlp must not run when InnerTube answered")
+        return dict(extract)
+
+    monkeypatch.setattr("services.youtube_innertube.innertube_extract_info", _enrich)
+    monkeypatch.setattr("services.ytdlp_hls.cached_extract_info", _extract)
+    return calls
+
+
+def test_a_usable_innertube_row_never_pays_the_ytdlp_extract(_scratch, monkeypatch):
+    """The whole point: one resolve, and it is the 2.5 s one, not the 11 s one."""
+    calls = _recording(
+        monkeypatch,
+        inner={
             "id": "dQw4w9WgXcQ",
-            "title": "First",
+            "title": "InnerTube answered",
             "duration": 212,
+            "thumbnail": "https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg",
             "uploader": "u",
-            "formats": _formats("e", [360]),
-        }
-
-    def enrich(*_a, **_k):
-        calls.append("enrich")
-        return {"id": "dQw4w9WgXcQ", "duration": 212, "formats": _formats("r", [720, 1080])}
-
-    monkeypatch.setattr("services.ytdlp_hls.cached_extract_info", extract)
-    monkeypatch.setattr(it, "innertube_extract_info", enrich)
-
-    info = asyncio.run(yd.get_video_info(WATCH))
-
-    assert calls == ["extract", "enrich"]
-    # Both ladders survive the merge (360p from the extract, 720/1080 from rich).
-    assert info.qualities == ["1080p", "720p", "360p"]
-
-def test_full_ladder_never_submits_the_enrichment(_scratch, monkeypatch):
-    """UX skip guard: a cached >=720p ladder pays zero InnerTube — the
-    enrichment task is not even submitted, so a slow InnerTube cannot add
-    latency to warm clicks."""
-    started = threading.Event()
-
-    def slow_enrich(*_a, **_k):
-        started.set()
-        time.sleep(30)
-        return {}
-
-    monkeypatch.setattr(
-        "services.ytdlp_hls.cached_extract_info",
-        lambda *_a, **_k: {
-            "id": "dQw4w9WgXcQ",
-            "title": "First",
-            "duration": 212,
-            "formats": _formats("e", [720, 1080]),
+            "formats": _formats("r", [2160, 1440, 1080, 720, 480, 360]),
         },
     )
-    monkeypatch.setattr(it, "innertube_extract_info", slow_enrich)
 
-    started_at = time.monotonic()
     info = asyncio.run(yd.get_video_info(WATCH))
 
-    assert not started.is_set(), "enrichment must not be submitted for full ladders"
-    assert info.qualities == ["1080p", "720p"]
+    assert calls == ["innertube"]
+    assert info.title == "InnerTube answered"
+    assert info.thumbnail.endswith("sddefault.jpg")
+    # the full ladder survives, so the size estimate has every tier to price
+    assert info.qualities == ["2160p", "1440p", "1080p", "720p", "480p", "360p"]
 
 
-def test_enrichment_failure_does_not_lose_the_request(_scratch, monkeypatch):
-    """Quality tiers are best-effort; the extract result must still land.
-    Capped ladder (360 only) so the enrichment IS submitted and its raise
-    is swallowed by _enrich's own guard."""
-    monkeypatch.setattr(
-        "services.ytdlp_hls.cached_extract_info",
-        lambda *_a, **_k: {
+@pytest.mark.parametrize(
+    "inner",
+    [
+        None,  # every client failed
+        {"id": "dQw4w9WgXcQ", "title": "no formats", "duration": 212, "formats": []},
+        {"id": "dQw4w9WgXcQ", "duration": 212, "formats": _formats("r", [360])},
+    ],
+    ids=["none", "no-formats", "no-title"],
+)
+def test_an_unusable_innertube_row_falls_back_to_ytdlp(_scratch, monkeypatch, inner):
+    calls = _recording(
+        monkeypatch,
+        inner=inner,
+        extract={
             "id": "dQw4w9WgXcQ",
-            "title": "First",
+            "title": "yt-dlp answered",
             "duration": 212,
+            "upload_date": "20091025",
             "formats": _formats("e", [360]),
         },
     )
 
-    def boom(*_a, **_k):
-        raise RuntimeError("innertube exhausted")
-
-    monkeypatch.setattr(it, "innertube_extract_info", boom)
-
     info = asyncio.run(yd.get_video_info(WATCH))
-    assert info.id == "dQw4w9WgXcQ"
+
+    assert calls == ["innertube", "ytdlp"]
+    assert info.title == "yt-dlp answered"
     assert info.qualities == ["360p"]
 
 
-def test_extract_failure_still_raises(_scratch, monkeypatch):
+def test_innertube_failure_does_not_lose_the_request(_scratch, monkeypatch):
+    """_enrich swallows its own exceptions; the paste still answers."""
+    calls = _recording(
+        monkeypatch,
+        inner=None,
+        extract={
+            "id": "dQw4w9WgXcQ",
+            "title": "First",
+            "duration": 212,
+            "formats": _formats("e", [360]),
+        },
+    )
+
+    info = asyncio.run(yd.get_video_info(WATCH))
+
+    assert calls == ["innertube", "ytdlp"]
+    assert info.id == "dQw4w9WgXcQ"
+
+
+def test_both_resolves_failing_still_raises(_scratch, monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError("Sign in to confirm you're not a bot")
 
+    monkeypatch.setattr("services.youtube_innertube.innertube_extract_info", lambda *_a, **_k: None)
     monkeypatch.setattr("services.ytdlp_hls.cached_extract_info", boom)
-    monkeypatch.setattr(it, "innertube_extract_info", lambda *_a, **_k: {})
     with pytest.raises(RuntimeError, match="not a bot"):
         asyncio.run(yd.get_video_info(WATCH))
 
 
-def _short_video_case(monkeypatch, *, info: dict, rich: dict | None):
+def _short_video_case(monkeypatch, *, row: dict):
     """Run get_video_info with a fixed row-probe spy; return (info, probe_calls)."""
     calls: list[float] = []
     monkeypatch.setattr(
-        "services.ytdlp_hls.cached_extract_info", lambda *_a, **_k: dict(info)
-    )
-    monkeypatch.setattr(
-        it, "innertube_extract_info", lambda *_a, **_k: (dict(rich) if rich else None)
+        "services.youtube_innertube.innertube_extract_info", lambda *_a, **_k: dict(row)
     )
 
     def probe(*_a, **_k):
         calls.append(1)
         return {"duration": 44}
 
-    monkeypatch.setattr(it, "innertube_video_row_metadata", probe)
+    monkeypatch.setattr("services.youtube_innertube.innertube_video_row_metadata", probe)
     result = asyncio.run(yd.get_video_info(WATCH))
     return result, calls
 
 
-def test_merged_player_response_skips_the_row_reprobe(_scratch, monkeypatch):
-    """<90s used to cost a third serial resolve. The merged response already
-    carries microformat dates, so the row probe is pure waste when present."""
-    result, calls = _short_video_case(
+def test_a_row_carrying_its_own_date_skips_the_row_reprobe(_scratch, monkeypatch):
+    """<90s used to cost a second InnerTube round trip. A row that already
+    carries microformat dates makes the probe pure waste."""
+    _, calls = _short_video_case(
         monkeypatch,
-        info={
+        row={
             "id": "dQw4w9WgXcQ",
             "title": "Short",
             "duration": 42,
-            "formats": _formats("e", [360]),
-        },
-        rich={
-            "duration": 44,
             "upload_date": "20260708",
-            "formats": _formats("r", [720]),
+            "formats": _formats("r", [360]),
         },
     )
-    assert calls == [], "row metadata re-probe must not run when microformat is known"
-    # The rich duration still wins over the under-reported fast extract.
-    assert result.duration == 44
+    assert calls == [], "row metadata re-probe must not run when a date is known"
 
 
 def test_row_reprobe_still_runs_when_nothing_knows_the_date(_scratch, monkeypatch):
     result, calls = _short_video_case(
         monkeypatch,
-        info={
+        row={
             "id": "dQw4w9WgXcQ",
             "title": "Short",
             "duration": 42,
-            "formats": _formats("e", [360]),
+            "formats": _formats("r", [360]),
         },
-        rich={"duration": 0, "formats": []},
     )
     assert len(calls) == 1
     assert result.duration == 44
@@ -212,19 +201,18 @@ def test_row_reprobe_still_runs_when_nothing_knows_the_date(_scratch, monkeypatc
 def test_long_videos_never_reprobe_the_row(_scratch, monkeypatch):
     _, calls = _short_video_case(
         monkeypatch,
-        info={
+        row={
             "id": "dQw4w9WgXcQ",
             "title": "Long",
             "duration": 3600,
-            "formats": _formats("e", [360]),
+            "formats": _formats("r", [360]),
         },
-        rich=None,
     )
     assert calls == []
 
 
 def test_non_youtube_submits_exactly_one_executor_job(monkeypatch, tmp_path):
-    """The concurrency fan-out is YouTube-only — a Twitch click must not pay an
+    """The InnerTube path is YouTube-only — a Twitch click must not pay an
     extra (useless) executor submit."""
     from deps import INFO_EXECUTOR
 

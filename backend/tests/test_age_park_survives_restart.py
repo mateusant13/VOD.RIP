@@ -186,14 +186,14 @@ def _seed(vids=()) -> None:
 
 
 def _parked_reason_from_api(video_id: str) -> str | None:
-    body = asyncio.run(archive.archive_videos(platform="youtube"))
+    body = archive.archive_videos(platform="youtube")  # sync handler since the router stopped being async
     row = [v for v in body["videos"] if v.get("video_id") == video_id]
     assert row, f"{video_id} missing from the videos API"
     return row[0].get("captions_parked_reason")
 
 
 def _parked_code_from_api(video_id: str) -> str | None:
-    body = asyncio.run(archive.archive_videos(platform="youtube"))
+    body = archive.archive_videos(platform="youtube")  # sync handler since the router stopped being async
     row = [v for v in body["videos"] if v.get("video_id") == video_id]
     assert row, f"{video_id} missing from the videos API"
     return row[0].get("captions_parked_reason_code")
