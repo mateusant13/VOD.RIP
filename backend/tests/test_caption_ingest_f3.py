@@ -114,6 +114,52 @@ def test_caption_pump_fetches_shorts_and_full_scope(monkeypatch, fast_pace):
     assert stats2["processed"] == 0
 
 
+def test_caption_pump_stops_while_the_owner_is_using_the_app(monkeypatch, fast_pace):
+    """OWNER-FIRST (measured 2026-10-30, §80.1).
+
+    py-spy caught this pump inside the API process holding CPU while the owner
+    was clicking:
+
+        Thread (active+gil): "channel_1"
+          traverse_obj (yt_dlp/utils/traversal.py:239)
+          probe (backend/services/youtube_service.py:433)
+          _union_rss_shorts (backend/services/youtube_service.py:496)
+
+    The scheduler only yields BETWEEN channels, and one channel's pump is
+    minutes. The break must park like the bot-gate break: no fetch, no budget
+    burnt, and the cursor must NOT move past the video it did not process.
+    """
+    videos = [_video(f"o{i}", f"2024-01-{i+1:02d}T00:00:00+00:00", content_kind="video")
+              for i in range(4)]
+    calls: list[str] = []
+
+    def fetcher(vid: str) -> dict:
+        calls.append(vid)
+        return _payload(vid, [(0.0, "nada relacionado")])
+
+    monkeypatch.setattr(archive, "_deep_enumerate", lambda handle: (videos, False, len(videos)))
+    monkeypatch.setattr(archive, "_deep_fetch_transcript", fetcher)
+
+    archive._deep_jobs_put({
+        "id": "caption-deepchan", "kind": "caption", "handle": "deepchan",
+        "handle_norm": archive._deep_handle_norm("deepchan"), "query": "",
+        "status": "running", "scanned": 1, "total": len(videos), "cursor": 1,
+        "truncated": 0, "no_transcript": 0, "error": None,
+    })
+    monkeypatch.setattr(archive, "_owner_is_active", lambda: True)
+
+    stats = archive._run_channel_caption_ingest("deepchan", budget=10)
+    assert calls == [], "the pump fetched captions while the owner was using the app"
+    assert stats["processed"] == 0
+    assert stats["cursor"] == 1, "the cursor must not advance past the unprocessed video"
+
+    # The owner goes quiet: the very same pump drains from where it parked.
+    monkeypatch.setattr(archive, "_owner_is_active", lambda: False)
+    stats2 = archive._run_channel_caption_ingest("deepchan", budget=10)
+    assert len(calls) == 3
+    assert stats2["cursor"] == len(videos)
+
+
 def test_caption_pump_respects_budget_and_advances_cursor(monkeypatch, fast_pace):
     """A per-pass budget caps remote fetches; the cursor advances and the
     next pass resumes exactly there — nothing covered is re-fetched."""

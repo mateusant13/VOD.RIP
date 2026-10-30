@@ -661,7 +661,7 @@ def _is_iso_date(value: str) -> bool:
 
 
 @router.get("/api/archive/videos")
-async def archive_videos(platform: str | None = None, channel: str | None = None):
+def archive_videos(platform: str | None = None, channel: str | None = None):
     videos = archive_db.list_videos(platform, channel)
     # Age-gated videos show WHY they have no captions and what would fix it.
     # The marker alone (captions_unavailable_at) is indistinguishable from an
@@ -680,7 +680,7 @@ async def archive_videos(platform: str | None = None, channel: str | None = None
 
 
 @router.post("/api/archive/videos")
-async def archive_videos_upsert(video: dict):
+def archive_videos_upsert(video: dict):
     try:
         archive_db.upsert_video(video)
     except KeyError as exc:
@@ -695,7 +695,7 @@ async def archive_videos_upsert(video: dict):
 
 
 @router.post("/api/archive/messages")
-async def archive_messages(platform: str, video_id: str, body: Any = Body(...)):
+def archive_messages(platform: str, video_id: str, body: Any = Body(...)):
     _require_platform(platform)
     if not video_id:
         raise HTTPException(status_code=400, detail="video_id required")
@@ -708,7 +708,7 @@ async def archive_messages(platform: str, video_id: str, body: Any = Body(...)):
 
 
 @router.post("/api/archive/transcripts")
-async def archive_transcripts(platform: str, video_id: str, body: Any = Body(...)):
+def archive_transcripts(platform: str, video_id: str, body: Any = Body(...)):
     _require_platform(platform)
     if not video_id:
         raise HTTPException(status_code=400, detail="video_id required")
@@ -742,6 +742,10 @@ async def archive_search(
     # Defaults mirror archive_db.search(): an omitted mode is 'broad' (fuzzy
     # expansion), NOT the old exact-phrase default.
     mode: str = Query("broad"),
+    # Opt-in (C-S5): how much of the archive the transcript index covers. The
+    # UI asks once on mount, not per keystroke - the COUNT is cached for 60 s,
+    # but it is still a 19k-row aggregate and does not belong in a typing path.
+    coverage: bool = Query(False),
 ):
     # Semantic (embedding) search is expensive per candidate — its cap stays
     # tight. Literal-word queries may page through every match ("infinite
@@ -883,6 +887,13 @@ async def archive_search(
             name="archive-worker-kick",
         ).start()
     resp: dict[str, Any] = {"hits": hits, "enriching": enriching}
+    if coverage:
+        # Same "answer what you can see, and say what you cannot" rule as the
+        # coverage field in docs/transcript-pipeline-design.md (C-S5).
+        try:
+            resp["coverage"] = archive_db.transcript_coverage()
+        except Exception:  # noqa: BLE001 - coverage is advisory, never fatal
+            resp["coverage"] = {}
     if channel_hint:
         resp["channel_hint"] = channel_hint
     if username:
@@ -962,7 +973,7 @@ async def archive_search_remote(
 
 
 @router.get("/api/archive/videos/{platform}/{video_id}/chat")
-async def archive_chat_window(
+def archive_chat_window(
     platform: str,
     video_id: str,
     offset: float = 0.0,
@@ -1034,7 +1045,7 @@ async def archive_chat_window(
 
 
 @router.post("/api/archive/videos/{platform}/{video_id}/chat/backfill")
-async def archive_chat_backfill(platform: str, video_id: str):
+def archive_chat_backfill(platform: str, video_id: str):
     """Queue a background Twitch chat backfill for one archived VOD.
 
     Twitch-only (Kick/YouTube chats arrive via the queue/worker — Kick has
@@ -1056,7 +1067,7 @@ async def archive_chat_backfill(platform: str, video_id: str):
 
 
 @router.get("/api/archive/videos/{platform}/{video_id}/transcript")
-async def archive_transcript(platform: str, video_id: str):
+def archive_transcript(platform: str, video_id: str):
     _require_platform(platform)
     # Cross-platform fallback: a video with no transcript rows of its own
     # serves its canonical twin's rows (youtube > twitch > kick), so a
@@ -1074,7 +1085,7 @@ async def archive_transcript(platform: str, video_id: str):
 
 
 @router.get("/api/archive/dedupe")
-async def archive_dedupe():
+def archive_dedupe():
     # content_groups: byte-identical media files (SHA-256) shared by >= 2
     # rows — the content-dedup layer, distinct from canonical_key groups.
     return {"groups": archive_db.dedupe_view(),
@@ -1082,7 +1093,7 @@ async def archive_dedupe():
 
 
 @router.get("/api/archive/rate-budget")
-async def archive_rate_budget():
+def archive_rate_budget():
     """Read-only view of the adaptive rate governor (no mutations, no reset).
 
     Shows the learned per-platform ceiling, the AUTO/USER token pools under
@@ -1096,7 +1107,7 @@ async def archive_rate_budget():
 
 
 @router.post("/api/archive/aliases")
-async def archive_aliases(platform: str, video_id: str, canonical_key: str, note: str = ""):
+def archive_aliases(platform: str, video_id: str, canonical_key: str, note: str = ""):
     _require_platform(platform)
     if not canonical_key.strip():
         raise HTTPException(status_code=400, detail="canonical_key required")
@@ -1113,7 +1124,7 @@ async def archive_aliases(platform: str, video_id: str, canonical_key: str, note
 
 
 @router.get("/api/archive/rate-limits/recent")
-async def archive_rate_limits_recent(
+def archive_rate_limits_recent(
     platform: Optional[str] = None,
     since_hours: int = Query(24, ge=1, le=24 * 30),
     limit: int = Query(200, ge=1, le=2000),
@@ -1128,7 +1139,7 @@ async def archive_rate_limits_recent(
 
 
 @router.get("/api/archive/rate-limits/summary")
-async def archive_rate_limits_summary(
+def archive_rate_limits_summary(
     since_hours: int = Query(24, ge=1, le=24 * 30),
     platform: Optional[str] = None,
 ):
@@ -1141,13 +1152,13 @@ async def archive_rate_limits_summary(
 
 
 @router.post("/api/archive/jobs/clear")
-async def archive_jobs_clear():
+def archive_jobs_clear():
     n = archive_db.clear_finished_jobs()
     return {"ok": True, "cleared": n}
 
 
 @router.get("/api/archive/jobs")
-async def archive_jobs(limit: int = Query(50, ge=1, le=500)):
+def archive_jobs(limit: int = Query(50, ge=1, le=500)):
     jobs = archive_db.list_jobs(limit)
     if jobs:
         # Progress UI (QueueTab polls this every 3s): enrich each row with
@@ -1173,7 +1184,7 @@ async def archive_jobs(limit: int = Query(50, ge=1, le=500)):
 
 
 @router.post("/api/archive/jobs")
-async def archive_jobs_enqueue(job: dict):
+def archive_jobs_enqueue(job: dict):
     job_id = str(job.get("id") or "").strip()
     kind = str(job.get("kind") or "").strip()
     platform = str(job.get("platform") or "").strip()
@@ -1231,22 +1242,22 @@ def _applied_or_409(job_id: str, applied: bool, action: str) -> dict:
 
 
 @router.post("/api/archive/jobs/{job_id}/pause")
-async def archive_job_pause(job_id: str):
+def archive_job_pause(job_id: str):
     return _applied_or_409(job_id, archive_db.pause_job(job_id), "paused")
 
 
 @router.post("/api/archive/jobs/{job_id}/resume")
-async def archive_job_resume(job_id: str):
+def archive_job_resume(job_id: str):
     return _applied_or_409(job_id, archive_db.resume_job(job_id), "resumed")
 
 
 @router.post("/api/archive/jobs/{job_id}/cancel")
-async def archive_job_cancel(job_id: str):
+def archive_job_cancel(job_id: str):
     return _applied_or_409(job_id, archive_db.cancel_job(job_id), "cancelled")
 
 
 @router.post("/api/archive/jobs/{job_id}/priority")
-async def archive_job_priority(job_id: str, body: dict):
+def archive_job_priority(job_id: str, body: dict):
     """Re-prioritise a queued/paused job.
 
     Accepts a raw integer (0/100/200/300 — queue_policy's named tiers) or a
@@ -1344,7 +1355,7 @@ class ChatExportRequest(BaseModel):
 
 
 @router.post("/api/archive/chat/export")
-async def export_chat(body: ChatExportRequest):
+def export_chat(body: ChatExportRequest):
     from services.download_sidecars import write_chat_sidecar
     from utils import download_kind_dir
     from deps import settings_mgr
@@ -2076,6 +2087,21 @@ def _run_channel_caption_ingest(
             # The scheduler picks the channel up again once the gate clears.
             if yt_gate.youtube_gate_active():
                 break
+            # OWNER-FIRST (measured 2026-10-30, §80.1). The scheduler yields
+            # between CHANNELS (`_owner_took_over`), but one channel's pump is
+            # minutes of yt-dlp — and py-spy caught this very loop holding the
+            # API process's CPU while the owner was clicking:
+            #
+            #   Thread (active+gil): "channel_1"
+            #     traverse_obj (yt_dlp\utils\traversal.py:239)
+            #     probe (backend\services\youtube_service.py:433)
+            #     _union_rss_shorts (backend\services\youtube_service.py:496)
+            #
+            # Same contract as the bot-gate break above: park, do NOT burn budget,
+            # do NOT advance past the video that was not processed. The next pass
+            # resumes on it.
+            if _owner_is_active():
+                break
             v = videos[idx]
             vid = str(v.get("id") or "")
             if vid and vid not in covered:
@@ -2117,6 +2143,16 @@ def _run_channel_caption_ingest(
             "truncated": bool(truncated),
             "cursor": idx,
         }
+
+
+def _owner_is_active() -> bool:
+    """True when the owner is using the app right now (sampled, never awaited)."""
+    try:
+        from services.user_activity import user_is_active
+
+        return bool(user_is_active())
+    except Exception:  # noqa: BLE001 — pacing must never break an ingest
+        return False
 
 
 def _yt_default_budget() -> int:
@@ -2969,7 +3005,7 @@ async def archive_search_deep_status(job_id: str):
 
 
 @router.post("/api/archive/search/deep/{job_id}/cancel")
-async def archive_search_deep_cancel(job_id: str):
+def archive_search_deep_cancel(job_id: str):
     """Ask a running sweep to stop; terminal jobs answer ok too (no-op)."""
     with _deep_jobs_lock:
         job = _deep_jobs.get(job_id)
@@ -2980,7 +3016,7 @@ async def archive_search_deep_cancel(job_id: str):
 
 
 @router.post("/api/archive/search/deep/{job_id}/pause")
-async def archive_search_deep_pause(job_id: str):
+def archive_search_deep_pause(job_id: str):
     """Park a running sweep (workers sleep at the per-video boundaries, no
     new REMOTE fetches start — pace/gate reservations are never burned).
     Unknown job → 404; a finished job has nothing to park → 409."""
@@ -2998,7 +3034,7 @@ async def archive_search_deep_pause(job_id: str):
 
 
 @router.post("/api/archive/search/deep/{job_id}/resume")
-async def archive_search_deep_resume(job_id: str):
+def archive_search_deep_resume(job_id: str):
     """Unpark a paused sweep. Unknown job → 404; a finished job has
     nothing to resume → 409."""
     with _deep_jobs_lock:
