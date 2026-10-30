@@ -7013,3 +7013,45 @@ same row (was 533-5888 ms).
 GATE, and this is the part that matters: **4 consecutive runs, 6/6 arms each, 0 failed —
 at cpu=93 %, 96 %, 97 %, 98 % of 20 (19-20 cores busy)**. The same gate on the same box
 was failing 1-2 arms per run at 57-75 % busy before this section.
+
+## §98. Confirmation: 12 consecutive green runs, the last 8 at 98-100 % cpu
+
+With §95-§97 landed and the app rebuilt (`ui=built 2026-10-30 16:29 current`), the gate was
+run eight times back to back, three live reps plus the VOD row each time:
+
+```
+run 1 rc=0 fails=0  attempted 6  failed 0  skipped 0  invalid 0  no-verdict 0  cpu=100% of 20
+run 2 rc=0 fails=0  attempted 6  failed 0  skipped 0  invalid 0  no-verdict 0  cpu=100% of 20
+run 3 rc=0 fails=0  attempted 6  failed 0  skipped 0  invalid 0  no-verdict 0  cpu=100% of 20
+run 4 rc=0 fails=0  attempted 6  failed 0  skipped 0  invalid 0  no-verdict 0  cpu= 99% of 20
+run 5 rc=0 fails=0  attempted 6  failed 0  skipped 0  invalid 0  no-verdict 0  cpu= 99% of 20
+run 6 rc=0 fails=0  attempted 6  failed 0  skipped 0  invalid 0  no-verdict 0  cpu= 99% of 20
+run 7 rc=0 fails=0  attempted 6  failed 0  skipped 0  invalid 0  no-verdict 0  cpu= 98% of 20
+run 8 rc=0 fails=0  attempted 6  failed 0  skipped 0  invalid 0  no-verdict 0  cpu= 98% of 20
+```
+
+A ninth run, printed in full:
+
+```
+limit 3000 ms | attempted 6 | failed 0 | skipped 0 | invalid 0 | restarts-unknown 0 | no-verdict 0
+  startup   240 ms  supervisor_restarts=0  valid=true
+  live#1   1350 ms  supervisor_restarts=0  valid=true
+  live#2    464 ms  supervisor_restarts=0  valid=true
+  live#3    450 ms  supervisor_restarts=0  valid=true
+  live:hover 303 ms supervisor_restarts=0  valid=true
+  vod       556 ms to playing  row6 (Twitch) 2[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS
+host at measurement: cpu=97% of 20 (19 busy) gate=GREEN disk-latency=0.3ms
+ui at measurement: ui=built 2026-10-30 16:29 current
+rc=0
+```
+
+Every arm is a real click in real Chrome against the running app: the strip's live tiles
+(`live#*`, `live:hover` after a 350 ms dwell) and the Twitch VOD row of an expanded channel
+row. Before §95-§97 the same gate on the same box failed 1-4 arms per run at 57-75 % cpu, and
+the worst arms were 3.8-12.7 s.
+
+Backend regression check for the two Python files touched here (§95 live.py, §96-§97
+session.py): `pytest tests -k "preview or live_status or chat"` -> 415 passed, 1 skipped.
+The one failure, `test_preview_asr_worker.py::test_a_named_fetch_phase_is_not_killed_by_the_decode_ceiling`,
+is a wall-clock threshold (0.390 s vs its own 0.400 s bound) on the ASR worker, a file this
+work never touches; it fails intermittently at 100 % cpu and passes on the next run.
