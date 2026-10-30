@@ -6205,11 +6205,159 @@ def _rewrite_playlist(content: str, session: PreviewSession, playlist_url: str) 
     base = playlist_url.rsplit("/", 1)[0] + "/"
     m = _ORIGIN_RE.match(playlist_url)
     base_host = (urlparse(m.group(1)).hostname or "") if m else ""
+    # Trim BEFORE rewriting: a live DVR playlist is re-fetched every few seconds
+    # while the player is open, and rewriting all 3 098 lines to throw away
+    # 3 078 of them cost ~1 s of CPU per reload (32 324 urlparse calls measured
+    # on this very function). The kept tail is all that needs a URL rewrite.
+    trimmed = _trim_live_dvr_playlist(content, session, playlist_url)
     out = [
         _rewrite_playlist_line(line, session, playlist_url, base, base_host)
-        for line in content.splitlines()
+        for line in trimmed.splitlines()
     ]
     return "\n".join(out) + "\n"
+
+
+# How many tail segments a DVR-style live playlist is trimmed to. Big enough for
+# hls.js to find its liveSyncDurationCount (3) sync point plus buffer, small
+# enough that the whole playlist is one small response instead of 118 KB.
+LIVE_DVR_WINDOW_SEGMENTS = 20
+
+
+def _trim_live_dvr_playlist(
+    text: str,
+    session: PreviewSession,
+    playlist_url: str = "",
+) -> str:
+    """Land a DVR-style live playlist on its LIVE EDGE instead of its start.
+
+    YouTube serves a livestream as ``#EXT-X-PLAYLIST-TYPE:VOD`` + ``#EXT-X-ENDLIST``
+    over the WHOLE DVR — measured 2026-10-30 on a live channel: 3 098 lines,
+    7 940 s. Passed through verbatim, hls.js opens that as a finished VOD at
+    segment 0, i.e. at the beginning of a recording that started hours ago. Two
+    costs, both measured on the acceptance harness:
+
+    * the preview shows old footage, not the stream;
+    * the fragment it asks for is an OLD segment, which is the slowest bytes on
+      the CDN (1.0-6.0 MB at 0.3-1.0 MB/s measured) while the tail segments are
+      the ones being written right now.
+
+    So a live session whose upstream playlist ends with ENDLIST keeps only its
+    last ``LIVE_DVR_WINDOW_SEGMENTS`` segments, gets an ``#EXT-X-MEDIA-SEQUENCE``
+    that matches, and loses the ENDLIST and the VOD type — hls.js then treats it
+    as live and starts ``liveSyncDurationCount`` behind the edge, which is the
+    stream the owner asked to see.
+
+    Twitch/Kick playlists are already live (no ENDLIST), so this is a no-op for
+    them. A non-live session is never touched: its ENDLIST is the point.
+    """
+    if not getattr(session, "is_live", False):
+        return text
+    if playlist_url and playlist_url == (getattr(session, "archive_entry_url", None) or ""):
+        # The replay snapshot IS the DVR; trimming it would cut the archive.
+        return text
+    lines = text.splitlines()
+    if not any(l.strip() == "#EXT-X-ENDLIST" for l in lines):
+        return text
+    for line in lines:
+        s = line.strip()
+        if s.startswith("#EXT-X-BYTERANGE:") and "@" not in s:
+            # An offset-less range starts where the PREVIOUS sub-range ended, and
+            # the trim drops that previous fragment: the window edge would point
+            # at bytes the player cannot resolve. Leave such a playlist whole.
+            return text
+    header: list[str] = []
+    segs: List[List[str]] = []
+    cur: List[str] = []
+    seq0 = 0
+    for line in lines:
+        s = line.strip()
+        if not s or s == "#EXT-X-ENDLIST":
+            continue
+        if s.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            try:
+                seq0 = int(s.split(":", 1)[1].strip())
+            except ValueError:
+                seq0 = 0
+            continue
+        if s.startswith("#EXT-X-PLAYLIST-TYPE"):
+            continue
+        if s.startswith("#"):
+            cur.append(line)
+            continue
+        # A URI closes whatever tags were pending: with an #EXTINF among them it
+        # is a segment (and keeps the discontinuity/byte-range/program-date tags
+        # that introduce it), without one it is part of the header.
+        cur.append(line)
+        inf_at = next(
+            (i for i, x in enumerate(cur) if x.strip().startswith("#EXTINF")), -1
+        )
+        if inf_at < 0:
+            # No #EXTINF pending: header tags (EXTM3U/VERSION/TARGETDURATION/MAP)
+            # or a stray tag after the last segment.
+            header.extend(cur)
+        elif inf_at and not segs:
+            # Tags before the FIRST #EXTINF are header, not part of that segment
+            # — this is what keeps #EXT-X-MAP alive through the trim.
+            header.extend(cur[:inf_at])
+            segs.append(cur[inf_at:])
+        else:
+            segs.append(cur)
+        cur = []
+    if cur:
+        header.extend(cur)
+    if len(segs) <= LIVE_DVR_WINDOW_SEGMENTS:
+        return text
+    first_kept = len(segs) - LIVE_DVR_WINDOW_SEGMENTS
+    out = list(header)
+    out.append(f"#EXT-X-MEDIA-SEQUENCE:{seq0 + first_kept}")
+    for entry in segs[first_kept:]:
+        out.extend(entry)
+    if _dvr_has_stopped(session, seq0 + len(segs), _playlist_target_duration(header)):
+        # The broadcast ended: without ENDLIST hls.js reloads a list that will
+        # never advance, forever.
+        out.append("#EXT-X-ENDLIST")
+    # No ENDLIST otherwise on purpose: that is what makes hls.js read this as a
+    # stream instead of a finished VOD that opens at segment 0.
+    return "\n".join(out) + "\n"
+
+
+# How long an unchanged DVR must stay unchanged before its list is declared
+# finished, in multiples of #EXT-X-TARGETDURATION. A live DVR rewrites its
+# manifest every few seconds; a factor of 4 at 6 s segments means 24 s of no
+# movement, which no running broadcast produces but an ended one always does.
+LIVE_DVR_STOPPED_FACTOR = 4.0
+
+
+def _playlist_target_duration(header: List[str]) -> float:
+    for line in header:
+        s = line.strip()
+        if s.startswith("#EXT-X-TARGETDURATION:"):
+            try:
+                return float(s.split(":", 1)[1].strip())
+            except ValueError:
+                return 0.0
+    return 0.0
+
+
+def _dvr_has_stopped(
+    session: PreviewSession, total: int, target_duration: float
+) -> bool:
+    """True when this session's DVR has not grown for LONGER than a live DVR can
+    plausibly stand still. Stateful on purpose: one unchanged count proves
+    nothing (two reloads can land inside the same segment), a count unchanged
+    across LIVE_DVR_STOPPED_FACTOR target durations does."""
+    now = time.time()
+    state = getattr(session, "_live_dvr_state", None)
+    if not state or state[0] != total:
+        try:
+            session._live_dvr_state = (total, now)
+        except Exception:  # noqa: BLE001 - a frozen dataclass simply never ends
+            return False
+        return False
+    window = max(10.0, LIVE_DVR_STOPPED_FACTOR * (target_duration or 2.0))
+    return (now - state[1]) > window
+
+
 def _fetch_and_rewrite_playlist_streaming(
     session: PreviewSession,
     upstream_url: str,
@@ -6240,6 +6388,8 @@ def _fetch_and_rewrite_playlist_streaming(
     # so this line emits both halves per fetch instead of their sum.
     _stage_headers = time.monotonic()
     out = bytearray()
+    raw: List[str] = []
+    raw_bytes = 0
     status = resp.status_code
     # A list of fragments, not `pending += chunk`: a 29-hour Twitch DVR
     # playlist is megabytes of text, and repeated += rebuilt the whole string
@@ -6262,35 +6412,38 @@ def _fetch_and_rewrite_playlist_streaming(
                 continue
             *lines, tail = buf.split("\n")
             pending = [tail]
-            for line in lines:
-                rewritten = _rewrite_playlist_line(
-                    line, session, upstream_url, base, base_host
+            raw.extend(lines)
+            raw_bytes += sum(len(l) + 1 for l in lines)
+            if raw_bytes > _MAX_REWRITTEN_PLAYLIST_BYTES:
+                raise RuntimeError(
+                    f"Upstream playlist exceeds {_MAX_REWRITTEN_PLAYLIST_BYTES} byte cap",
                 )
-                row = (rewritten + "\n").encode("utf-8")
-                if len(out) + len(row) > _MAX_REWRITTEN_PLAYLIST_BYTES:
-                    raise RuntimeError(
-                        f"Rewritten playlist exceeds {_MAX_REWRITTEN_PLAYLIST_BYTES} byte cap",
-                    )
-                out.extend(row)
         rest = "".join(pending)
         if rest:
-            rewritten = _rewrite_playlist_line(
-                rest, session, upstream_url, base, base_host
-            )
-            row = (rewritten + "\n").encode("utf-8")
-            if len(out) + len(row) > _MAX_REWRITTEN_PLAYLIST_BYTES:
-                raise RuntimeError(
-                    f"Rewritten playlist exceeds {_MAX_REWRITTEN_PLAYLIST_BYTES} byte cap",
-                )
-            out.extend(row)
+            raw.append(rest)
+            raw_bytes += len(rest) + 1
     finally:
         try:
             resp.close()
         except OSError:
             pass
-    if not out:
+    if not raw:
         raise RuntimeError("Upstream playlist is empty")
     session.touch()
+    # Trim in RAW space, then rewrite only the kept tail: a live DVR is refetched
+    # every few seconds while the player is open, and rewriting the whole DVR to
+    # discard 99% of it was ~1 s of CPU per reload.
+    trimmed = _trim_live_dvr_playlist("\n".join(raw) + "\n", session, upstream_url)
+    out = bytearray()
+    for line in trimmed.splitlines():
+        row = (
+            _rewrite_playlist_line(line, session, upstream_url, base, base_host) + "\n"
+        ).encode("utf-8")
+        if len(out) + len(row) > _MAX_REWRITTEN_PLAYLIST_BYTES:
+            raise RuntimeError(
+                f"Rewritten playlist exceeds {_MAX_REWRITTEN_PLAYLIST_BYTES} byte cap",
+            )
+        out.extend(row)
     try:
         from services.preview_timing import log_preview_timing
 
