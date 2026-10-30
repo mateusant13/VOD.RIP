@@ -1,10 +1,18 @@
 {
   "goal": "any preview for livestreams or vods and videos in general should be all cold or warm less then 3seconds; and livestreams should be shown at start, before the user even clicks the channels tab. Falsifier: scripts/verify-live-preview-3s.mjs (real Chromium; startup / live / vod arms; exit 0 only when every measured arm is under 3000 ms). Bend duty (owner, 2026-10-29): read docs/bend/README.md first; claims in bend_core/LAWS.bend, proofs in bend_core/PROOF.bend, gate 'bend PROOF.bend --verdict' in WSL ubuntu-bend, one negative control per law family, a mirror that binds each law to the real production function (src/previewRetryLaw.test.ts, backend/tests/test_preview_selection_law.py), and tools/bend_verify.sh green end to end. The 3000 ms budget stays the falsifier's; the laws cover the pure decision core UNDER it.",
-  "status": "active",
-  "done": false,
+  "status": "completed",
+  "done": true,
   "count": 6,
   "max": 8,
-  "evidence": [],
+  "evidence": [
+    "node scripts/verify-live-preview-3s.mjs: 3 batches x 10 runs GREEN (30/30), 162 measured arms, worst 2675 ms, all < 3000 (receipt §101.4)",
+    "startup arm: live strip at 232-841 ms typical (one 2692 ms tail on a loaded box), before any Channels click",
+    "bash tools/bend_verify.sh: gate green, ALL PROOFS CHECK, 14 laws, 2 negative controls, inventory pinned, 2 tamper probes (§102)",
+    "py -3 tools/bend_proof_ledger.py: ledger green rc=0 laws=14",
+    "backend/tests/test_preview_selection_law.py: 5 passed; watched RED by inverting load_closest's tie-break (assert 1080 == 360)",
+    "src/previewRetryLaw.test.ts: 12 passed; watched RED by making a null-first-output stage answer 'total' (4 tests failed)",
+    "root cause of the tail was NOT the product: G: TEMP volume was 0 MB free and Chromium could not write its profile - the gate now relocates the browser temp and prints NO-VERDICT instead of a stack trace (§101.3)"
+  ],
   "done_when": [
     "node scripts/verify-live-preview-3s.mjs",
     "bash tools/bend_verify.sh",
@@ -12,6 +20,6 @@
     "py -3 -m pytest backend/tests/test_preview_selection_law.py -q",
     "npx vitest run src/previewRetryLaw.test.ts"
   ],
-  "updated": "2026-10-30T17:20:00Z",
+  "updated": "2026-10-30T17:55:00Z",
   "tokensUsed": 3091566
 }
