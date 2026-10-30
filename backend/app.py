@@ -14,6 +14,8 @@ from services import ytdlp_env  # noqa: F401 - import order before yt-dlp
 from services import http_opener  # noqa: F401
 from services.ytdlp_guard import assert_ytdlp_safe
 
+import asyncio
+import gzip
 import logging
 import os
 import hashlib
@@ -27,7 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, Request
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -1304,6 +1306,130 @@ async def _app_lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Kick & Twitch Downloader", version=__version__, lifespan=_app_lifespan)
+
+
+class _JsonGZipMiddleware:
+    """Gzip the JSON the boot actually waits on; never touch a byte stream.
+
+    Measured 2026-10-30 on a cold browser context: `GET /api/settings` answered
+    **3 237 077 bytes with no Content-Encoding** and held a socket for ~390 ms
+    while the first live click was racing for one (the click's media playlist
+    then spent ~890 ms in the browser's connection queue while the server had
+    answered it in 110 ms). JSON this size compresses about six to one.
+
+    The decision is made from the RESPONSE HEAD, not from a path list: a media
+    route answers `206` with `Content-Range`, and compressing it rewrites
+    `Content-Length` while leaving `Content-Range` alone - measured as a 100-byte
+    seek answered with a gzip body and no length at all, which is corrupt for
+    every consuming player (`test_json_gzip_media_bypass` pins both arms).
+
+    Two rules keep this off the critical path:
+
+    * the verdict is reached at `http.response.start`, so a response this
+      middleware will not compress (event streams, downloads, media) has its
+      headers forwarded IMMEDIATELY - deferring the start until the first body
+      chunk would delay the headers of every SSE stream by up to its first
+      event;
+    * the compression itself runs in a worker thread. `gzip.compress` of the
+      3.2 MB settings payload is tens of milliseconds of CPU, and this loop is
+      the one that also serves `POST /api/preview/live`.
+    """
+
+    #: Byte-streaming endpoints: never even inspected for compression.
+    _BYPASS = (
+        "/api/preview/hls/",
+        "/api/previews/",
+        "/api/live/",
+        "/api/downloads/",
+        "/api/clips/",
+    )
+
+    def __init__(self, app, minimum_size: int = 1024) -> None:  # type: ignore[no-untyped-def]
+        self.app = app
+        self.minimum_size = max(0, int(minimum_size))
+
+    async def __call__(self, scope, receive, send):  # type: ignore[no-untyped-def]
+        if not self._wants_gzip(scope):
+            await self.app(scope, receive, send)
+            return
+
+        state = {"mode": "pending", "start": {}, "chunks": []}
+
+        async def send_wrapper(message):  # type: ignore[no-untyped-def]
+            kind = message["type"]
+            if kind == "http.response.start":
+                if not self._compressible_response_head(message):
+                    # Not ours: release the head at once and forward the rest.
+                    state["mode"] = "pass"
+                    await send(message)
+                    return
+                state["mode"] = "buffer"
+                state["start"] = message
+                return
+            if kind != "http.response.body":
+                await send(message)
+                return
+            if state["mode"] == "pass":
+                await send(message)
+                return
+            body = message.get("body", b"")
+            more = message.get("more_body", False)
+            if more:
+                # A body that streams: give back the head and everything held,
+                # then forward. Never hold a stream hostage.
+                state["mode"] = "pass"
+                await send(state["start"])
+                for held in state["chunks"]:
+                    await send({"type": "http.response.body", "body": held, "more_body": True})
+                state["chunks"].clear()
+                await send(message)
+                return
+            state["chunks"].append(body)
+            payload = b"".join(state["chunks"])
+            state["chunks"].clear()
+            state["mode"] = "pass"
+            encoded = b""
+            if len(payload) >= self.minimum_size:
+                encoded = await asyncio.to_thread(gzip.compress, payload, 1)
+            if encoded and len(encoded) < len(payload):
+                headers = MutableHeaders(raw=state["start"]["headers"])
+                headers["content-encoding"] = "gzip"
+                headers["content-length"] = str(len(encoded))
+                headers.add_vary_header("Accept-Encoding")
+                await send(state["start"])
+                await send({"type": "http.response.body", "body": encoded})
+                return
+            await send(state["start"])
+            await send({"type": "http.response.body", "body": payload})
+
+        await self.app(scope, receive, send_wrapper)
+
+    def _compressible_response_head(self, message) -> bool:  # type: ignore[no-untyped-def]
+        """A whole-body `200` of JSON or text, not already encoded."""
+        if message.get("status") != 200:
+            return False
+        headers = Headers(raw=message.get("headers") or [])
+        if headers.get("content-encoding"):
+            return False
+        ctype = headers.get("content-type", "")
+        if ctype.startswith("text/event-stream"):
+            return False
+        return ctype.startswith("application/json") or ctype.startswith("text/")
+
+    @classmethod
+    def _wants_gzip(cls, scope) -> bool:  # type: ignore[no-untyped-def]
+        """Only an uncompressed request that advertises gzip is a candidate."""
+        if scope.get("type") != "http":
+            return False
+        headers = Headers(raw=scope.get("headers") or [])
+        if "gzip" not in headers.get("accept-encoding", "").lower():
+            return False
+        if headers.get("range"):
+            return False
+        return not str(scope.get("path", "")).startswith(cls._BYPASS)
+
+
+app.add_middleware(_JsonGZipMiddleware, minimum_size=1024)
 
 
 @app.exception_handler(StarletteHTTPException)

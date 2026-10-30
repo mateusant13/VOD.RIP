@@ -138,21 +138,35 @@ def _warm_fixture(monkeypatch, *, entry_url: str, open_rung: str):
     return sess
 
 
-def test_the_warm_seeds_the_entry_rung_the_player_opens(monkeypatch):
+def test_the_warm_seeds_both_the_first_frame_rung_and_the_climb(monkeypatch):
     """Session 4e014277's shape: ask 360 -> entry 360p, lowest 160p.
 
-    The player opens the entry rung, so warming the lowest one is a hit nobody
-    reads. Reverting this ordering reddens here.
+    BOTH rungs are read by the player and so both must be in the warm:
+
+    * the LOWEST level carries the first frame - the client pins the player
+      there until a frame is on screen (`previewFirstFrameSeenRef`), and the
+      lowest rung is also where the cheapest fragment lives;
+    * `entry_url` is the rung the player CLIMBS to immediately afterwards.
+
+    History: this test used to assert `open_rung not in playlist_cache`, on the
+    2026-10-28 finding that the warm held the lowest level while the player
+    opened `entry_url` (a warm hit nobody read). The client-side pinning added
+    later made the lowest level the rung that IS read first, and the climb leg
+    then paid its own media-playlist fetch (278-430 KB, 1 090-1 313 ms on Twitch
+    VOD). Seeding both costs one extra GET and one extra small text body.
     """
     entry = "https://cdn.example/360p/index-dvr.m3u8"
     open_rung = "https://cdn.example/160p/index-dvr.m3u8"
     sess = _warm_fixture(monkeypatch, entry_url=entry, open_rung=open_rung)
     S._prewarm_session("sess0123456789", 0.0)
-    assert entry in sess.playlist_cache, (
-        "the warm seeded the lowest level while the player opens entry_url - the "
-        "media playlist the player asks for is then a guaranteed miss"
+    assert open_rung in sess.playlist_cache, (
+        "the first frame is pinned to the lowest level, so that rung's playlist "
+        "must be in the warm or the frame pays the upstream fetch"
     )
-    assert open_rung not in sess.playlist_cache
+    assert entry in sess.playlist_cache, (
+        "the player climbs to entry_url right after the first frame - an "
+        "unseeded climb rung is a guaranteed upstream fetch on the same arm"
+    )
 
 
 def test_a_synthetic_master_with_a_media_entry_warms_nothing(monkeypatch):

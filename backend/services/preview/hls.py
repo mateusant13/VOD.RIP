@@ -202,11 +202,19 @@ _UPSTREAM_SEGMENT_DEADLINE_SEC = 12.0  # segment/key/init fetches (proxy_segment
 # playlist TTFB (172–406 ms measured on this host) and far below the stall.
 _UPSTREAM_PLAYLIST_TTFB_SEC = 4.0
 # The delay before a second identical playlist GET rides a fresh connection.
-# Measured media-playlist TTFB on this box: 63 ms median, 1 770 ms at the tail.
-# 700 ms is an order of magnitude above the healthy path (so a normal fetch is
-# never duplicated) and well inside the 3 s budget (so the hedge can still win
-# the race and be READ before the deadline).
-_PLAYLIST_HEDGE_SEC = 0.7
+#
+# Measured on this box over 3 009 upstream playlist fetches: p50 281 ms, p75
+# 468, p90 688, p95 828, p99 1 421, max 6 844. Two honest notes, because the
+# first version of this comment claimed the opposite:
+#
+# * 550 ms is just past p75, so ROUGHLY A FIFTH of healthy fetches are now
+#   duplicated. That is the price, and it is paid in small playlist bodies on a
+#   CDN that already serves them - but it is paid on the same socket budget the
+#   click is competing for, so the threshold is not free.
+# * 700 ms (the first value) usually finished at ~1 000 ms, which was the entire
+#   cold-click margin measured in section 104. A hedge that fires after the
+#   budget is already lost is not a hedge.
+_PLAYLIST_HEDGE_SEC = 0.55
 
 # Segments/keys/init get a larger header budget than playlists: a healthy CDN
 # answers headers in <1 s, but a 7 MB YouTube fragment on a busy edge is not the

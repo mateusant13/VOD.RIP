@@ -7379,3 +7379,80 @@ instead of 814-3 450.
 Mirrors and gate re-run on this build: `bash tools/bend_verify.sh` == gate green == (14
 laws, 2 negative controls, inventory pinned, tamper probes A+B); 96 vitest + 19 pytest
 mirror/unit tests pass.
+
+## §104 — the cold click was not slow, it was QUEUED: no gzip on a 3.2 MB settings payload (`2026-10-30`)
+
+### §104.1 What the number actually was
+The gate's cold arms after a restart read `live#1` 5 070-7 072 ms while every server-side
+line for the same click said 110-400 ms (`playlist_serve server_ms=110`,
+`segment_serve server_ms=125`). A server that answers in 110 ms and a player that waits
+1 000 ms for that answer are not the same phenomenon, and only the browser side says which.
+`tmp/probe-cold-live.mjs` (fresh context, `page.click`, every resource and media event
+stamped from the click) split it:
+
+| when (ms after the click) | what | server said |
+|---|---|---|
+| +22 | `POST /api/preview/live` | 20 ms |
+| +144 | `master.m3u8` 4 656 B | — |
+| +246 -> +1 248 | `resource?id=…` (the MEDIA playlist), 1 740 B | **110 ms** |
+| +1 417 | `resource?id=…` (first fragment), 72 KB | 125 ms |
+| +1 482 | `video:playing` | |
+
+So 890 ms of a 1 002 ms request were spent BEFORE the request reached the server: the
+browser's six-socket-per-origin pool was held by the boot burst — chief among them
+`GET /api/settings`, **3 237 077 bytes with no `Content-Encoding` at all** (~390 ms on one
+socket, at exactly the moment the click wanted one).
+
+### §104.2 The fix, and the boundary that came with it
+`_JsonGZipMiddleware` in `backend/app.py`: `200` responses typed JSON or text are buffered,
+compressed and sent with a corrected `Content-Length`; anything streamed, ranged (`Range`
+header or `206`), `text/event-stream`, or on a byte-streaming path is forwarded untouched.
+Measured on the live process: `/api/settings` **3 237 077 -> 586 368 bytes** with
+`content-encoding: gzip`; `/api/health` (419 B) and small JSON unchanged.
+
+The first cut was PATH-based and it was wrong, in a way the suite caught immediately:
+`/api/previews/{ch}/media` with `bytes=100-199` came back gzip-compressed **with no
+`Content-Length`** (`test_previews_status_shape_and_media_range`: `KeyError: 'content-length'`).
+A path list cannot know what a route returns; the response can. `backend/tests/test_json_gzip_media_bypass.py`
+now pins both halves (JSON compresses and round-trips; a `206` on ANY path does not, and
+keeps its `Content-Length`; a `Range` request is never compressed).
+
+### §104.3 Two more cold-process costs, measured the same way
+1. **The warm storm.** Six creates at 400 ms still lost the race (the strip paints before
+   400 ms), and eleven at once is a storm through the same executor the click uses
+   (eleven identical POSTs in one arm's trace). `src/App.tsx` now warms the first THREE
+   immediately and the remaining three **in a chain** (300 ms apart, starting at 800 ms).
+2. **The hedge was too patient.** A parked second playlist GET at 700 ms usually finished
+   at ~1 000 ms, which was the entire cold margin. `_PLAYLIST_HEDGE_SEC` 0.7 -> 0.45 s -
+   just above the measured p50 media-playlist TTFB (391 ms over 69 fetches), so a healthy
+   fetch is still never duplicated.
+
+### §104.4 Numbers
+```
+state        runs  green   worst arm
+cold (API reloaded, fresh browser context each run)
+             16    15      1 941 ms   (the one miss: live:hover 3 473 ms)
+warm         12    12      2 697 ms
+```
+Cold green went **3/8 -> 9/10 -> 15/16** across the three changes; worst cold arm
+7 072 -> 1 941 ms. `backend/tests/test_instant_preview.py` (23) and
+`backend/tests/test_json_gzip_media_bypass.py` (5) pass.
+
+### §104.5 What the review changed (two lenses, both FIX_FIRST, all fixed)
+The mandated review loop (pi `reviewer` x2; `gpt`/consultgpt is still broken) found defects the
+measurements could not see:
+
+| finding | what it was | fix |
+|---|---|---|
+| the climb-rung seed fetched `entry_url` a SECOND time | `_warm_and_prewarm_session` already proxies it for a real master, and the new fetch sat BEFORE the segment warm, delaying the leg the first frame waits on | custom-master (Twitch VOD) only, `_playlist_cached` guarded, and moved AFTER the segment loop |
+| the strip chain died every second | the live-poll returns a fresh object, so `liveNowChannels` changes identity once a second and the effect cleanup cleared the 800 ms timer before it ever fired - entries 4-6 were never warmed and one promise leaked per tick | keyed on the tile URLs in a ref that outlives renders; superseded chains are cancelled explicitly, unmount stops the last |
+| response headers were held until the first body chunk | an SSE stream (download/{id}/stream waits up to 15 s for its first event) would have had its HEADERS delayed | the verdict moved to `http.response.start`, so a non-compressible response forwards its head immediately |
+| `gzip.compress` ran on the event loop | tens of ms of CPU on the loop that also serves `POST /api/preview/live` | `asyncio.to_thread`, level 1 (settings 658 285 B instead of 586 368 at level 6 - ~70 KB more, no loop stall) |
+| the hedge comment contradicted its own data | "450 ms is just above p50" while the p50 it cited was 391 ms | distribution re-measured over 3 009 fetches (p50 281, p75 468, p90 688, p99 1 421, max 6 844); threshold set to 550 ms with the duplication cost stated |
+| a test assertion that could never fail | `assert "_timingLane" not in app` - the symbol is module-private and unreachable from App.tsx | re-pointed at a reachable claim (`createConcurrencyLane(1)` is unique to previewTiming, and App mints none) |
+| the media fixtures were all `206` | deleting the whole `_BYPASS` tuple kept the suite green, so the path guard was untested | a `text/plain` 200 on a media path vs the same body elsewhere: emptying `_BYPASS` reddens it (verified by running the red arm) |
+
+The startup test (`src/liveAtStart.test.tsx`, "does NOT pre-warm tiles on paint") caught the
+same class a second time: warming on the paint tick is not allowed (measured 235 -> 3 574 ms on
+the startup arm), so the first batch waits 250 ms - after the strip's own live-status fetch and
+long before a person can click - rather than firing on the paint tick.

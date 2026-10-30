@@ -40,8 +40,23 @@ def test_the_click_path_never_awaits_telemetry():
 
 
 def test_the_lane_is_not_shared_with_the_background_wave():
-    """The background wave lane keeps its own cap; telemetry has its own."""
+    """Telemetry owns its lane; nothing else may run through it.
+
+    This used to pin `createConcurrencyLane(livePollMaxInFlight())` in App.tsx.
+    That symbol no longer exists anywhere in `src/` (grep: zero hits), so the
+    assertion could only fail - the background wave's cap now lives inside
+    `lib/backgroundBudget` and App.tsx holds no lane variable at all. The
+    invariant survives in the shape that is still real: the telemetry lane is
+    its own ceiling-1 lane, and the app never borrows it.
+    """
     app = (REPO / "src" / "App.tsx").read_text(encoding="utf-8")
-    assert "createConcurrencyLane(livePollMaxInFlight())" in app
+    # `_timingLane` is module-private to previewTiming.ts and unreachable from
+    # App.tsx, so asserting its absence could never fail (found in review). What
+    # IS reachable and worth pinning: the app may not mint a lane of the same
+    # shape for its own background traffic and call it telemetry's.
+    assert "createConcurrencyLane(1)" not in app, (
+        "the telemetry lane's ceiling-1 shape must stay unique to previewTiming.ts"
+    )
     text = FILE.read_text(encoding="utf-8")
     assert "createConcurrencyLane(1)" in text
+    assert "export function noteChannelRowVodWarmMiss" in text

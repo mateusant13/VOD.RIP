@@ -6755,6 +6755,46 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
                 # ponytail: best-effort — proxy_segment(session_id, upstream)
                 logger.debug("Prewarm segment skipped %s: %s", upstream[:80], exc)
 
+        # THE CLIMB RUNG, LAST AND ONLY WHEN NOBODY ELSE WARMED IT.
+        #
+        # The first frame is pinned to the cheapest level (above), and the player
+        # CLIMBS to `entry_url` as soon as a frame is on screen. `_warm_and_prewarm_session`
+        # already proxies `entry_url` for a REAL master, so this exists for the
+        # synthetic-master case (Twitch VOD), where that warm is skipped and the
+        # climb leg paid the whole 278-430 KB / 1 090-1 313 ms media-playlist
+        # fetch itself. It runs AFTER the first-frame fragments on purpose: a
+        # click landing mid-warm must find the segments it waits for, never a
+        # playlist it does not.
+        entry_rung = session.entry_url or ""
+        if (
+            session.custom_master
+            and entry_rung
+            and entry_rung != warm_url
+            and _is_playlist_url(entry_rung)
+        ):
+            try:
+                from services.preview.hls import _playlist_cached
+
+                if _playlist_cached(session, entry_rung) is None:
+                    entry_raw, _, _, _ = _http_get_bytes(session, entry_rung)
+                    if entry_raw and entry_raw.lstrip().startswith(b"#EXTM3U"):
+                        entry_text = entry_raw.decode("utf-8", errors="replace")
+                        if "#EXT-X-STREAM-INF" not in entry_text:
+                            _cache_playlist(
+                                session,
+                                entry_rung,
+                                _rewrite_playlist(entry_text, session, entry_rung).encode("utf-8"),
+                                time.time(),
+                            )
+                            logger.info(
+                                "prewarm climb rung seeded session=%s fp=%s bytes=%d",
+                                session_id[:8],
+                                _playlist_url_fp(entry_rung),
+                                len(entry_raw),
+                            )
+            except Exception as exc:  # noqa: BLE001 - the climb can pay its own way
+                logger.debug("prewarm climb rung skipped %s: %s", entry_rung[:80], exc)
+
         logger.info(
             "Prewarm done session=%s segments=%d inits=%d at=%.1fs",
             session_id[:8],

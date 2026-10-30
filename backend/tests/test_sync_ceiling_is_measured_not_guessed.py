@@ -42,7 +42,13 @@ def test_sync_ceiling_is_the_measured_value():
 def test_the_sync_wave_goes_through_the_seam():
     """RED: hardcode Math.min(3, ...) again and the A/B can no longer move it."""
     text = APP.read_text(encoding="utf-8")
-    assert "Math.min(syncMaxInFlight(), tasks.length)" in text
+    # The wave takes the ceiling as its parameter and DEFAULTS it to the seam:
+    # `runIncrementalChannelSync(maxInFlight: number = syncMaxInFlight())` then
+    # `Math.min(maxInFlight, tasks.length)`. Pinning the old one-line call shape
+    # (`Math.min(syncMaxInFlight(), tasks.length)`) reddened on a refactor that
+    # kept the invariant, so the two halves are pinned separately.
+    assert "maxInFlight: number = syncMaxInFlight()" in text
+    assert "Math.min(maxInFlight, tasks.length)" in text
     assert "function syncMaxInFlight(): number {" in text
 
 

@@ -742,6 +742,8 @@ export default function App() {
   /** Live session pre-warm — created on channel hover, consumed by LivePlayerPopup on mount. */
   /** URLs whose strip pre-warm POST is in flight (one POST per tile per strip). */
   const liveStripWarmInFlightRef = useRef<Set<string>>(new Set());
+  // Which tile set the strip warm chain owns; see the effect below.
+  const liveStripWarmChainRef = useRef<{ key: string; cancelled: boolean } | null>(null);
   const liveSessionPrefetchRef = useRef<{
     url: string;
     session: PreviewSessionResponse;
@@ -6947,49 +6949,75 @@ export default function App() {
   //
   // The owner's requirement is that a livestream preview plays in under 3 s from
   // the FIRST click, and the measurement says the first click is the expensive
-  // one: `live#1` on a tile nobody hovered ran 814-3 450 ms, while `live:hover`
-  // (350 ms of pointer over the tile, which fires `warmLiveTile`) ran 223-522 ms.
-  // The difference is not the click - it is that the hover created the session
-  // before it. A cold create pays the upstream resolve plus the master and rung
-  // fetch; a session that already exists answers in ~10 ms.
+  // one: `live#1` on a tile nobody hovered ran 814-3 450 ms on a warm process,
+  // while `live:hover` (350 ms of pointer over the tile, which fires
+  // `warmLiveTile`) ran 223-522 ms. The difference is not the click - it is that
+  // the hover created the session before it.
   //
-  // So the tiles the strip is DISPLAYING are warmed as soon as they are on
-  // screen: the user cannot click a tile that is not painted, which makes this
-  // the exact population worth spending a create on, and it is bounded (the
-  // strip shows at most a handful). The warms are staggered 250 ms apart and
-  // stop as soon as a popup owns the URL (`warmLiveTile` already refuses those
-  // and de-dupes in flight), because six concurrent creates at boot are what
-  // starved the startup fetch in the first place.
+  // THREE NOW, THE REST IN A CHAIN. Measured 2026-10-30 on a cold process:
+  // eleven creates at once produced a storm through the executor that also
+  // serves the click, and six at 400 ms still lost the race (`live#1`
+  // 5 070-7 072 ms after a reload) because the strip paints before 400 ms. Three
+  // concurrent creates is what a cold process absorbs without the click's own
+  // fetches queueing behind them; the remaining tiles follow one at a time so a
+  // tile further down the strip still gets its session, never racing a near one.
+  //
+  // BOUNDED TO THE FIRST SIX. A strip can carry eleven live tiles, and the last
+  // ones are not what a person clicks first - warming them would only spend the
+  // cold budget the first three need.
+  //
+  // THE CHAIN SURVIVES THE POLL, and that is not a detail. The live-status poll
+  // runs every second and `applyLiveStatuses` returns a fresh object, so
+  // `liveNowChannels` changes IDENTITY once a second even when the tile list is
+  // identical. Restarting (or cleaning up) this effect on every identity change
+  // killed the chain before it reached its first rest tile: the 800 ms timer was
+  // cleared at the next second's tick, every tick, through the whole cold window
+  // - so entries 4-6 were never warmed and each tick also leaked a promise that
+  // could never settle. The chain is keyed on the URLs themselves instead.
   useEffect(() => {
-    if (tab === 'channels') return;
-    const entries = liveNowChannels.flatMap((c) => c.entries as unknown as ChannelLiveStatus['live']);
+    const entries =
+      tab === 'channels'
+        ? []
+        : liveNowChannels
+            .flatMap((c) => c.entries as unknown as ChannelLiveStatus['live'])
+            .filter((e) => e?.url)
+            .slice(0, 6);
     if (!entries.length) return;
-    let cancelled = false;
-    const timers: number[] = [];
-    entries.forEach((entry) => {
-      if (!entry?.url) return;
-      // 400 ms of head-room, then ALL tiles at once. The head-room exists
-      // because a create is expensive on the server side too: six of them
-      // starting on the same tick as the strip's own live-status fetch pushed
-      // the startup arm from 235 ms to 3 574 ms (measured 2026-10-30). 400 ms
-      // is after the strip has painted, which is the moment the startup arm
-      // measures.
-      //
-      // STAGGERING WAS WRONG (measured: `live:hover` 5 266 ms). A 250 ms stride
-      // left the LAST tile's create still in flight when the pointer reached it,
-      // and a click that lands mid-create joins it through the route's
-      // single-flight and pays its whole cost. Parallel warms cost one burst of
-      // creates for ~0.5 s and remove that race entirely.
-      timers.push(window.setTimeout(() => {
-        if (cancelled) return;
-        void warmLiveTile(entry);
-      }, 400));
-    });
-    return () => {
-      cancelled = true;
-      for (const t of timers) window.clearTimeout(t);
-    };
+    const key = entries.map((e) => e.url).join('|');
+    if (liveStripWarmChainRef.current?.key === key) return; // same tiles: keep the chain
+    if (liveStripWarmChainRef.current) liveStripWarmChainRef.current.cancelled = true;
+    const token = { key, cancelled: false };
+    liveStripWarmChainRef.current = token;
+    const sleep = (ms: number) =>
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, ms);
+      });
+    void (async () => {
+      // NOT ON THE PAINT TICK. `src/liveAtStart.test.tsx` pins the measurement
+      // that created a create on the same tick as the strip's own live-status
+      // fetch: the startup arm went 235 -> 3 574 ms. 250 ms leaves the strip's
+      // fetch in front, and is still well before a person can click.
+      await sleep(250);
+      if (token.cancelled) return;
+      const first = entries.slice(0, 3);
+      await Promise.all(first.map((entry) => warmLiveTile(entry)));
+      const rest = entries.slice(3);
+      for (const entry of rest) {
+        if (token.cancelled) return;
+        await sleep(300);
+        if (token.cancelled) return;
+        await warmLiveTile(entry);
+      }
+    })();
   }, [liveNowChannels, tab, warmLiveTile]);
+
+  // The chain outlives individual renders, so its stop signal is the unmount.
+  useEffect(
+    () => () => {
+      if (liveStripWarmChainRef.current) liveStripWarmChainRef.current.cancelled = true;
+    },
+    [],
+  );
 
 
   // Warm the strip's first tile the moment it paints.
