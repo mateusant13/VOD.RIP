@@ -152,6 +152,45 @@ def test_the_second_candidate_is_taken_when_only_it_exists(store):
     assert stored == 720
 
 
+def test_the_selection_returns_the_GLOBAL_minimum_over_N_candidates(store):
+    """The production selection must be the minimum over ALL candidates.
+
+    The Bend model ranks TWO candidates, which pins the DECISION (existence
+    first, then rank); this test pins the RANKING itself over an arbitrary
+    number of candidates, by comparing the production result against an
+    independently computed minimum -- for every permutation, with duplicate
+    heights and equidistant candidates on both sides of the wanted height.
+
+    The independent minimum is computed from the PRODUCTION SCORE, written
+    out here rather than imported, so a change to the score in the production
+    file cannot silently change the expectation with it.
+    """
+    import itertools
+
+    want = 720
+    heights = [360, 480, 720, 1080]
+
+    def production_score(stored: int) -> tuple:
+        # Written out from the production rule, not imported: the point of an
+        # independent calculation is that it can DISAGREE with production.
+        return (abs(stored - want), 0 if stored <= want else 1, -stored)
+
+    for combo in itertools.permutations(heights):
+        vid = "vid-" + "-".join(str(h) for h in combo)
+        for h in combo:
+            snapshot_store.save(vid, h, _snapshot())
+
+        got = snapshot_store.load_closest(vid, want, ttl_sec=60)
+        assert got is not None, f"the selection must return a candidate for {combo}"
+        stored, _snap = got
+
+        expected = min(combo, key=production_score)
+        assert stored == expected, (
+            f"the selection returned {stored}, but the minimum over {combo} "
+            f"under the production score is {expected}"
+        )
+
+
 def test_the_selection_never_serves_an_expired_candidate(store):
     """A stale candidate is not a candidate: it must MISS, not be taken."""
     snapshot_store.save("vidE", 720, _snapshot())

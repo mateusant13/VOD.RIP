@@ -214,6 +214,86 @@ describe('the Bend law judge_deadline_judges_silence_by_the_first_output_time', 
   });
 });
 
+describe('the NUMERIC boundaries the model abstracts away', () => {
+  // The Bend model takes the MEASUREMENTS (the flags) as arguments, so it
+  // cannot prove that production computes those flags correctly. That is the
+  // gap this block closes: every boundary -- one millisecond BELOW the
+  // ceiling, EXACTLY on it, one above -- is exercised against the real
+  // `previewDeadlineFire`, for both stages, for output arriving and for
+  // output never arriving.
+  it('behaves correctly immediately below, on, and above every ceiling', () => {
+    for (const stage of STAGES) {
+      const firstCeiling = PREVIEW_FIRST_OUTPUT_CEILING_MS[stage];
+      const totalCeiling = PREVIEW_STAGE_TOTAL_CEILING_MS[stage];
+
+      // Output NEVER arrives: the silence ceiling is the only one that can
+      // fire, and it fires at the boundary, not before.
+      expect(previewDeadlineFire(stage, null, firstCeiling - 1)).toBeNull();
+      expect(previewDeadlineFire(stage, null, firstCeiling)).toBe('first-output');
+      expect(previewDeadlineFire(stage, null, firstCeiling + 1)).toBe('first-output');
+
+      // Output arrives EXACTLY ON the silence ceiling: that is late (the
+      // ceiling is not inclusive of on-time output), so it is silence.
+      expect(previewDeadlineFire(stage, firstCeiling - 1, firstCeiling)).toBeNull();
+      expect(previewDeadlineFire(stage, firstCeiling, firstCeiling)).toBe('first-output');
+      expect(previewDeadlineFire(stage, firstCeiling + 1, firstCeiling)).toBe('first-output');
+
+      // Output arrives on time, and the total ceiling is reached: that is a
+      // wall-clock overrun, not a silence.
+      expect(previewDeadlineFire(stage, firstCeiling - 1, totalCeiling - 1)).toBeNull();
+      expect(previewDeadlineFire(stage, firstCeiling - 1, totalCeiling)).toBe('total');
+      expect(previewDeadlineFire(stage, firstCeiling - 1, totalCeiling + 1)).toBe('total');
+
+      // The PREMISE the model takes as given: the silence ceiling never
+      // exceeds the total ceiling, so the two deadlines stay distinguishable.
+      expect(firstCeiling).toBeLessThanOrEqual(totalCeiling);
+    }
+  });
+
+  it('a boundary judgement never reports two ceilings', () => {
+    for (const stage of STAGES) {
+      const firstCeiling = PREVIEW_FIRST_OUTPUT_CEILING_MS[stage];
+      const totalCeiling = PREVIEW_STAGE_TOTAL_CEILING_MS[stage];
+      const outputs: Array<number | null> = [
+        null,
+        firstCeiling - 1,
+        firstCeiling,
+        firstCeiling + 1,
+        totalCeiling - 1,
+        totalCeiling,
+        totalCeiling + 1,
+      ];
+      const elapsed: number[] = [
+        firstCeiling - 1,
+        firstCeiling,
+        firstCeiling + 1,
+        totalCeiling - 1,
+        totalCeiling,
+        totalCeiling + 1,
+      ];
+      for (const firstOutputAtMs of outputs) {
+        for (const elapsedMs of elapsed) {
+          const fire = previewDeadlineFire(stage, firstOutputAtMs, elapsedMs);
+          const modelled = judge_deadline(
+            ...(({ no_output, late, silent, total_hit }) =>
+              [no_output, late, silent, total_hit] as const)(
+                productionFlags(stage, firstOutputAtMs, elapsedMs),
+              ),
+          );
+          // The production result is ONE value, so it cannot report both
+          // ceilings at once -- the single shape
+          // `judge_deadline_never_fires_both` forbids. Asserting membership
+          // (rather than "not both") states exactly that.
+          expect(['first-output', 'total', null]).toContain(fire);
+          // And the model agrees with production on EVERY boundary row.
+          expect(fire === 'first-output').toBe(modelled.first);
+          expect(fire === 'total').toBe(modelled.total);
+        }
+      }
+    }
+  });
+});
+
 describe('the Bend laws of the retry escalation', () => {
   it('retry_decides is exactly "session AND silence"', () => {
     for (const session of [true, false]) {
