@@ -1209,8 +1209,19 @@ def chat_emotes(
     return {"emotes": fetch_emotes(platform, slug)}
 
 
+# Heavy archive reads get their own pool. A `def` route runs on AnyIO's shared
+# worker pool, and a chat-backlog query is a multi-second SQLite read on a 9.6 GB
+# archive that spins on the archive's write lock. Measured 2026-10-30 with
+# py-spy while the preview arms were failing: several AnyIO workers parked in
+# `archive_db.query -> chat_history_for_channel`, and `GET /api/health` itself
+# timed out at 90 s in the same window — i.e. the backlog was occupying the pool
+# that every other sync route (live-status, previews/status, settings) needs.
+# This pool is small and separate for the same reason `HEALTH_EXECUTOR` is.
+_CHAT_BACKLOG_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chat-backlog")
+
+
 @router.get("/chat/history")
-def chat_history(
+async def chat_history(
     platform: str = Query(..., description="twitch | kick | youtube"),
     slug: str = Query(..., description="channel login"),
     limit: int = Query(50, ge=1, le=500, description="max backlog rows"),
@@ -1229,7 +1240,11 @@ def chat_history(
         raise HTTPException(status_code=400, detail="platform must be one of twitch/kick/youtube and slug is required")
     from services.archive_db import chat_history_for_channel
 
-    return {"messages": chat_history_for_channel(plat, slug, limit)}
+    loop = asyncio.get_running_loop()
+    messages = await loop.run_in_executor(
+        _CHAT_BACKLOG_POOL, chat_history_for_channel, plat, slug, limit
+    )
+    return {"messages": messages}
 
 
 class FastClipRequest(BaseModel):

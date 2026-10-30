@@ -6956,3 +6956,29 @@ startup  246  live#1 1232  live#2  879  live#3  277  hover 525  vod 4518   faile
 The live arms are now consistently 0.1-1.6 s even at cpu=76%; the one arm that
 still spikes is the Twitch VOD row (`vod` 4 518 ms), whose cost is the GQL
 resolve (`session_created server_ms` 437-2 203 ms measured directly).
+
+## §96. The chat backlog was eating the shared worker pool — /api/health timed out at 90 s
+
+After six back-to-back gate runs the app stopped answering even `GET /api/health`:
+measured 90021 ms timeout, then a connection reset, then a 1556 ms 200 — while the
+process was alive with 171 threads / 492 MB RSS and the event loop idle.
+
+`py-spy dump --pid 11648` (144 threads) named the occupants:
+`AnyIO worker thread ... query (archive_db.py:1937) -> chat_history_for_channel ->
+chat_history (live.py:1232)`, several of them, plus `live-platform_*` threads queued on
+`ytdlp_guard.acquire` and `live-warm_*` waiting on their futures.
+
+`GET /chat/history` was a `def` route: it ran on AnyIO's shared worker pool, and a
+backlog query is a multi-second read on the 9.6 GB archive that spins on the archive's
+write lock. Every other sync route (live-status, previews/status, settings) shares that
+pool, so the backlog could starve the strip itself — which is why the arms degraded over
+consecutive runs and recovered only after a restart.
+
+Fix: `_CHAT_BACKLOG_POOL` (4 workers, `chat-backlog` prefix) and `chat_history` is now an
+`async def` that hands the query to it — the same shape `HEALTH_EXECUTOR` already uses,
+and for the same reason.
+
+Measured after the restart: `/api/health` 10, 3, 3, 4, 3 ms over five probes, and 5-28 ms
+after each of the following gate runs (it read 90 s before). Gate sample: 4 runs, 3 green
+(one `live#1` at 9447 ms whose server side logged `session_ready open_ms=245` — the time
+was in the renderer, not the API), cpu 57-67 % of 20.
