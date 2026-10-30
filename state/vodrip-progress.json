@@ -3,7 +3,7 @@
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
   "section": 80,
-  "commit": "cdb1358",
+  "commit": "91d49b6",
   "verdict": "§79/§79.1/§79.2/§80. The first click on a live TILE was paying the master upstream fetch: 2 827 ms (click+281 -> click+3108) because `live_sessions_for_keepwarm` only refreshes sessions a player asked from in the last 90 s and a warm tile has never been asked for anything. The keeper now also walks live_sessions_by_touch, capped at 2 tile masters per 5 s tick, without stamping last_access; a stable-key dedupe hit adopts the freshly signed URL; the start view preloads the player module. Review (ReviewKeeper, gpt still dead) found 1 blocker + 2 majors + 1 minor, all fixed. After: master route 93-258 ms, chain 199-2 126 ms. The gate also records CPU contention now. py-spy names the remaining stall: a 6-thread yt-dlp channel pool + 9 innertube threads + 14 chat_history SQLite queries contending for CPU inside the API process while the owner's game holds 11-15 of 20 cores.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -29,7 +29,9 @@
     "governor_probe": "test_gpu_batching + test_resource_governor 27 passed; + outcomes + asr_device 64 passed; HEAD's governor restored and re-run: 14 passed (the failure came from the probe going live, not the test)",
     "falsifier_after_§76": "settled box 7/7 green (startup 1546-1900, live 1385-2655, vod 891-1337); box stuttering 3/7 with system_pressure stutter_ms=494 in the same window",
     "live_tile_keepwarm": "test_live_tile_master_keepwarm 8 passed; test_live_dedupe_stable_key 2 passed; test_live_click_path_no_upstream_wait 25 passed; hls area 47 passed",
-    "falsifier_after_§79": "same build, three batches: 0/6 and 1/7 and 3/7 failures at cpu=57-62% of 20 cores; green batch startup 1 830, live 1 573-2 119, vod 399; failing batch live 2 165-4 417"
+    "falsifier_after_§79": "same build, three batches: 0/6 and 1/7 and 3/7 failures at cpu=57-62% of 20 cores; green batch startup 1 830, live 1 573-2 119, vod 399; failing batch live 2 165-4 417",
+    "owner_first_pump": "test_caption_pump_stops_while_the_owner_is_using_the_app (parks with the cursor unmoved, drains after); caption/governor 35 passed; owner-yield family 31 passed",
+    "vod_server_side": "four cold POST /api/preview/session for the same Twitch VOD: 236/336/328/236 ms — the gate's 4 082-7 099 ms open_ms is client-side, not the resolve"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
@@ -38,6 +40,7 @@
     "the archive's own CPU (350-440% in the API process) still competes with a click; throttling it further is an owner decision",
     "the gate is red on a box whose other tenants hold 14-15 of 20 cores; the preview path itself measured 199-2 126 ms in the same windows (chain probe, six clicks)",
     "startup arm stalls AFTER the DOM (strip 6 742 ms with DOM 772 ms) under that contention; its own waterfall on a passing run is dcl 819, settings 1 004->1 535, live-status 906->1 456, strip 2 182",
-    "the stall between runs is CPU contention inside the API process (py-spy: 6-thread yt-dlp channel pool, innertube_0..8, 14 concurrent chat_history_for_channel queries), not a blocked event loop; moving yt-dlp enumeration out of the API or pacing it against user_activity is not done"
+    "the stall between runs is CPU contention inside the API process (py-spy: 6-thread yt-dlp channel pool, innertube_0..8, 14 concurrent chat_history_for_channel queries), not a blocked event loop; moving yt-dlp enumeration out of the API or pacing it against user_activity is not done",
+    "the VOD arm's spread is the popup waiting for its player to reach a ready state on a loaded box; warming VODs on ROW RENDER (not on expand) is the candidate fix, not made"
   ]
 }
