@@ -78,6 +78,14 @@ export function useInstantPreview(opts: UseInstantPreviewOptions): UseInstantPre
     }
   }, [active, url, remoteReady, startSec]);
 
+  // Observable on purpose: "the overlay did not appear" was indistinguishable
+  // from "the overlay appeared and the modal was covered", and every guess at it
+  // cost a rebuild cycle. Read-only seam for the gate and for bug reports.
+  useEffect(() => {
+    const w = window as unknown as { __vodripInstant?: unknown };
+    w.__vodripInstant = { active, url, matched: matched?.clip_id ?? null, show, remoteReady };
+  }, [active, url, matched, show, remoteReady]);
+
   const onOverlayEnded = useCallback(() => setShow(false), []);
   const onOverlayError = useCallback(() => setShow(false), []);
 

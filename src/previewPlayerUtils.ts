@@ -212,10 +212,15 @@ export function warmTwitchVodPreview(url: string, delayMs = 90): void {
     _warmVodTimers.delete(trimmed);
     if (_warmVodInflight.has(trimmed)) return;
     _warmVodInflight.add(trimmed);
+    // ABORTABLE like every other background request (§97's sibling): a warm the
+    // click is not waiting on must give its socket back the moment a preview
+    // opens. Measured 2026-10-30 — the visible-row warm (two rows per expand) was
+    // unabortable, so the first vod arm after a restart measured 4 312 ms while
+    // the next three measured 727-942 ms.
     void apiPost<{ warmed?: boolean }>('/api/preview/warm/vod', {
       url: trimmed,
       platform,
-    })
+    }, { signal: backgroundSignal() })
       .then(() => { _warmVodDone.set(trimmed, Date.now()); })
       .catch(() => {})
       .finally(() => { _warmVodInflight.delete(trimmed); });

@@ -38,7 +38,7 @@ import LocalFilePopup, { type LocalFilePopupItem } from './LocalFilePopup';
 import PreviewQualityMenu from './PreviewQualityMenu';
 import { LivePlayerPopup } from './components/LivePlayerPopup';
 import FirstRunWizard from './components/FirstRunWizard';
-import { backgroundSignal } from './lib/backgroundBudget';
+import { backgroundSignal, beginPreviewPriorityWindow } from './lib/backgroundBudget';
 import { syncFromBackend } from './lib/featureFlags';
 import { syncPluginsFromBackend, tabsForPlugins, usePlugin } from './lib/plugins';
 import { LiveBadge } from './components/LiveBadge';
@@ -2439,6 +2439,30 @@ export default function App() {
       cleanup?.();
     };
   }, [tab, selectedChannelId, youtubeEnabled, visibleChannelVideos, url, channelContentFilter]);
+
+  // Twitch/Kick: warm the rows the channel list just RENDERED, not only the ones
+  // a pointer happens to cross. The list appears on the expand click, so a fast
+  // click on the first VOD row happens before any hover warm can start — and the
+  // click then pays the whole GQL resolve. Measured 2026-10-30 with the gate's
+  // vod arm (which clicks the row with no dwell): the clip-less row measured
+  // 2 016-3 837 ms, while the same row after a 350 ms dwell measured 515-907 ms.
+  // Bounded to the first two rows and deduped client-side for 90 s
+  // (`warmTwitchVodPreview`), and the backend coalesces repeats anyway.
+  useEffect(() => {
+    if (tab !== 'channels' || !selectedChannelId) return;
+    const urls: string[] = [];
+    for (const v of visibleChannelVideos) {
+      const kind = channelRowWarmKind(v.platform, {
+        membersOnly: isMembersOnlyVideo(v),
+        clip: v.content_kind === 'clip' || isClipLikeFilter(channelContentFilter),
+        short: isShortsVideo(v),
+      });
+      if (kind !== 'vod') continue;
+      urls.push(buildVodUrl(v));
+      if (urls.length >= 2) break;
+    }
+    for (const u of urls) warmTwitchVodPreview(u, 120);
+  }, [tab, selectedChannelId, visibleChannelVideos, channelContentFilter]);
 
   // Shared success path for live-status fetches (poll tick + add-channel
   // kick): writes state AND localStorage in one place so the two paths can
@@ -6350,6 +6374,17 @@ export default function App() {
 
   const openLivePreview = useCallback(async (entry: ChannelLiveStatus['live'][number], entries: ChannelLiveStatus['live'], channelName?: string, channel?: SavedChannel | null): Promise<void> => {
     if (!entry?.url) return;
+    // A live click opens the SAME socket race the VOD create does, and until now
+    // only the VOD path claimed it: `createPreviewSessionWithRetry` calls
+    // `beginPreviewPriorityWindow`, the live popup did not. Measured 2026-10-30
+    // with the in-flight counter on the live arm: the first tile click of a
+    // session measured 2 019-7 160 ms while the second tile (same tile, same
+    // page weight, the boot warm chain already finished) measured 417-764 ms.
+    // The boot wave holds browsers sockets for the first seconds; a popup that
+    // wants POST /api/preview/live + master.m3u8 + one segment queues behind
+    // them. The window aborts the background requests and caps the rest at one
+    // socket until it closes on its own.
+    beginPreviewPriorityWindow();
     const name = channelName || entry.platform || 'Live';
     // Dedupe by URL so duplicated platform rows don't feed the popup duplicate
     // fallback/platform entries (matches ChannelRow's badge dedupe).

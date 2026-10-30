@@ -374,7 +374,10 @@ async function watchPreview(page, clickAt, watchMs = 10000) {
         };
       })
       .catch(() => ({ n: 0, playing: false }));
-    if (debugVideos) trace.push(`+${Date.now() - clickAt}ms ${JSON.stringify(s.detail)}`);
+    if (debugVideos) {
+      const inst = await page.evaluate(() => (window.__vodripInstant ?? null)).catch(() => null);
+      trace.push(`+${Date.now() - clickAt}ms ${JSON.stringify(s.detail)} inst=${JSON.stringify(inst)}`);
+    }
     if (s.playing) {
       if (debugVideos) console.log(`  watch-trace ${trace.join(' | ')}`);
       return { ms: Date.now() - clickAt, failFastMs: null };

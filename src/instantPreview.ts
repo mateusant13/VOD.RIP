@@ -14,7 +14,6 @@
  * blocked.
  */
 
-import { backgroundSignal } from './lib/backgroundBudget';
 
 export interface InstantPreviewAlias {
   platform: 'twitch' | 'kick' | 'youtube';
@@ -117,8 +116,16 @@ export function refreshInstantPreviews(force = false): Promise<void> {
     return Promise.resolve();
   }
   if (inflight) return inflight;
-  // A registry poll nobody is waiting on: a preview click frees this socket.
-  inflight = fetch('/api/previews/status', { cache: 'no-cache', signal: backgroundSignal() })
+  // NOT abortable, on purpose (regression measured 2026-10-30). This list is what
+  // makes the first click on a cached VOD show a PLAYING video in ~500 ms — the
+  // `useInstantPreview` overlay matches against it. `beginPreviewPriorityWindow`
+  // aborts every `backgroundSignal()` request when a preview opens, so a click
+  // that landed during this fetch left `entries` EMPTY: every later click on the
+  // same page then had no overlay and fell back to the 2-6 s session path
+  // (measured: the vod arm's video trace lost the `media` element entirely and
+  // the arm went 856 -> 2870 ms). One small GET that the click cannot afford to
+  // lose; it still coalesces with `inflight`.
+  inflight = fetch('/api/previews/status', { cache: 'no-cache' })
     .then((res) => {
       if (!res.ok) return null;
       return res.json().catch(() => null) as Promise<Partial<InstantPreviewsResponse> | null>;
