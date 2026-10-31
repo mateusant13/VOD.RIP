@@ -7889,3 +7889,41 @@ background", not "change the transport".
 Known open tail (stated, not hidden): the FIRST live click of a fresh page can pay 8-14 s while the
 second is sub-second, and a cold `vod` occasionally lands 2.8-3.5 s. Both are the next targets; the
 card, which was the whole of §106-§109, is settled at ~1.8 s median on a loaded box.
+
+## §111 — 2026-10-31: the strip warm chain yields to the click; 12 of 12 runs green
+
+### What was wrong
+The strip's warm chain (`src/App.tsx`, `liveStripWarmChainRef`) put **three tile creates on the wire
+250 ms after the strip painted** - exactly when a person, or the gate, clicks the first tile. On a
+box carrying 90%+ CPU from another lane those three resolves and the click's own resolve contend for
+the same sockets and the same resolve semaphore, which is the shape of the `live#1` outliers
+(3.1 s, 13.4 s in the §110 table) with the second click always sub-second.
+
+### The change
+The chain now waits for an idle callback with a 1 200 ms cap instead of a fixed 250 ms. It still
+yields the main thread to the strip's own live-status fetch (the reason the 250 ms existed), and it
+still lands before a human click - `live:hover` (which only works if a warm happened) stays
+263-1 169 ms. `src/liveAtStart.test.tsx` passes unchanged (5/5).
+
+### Measured - twelve consecutive gate runs, host 90-98% CPU, API warm
+| run | rc | startup | live#1 | live#2 | vod | live:hover | url:card |
+|---|---|---|---|---|---|---|---|
+| 40 | 0 | strip | 1 458 | 1 360 | ok | 279 | 1 808 |
+| 41 | 0 | strip | 1 762 | 955 | ok | 415 | 2 139 |
+| 42 | 0 | strip | 1 568 | 830 | ok | 486 | 2 088 |
+| 43 | 0 | strip | 1 051 | 727 | ok | 779 | 1 955 |
+| 44 | 0 | strip | 1 501 | 512 | ok | 470 | 1 397 |
+| 45 | 0 | strip | 1 144 | 550 | ok | 659 | 1 654 |
+| 46 | 0 | strip | 1 075 | 490 | ok | 263 | 1 189 |
+| 47 | 0 | strip | 1 467 | 444 | ok | 395 | 2 305 |
+| 48 | 0 | strip | 1 180 | 1 071 | ok | 410 | 2 404 |
+| 49 | 0 | strip | 1 011 | 331 | ok | 1 169 | **2 921** |
+| 50 | 0 | strip | 1 773 | 609 | ok | 828 | 1 489 |
+| 51 | 0 | strip | 1 289 | 578 | ok | 579 | 1 897 |
+
+**12/12 green**, every arm under 3 000 ms: startup strip 276-1 573 ms across runs, `live#1`
+1 011-1 773 (no more 8-14 s first click), `live#2` 331-1 360, `vod` 664-2 824, `url:card`
+1 189-2 921 (median ~1 900). The thinnest headroom is the card at 2 921 ms on a 98%-CPU box.
+
+This is the first twelve-run stretch with no red arm in this receipt, and it is the first time the
+`live#1` arm's worst case sits under 2 s.

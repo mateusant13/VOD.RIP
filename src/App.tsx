@@ -7040,9 +7040,20 @@ export default function App() {
     void (async () => {
       // NOT ON THE PAINT TICK. `src/liveAtStart.test.tsx` pins the measurement
       // that created a create on the same tick as the strip's own live-status
-      // fetch: the startup arm went 235 -> 3 574 ms. 250 ms leaves the strip's
-      // fetch in front, and is still well before a person can click.
-      await sleep(250);
+      // fetch: the startup arm went 235 -> 3 574 ms.
+      //
+      // AND NOT IN FRONT OF THE FIRST CLICK. A fixed 250 ms put three tile
+      // creates on the wire exactly when the gate (and a person) clicks, and on
+      // a loaded box those three compete with the click's own resolve. An idle
+      // callback yields the main thread to whatever the user is doing and still
+      // lands well before a human click; the 1 200 ms cap keeps the strip warm
+      // when the page never goes idle (measured 2026-10-31: the warm is what
+      // makes a strip click 300-600 ms instead of 1.5 s).
+      await new Promise<void>((resolve) => {
+        const idle = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
+        if (typeof idle === 'function') idle(() => resolve(), { timeout: 1200 });
+        else window.setTimeout(resolve, 600);
+      });
       if (token.cancelled) return;
       const first = entries.slice(0, 3);
       await Promise.all(first.map((entry) => warmLiveTile(entry)));
