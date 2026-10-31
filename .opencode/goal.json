@@ -1,10 +1,12 @@
 {
   "goal": "any preview for livestreams or vods and videos in general should be all cold or warm less then 3seconds; and livestreams should be shown at start, before the user even clicks the channels tab. Falsifier: scripts/verify-live-preview-3s.mjs (real Chromium; startup / live / vod arms; exit 0 only when every measured arm is under 3000 ms). Bend duty (owner, 2026-10-29): read docs/bend/README.md first; claims in bend_core/LAWS.bend, proofs in bend_core/PROOF.bend, gate 'bend PROOF.bend --verdict' in WSL ubuntu-bend, one negative control per law family, a mirror that binds each law to the real production function (src/previewRetryLaw.test.ts, backend/tests/test_preview_selection_law.py), and tools/bend_verify.sh green end to end. The 3000 ms budget stays the falsifier's; the laws cover the pure decision core UNDER it.",
-  "status": "completed",
-  "done": true,
+  "status": "active",
+  "done": false,
   "count": 6,
   "max": 8,
   "evidence": [
+    "2026-10-31 re-measure on a box at 97-98% CPU (19-20 of 20 busy, OTHER lanes): url:card 2131 ms best (session_ready 905 ms, kind=progressive) but 4059-18366 ms in the other six runs; vod 1411 ms best, 3136-5114 ms when the paste warm loses the race; startup 509-2312 ms and live#1 1533-2586 ms inside budget in every run. The gate therefore does NOT exit 0 right now - the goal is not met today (receipt §106-§108 carry every run with its host line).",
+    "2026-10-30 proof stands as the then-state: 30/30 green, worst 2675 ms (receipt §101.4) - the difference to today is the host, plus the card now takes the progressive tier when the signed tier exists (receipt §107).",
     "node scripts/verify-live-preview-3s.mjs: 3 batches x 10 runs GREEN (30/30), 162 measured arms, worst 2675 ms, all < 3000 (receipt §101.4)",
     "startup arm: live strip at 232-841 ms typical (one 2692 ms tail on a loaded box), before any Channels click",
     "bash tools/bend_verify.sh: gate green, ALL PROOFS CHECK, 14 laws, 2 negative controls, inventory pinned, 2 tamper probes (§102)",
@@ -20,6 +22,6 @@
     "py -3 -m pytest backend/tests/test_preview_selection_law.py -q",
     "npx vitest run src/previewRetryLaw.test.ts"
   ],
-  "updated": "2026-10-30T17:55:00Z",
+  "updated": "2026-10-31T22:15:00Z",
   "tokensUsed": 3091566
 }

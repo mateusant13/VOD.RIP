@@ -836,14 +836,20 @@ VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER=1
 ```
 
 - The name is deliberately verbose: it says *execute*, so nobody enables it by accident.
-- `1/true/yes/on` allows it. **`0/false/no/off` — or leaving it unset — forbids it.**
+- `1/true/yes/on` allows it. **`0/false/no/off` forbids it. UNSET MEANS ON since
+  2026-10-31**: with the solver off, yt-dlp mints a muxed 360p URL whose `n=` is unsolved
+  and the CDN answers 403, exactly like the hand-built InnerTube URL — so every preview
+  click fell back to the window-HLS remux (measured: 18.3 s to `canplay` on a 98%-CPU
+  box). With it on, the same tier answered 206 and the card arm measured 2 131 ms. The
+  default is decided on that measurement; the revert below still restores the old
+  behaviour exactly.
 - Only `ejs:github` is granted. `ejs:npm` would pull npm packages at solve time (a
   second remote source) and is **not** enabled.
 
 ### ONE documented way to turn it off
 
 ```powershell
-# set this to 0 (or delete it) and restart the app
+# set this to 0 and restart the app (deleting it is NOT a revert any more - unset is on)
 $env:VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER='0'
 ```
 
