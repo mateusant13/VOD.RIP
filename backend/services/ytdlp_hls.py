@@ -1296,6 +1296,27 @@ def _cache_extract_result(key: str, info: dict) -> None:
         _EXTRACT_INFO_CACHE[key] = (now, info)
 
 
+def peek_cached_extract_info(url: str, opts: dict) -> Optional[dict]:
+    """The cached extract for ``(url, opts)`` if one is live, WITHOUT extracting.
+
+    Used by the preview resolve: the extract race usually lands a yt-dlp answer
+    moments after InnerTube wins, so by the time the resolve reads the cache the
+    SIGNED muxed tier is already there for free. A miss must stay free too - the
+    click cannot pay a second extract - so this never calls out.
+    """
+    key = _extract_cache_key(url, opts)
+    now = time.time()
+    with _EXTRACT_CACHE_LOCK:
+        hit = _EXTRACT_INFO_CACHE.get(key)
+        if not hit:
+            return None
+        if (now - hit[0]) >= _EXTRACT_CACHE_TTL_SEC:
+            return None
+        if not _youtube_cache_ok(url, opts, hit[1]):
+            return None
+        return hit[1]
+
+
 def cached_extract_info(url: str, opts: dict) -> dict:
     """yt-dlp extract_info with in-memory TTL cache (preview + /api/info share hits)."""
     key = _extract_cache_key(url, opts)

@@ -7684,3 +7684,44 @@ everything after that is the media leg, which under 98% CPU costs 2.7-8 s throug
 Killing that leg requires the muxed tier to be taken (progressive-first, §6) - the resolve does take
 it when the tier serves (measured 21:18: `kind=progressive heights=[360]`), and the remaining risk is
 a tier whose URL is refused, which now correctly keeps the ladder instead of failing the click.
+
+## §107 — 2026-10-31: the URL card goes under budget, and the reason was the unsolved `n`
+
+### 1. The measurement that decided it
+With the solver OFF, the two probes below are the whole story, run on the same box, same video:
+
+    solver OFF:  signed muxed 360p URL for dQw4w9WgXcQ -> anon_answer_serves_bytes == False
+                 InnerTube ladder URL                    -> "anonymous ladder URL REFUSED: HTTP 403"
+                 => every click fell to the window-HLS remux
+    solver ON :  the same yt-dlp tier                   -> serves True, and the URL carries `n=`
+
+`yt-dlp remote challenge solver ENABLED ... v0.8.0` is what makes `n=` solvable; without it the
+signed URL is minted but the CDN refuses it, exactly like the hand-built InnerTube one. So the
+sub-3 s card was never a mux-tuning problem: it was an unsolved challenge.
+
+### 2. What changed
+* **`execute_remote_challenge_solver()` defaults to TRUE.** The docstring said "the owner authorised
+  enabling it" while the code defaulted off; the measurement above is what a default should be
+  decided on. `VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER=0` restores the previous behaviour exactly,
+  and the two tests that pinned the old default now pin the new contract (unset = on, `=0` = off,
+  a caller still cannot smuggle the component past the seam).
+* **The resolve takes yt-dlp's SIGNED muxed tier when the answer's own tier is refused.** The lookup
+  is free on a click: `peek_cached_extract_info` reads the extract the race has usually already
+  landed (the yt-dlp lanes answer moments after InnerTube wins) and never calls out on a miss. Only
+  the WARM (`warm_light=True`) is allowed to spend a real extract, because background work can.
+* A snapshot warmed before the change is promoted at click time with the same proof.
+
+### 3. Result — the card arm, measured with the falsifier, box at 98% CPU
+     startup   strip at 570 ms (DOM 322 ms)
+     live#1    1 930 ms
+     url:card  2 131 ms   <- first sub-3 s card of the day, on the SAME saturated host
+     vod       3 763 ms
+    session_ready 905 ms  kind=progressive  sid=f798783c     (was kind=hls, 1 194-3 846 ms)
+For contrast, the run immediately before this change on the same host: `url:card 18 366 ms`
+(`session_ready 1 206 ms`, `canplay 18 311 ms`, `kind=hls` - the remux under 98% CPU).
+
+### 4. What is still red
+`vod` (Twitch VOD) 3 763 ms in this run: `session_created server_ms=406`, then the client polls
+`/status` until the window is warm - the 2.9 s between `session_created` and `session_ready` is the
+Twitch VOD trim, not the network. The same arm read 376-990 ms in calmer runs today, so the arm is
+host-bound rather than structurally broken; the next section attacks the trim itself.

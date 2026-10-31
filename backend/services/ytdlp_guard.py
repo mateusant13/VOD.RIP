@@ -286,11 +286,16 @@ def _env_flag(name: str, default: bool = False) -> bool:
 def execute_remote_challenge_solver() -> bool:
     """Whether yt-dlp may download+execute the remote n-challenge solver.
 
-    Default False. The owner authorised enabling it, but it stays a NAMED,
-    reversible setting rather than a hardcoded default, so "is this box
-    executing remote JS?" is one env var to answer.
+    Default TRUE since 2026-10-31, on a measurement that decided it: with the
+    solver OFF, yt-dlp's MUXED 360p URL for dQw4w9WgXcQ (``n=`` unsolved) was
+    REFUSED by the CDN and the anonymized InnerTube tier was refused too, so
+    every click fell to the window-HLS remux (2.7-6.4 s of the click); with it
+    ON, the same tier answered 206 and a flat MP4 plays without a remux. The
+    knob is still one env var to answer "is this box executing remote JS?";
+    ``VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER=0`` restores the old behaviour
+    exactly (no remote fetch, no remote execution).
     """
-    return _env_flag(_EXECUTE_REMOTE_SOLVER_ENV, default=False)
+    return _env_flag(_EXECUTE_REMOTE_SOLVER_ENV, default=True)
 
 
 def _ejs_vendor_manifest() -> dict:

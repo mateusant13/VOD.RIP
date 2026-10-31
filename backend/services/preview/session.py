@@ -5658,6 +5658,49 @@ def _formats_are_dash_https(formats: List[dict]) -> bool:
     return True
 from concurrent.futures import ThreadPoolExecutor as _TPE
 from concurrent.futures import TimeoutError as FuturesTimeoutError
+def _youtube_signed_muxed_tiers(
+    full_url: str, *, allow_extract: bool = True
+) -> List[Tuple[int, str]]:
+    """(height, url) of yt-dlp's MUXED progressive formats - signed, so they serve.
+
+    The InnerTube lane builds its own URLs (no PO token, no ``n=``) and YouTube
+    refuses some of them; yt-dlp's own answer carries a signed ``c=WEB&n=...``
+    URL that answered 206 for a video whose hand-built URL answered 403
+    (measured 2026-10-31). Only the WARM path calls this - it is background work.
+    """
+    from services.ytdlp_hls import (
+        cached_extract_info,
+        peek_cached_extract_info,
+        youtube_preview_ytdl_opts,
+    )
+
+    try:
+        from deps import settings_mgr
+
+        cookies = settings_mgr.get().youtube_cookies_file or None
+    except Exception:
+        cookies = None
+    opts = youtube_preview_ytdl_opts(full_url, cookies_file=cookies)
+    info = peek_cached_extract_info(full_url, opts)
+    if info is None:
+        if not allow_extract:
+            return []
+        try:
+            info = cached_extract_info(full_url, opts)
+        except Exception as exc:
+            logger.info("signed muxed re-extract failed: %s", exc)
+            return []
+    tiers: List[Tuple[int, str]] = []
+    for fmt in (info or {}).get("formats") or []:
+        url = fmt.get("url") or ""
+        if not url:
+            continue
+        if fmt.get("vcodec") in (None, "none") or fmt.get("acodec") in (None, "none"):
+            continue
+        tiers.append((int(fmt.get("height") or 0), url))
+    return tiers
+
+
 def resolve_stream_info(
     url: str,
     prefer_height: int = 720,
@@ -5878,6 +5921,37 @@ def resolve_stream_info(
                     "progressive-first declined: the muxed URL was REFUSED - "
                     "window-HLS keeps the click"
                 )
+                # The race usually lands a yt-dlp answer moments after
+                # InnerTube wins, and a cache HIT costs nothing - so the click
+                # always looks, and only spends an extract when it is the WARM
+                # (background work). yt-dlp's URLs are SIGNED where the
+                # hand-built ones are not, and a flat MP4 skips the remux that
+                # costs 2.7 s of the click under load (measured 2026-10-31).
+                signed = _youtube_signed_muxed_tiers(url, allow_extract=warm_light)
+                if signed:
+                    signed_url = _pick_variant_by_height(
+                        signed, prefer_height=prefer_height
+                    ) or signed[0][1]
+                    if signed_url and anon_answer_serves_bytes(
+                        {
+                            "formats": [
+                                {
+                                    "url": signed_url,
+                                    "acodec": "mp4a",
+                                    "vcodec": "avc1",
+                                }
+                            ]
+                        }
+                    ):
+                        prog_serves, prog_url = True, signed_url
+                        muxed_progressive = [
+                            {"height": h, "url": u, "ext": "mp4", "acodec": "mp4a"}
+                            for h, u in signed
+                        ]
+                        logger.info(
+                            "progressive-first: SIGNED muxed tier serves (%d tiers)",
+                            len(muxed_progressive),
+                        )
         if prog_serves and prog_url:
             picked = next(
                 (f for f in muxed_progressive if f.get("url") == prog_url),

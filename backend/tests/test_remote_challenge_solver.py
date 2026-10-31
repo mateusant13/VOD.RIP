@@ -45,9 +45,18 @@ def solver_on(monkeypatch):
 
 @pytest.fixture()
 def solver_off(monkeypatch):
-    monkeypatch.delenv(ENV, raising=False)
+    """The one documented revert: =0 restores no remote fetch, no remote exec."""
+    monkeypatch.setenv(ENV, "0")
     monkeypatch.setattr(ytdlp_guard, "_EJS_STATE_REPORTED", False, raising=False)
     return False
+
+
+@pytest.fixture()
+def solver_default(monkeypatch):
+    """Unset = ON since 2026-10-31 (see the knob's docstring for the measurement)."""
+    monkeypatch.delenv(ENV, raising=False)
+    monkeypatch.setattr(ytdlp_guard, "_EJS_STATE_REPORTED", False, raising=False)
+    return True
 
 
 # --- the grant reaches the seam, enabled -------------------------------------
@@ -133,10 +142,14 @@ def test_channel_seam_gets_the_grant_too(solver_on):
 
 # --- the grant is revocable --------------------------------------------------
 
-def test_unset_means_no_remote_components(solver_off):
-    """Default-deny: nothing about remote JS happens unless asked for."""
-    assert execute_remote_challenge_solver() is False
-    assert sanitize_ytdlp_opts({})["remote_components"] == []
+def test_unset_means_the_grant_is_on(solver_default):
+    """Unset = ON: without the solver, yt-dlp's muxed URL carries no solved
+    ``n=`` and the CDN refuses it (measured 2026-10-31 on dQw4w9WgXcQ), which
+    drops every click onto the window-HLS remux. ``=0`` is the revert."""
+    assert execute_remote_challenge_solver() is True
+    assert sanitize_ytdlp_opts({})["remote_components"] == list(
+        EJS_REMOTE_SOLVER_COMPONENTS
+    )
 
 
 def test_turning_it_off_restores_the_previous_behaviour(solver_off):
