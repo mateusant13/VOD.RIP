@@ -118,10 +118,10 @@ class TestYouTubePreviewResolve:
         """PROMPT-FIRST (2026-10-31).
 
         A lone 360p muxed tier is the fastest thing YouTube offers (measured 1.4 s
-        to playable vs 5.7 s through the window remux), so the resolve returns it
-        and the tier ladder waits for an explicit quality request. The old
-        ladder-first order is still reachable via
-        VODRIP_YOUTUBE_PROGRESSIVE_FIRST=0 - both halves are pinned here.
+        to playable vs 5.7 s through the window remux), but it is OFF BY DEFAULT:
+        the progressive URL 403s for some videos while the window route survives.
+        Both halves are pinned here - opt-in returns progressive, the default
+        keeps the ladder.
         """
         self._assert_360p_first()
 
@@ -150,7 +150,7 @@ class TestYouTubePreviewResolve:
         with patch(
             "services.preview.session._extract_youtube_preview_info",
             return_value=dash_with_low_muxed,
-        ):
+        ), patch.dict(os.environ, {"VODRIP_YOUTUBE_PROGRESSIVE_FIRST": "1"}):
             _entry, _hdrs, platform, variants, kind, _yt = resolve_stream_info(url)
         assert platform == "YouTube"
         assert kind == "progressive"
@@ -159,9 +159,9 @@ class TestYouTubePreviewResolve:
         with patch(
             "services.preview.session._extract_youtube_preview_info",
             return_value=dash_with_low_muxed,
-        ), patch.dict(os.environ, {"VODRIP_YOUTUBE_PROGRESSIVE_FIRST": "0"}):
-            # a distinct URL - the resolve cache is keyed by URL, and the switch is
-            # a box-level setting, not a per-request one
+        ):
+            # DEFAULT (no env): a distinct URL - the resolve cache is keyed by URL,
+            # and the switch is a box-level setting, not a per-request one
             _entry, _hdrs, platform, variants, kind, _yt = resolve_stream_info(
                 "https://www.youtube.com/watch?v=aaaaaaaaaaa"
             )

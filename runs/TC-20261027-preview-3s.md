@@ -7495,24 +7495,31 @@ YouTube preview on a slow fallback. Both sides are now 2.0.2:
     /ping    -> {"server_uptime":..., "version":"2.0.2"}
     yt-dlp   -f 18 --get-url -> 206 Partial Content, 1 024 bytes (real body)
 
-### 5. First play is PROGRESSIVE, not a remux (the card now plays instead of NO MEDIA)
+### 5. First play: progressive is IMPLEMENTED but SHIPPED OFF, and the 503 it exposed is fixed
+
+The flip was written, measured, and then defaulted OFF on the same day, because the measurement
+said so: two runs of the same card ended in **NO MEDIA** with it on. The progressive URL the
+chain returns carries no PO token (`?expire=...&itag=18&...` and no `pot=`) and googlevideo
+answers those with **403** for some videos, while the window route survives the same URL because
+ffmpeg retries. `VODRIP_YOUTUBE_PROGRESSIVE_FIRST=1` opts in; the default keeps the ladder.
+
+What the experiment DID leave behind, and is worth keeping, is the defect it caught:
 `resolve_stream_info` fell through to window-HLS whenever a VOD had DASH separate audio, so the
 first click paid a full ffmpeg remux before anything was visible. Measured on the same video
 (dQw4w9WgXcQ), same box:
 
 | path | session_ready | mux_ready | first_playable |
 |---|---|---|---|
-| window HLS (old) | 1 168 ms | 3 795-3 800 ms | 5 725-5 735 ms |
-| progressive 360 (new) | 1 861-2 079 ms | n/a | 4 440-6 081 ms |
+| window HLS (default) | 1 168-2 106 ms | 2 905-3 800 ms | 3 757-5 735 ms |
+| progressive 360 (opt-in) | 1 861-2 079 ms | n/a | 4 440-6 081 ms, 2 of 3 runs NO MEDIA |
 
 Two defects surfaced while flipping it and are fixed with it:
 `_youtube_entry_needs_mux` decided a progressive session "needs a mux" (it compared
 `prefer_height` 720 against a 360 entry), set `mux_status="pending"` and answered every
 `/stream.mp4` with 503 - measured: session_ready 1 464 ms then NO MEDIA with exactly one 503 in
 the log. It now returns False when the entry itself is a muxed tier.
-`VODRIP_YOUTUBE_PROGRESSIVE_FIRST=0` restores the ladder-first order;
 `backend/tests/test_preview_e2e.py::test_dash_only_opens_the_lone_360p_progressive_first` pins
-both halves.
+both halves: opt-in returns progressive, the default keeps the ladder.
 
 ### 6. What is still red, with the measurement that says where it lives
 `url:card` 4 731 / 6 339 / 7 328 ms across runs while `startup` 374-1 300, `live#1` 1 570-2 864,

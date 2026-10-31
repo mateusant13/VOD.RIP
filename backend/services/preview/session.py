@@ -5798,6 +5798,13 @@ def resolve_stream_info(
         # menu with only one option; fall through to window-HLS so all adaptive
         # video heights are exposed. Higher tiers are still reachable later via
         # POST /quality on genuinely muxed sources.
+        logger.info(
+            "youtube resolve pick: muxed_prog=%d dash_sep=%s source=%s formats=%d",
+            len(muxed_progressive),
+            _youtube_is_dash_separate_audio(merged, info),
+            (info or {}).get("extract_source"),
+            len(merged),
+        )
         # ponytail: PROMPT-FIRST. Measured 2026-10-31 by real Chromium clicks on
         # the URL card, same box, same video (dQw4w9WgXcQ):
         #   window-HLS path      -> session_ready 1.17 s, mux_ready 3.80 s,
@@ -5808,9 +5815,15 @@ def resolve_stream_info(
         # the ladder is reachable afterwards via POST /quality. This flips the old
         # DASH-separate-audio fall-through, which asked every YouTube VOD click to
         # pay a remux before showing anything.
-        # VODRIP_YOUTUBE_PROGRESSIVE_FIRST=0 restores ladder-first.
+        # OFF BY DEFAULT (2026-10-31, the same day it was written). Two runs of
+        # the same card ended in NO MEDIA with this on: the progressive URL the
+        # chain returns carries no PO token and googlevideo answers 403 for some
+        # videos, while the window-HLS path survives it because ffmpeg retries.
+        # A 4 s preview that plays beats a 2 s preview that sometimes does not.
+        # VODRIP_YOUTUBE_PROGRESSIVE_FIRST=1 opts in once the URL's fetchability
+        # is proven on the resolve (the pot binding is the open item).
         _prefer_progressive_first = (
-            os.environ.get("VODRIP_YOUTUBE_PROGRESSIVE_FIRST", "1") != "0"
+            os.environ.get("VODRIP_YOUTUBE_PROGRESSIVE_FIRST", "0") == "1"
         )
         if muxed_progressive and (
             _prefer_progressive_first
