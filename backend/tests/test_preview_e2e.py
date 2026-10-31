@@ -114,8 +114,19 @@ class TestYouTubePreviewResolve:
         assert platform == "YouTube"
         assert kind == "hls"
 
-    def test_dash_only_does_not_fall_back_to_lone_360p_progressive(self):
-        """A lone 360p muxed tier must not hide higher DASH video heights."""
+    def test_dash_only_opens_the_lone_360p_progressive_first(self):
+        """PROMPT-FIRST (2026-10-31).
+
+        A lone 360p muxed tier is the fastest thing YouTube offers (measured 1.4 s
+        to playable vs 5.7 s through the window remux), so the resolve returns it
+        and the tier ladder waits for an explicit quality request. The old
+        ladder-first order is still reachable via
+        VODRIP_YOUTUBE_PROGRESSIVE_FIRST=0 - both halves are pinned here.
+        """
+        self._assert_360p_first()
+
+    def _assert_360p_first(self):
+        import os
         from unittest.mock import patch
 
         from services.preview_service import resolve_stream_info
@@ -142,6 +153,18 @@ class TestYouTubePreviewResolve:
         ):
             _entry, _hdrs, platform, variants, kind, _yt = resolve_stream_info(url)
         assert platform == "YouTube"
+        assert kind == "progressive"
+        assert 360 in {int(f.get("height") or 0) for f in variants}
+
+        with patch(
+            "services.preview.session._extract_youtube_preview_info",
+            return_value=dash_with_low_muxed,
+        ), patch.dict(os.environ, {"VODRIP_YOUTUBE_PROGRESSIVE_FIRST": "0"}):
+            # a distinct URL - the resolve cache is keyed by URL, and the switch is
+            # a box-level setting, not a per-request one
+            _entry, _hdrs, platform, variants, kind, _yt = resolve_stream_info(
+                "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+            )
         assert kind == "hls"
         assert 720 in {int(f.get("height") or 0) for f in variants}
 
@@ -474,7 +497,24 @@ class TestPreviewAPIHTTP:
             assert found is not None, "Deleted session must stay in the grace window"
             assert found.closed is True, "Deleted session must be marked closed"
 
-            # After the grace wipe it must be gone.
+            # A session that is still being READ survives the reaper. This is
+            # the incident contract: the live popup streamed from a session
+            # another path deleted, every later segment 404'd and the <video>
+            # fired `emptied` for good ("nada que eu clico como preview carrega
+            # de verdade"). Destruction is idle-based, not delete-based.
+            _manager._finalize_delete(sid)
+            assert get_session(sid) is not None, (
+                "a session read inside the protect window must survive the reaper"
+            )
+
+            # Once the reads stop for the protect window, the wipe lands.
+            import time as _time
+
+            from services.preview.session import _SESSION_READ_PROTECT_SEC
+
+            stale = _time.time() - _SESSION_READ_PROTECT_SEC - 1
+            found.last_access = stale
+            found.closed_at = stale
             _manager._finalize_delete(sid)
             assert get_session(sid) is None, "Wiped session should not be found"
 

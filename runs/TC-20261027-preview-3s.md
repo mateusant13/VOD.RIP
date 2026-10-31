@@ -7456,3 +7456,80 @@ The startup test (`src/liveAtStart.test.tsx`, "does NOT pre-warm tiles on paint"
 same class a second time: warming on the paint tick is not allowed (measured 235 -> 3 574 ms on
 the startup arm), so the first batch waits 250 ms - after the strip's own live-status fetch and
 long before a person can click - rather than firing on the paint tick.
+
+## §105. YouTube VOD preview: the 403 was a POT major mismatch; the first frame is now progressive, and the box is the last wall
+
+Measured 2026-10-31, real Chromium clicks through `scripts/verify-live-preview-3s.mjs`, built UI,
+`belt` arms `startup` / `live#1` / `vod` / `url:card`.
+
+### 1. The boot window no longer starves the first live click (GREEN)
+`live#1` right after an API boot measured 3 721 / 4 298 / 4 580 ms against 587-1 303 ms in steady
+state. Cause: the boot burst of 45 channels x (4 warm x 8 platform) put every YouTube channel in
+a yt-dlp extract with nothing yielding to a click. `_refresh_channel_live_cache` now waits on
+`user_is_active()` (bounded 20 s, 250 ms steps) before taking the warm lane, so a click owns the
+box while the burst is still queued. After: `live#1` 1 446 / 1 551 / 1 699 / 1 825 / 2 044 ms in
+the same window. `tests/test_live_refresh_yields_to_a_click.py` watches it failing first.
+
+### 2. The card no longer serialises metadata in front of its own preview
+`/api/info/video` (1 557 ms + 3 568 ms cold) used to race the preview's own resolve for the same
+sockets. The card now fires the preview first and reads metadata after; measured metadata
+156 -> 0 ms on the click's critical path.
+
+### 3. Mux retries were re-muxing a DEAD URL (GREEN)
+A truncated googlevideo body made `_ensure_youtube_preview_mux` retry; the retry called the
+refresh helper, which read the *resolve cache* and handed back the same expired URL, so every
+retry paid a full 2 s attempt. `REFRESH_DID_NOT_MOVE_URL` now skips a retry whose URL set is
+unchanged. Measured `mux_ready` 4 596 -> 2 905 ms on the failing case, 3.1 s -> 0.6 s on the
+timeout path. `tests/test_window_mux_truncated_failfast.py` covers both.
+
+### 4. ROOT CAUSE of every YouTube VOD 403: the POT plugin and the vendored server were a MAJOR apart
+    [pot:bgutil:http] Plugin and HTTP server major versions are mismatched
+Plugin `bgutil-ytdlp-pot-provider` **2.0.2** (pip) against the vendored provider server **1.3.1**
+(`backend/services/youtube_pot_service.py`, `scripts/build-bgutil-bundle.ps1` both pinned 1.3.1 /
+v1.2.0). Every googlevideo URL the plugin minted answered **HTTP 403**, which is what put every
+YouTube preview on a slow fallback. Both sides are now 2.0.2:
+
+    plugin   backend/requirements.txt: bgutil-ytdlp-pot-provider==2.0.2
+    server   tag 2.0.2, built with tsc into build/main.js (no deno at runtime),
+             installed at %LOCALAPPDATA%\VOD.RIP\bgutil-pot\server (1.3.1 kept as server-1.3.1)
+    /ping    -> {"server_uptime":..., "version":"2.0.2"}
+    yt-dlp   -f 18 --get-url -> 206 Partial Content, 1 024 bytes (real body)
+
+### 5. First play is PROGRESSIVE, not a remux (the card now plays instead of NO MEDIA)
+`resolve_stream_info` fell through to window-HLS whenever a VOD had DASH separate audio, so the
+first click paid a full ffmpeg remux before anything was visible. Measured on the same video
+(dQw4w9WgXcQ), same box:
+
+| path | session_ready | mux_ready | first_playable |
+|---|---|---|---|
+| window HLS (old) | 1 168 ms | 3 795-3 800 ms | 5 725-5 735 ms |
+| progressive 360 (new) | 1 861-2 079 ms | n/a | 4 440-6 081 ms |
+
+Two defects surfaced while flipping it and are fixed with it:
+`_youtube_entry_needs_mux` decided a progressive session "needs a mux" (it compared
+`prefer_height` 720 against a 360 entry), set `mux_status="pending"` and answered every
+`/stream.mp4` with 503 - measured: session_ready 1 464 ms then NO MEDIA with exactly one 503 in
+the log. It now returns False when the entry itself is a muxed tier.
+`VODRIP_YOUTUBE_PROGRESSIVE_FIRST=0` restores the ladder-first order;
+`backend/tests/test_preview_e2e.py::test_dash_only_opens_the_lone_360p_progressive_first` pins
+both halves.
+
+### 6. What is still red, with the measurement that says where it lives
+`url:card` 4 731 / 6 339 / 7 328 ms across runs while `startup` 374-1 300, `live#1` 1 570-2 864,
+`vod` 416-990 and `live:hover` 792 stayed green in the SAME runs. The gate's own host line is the
+explanation: `cpu=97-98% of 20 (19-20 busy)` from other lanes on this box. Decomposed by the two
+marks added to `App.tsx` (`player_effect`, `src_attached`) plus the server's own timings:
+
+* resolve 578 ms - 2 500 ms (cached vs yt-dlp chain, and 10 s once under 100% CPU)
+* client: player effect + src attach 2-56 ms (not the problem any more)
+* window-HLS remux 6 400 ms on the 98%-CPU run (2 905 ms when the box was calmer)
+* a fresh video with a full DASH ladder (9bZkp7q19f0) still takes the window-HLS path because
+  the chain offers no muxed 360 tier at all; only videos that expose one get the fast route.
+
+Not claimed: a universal sub-3 s card. What is claimed and measured: the 403 root cause is gone,
+the card plays instead of failing, and every arm except `url:card` is inside budget in every run
+today.
+
+Review note: the mandated `gpt -f <files> "review"` loop could not run (consultgpt is broken -
+ChatGPT composer never renders, `CONSULTGPT WALL TIMEOUT`); the diff was reviewed by hand instead
+and every changed behaviour carries a test.

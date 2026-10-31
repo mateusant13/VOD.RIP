@@ -2641,6 +2641,12 @@ export default function App() {
 
   useEffect(() => {
     if (!previewOpen || !previewPlayback?.url) return;
+    // Where the last ~1.6 s of a cold YouTube VOD click hides: session_ready is
+    // marked on the server write, this effect is the FIRST thing the client does
+    // with the resolved playback, and `src_attached` is when the element owns the
+    // URL. Measured 2026-10-31 (`url:card`, kind=progressive): ready 1.86 s ->
+    // /stream.mp4 request 3.6 s with nothing in between but these two edges.
+    previewTimingRef.current?.mark('player_effect');
     const previewPageUrl = previewLoadedUrlRef.current ?? url.trim();
     const youtubePreview = detectUrlPlatform(previewPageUrl) === 'youtube';
     let cancelled = false;
@@ -2828,6 +2834,7 @@ export default function App() {
         handlePreviewLoadedMetadata();
       };
       attachProgressivePreview(video, playbackUrl);
+      previewTimingRef.current?.mark('src_attached');
       const cleanupRecovery = bindProgressivePreviewRecovery({
         video,
         playbackUrl,
@@ -4760,7 +4767,17 @@ export default function App() {
       // server_ms=16-31`, two serves), ~1 s warm.
       if (detectUrlPlatform(warmTarget)) {
         setUrl(warmTarget);
-        void openPreview(warmTarget);
+        // The METADATA extract must not compete with the PREVIEW extract.
+        // Measured 2026-10-31 (URL card, built UI, page waterfall): Enter fired
+        // `/api/info/video` (1 557 ms and 3 568 ms — the card fetches it twice
+        // on some paths) at the same instant as the preview's own resolve
+        // (1 294 ms), and the preview extract is the client-side one that the
+        // box's rate budget is shared with. The preview is what the press is
+        // for; the panel below it can arrive afterwards.
+        void openPreview(warmTarget).finally(() =>
+          fetchVideoInfo(override ?? url),
+        );
+        return;
       }
     }
     // The Enter key must use the VALUE in the box, not the `url` state: a paste

@@ -39,15 +39,19 @@ def _body(name: str, *, with_docstring: bool = False) -> str:
 
 
 def test_a_seek_reuses_the_resolve():
-    """RED before this change: force_fresh=True was unconditional here."""
+    """RED before this change: force_fresh=True was unconditional here.
+
+    A forced re-resolve on the retry path was tried on 2026-10-31 and REVERTED:
+    the mux 403 is a missing GVS PO token, not a stale signature, so a fresh
+    extract 403s identically and only adds its own cost to the click.
+    """
     body = _body("_refresh_youtube_window_hls_urls")
-    assert "force_fresh=True" not in body, (
-        "a seek forces a fresh resolve again - every mid-preview click pays for it"
+    assert "force_fresh=False" in body, (
+        "the window refresh forces a fresh resolve again - every seek pays for it"
     )
     assert "_invalidate_youtube_resolve_caches" not in body, (
         "a seek invalidates the resolve cache again, which guarantees the miss"
     )
-    assert "force_fresh=False" in body
 
 
 def test_the_expiry_path_still_forces_a_fresh_resolve():

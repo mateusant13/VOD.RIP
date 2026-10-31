@@ -665,6 +665,12 @@ def _submit_refresh(
 # polls 30 s apart, with dead streams still painted LIVE, while every preview arm
 # on the same box sat above 3 s. Backoff is per channel and bounded.
 _LIVE_REFRESH_BACKOFF: Dict[str, tuple] = {}  # cid -> (retry_at_monotonic, fails)
+# How long a background refresh will stand down for a user. The chokepoint's
+# quiet window is 8 s (services/user_activity.QUIET_SEC), and a person clicking
+# through previews keeps re-arming it; two windows is enough to let the burst
+# drain without stalling the cache for minutes when the window never closes.
+_LIVE_REFRESH_YIELD_MAX_SEC = 20.0
+_LIVE_REFRESH_YIELD_STEP_SEC = 0.25
 _LIVE_REFRESH_BACKOFF_BASE_SEC = 15.0
 _LIVE_REFRESH_BACKOFF_MAX_SEC = 240.0
 
@@ -686,6 +692,25 @@ def _refresh_channel_live_cache(
     platform_pool: Optional[ThreadPoolExecutor] = None,
 ) -> dict:
     """Re-fetch a channel's live status and update the cache. Returns the payload."""
+    # A PERSON'S CLICK OUTRANKS THE BACKGROUND CACHE.
+    #
+    # The boot burst launches up to 45 channels into 4 warm x 8 platform
+    # workers, and each YouTube channel there is a yt-dlp extract (1-6 s of
+    # CPU). Measured 2026-10-31 on this box: with the API just up, the gate's
+    # FIRST live tile click took 3 721 / 4 298 / 4 580 ms, while the same click
+    # on the same tile measured 587-1 303 ms once the burst had drained. The
+    # burst is a nicety; the first click is the product. ``user_is_active()``
+    # is the chokepoint the rest of the app already honours, so a refresh that
+    # wakes up while somebody is previewing waits instead of competing.
+    try:
+        from services.user_activity import user_is_active
+
+        waited = 0.0
+        while user_is_active() and waited < _LIVE_REFRESH_YIELD_MAX_SEC:
+            time.sleep(_LIVE_REFRESH_YIELD_STEP_SEC)
+            waited += _LIVE_REFRESH_YIELD_STEP_SEC
+    except Exception:  # noqa: BLE001 - the yield must never fail a refresh
+        pass
     try:
         if platform_pool is not None:
             payload = _fetch_channel_live_payload(channel, platform_pool)

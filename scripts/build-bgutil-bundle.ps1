@@ -27,7 +27,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$BgutilTag = "v1.2.0",
+    [string]$BgutilTag = "2.0.2",
     [string]$OutputDir = "build\external"
 )
 

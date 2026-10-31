@@ -235,7 +235,15 @@ def pot_service_ping(
     return bool(data.strip())
 
 
-# ponytail: bgutil-ytdlp-pot-provider 1.3.1 (the vendored bundle) exposes
+# ponytail: the tag below MUST be the same major as the installed
+# bgutil-ytdlp-pot-provider PYTHON PLUGIN (backend/requirements.txt). A major
+# mismatch is not cosmetic: measured 2026-10-31 with plugin 2.0.2 against the
+# 1.3.1 server, yt-dlp logged "[pot:bgutil:http] Plugin and HTTP server major
+# versions are mismatched" and every googlevideo URL it minted answered HTTP
+# 403 - which is what put every YouTube VOD preview on the slow progressive
+# fallback (URL card 4.6-7.8 s). Both sides are 2.0.2 now.
+#
+# bgutil-ytdlp-pot-provider 2.0.2 (the vendored bundle) exposes
 # no cookie option — no CLI flag (only --port) and no /get_pot body field
 # beyond content_binding (checked src/main.ts + README in the bundle). PO
 # minting stays anonymous until upstream adds cookie support; bridge
@@ -291,7 +299,7 @@ def _bootstrap_pot_server_bundle() -> bool:
         return False
     root = _pot_server_dir()
     server_dir = root / "server"
-    tag = "1.3.1"
+    tag = "2.0.2"
     zip_url = f"https://github.com/Brainicism/bgutil-ytdlp-pot-provider/archive/refs/tags/{tag}.zip"
     zip_path = root / f"bgutil-{tag}.zip"
     try:

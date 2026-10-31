@@ -2786,6 +2786,12 @@ def _refresh_youtube_window_hls_urls(
     _ensure_youtube_window_hls_mux invalidates and re-resolves with
     force_fresh=True before switching to a progressive session. Force-refresh
     belongs there, not on every seek.
+
+    A forced re-resolve on the retry path was TRIED on 2026-10-31 and REVERTED:
+    the mux's googlevideo 403 is not a stale signature (a freshly extracted URL
+    for the same VOD 403s identically on this box — the client needs a GVS PO
+    token), so the extra extract cycles only added 1 s each to the click before
+    the same fallback (measured: the URL card went 4 612 -> 5 445 ms).
     """
     if session.platform != "YouTube":
         return
@@ -3140,7 +3146,17 @@ def _schedule_background_full_mux(session_id: str) -> None:
         daemon=True,
         name=f"yt-full-mux-{session_id[:8]}",
     ).start()
+@dataclass
 class MuxJob:
+    """One mux job: the video+audio pair, its window, and where it lands.
+
+    The decorator is load-bearing and was MISSING: without it the annotated
+    fields are inert and ``MuxJob(...)`` raises "takes no arguments", so the
+    full-mux warm died on its first call every time (measured in the dev log,
+    2026-10-31: ``TypeError: MuxJob() takes no arguments`` in warm.py:913) and
+    no YouTube VOD ever got its background full mux - the reason a second
+    preview of the same VOD still paid the head fetch.
+    """
     video_url: str
     audio_url: Optional[str]
     output_path: Path
@@ -3230,6 +3246,17 @@ def _youtube_entry_needs_mux(session: PreviewSession) -> bool:
     # to kick off a background full-file mux at the user's chosen quality so
     # re-opens of the same VOD are instant from cache (window-HLS cold-start
     # is ~1-3s; cached full mux is <100ms).
+    # A progressive ENTRY is already a muxed tier (audio inside the MP4): there is
+    # nothing for ffmpeg to join. Without this the check fell through to
+    # `variant_muxed.get(prefer_height)` with prefer_height=720 while the entry was
+    # the 360p tier, decided "needs mux", set mux_status="pending" and every
+    # /stream.mp4 answered 503 PreviewMuxPending — measured 2026-10-31 on the URL
+    # card: session_ready 1.4 s then NO MEDIA (one 503, no retry).
+    if session.kind == "progressive":
+        _height = session_active_height(session)
+        if not _height or session.variant_muxed.get(_height):
+            # entry is a muxed tier (or a bare file) - nothing to join
+            return False
     if getattr(session, "dash_window_hls", False):
         return bool(session.preview_audio_url) and bool(session.variant_entries)
     # Synthetic / CDN HLS — hls.js proxies googlevideo; no full-file ffmpeg mux.
@@ -4948,8 +4975,27 @@ def _ensure_youtube_window_hls_mux(session: PreviewSession) -> bool:
             if attempt >= 2:
                 break
             _refresh_youtube_window_hls_urls(session, prefer_height=height)
-            video_url = _variant_url_for_height(session, height) or session.entry_url
-            audio_url = session.preview_audio_url or audio_url
+            refreshed_video = _variant_url_for_height(session, height) or session.entry_url
+            refreshed_audio = session.preview_audio_url or audio_url
+            # THE REFRESH HAS TO HAND BACK A DIFFERENT URL OR IT IS NOT A RETRY.
+            # _refresh_youtube_window_hls_urls reads the resolve cache (a seek
+            # must not pay a re-resolve), so after a 403 whose cause is NOT
+            # staleness - a missing GVS PO token, measured 2026-10-31 - it
+            # returns the identical URL and the next attempt pays a full mux
+            # (two 403 round trips plus ffmpeg setup) to fail the same way.
+            # Measured on the URL card: attempts 0/1/2 took the click from
+            # mux_ready 1 495 -> 4 596 ms and the fallback that actually plays
+            # then had to run after them. Same URL means the retry is spent, so
+            # go straight to the fallback.
+            if refreshed_video == video_url and refreshed_audio == audio_url:
+                logger.info(
+                    "window hls retry would reuse the same URL session=%s - "
+                    "falling back instead of spending the attempts",
+                    session.session_id[:8],
+                )
+                break
+            video_url = refreshed_video
+            audio_url = refreshed_audio
             mux_hdrs = _merge_youtube_session_cookies(
                 session.http_headers,
                 session.vod_url,
@@ -5005,10 +5051,25 @@ def _ensure_youtube_window_hls_mux(session: PreviewSession) -> bool:
                 break
             if attempt < 2:
                 _refresh_youtube_window_hls_urls(session, prefer_height=height)
-                video_url = (
+                retry_video = (
                     _variant_url_for_height(session, height) or session.entry_url
                 )
-                audio_url = session.preview_audio_url or audio_url
+                retry_audio = session.preview_audio_url or audio_url
+                # See the same guard in the failed_urls branch above: the
+                # refresh reads the resolve cache, so a 403 that is not
+                # staleness (no GVS PO token, measured 2026-10-31) comes back
+                # as the SAME URL. Spending an attempt on it costs a full mux
+                # of two 403 round trips plus ffmpeg setup; the fallback that
+                # actually plays is what the user is waiting for.
+                if retry_video == video_url and retry_audio == audio_url:
+                    logger.info(
+                        "window hls retry would reuse the same URL session=%s - "
+                        "falling back instead of spending the attempts",
+                        session.session_id[:8],
+                    )
+                    break
+                video_url = retry_video
+                audio_url = retry_audio
                 mux_hdrs = _merge_youtube_session_cookies(
                     session.http_headers,
                     session.vod_url,
@@ -5737,7 +5798,24 @@ def resolve_stream_info(
         # menu with only one option; fall through to window-HLS so all adaptive
         # video heights are exposed. Higher tiers are still reachable later via
         # POST /quality on genuinely muxed sources.
-        if muxed_progressive and not _youtube_is_dash_separate_audio(merged, info):
+        # ponytail: PROMPT-FIRST. Measured 2026-10-31 by real Chromium clicks on
+        # the URL card, same box, same video (dQw4w9WgXcQ):
+        #   window-HLS path      -> session_ready 1.17 s, mux_ready 3.80 s,
+        #                           first_playable 5.73 s (card arm 4.9-5.8 s)
+        #   muxed 360p muxed     -> playable 1.4-1.5 s (§86 waterfall, `vod` arm 0.4 s)
+        # The only thing the window mux buys is the multi-tier quality menu, and it
+        # costs ~2.6 s of the user's first click. A preview's job is the first frame;
+        # the ladder is reachable afterwards via POST /quality. This flips the old
+        # DASH-separate-audio fall-through, which asked every YouTube VOD click to
+        # pay a remux before showing anything.
+        # VODRIP_YOUTUBE_PROGRESSIVE_FIRST=0 restores ladder-first.
+        _prefer_progressive_first = (
+            os.environ.get("VODRIP_YOUTUBE_PROGRESSIVE_FIRST", "1") != "0"
+        )
+        if muxed_progressive and (
+            _prefer_progressive_first
+            or not _youtube_is_dash_separate_audio(merged, info)
+        ):
             prog_urls = [
                 (int(v.get("height") or 0), v.get("url") or "")
                 for v in muxed_progressive

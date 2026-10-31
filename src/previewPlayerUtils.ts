@@ -1208,6 +1208,23 @@ export function attachProgressivePreview(
   source.type = 'video/mp4';
   video.appendChild(source);
   video.load();
+  // Chrome DEFERS a media element's first request while the element is not yet
+  // composited. Measured 2026-10-31 (`url:card`, kind=progressive): src attached
+  // at 2 138 ms, the element's first GET reached the API at 5 578 ms, canplay at
+  // 6 058 ms - 3.4 s of a 6 s preview spent inside the browser's own scheduler,
+  // not in the proxy. A plain fetch() is not deferred, so this opens the socket
+  // and gets the backend pulling googlevideo while the element sorts itself out.
+  // The response is discarded; the shared cache plus the element's own Range
+  // requests mean the bytes are not fetched twice from the CDN.
+  try {
+    void fetch(src, {
+      headers: { Range: 'bytes=0-262143' },
+      cache: 'no-store',
+      credentials: 'same-origin',
+    }).then((r) => r.arrayBuffer()).catch(() => {});
+  } catch {
+    /* passive prefetch - a failure here must never fail the attach */
+  }
   if (startTime != null && Number.isFinite(startTime)) {
     const seek = () => {
       video.currentTime = startTime;

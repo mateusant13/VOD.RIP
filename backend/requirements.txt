@@ -6,7 +6,12 @@ starlette>=0.37.2,<0.39
 uvicorn[standard]>=0.23.0
 httpx>=0.27.0
 yt-dlp>=2025.5.22
-bgutil-ytdlp-pot-provider>=1.2.0
+# PINNED to the major of the vendored server (youtube_pot_service.py vendors the
+# 2.0.2 server build). A mismatched major (measured 2026-10-31: plugin 2.0.2 vs
+# server 1.3.1) makes yt-dlp log "Plugin and HTTP server major versions are
+# mismatched" and every googlevideo URL it returns 403s - which is what put the
+# YouTube VOD preview on the slow progressive fallback.
+bgutil-ytdlp-pot-provider==2.0.2
 pydantic>=2.0
 requests>=2.31.0
 curl_cffi>=0.7.0

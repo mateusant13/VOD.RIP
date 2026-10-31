@@ -121,3 +121,74 @@ def test_expired_still_gets_its_reextract_cycles(tmp_path, monkeypatch):
                                  "the pre-loop freshness pass")
     assert len(mux_calls) >= 2, ("the retry must actually reach the mux with the "
                                  "freshly refreshed URL")
+
+def test_a_refresh_that_returns_the_same_url_skips_the_retry(tmp_path):
+    """A 403 retry is only worth paying when the refresh changed the URL.
+
+    ``_refresh_youtube_window_hls_urls`` reads the resolve cache (a seek must
+    not re-resolve), so when the 403 is NOT staleness - a missing GVS PO token,
+    measured 2026-10-31 - it hands back the identical URL and the next attempt
+    pays a full mux (two 403 round trips plus ffmpeg setup) to fail the same
+    way. Measured on the URL card: mux_ready sat at 4 596 ms with session_ready
+    at 1 495 ms, i.e. 3.1 s of retries that could not succeed, before the
+    fallback that actually plays was allowed to run.
+    """
+    import services.preview.session as S
+    import services.ytdlp_hls as Y
+    from services.preview.session import PreviewSession
+    from services.ytdlp_hls import StaleGooglevideoUrl
+
+    session = PreviewSession(
+        session_id="aaaaaaaa-" + "0" * 27,
+        vod_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        master_url="https://example.invalid/master.m3u8",
+        entry_url="https://example.invalid/v720.m3u8",
+        platform="YouTube",
+        kind="hls",
+        variant_entries=[(720, "https://example.invalid/v720.m3u8")],
+    )
+    session.dash_window_hls = True
+    session.preview_audio_url = "https://example.invalid/a.m3u8"
+    session.window_hls_mux_start = 0.0
+    session.window_hls_mux_end = 10.0
+
+    mux_calls = []
+    refreshed = []
+
+    def fake_mux(*a, **k):
+        mux_calls.append(1)
+        raise StaleGooglevideoUrl("HTTP 403 from googlevideo")
+
+    def fake_refresh(sess, prefer_height=720):
+        refreshed.append(1)  # hands back the SAME variant list on purpose
+
+    patches = {
+        (Y, "_mux_dash_window_to_hls"): fake_mux,
+        (S, "_refresh_youtube_window_hls_urls"): fake_refresh,
+        (S, "_window_hls_dir"): lambda sess: tmp_path,
+        (S, "_window_hls_seg0_matches_bounds"): lambda sess: False,
+        (S, "_try_adopt_preflight_mux"): lambda sess: False,
+        (S, "_init_window_hls_mux_bounds"): lambda sess: (
+            setattr(sess, "window_hls_mux_start", 0.0),
+            setattr(sess, "window_hls_mux_end", 10.0),
+        ),
+        (S, "_pick_mux_height"): lambda sess, fast=True: 720,
+        (S, "_try_fallback_from_window_hls"): lambda sess, prefer_height=720: True,
+        (S, "_register_youtube_window_hls_resources"): lambda sess: None,
+    }
+    saved = {k: getattr(k[0], k[1]) for k in patches}
+    for (mod, name), fn in patches.items():
+        setattr(mod, name, fn)
+    try:
+        ok = S._ensure_youtube_window_hls_mux(session)
+    finally:
+        for (mod, name), fn in saved.items():
+            setattr(mod, name, fn)
+
+    assert ok is True, "the progressive fallback is what plays, so the mux pass reports success"
+    assert len(mux_calls) == 1, (
+        "the retry ran again with an unchanged URL - that is 2 extra 403 mux rounds per click"
+    )
+    # One refresh before the loop (the mux needs current URLs), at most one as
+    # the retry probe - and the retry must not turn into a second mux.
+    assert len(refreshed) <= 2, "the refresh ran more than once as a retry"
