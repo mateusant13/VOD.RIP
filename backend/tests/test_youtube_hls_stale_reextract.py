@@ -229,8 +229,11 @@ def test_session_never_retries_same_url_twice(tmp_path, monkeypatch):
     )
     assert sess_mod._ensure_youtube_window_hls_mux(s) is True
     assert mux_calls == [(A, A_AUDIO)], "the dead URL is never attempted twice"
-    # 1 pre-loop pass + 2 bounded retry re-extracts (never a third)
-    assert refreshed["n"] == 3
+    # 1 pre-loop pass + 1 re-extract. The second identical answer is what stops
+    # the loop: a retry whose refresh hands back the SAME URL is not a retry, and
+    # each one costs a fresh resolve before the same fallback (measured
+    # 2026-10-31 on the URL card: mux_ready 1 495 -> 4 596 ms).
+    assert refreshed["n"] == 2
 
 
 def test_session_reextract_bounded_two_cycles(tmp_path, monkeypatch):
