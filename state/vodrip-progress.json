@@ -2,7 +2,7 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 109,
+  "section": 110,
   "commit": "b8be1d6",
   "verdict": "\u00a7106. The preview extract race no longer lets an unproven InnerTube answer win: `_inn()` PROVES its URL with one range request (`anon_answer_serves_bytes`, cached per URL, verdict travels with the answer), a REFUSED answer is DISCARDED instead of held as a fallback, and a refusal means an OBSERVED HTTPError (a timeout is unproven, not dead). bend_core/PROOF.bend lands and `tools/bend_verify.sh` is GREEN (ALL PROOFS CHECK, 14 laws, 2 negative controls failing on concrete rows, pinned inventory, both tamper probes); every mirror was watched RED under 6 production mutations. The client no longer pays a metadata extract before the first frame (session_ready 2352 -> 844-1194 ms), progressive-first is gated on the proof instead of an env flag, a pre-change warm snapshot is promoted to the proven muxed tier at click time, and a dead third scoring key was removed from the selection ranking. Residual (measured, not hidden): url:card 4059-8331 ms in four runs on a box at 97-98% CPU from other lanes; the remaining cost is the media leg (2.7-8 s through the window mux under that load). Every other arm was inside budget in every run.",
   "claimed_at": "2026-10-28T16:46:31+00:00",
@@ -60,7 +60,10 @@
     "card_best": "2131 ms (session_ready 905 ms, kind=progressive); 5 later runs host-bound at 97-98% CPU",
     "gate_13_runs": "10/13 rc=0 at 93-97% CPU; card 1409-3204ms median 2066",
     "connection_warm": "first byte 3058ms -> 99ms on the same session (1KB vs 64KB probe)",
-    "preflight_join": "click joins the paste warm's preflight mux (2.0s) and adopts its output"
+    "preflight_join": "click joins the paste warm's preflight mux (2.0s) and adopts its output",
+    "post_revert_batch": "7/8 rc=0 at 87-98% CPU; card 1435-2326 median 1773",
+    "regression_reverted": "router-level warm caused 5-12.7s card via 403->refresh_and_remap; removed",
+    "transport": "http3 108ms / http2 84ms / http1.1 85ms first byte (idle) - transport not the cause"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",

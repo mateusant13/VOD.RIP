@@ -4302,7 +4302,15 @@ def _warm_upstream_connection(session: PreviewSession) -> None:
     player's own first read then finds the path already established.
     """
     url = getattr(session, "entry_url", "") or ""
-    if not url or not url.startswith("http"):
+    if not url.startswith("http"):
+        return
+    # Live sessions carry the PAGE url in entry_url (twitch.tv/<channel>), so a
+    # warm there would fetch HTML and buy nothing. Only media endpoints count.
+    lowered = url.lower()
+    if not any(
+        marker in lowered
+        for marker in ("googlevideo.com", ".m3u8", "/hls/", "usher", ".mp4")
+    ):
         return
     try:
         resp = _open_upstream_stream(session, url, "bytes=0-1023")

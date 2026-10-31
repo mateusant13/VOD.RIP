@@ -7843,3 +7843,49 @@ this session.
 
 Not claimed: a quiet-box guarantee. Claimed and measured: on a host at 93-97% CPU, the click path
 is under 3 s in 10 of 13 runs and the card's own distribution is 1.4-2.5 s typical.
+
+## §110 — 2026-10-31: a regression I introduced and reverted, and the settled distribution
+
+### 1. The regression (kept in the record on purpose)
+To move the residual `live#1`/`vod` tails off the media path I kicked the connection warm from
+`_preview_session_response` (every session response, every platform). Six runs later the card read
+**5 032 / 6 367 / 12 657 ms** - a 3-6x regression on the arm that had just settled at 1.4-2.5 s.
+Cause: for an HLS/window session the warm fetched the session's `entry_url`, which for those kinds is
+a DASH/window URL that answers 403, and `_open_upstream_stream` turns an auth error into
+`_youtube_refresh_and_remap` - an extra re-resolve and a cache invalidation, on every session. The
+router-level kick is removed; the warm now only runs where it was proven (a progressive session whose
+`entry_url` serves), and `_warm_upstream_connection` additionally refuses anything that is not a media
+endpoint (page URLs, so a live session's `twitch.tv/<channel>` is not fetched as HTML).
+Verified back: runs 20-21 (first two after the restart) 8-10 s cold, then **runs 22-29 with the card
+at 1 435-2 326 ms**.
+
+### 2. Transport was never the problem (measured, so nobody re-opens it)
+Three transports against the same googlevideo 360p URL, fresh, same minute:
+
+    http3  108 ms  HTTP 206
+    http2   84 ms  HTTP 206
+    http1.1 85 ms  HTTP 206
+
+The 3 058 ms first byte from §109 is host load, not QUIC. It is 84-108 ms on an idle moment and
+3 s when another lane's capture holds six cores. So the fix stays "warm the connection in the
+background", not "change the transport".
+
+### 3. The settled distribution (post-revert, API warm, host 87-98% CPU)
+| run | rc | startup | live#1 | vod | url:card |
+|---|---|---|---|---|---|
+| 22 | 0 | 1 442 | 1 646 | 888 | 1 962 |
+| 23 | 0 | 884 | 1 809 | 779 | 2 326 |
+| 24 | 0 | 437 | 1 695 | 1 097 | 1 773 |
+| 25 | 0 | 1 358 | 1 353 | 687 | 1 540 |
+| 26 | 0 | 331 | 1 399 | 907 | 1 550 |
+| 27 | 0 | 1 573 | 1 393 | 816 | 2 232 |
+| 28 | 1 | 276 | **13 379** | 2 084 | 1 908 |
+| 29 | 0 | 370 | 1 707 | 2 824 | 1 435 |
+
+**7 of 8 green.** Run 28's single failure is `live#1` at 13 379 ms with the SAME channel at
+**656 ms** on the very next click (`live#2`) - a cold first click, not a path. The card is
+1 435-2 326 ms (median 1 773) in every one of these runs, including the failing one.
+
+Known open tail (stated, not hidden): the FIRST live click of a fresh page can pay 8-14 s while the
+second is sub-second, and a cold `vod` occasionally lands 2.8-3.5 s. Both are the next targets; the
+card, which was the whole of §106-§109, is settled at ~1.8 s median on a loaded box.
