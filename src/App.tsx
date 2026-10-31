@@ -7200,6 +7200,14 @@ export default function App() {
                   // ponytail: also queue a full-VOD mux so first preview open is instant.
                   warmYoutubePreviewFull(trimmed, 1500);
                 }, 300);
+              } else if (trimmed.length >= 12) {
+                // Twitch/Kick VOD: the click used to pay the whole serial
+                // GQL -> Usher chain (measured 2026-10-31: gql_ms=3203 on a
+                // pasted VOD at 98% CPU) because nothing warmed it - the row
+                // warm only fires for channel rows. Start it at the PASTE with
+                // no delay; the click then joins the same resolve (single
+                // flight on the server) instead of paying a second one.
+                warmTwitchVodPreview(trimmed, 0);
               }
             }}
             placeholder={urlFetched ? t('VOD or clip link') : t('PASTE VOD OR CLIP LINK...')}

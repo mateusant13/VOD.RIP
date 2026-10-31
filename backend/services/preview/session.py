@@ -5671,6 +5671,7 @@ def _youtube_signed_muxed_tiers(
     from services.ytdlp_hls import (
         cached_extract_info,
         peek_cached_extract_info,
+        wait_cached_extract_info,
         youtube_preview_ytdl_opts,
     )
 
@@ -5682,6 +5683,11 @@ def _youtube_signed_muxed_tiers(
         cookies = None
     opts = youtube_preview_ytdl_opts(full_url, cookies_file=cookies)
     info = peek_cached_extract_info(full_url, opts)
+    if info is None and not allow_extract:
+        # Someone else (the race, the paste warm) is usually mid-extract for
+        # this exact URL: join it rather than fall back to the remux. Starting
+        # one here would be a second extract, which a click must never pay.
+        info = wait_cached_extract_info(full_url, opts)
     if info is None:
         if not allow_extract:
             return []
@@ -5699,6 +5705,47 @@ def _youtube_signed_muxed_tiers(
             continue
         tiers.append((int(fmt.get("height") or 0), url))
     return tiers
+
+
+_TWITCH_VOD_INFLIGHT: Dict[str, threading.Event] = {}
+_TWITCH_VOD_INFLIGHT_LOCK = threading.Lock()
+
+
+def _twitch_vod_playback_sync_once(
+    url: str, *, origin: str, cache_key: Optional[str], prefer_height: int
+):
+    """The serial GQL -> Usher chain, resolved ONCE per URL at a time.
+
+    Measured 2026-10-31 (Twitch VOD 2913537299, this box): the URL card's
+    paste-warm and the user's click both resolved the same VOD, and the click
+    logged ``gql_ms=3203`` while the warm's answer landed 2.6 s in and sat in
+    the cache BEHIND it. A second waiter now joins the first instead of paying a
+    second round trip; when the leader's answer is not cached (a failure) the
+    waiter simply resolves itself, so a dead VOD cannot wedge the click.
+    """
+    from services.twitch_gql_service import get_vod_playback_sync
+
+    key = (cache_key or url).strip()
+    with _TWITCH_VOD_INFLIGHT_LOCK:
+        inflight = _TWITCH_VOD_INFLIGHT.get(key)
+        leader = inflight is None
+        if leader:
+            inflight = threading.Event()
+            _TWITCH_VOD_INFLIGHT[key] = inflight
+    if not leader:
+        inflight.wait(timeout=8.0)
+        if cache_key:
+            cached = _get_resolved_stream_cached(cache_key)
+            if cached is not None:
+                logger.info("twitch resolve joined an in-flight warm vid-key=%s", key)
+                return cached[0], cached[1], cached[3]
+        return get_vod_playback_sync(url, origin=origin)
+    try:
+        return get_vod_playback_sync(url, origin=origin)
+    finally:
+        with _TWITCH_VOD_INFLIGHT_LOCK:
+            _TWITCH_VOD_INFLIGHT.pop(key, None)
+        inflight.set()
 
 
 def resolve_stream_info(
@@ -6156,8 +6203,8 @@ def resolve_stream_info(
             if cached is not None:
                 return cached
         try:
-            master_url, vod_headers, vod_variants = get_vod_playback_sync(
-                url, origin=origin
+            master_url, vod_headers, vod_variants = _twitch_vod_playback_sync_once(
+                url, origin=origin, cache_key=cache_key, prefer_height=prefer_height
             )
             with_height = [v for v in vod_variants if int(v.get("height") or 0) > 0]
             if master_url:

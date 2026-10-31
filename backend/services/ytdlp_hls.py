@@ -1317,6 +1317,36 @@ def peek_cached_extract_info(url: str, opts: dict) -> Optional[dict]:
         return hit[1]
 
 
+def wait_cached_extract_info(url: str, opts: dict, timeout: float = 0.6) -> Optional[dict]:
+    """Join an extract ALREADY IN FLIGHT for ``(url, opts)``; never start one.
+
+    The preview race, the paste warm and the click all resolve the same URL, so
+    the yt-dlp answer is usually being fetched by someone else when a click
+    needs it. Joining costs the remainder of that extract (0 when it has just
+    landed) and nothing when nobody is running it - which is why this cannot be
+    allowed to start one of its own: a click must never pay a second extract.
+    The default budget is deliberately under the window remux it replaces
+    (~2.7 s measured): giving up on the join must always be the cheaper branch.
+    It is also SHORT because a governed yt-dlp extract measured 10.5 s on this
+    box (2026-10-31, 20 rpm ceiling already spent), so the join catches an
+    answer that is about to land, not one that has just started.
+    """
+    key = _extract_cache_key(url, opts)
+    deadline = time.time() + max(0.0, timeout)
+    while True:
+        hit = peek_cached_extract_info(url, opts)
+        if hit is not None:
+            return hit
+        with _EXTRACT_CACHE_LOCK:
+            inflight = _EXTRACT_INFLIGHT.get(key)
+        if inflight is None:
+            return None
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return None
+        inflight[0].wait(min(0.2, remaining))
+
+
 def cached_extract_info(url: str, opts: dict) -> dict:
     """yt-dlp extract_info with in-memory TTL cache (preview + /api/info share hits)."""
     key = _extract_cache_key(url, opts)

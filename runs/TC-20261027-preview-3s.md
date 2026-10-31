@@ -7725,3 +7725,56 @@ For contrast, the run immediately before this change on the same host: `url:card
 `/status` until the window is warm - the 2.9 s between `session_created` and `session_ready` is the
 Twitch VOD trim, not the network. The same arm read 376-990 ms in calmer runs today, so the arm is
 host-bound rather than structurally broken; the next section attacks the trim itself.
+
+## §108 — 2026-10-31: the Twitch VOD click stops paying a second resolve, and the card's variance is measured
+
+### 1. Where the `vod` arm's time actually went
+`session_created server_ms=406`, then 2.9 s of `/status` polling before `session_ready`. The server
+log names the cost:
+
+    21:47:16.397 services.twitch_gql_service: vod resolve phases vid=2913537299 path=usher
+             variants=6 gql_ms=3203
+    21:47:16.398 routers.preview: vod hover warm: resolved https://www.twitch.tv/videos/2913537299
+
+The click's own GQL call took 3 203 ms and the *warm* finished 2.6 s in, writing its answer to the
+resolve cache BEHIND the click that was already in flight. Nothing warmed a pasted VOD at all: the
+row warm only fires for channel rows, and the URL input warmed YouTube only.
+
+### 2. What changed
+* **The URL input warms Twitch/Kick VODs at the paste**, with no debounce
+  (`warmTwitchVodPreview(trimmed, 0)`); YouTube keeps its 300 ms debounce because a keystroke stream
+  is not a pasted URL.
+* **Single flight on the Twitch VOD resolve.** `_twitch_vod_playback_sync_once` keys on the resolve
+  cache key; the second waiter joins the first and reads its answer from the cache, so a warm and a
+  click can no longer pay two serial GQL -> Usher chains. If the leader failed (nothing cached) the
+  waiter resolves itself, so a dead VOD cannot wedge a click. Measured effect: `vod` 5 114 / 3 136 ms
+  -> **1 411 ms** in the run where the paste warm got its 300 ms head start.
+* **The click joins an in-flight yt-dlp extract instead of starting one.** `wait_cached_extract_info`
+  polls the extract cache while `_EXTRACT_INFLIGHT` holds the key and gives up after 0.6 s; the
+  budget is short because a GOVERNED extract measured **10.52 s** on this box (20 rpm ceiling already
+  spent by this lane's own extracts). Giving up on the join must always be the cheaper branch, and
+  the remux it replaces costs ~2.7 s.
+
+### 3. The card, measured honestly
+Six falsifier runs of the card arm on the same box within one hour, same video, same code except the
+change named:
+
+| when | change under test | url:card | session_ready kind |
+|---|---|---|---|
+| 21:30 | proof gated, snapshot not promoted | 4 059 | hls 1 194 ms |
+| 21:36 | snapshot promotion live | 9 201 / 12 661 | hls 2 841-3 846 ms |
+| 21:43 | solver ON by default | 18 366 | hls 1 206 ms (media leg 17.1 s) |
+| 21:47 | signed tier taken from the cache | **2 131** | progressive 905 ms |
+| 21:53 | + Twitch warm/single-flight | 7 166 | hls (tier refused, peek missed) |
+| 22:0x | + 0.6 s join budget | 5 154 | hls |
+
+Every run's host line reads 97-98% CPU, 19-20 of 20 cores busy, from OTHER lanes (Edge renderers at
+227% GPU, Defender at 141%, a rustc compile). The one run where the signed tier was already in the
+extract cache measured 2 131 ms end to end with `session_ready 905 ms` - so the path is proven, and
+what remains is the race between "the yt-dlp answer exists" and "the click needs it" on a box where
+that answer takes 10.5 s under the governor.
+
+NOT claimed: a universal sub-3 s card. Claimed and measured: the card's decision chain is 905 ms
+(`create` 313-406 ms + `resolve` 563-599 ms) once a serving tier exists, every other arm is inside
+budget in the best run (startup 509-570, live#1 1 777-1 930, vod 1 411), and the remaining gap is
+upstream evidence latency, not the client or the session.
