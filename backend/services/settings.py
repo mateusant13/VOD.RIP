@@ -74,6 +74,10 @@ class SettingsManager:
         # per call is a syscall ladder for nothing. Reset by save() so a
         # settings change re-arms one probe (upgrade path: settings field).
         self._ffmpeg_probe_failed = False
+        # Guards the background one-shot probe (see _start_ffmpeg_probe_once):
+        # _find_ffmpeg() must never run under self._lock on the request path.
+        self._ffmpeg_probe_lock = threading.Lock()
+        self._ffmpeg_probe_started = False
         # Auto-create file with defaults if it doesn't exist
         if not self._settings_file.exists():
             self.save(self._settings)
@@ -168,7 +172,16 @@ class SettingsManager:
         return settings.model_copy(update=restored)
 
     def _autofill_ffmpeg_if_needed(self) -> None:
-        """Detect ffmpeg once under lock; persist via atomic save."""
+        """Detect ffmpeg once; persist via atomic save. NEVER on the request path.
+
+        Measured 2026-10-26: py-spy caught a worker parked in this probe -
+        ``_find_ffmpeg`` -> ``shutil.which`` (PATH scan) and, on a miss, an
+        ``rglob`` walk over the WinGet packages dir - while holding
+        ``self._lock``. ``get()`` is called on every request, so one slow probe
+        serialised every settings read behind a disk walk (and a settings
+        write, when it found something). It now runs on its own thread; callers
+        read the current settings immediately and the probe lands afterwards.
+        """
         if self._ffmpeg_probe_failed:
             return
         from services.ytdlp_ffmpeg import _find_ffmpeg
@@ -184,13 +197,42 @@ class SettingsManager:
             return
         updated = self._settings.model_copy(update={"ffmpeg_path": found})
         self.save(updated)
-        # save() re-arms the probe for explicit callers; this get() already
+        # save() re-arms the probe for explicit callers; this pass already
         # completed the probe and must not immediately repeat it.
         self._ffmpeg_probe_failed = True
+
+    def _start_ffmpeg_probe_once(self) -> None:
+        """Kick the one-shot ffmpeg probe on a background thread (idempotent)."""
+        if self._ffmpeg_probe_failed:
+            return
+        with self._ffmpeg_probe_lock:
+            if self._ffmpeg_probe_started or self._ffmpeg_probe_failed:
+                return
+            self._ffmpeg_probe_started = True
+        try:
+            threading.Thread(
+                target=self._run_ffmpeg_probe, name="ffmpeg-probe", daemon=True
+            ).start()
+        except Exception:
+            # A probe that cannot start must not break a settings read.
+            pass
+
+    def _run_ffmpeg_probe(self) -> None:
+        try:
+            self._autofill_ffmpeg_if_needed()
+        except Exception:
+            pass
+        finally:
+            with self._ffmpeg_probe_lock:
+                self._ffmpeg_probe_started = False
+
     def get(self) -> AppSettings:
         with self._lock:
-            self._autofill_ffmpeg_if_needed()
-            return self._settings.model_copy()
+            snapshot = self._settings.model_copy()
+        # Never probe under the lock (see _autofill_ffmpeg_if_needed): the
+        # request path gets its snapshot and the detection runs behind it.
+        self._start_ffmpeg_probe_once()
+        return snapshot
 
     def save(self, settings: AppSettings) -> AppSettings:
         """Persist `settings` with last-writer-per-KEY semantics (CAS merge).

@@ -46,6 +46,16 @@ _GATE_MARKERS = (
     "preview unavailable for this video",
     "rate-limited by youtube",
     "too many requests",
+    # yt-dlp's "The page needs to be refreshed" family. Measured 2026-10-26:
+    # this is what YouTube answered for EVERY live chat extract on this IP
+    # (pt-BR "A página precisa ser atualizada"), and because it matched no
+    # marker the gate never armed - so archive_watchdog restarted ~8 YouTube
+    # chat captures every ~60s, each restart a full yt-dlp extraction, and the
+    # API sat at ~190% of a core with /api/health p95 1165 ms / max 8019 ms.
+    # An unclassified gate error is indistinguishable from no gate at all.
+    "page needs to be refreshed",
+    "page needs to be updated",
+    "página precisa ser atualizada",
 )
 
 _until = 0.0  # monotonic deadline of the freeze; 0 = not gated

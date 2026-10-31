@@ -7540,3 +7540,147 @@ today.
 Review note: the mandated `gpt -f <files> "review"` loop could not run (consultgpt is broken -
 ChatGPT composer never renders, `CONSULTGPT WALL TIMEOUT`); the diff was reviewed by hand instead
 and every changed behaviour carries a test.
+
+## §106 — 2026-10-31: the 403 winner, the proof gate, and a Bend proof file that checks
+
+### 1. The defect this section exists for (measured, not theorised)
+The preview extract "race" (`backend/services/ytdlp_hls.py::_youtube_extract_preview_race`) runs
+InnerTube, yt-dlp+cookies and yt-dlp bare in parallel and takes the first playable answer. The
+InnerTube lane BUILDS its URLs itself: no PO token, no `n=` signature. YouTube answers 206 for some
+and 403 for others, and a winning 403 called `pending.clear()`, which CANCELLED the yt-dlp lane that
+was about to mint a signed `c=WEB&n=...` URL. The click then resolved in ~600 ms and never painted:
+
+    20:12:03 preview snapshot MISS vid=jNQXAC9IVRw
+    20:12:03 extract ok video=jNQXAC9IVRw source=innertube_race auth=cookies_file+po_token+visitor_data
+    20:12:0x  (no /stream.mp4 request ever reaches the server; the player sits at readyState 0 coupling)
+
+`anon_answer_serves_bytes` already existed and proved the ANONYMOUS LADDER's answer; the race had no
+such gate. Both races now carry it.
+
+### 2. What changed (each with the evidence that decided it)
+* **The proof travels with the lane.** `_inn()` sets `info["_preview_serves"]` after the extract, so
+  the probe runs in parallel with the yt-dlp lanes, never on the loop that consumes finish order.
+  A 1.5 s probe inside that loop would have delayed a yt-dlp winner that had already landed.
+* **A refused answer is dropped, not held.** It used to be kept as `bare_fallback`; handing back a
+  URL that was just REFUSED after the race spent its whole budget trades "no preview" for a spinner
+  that never paints, and the caller cannot tell them apart. `None` reaches the deadline machinery,
+  which renders the honest "preview unavailable".
+* **Refusal means an OBSERVED refusal.** `urllib.error.HTTPError` -> `False`; a timeout, DNS failure
+  or reset -> `True` (unproven). Measured 18:05: an HTTP 403 raised out of the opener was caught by
+  the generic branch, logged "unproven", and the session resolved on a dead URL.
+* **The verdict is cached per URL, not per video.** The anonymous ladder walks
+  `_ANON_360P_ORDER` and every client builds a DIFFERENT URL for the same video: a per-video key
+  poisoned the next client's fallback with the previous client's 403 and let a `True` earned by one
+  URL vouch for an unproven one. `test_anon_serves_bytes_false_for_one_client_does_not_poison_the_next`.
+* **Outbound through `services.http_opener`**, not a raw `urlopen` (the module the repo mandates
+  after the same call site was caught twice by py-spy holding the GIL in
+  `ssl._load_windows_store_certs`).
+* **A DASH-only answer is proven, not refused.** With no dual-codec format the probe used to answer
+  `False` outright, which made every click on such a video pay the slower yt-dlp lane; it now proves
+  the first URL the answer has.
+
+### 3. The independent review, and what it found (the mandated `gpt -f` loop is broken)
+`gpt -f <files> "review"` (consultgpt) cannot run - ChatGPT composer never renders,
+`CONSULTGPT WALL TIMEOUT` - so the diff went to `pi`'s reviewer subagent. It returned 7 findings;
+5 were real and are fixed in this section, 1 was a real test-coverage hole, and 1 refused to name a
+defect it could not find. The two that would have shipped a regression:
+
+* **per-video cache (P1)** - kills the ladder's client fallback, re-opens the 403-winner hole. Fixed
+  above; the regression test is the anti-poisoning one.
+* **probe on the coordinator thread (P2)** - up to 1.6 s added to a winner that had already landed.
+  Fixed by proving in the lane.
+* `warm.py` RAM entry: `hit = None` disabled the `pop` two lines below, so a signature-dead shell
+  held its LRU slot and was re-checked on every click. `load_closest` now prunes unservable
+  candidates WHILE scoring instead of filtering the single winner afterwards - a dead 720 rung no
+  longer hides the live 360 one (`test_load_closest_serves_the_live_rung_when_the_closer_one_died`,
+  watched red with the prune removed).
+
+### 4. A dead key removed from the production ranking
+`load_closest` and both `warm.py` sites scored `(|stored - want|, 0 if stored <= want else 1,
+-stored)`. The third key is UNREACHABLE: an equal distance can only be produced by one height below
+`want` and one above, so the second key already decides every tie. Flipping `-stored` to `stored`
+left the mirror green, which is how this was found - the key was never load-bearing, and it is now
+gone (the mirror's own scoring copy was updated to match). Flipping the `<= want` key, the real
+tie-break, turns the mirror RED.
+
+### 5. The client stopped paying for metadata before the frame
+`App.tsx` fired an `/api/info/video` metadata extract at the same instant as the preview's own
+extract (2 calls landed inside the preview window: 1.4 s and 2.4 s). It now waits for the first
+frame (`onCanPlay`) with a 4 s fallback timer. Measured effect on the same card:
+`session_ready` 2 352 ms -> 844-1 194 ms.
+
+### 6. Progressive-first is now decided by EVIDENCE, not by an env flag
+`VODRIP_YOUTUBE_PROGRESSIVE_FIRST` existed because "the progressive URL the chain returns carries no
+PO token and googlevideo answers 403 for some videos". That is exactly what a one-byte range request
+decides. The resolve now takes a muxed progressive tier when it SERVES and keeps the window ladder
+only on an observed refusal; a snapshot warmed before this change is promoted at click time with the
+same proof (one range request, cached per URL), so a warm never locks a click into a remux.
+
+### 7. Bend: the proof file for `bend_core/LAWS.bend` checks
+`bend_core/PROOF.bend` is new: the three refutation primitives from
+`docs/bend/BEND_PROOFS_REFERENCE.md` §3.5 verbatim, and one `def Laws.<law>` per claim, all 14 laws
+discharged by case-splitting the binders and letting the kernel compute both sides.
+
+    $ bash tools/bend_verify.sh
+    ALL PROOFS CHECK
+    PASS: every law in LAWS.bend checks (proofs in PROOF.bend).
+    PASS: negative control NEGATIVE.bend fails on retry_decides_is_the_session_silence, as it must.
+    PASS: negative control NEGATIVE_SELECT.bend fails on choose_the_candidate_that_exists, as it must.
+    PASS: law inventory matches the pinned 14 laws.
+    PASS: LAWS.bend alone reports its laws as open claims: Error: 14 TODOs found.
+    PASS: tamper probe A is detected (proof state is checked, not assumed).
+    PASS: tamper probe B is detected (proof state is checked, not assumed).
+    == gate green ==    # rc=0
+
+Both controls fail on a CONCRETE row, not merely on a term mismatch: `NEGATIVE.bend` fails at
+`(session, not stalled)` (expected True{}, observed False{}) and `NEGATIVE_SELECT.bend` fails at
+`a_best = False{}` (expected False{}, observed True{}). A control that only fails to unify proves the
+kernel is strict; failing on a row proves it EVALUATES, which is what the laws depend on.
+
+Witnessed RED for every mirror (mutation applied to the real production function, mirror re-run,
+file restored byte-identical):
+
+    M1 attempts-unconditional        -> src/previewRetryLaw.test.ts RED (2 failures)
+    M2 escalate-always               -> RED (3 failures)
+    M3 silence-reported-as-total     -> RED (3 failures)
+    M4 late-output-ignored           -> RED (3 failures)
+    S2 takes-worst-not-closest       -> backend/tests/test_preview_selection_law.py RED (2 failures)
+    S3 serves-an-expired-candidate   -> RED (1 failure)
+    S1 third scoring key removed     -> mirror stays GREEN, and that is CORRECT: the key is dead
+                                        (see §4); flipping the real tie-break key goes RED.
+
+### 8. Test hygiene fixed on the way (each was red only in the full slice)
+* `test_download_opts_use_preview_client_ladder` inherited a cookie cache a sibling test wrote into
+  the shared scratch dir, which skipped the ladder branch. It now pins the anonymous precondition and
+  a new test pins the authenticated branch.
+* `test_preview_race_returns_first_playable`'s `slow_inn()` took no arguments while the lane calls
+  the mock with keyword arguments - the lane raised TypeError and silently vanished, so the test
+  passed through the yt-dlp lane alone. Fixed, and it now asserts the winner is the proved
+  InnerTube answer.
+* `test_youtube_pagination.py` read the machine's LEARNED rate budget (the governor primes from
+  persisted history) and failed with `YtGovernorExhausted` after this lane's own extracts spent the
+  20 rpm ceiling. The helper resets the governor; the dl call is stubbed anyway.
+* `test_a_named_fetch_phase_is_not_killed_by_the_decode_ceiling` asserted `wall > 0.40` against a
+  0.40 s sleep and failed by 10 ms on a loaded box; it now asserts what it claims (the request
+  outlived the 0.2 s decode ceiling) with a real margin.
+
+### 9. Measurement, and what it can and cannot say
+Every run below was taken with the falsifier (`node scripts/verify-live-preview-3s.mjs`, real
+Chromium, real clicks), same box, same video (dQw4w9WgXcQ for the card):
+
+| run | host | startup | live#1 | vod | url:card |
+|---|---|---|---|---|---|
+| A | cpu 97% | 1 900 | 2 019 | 388 | 5 141 |
+| B | cpu 98% | 891 | 3 897 | 413 | 8 331 |
+| C | cpu 97% | 3 587 | 1 533 | 2 204 | 4 059 |
+| D | cpu 98% | 630 | 2 563 | 5 015 | 7 281 |
+
+The same `vod` arm read 388 ms in A and 5 015 ms in D with the same code; the same card read 4 059
+and 7 281. The host line is the explanation: 19-20 of 20 cores busy with other lanes' work (a
+`rustc` compile holding the fleet's heavy performance-gate lease, Edge renderers, Defender). No
+claim of a green card is made from these runs - the honest statement is that the chain is now
+`create 328-406 ms -> resolved 563-1 157 ms -> session_ready 844-1 194 ms -> attach 1 270 ms` and
+everything after that is the media leg, which under 98% CPU costs 2.7-8 s through the window mux.
+Killing that leg requires the muxed tier to be taken (progressive-first, §6) - the resolve does take
+it when the tier serves (measured 21:18: `kind=progressive heights=[360]`), and the remaining risk is
+a tier whose URL is refused, which now correctly keeps the ladder instead of failing the click.

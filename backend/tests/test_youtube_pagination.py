@@ -67,6 +67,15 @@ def _stub_session(monkeypatch) -> None:
 
 def _call(channel_ref, limit, entries, playlist="videos", monkeypatch=None, enrich=False):
     assert monkeypatch is not None
+    # The on-demand governor primes its ceilings from PERSISTED history, so a
+    # process that ran real YouTube extracts (a measurement, another lane) makes
+    # these pure pagination contracts fail with `YtGovernorExhausted` - measured
+    # 2026-10-31: green alone, red in the slice right after the box's preview
+    # runs spent the 20 rpm budget. A unit test must not inherit a machine's
+    # learned budget: reset it, the dl call is stubbed below anyway.
+    from services import rate_budget
+
+    rate_budget.reset()
     _stub_session(monkeypatch)
     monkeypatch.setattr(
         ytdlp_guard, "guarded_youtube_dl_channel", lambda opts, **_control: _fake_guard(_tab_info(entries))

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   filterLiveLevels,
+  isSmallPreview,
   liveArchiveContext,
   liveBroadcastPositionSec,
   liveChatSlugFromUrl,
@@ -8,6 +9,7 @@ import {
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
   replaySeekTarget,
+  SMALL_PREVIEW_MAX_VIDEO_W,
 } from './livePlayerLevels';
 import type { SavedChannel } from './types';
 
@@ -374,5 +376,40 @@ describe('qualityLevelForPolicy', () => {
       { height: 0, bitrate: 6_000_000 },
       { height: 0, bitrate: 1_000_000 },
     ], true)).toBe(1);
+  });
+});
+
+describe('isSmallPreview — the 480p→1080p expansion rule', () => {
+  const ladder = (heights: number[]) =>
+    heights.map((height) => ({ height, bitrate: height * 1_000_000 }));
+
+  it('a docked player narrower than the threshold is "the small preview"', () => {
+    expect(isSmallPreview(320, false)).toBe(true);
+    expect(isSmallPreview(SMALL_PREVIEW_MAX_VIDEO_W - 1, false)).toBe(true);
+  });
+
+  it('the threshold itself is already expanded (strictly-less, one switch not two)', () => {
+    expect(isSmallPreview(SMALL_PREVIEW_MAX_VIDEO_W, false)).toBe(false);
+    expect(isSmallPreview(SMALL_PREVIEW_MAX_VIDEO_W + 200, false)).toBe(false);
+  });
+
+  it('fullscreen is never small, even in a small window', () => {
+    expect(isSmallPreview(320, true)).toBe(false);
+  });
+
+  it('an unmeasured/zero width is not small — never cap by accident', () => {
+    expect(isSmallPreview(0, false)).toBe(false);
+    expect(isSmallPreview(-1, false)).toBe(false);
+    expect(isSmallPreview(Number.NaN, false)).toBe(false);
+  });
+
+  it('480p docked, 1080p expanded — the owner rule, composed exactly as the player composes it', () => {
+    const levels = ladder([160, 360, 480, 720, 1080]);
+    // docked small popup, single player open: the multi-shaped ladder → 480
+    expect(qualityLevelForPolicy(levels, isSmallPreview(520, false))).toBe(2);
+    // same popup after the user expands it: SOURCE
+    expect(qualityLevelForPolicy(levels, isSmallPreview(1100, false))).toBe(4);
+    // and fullscreen from a small window is still SOURCE
+    expect(qualityLevelForPolicy(levels, isSmallPreview(520, true))).toBe(4);
   });
 });

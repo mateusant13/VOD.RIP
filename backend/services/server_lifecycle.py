@@ -407,6 +407,25 @@ def release_api_port(port: int, *, skip_pid: Optional[int] = None, timeout: floa
             _logger.info("Port %s released after graceful shutdown", port)
             return
 
+    # DO NOT MURDER A HEALTHY API THAT IS MERELY BUSY. Measured 2026-10-27: the
+    # same app reports `PREVIEW_TIMING event=segment_serve server_ms=7078` for a
+    # 7.3 MB live segment, and during that fetch `/api/health` does not answer.
+    # A takeover that decides "dead" on a fast probe therefore kills a perfectly
+    # healthy server mid-preview - TerminateProcess(handle, 1) below is the only
+    # code on this box that exits with code 1, which is exactly the code the dev
+    # supervisor reports on every restart. So re-probe with a budget that outlasts
+    # our own worst case before any kill. `VODRIP_TAKE_PORT=1` keeps the old,
+    # unconditional takeover semantics for an operator who means it.
+    if os.environ.get("VODRIP_TAKE_PORT", "").strip() != "1" and guard_api_port(
+        port, timeout=12.0
+    ):
+        _logger.warning(
+            "Port %s holder answers /api/health - leaving it alive "
+            "(set VODRIP_TAKE_PORT=1 to force takeover)",
+            port,
+        )
+        return
+
     while time.monotonic() < deadline:
         remaining = target_listeners()
         if not remaining:

@@ -1,0 +1,59 @@
+diff --git a/backend/services/preview/session.py b/backend/services/preview/session.py
+index 424df0c..8d762db 100644
+--- a/backend/services/preview/session.py
++++ b/backend/services/preview/session.py
+@@ -3360,6 +3360,32 @@ def _extract_youtube_preview_info(
+             # here 500'd every click on those videos even though the full chain
+             # resolves them in ~3s.
+             logger.debug("anonymous 360p miss for %s ├ö├ç├Â falling through to full chain", vid)
++    # A YouTube bot-gate (innertube LOGIN_REQUIRED) is the upstream TELLING us the
++    # auth chain is frozen - that is what armed the freeze. Measured 2026-10-26 on
++    # the live app: a click under an armed gate spent 31,976 / 38,075 / 23,370 ms
++    # inside this function before raising "YouTube preview unavailable for this
++    # video". py-spy during that window put the stack in
++    # _youtube_extract_preview_with_retries -> _try_innertube_info ->
++    # innertube_extract_info -> _race_profiles -> _governor_pace with the main
++    # thread IDLE, so the time was not session.py compute and no local tuning
++    # moves it. Reading the gate verdict is cheaper and more honest than waiting
++    # the freeze out: it answers in ~1 ms, and the measured effect on the click
++    # is session_resolve_failed open_ms 23,370/31,976/38,075 -> 4,356 ms.
++    #
++    # Placement is deliberate: this sits AFTER the anonymous 360p head start,
++    # because that ladder is documented to survive the bot-gate (see "~150ms and
++    # survives the bot-gate" above) and a working anon answer has already
++    # returned by here. Only the AUTH CHAIN - the part the gate describes - is
++    # skipped, which is why this does not reintroduce the documented
++    # "hard fail-fast 500 ed every click" regression.
++    from services.yt_gate import youtube_gate_active
++
++    if youtube_gate_active():
++        logger.info(
++            "preview resolve skipped: YouTube gate armed (LOGIN_REQUIRED) vid=%s",
++            (vid or full_url)[:40],
++        )
++        raise RuntimeError("YouTube preview unavailable for this video")
+     from deps import settings_mgr
+     from services.ytdlp_hls import cached_extract_info, youtube_preview_ytdl_opts
+ 
+@@ -6015,7 +6041,20 @@ def get_master_playlist(session_id: str) -> str:
+ # EMPTY playlist otherwise), so nothing new is asked of it ├ö├ç├Â and no budget is
+ # guessed: `_PREVIEW_PENDING_INLINE_WAIT_SEC` is only how long the POST is
+ # willing to wait for a WARM resolve to finish, not a timeout on the work.
+-_PREVIEW_PENDING_INLINE_WAIT_SEC = 2.5
++#
++# Measured 2026-10-26, real clicks through the Vite proxy (PREVIEW_TIMING
++# platform=YouTube surface=server event=session_created): server_ms 2516 /
++# 2625 / 2500 / 2875 / 3360 / 3921 while the same sessions resolves were
++# still running at 32-38 s (event=session_resolve_failed open_ms=31976 /
++# 38075). A warm snapshot lands in 0-47 ms and a cold YouTube resolve cannot
++# land in 2.5 s, so that wait was paid IN FULL on every cold click and
++# returned resolving=true anyway - the whole 3 s preview budget, spent to
++# learn nothing. done.wait() returns the moment the resolve lands, so the
++# value only has to cover the warm case it was written for: 300 ms is ~6x the
++# slowest measured snapshot hit. Cold clicks now answer in ~50-100 ms; the
++# clients existing poll path (App.tsx res.resolving === true) carries the
++# resolve, and the status endpoint reports resolve_error for failures.
++_PREVIEW_PENDING_INLINE_WAIT_SEC = 0.3
+ # The resolve pool is deliberately separate from PREVIEW_EXECUTOR: a pending
+ # resolve is not on any request's critical path, and PREVIEW_EXECUTOR workers
+ # are what the attach/segment requests need.

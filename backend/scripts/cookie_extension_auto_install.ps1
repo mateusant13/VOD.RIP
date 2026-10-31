@@ -548,7 +548,65 @@ public static class ExtWin {
       return sb.ToString();
     } catch (Exception ex) { return "ERR: " + ex.Message; }
   }
+  /**
+   * NAVEGA A ARVORE do seletor de pasta. O dialogo que este Chrome abre (medido no dump: menu
+   * "Modulo de Comando / Nova pasta", "Controle da arvore de Namespace", "Area de Trabalho") e o
+   * seletor LEGADO do shell: ele NAO tem campo de caminho, entao SetValue/Enter nunca navegavam e
+   * o OK confirmava a pasta ja aberta. Aqui cada nivel do caminho e aberto e o ultimo e selecionado.
+   */
+  public static string SelectInTree(IntPtr hwnd, string path, int timeoutMs) {
+    var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+    var win = AutomationElement.FromHandle(hwnd);
+    var partes = path.Split(new char[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+    AutomationElement alvo = null;
+    foreach (var parte in partes) {
+      alvo = null;
+      for (int tent = 0; tent < 12 && alvo == null && DateTime.UtcNow < deadline; tent++) {
+        var itens = win.FindAll(TreeScope.Descendants,
+          new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+        foreach (AutomationElement it in itens) {
+          var n = (it.Current.Name ?? "").Trim();
+          if (n.IndexOf(parte, StringComparison.OrdinalIgnoreCase) >= 0) { alvo = it; break; }
+        }
+        if (alvo == null) {
+          foreach (AutomationElement it in itens) {
+            try {
+              var ec = it.GetCurrentPattern(ExpandCollapsePattern.Pattern) as ExpandCollapsePattern;
+              if (ec != null && ec.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) ec.Expand();
+            } catch { }
+          }
+          Thread.Sleep(350);
+        }
+      }
+      if (alvo == null) return "NAO_ACHOU:" + parte;
+      try {
+        var ec2 = alvo.GetCurrentPattern(ExpandCollapsePattern.Pattern) as ExpandCollapsePattern;
+        if (ec2 != null) ec2.Expand();
+      } catch { }
+      Thread.Sleep(300);
+    }
+    if (alvo == null) return "VAZIO";
+    try {
+      var sel = alvo.GetCurrentPattern(SelectionItemPattern.Pattern) as SelectionItemPattern;
+      if (sel != null) sel.Select();
+    } catch { }
+    Thread.Sleep(250);
+    // confirmar
+    var btns = win.FindAll(TreeScope.Descendants,
+      new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+    foreach (AutomationElement b in btns) {
+      var nm = b.Current.Name ?? "";
+      if (nm.IndexOf("OK", StringComparison.OrdinalIgnoreCase) >= 0 ||
+          nm.IndexOf("Selecionar Pasta", StringComparison.OrdinalIgnoreCase) >= 0) {
+        var inv = b.GetCurrentPattern(InvokePattern.Pattern) as InvokePattern;
+        if (inv != null) { inv.Invoke(); return "TREE_OK:" + path; }
+      }
+    }
+    return "TREE_SEM_OK:" + path;
+  }
+
   public static string DrivePicker(IntPtr hwnd, string path, int timeoutMs) {
+    string ultimoDiag = "";
     var sw = System.Diagnostics.Stopwatch.StartNew();
     // PRIMARY (only): UIA drive of the classic IFileDialog — SetValue the
     // folder edit (id 1152 / 'Pasta:'), then Invoke 'Selecionar pasta'.
@@ -582,11 +640,38 @@ public static class ExtWin {
           if (target != null) {
             var vp = target.GetCurrentPattern(ValuePattern.Pattern) as ValuePattern;
             if (vp != null) {
+              // ORDEM IMPORTA: o foco vai para o campo ANTES do texto. Com o Enter postado antes
+              // do SetFocus, o dialogo nao navegava e o botao confirmava a pasta errada.
+              try { target.SetFocus(); Thread.Sleep(150); } catch { }
               vp.SetValue(path);   // ONE call — the whole path at once
-              Thread.Sleep(120);
+              Thread.Sleep(200);
+              // COMMIT. `SetValue` only writes text into the folder edit: the picker keeps the
+              // folder it was already showing, so the following 'Selecionar pasta' selected the
+              // wrong directory and the install silently did nothing ("extension not found in
+              // profile after install (picker: CLICKED:Selecionar pasta)", medido 2026-10-31).
+              // Posted Enter makes the dialog navigate to the typed path; a second Enter (or the
+              // button below) confirms. Bounded, and the dialog closing IS the success signal.
+              // Dois Enteres: o primeiro navega para a pasta digitada, o segundo confirma. O
+              // dialogo fechar É o sinal de sucesso; se nao fechar, o botao abaixo confirma.
+              PostEnter(hwnd);
+              Thread.Sleep(600);
+              // DIAGNOSTICO: existe um campo "File name" (id 1148) aberto — digitar a pasta NELE e
+              // confirmar é o que efetivamente navega. Sem isso a escolha caía na pasta que o
+              // dialogo já mostrava (o defeito medido: 'selecionou' e a extensão não entrou).
+              var dlgText = DumpText(hwnd, 240);
+              if (IsStillThere(hwnd)) PostEnter(hwnd);
+              Thread.Sleep(700);
+              if (!IsStillThere(hwnd)) return "ENTER:" + path;
               set = true;
+              ultimoDiag = dlgText;
             }
           }
+        }
+        if (!set) {
+          // Sem campo de texto utilizavel: navega a ARVORE do shell (o seletor legado nao tem
+          // caminho digitavel, e por isso o OK confirmava a pasta que ele ja mostrava).
+          var rTree = SelectInTree(hwnd, path, Math.Max(4000, timeoutMs / 2));
+          if (rTree.StartsWith("TREE_")) return rTree;
         }
         if (set) {
           var btns = win.FindAll(TreeScope.Descendants,
@@ -598,7 +683,7 @@ public static class ExtWin {
                 nm.IndexOf("Abrir", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 nm.IndexOf("Open", StringComparison.OrdinalIgnoreCase) >= 0) {
               var inv = b.GetCurrentPattern(InvokePattern.Pattern) as InvokePattern;
-              if (inv != null) { inv.Invoke(); return "CLICKED:" + nm; }
+              if (inv != null) { inv.Invoke(); return "CLICKED:" + nm + " diag=" + ultimoDiag; }
             }
           }
         }

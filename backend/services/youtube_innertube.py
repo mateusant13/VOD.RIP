@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
@@ -351,6 +352,120 @@ _CLIENT_ORDER: tuple[str, ...] = (
 # measured live: ANDROID 21.26.364 -> progressive [360] + 29 adaptive,
 # IOS/VISIONOS -> HLS/adaptive only, WEB/TVHTML5/MWEB -> gated.
 _ANON_360P_ORDER: tuple[str, ...] = ("ANDROID", "ANDROID_VR")
+
+
+_ANON_SERVE_VERDICT: dict[str, tuple[float, bool]] = {}
+_ANON_SERVE_VERDICT_TTL_SEC = 600.0
+_ANON_SERVE_VERDICT_LOCK = threading.Lock()
+
+
+def _anon_verdict_get(vid: str) -> Optional[bool]:
+    with _ANON_SERVE_VERDICT_LOCK:
+        hit = _ANON_SERVE_VERDICT.get(vid)
+    if not hit:
+        return None
+    stamp, ok = hit
+    if time.monotonic() - stamp > _ANON_SERVE_VERDICT_TTL_SEC:
+        with _ANON_SERVE_VERDICT_LOCK:
+            _ANON_SERVE_VERDICT.pop(vid, None)
+        return None
+    return ok
+
+
+def _anon_verdict_put(vid: str, ok: bool) -> None:
+    with _ANON_SERVE_VERDICT_LOCK:
+        _ANON_SERVE_VERDICT[vid] = (time.monotonic(), ok)
+        if len(_ANON_SERVE_VERDICT) > 256:
+            oldest = min(_ANON_SERVE_VERDICT.items(), key=lambda kv: kv[1][0])[0]
+            _ANON_SERVE_VERDICT.pop(oldest, None)
+
+
+def anon_answer_serves_bytes(info: dict[str, Any], timeout: float = 1.5) -> bool:
+    """Does this ladder answer's muxed URL actually return media?
+
+    `False` means YouTube answered with a NON-2xx status: a refusal that was
+    OBSERVED. Anything inconclusive (timeout, DNS, reset) answers `True` - the
+    caller uses this to cancel a working lane, so it must never act on doubt.
+
+    The anonymous ladder builds googlevideo URLs itself: no PO token and no
+    ``n=`` signature. YouTube ACCEPTS those for some clients and 403s them
+    outright for others, and the 403 is invisible until the browser asks - the
+    session then sits at readyState 0 with one 403 in the log ("NO MEDIA").
+
+    Measured 2026-10-31 on this box: ``innertube_extract_360p_anonymous`` fell
+    through to ANDROID_VR and returned a ``c=ANDROID_VR`` URL with no ``n=``;
+    googlevideo answered **403 in 60-80 ms** for it, while a yt-dlp extract of
+    the same video minted ``c=WEB&n=...`` and answered **206**. The ladder's own
+    docstring assumes "no signing is required for the itag=18 path" - that is
+    no longer true, so the answer has to be PROVEN before it is trusted.
+
+    One range request for a single byte: ~60-150 ms on the healthy path, and it
+    warms the connection the player is about to use anyway.
+    """
+    formats = (info or {}).get("formats") or []
+    url = ""
+    for fmt in formats:
+        if fmt.get("acodec") in ("none", None) or fmt.get("vcodec") in ("none", None):
+            continue
+        url = fmt.get("url") or ""
+        if url:
+            break
+    if not url:
+        # A DASH-only answer (video-only formats plus `_preview_audio_format`)
+        # is a legitimate shape the window-HLS mux plays, and its URLs carry the
+        # same signature requirement as any other. Prove the first URL there is
+        # rather than declaring the whole lane unusable: refusing it here makes
+        # every click on such a video pay the slower yt-dlp lane.
+        for fmt in formats:
+            url = fmt.get("url") or ""
+            if url:
+                break
+    if not url:
+        return False
+    # Only a googlevideo URL carries the signature requirement this check exists
+    # for. A CDN/muxed file has nothing to prove, and probing it would add a
+    # round trip to a lane that is already correct.
+    if "googlevideo" not in url:
+        return True
+    # The verdict is cached per URL, NOT per video. The ladder walks clients
+    # (`_ANON_360P_ORDER`) and every client builds a DIFFERENT URL for the same
+    # video, so a per-video key would both poison the next client's fallback
+    # with the previous client's 403 and let a `True` earned by one URL vouch
+    # for an unproven one. Same URL inside ten minutes: free.
+    known = _anon_verdict_get(url)
+    if known is not None:
+        return known
+    headers = dict((info or {}).get("http_headers") or {})
+    headers["Range"] = "bytes=0-0"
+    try:
+        # The repo mandates `services.http_opener` for outbound requests: a raw
+        # urlopen here was caught twice by py-spy holding the GIL inside
+        # `ssl._load_windows_store_certs`.
+        from services import http_opener
+
+        req = urllib.request.Request(
+            url, headers={k: v for k, v in headers.items() if isinstance(v, str)}
+        )
+        with http_opener.open_url(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", None) or resp.getcode()
+            resp.read(1)
+            ok = status in (200, 206)
+    except urllib.error.HTTPError as exc:
+        # An OBSERVED refusal: the CDN answered, and the answer was no. This is
+        # the case the proof exists for (403 `c=ANDROID_VR` with no `n=`, while
+        # the yt-dlp-minted `c=WEB&n=...` answered 206 for the same video).
+        logger.info("anonymous ladder URL REFUSED: HTTP %s", exc.code)
+        _anon_verdict_put(url, False)
+        return False
+    except Exception as exc:  # noqa: BLE001 - a blip is not a refusal
+        # A TIMEOUT or a DNS failure proves nothing about the URL: the caller
+        # only acts on a REFUSAL it actually saw, so an unproven answer is
+        # given the benefit of the doubt and left to the player. Refusing here
+        # would turn a transient blip into "this preview cannot work".
+        logger.info("anonymous ladder URL not fetchable (unproven): %s", str(exc)[:80])
+        return True
+    _anon_verdict_put(url, ok)
+    return ok
 
 
 def extract_video_id(url: str) -> Optional[str]:
@@ -1881,6 +1996,11 @@ def innertube_extract_360p_anonymous(url: str, *, read_timeout: float = 3.0) -> 
             continue
         info, ladder = _anon_360p_info_from_player(data, video_id)
         if info is None:
+            continue
+        # PROVE the answer before handing it to a click: the ladder's URLs are
+        # unsigned, and an unsigned URL that 403s is a preview that never paints.
+        if not anon_answer_serves_bytes(info):
+            logger.info("anonymous 360p %s answer unusable for %s - next client", name, video_id)
             continue
         if ladder:
             from services.youtube_diag import log_extract_ok

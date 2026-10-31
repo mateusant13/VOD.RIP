@@ -52,3 +52,89 @@ def test_a_timeout_degrades_instead_of_raising():
     assert i > 0
     tail = text[i: i + 600]
     assert "None, False, False, None, None" in tail
+
+
+# --- single flight (added 2026-10-26) -----------------------------------------
+#
+# The deadline above bounds how long /api/health WAITS. It does not bound how long
+# a HEALTH_EXECUTOR worker is OCCUPIED, and that is the failure that took the API
+# down: measured 2026-10-26 the supervisor restarted the API every 25-90 s
+# ("API silent on :7897 for 60s"), a stall used 0.04 cores against 2.4 when healthy
+# (blocked, not spinning), and `_probe`'s four sqlite reads on the 9.6 GB archive
+# can block for the full busy_timeout. Six timed-out probes exhausted the pool, and
+# from then on the supervisor's own probe queued behind them.
+
+
+def _system_module():
+    import importlib
+
+    if str(BACKEND) not in sys.path:
+        sys.path.insert(0, str(BACKEND))
+    return importlib.import_module("routers.system")
+
+
+def _reset_probe_state(system):
+    with system._probe_state_lock:
+        system._probe_inflight = False
+        system._probe_cached = None
+        system._probe_cached_at = 0.0
+
+
+def test_one_stalled_read_occupies_one_executor_slot_not_six():
+    """RED ARM: delete the `if _probe_inflight:` guard and 8 concurrent callers all
+    enter read_fn (seen == 8), which is exactly how six workers get stuck and the
+    liveness endpoint stops answering."""
+    import threading
+    import time as _time
+
+    system = _system_module()
+    _reset_probe_state(system)
+
+    seen = []
+    barrier = threading.Barrier(8)
+
+    def slow_read():
+        seen.append(_time.monotonic())
+        _time.sleep(0.25)  # stand-in for the sqlite busy_timeout
+        return ("pending", True, True, 3, None)
+
+    out = []
+
+    def call():
+        barrier.wait()
+        out.append(system._probe_single_flight(slow_read))
+
+    threads = [threading.Thread(target=call) for _ in range(8)]
+    t0 = _time.monotonic()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    elapsed = _time.monotonic() - t0
+
+    assert not any(t.is_alive() for t in threads), "a probe caller blocked forever"
+    assert len(seen) == 1, "expected ONE read into the stalled DB, saw %d" % len(seen)
+    assert len(out) == 8
+    assert elapsed < 1.5, "callers queued behind the read for %.2fs" % elapsed
+
+
+def test_a_second_probe_inside_the_ttl_does_not_touch_the_db():
+    """The supervisor, the browser and tooling all poll; the TTL keeps that flat."""
+    system = _system_module()
+    _reset_probe_state(system)
+
+    calls = []
+
+    def read():
+        calls.append(1)
+        return (1, True, True, 1, None)
+
+    assert system._probe_single_flight(read) == (1, True, True, 1, None)
+    assert system._probe_single_flight(read) == (1, True, True, 1, None)
+    assert len(calls) == 1, "the TTL did not serve the cached probe (%d reads)" % len(calls)
+
+
+def test_health_wires_the_single_flight_probe():
+    text = (BACKEND / "routers" / "system.py").read_text(encoding="utf-8")
+    assert "_probe_single_flight(_probe_reads)" in text
+    assert "HEALTH_EXECUTOR, _probe" in text

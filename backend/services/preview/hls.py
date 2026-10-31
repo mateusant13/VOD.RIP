@@ -757,10 +757,25 @@ _UPSTREAM_JOIN_TIMEOUT_SEC = 20.0
 # the server sat in `event.wait()`. A live first frame is a 3 s budget; 250 ms is the
 # honest price of trying to be polite.
 LIVE_UPSTREAM_JOIN_WAIT_SEC = 0.25
-# Segments get more room than a playlist (a prewarmed fragment lands in <1 s, and a
-# 70 KB duplicate is not free), but a stuck leader still must not become the
-# player's stall: past this the caller fetches its own copy.
-LIVE_SEGMENT_JOIN_WAIT_SEC = 1.5
+# Segments get more room than a playlist, but NOT 1.5 s: that was the size of the
+# cold-click tail. Measured 2026-10-30 (26 strict-cold gate runs, API reloaded and a
+# fresh browser context before every run): 25 green, one `live#1` at 3 302 ms, and
+# the only leg long enough to explain it is this wait - a click that joins the
+# prewarm's fragment gets 1.5 s of politeness, and if the leader is the stuck one it
+# then fetches its own copy anyway (up to +2.5 s on the arm).
+#
+# 450 ms is the same threshold as the playlist hedge, for the same reason: healthy
+# fragment fetches finish well inside it (measured ttfb 421-500 ms, whole body
+# 484-711 ms), so a live leader is normally joined and read; past it the duplicate
+# download is cheaper than the stall.
+#
+# It applies to the PLAYER's request only (``join_wait`` on proxy_segment). A
+# background warm keeps the patient default: there is nobody waiting on it, and
+# duplicating a multi-megabyte fragment to shave latency off a fetch nobody reads
+# would spend the bandwidth that the click needs.
+LIVE_SEGMENT_JOIN_WAIT_SEC = 0.45
+# The prewarm's own patience: long, because it is not on anybody's critical path.
+SEGMENT_JOIN_WAIT_BACKGROUND_SEC = 1.5
 
 
 def _inflight_key(session, upstream_url: str) -> str:
@@ -1462,8 +1477,14 @@ def proxy_segment(
     session_id: str,
     upstream_url: str,
     range_header: Optional[str] = None,
+    join_wait: Optional[float] = None,
 ) -> Tuple[bytes, str, dict, int]:
-    """Fetch a segment/key/init file (buffered — typical HLS segments are a few MB)."""
+    """Fetch a segment/key/init file (buffered — typical HLS segments are a few MB).
+
+    ``join_wait`` is how long a caller that lost the single-flight race waits for
+    the leader. The player passes a short one (a stuck leader must not become the
+    first frame); a background warm leaves it at the patient default.
+    """
     session = get_session(session_id)
     if not session:
         raise ValueError("Preview session not found or expired")
@@ -1523,9 +1544,13 @@ def proxy_segment(
         # there in well under a second, so past 1.5 s the leader is stuck and this
         # caller fetches its own copy instead of becoming the player's stall.
         event.wait(
-            LIVE_SEGMENT_JOIN_WAIT_SEC
-            if getattr(session, "is_live", False)
-            else _UPSTREAM_JOIN_TIMEOUT_SEC
+            join_wait
+            if join_wait is not None
+            else (
+                SEGMENT_JOIN_WAIT_BACKGROUND_SEC
+                if getattr(session, "is_live", False)
+                else _UPSTREAM_JOIN_TIMEOUT_SEC
+            )
         )
         cached = _read_cache(session, upstream_url)
         if cached is not None:

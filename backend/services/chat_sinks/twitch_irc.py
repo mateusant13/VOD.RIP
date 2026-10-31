@@ -85,6 +85,13 @@ class TwitchIRCSink(ChatSink):
     def __init__(self, *, login: str, **kwargs):
         super().__init__(**kwargs)
         self.login = (login or self.channel).lstrip("#").lower()
+        # `_interrupt()` reads this, and `stop()` can be called before the first
+        # connect ever ran — the SSE generator's `finally` runs on the very first
+        # page close, when a sink with nothing to read from is stopped immediately.
+        # Unset, that raised `AttributeError: 'TwitchIRCSink' object has no
+        # attribute '_sock'` out of the SSE teardown (measured 2026-10-27 13:39
+        # in errors: the exception replaced the clean close, not a chat problem).
+        self._sock = None
 
     def _interrupt(self) -> None:
         if self._sock is not None:

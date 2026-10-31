@@ -30,8 +30,19 @@ YOUTUBE_URL = "https://www.youtube.com/watch?v=zZeycndzX24"
 
 
 def test_download_opts_use_preview_client_ladder():
-    """Full downloads must use the same least bot-gated clients as preview."""
-    opts = _build_ydl_opts(YOUTUBE_URL, "C:/tmp/vodrip_test_out.mp4")
+    """Full downloads must use the same least bot-gated clients as preview.
+
+    The ladder is the ANONYMOUS default: when a cookie cache is present
+    `_build_ydl_opts` leaves the client choice to `ytdlp_extractor_args`, where
+    the authenticated session picks it. Pin that precondition instead of
+    inheriting whatever a sibling test left in the shared scratch dir - an
+    inherited cache made this assertion depend on test order (measured
+    2026-10-31: green alone, red inside the slice, `player_client=None`).
+    """
+    from unittest.mock import patch
+
+    with patch("services.youtube_auth.find_fresh_cookie_cache", return_value=None):
+        opts = _build_ydl_opts(YOUTUBE_URL, "C:/tmp/vodrip_test_out.mp4")
     yt_args = (opts.get("extractor_args") or {}).get("youtube", {})
     assert yt_args.get("player_client") == YOUTUBE_LEAST_GATED_PLAYER_CLIENTS, (
         "download must use the preview ladder (android first, android_vr last), got "
@@ -40,6 +51,21 @@ def test_download_opts_use_preview_client_ladder():
     # Transport hardening must survive the client change (regression guard).
     assert opts.get("concurrent_fragment_downloads") == 8
     assert opts.get("fragment_retries") == 3
+
+
+def test_download_opts_leave_the_ladder_to_the_session_when_cookies_exist():
+    """With cookies the session owns the client list - do not override it here."""
+    from unittest.mock import patch
+
+    with patch(
+        "services.youtube_auth.find_fresh_cookie_cache", return_value="C:/tmp/cookies.txt"
+    ):
+        opts = _build_ydl_opts(YOUTUBE_URL, "C:/tmp/vodrip_test_out.mp4")
+    yt_args = (opts.get("extractor_args") or {}).get("youtube", {})
+    assert not yt_args.get("player_client"), (
+        "an authenticated build must not force the anonymous ladder, got "
+        f"{yt_args.get('player_client')}"
+    )
 
 
 def test_download_opts_skip_youtube_branch_for_other_platforms():

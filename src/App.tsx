@@ -795,6 +795,12 @@ export default function App() {
   /** Bumped on every list-VOD click so re-clicking the already-active VOD re-fires the auto-open effect. */
   const [autoOpenPreviewTick, setAutoOpenPreviewTick] = useState(0);
   const previewTimingRef = useRef<PreviewTiming | null>(null);
+  /**
+   * Metadata backfill waiting for the first frame. Set when a YouTube preview
+   * opens with an unknown duration, drained by `onCanPlay`, and fired anyway
+   * after 4 s so a preview that never plays still fills its trim slider.
+   */
+  const previewMetaBackfillRef = useRef<(() => void) | null>(null);
   const previewSeekDebounceRef = useRef<number | null>(null);
   const previewPlaybackKindRef = useRef<'hls' | 'progressive'>('progressive');
   const previewPendingSeekSecRef = useRef<number | null>(null);
@@ -2053,6 +2059,14 @@ export default function App() {
     const clipPreview = isClipUrl(trimmedUrl);
     const youtubePreview = detectUrlPlatform(trimmedUrl) === 'youtube';
     if (youtubePreview && videoInfoDurationSec(videoInfo) <= 0) {
+      // THE DURATION BACKFILL IS METADATA, AND METADATA NEVER PRE-EMPTS THE
+      // FRAME. Fired here it issued its own YouTube extract at the same instant
+      // as the preview's, on the same box and the same rate budget: measured
+      // 2026-10-31 (URL card, built UI) two `/api/info/video` calls landed
+      // inside the preview window (1.4 s and 2.4 s) and the media leg that
+      // followed cost 2.6 s to canplay. The trim slider can wait for the first
+      // frame; a `canplay` that never comes falls back to the 4 s timer below.
+      const runMetaBackfill = () => {
       void apiGet<VideoInfo>(`/api/info/video?id=${encodeURIComponent(trimmedUrl)}`)
         .then((info) => {
           if (gen !== previewGenRef.current) return;
@@ -2073,6 +2087,14 @@ export default function App() {
           }
         })
         .catch(() => {});
+      };
+      previewMetaBackfillRef.current = runMetaBackfill;
+      window.setTimeout(() => {
+        if (previewMetaBackfillRef.current === runMetaBackfill) {
+          previewMetaBackfillRef.current = null;
+          runMetaBackfill();
+        }
+      }, 4000);
     }
     // Preview window follows trim range (full VOD when sliders span entire duration).
     previewTrimStartRef.current = start;
@@ -2694,6 +2716,12 @@ export default function App() {
     };
 
     const onCanPlay = () => {
+      // The frame is up: the deferred metadata backfill may run now.
+      const deferredMeta = previewMetaBackfillRef.current;
+      if (deferredMeta) {
+        previewMetaBackfillRef.current = null;
+        deferredMeta();
+      }
       // Playback genuinely started — any in-flight retry succeeded.
       previewRetryingRef.current = false;
       progressiveErrorRetriesRef.current = 0;

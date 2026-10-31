@@ -37,6 +37,7 @@ from services.preview_service import (
     delete_session,
     open_progressive_proxy,
     open_replay_hls_proxy,
+    LIVE_SEGMENT_JOIN_WAIT_SEC,
     open_segment_proxy,
     open_youtube_window_hls_proxy,
     preview_mux_ready,
@@ -1601,7 +1602,7 @@ async def preview_hls_resource(session_id: str, request: Request, id: Optional[s
             )
         data, ctype, extra_headers, status = await loop.run_in_executor(
             PREVIEW_STREAM_EXECUTOR,
-            lambda: proxy_segment(session_id, upstream, range_header),
+            lambda: proxy_segment(session_id, upstream, range_header, join_wait=LIVE_SEGMENT_JOIN_WAIT_SEC),
         )
         response_headers = dict(extra_headers or {})
         if ctype and ctype != "application/octet-stream":

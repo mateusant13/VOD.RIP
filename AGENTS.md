@@ -1,4 +1,7 @@
 # VOD.RIP-remake — Agent Instructions
+## Owner rule — ship work without paperwork drag (2026-10-31T02:59:01-03:00)
+Keep useful behavior and its minimum proof/docs moving in the same fast delivery. Skip optional process artifacts when they cost more than the change. Before agent fan-out or disk-heavy builds/tests, use `fast-land-shared-artifacts`: measure total disk growth, share the sanctioned target/cache across lanes, and serialize instead of duplicating heavy artifacts when sharing is unsafe. This owner direction supersedes older process checklists that add optional work without protecting a concrete risk; keep only minimum proof for correctness, security, data integrity, or destructive work.
+
 ## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
 `docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,
 sha256 in that file). Read it, then `docs/bend/BEND_PROOFS_REFERENCE.md`, then

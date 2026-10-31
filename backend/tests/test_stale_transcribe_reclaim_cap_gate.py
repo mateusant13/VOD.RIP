@@ -171,14 +171,49 @@ def test_a_row_inside_the_stale_window_still_counts_as_running():
 
 
 def test_chat_jobs_are_never_blocked_by_the_transcribe_cap():
+    """A stale transcribe row must not make chat unclaimable.
+
+    The row is past the stale window, so it does not count toward the cap
+    (_claim_next_job counts only rows INSIDE the window) - but it is still
+    RECLAIMABLE work, and C-T3 releases such a row before new work starts. So
+    the claim may return the ghost once. What must never happen is chat being
+    unreachable behind it; two consecutive claims must include a chat row.
+
+    This used to assert the FIRST claim was chat. That held only because the
+    two rows tie on every other ORDER BY key (priority 0, the same created_at
+    second, the same duration fallback), so it pinned SQLite's tie-break, not
+    the cap rule. The cap rule itself is pinned by the arm below.
+    """
     at._transcribe_cap[0] = 1
     archive_db.enqueue_job("transcribe-twitch-deadvod2", "transcribe", "twitch", "deadvod2")
     archive_db.update_job("transcribe-twitch-deadvod2", status="running", progress=0.0)
     _stale("transcribe-twitch-deadvod2", seconds=8 * 86400)
     _queued("chat-twitch-c1", "c1", kind="chat")
 
+    kinds = []
+    for _ in range(2):
+        claimed = _claim_next_job()
+        assert claimed is not None, (
+            "the queue produced no claim at all: the dead transcribe row made "
+            "chat unreachable (kinds so far: %r)" % (kinds,))
+        kinds.append(claimed["kind"])
+    assert "chat" in kinds, (
+        "chat was never claimed behind a stale transcribe row: kinds=%r" % (kinds,))
+
+
+def test_chat_jobs_flow_while_a_live_transcribe_row_holds_the_cap():
+    """The cap's own rule, in the one state where the cap is genuinely held: a
+    LIVE transcribe row (fresh heartbeat) saturates it, so transcribe work is
+    not claimable - and chat, being uncapped, still is."""
+    at._transcribe_cap[0] = 1
+    archive_db.enqueue_job("transcribe-twitch-livevod2", "transcribe", "twitch", "livevod2")
+    archive_db.update_job("transcribe-twitch-livevod2", status="running", progress=0.4)
+    _queued("chat-twitch-c2", "c2", kind="chat")
+
     claimed = _claim_next_job()
-    assert claimed is not None and claimed["kind"] == "chat"
+    assert claimed is not None and claimed["kind"] == "chat", (
+        "a live transcribe row holding the cap made chat unclaimable: "
+        "claimed=%r" % (claimed and claimed["kind"],))
 
 
 def test_cap_zero_behaviour_is_unchanged():

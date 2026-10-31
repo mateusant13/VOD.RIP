@@ -118,10 +118,12 @@ class TestYouTubePreviewResolve:
         """PROMPT-FIRST (2026-10-31).
 
         A lone 360p muxed tier is the fastest thing YouTube offers (measured 1.4 s
-        to playable vs 5.7 s through the window remux), but it is OFF BY DEFAULT:
-        the progressive URL 403s for some videos while the window route survives.
-        Both halves are pinned here - opt-in returns progressive, the default
-        keeps the ladder.
+        to playable vs 5.7 s through the window remux). It was OFF by default for
+        one day because the progressive URL 403s for some videos while the window
+        route survives; the gate is now EVIDENCE - the resolve PROVES the tier
+        with a one-byte range request (`anon_answer_serves_bytes`) and falls back
+        to the window route only on an observed refusal. Both halves are pinned:
+        a serving tier returns progressive, a refused one keeps the ladder.
         """
         self._assert_360p_first()
 
@@ -147,25 +149,41 @@ class TestYouTubePreviewResolve:
             "http_headers": {},
         }
         url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        # force_fresh: the resolve cache is process-wide, and another test in a
+        # full-slice run may have cached this URL as `hls` before this one asks.
         with patch(
             "services.preview.session._extract_youtube_preview_info",
             return_value=dash_with_low_muxed,
-        ), patch.dict(os.environ, {"VODRIP_YOUTUBE_PROGRESSIVE_FIRST": "1"}):
-            _entry, _hdrs, platform, variants, kind, _yt = resolve_stream_info(url)
+        ), patch(
+            # The tier SERVES: the gate is the proof, not a flag.
+            "services.youtube_innertube.anon_answer_serves_bytes",
+            return_value=True,
+        ):
+            _entry, _hdrs, platform, variants, kind, _yt = resolve_stream_info(
+                url, force_fresh=True
+            )
         assert platform == "YouTube"
         assert kind == "progressive"
         assert 360 in {int(f.get("height") or 0) for f in variants}
 
+        # THE OTHER HALF: a REFUSED tier keeps the window ladder. This is the
+        # 2026-10-31 NO-MEDIA run, pinned - the progressive URL answered 403 and
+        # the click had to fall back, so the refusal must select the ladder.
         with patch(
             "services.preview.session._extract_youtube_preview_info",
             return_value=dash_with_low_muxed,
+        ), patch(
+            # dash-only input triggers the robustness re-extract — keep it offline
+            "services.preview.session._reextract_youtube_for_preview",
+            return_value=dash_with_low_muxed,
+        ), patch(
+            "services.youtube_innertube.anon_answer_serves_bytes",
+            return_value=False,
         ):
-            # DEFAULT (no env): a distinct URL - the resolve cache is keyed by URL,
-            # and the switch is a box-level setting, not a per-request one
             _entry, _hdrs, platform, variants, kind, _yt = resolve_stream_info(
-                "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+                url, force_fresh=True
             )
-        assert kind == "hls"
+        assert kind == "hls", "a refused muxed tier must not open a progressive session"
         assert 720 in {int(f.get("height") or 0) for f in variants}
 
     def test_refresh_keeps_progressive_session_progressive(self):

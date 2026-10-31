@@ -76,6 +76,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess as sp
 import sys
 import tempfile
@@ -90,7 +91,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
-from services import archive_db, photon_asr, transcript_fix
+from services import archive_db, photon_asr, transcript_fix, transcript_structure
 try:
     from services.resource_governor import get_governor, _GOVERNOR_TARGET, _GOVERNOR_BACKOFF, _GOVERNOR_CLAMP
     _GOVERNOR_AVAILABLE = True
@@ -1389,6 +1390,24 @@ def _idle_close_seconds() -> float:
         return 600.0
 
 
+ONCE_MAX_ENV = "VODRIP_TRANSCRIBE_ONCE_MAX_SEC"
+
+
+def _once_max_seconds() -> float:
+    """Hard ceiling on a single `--once` pass, in seconds.
+
+    `--once` is the child contract ("one pass, then exit"), and the supervisor
+    spawns a fresh one per job. It must therefore have an upper bound even when
+    the queue keeps handing it reclaimable rows: a child that never exits is a
+    child that holds its CUDA context forever. Measured 2026-10-22: a `--once`
+    process alive ~7 h holding 7.3 GB of VRAM.
+    """
+    try:
+        return float(os.environ.get(ONCE_MAX_ENV, "3600") or "3600")
+    except ValueError:
+        return 3600.0
+
+
 def _ensure_cuda_libs() -> None:
     """Expose pip-installed NVIDIA runtime DLLs (nvidia-*-cu12 wheels) on PATH.
 
@@ -2433,6 +2452,24 @@ def _absolute_clip_bounds(
     return base, base + (ce - cs)
 
 
+_STRUCTURE_ENV = "VODRIP_TRANSCRIPT_STRUCTURE"
+
+
+def transcript_structure_mode() -> str:
+    """How a decoded clip becomes transcript rows.
+
+    ``sotto`` (default since 2026-10-27) splits the clip's words into
+    sentence-sized rows using services.transcript_structure - Sotto's rules: a
+    sentence ends at ``.?!`` or at 30 s, and paragraphs close on an 8 s pause.
+    ``chunk`` restores the previous behaviour (ONE row per VAD chunk, which glued
+    several sentences together): set ``VODRIP_TRANSCRIPT_STRUCTURE=chunk`` and
+    restart the worker. The engine, its speed and its text are unchanged by this
+    switch - only where the row boundaries fall.
+    """
+    raw = os.environ.get(_STRUCTURE_ENV, "").strip().lower()
+    return "chunk" if raw in ("chunk", "off", "0", "legacy") else "sotto"
+
+
 def _transcribe_batch_parakeet(
     rec: Any,
     audio: "Any",
@@ -2477,6 +2514,15 @@ def _transcribe_batch_parakeet(
             getattr(res, "timestamps", []) or [],
             getattr(res, "ys_log_probs", None),
         )
+        # Sentence rows first (Sotto's structuring; see transcript_structure).
+        # The recognizer's word times are clip-RELATIVE; split_clip_words makes
+        # them absolute with the same clip_start the old single row used, so an
+        # existing transcript and a new one address the same audio the same way.
+        if transcript_structure_mode() == "sotto":
+            rows = transcript_structure.split_clip_words(
+                words, clip_start, clip_end, text)
+            if rows:
+                return rows
         # The recognizer only ever sees the per-clip slice, so its word
         # timestamps are relative to the CLIP, not the video; clip_start /
         # clip_end are that slice's absolute bounds (see
@@ -5151,7 +5197,26 @@ def _claim_next_job() -> Optional[dict]:
                   CASE WHEN kind = 'chat' AND platform = 'twitch' THEN ?
                        WHEN kind = 'chat' THEN ?
                        ELSE ? END))
-           ORDER BY priority DESC, COALESCE(
+           -- C-T3: a stale 'running' row is RECLAIMABLE WORK and must be
+           -- released before new work is started. The reason is NOT the cap
+           -- any more (the count above only counts rows whose heartbeat is
+           -- INSIDE the stale window, so a ghost holds no slot): it is that an
+           -- orphan which always loses the ordering to fresh work is never
+           -- charged an attempt, so the reclaim budget below - the only thing
+           -- that ends the loop - never advances (measured: a Twitch row sat
+           -- 'running' from 2026-10-20 to 2026-10-24 while 643 queued rows
+           -- were preferred). The preference can cost at most ONE claim: once
+           -- reclaimed, the row's heartbeat is fresh and it is no longer
+           -- reclaimable, so chat/queued work is claimed immediately after.
+           --
+           -- TRANSSCRIBE ONLY, and that qualifier is load-bearing: chat rows
+           -- are uncapped and always plentiful, so a global running-first
+           -- preference let three stale chat rows jump ahead of 648 queued
+           -- transcribe jobs (measured 2026-10-24: the claim returned
+           -- chat-twitch-2905546668). Only the transcribe cap can be held
+           -- hostage by a dead row, so only transcribe gets the preference.
+           ORDER BY (status = 'running' AND kind = 'transcribe') DESC,
+            priority DESC, COALESCE(
             (SELECT duration_sec FROM videos WHERE videos.platform = archive_jobs.platform AND videos.video_id = archive_jobs.video_id),
             99999) ASC, created_at ASC
            LIMIT 8""",
@@ -5991,12 +6056,55 @@ def _transcription_worker_owner() -> Iterator[None]:
         kernel32.CloseHandle(handle)
 
 
+def _has_any_job_row() -> bool:
+    """True if ANY queued/running job row exists — a SUPERSET of claimable.
+
+    Used by `--once` to exit BEFORE paying model init on a queue that holds
+    nothing to claim. The superset is deliberate and is the safety property:
+    every row `_claim_next_job` can return is 'queued' or 'running', so "no
+    row of either status" PROVES nothing is claimable, while a row that only
+    LOOKS claimable (retry backoff, bot-gate freeze, focus, cap) keeps the
+    old path. The predicate is therefore never a second copy of the claim
+    gates — it cannot drift into an early exit with work still waiting.
+    'paused' rows are excluded on purpose: a user pause must not keep a
+    one-pass child alive for hours.
+
+    On a read failure it answers True: an unreadable queue falls back to the
+    old behaviour (build the pool, let the loop decide) rather than exiting
+    and silently skipping work.
+    """
+    try:
+        rows = archive_db.query(
+            "SELECT 1 AS one FROM archive_jobs "
+            "WHERE status IN ('queued', 'running') LIMIT 1"
+        )
+    except Exception:
+        logger.exception("archive transcribe: --once queue probe failed")
+        return True
+    return bool(rows)
+
+
 def run_worker(
     *,
     once: bool = False,
     poll_interval: float = 2.0,
     max_workers: Optional[int] = None,
 ) -> None:
+    # R1c (owner, 2026-10-22): the empty-queue probe runs BEFORE the worker
+    # mutex, not only inside the loop. `_transcription_worker_owner()` waits
+    # INFINITE on a machine-wide mutex, so a one-pass child used to block
+    # behind a live worker and only THEN discover it had nothing to claim.
+    # Measured on this box at wall_multiplier 50: 152.48 s of that wait, with
+    # the "exiting before model init" line arriving at the very end. Exiting
+    # takes no lock: a process that claims nothing cannot collide with the
+    # one that owns the queue, and the probe is a superset of the claim
+    # predicate (see `_has_any_job_row`), so it cannot skip real work.
+    if once and not _has_any_job_row():
+        logger.info(
+            "archive transcribe: --once with an empty queue — exiting without "
+            "the worker mutex",
+        )
+        os._exit(0)
     with _transcription_worker_owner():
         _run_worker(
             once=once,
@@ -6041,6 +6149,21 @@ def _run_worker(
     """
     global _pool_thread_seq
     _reap_stale_shard_dirs()  # one cleanup pass per boot; orphaned shards only
+    # R1b (owner, 2026-10-22): `--once` on an EMPTY queue must exit in
+    # seconds, not pay a full model/CUDA start first. Measured on this box:
+    # `--once --poll-interval 0.2` against a scratch DB with no rows took
+    # 313.98 s and still exited 0, because the pool (and its parakeet/CUDA
+    # context) was built before the first claim ever looked at the queue.
+    # The ceiling added earlier bounded the LOOP, not the startup, so an
+    # empty queue paid the whole bill for nothing. `_has_any_job_row` is a
+    # superset of the claim predicate, so this can only exit when there is
+    # provably nothing to claim (see its docstring).
+    if once and not _has_any_job_row():
+        logger.info(
+            "archive transcribe: --once with an empty queue — exiting before "
+            "model init",
+        )
+        os._exit(0)
     _parakeet_cuda_available()  # cache wheel+compute before the first plan
     plan = _pool_plan(max_workers)
     budget = len(plan)
@@ -6104,6 +6227,17 @@ def _run_worker(
         # barrier idled every worker behind the slowest job of the batch
         # (a 10-min clip sat ~1h behind a 13.5h VOD).
         pending: dict = {}  # Future -> claimed job
+        # R1 (owner, 2026-10-22): `--once` is ONE PASS, and two holes made a
+        # `--once` child immortal. (a) A row that is immediately reclaimable —
+        # YouTube bot-gate cooldown, park+retry — kept `pending` non-empty
+        # forever, so the loop never saw an empty queue. (b) `wait=True` in the
+        # `finally` can block on a wedged native call, so even a loop that DID
+        # break never reached process exit. Measured: a `--once` child alive
+        # ~7 h holding 7.3 GB of VRAM. `once_seen` ends the pass on the second
+        # sighting of the same row; `once_deadline` bounds it even if the DB
+        # keeps producing new work.
+        once_seen: set = set()
+        once_deadline = time.monotonic() + _once_max_seconds() if once else None
 
         def _refill() -> None:
             while len(pending) < budget:
@@ -6136,10 +6270,33 @@ def _run_worker(
                 job = _claim_next_job()
                 if job is None:
                     return
+                if once:
+                    key = (
+                        job.get("id"),
+                        job.get("kind"),
+                        job.get("platform"),
+                        job.get("video_id"),
+                    )
+                    if key in once_seen:
+                        logger.info(
+                            "archive transcribe: --once pass met job %s again — ending "
+                            "the pass (one pass per invocation; the next invocation "
+                            "retries it)",
+                            key[0],
+                        )
+                        return
+                    once_seen.add(key)
                 pending[pool.submit(_process_job, job, multi=multi)] = job
 
         _refill()
         while not _WORKER_STOP.is_set():
+            if once_deadline is not None and time.monotonic() > once_deadline:
+                logger.warning(
+                    "archive transcribe: --once exceeded its %.0fs budget — ending the "
+                    "pass; the next invocation retries whatever is left",
+                    _once_max_seconds(),
+                )
+                break
             _maybe_close_idle_model()
             archive_db.worker_heartbeat("transcribe")
             with _proposal_lock:
@@ -6206,8 +6363,28 @@ def _run_worker(
         if max_workers is None:
             watch_stop.set()
             watch.join(timeout=2.0)
-        pool.shutdown(wait=True)
-        close_model()
+        if once:
+            # R1: `--once` is a CHILD whose contract is "exit". `wait=True`
+            # blocks until every worker thread finishes, and a wedged native
+            # call never finishes — which is how a `--once` child stayed alive
+            # 7 h with 7.3 GB of VRAM held. Abandon the threads instead (the
+            # CLI belt below `os._exit`s, so they cannot keep the process
+            # alive) and bound the model unload, because close_model() takes
+            # _model_lock — the very lock a wedged inference may be holding.
+            pool.shutdown(wait=False)
+            closer = threading.Thread(
+                target=close_model, name="once-close-model", daemon=True
+            )
+            closer.start()
+            closer.join(timeout=10.0)
+            if closer.is_alive():
+                logger.warning(
+                    "archive transcribe: close_model still blocked after 10s — "
+                    "exiting anyway; process teardown returns the VRAM"
+                )
+        else:
+            pool.shutdown(wait=True)
+            close_model()
 
 
 # In-process worker lifecycle: the app lifespan starts the loop and MUST be
@@ -6426,12 +6603,50 @@ if __name__ == "__main__":
         # rc 0 quietly instead of double-loading the ASR engine.
         from services import archive_db
 
-        if archive_db.worker_live(age_s=45):
+        # The heartbeat is not proof of a consumer (measured 2026-10-24: the
+        # API published a fresh 'transcribe' heartbeat while claiming nothing,
+        # /api/health read the SAME table and said worker_alive: False, and the
+        # queue sat at 648 queued / 0 done for 45 h). An operator takeover is
+        # therefore an explicit env var, honoured here as well as in
+        # worker_server.main() so the two halves of the guard cannot disagree.
+        _takeover = os.environ.get("VODRIP_WORKER_TAKE_OVER", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        if archive_db.worker_live(age_s=45) and not _takeover:
             logging.getLogger(__name__).info(
-                "archive worker already running — nothing to do (exit 0)"
+                "archive worker already running - nothing to do (exit 0)"
             )
             raise SystemExit(0)
+        if _takeover:
+            logging.getLogger(__name__).warning(
+                "VODRIP_WORKER_TAKE_OVER is set - claiming the queue despite a "
+                "live transcribe heartbeat"
+            )
+    if args.once:
+        # A pressure stop arrives as CTRL_BREAK from worker_server's
+        # `_terminate_child_gracefully`. Handling it turns a hard terminate into
+        # a graceful drain: the loop leaves at its next check and the `finally`
+        # runs the bounded shutdown + close_model, so the CUDA context is
+        # released deliberately instead of by process teardown. Without this
+        # handler the default console handler kills the child mid-inference and
+        # the fortran/BLAS runtime prints an abort dump.
+        try:
+            signal.signal(signal.SIGBREAK, lambda *_a: _WORKER_STOP.set())
+        except (AttributeError, ValueError, OSError):
+            pass
     run_worker(once=args.once, poll_interval=max(0.1, args.poll_interval))
+    if args.once:
+        # R1, the belt. run_worker above already did what it can (bounded pool
+        # shutdown, bounded close_model), but CPython joins non-daemon threads
+        # at interpreter exit — so a worker wedged inside a native call would
+        # still keep this process (and its CUDA context) alive. `os._exit` is
+        # the only exit that is guaranteed, and `--once` has nothing left to do
+        # by construction.
+        import sys as _sys
+
+        _sys.stdout.flush()
+        _sys.stderr.flush()
+        os._exit(0)
 
 def _run_module_selfcheck_guarded() -> None:
     """Run the pure-logic selfcheck without touching live state.

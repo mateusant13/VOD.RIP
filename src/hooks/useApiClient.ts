@@ -46,6 +46,15 @@ function apiErrorMessage(res: Response, fallback: string, path?: string): string
     return fallback || 'Preview failed — try again.';
   }
   if (res.status === 500 || res.status === 502 || res.status === 503) {
+    // A 5xx the BACKEND produced is a server error, not a dead server: surface
+    // its own detail. Telling the owner to restart `npm run dev` because a
+    // route raised is the same class of lie as the boot-window one below.
+    //
+    // Only a 5xx whose body is NOT JSON can be the dev proxy's own error page
+    // (vite answers `500 text/plain` when the upstream is not listening), and
+    // THAT is what the hint describes.
+    const fromBackend = (res.headers.get('content-type') || '').includes('application/json');
+    if (fromBackend) return fallback || `HTTP ${res.status}`;
     return IS_DEV_UI
       ? 'Backend not running. Start the app with: npm run dev  (API on http://localhost:7897 + UI on :5173).'
       : 'API not reachable. Quit VOD.RIP from the tray and reopen the app.';

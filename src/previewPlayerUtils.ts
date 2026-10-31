@@ -1022,7 +1022,15 @@ export async function waitForPreviewSessionResolved(
   maxMs = previewResolvePollMaxMs(),
 ): Promise<{ ok: boolean; error?: string }> {
   const deadline = Date.now() + maxMs;
-  const pollMs = 120;
+  // TIGHT FIRST, THEN LOOSE. The resolve lands 300 ms-1.2 s after the create,
+  // and every tick of this cadence is dead time between "the server knows" and
+  // "the player attaches". 40 ms for the first 15 ticks costs a 2 KB local GET
+  // each and puts the average discovery delay at ~20 ms instead of ~60 ms; after
+  // that the answer is late anyway and 120 ms keeps the load trivial.
+  const fastPollMs = 40;
+  const slowPollMs = 120;
+  const fastTicks = 15;
+  let tick = 0;
   while (Date.now() < deadline) {
     try {
       const st = await apiGet<PreviewSessionStatusResponse>(
@@ -1033,6 +1041,8 @@ export async function waitForPreviewSessionResolved(
     } catch {
       /* keep polling until the deadline */
     }
+    tick += 1;
+    const pollMs = tick <= fastTicks ? fastPollMs : slowPollMs;
     await new Promise<void>((resolve) => { window.setTimeout(resolve, pollMs); });
   }
   return { ok: false, error: 'preview resolve did not finish' };

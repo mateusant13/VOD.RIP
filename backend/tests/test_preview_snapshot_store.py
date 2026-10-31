@@ -145,3 +145,35 @@ def test_prune_drops_expired_files(store):
     os.utime(path, (old, old))
 
     assert snapshot_store.prune(set(), ttl_sec=60) == 1
+
+
+def test_load_closest_serves_the_live_rung_when_the_closer_one_died(store):
+    """A dead closer height must not hide a live one rung away.
+
+    The click path asks for the CLOSEST height and the whole point of the tier
+    is to make that click instant (11 ms reuse vs 6 342 ms cold on a height
+    mismatch, measured 2026-10-11). `load_closest` returns a single winner, so
+    filtering the winner afterwards answered None for the WHOLE lookup as soon
+    as the closest shell's googlevideo signature had expired - and a warm that
+    wrote 720 and 360 next to each other loses its 720 signature first while the
+    360 shell is still perfectly alive.
+    """
+    import time
+
+    dead = _snapshot(
+        master_url="/api/preview/hls/abc123/master.m3u8",
+        entry_url=f"https://rr1.example/videoplayback?expire={int(time.time()) - 60}",
+    )
+    alive = _snapshot(
+        master_url="/api/preview/hls/abc123/master.m3u8",
+        entry_url=f"https://rr1.example/videoplayback?expire={int(time.time()) + 3600}",
+    )
+    snapshot_store.save("vidDead", 720, dead)
+    snapshot_store.save("vidDead", 360, alive)
+
+    got = snapshot_store.load_closest("vidDead", 720, ttl_sec=600)
+
+    assert got is not None, "the live 360 shell must still serve the 720 click"
+    stored_height, snap = got
+    assert stored_height == 360, f"the dead 720 rung must be skipped, got {stored_height}"
+    assert snap["entry_url"] == alive["entry_url"]

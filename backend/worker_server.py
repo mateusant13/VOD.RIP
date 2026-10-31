@@ -26,6 +26,7 @@ Stdlib only.
 from __future__ import annotations
 
 import locale
+import logging
 import os
 import signal
 import subprocess
@@ -39,6 +40,10 @@ BACKEND_DIR = Path(__file__).resolve().parent
 LOG_DIR = BACKEND_DIR / "logs"
 BACKOFF_SECONDS = (5, 10, 20)
 MAX_CONSECUTIVE_CRASHES = len(BACKOFF_SECONDS)
+# A clean exit (rc=0) means "this pass claimed nothing", NOT "the queue is
+# empty" - so when rows are still open the supervisor polls again after this
+# pause instead of walking away. See _should_stop_after_clean_exit.
+EMPTY_PASS_PAUSE_S = 30.0
 
 from rotating_log import open_rotating  # noqa: E402  (DISK-06: 5 MB x 3 rotation)
 
@@ -94,6 +99,29 @@ def _singleton_mutex_held() -> bool:
         return kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
     except Exception:
         return False
+
+
+_TAKEOVER_ENV = "VODRIP_WORKER_TAKE_OVER"
+
+
+def _takeover_requested() -> bool:
+    """True when an operator has explicitly asked this supervisor to take over.
+
+    Why this exists (measured 2026-10-24): the first-wins guard below asks
+    `archive_db.worker_live(45)`, i.e. "has a 'transcribe' heartbeat landed in
+    the last 45 s". A live heartbeat is NOT the same fact as a live consumer.
+    The API publishes that heartbeat from its own in-process loop, so while it
+    was wedged the heartbeat stayed fresh enough, the detached supervisor kept
+    logging "archive worker already running — nothing to do" and exiting, and
+    the queue sat at 648 queued / 0 done for 45 h with `/api/health` reporting
+    `worker_alive: False` from the SAME table. Neither signal is authoritative.
+
+    Default is unchanged: without the env var the guard decides exactly as
+    before. The takeover is explicit, logged at WARNING, and one variable to
+    undo, because breaking a deadlock must not become a way to double-load the
+    model by accident.
+    """
+    return os.environ.get(_TAKEOVER_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 # --- resource watchdog (RAM cap enforcement) --------------------------------
@@ -553,6 +581,48 @@ def _stall_state(
     return reason               # caller that only re-polls gets one verdict
 
 
+def _queue_has_open_rows() -> bool:
+    """True while archive_jobs still holds work the child could claim.
+
+    Deliberately a SUPERSET of the claim predicate, like archive_transcribe's
+    _has_any_job_row: this decides whether to KEEP LOOKING, never whether to
+    run a job, so a row that only looks claimable (retry backoff, bot-gate
+    freeze, cap) must keep the supervisor alive. An unreadable queue answers
+    True for the same reason.
+    """
+    try:
+        from services import archive_db
+
+        rows = archive_db.query(
+            "SELECT 1 AS one FROM archive_jobs "
+            "WHERE kind IN ('transcribe','events','chat') "
+            "AND status IN ('queued','running') LIMIT 1"
+        )
+    except Exception:
+        return True
+    return bool(rows)
+
+
+def _should_stop_after_clean_exit() -> bool:
+    """A clean child exit may end the supervisor ONLY if the queue is empty.
+
+    Measured 2026-10-23 17:42 on this box: the one-pass child exited rc=0 and
+    the supervisor logged "queue drained" while 643 rows sat 'queued'. The
+    child was not lying about what it saw - the transcribe cap (default 1) was
+    held, so nothing was CLAIMABLE (archive_transcribe.py:5125-5153) - but
+    rc=0 was read as "empty", the supervisor returned, and the process that
+    could have reclaimed the stale 'running' rows holding that cap stopped
+    existing. /api/health then reported queue_pending=true with
+    worker_alive=false, and the oldest queued row stayed from 2026-10-04.
+
+    Reclaim of a stale 'running' row happens inside the child's claim pass, so
+    "no child" makes the stale row immortal, and the immortal row keeps the
+    queue shut. The exit code cannot tell "drained" from "nothing claimable
+    right now"; the queue can.
+    """
+    return not _queue_has_open_rows()
+
+
 def _running_transcribe_jobs() -> list[dict]:
     """The 'running' transcribe rows the child owns (read-only)."""
     try:
@@ -928,6 +998,82 @@ def _stall_watchdog(
         return
 
 
+def _terminate_child_gracefully(proc: subprocess.Popen, logf, grace_s: float = 3.0) -> Optional[int]:
+    """Ask the child to stop, then kill it. The portable SIGTERM-then-kill.
+
+    Order matters for VRAM: a graceful stop lets the child run its own
+    `finally` (close_model + exit), which returns the CUDA context to the
+    driver. A hard `taskkill /F` leaves the ~7 GB context to be reclaimed by
+    the driver on process teardown — usually fine, but on a machine that is
+    already stuttering that is the slow path we cannot afford.
+
+    The child is spawned with CREATE_NEW_PROCESS_GROUP, so CTRL_BREAK_EVENT
+    reaches it and not this supervisor. `_kill_child_tree` is the fallback and
+    keeps its PID-reuse guard.
+    """
+    pid = proc.pid
+    if proc.poll() is not None:
+        return proc.returncode
+    try:
+        if os.name == "nt":
+            os.kill(pid, signal.CTRL_BREAK_EVENT)
+        else:
+            proc.terminate()
+        _log(logf, f"pressure: asked child pid {pid} to stop (grace {grace_s:.0f}s)")
+        return proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        _log(logf, f"pressure: child pid {pid} ignored the stop — killing the tree")
+    except Exception as exc:  # noqa: BLE001
+        _log(logf, f"pressure: graceful stop of pid {pid} raised: {exc}")
+    return _kill_child_tree(proc, logf)
+
+
+class _LogfHandler(logging.Handler):
+    """Route a module logger into the supervisor's own timestamped log file.
+
+    The guard's ONE metric line is worthless in a detached, windowless process
+    if it goes to `logging.lastResort` (stderr) instead of worker.log — it did,
+    and the line was lost on the first end-to-end run.
+    """
+
+    def __init__(self, logf) -> None:
+        super().__init__()
+        self.logf = logf
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            _log(self.logf, record.getMessage())
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _logf_logger(logf) -> logging.Logger:
+    lg = logging.getLogger("worker_server.pressure")
+    lg.handlers.clear()
+    lg.addHandler(_LogfHandler(logf))
+    lg.setLevel(logging.INFO)
+    lg.propagate = False
+    return lg
+
+
+def _await_pressure_clear(guard, logf, poll_s: float = 1.0) -> None:
+    """Block the supervisor's next spawn until the machine is clear again.
+
+    R2's "NOT auto-resume until the metric is clear for M seconds" lives in
+    `PressureGuard.blocked`; this is the seam the supervisor honours it at, and
+    it is a named function so a test can prove the hold instead of trusting a
+    three-line while loop buried inside `main()`.
+    """
+    announced = False
+    while guard is not None and guard.blocked:
+        if not announced:
+            # Once, not once per second: this can hold for minutes and a
+            # per-second line would bury the breach it is reporting on.
+            _log(logf, "pressure: holding the next spawn until the system is clear")
+            announced = True
+        time.sleep(poll_s)
+
+
 def main() -> int:
     LOG_DIR.mkdir(exist_ok=True)
     if _singleton_mutex_held():
@@ -947,10 +1093,16 @@ def main() -> int:
     # The child re-checks inside --once (belt and suspenders).
     from services import archive_db  # local: keep boot light
 
-    if archive_db.worker_live(age_s=45):
+    if archive_db.worker_live(age_s=45) and not _takeover_requested():
         _log(logf, "archive worker already running — nothing to do.")
         logf.close()
         return 0
+    if archive_db.worker_live(age_s=45):
+        # The heartbeat says a consumer is live, but the operator says it is
+        # not consuming. Say so out loud: this line is the only record that two
+        # workers may now overlap on the archive.
+        _log(logf, f"{_TAKEOVER_ENV} is set - taking the transcribe queue over "
+                   "from a live heartbeat")
 
     py = sys.executable
     if getattr(sys, "frozen", False):
@@ -964,8 +1116,62 @@ def main() -> int:
     creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     enc = locale.getpreferredencoding(False) or "utf-8"
     crashes = 0
+
+    # System-pressure guard (owner, 2026-10-22: "faz o vodrip ter um lifecycle
+    # que detecta stutter no sistema. caso cause, ele para imediatamente os
+    # jobs de transcription"). Every other watchdog in this file judges the JOB
+    # (RSS cap, stall, liveness); none judged the MACHINE. A transcribe child
+    # that is legitimately working can still make the owner's game hitch, and
+    # an `--once` child was measured alive 7 h holding 7.3 GB of VRAM.
+    #
+    # One guard for the whole supervisor run, not one per spawn: `blocked` has
+    # to survive the child it just killed, otherwise the very next loop
+    # iteration respawns straight back into the stutter.
+    from services.system_pressure import PressureGuard, pressure_disabled
+
+    current: dict = {"proc": None}
+    pressure_kills = {"n": 0}
+    pressure_guard: Optional[PressureGuard] = None
+
+    def _on_pressure_breach(metric: str, value: float) -> None:
+        # The metric line is logged by the guard itself (ONE line, naming the
+        # metric). This callback only stops the job.
+        pressure_kills["n"] += 1
+        proc_now = current.get("proc")
+        if proc_now is None or proc_now.poll() is not None:
+            _log(logf, f"pressure: no live transcription child to stop ({metric})")
+            return
+        try:
+            rc = _terminate_child_gracefully(proc_now, logf)
+            _log(logf, f"pressure: transcription job pid {proc_now.pid} stopped (rc={rc})")
+        except Exception:  # noqa: BLE001
+            _log_exc = getattr(logf, "write", None)
+            if _log_exc:
+                logf.write("pressure: stopping the transcription job raised\n")
+                logf.flush()
+
+    if not pressure_disabled():
+        try:
+            pressure_guard = PressureGuard(
+                on_breach=_on_pressure_breach, log=_logf_logger(logf)
+            ).start()
+            _log(
+                logf,
+                "pressure guard: stutter>={:.0f}ms or free VRAM<={:.0f}MB stops "
+                "transcription; resume after {:.0f}s clear".format(
+                    pressure_guard.stutter_limit_ms,
+                    pressure_guard.free_vram_floor_mb,
+                    pressure_guard.clear_seconds,
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001
+            pressure_guard = None
+            _log(logf, f"pressure guard: not started: {exc}")
+
     try:
         while True:
+            # A machine that just stuttered must not be handed a fresh job.
+            _await_pressure_clear(pressure_guard, logf)
             _log(logf, f"spawn: {' '.join(cmd)}")
             proc = subprocess.Popen(
                 cmd,
@@ -980,6 +1186,8 @@ def main() -> int:
             )
             threading.Thread(target=_pump, args=(proc.stdout, logf), daemon=True).start()
             _log(logf, f"child pid {proc.pid}")
+            current["proc"] = proc
+            kills_at_spawn = pressure_kills["n"]
 
             # Resource watchdog: monitor child RSS and kill if over cap
             # for 3 consecutive 60s checks.
@@ -1041,9 +1249,35 @@ def main() -> int:
                 return 0
 
             watchdog_stop.set()
+            current["proc"] = None
+
+            if pressure_kills["n"] > kills_at_spawn:
+                # Killed by the pressure guard: a recovery, not a crash. The
+                # `while pressure_guard.blocked` at the top of the loop is what
+                # holds the respawn, so this branch must NOT sleep-and-continue
+                # into a spawn that has already been ruled out.
+                _log(
+                    logf,
+                    f"worker exited rc={rc} after a pressure stop — not counted as a "
+                    f"crash; {pressure_kills['n']} pressure stop(s) this run",
+                )
+                continue
+
             if rc == 0:
-                _log(logf, "worker exited cleanly (queue drained, rc=0) — not restarting")
-                return 0
+                if _should_stop_after_clean_exit():
+                    _log(logf, "worker exited cleanly (queue empty, rc=0) — not restarting")
+                    return 0
+                # Rows are open but this pass claimed none: the cap, a gate or a
+                # stale 'running' row is holding it. Not a crash — poll again.
+                # Exiting here is what stopped this box's queue for 8 h on
+                # 2026-10-23 (see _should_stop_after_clean_exit).
+                _log(
+                    logf,
+                    "worker exited rc=0 with open rows — nothing was claimable this "
+                    f"pass (cap/gate/stale); polling again in {EMPTY_PASS_PAUSE_S:.0f}s",
+                )
+                time.sleep(EMPTY_PASS_PAUSE_S)
+                continue
 
             if _STALL_RECOVERED.is_set():
                 # A stall we killed and released is a recovery, not a crash:
@@ -1078,6 +1312,8 @@ def main() -> int:
             _log(logf, f"restarting in {wait}s...")
             time.sleep(wait)
     finally:
+        if pressure_guard is not None:
+            pressure_guard.stop()
         logf.close()
 
 

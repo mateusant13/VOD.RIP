@@ -15,6 +15,7 @@ cross-platform dedupe contract (each sink module carries the identical
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -29,6 +30,31 @@ POLL_INTERVAL_SEC = 30.0
 FLUSH_INTERVAL_SEC = 5.0
 FLUSH_MAX_ROWS = 100
 RESTART_COOLDOWN_SEC = 60.0
+# Concurrent capture STARTS per reconcile pass.
+#
+# Measured 2026-10-26 in tmp/vodrip-devall-api.log: a single pass started six
+# YouTube captures inside ~20 s (09:24:58, 09:25:01, 09:25:02, 09:25:05,
+# 09:25:08, then more), each one a thread that runs `resolve_live_video_id` and
+# a yt-dlp extract against a gated IP; the same log shows the API's
+# /api/health refused to answer for 60 s right after, and
+# tmp/vodrip-devall-supervisor.log shows the supervisor restarting it - 35
+# times in one hour. Unbounded fan-out at start is what made "the watchdog
+# noticed a stream" indistinguishable from "the app is dead".
+#
+# Two is the bound: a pass may start at most two captures, so a burst can never
+# put three concurrent YouTube extracts on the box again (the measured shape
+# before every restart), while the remaining channels start on the following
+# passes instead of being dropped.
+MAX_STARTS_PER_PASS = 2
+
+
+def max_starts_per_pass() -> int:
+    """The dispatch bound, env-overridable for tests and incident triage."""
+    try:
+        return max(1, int(os.environ.get("VODRIP_CHAT_STARTS_PER_PASS",
+                                         MAX_STARTS_PER_PASS)))
+    except (TypeError, ValueError):
+        return MAX_STARTS_PER_PASS
 
 _PLATFORMS = ("twitch", "kick", "youtube")
 _SLUG_KEY = {"twitch": "twitchSlug", "kick": "kickSlug", "youtube": "youtubeSlug"}
@@ -176,23 +202,41 @@ def _run_loop(channels_provider, poll, sink_factory, poll_interval, restart_cool
         except Exception as exc:
             logger.debug("archive watchdog: channels unavailable: %s", exc)
             channels = []
+        # One budget for the whole pass, not one per channel: the burst that
+        # preceded every measured restart came from several channels being
+        # reconciled in the same pass.
+        budget = max_starts_per_pass()
+        budget_spent_logged = False
         for ch in channels:
             if _stop.is_set():
                 break
             if not isinstance(ch, dict):
                 continue
             try:
-                _reconcile(ch, poll, sink_factory, restart_cooldown)
+                budget = _reconcile(ch, poll, sink_factory, restart_cooldown, budget)
             except Exception as exc:
                 logger.debug("archive watchdog: reconcile failed for %s: %s",
                              ch.get("id"), exc)
+            # A spent budget stops STARTS for the rest of the pass, but the loop
+            # keeps going so stream-ended / dead-sink STOPS are still applied:
+            # deferring a start by one pass is the point, leaking a capture past
+            # its stream end is not.
+            if budget <= 0 and not budget_spent_logged:
+                budget_spent_logged = True
+                logger.debug(
+                    "archive watchdog: start budget spent (%d/pass) - remaining "
+                    "channels start on the next pass", max_starts_per_pass())
         _stop.wait(poll_interval)
 
 
-def _reconcile(channel: dict, poll, sink_factory, restart_cooldown: float) -> None:
+def _reconcile(channel: dict, poll, sink_factory, restart_cooldown: float,
+               budget: Optional[int] = None) -> Optional[int]:
+    """Reconcile one channel. ``budget`` is the number of captures this pass may
+    still start (None = unbounded, for direct callers); the remaining budget is
+    returned."""
     ch_id = str(channel.get("id") or "")
     if not ch_id:
-        return
+        return budget
     live = {e["platform"]: e for e in poll(channel)}
     with _lock:
         mine = {k: c for k, c in _captures.items() if c.channel_id == ch_id}
@@ -213,10 +257,16 @@ def _reconcile(channel: dict, poll, sink_factory, restart_cooldown: float) -> No
         if cooldown_left > 0:
             logger.debug("archive watchdog: %s restart cooldown %.0fs", key, cooldown_left)
             continue
-        _start_capture(channel, plat, entry, sink_factory)
+        if budget is not None and budget <= 0:
+            break
+        if _start_capture(channel, plat, entry, sink_factory) and budget is not None:
+            budget -= 1
+    return budget
 
 
-def _start_capture(channel: dict, platform: str, entry: dict, sink_factory) -> None:
+def _start_capture(channel: dict, platform: str, entry: dict, sink_factory) -> bool:
+    """Start one capture. Returns True when a capture was actually started (so
+    the pass budget is only spent on real work)."""
     ch_id = str(channel.get("id") or "")
     slug = _slug_for(channel, platform)
     start_ms = _to_epoch_ms(entry.get("started_at")) or (time.time() * 1000.0)
@@ -231,7 +281,7 @@ def _start_capture(channel: dict, platform: str, entry: dict, sink_factory) -> N
     key = f"{ch_id}:{platform}"
     with _lock:
         if key in _captures:
-            return
+            return False
         _captures[key] = cap
         _last_start[key] = time.monotonic()
     try:
@@ -255,6 +305,7 @@ def _start_capture(channel: dict, platform: str, entry: dict, sink_factory) -> N
         logger.debug("archive watchdog: video row failed for %s: %s", video_id, exc)
     sink.start()
     logger.info("archive chat capture started: %s %s (%s)", platform, video_id, title)
+    return True
 
 
 def _stop_capture(cap: Capture, *, reason: str) -> None:

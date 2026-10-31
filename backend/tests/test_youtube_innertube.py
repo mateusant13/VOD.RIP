@@ -272,3 +272,132 @@ def test_the_ambiguous_phrase_never_outranks_a_real_removal():
         assert _classify_playability("ERROR", reason) == "fatal", (
             f"a real removal must stay fatal: {reason!r}"
         )
+
+
+def test_anon_serves_bytes_proves_once_per_URL():
+    """The proof is a request on the click path - it must be paid once per URL.
+
+    Keyed by URL, NOT by video: the anonymous ladder walks clients
+    (`_ANON_360P_ORDER`) and each client builds a DIFFERENT URL for the same
+    video, so a per-video verdict would (a) poison the next client's fallback
+    with the previous client's 403 - the fallback exists for exactly that case -
+    and (b) let a `True` earned by one URL vouch for an unproven one, which is
+    the "403 winner cancels the working lane" failure this proof exists for.
+    """
+    import services.youtube_innertube as mod
+
+    mod._ANON_SERVE_VERDICT.clear()
+    calls = []
+
+    class _Resp:
+        status = 206
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, n=1):
+            return b"\x00"
+
+        def getcode(self):
+            return 206
+
+    def fake_open(req, timeout=None):
+        calls.append(req.full_url)
+        return _Resp()
+
+    def info_for(vid, client):
+        return {
+            "webpage_url": f"https://www.youtube.com/watch?v={vid}",
+            "http_headers": {},
+            "formats": [
+                {
+                    "url": (
+                        "https://rr1---sn-x.googlevideo.com/videoplayback"
+                        f"?id={vid}&itag=18&c={client}"
+                    ),
+                    "acodec": "mp4a.40.2",
+                    "vcodec": "avc1.42001E",
+                },
+            ],
+        }
+
+    from unittest.mock import patch as _patch
+
+    with _patch("services.http_opener.open_url", side_effect=fake_open):
+        assert mod.anon_answer_serves_bytes(info_for("dQw4w9WgXcQ", "ANDROID")) is True
+        # The SAME url inside the TTL is free.
+        assert mod.anon_answer_serves_bytes(info_for("dQw4w9WgXcQ", "ANDROID")) is True
+        assert len(calls) == 1, f"the second click must reuse the verdict: {calls}"
+        # A DIFFERENT client's URL for the same video needs its own proof.
+        assert mod.anon_answer_serves_bytes(info_for("dQw4w9WgXcQ", "ANDROID_VR")) is True
+        assert len(calls) == 2, f"a different URL needs its own proof: {calls}"
+        # A different video needs its own proof too.
+        assert mod.anon_answer_serves_bytes(info_for("jNQXAC9IVRw", "ANDROID")) is True
+        assert len(calls) == 3, f"a different video needs its own proof: {calls}"
+    mod._ANON_SERVE_VERDICT.clear()
+
+
+def test_anon_serves_bytes_false_for_one_client_does_not_poison_the_next():
+    """A 403 on one client's URL must leave the ladder's fallback reachable."""
+    import services.youtube_innertube as mod
+
+    mod._ANON_SERVE_VERDICT.clear()
+    probed = []
+
+    import urllib.error
+
+    def fake_open(req, timeout=None):
+        probed.append(req.full_url)
+        if "ANDROID_VR" not in req.full_url:
+            # A real refusal surfaces as HTTPError from the opener, NOT as a
+            # response object: treating it as "unproven" would leave the dead
+            # client's URL in play (measured 2026-10-31 18:05: an observed 403
+            # was logged "unproven" and the session resolved on a dead URL).
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+
+        class _Resp:
+            status = 206
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, n=1):
+                return b""
+
+            def getcode(self):
+                return 206
+
+        return _Resp()
+
+    from unittest.mock import patch as _patch
+
+    with _patch("services.http_opener.open_url", side_effect=fake_open):
+        dead = mod.anon_answer_serves_bytes(info_for_client("ANDROID"))
+        alive = mod.anon_answer_serves_bytes(info_for_client("ANDROID_VR"))
+    assert dead is False, "the 403 client must be reported dead"
+    assert alive is True, "the next client's URL must be PROBED, not inherited as dead"
+    assert len(probed) == 2, f"both URLs must reach the network: {probed}"
+    mod._ANON_SERVE_VERDICT.clear()
+
+
+def info_for_client(client: str) -> dict:
+    return {
+        "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "http_headers": {},
+        "formats": [
+            {
+                "url": (
+                    "https://rr1---sn-x.googlevideo.com/videoplayback"
+                    f"?id=dQw4w9WgXcQ&itag=18&c={client}"
+                ),
+                "acodec": "mp4a.40.2",
+                "vcodec": "avc1.42001E",
+            },
+        ],
+    }

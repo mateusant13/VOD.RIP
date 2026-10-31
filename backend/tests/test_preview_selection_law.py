@@ -21,7 +21,7 @@ THE LAW (verbatim from `bend_core/LAWS.bend`):
 
 THE PRODUCTION FUNCTION. `services.preview.snapshot_store.load_closest` picks
 the warm snapshot that serves a click: it scores every stored snapshot by
-`(|stored - want|, 0 if stored <= want else 1, -stored)` and takes the
+`(|stored - want|, 0 if stored <= want else 1)` and takes the
 minimum, so the CLOSEST height wins and a tie breaks toward the LOWER height
 (never upscale the first frame). A MISS returns None -- the cold path, which
 is the "nothing exists" case of the law.
@@ -173,7 +173,9 @@ def test_the_selection_returns_the_GLOBAL_minimum_over_N_candidates(store):
     def production_score(stored: int) -> tuple:
         # Written out from the production rule, not imported: the point of an
         # independent calculation is that it can DISAGREE with production.
-        return (abs(stored - want), 0 if stored <= want else 1, -stored)
+        # Two keys: `stored <= want` is the lower-height tie-break (an equal
+        # distance only happens across `want`, so this key decides it).
+        return (abs(stored - want), 0 if stored <= want else 1)
 
     for combo in itertools.permutations(heights):
         vid = "vid-" + "-".join(str(h) for h in combo)

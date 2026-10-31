@@ -24,6 +24,8 @@ const AD_SIGNIFIER = 'stitched';
 /** Neutral replacement for Twitch ad tracking URLs (vaft uses twitch.tv). */
 const AD_SAFE_URL = 'https://twitch.tv';
 
+import { directApiUrl } from './lib/directApi';
+
 /**
  * Optional midroll-rotation wiring for ``twitchAdBlockHlsConfig``.
  *
@@ -196,9 +198,10 @@ export function createTwitchAdRotationHandler(rot: {
         const res = await rot.requestRotation(sid);
         if (!res?.ok || !res.master_url) return; // keep stripping
         // Backend swapped the session's upstream master in place — reloading
-        // the same proxied URL serves the rotated stream (hls.js refetches
-        // the manifest on loadSource; the proxy responds Cache-Control: no-cache).
-        hls.loadSource(res.master_url);
+        // the same URL serves the rotated stream (hls.js refetches the manifest
+        // on loadSource). In dev the rotation must stay on the same origin as
+        // the original load, or the ad-rotation path would fall back to the proxy.
+        hls.loadSource(directApiUrl(res.master_url));
         if (wasPlaying) video.play().catch(() => {});
       } catch {
         // rotation failed — stripping continues, playback never stalls

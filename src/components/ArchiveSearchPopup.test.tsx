@@ -1975,15 +1975,18 @@ describe('ArchiveSearchPopup deep transcript search', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000); // poll 2 -> HTTP 500
     });
-    // Honest cause surfaces (500 maps to the dev backend hint), job survives.
-    expect(screen.getByText(/Backend not running/)).toBeInTheDocument();
+    // Honest cause surfaces: a JSON 500 is the BACKEND's own error, so its
+    // detail is shown instead of the "backend not running" hint (which is for
+    // a 5xx that did not come from FastAPI). The job survives either way.
+    expect(screen.getByText(/internal error/)).toBeInTheDocument();
+    expect(screen.queryByText(/Backend not running/)).toBeNull();
     expect(screen.getByText(/Scanning 1 \/ 3/)).toBeInTheDocument();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000); // poll 3 healthy -> banner retires
     });
     expect(screen.getByText(/Scanning 2 \/ 3/)).toBeInTheDocument();
-    expect(screen.queryByText(/Backend not running/)).toBeNull();
+    expect(screen.queryByText(/internal error/)).toBeNull();
     vi.useRealTimers();
   });
 

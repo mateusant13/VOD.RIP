@@ -163,9 +163,10 @@ def Retry.is_escalate(r: Retry) -> Bool:
 # PRODUCTION INPUT THAT REACHES IT: the warm-snapshot selection in
 # `backend/services/preview/snapshot_store.py::load_closest` (and its RAM twin
 # `backend/services/preview/warm.py::_get_session_snapshot_closest`): both
-# score the candidates by `(|stored - want|, 0 if stored <= want else 1,
-# -stored)` and take the minimum, so the closest height wins and a tie breaks
-# toward the LOWER height (never upscale the first frame). A miss returns
+# score the candidates by `(|stored - want|, 0 if stored <= want else 1)` and
+# take the minimum, so the closest height wins and an equal distance breaks
+# toward the LOWER height (the `<= want` key - an equal distance can only be
+# produced across `want`, so that key decides it). A miss returns
 # None, which is the cold path. The mirror is
 # `backend/tests/test_preview_selection_law.py`.
 #

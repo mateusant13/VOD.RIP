@@ -196,7 +196,7 @@ def _save_history(entries: List[Dict[str, Any]]) -> None:
 
 
 @router.get("/api/twitch/clips/history")
-async def twitch_clips_history(limit: int = 100) -> List[Dict[str, Any]]:
+def twitch_clips_history(limit: int = 100) -> List[Dict[str, Any]]:
     return _load_history()[: max(1, min(limit, HISTORY_CAP))]
 
 
@@ -391,7 +391,7 @@ _CLIP_CHAT_KEYS = ("platform", "video_id", "offset_sec", "username", "text", "sp
 
 
 @router.get("/api/twitch/clips/{slug}/chat")
-async def twitch_clip_chat(slug: str) -> Dict[str, Any]:
+def twitch_clip_chat(slug: str) -> Dict[str, Any]:
     """Archived chat of a recorded clip's source VOD, windowed to the clip.
 
     History stores offset_sec as the VOD END of the published clip media

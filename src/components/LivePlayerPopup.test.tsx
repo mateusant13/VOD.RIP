@@ -873,6 +873,61 @@ describe('LivePlayerPopup live captions', () => {
     expect(captionEsInstances()[0].closed).toBe(true);
   });
 
+  it('Alt+C toggles the overlay exactly like the CC button', async () => {
+    mockFetch();
+    renderPopup();
+    await screen.findByTitle('Hide captions');
+    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+    const first = captionEsInstances()[0];
+
+    act(() => { fireEvent.keyDown(window, { key: 'c', altKey: true }); });
+    // OFF: the overlay closes with the stream, the button dims.
+    expect(screen.queryByTitle('Hide captions')).toBeNull();
+    expect(first.closed).toBe(true);
+    const dimBtn = screen.getByTitle('Live captions');
+    expect(dimBtn.getAttribute('aria-pressed')).toBe('false');
+
+    act(() => { fireEvent.keyDown(window, { key: 'C', altKey: true }); });
+    await waitFor(() => expect(captionEsInstances()).toHaveLength(2));
+    expect(screen.getByTitle('Hide captions').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('Alt+C is ignored while typing and when Alt is combined with another modifier', async () => {
+    mockFetch();
+    renderPopup();
+    await screen.findByTitle('Hide captions');
+    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    document.body.appendChild(input);
+    input.focus();
+    act(() => { fireEvent.keyDown(window, { key: 'c', altKey: true }); });
+    expect(screen.getByTitle('Hide captions')).toBeTruthy(); // still ON
+    input.remove();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+
+    // Ctrl+Alt+C belongs to the browser/OS, never to us.
+    act(() => { fireEvent.keyDown(window, { key: 'c', altKey: true, ctrlKey: true }); });
+    expect(screen.getByTitle('Hide captions')).toBeTruthy();
+  });
+
+  it('the CC dot is red until a caption block arrives, green after, grey when off', async () => {
+    mockFetch();
+    renderPopup();
+    await screen.findByTitle('Hide captions');
+    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+    const dot = () => document.querySelector('[data-caption-dot]')?.getAttribute('data-caption-dot');
+    // Stream open, nothing heard yet → RED: the owner's "not working" state.
+    expect(dot()).toBe('waiting');
+
+    act(() => { captionEsInstances()[0].fire('caption', JSON.stringify({ text: 'oi', start: 0, end: 2 })); });
+    expect(dot()).toBe('live');
+
+    fireEvent.click(screen.getByTitle('Hide captions'));
+    expect(dot()).toBe('off');
+  });
+
   it('reconnects after an offline event (bounded backoff) and recovers captions without user action', async () => {
     mockFetch();
     renderPopup();
@@ -1910,7 +1965,7 @@ describe('LivePlayerPopup live quality policy', () => {
     return hls;
   }
 
-  it('pins SOURCE once the buffer is deep; a second player caps it to ≤480p; closing restores SOURCE', async () => {
+  it('caps a docked (small) popup to ≤480p, and expansion/fullscreen restores SOURCE', async () => {
     const hls = await mountLiveWithLevels();
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
     // The pin is DEFERRED at MANIFEST_PARSED: applying the policy level
@@ -1920,20 +1975,37 @@ describe('LivePlayerPopup live quality policy', () => {
     expect(hls.currentLevel).toBe(-1);
     expect(hls.autoLevelEnabled).toBe(true);
     await act(async () => { hls.trigger('fragBuffered', { frag: { start: 10, duration: 2, programDateTime: 1_000_000 } }); });
-    // Single player → SOURCE (highest bitrate = 1080p), auto ABR off (fixed level).
-    expect(hls.currentLevel).toBe(2);
+    // Docked popup (480px video = "the small preview") → the ≤480p ladder
+    // (360 here), auto ABR off (fixed level). Owner rule: "o preview é sempre
+    // pequeno... pode ser 480p".
+    expect(hls.currentLevel).toBe(0);
     expect(hls.autoLevelEnabled).toBe(false);
 
-    // A second player registers → every player re-applies: multi → highest ≤480 (360).
+    // A second player registers → the cap already applies, nothing changes.
     let unsub2: (() => void) | undefined;
     await act(async () => { unsub2 = registerLivePlayer(() => {}); });
     expect(hls.currentLevel).toBe(0);
     expect(hls.autoLevelEnabled).toBe(false);
 
-    // Back to one player → revert to SOURCE.
+    // Back to one player, still docked → still capped.
     await act(async () => { unsub2!(); });
-    expect(hls.currentLevel).toBe(2);
+    expect(hls.currentLevel).toBe(0);
+
+    // EXPAND: fullscreen is the owner's "agora sim o preview de verdade" →
+    // SOURCE (highest bitrate = 1080p). One switch, no player rebuild.
+    await act(async () => {
+      fsElement = document.querySelector('[data-live-popup]') as Element;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    await waitFor(() => expect(hls.currentLevel).toBe(2));
     expect(hls.autoLevelEnabled).toBe(false);
+
+    // Shrink back → the ≤480p cap returns.
+    await act(async () => {
+      fsElement = null;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    await waitFor(() => expect(hls.currentLevel).toBe(0));
   });
 
   it('re-applies at the buffer-arm when the second player opened before the manifest parsed', async () => {
@@ -1957,7 +2029,13 @@ describe('LivePlayerPopup live quality policy', () => {
     expect(hls.currentLevel).toBe(1); // multi → 480
     expect(hls.autoLevelEnabled).toBe(false);
     await act(async () => { unsub2!(); });
-    expect(hls.currentLevel).toBe(2); // back to single → source
+    expect(hls.currentLevel).toBe(1); // still docked/small → still capped
+    // Expanding (fullscreen) is what earns SOURCE.
+    await act(async () => {
+      fsElement = document.querySelector('[data-live-popup]') as Element;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    await waitFor(() => expect(hls.currentLevel).toBe(2));
   });
 
   it('does not pin while the forward buffer stays shallow (no mid-start level switch)', async () => {
@@ -1978,9 +2056,10 @@ describe('LivePlayerPopup live quality policy', () => {
     expect(hls.currentLevel).toBe(-1);
     expect(hls.autoLevelEnabled).toBe(true);
 
-    // Once the forward buffer crosses 8s the pin lands (SOURCE, one player).
+    // Once the forward buffer crosses 8s the pin lands (small docked popup →
+    // the ≤480p rung, 360 here).
     await act(async () => { hls.trigger('fragBuffered', { frag: { start: 10, duration: 2, programDateTime: 1_000_000 } }); });
-    expect(hls.currentLevel).toBe(2);
+    expect(hls.currentLevel).toBe(0);
     expect(hls.autoLevelEnabled).toBe(false);
   });
 

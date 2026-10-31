@@ -195,6 +195,58 @@ def test_youtube_synthetic_id_fallback_when_no_video_id():
         wd.stop_archive_watchdog()
 
 
+def test_start_budget_bounds_concurrent_starts(monkeypatch):
+    """A single reconcile pass may start at most MAX_STARTS_PER_PASS captures.
+
+    Measured 2026-10-26: six YouTube captures started inside ~20 s, each running
+    its own yt-dlp extract, and the API stopped answering /api/health for 60 s
+    (the supervisor restarted it 35x/hour). The rest of the channels must start
+    on the following passes rather than being dropped, so this pins BOTH halves:
+    the bound and the deferral.
+    """
+    wd.stop_archive_watchdog()
+    created, factory = _make_sinks()
+    entries = [
+        {"platform": p, "title": f"{p} live", "started_at": STARTED_AT}
+        for p in ("twitch", "kick", "youtube")
+    ]
+    ch = {"id": "ch_budget", "twitchSlug": "t", "kickSlug": "k", "youtubeSlug": "@y"}
+    old_db_env = os.environ.get("VODRIP_ARCHIVE_DB")
+    try:
+        monkeypatch.delenv("VODRIP_CHAT_STARTS_PER_PASS", raising=False)
+        assert wd.max_starts_per_pass() == wd.MAX_STARTS_PER_PASS == 2
+
+        budget = wd._reconcile(ch, lambda _c: entries, factory, 0.0,
+                               wd.max_starts_per_pass())
+        assert len(created) == 2, f"pass 1 started {len(created)}, expected 2"
+        assert budget == 0
+
+        budget = wd._reconcile(ch, lambda _c: entries, factory, 0.0,
+                               wd.max_starts_per_pass())
+        assert len(created) == 3, "the deferred channel must start on the next pass"
+        assert budget == 1
+    finally:
+        wd.stop_archive_watchdog()
+        if old_db_env is None:
+            os.environ.pop("VODRIP_ARCHIVE_DB", None)
+        else:
+            os.environ["VODRIP_ARCHIVE_DB"] = old_db_env
+
+    # Red arm: with the bound raised to 5 the same three-channel pass starts all
+    # three at once - so the assertion above is measuring the bound, not a
+    # three-platform coincidence.
+    wd.stop_archive_watchdog()
+    created2, factory2 = _make_sinks()
+    try:
+        monkeypatch.setenv("VODRIP_CHAT_STARTS_PER_PASS", "5")
+        assert wd.max_starts_per_pass() == 5
+        wd._reconcile(ch, lambda _c: entries, factory2, 0.0, wd.max_starts_per_pass())
+        assert len(created2) == 3, "control: an unbounded pass starts all three"
+    finally:
+        wd.stop_archive_watchdog()
+        monkeypatch.delenv("VODRIP_CHAT_STARTS_PER_PASS", raising=False)
+
+
 def test_poll_live_passthrough_video_id(monkeypatch):
     """_poll_live must forward the videoId key from the live payload — the
     watchdog stores it as video_id, so dropping it here would silently

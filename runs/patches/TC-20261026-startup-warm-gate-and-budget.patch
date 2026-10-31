@@ -1,0 +1,114 @@
+diff --git a/backend/app.py b/backend/app.py
+index 909dbbe..dac9245 100644
+--- a/backend/app.py
++++ b/backend/app.py
+@@ -481,6 +481,18 @@ def _warm_first_wave_sync(saved_channels) -> None:
+         if getattr(s, 'skip_youtube_startup_warm', False):
+             logger.info("STARTUP_SYNC_WARM: skipped (skip_youtube_startup_warm setting)")
+             return
++        # A YouTube LOGIN_REQUIRED / bot-gate makes every warm fetch doomed.
++        # Measured 2026-10-26 on the dev box WITH the gate active ("YouTube
++        # bot-gate cooldown until +1800s (innertube LOGIN_REQUIRED)"): the warm
++        # was still working at 140s and its extracts logged 16.6s / 18.2s /
++        # 61.2s - all of it spent filling caches that could never be filled.
++        # The gate is process state, so read it here, at the point of use.
++        from services.yt_gate import youtube_gate_active as _yt_gate_active
++        if _yt_gate_active():
++            logger.info(
++                "STARTUP_SYNC_WARM: skipped (YouTube gate active - LOGIN_REQUIRED/bot-gate)"
++            )
++            return
+         # Give the first clicks the machine: the sync wave is yt-dlp/InnerTube
+         # work and nothing on screen waits for it. Bounded, so a warm still runs
+         # when the app is simply left open.
+@@ -594,6 +606,11 @@ def _warm_first_wave_sync(saved_channels) -> None:
+         # The abandoned thread keeps running in the background and still
+         # lands its caches if it finishes.
+         _SYNC_WARM_URL_CAP_SEC = 15.0
++        # WHOLE-warm budget on this loop's own monotonic clock. The per-URL cap
++        # above bounds ONE wait, so N URLs still meant N caps; with the gate
++        # active the wave had no wall at all (measured: still working at 140s).
++        _SYNC_WARM_TOTAL_BUDGET_SEC = 25.0
++        _warm_deadline = _tm.monotonic() + _SYNC_WARM_TOTAL_BUDGET_SEC
+ 
+         def _warm_one(item: tuple[str, str]) -> bool:
+             """Warm one URL. Returns False when it breached the wall-clock cap."""
+@@ -624,7 +641,10 @@ def _run() -> None:
+                     done.set()
+ 
+             threading.Thread(target=_run, daemon=True, name="yt-sync-warm-url").start()
+-            if not done.wait(_SYNC_WARM_URL_CAP_SEC):
++            # Never wait past the whole-warm deadline, even when the per-URL
++            # cap would still allow it.
++            _remaining = max(0.5, _warm_deadline - _tm.monotonic())
++            if not done.wait(min(_SYNC_WARM_URL_CAP_SEC, _remaining)):
+                 logger.warning(
+                     "STARTUP_SYNC_WARM: %s still running after %.0fs ÔÇö moving on",
+                     u[:50],
+@@ -642,12 +662,24 @@ def _run() -> None:
+         from services.user_activity import user_is_active as _user_active
+ 
+         for item in first_urls:
++            if _tm.monotonic() >= _warm_deadline:
++                logger.info(
++                    "STARTUP_SYNC_WARM: budget spent (%.0fs) - stopping",
++                    _SYNC_WARM_TOTAL_BUDGET_SEC,
++                )
++                break
+             if _user_active():
+                 logger.info("STARTUP_SYNC_WARM: stopping ÔÇö owner is using the app")
+                 break
+             if not _warm_one(item):
+                 logger.warning("STARTUP_SYNC_WARM: stopping after a slow extract")
+                 break
++            if _tm.monotonic() >= _warm_deadline:
++                logger.info(
++                    "STARTUP_SYNC_WARM: budget spent (%.0fs) - stopping",
++                    _SYNC_WARM_TOTAL_BUDGET_SEC,
++                )
++                break
+ 
+     def _collect_saved_youtube_urls(saved_channels) -> list:
+         """Pull YouTube URLs out of the saved channel list (any field that
+@@ -685,6 +717,16 @@ def _startup_wave_warm(saved_channels) -> None:
+         if getattr(s, 'skip_youtube_startup_warm', False):
+             logger.info("STARTUP_WAVE: skipped (skip_youtube_startup_warm setting)")
+             return
++        # Same reasoning as STARTUP_SYNC_WARM: a LOGIN_REQUIRED gate turns every
++        # queued warm into doomed fetching. The wave does not block, but it
++        # still burns CPU/network on work that cannot land, which is exactly
++        # what the click path is competing with.
++        from services.yt_gate import youtube_gate_active as _yt_gate_active_wave
++        if _yt_gate_active_wave():
++            logger.info(
++                "STARTUP_WAVE: skipped (YouTube gate active - LOGIN_REQUIRED/bot-gate)"
++            )
++            return
+ 
+         from services.user_activity import wait_until_idle
+ 
+@@ -747,6 +789,11 @@ def _startup_wave_warm(saved_channels) -> None:
+         MAX_WAVES = 1
+         submitted = 0
+         wave_count = 0
++        # Whole-wave budget: the wave must not START work past this deadline,
++        # on its own monotonic clock (independent of per-URL waits, which it
++        # does not have - kickoff is non-blocking).
++        _WAVE_TOTAL_BUDGET_SEC = 25.0
++        _wave_deadline = time.monotonic() + _WAVE_TOTAL_BUDGET_SEC
+ 
+         for wave_idx in range(MAX_WAVES):
+             wave_urls: list[tuple[str, str]] = []
+@@ -775,6 +822,12 @@ def _startup_wave_warm(saved_channels) -> None:
+                 )
+ 
+             for u, ch_id in fresh:
++                if time.monotonic() >= _wave_deadline:
++                    logger.info(
++                        "STARTUP_WAVE: budget spent (%.0fs) - not starting more work",
++                        _WAVE_TOTAL_BUDGET_SEC,
++                    )
++                    break
+                 try:
+                     # Non-blocking: kickoff self-submits to WARM_EXECUTOR (bulk
+                     # warms never touch INFO/PREVIEW pools). 360 matches the

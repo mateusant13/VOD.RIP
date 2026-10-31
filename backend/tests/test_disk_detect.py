@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -167,8 +168,16 @@ def test_settings_ffmpeg_autofill_is_cached(monkeypatch, tmp_path):
     mgr = SettingsManager()
     with patch("services.ytdlp_ffmpeg._find_ffmpeg", return_value="C:/ffmpeg.exe"):
         with patch.object(mgr, "save", wraps=mgr.save) as save:
+            # The probe runs OFF the request path (2026-10-26: it used to hold
+            # the settings lock across a PATH scan + WinGet walk, serialising
+            # every settings read). get() answers immediately; detection lands
+            # behind it, so wait for the result instead of demanding it inline.
+            mgr.get()
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and mgr.get().ffmpeg_path != "C:/ffmpeg.exe":
+                time.sleep(0.01)
             assert mgr.get().ffmpeg_path == "C:/ffmpeg.exe"
-            assert mgr.get().ffmpeg_path == "C:/ffmpeg.exe"
+            mgr.get()
     assert save.call_count == 1, "unchanged ffmpeg discovery must not rewrite settings per get"
 
 

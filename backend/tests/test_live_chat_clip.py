@@ -73,6 +73,14 @@ def test_viewer_chat_sink_factory():
     assert twitch.login == "srdogg"
     assert twitch.video_id.startswith("viewer-twitch-srdogg-")
 
+    # A sink stopped BEFORE its first connect must not raise out of the SSE
+    # teardown: `stop()` calls `_interrupt()`, which touches `_sock`. Unset, that
+    # was `AttributeError: 'TwitchIRCSink' object has no attribute '_sock'`
+    # (measured 2026-10-27 13:39, thrown from live.py:_chat_sse_gen's finally on a
+    # page close, i.e. every viewer who opens and closes chat faster than the IRC
+    # handshake). Guarded here rather than only in the field.
+    twitch.stop(timeout=0.2)
+
     kick = live_router._build_viewer_chat_sink("kick", "srdoglol", pushed.append)
     assert kick.__class__.__name__ == "KickPusherSink"
     assert kick.slug == "srdoglol"

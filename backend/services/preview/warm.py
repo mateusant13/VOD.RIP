@@ -540,7 +540,8 @@ def _get_resolved_stream_cached_any_height(
                 stored = int(str(key[len(prefix):]).split(":", 1)[0])
             except ValueError:
                 continue
-            score = (abs(stored - want), 0 if stored <= want else 1, -stored)
+            # Second key IS the tie-break: see snapshot_store.load_closest.
+            score = (abs(stored - want), 0 if stored <= want else 1)
             if best is None or score < best[0]:
                 best = (score, hit[1])
     return best[1] if best else None
@@ -569,12 +570,25 @@ def _get_session_snapshot(
     with _SESSION_SNAPSHOT_LOCK:
         hit = _SESSION_SNAPSHOT.get(key)
         if hit and (now - hit[0]) < _SESSION_SNAPSHOT_TTL_SEC:
-            return hit[1]
+            from services.preview import snapshot_store
+
+            if not snapshot_store.signature_expired(hit[1]):
+                return hit[1]
+            # The fresh-by-TTL shell whose googlevideo signature is already
+            # dead: reusing it costs a 403 cascade (measured 4 278 ms to
+            # canplay on the URL card, 2026-10-31). Drop it and resolve - and
+            # DROP it, not just hide it: `hit = None` alone disables the `pop`
+            # below, leaving the dead shell to hold its LRU slot and to be
+            # re-checked on every click at this height.
+            _SESSION_SNAPSHOT.pop(key, None)
+            hit = None
         if hit:
             _SESSION_SNAPSHOT.pop(key, None)
     from services.preview import snapshot_store
 
     snapshot = snapshot_store.load(vid, height, _SESSION_SNAPSHOT_TTL_SEC)
+    if snapshot is not None and snapshot_store.signature_expired(snapshot):
+        snapshot = None
     if snapshot is not None:
         _put_session_snapshot(vid, height, snapshot)  # promote into RAM
     return snapshot
@@ -605,13 +619,24 @@ def _get_session_snapshot_closest(vid: str, height: int) -> Optional[Tuple[int, 
             if (now - ts) >= _SESSION_SNAPSHOT_TTL_SEC:
                 _SESSION_SNAPSHOT.pop(key, None)
                 continue
+            from services.preview import snapshot_store
+
+            if snapshot_store.signature_expired(snap):
+                _SESSION_SNAPSHOT.pop(key, None)
+                continue
             stored = int(key[1] or 0)
-            score = (abs(stored - want), 0 if stored <= want else 1, -stored)
+            # Second key IS the tie-break: see snapshot_store.load_closest.
+            score = (abs(stored - want), 0 if stored <= want else 1)
             if best is None or score < best[0]:
                 best = (score, stored, snap)
     if best is None:
         from services.preview import snapshot_store
 
+        # The disk tier prunes what it cannot serve (`snapshot_store.load_closest`
+        # drops TTL-expired files and signature-dead shells while it scores), so a
+        # live 360 shell is still found when the closer 720 one has died. The
+        # post-filter this replaced answered None for the WHOLE lookup as soon as
+        # the single closest pick was dead, which threw away the instant session.
         return snapshot_store.load_closest(vid, want, _SESSION_SNAPSHOT_TTL_SEC)
     return best[1], best[2]
 

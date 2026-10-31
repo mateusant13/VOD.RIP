@@ -81,6 +81,40 @@ def _decode(payload: dict) -> dict:
     return payload
 
 
+_EXPIRE_RE = re.compile(r"expire[=/](\d{9,})")
+
+
+def signature_expired(snapshot: dict, margin_sec: float = 20.0) -> bool:
+    """True when a SIGNED upstream URL in the shell is already dead.
+
+    The TTL above is a guess about how long a signature lives; the signature
+    itself carries the deadline, and on 2026-10-31 the guess was wrong in the
+    expensive direction. Measured on the URL card (YouTube dQw4w9WgXcQ): the
+    shell was reused at 15:07:44 carrying ``expire/1793491569`` (15:06:09), so
+    the window-HLS mux spent two attempts on HTTP 403 — full tracebacks — and
+    then fell back to progressive: 4 278 ms to canplay, on a shell whose whole
+    purpose is to make that click instant.
+
+    Reads the deadline the URL states instead of trusting a TTL: googlevideo
+    signs ``expire/`` in the path (or ``expire=`` in the query) and the value is
+    a unix second. ``margin_sec`` keeps a URL that is about to die from being
+    handed to a session that will use it a second later.
+    """
+    urls = [snapshot.get("master_url"), snapshot.get("entry_url")]
+    urls += [u for _h, u in (snapshot.get("variant_entries") or [])]
+    now = time.time() + margin_sec
+    for url in urls:
+        if not url:
+            continue
+        for match in _EXPIRE_RE.finditer(str(url)):
+            try:
+                if float(match.group(1)) < now:
+                    return True
+            except (TypeError, ValueError):
+                continue
+    return False
+
+
 def save(vid: str, height: int, snapshot: dict) -> None:
     """Persist one shell. Atomic: a crash mid-write leaves the old file."""
     if not vid or not snapshot:
@@ -120,7 +154,12 @@ def load_closest(vid: str, want_height: int, ttl_sec: float) -> Optional[tuple[i
     """Disk tier for ``_get_session_snapshot_closest``.
 
     Same scoring as the RAM version: smallest distance to ``want_height``,
-    ties break toward the lower height (never upscale the first frame)."""
+    ties break toward the lower height (never upscale the first frame).
+
+    A candidate this store cannot actually SERVE is skipped while scoring, not
+    after the winner is chosen: the closer height dying (its googlevideo
+    signature expired) must not hide the live shell one rung away - that turns
+    an instant session into a full cold resolve."""
     if not vid:
         return None
     try:
@@ -128,7 +167,7 @@ def load_closest(vid: str, want_height: int, ttl_sec: float) -> Optional[tuple[i
     except Exception:  # noqa: BLE001
         return None
     want = int(want_height or 0)
-    best: Optional[tuple[tuple[int, int, int], int, dict]] = None
+    best: Optional[tuple[tuple[int, int], int, dict]] = None
     for path in candidates:
         try:
             body = json.loads(path.read_text(encoding="utf-8"))
@@ -139,9 +178,18 @@ def load_closest(vid: str, want_height: int, ttl_sec: float) -> Optional[tuple[i
             snapshot = body.get("snapshot")
             if not isinstance(snapshot, dict):
                 continue
+            if signature_expired(snapshot):
+                path.unlink(missing_ok=True)
+                continue
         except Exception:  # noqa: BLE001
             continue
-        score = (abs(stored - want), 0 if stored <= want else 1, -stored)
+        # TWO keys are enough, and the second one IS the tie-break: an equal
+        # distance can only be produced by one height below `want` and one
+        # above it, so `stored <= want` decides every tie toward the LOWER
+        # height. A third `-stored` key can never be reached (it would need
+        # two DIFFERENT heights at the same distance on the same side of
+        # `want`) and was removed rather than left looking load-bearing.
+        score = (abs(stored - want), 0 if stored <= want else 1)
         if best is None or score < best[0]:
             best = (score, stored, _decode(snapshot))
     if best is None:

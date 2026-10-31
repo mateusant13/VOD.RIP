@@ -1,0 +1,82 @@
+T-02 evidence - tools/delta_minimize.py: pair replace rollback, report commit point, archive consistency
+generated: 2026-10-27 02:39:43 -03:00  host: DESKTOP-O58U7KF  Python 3.11.8
+tree file: tools/delta_minimize.py  72149 B  sha256[:16]=A25E61CD8A96FBD3  git-tracked=NO (untracked in this lane)
+
+=== 1. GREEN control: shipped selftest on the current tree ===
+   arm positive-minimize                PASS  12->1 elements, 8 trials, neighbour=0 elements, deterministic
+   arm negative-predicate-removed       PASS  rc=2 NO-REPRO, no artifact written
+   arm negative-unconditional           PASS  rc=1 UNKNOWN (no-passing-neighbour), no artifact
+   arm unknown-timeout                  PASS  rc=1 UNKNOWN, reason=timeout
+   arm unknown-tool-error               PASS  rc=1 UNKNOWN, reason=unexpected-rc:9
+   arm unknown-signature-mismatch       PASS  rc=1 UNKNOWN, reason=signature-mismatch
+   arm positive-signature-match         PASS  rc=0 MINIMIZED, matching signature retained
+   arm unknown-budget-exhausted         PASS  rc=1 UNKNOWN after 3 trials (cap 3)
+   arm positive-pair-commit             PASS  second write failed; previous pair byte-identical
+   arm positive-report-commit-rollback  PASS  report commit failed; pair byte-identical, report=UNKNOWN(publish-error)
+   arm help-contract                    PASS  rc=0, verdicts and {case} documented
+   DELTA-MINIMIZE-SELFTEST PASS (11/11 arms)
+   rc=0
+
+   COMMIT POINT: tools/delta_minimize.py:1181 (_publish_run -> _publish_report(out_dir, report))
+   which atomically replaces out_dir/report.json (tools/delta_minimize.py:1132). Order: archive run dir -> pair install -> report.
+   crash between the two pair writes: _install_pair's except OSError restores every changed target and re-raises (:827).
+   crash between pair install (:1177) and report write (:1181): the run-start INCOMPLETE report survives, so no consumer may accept the pair;
+   the report's minimal_sha256/neighbor_sha256 (:1297-1298) are what bind the pair.
+
+=== RED ARM 1: pair replace rollback removed (_install_pair except) ===
+   mutation anchor matches: 1
+   arm positive-pair-commit             FAIL  the previous minimal.txt was left overwritten
+   DELTA-MINIMIZE-SELFTEST FAIL (10/11 arms)
+   rc=1
+
+=== RED ARM 2: report-commit rollback removed (_publish_run except) ===
+   mutation anchor matches: 1
+   arm positive-report-commit-rollback  FAIL  the pair was left changed after a failed report commit
+   DELTA-MINIMIZE-SELFTEST FAIL (10/11 arms)
+   rc=1
+
+=== 3. ARCHIVE consistency: real MINIMIZED run on the current tree, checked against its report ===
+   run rc=0
+   check: py -3 G:\Temp\opencode\t02_archive_check.py G:\Temp\opencode\t02run
+   PASS  report names a verdict                         verdict='MINIMIZED'
+   PASS  pair files exist for a MINIMIZED report        
+   PASS  report.minimal_sha256 binds minimal.txt        report=5da8f23decf397b1 disk=5da8f23decf397b1
+   PASS  report.neighbor_sha256 binds neighbor.txt      report=e3b0c44298fc1c14 disk=e3b0c44298fc1c14
+   PASS  archived run exists for run_id                 G:\Temp\opencode\t02run\runs\6cef603d71a062c8
+   PASS  archived report is byte-identical to the top-level report 
+   PASS  archived minimal.txt matches the top-level pair 
+   PASS  report.json is not older than the pair (commit point last) 
+   VERDICT: CONSISTENT (8/8 checks)
+   rc=0
+
+=== RED ARM 3: sha256 binding removed (tools/delta_minimize.py:1297-1298) ===
+   mutated lines 1297-1298
+   mutant run rc=0
+   PASS  report names a verdict                         verdict='MINIMIZED'
+   PASS  pair files exist for a MINIMIZED report        
+   FAIL  report.minimal_sha256 binds minimal.txt        report=None disk=5da8f23decf397b1
+   FAIL  report.neighbor_sha256 binds neighbor.txt      report=None disk=e3b0c44298fc1c14
+   PASS  archived run exists for run_id                 G:\Temp\opencode\t02run-nobind\runs\6cef603d71a062c8
+   PASS  archived report is byte-identical to the top-level report 
+   PASS  archived minimal.txt matches the top-level pair 
+   PASS  report.json is not older than the pair (commit point last) 
+   VERDICT: INCONSISTENT (6/8 checks)
+   rc=1
+
+tools/ mutants cleaned up: 0 left
+
+
+=== 4. H:\ archive claim, reproduced from the current tree (code, not prose) ===
+   command: cd backend; py -3 -c "from services.disk_hygiene import data_dir; from services import archive_db; print(data_dir(), archive_db._db_path())"
+   output : data_dir=H:\VOD.RIP-data
+            archive_db=H:\VOD.RIP-data\archive.db        rc=0
+   settings.json data_dir = H:\VOD.RIP-data  (env VODRIP_DATA_DIR/VODRIP_ARCHIVE_DB unset in the running workers)
+   stat (nothing opened): archive.db 11,099,766,784 B 2026-10-27 02:39 ; archive.db-wal 501,169,192 B 02:40 ; archive.db-shm 983,040 B 2026-10-26 23:15 ; vodrip.db 0 B (decoy, unchanged)
+   documented orphans: C:\VOD.RIP-data\archive.db absent ; G:\VOD.RIP-data\archive.db absent
+   MEASURED CONTRADICTION (not a T-02 artifact, unreconciled): %APPDATA%\VOD.RIP\archive.db EXISTS again -
+     24,576 B mtime 2026-10-26 20:26, with archive.db-wal 4,120,032 B written 2026-10-27 02:40:39 (sampled twice, not growing at read time).
+     The tree's instructions say that file was deleted 2026-10-19 and that nothing outside H: remains. No production path in
+     backend/ writes it (only tests copy it); writer not attributed here. backend/services/archive_db.py:16 also still documents
+     %APPDATA%/VOD.RIP/archive.db as the DB location, which the resolver above contradicts.
+
+

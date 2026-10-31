@@ -567,6 +567,9 @@ def test_a_portuguese_string_round_trips_through_the_error_log_exactly(tmp_path,
     # The exact production bot-wall text, accents included.
     message = f"yt-dlp: ERROR: [youtube] g1rlQ_jOCI4: {BOT_WALL}"
     error_log.record_error("error", message)
+    # The write path is asynchronous (it used to block the event loop); drain it
+    # before reading bytes off disk.
+    assert error_log.flush_error_log(5.0) is True
 
     # On disk, as bytes: the accents must be the UTF-8 encoding of ç/ã/é —
     # not '?' and not a mojibake double-encoding.

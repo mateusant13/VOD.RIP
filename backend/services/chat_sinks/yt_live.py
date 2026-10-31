@@ -345,6 +345,21 @@ class YTLiveSink(ChatSink):
         self._base_usec: Optional[float] = None
 
     def _run(self) -> None:
+        from services import yt_gate
+
+        # The gate exists to stop exactly this loop. Measured 2026-10-26: the
+        # watchdog restarted each live YouTube capture about once a minute, every
+        # restart ran a fresh yt-dlp extraction against a gated IP, and the API
+        # process burned ~190% of a core while the owner waited 5.7-11.6 s for a
+        # live preview. Chat was the one caller that never consulted the gate.
+        if yt_gate.youtube_gate_active():
+            self.disconnect_reason = (
+                "youtube bot gate active - chat capture skipped "
+                f"({yt_gate.gate_remaining_sec():.0f}s left)"
+            )
+            self._log.info("yt chat %s skipped: youtube gate active", self.handle)
+            return
+
         vid = resolve_live_video_id(self.handle)
         if not vid:
             self.disconnect_reason = "could not resolve live video id"
@@ -409,6 +424,18 @@ class YTLiveSink(ChatSink):
             except Exception as exc:
                 self.disconnect_reason = f"yt-dlp extract failed: {exc}"
                 self._log.warning("yt chat %s extract failed: %s", self.handle, exc)
+                # Arm the shared cooldown. Without this the failure is classified by
+                # nobody, the watchdog restarts the capture immediately, and every
+                # live channel re-runs the same extraction against the same wall.
+                try:
+                    from services import yt_gate
+
+                    if yt_gate.classify_youtube_gate_error(exc):
+                        yt_gate.note_youtube_gate(
+                            str(exc), surface="chat", origin="auto"
+                        )
+                except Exception:  # noqa: BLE001 - instrumentation must never break the sink
+                    pass
                 return
             if not info or not info.get("is_live"):
                 self.disconnect_reason = "stream not live at connect"

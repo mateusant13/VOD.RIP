@@ -723,6 +723,26 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
     def _wins(info: dict, src: str, *, last_lane: bool) -> bool:
         """Would this result win, or is it only the fallback for now?"""
         nonlocal bare_fallback
+        # An InnerTube answer is built HERE: no PO token, no `n=` signature. The
+        # yt-dlp lane mints `c=WEB&n=...` and serves 206; the unsigned one 403s
+        # for the same video (measured 2026-10-31 - and a 403 winner CANCELS the
+        # yt-dlp lane through `pending.clear()`, so the click resolves in ~600 ms
+        # and then never paints: NO MEDIA, one 403 in the log). So the answer is
+        # PROVEN before it is allowed to win, and a REFUSED one is dropped: it
+        # is not held as a fallback, because handing it back after the race
+        # spent its whole budget trades "no preview" for a spinner that never
+        # paints, and the caller cannot tell the two apart.
+        #
+        # The proof runs INSIDE the lane (`_inn`), never here: this function is
+        # called from the single loop that consumes the finish order, and a
+        # 1.5 s probe here would delay a yt-dlp winner that had already landed.
+        if src.startswith("innertube") and info.get("_preview_serves") is False:
+            logger.info(
+                "preview race %s/%s: unsigned URL was REFUSED by the CDN - discarded",
+                vid,
+                src,
+            )
+            return False
         if not has_cookies or _distinct_heights(info) >= 2:
             return True
         if last_lane:
@@ -737,12 +757,19 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
         return False
 
     def _inn() -> Optional[dict]:
-        return _try_innertube_info(
+        info = _try_innertube_info(
             url,
             session=yt_session,
             allow_session_refresh=False,
             preview_fast=True,
         )
+        if info:
+            # The proof belongs to the LANE: it runs here, in parallel with the
+            # yt-dlp lanes, and the verdict travels with the answer.
+            from services.youtube_innertube import anon_answer_serves_bytes
+
+            info["_preview_serves"] = anon_answer_serves_bytes(info)
+        return info
 
     # Set once the race has a winner (or ends) — gated yt-dlp branches bail out
     # before taking the global lock instead of running orphaned for minutes.
@@ -859,11 +886,19 @@ def _youtube_extract_parallel_fast(
     )
 
     def _inn() -> Optional[dict]:
-        return _try_innertube_info_retry(
+        info = _try_innertube_info_retry(
             url,
             session=yt_session,
             allow_session_refresh=False,
         )
+        if info:
+            # Same rule as `_youtube_extract_preview_race`: an unsigned
+            # InnerTube answer must be PROVEN before it can pre-empt the yt-dlp
+            # lane, and the proof is paid in this lane, not in the loop.
+            from services.youtube_innertube import anon_answer_serves_bytes
+
+            info["_preview_serves"] = anon_answer_serves_bytes(info)
+        return info
 
     # See _youtube_extract_preview_race — gated so an InnerTube win cancels the
     # yt-dlp branch before it takes the process-wide guarded_youtube_dl lock.
@@ -900,6 +935,13 @@ def _youtube_extract_parallel_fast(
                     )
                     continue
                 if info and _youtube_info_playable(info):
+                    if futures[fut].startswith("innertube") and not info.get("_preview_serves"):
+                        logger.info(
+                            "parallel extract %s/%s: unsigned URL does not serve - ignored",
+                            vid,
+                            futures[fut],
+                        )
+                        continue
                     winner = info
                     source = futures[fut]
                     break

@@ -1197,6 +1197,34 @@ class PreviewManager:
             prefer_height=prefer_height,
             anonymous=anonymous,
         )
+        # A snapshot warmed BEFORE the progressive gate carries kind="hls", and
+        # every click on it then pays the window remux (measured 2026-10-31 on
+        # the URL card: session_ready 1.19 s, first frame 4.05 s, of which 2.75 s
+        # was the mux). The snapshot also carries the MUXED tier, and the tier is
+        # still the fastest thing YouTube offers - so the click proves it and
+        # promotes, with the same evidence the resolve uses. A refused tier keeps
+        # the ladder; nothing is decided on doubt.
+        if session.kind != "progressive" and session.variant_muxed:
+            muxed_urls = [
+                (int(h), u)
+                for h, u in session.variant_entries
+                if u and session.variant_muxed.get(int(h))
+            ]
+            if muxed_urls:
+                from services.youtube_innertube import anon_answer_serves_bytes
+
+                candidate = _pick_variant_by_height(
+                    muxed_urls, prefer_height=prefer_height
+                ) or muxed_urls[0][1]
+                if candidate and anon_answer_serves_bytes(
+                    {"formats": [{"url": candidate, "acodec": "mp4a", "vcodec": "avc1"}]}
+                ):
+                    session.kind = "progressive"
+                    session.entry_url = candidate
+                    session.master_url = (
+                        f"/api/preview/hls/{session_id}/master.m3u8"
+                    )
+                    session.dash_window_hls = False
         # dynamic attrs restored from snapshot
         if snapshot.get("dash_window_hls"):
             session.dash_window_hls = True
@@ -5815,35 +5843,49 @@ def resolve_stream_info(
         # the ladder is reachable afterwards via POST /quality. This flips the old
         # DASH-separate-audio fall-through, which asked every YouTube VOD click to
         # pay a remux before showing anything.
-        # OFF BY DEFAULT (2026-10-31, the same day it was written). Two runs of
-        # the same card ended in NO MEDIA with this on: the progressive URL the
+        # IT WAS OFF BY DEFAULT FOR ONE DAY (2026-10-31): two runs of the same
+        # card ended in NO MEDIA with it on, because the progressive URL the
         # chain returns carries no PO token and googlevideo answers 403 for some
         # videos, while the window-HLS path survives it because ffmpeg retries.
         # A 4 s preview that plays beats a 2 s preview that sometimes does not.
-        # VODRIP_YOUTUBE_PROGRESSIVE_FIRST=1 opts in once the URL's fetchability
-        # is proven on the resolve (the pot binding is the open item).
-        _prefer_progressive_first = (
-            os.environ.get("VODRIP_YOUTUBE_PROGRESSIVE_FIRST", "0") == "1"
-        )
-        if muxed_progressive and (
-            _prefer_progressive_first
-            or not _youtube_is_dash_separate_audio(merged, info)
-        ):
-            prog_urls = [
-                (int(v.get("height") or 0), v.get("url") or "")
-                for v in muxed_progressive
-            ]
-            prog_url = _pick_variant_by_height(prog_urls, prefer_height=prefer_height)
-            if not prog_url:
-                prog_url = muxed_progressive[0].get("url") or ""
-            if prog_url:
-                picked = next(
-                    (f for f in muxed_progressive if f.get("url") == prog_url),
-                    None,
+        #
+        # THE GATE IS NOW EVIDENCE, NOT A FLAG. The opt-in existed because
+        # "the progressive URL the chain returns carries no PO token and
+        # googlevideo answers 403 for some videos". That is exactly what a
+        # one-byte range request decides, so the decision moved to the proof:
+        # a progressive tier is taken when it SERVES, and the window-HLS path
+        # keeps the click when it does not. Unproven (timeout/DNS) counts as
+        # serving - the player is the last judge, and refusing on doubt would
+        # have turned a network blip into "this preview cannot work".
+        prog_urls = [
+            (int(v.get("height") or 0), v.get("url") or "")
+            for v in muxed_progressive
+        ]
+        prog_url = (
+            _pick_variant_by_height(prog_urls, prefer_height=prefer_height)
+            if prog_urls
+            else ""
+        ) or (muxed_progressive[0].get("url") if muxed_progressive else "") or ""
+        prog_serves = False
+        if prog_url:
+            from services.youtube_innertube import anon_answer_serves_bytes
+
+            prog_serves = anon_answer_serves_bytes(
+                {"formats": [{"url": prog_url, "acodec": "mp4a", "vcodec": "avc1"}]}
+            )
+            if not prog_serves:
+                logger.info(
+                    "progressive-first declined: the muxed URL was REFUSED - "
+                    "window-HLS keeps the click"
                 )
-                if picked and picked.get("http_headers"):
-                    headers = {**headers, **picked["http_headers"]}
-                return _yt_resolve("progressive", prog_url, muxed_progressive)
+        if prog_serves and prog_url:
+            picked = next(
+                (f for f in muxed_progressive if f.get("url") == prog_url),
+                None,
+            )
+            if picked and picked.get("http_headers"):
+                headers = {**headers, **picked["http_headers"]}
+            return _yt_resolve("progressive", prog_url, muxed_progressive)
 
         if muxed_with_height:
             for fmt in muxed_hls:

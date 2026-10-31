@@ -11,12 +11,20 @@ archive DB open and nothing listening. The healthy instance then hit
 `database is locked` on its first write, its health check failed, and it was
 restarted into the same wall - two `run.py` processes, one a zombie.
 
-`_start_listener_watchdog` closes that hole: three consecutive refused
-connections after a startup grace period means this process serves nothing, so
-it exits and lets the supervisor start a clean one.
+`_start_listener_watchdog` closes that hole: three consecutive missed probes
+after a startup grace period means this process serves nothing, so it exits and
+lets the supervisor start a clean one.
 
-No listener is simulated by binding an ephemeral port and closing it: the
-operating system will not hand that port to anyone else in the test window.
+**What "missed" means changed on 2026-10-23, and these tests changed with it.**
+The probe used to be a bare `socket.create_connection`, so a socket that accepts
+and never answers counted as healthy. That is exactly the state the dev API was
+in for hours: connect in 0.7 ms, zero bytes back, uvicorn logging nothing, main
+thread frozen in `connection_made -> get_local_addr -> getsockname`. The kernel
+completes the handshake from the listen backlog, so the watchdog could not fire
+while the owner's backend was dead. A bare listening socket is therefore no
+longer a valid "healthy" fixture - `_MiniHttpServer` answers like the real thing,
+and `test_a_listener_that_accepts_but_never_answers_is_a_strike` pins the state
+that used to be invisible.
 """
 from __future__ import annotations
 
@@ -35,11 +43,54 @@ def _dead_port() -> int:
     return port
 
 
-def _live_port() -> tuple[int, socket.socket]:
+def _listen_only_port() -> tuple[int, socket.socket]:
+    """Accepts from the kernel backlog and reads nothing - the deaf state."""
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
-    sock.listen(4)
+    sock.listen(8)
     return sock.getsockname()[1], sock
+
+
+class _MiniHttpServer:
+    """A listener that really answers HTTP, on an ephemeral port."""
+
+    def __init__(self) -> None:
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.sock.settimeout(0.05)
+        self.port = self.sock.getsockname()[1]
+        self._stop = threading.Event()
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                continue
+            with conn:
+                try:
+                    conn.settimeout(0.5)
+                    conn.recv(1024)
+                    conn.sendall(
+                        b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n"
+                        b"Connection: close\r\n\r\nok"
+                    )
+                except OSError:
+                    pass
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def _live_port() -> tuple[int, _MiniHttpServer]:
+    server = _MiniHttpServer()
+    return server.port, server
 
 
 def _fast_watchdog(monkeypatch) -> threading.Event:
@@ -55,6 +106,8 @@ def _fast_watchdog(monkeypatch) -> threading.Event:
     monkeypatch.setattr(run, "_WATCHDOG_GRACE_SEC", 0.0)
     monkeypatch.setattr(run, "_WATCHDOG_INTERVAL_SEC", 0.02)
     monkeypatch.setattr(run, "_WATCHDOG_STRIKES", 2)
+    # A deaf probe must not cost the real 2 s budget per strike inside a test.
+    monkeypatch.setattr(run, "_WATCHDOG_PROBE_TIMEOUT_SEC", 0.25)
     monkeypatch.setattr(run.os, "_exit", _exit)
     return exited
 
@@ -108,3 +161,36 @@ def test_the_kill_switch_is_honoured(monkeypatch):
     run._start_listener_watchdog("127.0.0.1", _dead_port())
 
     assert not exited.wait(0.5)
+
+
+def test_probe_accepts_a_listener_that_answers(monkeypatch):
+    monkeypatch.setattr(run, "_WATCHDOG_PROBE_TIMEOUT_SEC", 0.5)
+    port, server = _live_port()
+    try:
+        assert run._probe_listener("127.0.0.1", port) is True
+    finally:
+        server.close()
+
+
+def test_probe_rejects_a_listener_that_accepts_but_never_answers(monkeypatch):
+    """The 2026-10-23 hang, as a unit.
+
+    Measured on this box's dev API: a bare connect succeeded in 0.7 ms, the
+    request was written, ZERO bytes came back for 15 s, uvicorn logged no
+    request at all, and two py-spy dumps 3 s apart showed the main thread frozen
+    inside `connection_made -> get_local_addr -> getsockname`. A connect-only
+    probe called that process healthy for hours while every client timed out.
+    If the probe ever goes back to `socket.create_connection` alone, this test
+    fails - which is the point.
+    """
+    monkeypatch.setattr(run, "_WATCHDOG_PROBE_TIMEOUT_SEC", 0.25)
+    port, sock = _listen_only_port()
+    try:
+        assert run._probe_listener("127.0.0.1", port) is False
+    finally:
+        sock.close()
+
+
+def test_probe_rejects_a_port_nothing_listens_on(monkeypatch):
+    monkeypatch.setattr(run, "_WATCHDOG_PROBE_TIMEOUT_SEC", 0.25)
+    assert run._probe_listener("127.0.0.1", _dead_port()) is False

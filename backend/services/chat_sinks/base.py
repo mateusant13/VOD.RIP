@@ -59,10 +59,38 @@ class ChatSink(threading.Thread):
 
     def stop(self, timeout: float = 10.0) -> None:
         """Signal stop, interrupt the read loop, join, and flush leftovers."""
+        # PURE INSERTION 2026-10-27: never JOIN on the event-loop thread.
+        # Measured: live.py:_chat_sse_gen (finally) -> _ChatFanout.unsubscribe ->
+        # sink.stop() -> join(timeout=10) + flush() ran on MainThread - py-spy
+        # caught it idle in threading._wait_for_tstate_lock - and /api/health
+        # timed out for the duration, so live#2/vod arms returned NO-VERDICT.
+        # The shutdown itself is unchanged; only the thread that performs it moves.
+        if threading.current_thread() is threading.main_thread():
+            self._stop_evt.set()
+            self._interrupt()
+            threading.Thread(
+                target=self._stop_offloop,
+                args=(timeout,),
+                daemon=True,
+                name=self.name + "-stop",
+            ).start()
+            return
         self._stop_evt.set()
         self._interrupt()
         self.join(timeout=timeout)
         self.flush()
+
+    def _stop_offloop(self, timeout: float) -> None:
+        """PURE INSERTION 2026-10-27: the join+flush half of stop(), for callers
+        that must not block the event loop (see the guard in stop())."""
+        try:
+            self.join(timeout=timeout)
+        except Exception:
+            pass
+        try:
+            self.flush()
+        except Exception:
+            pass
 
     def stop_requested(self) -> bool:
         return self._stop_evt.is_set()

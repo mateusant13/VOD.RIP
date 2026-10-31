@@ -20,7 +20,23 @@ download_mgr = DownloadManager(max_workers=4)
 download_mgr.apply_settings(settings_mgr)
 
 # ── Preview manager ────────────────────────────────────────────────────
-from services.preview_service import _manager as preview_manager
+# Exported LAZILY (PEP 562) and never imported at module level here. The eager
+# import closed a cycle that killed any import of `services.preview.session`
+# done before `deps`: that module builds `_manager` at module scope, which
+# resolves `preview_root()` -> `data_dir()` -> `from deps import settings_mgr`
+# while `services.preview` is still mid-init, so the eager line asked a
+# half-built package for `_manager` and raised
+# `ImportError: cannot import name '_manager'`. Measured 2026-10-25 (cwd
+# backend/): `py -3.11 -c "import services.preview.session"` exited 1 with
+# exactly that traceback; after this change it exits 0 with rc=0 in ~1 s.
+# `from deps import preview_manager` keeps working — the import system falls
+# back to module `__getattr__` for a missing module attribute.
+def __getattr__(name: str):
+    if name == "preview_manager":
+        from services.preview_service import _manager as manager
+
+        return manager
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Import side-effect: register the download manager so shutdown_util
 # can cancel downloads without a circular import.

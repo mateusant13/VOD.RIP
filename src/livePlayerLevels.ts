@@ -113,6 +113,25 @@ export interface QualityPolicyLevel {
 }
 
 /**
+ * The owner's preview-size rule (2026-10-20): "o preview é sempre pequeno... pode
+ * ser 480p. DE QUALQUER FORMA, assim que o preview de verdade começar, deve ser
+ * 1080p" — the small docked player plays the ≤480p ladder and expanding it (or
+ * going fullscreen) lands SOURCE.
+ *
+ * Measured on the VIDEO area, not the panel: the docked chat panel adds its own
+ * width, and a 520px video next to a 320px chat must still count as small.
+ * A non-positive width means "not measured yet", which is NOT small — an
+ * unmeasured player must not be capped by accident.
+ */
+export const SMALL_PREVIEW_MAX_VIDEO_W = 720;
+
+export function isSmallPreview(videoWidth: number, isFullscreen: boolean): boolean {
+  if (isFullscreen) return false;
+  if (!(videoWidth > 0)) return false;
+  return videoWidth < SMALL_PREVIEW_MAX_VIDEO_W;
+}
+
+/**
  * Live quality policy — the FIXED level index for a popup, driven by how many
  * live players are open:
  *

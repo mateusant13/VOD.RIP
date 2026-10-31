@@ -29,6 +29,28 @@ __all__ = ["OPENER", "open_url"]
 SSL_CONTEXT = ssl.create_default_context()
 OPENER = urllib.request.build_opener(urllib.request.HTTPSHandler(context=SSL_CONTEXT))
 
+# Systemic closure, re-measured 2026-10-26: the same stall was caught again by
+# py-spy while /api/health was slow, this time in a site that never learned
+# about OPENER -
+#     asyncio_3 (active+gil): _load_windows_store_certs (ssl.py:588)
+#     -> load_default_certs -> create_default_context -> http.client:1437
+# - i.e. any remaining (or future) urllib.request.urlopen / HTTPSConnection
+# still builds a fresh context per call and re-enumerates the Windows store
+# with the GIL held. Redirecting the default factory makes every such call site
+# cheap without editing it, so the defect cannot come back through a new file.
+_REAL_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
+
+
+def _shared_default_context(*args, **kwargs):
+    # Honour an explicit cafile/capath/cadata request - only the no-argument
+    # default (the expensive one) is redirected to the process-wide context.
+    if args or kwargs:
+        return _REAL_CREATE_DEFAULT_CONTEXT(*args, **kwargs)
+    return SSL_CONTEXT
+
+
+ssl._create_default_https_context = _shared_default_context
+
 
 def open_url(req, timeout: float = 20.0):
     """urlopen through the shared opener - same signature, one SSL context."""

@@ -853,7 +853,7 @@ def test_a_named_fetch_phase_is_not_killed_by_the_decode_ceiling():
             # "fetching the head": alive, working, NO caption row can exist yet
             _reply(side, rid, {"event": "stage", "stage": "fetch",
                               "budget_s": 5.0, "elapsed_s": 0.01})
-            time.sleep(0.40)
+            time.sleep(0.45)
             _reply(side, rid, {"ok": True, "outcome": "ok", "rows": [],
                               "covered_sec": 30.0})
 
@@ -866,8 +866,12 @@ def test_a_named_fetch_phase_is_not_killed_by_the_decode_ceiling():
                        timeout=5.0, first_output_s=0.2)
     wall = time.monotonic() - t0
     assert out.get("ok") is True, out
-    assert wall > 0.40, ("answered at %.2fs - before the fetch finished, so the "
-                        "fetch was killed by the decode ceiling" % wall)
+    # The claim is that the request OUTLIVED the 0.2 s decode ceiling, not that
+    # it measured 0.40 s to the millisecond: a strict `> 0.40` against a 0.40 s
+    # sleep failed by 10 ms on a loaded box (measured 2026-10-31, 0.391 > 0.4),
+    # which is a property of the box, not of the phase budget.
+    assert wall > 0.30, ("answered at %.2fs - the decode ceiling cut the fetch "
+                        "short" % wall)
 
 
 def test_a_named_phase_still_cannot_outlive_the_total_ceiling():

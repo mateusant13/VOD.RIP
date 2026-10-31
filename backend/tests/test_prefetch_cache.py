@@ -124,15 +124,18 @@ def _channels(*twitch_slugs):
     ]
 
 
-def test_pass_selects_top5_and_evicts_stale(tmp_path, monkeypatch):
+def test_pass_selects_top8_and_evicts_stale(tmp_path, monkeypatch):
     monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
-    # 7 archived VODs for the channel; only the 5 newest may be prefetched.
-    rows = [{"video_id": f"10000{i}"} for i in range(1, 8)]  # 100001..100007
+    # 11 archived VODs for the channel; only the 8 newest may be prefetched.
+    # (Was 5 - the owner asked for the last 8 per channel, so the fixtures and
+    # the expectations moved with PREFETCH_PER_PLATFORM; the selection/eviction
+    # contract itself is unchanged.)
+    rows = [{"video_id": f"10000{i}"} for i in range(1, 12)]  # 100001..100011
     calls: list[str] = []
 
     def _fake_query(sql, params=()):
         # emulate the real SQL's `ORDER BY started_at DESC ... LIMIT ?` (rows are
-        # inserted oldest-first) — the pass must only ever see the top-5, newest
+        # inserted oldest-first) — the pass must only ever see the top-8, newest
         # first; anything older is the evictor's job
         limit = params[-1] if params else None
         newest = list(reversed(rows))
@@ -145,33 +148,79 @@ def test_pass_selects_top5_and_evicts_stale(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pc.archive_db, "query", _fake_query)
     monkeypatch.setattr(pc, "_prefetch_video", _fake_prefetch)
-    monkeypatch.setattr(pc, "PREFETCH_PER_PASS", 10)
+    monkeypatch.setattr(pc, "PREFETCH_PER_PASS", 20)
 
-    # Pre-existing stale dir for an OLD video that fell off the top-5, plus a
-    # 6th-place dir that must survive while in top-5.
+    # Pre-existing stale dir for an OLD video that fell off the top-8, plus the
+    # 8th-newest dir that must survive while it is still in the top-8.
     pc._video_dir("twitch", "100001").mkdir(parents=True)  # oldest
-    pc._video_dir("twitch", "100006").mkdir(parents=True)  # 6th-newest
+    pc._video_dir("twitch", "100004").mkdir(parents=True)  # 8th-newest
 
     stats = pc.run_prefetch_pass(_channels("xqc"))
-    assert stats["fetched"] == 5
+    assert stats["fetched"] == 8
     assert stats["evicted"] >= 1
-    assert calls == [f"10000{i}" for i in range(7, 2, -1)]  # top-5, newest-first
-    # oldest (100001) evicted, 6th (100006) kept
+    assert calls == [f"10000{i}" for i in range(11, 3, -1)]  # top-8, newest-first
+    # oldest (100001) evicted, 8th (100004) kept
     assert not (tmp_path / "prefetch/twitch/100001").exists()
-    assert (tmp_path / "prefetch/twitch/100006").exists()
+    assert (tmp_path / "prefetch/twitch/100004").exists()
 
-    # A NEWER VOD appears → the old 5th-place dir is dropped, new one fetched.
-    rows.append({"video_id": "100008"})  # rows ascend oldest→newest
+    # A NEWER VOD appears → the old 8th-place dir is dropped, new one fetched.
+    rows.append({"video_id": "100012"})  # rows ascend oldest→newest
     calls.clear()
     stats = pc.run_prefetch_pass(_channels("xqc"))
-    assert "100008" in calls
+    assert "100012" in calls
     assert stats["evicted"] >= 1
-    # The old 5th-place (100003) fell off the top-5 and its prefetch is dropped;
-    # 100007 is still top-5 and must survive.
-    assert not (tmp_path / "prefetch/twitch/100003").exists(), (
-        "out-of-top-5 prefetch must be dropped when a newer VOD appears"
+    # The old 8th-place (100004) fell off the top-8 and its prefetch is dropped;
+    # 100005 is still top-8 and must survive.
+    assert not (tmp_path / "prefetch/twitch/100004").exists(), (
+        "out-of-top-8 prefetch must be dropped when a newer VOD appears"
     )
-    assert (tmp_path / "prefetch/twitch/100007").exists()
+    assert (tmp_path / "prefetch/twitch/100005").exists()
+
+
+def test_recent_video_rows_excludes_every_synthetic_live_id(monkeypatch):
+    """Live-watchdog ids must never reach the selection.
+
+    They are the NEWEST rows for a channel that is live, so they took the top-8
+    slots and every attempt built `https://www.twitch.tv/videos/twitch-live-...`,
+    which yt-dlp rejects (`videos does not exist`). Measured 2026-10-22: Twitch
+    prefetch was 0 bytes with 33 Twitch channels saved. `channels.py:114` already
+    filters all three prefixes; this module filtered only the YouTube one.
+    """
+    seen = {}
+
+    def _fake_query(sql, params=()):
+        seen["sql"] = sql
+        return []
+
+    monkeypatch.setattr(pc.archive_db, "query", _fake_query)
+    pc._recent_video_rows("twitch", {"twitchSlug": "surtepi"})
+
+    sql = " ".join(seen["sql"].split())
+    for prefix in ("twitch-live-%", "kick-live-%", "youtube-live-%"):
+        assert prefix in sql, f"{prefix} must be excluded from the prefetch selection"
+
+
+def test_disabled_platform_does_not_wipe_its_healthy_cache(tmp_path, monkeypatch):
+    """A platform switched OFF must not lose its cache.
+
+    Measured 2026-10-22: with `channel_twitch_enabled=false` the pass's keep-set
+    for Twitch was empty, `_evict_platform` deleted every directory, and disk
+    went from 400+ MB (2026-10-14) to 0.0 MB. Turning the platform back on then
+    re-warmed from nothing — the exact opposite of "instant play".
+    """
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(pc.archive_db, "query", lambda sql, params=(): [{"video_id": "100009"}])
+    monkeypatch.setattr(pc, "_prefetch_video", lambda platform, video_id, channel: True)
+    monkeypatch.setattr(pc, "_platform_enabled", lambda channel, platform: platform != "twitch")
+
+    kept = pc._video_dir("twitch", "kept-while-disabled")
+    kept.mkdir(parents=True)
+    (kept / "manifest.json").write_text('{"channel": "xqc", "fetched_at": 1.0}', encoding="utf-8")
+
+    stats = pc.run_prefetch_pass(_channels("xqc"))
+
+    assert kept.exists(), "a disabled platform's cache must survive the pass"
+    assert stats["evicted"] == 0
 
 
 def test_pass_keeps_top5_of_every_saved_channel(tmp_path, monkeypatch):
@@ -482,3 +531,153 @@ def test_proxy_playlist_falls_through_for_unknown_url(tmp_path, monkeypatch):
         assert calls["n"] == 1, "unknown playlist must fall through to upstream"
     finally:
         _session_mod._open_upstream_stream = original
+
+
+# ---------------------------------------------------------------------------
+# Why a click was NOT served from prefetch (the other half of the hit line)
+# ---------------------------------------------------------------------------
+
+def _miss_lines(caplog):
+    return [r.getMessage() for r in caplog.records if "prefetch not used" in r.getMessage()]
+
+
+def test_segment_miss_is_explained_once_naming_the_reason(tmp_path, monkeypatch, caplog):
+    """A 0-hit session must say WHY, once per (session, kind).
+
+    Measured 2026-10-22: a real click on a prefetched Twitch VOD produced zero
+    hit lines, and the log could not distinguish "this session has no video id"
+    from "never prefetched" from "the requested URL is not one of the stored
+    ones". Those need different fixes, so the miss half has to be visible.
+    """
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    caplog.set_level("INFO", logger=pc.logger.name)
+    s = _session(sid="pfx-miss-nocov", vod_url="https://www.twitch.tv/videos/777")
+
+    # nothing was ever prefetched for this video
+    assert pc.lookup_prefetched_segment(s, "https://cdn.example.com/vod/720p30/0.ts") is None
+    assert pc.lookup_prefetched_segment(s, "https://cdn.example.com/vod/720p30/1.ts") is None
+    lines = _miss_lines(caplog)
+    assert len(lines) == 1, f"expected one explanation, got {lines!r}"
+    assert "reason=video-not-prefetched" in lines[0]
+    assert "session=pfx-miss-nocov" in lines[0]
+    # the log never carries a query string (signed URLs)
+    assert "?" not in lines[0].split("vod=")[1].split(" ")[0]
+
+
+def test_segment_miss_reports_url_not_stored_with_coverage_count(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    caplog.set_level("INFO", logger=pc.logger.name)
+    seg_url = "https://cdn.example.com/vod/720p30/0.ts"
+    pc._video_dir("twitch", "1234567890").mkdir(parents=True)
+    pc._segment_path("twitch", "1234567890", seg_url).write_bytes(b"SEG")
+
+    s = _session(sid="pfx-miss-url", vod_url="https://www.twitch.tv/videos/1234567890")
+    # A segment the prefix does hold is a hit, not a miss.
+    assert pc.lookup_prefetched_segment(s, seg_url) == b"SEG"
+    assert _miss_lines(caplog) == []
+    # A later segment of the same VOD is a legitimate miss PAST the prefix.
+    assert pc.lookup_prefetched_segment(s, "https://cdn.example.com/vod/720p30/57.ts") is None
+    lines = _miss_lines(caplog)
+    assert len(lines) == 1
+    assert "reason=url-not-stored" in lines[0]
+    assert "stored_segments=1" in lines[0]
+
+
+def test_miss_without_a_video_id_is_reported_for_vod_sessions_only(tmp_path, monkeypatch, caplog):
+    """Live/clip sessions have no video id by design - only a VOD session that
+    cannot be keyed is worth a line."""
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    caplog.set_level("INFO", logger=pc.logger.name)
+
+    live = _session(sid="pfx-miss-live", vod_url="", platform="Twitch")
+    assert pc.lookup_prefetched_segment(live, "https://cdn.example.com/live/0.ts") is None
+    assert _miss_lines(caplog) == []
+
+    clip = _session(sid="pfx-miss-clip", vod_url="https://www.twitch.tv/cellbit/clip/Abc", platform="Twitch")
+    assert pc.lookup_prefetched_segment(clip, "https://cdn.example.com/clip/0.ts") is None
+    lines = _miss_lines(caplog)
+    assert len(lines) == 1
+    assert "reason=no-video-id" in lines[0]
+    assert "session=pfx-miss-clip" in lines[0]
+
+
+def test_playlist_miss_reports_the_completion_gate(tmp_path, monkeypatch, caplog):
+    """A growing VOD's playlist is stored-but-never-served; say so instead of
+    silently missing."""
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    caplog.set_level("INFO", logger=pc.logger.name)
+    growing = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:10.0,\n0.ts\n"
+    pc._write_playlist("twitch", "1234567890", _PL_URL, growing)
+
+    s = _session(sid="pfx-miss-growing", vod_url="https://www.twitch.tv/videos/1234567890")
+    assert pc.lookup_prefetched_playlist(s, _PL_URL) is None
+    lines = _miss_lines(caplog)
+    assert len(lines) == 1
+    assert "kind=playlist" in lines[0]
+    assert "reason=not-complete" in lines[0]
+
+
+def test_prefetch_stores_the_ladder_the_preview_pins_not_a_repick(tmp_path, monkeypatch):
+    """The fetch leg must store the variant the CLICK will request.
+
+    Measured 2026-10-22 on a real Twitch VOD: the prefetch held
+    `.../<hash>/chunked/0.ts` while every preview session asked for
+    `.../<hash>/720p60/0.ts`, so the cache never served a click and logged
+    `prefetch not used: reason=url-not-stored` with `stored_segments=1`.
+
+    Root cause: the throwaway fetch session was built with NO variant_entries, so
+    `_resolve_preview_entry` re-parsed the master and picked a different rung than
+    the resolver's ladder the preview session receives. This test pins the ladder
+    through: with variant_entries supplied, the fetch must go straight to the
+    pinned media playlist and store ITS segments.
+    """
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    base = "https://cdn.example.com/vod/ABCDEF_cellbit_1_2"
+    master = f"{base}/chunked/index-dvr.m3u8"
+    pinned = f"{base}/720p60/index-dvr.m3u8"
+    # The master lists BOTH ladders - the re-pick lands on `chunked`, the ladder
+    # the resolver hands the preview session is `720p60`.
+    master_text = (
+        "#EXTM3U\n"
+        f'#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720\n{base}/chunked/index-dvr.m3u8\n'
+        f'#EXT-X-STREAM-INF:BANDWIDTH=2,RESOLUTION=1280x720\n{base}/720p60/index-dvr.m3u8\n'
+    )
+    pinned_text = (
+        "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:10\n"
+        "#EXTINF:10.000,\n0.ts\n#EXTINF:10.000,\n1.ts\n#EXT-X-ENDLIST\n"
+    )
+    fetched: list[str] = []
+
+    def _fake_get(session, url, range_header=None, **_kw):
+        fetched.append(url)
+        if url == master:
+            return master_text.encode(), "application/vnd.apple.mpegurl", {}, 200
+        if url == pinned:
+            return pinned_text.encode(), "application/vnd.apple.mpegurl", {}, 200
+        if url.endswith(".ts"):
+            return b"PINNED-SEG", "video/mp2t", {}, 200
+        raise RuntimeError(f"unexpected fetch {url}")
+
+    monkeypatch.setattr(pc, "_http_get_bytes", _fake_get)
+    monkeypatch.setattr(
+        pc,
+        "resolve_stream_info",
+        lambda url, prefer_height=720: (
+            master,
+            {},
+            "twitch",
+            [{"height": 720, "url": pinned}, {"height": 1080, "url": f"{base}/1080p60/index-dvr.m3u8"}],
+            "hls",
+            None,
+        ),
+    )
+
+    ok = pc._prefetch_video("twitch", "2890115366", {"id": "c1"})
+    assert ok is True
+    assert fetched[0] == pinned, f"fetch leg must start at the pinned ladder, not {fetched[0]}"
+    assert master not in fetched
+    # The bytes the browser will ask for are now on disk.
+    assert pc._segment_path("twitch", "2890115366", f"{base}/720p60/0.ts").is_file()
+    assert pc._playlist_path("twitch", "2890115366", pinned).is_file()
+    # And nothing was stored under the ladder the preview never requests.
+    assert not pc._segment_path("twitch", "2890115366", f"{base}/chunked/0.ts").is_file()
