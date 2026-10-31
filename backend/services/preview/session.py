@@ -2682,6 +2682,26 @@ def _refresh_youtube_preview_urls(
         )
         if muxed:
             prog_url, prog_formats, prog_info = muxed
+            # PROVE IT BEFORE SWITCHING. This fallback exists to rescue a dead
+            # mux, and the URL it would switch to is the SAME unsigned itag-18
+            # one the resolve may have just refused (googlevideo answers 403
+            # without a solved `n`). Measured 2026-10-31: sessions were switched
+            # to a progressive URL that then refused bytes, so the click went
+            # from "slow but playing" to NO MEDIA. A refused tier keeps the
+            # window path, whose ffmpeg retries are what actually survives.
+            from services.youtube_innertube import anon_answer_serves_bytes
+
+            if prog_url and not anon_answer_serves_bytes(
+                {"formats": [{"url": prog_url, "acodec": "mp4a", "vcodec": "avc1"}]}
+            ):
+                logger.info(
+                    "window hls fallback declined: the progressive URL was REFUSED "
+                    "session=%s",
+                    session.session_id[:8],
+                )
+                muxed = None
+        if muxed:
+            prog_url, prog_formats, prog_info = muxed
             _apply_muxed_progressive_session(
                 session,
                 prog_url,
@@ -4271,6 +4291,47 @@ def _youtube_muxed_progressive_for_long_explore(
         logger.debug("long explore muxed re-extract: %s", exc)
         return None
     return _pick_from_info(info)
+def _warm_upstream_connection(session: PreviewSession) -> None:
+    """Open and discard a 1 KB range against the session's entry URL.
+
+    Measured 2026-10-31 on a real progressive preview (card, this box): the
+    FIRST range request cost 3 058 ms and the next 64 KB cost 99 ms. The cost is
+    the connection (DNS + QUIC/TLS + first-byte), not the payload, and it lands
+    squarely inside the click's 3 s budget. Running it in the background the
+    moment the session knows its URL moves it off the critical path - the
+    player's own first read then finds the path already established.
+    """
+    url = getattr(session, "entry_url", "") or ""
+    if not url or not url.startswith("http"):
+        return
+    try:
+        resp = _open_upstream_stream(session, url, "bytes=0-1023")
+        try:
+            resp.read(1024)
+        finally:
+            resp.close()
+    except Exception as exc:  # noqa: BLE001 - a warm must never fail a preview
+        logger.debug("upstream connection warm failed session=%s: %s",
+                     session.session_id[:8], exc)
+
+
+def _kick_upstream_connection_warm(session: PreviewSession) -> None:
+    """Fire `_warm_upstream_connection` off the request thread, once per session."""
+    if getattr(session, "_upstream_warmed", False):
+        return
+    session._upstream_warmed = True
+
+    def _run() -> None:
+        _warm_upstream_connection(session)
+
+    try:
+        from deps import WARM_EXECUTOR
+
+        WARM_EXECUTOR.submit(_run)
+    except Exception:  # noqa: BLE001 - degrade to a plain thread, never to a stall
+        threading.Thread(target=_run, name="preview-upstream-warm", daemon=True).start()
+
+
 def _apply_muxed_progressive_session(
     session: PreviewSession,
     prog_url: str,
@@ -4315,6 +4376,7 @@ def _apply_muxed_progressive_session(
     _clear_preview_url_caches(session)
     session.mux_status = "ready"
     session.mux_error = None
+    _kick_upstream_connection_warm(session)
 def _url_looks_like_master(url: str) -> bool:
     lower = url.lower()
     return "master" in lower or "multivariant" in lower

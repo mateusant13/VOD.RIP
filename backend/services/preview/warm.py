@@ -179,7 +179,26 @@ def _try_adopt_preflight_mux(session: PreviewSession) -> bool:
     height = int(session.prefer_height or 360)
     src = _preflight_mux_dir(vid, height)
     if not _preflight_seg0_ready(src):
-        return False
+        # JOIN the paste-warm's mux instead of paying a second one. The card is
+        # pasted and clicked inside a second, so the warm's preflight mux is
+        # still RUNNING when the click lands - and the click used to start its
+        # own, doubling the work and the wait. Bounded so a slow mux cannot hold
+        # the click past its budget; on timeout the normal path proceeds.
+        # 2.0 s: the paste warm starts the preflight mux ~1 s before the click,
+        # so a healthy mux lands inside this window and the click copies its
+        # output instead of remuxing. Past it the click muxes itself - waiting
+        # longer than the budget it is trying to protect is not a trade.
+        _PREFLIGHT_JOIN_WAIT = 2.0
+        with _PREFLIGHT_MUX_LOCK:
+            pending = _PREFLIGHT_MUX_INFLIGHT.get(f"{vid}:{height}")
+        if pending is not None:
+            joined = pending.wait(timeout=_PREFLIGHT_JOIN_WAIT)
+            logger.info(
+                "preflight mux join vid=%s h=%d completed=%s ready=%s",
+                vid[:11], height, joined, _preflight_seg0_ready(src),
+            )
+        if not _preflight_seg0_ready(src):
+            return False
     dst = _window_hls_dir(session)
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("seg_000.m4s", "seg_000.ts", "init.mp4", "window.m3u8", "_v.mp4", "_a.m4a"):
@@ -192,7 +211,9 @@ def _try_adopt_preflight_mux(session: PreviewSession) -> bool:
         if seg.name in ("seg_000.m4s", "seg_000.ts"):
             continue
         shutil.copy2(seg, dst / seg.name)
-    return _window_hls_seg0_ready(session)
+    adopted = _window_hls_seg0_ready(session)
+    logger.info("preflight mux adopted vid=%s h=%d ok=%s", vid[:11], height, adopted)
+    return adopted
 def kickoff_youtube_preflight_mux(
     url: str,
     prefer_height: int = 360,

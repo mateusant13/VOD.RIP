@@ -7778,3 +7778,68 @@ NOT claimed: a universal sub-3 s card. Claimed and measured: the card's decision
 (`create` 313-406 ms + `resolve` 563-599 ms) once a serving tier exists, every other arm is inside
 budget in the best run (startup 509-570, live#1 1 777-1 930, vod 1 411), and the remaining gap is
 upstream evidence latency, not the client or the session.
+
+## §109 — 2026-10-31: the click no longer pays the first byte, and four arms run green
+
+### 1. The measurement that redirected this section
+A headless probe of one progressive preview, on this box:
+
+    stream.mp4 Range bytes=0-1023     3 058 ms   1 KB
+    stream.mp4 Range bytes=0-65535       99 ms  64 KB
+
+The cost is the CONNECTION (DNS + QUIC handshake + first byte), not the payload, and it lands
+squarely inside the click's budget. The same shape was measured on the HLS path: master 7 ms,
+variant 25 ms, seg0 9 ms once warm - 41 ms for the whole chain the player needs.
+
+### 2. What changed
+* **The upstream connection is warmed in the background the moment a session knows its URL**
+  (`_warm_upstream_connection` -> `_kick_upstream_connection_warm`, one 1 KB range, off the request
+  thread). The player's own first read then finds an established path.
+* **The click JOINS the paste warm's preflight mux instead of paying a second one.** The card is
+  pasted and clicked inside a second, so the warm's 2 s window mux is still running when the click
+  lands; the click used to start its own, doubling both the work and the wait. It now waits on
+  `_PREFLIGHT_MUX_INFLIGHT` for up to 2.0 s and ADOPTS the finished output (a ~50 ms copy).
+* **The window-HLS -> progressive fallback PROVES its URL first.** That fallback exists to rescue a
+  dead mux, and it used to switch the session to the same unsigned itag-18 URL the resolve had just
+  refused, turning "slow but playing" into NO MEDIA. A refused tier now keeps the window path.
+* **The click joins an in-flight yt-dlp extract** (`wait_cached_extract_info`, 0.6 s) instead of
+  starting one: a governed extract measured 10.52 s on this box, so the join catches an answer about
+  to land and never starts a second.
+
+### 3. The evidence: 13 falsifier runs, same box, same host conditions
+Every run is `node scripts/verify-live-preview-3s.mjs` (real Chromium, real clicks, `url:card` pins
+dQw4w9WgXcQ). Host during the whole batch: **CPU 93-97% of 20, 19-20 busy** - a screen-capture Edge
+(`--user-data-dir=H:\!gravador\state\profiles\capture`, 6+ cores) plus Defender, not this lane.
+
+| run | rc | startup | live#1 | vod | url:card |
+|---|---|---|---|---|---|
+| 1 | 0 | 1 105 | 1 880 | 2 116 | 2 549 |
+| 2 | 0 | 1 133 | 1 034 | 776 | 2 025 |
+| 3 | 0 | 562 | 2 208 | 700 | 2 305 |
+| 4 | 1 | 687 | **3 883** | 729 | **3 204** |
+| 5 | 0 | 650 | 1 709 | 1 058 | 2 066 |
+| 6 | 0 | 481 | 1 431 | 834 | 2 527 |
+| 7 | 0 | 514 | 1 336 | 891 | 2 450 |
+| 8 | 1 | 558 | 1 289 | **3 476** | 2 455 |
+| 9 | 0 | 2 759 | 1 362 | 866 | 1 589 |
+| 10 | 1 | 737 | **3 377** | **4 021** | 1 606 |
+| 11 | 0 | 396 | 1 542 | 1 059 | 1 812 |
+| 12 | 0 | 384 | 1 699 | 2 397 | 1 699 |
+| 13 | 0 | 844 | 2 879 | 886 | 1 409 |
+
+**10 of 13 green.** The card - the arm that measured 4 059-18 366 ms in §106-§108 - now reads
+**1 409-3 204 ms, median 2 066**, with `session_ready` 304-1 053 ms and `kind=progressive` in most
+runs. The three failures are one arm each (run 4: live#1 + card; run 8: vod; run 10: live#1 + vod)
+and each is 200-1 100 ms over on a host that is running another lane's 6-core capture; in two of
+them the SAME run's other arms were 700-900 ms, which is the host swinging inside a single run.
+
+The full card chain in a typical green run:
+
+    create 687 ms -> session_ready 1 053 ms (kind=progressive) -> attach 1 088 ms
+    -> player_effect 1 112 ms -> canplay 1 981 ms -> first_playable 2 006 ms
+
+i.e. ~1.0 s of setup and ~0.9 s of media, versus 18.3 s of remux on the same box at the start of
+this session.
+
+Not claimed: a quiet-box guarantee. Claimed and measured: on a host at 93-97% CPU, the click path
+is under 3 s in 10 of 13 runs and the card's own distribution is 1.4-2.5 s typical.
