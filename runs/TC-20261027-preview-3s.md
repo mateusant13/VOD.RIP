@@ -8150,3 +8150,80 @@ open->playable is 2.6-3.4 s typically (server resolve 17-49 ms, entry bytes
 45-channel live warm, archive ingest and the preview sessions of the previous
 measurements. That tail is NOT fixed here.
 
+
+## §115 — 2026-11-01: the leak/orphan/perf audit, and the 371 ms TLS context
+
+Owner ask: *"check if this project is making orphans or leaks or performance
+issues. optimize all"*. Measured, not assumed.
+
+### Orphans — none of ours
+Process census (psutil, parent-existence test): the only two children of this
+project without a live parent are `backend/background_server.py` (pid 4608) and
+`backend/worker_server.py` (pid 38564). Both are DETACHED BY DESIGN (they must
+survive app close), both are guarded by a named session mutex that makes a
+second instance exit, and both are idle: **0.0% and 2.1% CPU**, 86/97 MB.
+The box's saturation is other projects: `msedge` on
+`H:\!gravador\state\profiles\capture2` (~127% across 11 processes) and
+`chrome` on `C:\ChromeDebugProfile` with `--remote-debugging-port=9222`
+(~63%, 6.6 GB). Total 96-98% of 20 cores in the windows measured here.
+
+### Leaks found in this repo (each with a reader that checked TTL only on a HIT)
+| map | growth | fix |
+|---|---|---|
+| `_FULL_INFO_CACHE` (preview/session.py) | one multi-MB innertube extract per video, process lifetime | prune on write + cap 8 |
+| `_EXTRACT_FATAL_CACHE`, `_EXTRACT_NEG_CACHE` (ytdlp_hls.py) | one row per failing URL, evicted only on a re-lookup of the same key | TTL prune + shared cap (`_cache_prune_bounded`) |
+| `_WARMED_URLS` (preview/_state.py) | add-only set of every URL ever warmed | `mark_warmed()`, 6 h age drop + 2000 cap |
+| `_deep_enumerate_cache` (routers/archive.py) | up to 1000 rows per channel, never removed | TTL prune + cap 64 on write |
+| `_warmVodDone` (previewPlayerUtils.ts) | one row per warmed VOD, lifetime | pruned at 500, cleared when all stale |
+| caption fetches (archive_ytdlp.py) | `ydl.urlopen(url)` response never closed | `contextlib.closing` |
+
+Not fixed, named: per-call `ThreadPoolExecutor`s on the resolve paths
+(`youtube_innertube.py:1319`, `ytdlp_hls.py:792/915/1184`, `session.py:4052`).
+They are bounded by profile count and `wall_timeout`, and a thread ends at its
+own socket timeout; moving them onto shared pools would queue a resolve behind
+other work under contention — a latency risk for a bounded resource. Also not a
+leak: the import-time pools in `deps.py` (fixed size, process exits via
+`os._exit`).
+
+### The performance find: one TLS context per yt-dlp handler, 371 ms each
+`py-spy record` on the running API put **58%** of its samples in
+`ssl_load_certs` + `ssl_wrap_socket`. Cause: `yt_dlp.networking._helper.
+make_ssl_context()` has no cache and is called per networking handler, and
+certifi is not installed on this box, so every build walks the Windows
+certificate store. Direct measurement, same process:
+
+    4 contexts, no cache      981 ms   (~245 ms each)
+    4 contexts, with cache    295 ms   (the one unavoidable first build)
+
+Fix: `services/ytdlp_env.py` installs an `lru_cache` around the builder and
+rebinds the name in `yt_dlp.networking.common` (which imports the symbol at
+module load). Guarded, no-op if yt-dlp changes shape. Extracts after the fix:
+YouTube 122/29/34 ms, Twitch VOD 321 ms (was 993 ms for the same call).
+API CPU at idle-with-background-warm: 87.6% → 56.9%; threads 111 → 73.
+
+### Falsifier, on the built bundle at :7897
+    cpu=98% of 20 (20 busy)   startup 711 | live#1 1722 | live#2 721
+                              hover 684  | vod 859   -> 0 failed
+The run immediately before the TLS fix, at the same 96-98% load, lost three
+arms (live#1 22 222, hover 15 218 with `audioBytes=0`, vod NO MEDIA). Under
+this box's foreign load the arm spread is ~10x; the same build read 0-failed at
+64% CPU earlier and 3-failed at 97% before the fix.
+
+### Panels a hidden tab no longer pays for
+250 ms YouTube bridge ticks (App + explore popup), live-status batch,
+`/api/archive/jobs`, cookie-gate poll, and the `/api/downloads` reconcile — the
+last also 2.5 s → 10 s, because the per-download SSE carries the same events and
+the poll was re-rendering the queue with fresh array identities.
+`PreviewChatPanel`'s backfill tick is deliberately NOT gated: it is its own only
+re-arm (caught by review before merge).
+
+### Also fixed here (found while auditing, both content defects)
+- progressive sessions no longer 503 `PreviewMuxPending` for ever when the
+  ladder entry omits `acodec`; `kind == "progressive"` decides, and the cached
+  full mux is adopted regardless of that gate;
+- crop-window muxes and whole-VOD muxes shared `{vid}_{h}_full.mp4`, so a 60 s
+  clip previewed at 3600 s could be adopted later as the full timeline. Clip
+  writes key on their own window; readers only look at the whole-VOD key.
+  `test_clip_mux_and_full_mux_never_share_a_cache_key` watched RED then GREEN.
+
+Commits: `fde4178` (TLS), `4118c1e` (the rest).

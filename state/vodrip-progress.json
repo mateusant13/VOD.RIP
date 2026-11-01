@@ -2,10 +2,10 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 114,
-  "commit": "b8be1d6",
-  "verdict": "§114. A YouTube card no longer stalls on a playlist served as an MP4: the auth extract's HLS formats carry no `protocol`, so `_deduped_progressive_variants` admitted an m3u8 into the progressive pool and the player read 2896 bytes of `application/vnd.apple.mpegurl` as media (1 KB twice, then never a frame - card arm 10 988 ms / NO MEDIA on the owner's own instance). The pool now rejects by URL shape. §113's audio proof (1-byte range, 180 s cache) and the auth upgrade survive an independent review: the upgrade reuses the audio fallback's full extract instead of extracting twice, the fallback extract is tagged source=\"user\" (it was `auto`, i.e. `wait_until_idle(10 s)` INSIDE the click), a fast answer with no audio URL returns early, the audio cache prunes on write, and the gate's pin fallback now FAILS when the pinned channel is live but unlisted.",
-  "claimed_at": "2026-10-28T16:46:31+00:00",
+  "section": 115,
+  "commit": "4118c1e",
+  "verdict": "§115. Owner ask: orphans/leaks/performance. Orphans: none of ours (the two detached daemons are singleton-mutexed, idle at 0.0%/2.1% CPU; the 96-98% CPU belongs to gravador/edge and C:\\ChromeDebugProfile). Leaks fixed: _FULL_INFO_CACHE (multi-MB extract per video, lifetime), _EXTRACT_FATAL/NEG caches (one row per failing URL, evicted only on re-lookup), _WARMED_URLS (add-only set -> dict + 6h age + 2000 cap), _deep_enumerate_cache (1000 rows/channel, never removed), two unclosed caption-fetch responses, _warmVodDone, synchronous localStorage warm-cache write (now one trailing write per burst). Performance: py-spy put 58% of API samples in ssl_load_certs+ssl_wrap_socket because yt-dlp builds an SSLContext per networking handler with no cache - measured 981 ms for 4 contexts vs 295 ms with an lru_cache (ytdlp_env.py, rebinds the name in yt_dlp.networking.common too). Extracts after: YouTube 122/29/34 ms, Twitch VOD 321 ms (was 993). API CPU 87.6% -> 56.9%, threads 111 -> 73. Hidden-tab polls gated (250 ms bridge ticks, live-status, archive jobs, cookie gate, downloads reconcile 2.5s -> 10s); PreviewChatPanel NOT gated because it is its own only re-arm. Two content defects also fixed: progressive sessions no longer 503 PreviewMuxPending for ever on an acodec-less ladder entry, and crop-window muxes no longer share the whole-VOD cache key (60 s clip adopted as full timeline). Falsifier at :7897, cpu=98% (20/20 busy): 0 failed - startup 711, live#1 1722, live#2 721, hover 684, vod 859 ms; the run before the TLS fix at the same load lost 3 arms.",
+  "claimed_at": "2026-11-01T04:05:00+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
   "verification": {
@@ -72,7 +72,9 @@
     "card_probes_§114": "2044 / 2623 / 2119 / 2249 ms (element-level, real Chromium, 4 consecutive)",
     "backend_after_§114": "pytest test_youtube_preview_mux + test_preview_selection_law 10 passed; test_cache_dir_router 12 passed",
     "frontend_after_§114": "vitest 1344/1344 (91 files); LivePlayerPopup 77 passed with the 3-attempt budget",
-    "bend_gate_after_§114": "tools/bend_verify.sh rc=0 (14 laws, 2 controls, pinned inventory, tamper A+B); tools/bend_proof_ledger.py rc=0"
+    "bend_gate_after_§114": "tools/bend_verify.sh rc=0 (14 laws, 2 controls, pinned inventory, tamper A+B); tools/bend_proof_ledger.py rc=0",
+    "leak_audit_20261101": "orphan census (2 detached daemons, idle, singleton-mutexed); preview/archive/ytdlp slices 74 passed; tsc --noEmit clean; vitest 3 files 56 passed; falsifier cpu=98% 0 failed (startup 711 / live 1722,721 / hover 684 / vod 859)",
+    "tls_context_cache": "4 make_ssl_context calls: 981 ms before, 295 ms after (one unavoidable first build); extracts 122/29/34/321 ms after restart; API CPU 87.6% -> 56.9%, threads 111 -> 73"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
@@ -89,7 +91,7 @@
     "the card arm is 2.0-3.0 s steady on this box but lost twice inside the first minute after a restart, with the 45-channel boot warm burst draining (17 537 ms once; one create that never answered inside the arm window) - recorded, not fixed"
   ],
   "gate": "node scripts/verify-live-preview-3s.mjs - cold 8/8 (worst 2 438 ms), warm 12/12 (worst 2 697 ms); pytest backend/tests/test_instant_preview.py + test_json_gzip_media_bypass.py + test_master_open_rung.py green",
-  "updated": "2026-10-31T23:20:00Z",
+  "updated": "2026-11-01T04:05:00Z",
   "bend": {
     "laws": 14,
     "controls": 2,
