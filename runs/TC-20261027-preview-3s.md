@@ -8232,3 +8232,83 @@ raises on a duck-typed response that has no `close()`, and the fetch wrapper
 read that AttributeError as a failed fetch).
 
 Full frontend suite after the change: 1344/1344 in 91 files.
+
+## §116 — YouTube's HLS-for-VOD agreed anonymously (2026-11-01)
+
+### The defect, restated in one line
+A YouTube video whose muxed progressive URL YouTube refuses to sign (403) forced a
+local window-HLS ffmpeg mux, measured at **24 969 ms to seg0**. The same video has
+an HLS master one request away: `streamingData.hlsManifestUrl`.
+
+### The measurement that decided it
+Per-profile anonymous player request, same video (`dQw4w9WgXcQ`), this box:
+
+| client | answer | hlsManifestUrl |
+|---|---|---|
+| VISIONOS | ok 1 389 ms | **True** |
+| IOS | ok 2 733 ms | **True** |
+| ANDROID | ok 3 557 ms | False |
+| ANDROID_VR | ok 3 305 ms | False |
+
+The master then served **34 848 B in 537 ms** and its first variant playlist
+**49 060 B in 729 ms**, anonymously — no PO token, no n-signature, no cookies —
+and the segments are real media (`head=b'\x00\x00\x05,moof'`). 17 variants to
+2160p.
+
+### What landed
+- `_ANON_HLS_ORDER = ("VISIONOS", "IOS")`, `_info_carries_hls_master`,
+  `innertube_extract_anon_preview` (youtube_innertube.py).
+- Wired into `_extract_youtube_preview_info` ahead of the anonymous 360p probe.
+- The two HLS clients are **raced**, not walked: the walk paid VISIONOS's latency
+  on top of IOS's — the same call measured 8 890 ms cold / 2 526 ms warm with the
+  walk, 1 846 ms for an HLS win with the race.
+
+### Two changes measured and reverted rather than shipped
+1. **A structural DASH-only upgrade inside `innertube_extract_info`.** Rejected:
+   the session layer already upgrades to the auth answer's HLS ladder when — and
+   only when — the fast answer's progressive tier is *proven* refused
+   (`session.py`, "youtube auth upgrade"). The structural version fired on a
+   *guess* and paid a player round trip (~1.3–6 s) for the guess.
+2. **`require_hls=True` on the race.** Rejected: when YouTube answers no HLS at
+   all, the race then waits its whole wall timeout. Measured: four videos in a
+   row returned the 360p fallback only after the full window, i.e. the guarantee
+   bought latency instead of buying a playlist.
+
+### Not claimed
+- The tier's wall clock is **load-dependent**: 1 846 … 10 035 ms observed while
+  this box ran under `system pressure: stutter_ms=179` with the transcription
+  worker starting. The click path bounds its own wait with
+  `_ANON_PROBE_HEAD_START_SEC`.
+- YouTube does not always answer the HLS clients; three consecutive calls in one
+  window returned `formats=1` instead of the 17-variant ladder.
+
+### Also landed in this section
+- **POT zombie reaper** (`youtube_pot_service.py`): a bgutil server that has
+  minted a few hundred tokens wedges such that `/ping` still answers but every
+  mint hangs; the process then owns the port and can never be replaced
+  (EADDRINUSE). Measured: the server started 04:06 was hung by 04:26, and every
+  DASH-only preview after that ran the 24 969 ms mux path. A streak of three
+  consecutive mint failures now reaps the server via the psutil argv match
+  (`build/main.js --port <port>`), so a user's own bgutil on another port is
+  never touched.
+- **The mux's own phase split** (`ytdlp_hls.py`): `fetch video=<>ms audio=<>ms`
+  with byte counts, so `wait_mux → mux_ready 8 242 ms` stops being an
+  unattributable number.
+
+### Bend gate re-verified in this section
+```
+bash tools/bend_verify.sh            -> gate green, ALL PROOFS CHECK, 14 laws,
+                                        2 negative controls each failing on its
+                                        named law, inventory pinned, 2 tamper probes
+py -3 tools/bend_proof_ledger.py     -> ledger: green rc=0 judge=bend 2.0.39 laws=14
+pytest backend/tests/test_preview_selection_law.py -q   -> 5 passed
+npx vitest run src/previewRetryLaw.test.ts              -> 12 passed
+```
+Both mirrors **watched RED by mutation**, not asserted green only:
+- `snapshot_store.load_closest` tie-break inverted (`stored >= want`) →
+  `assert 1080 == 360` — "a tie must break toward the lower height".
+- `previewDeadlineRetry` made to escalate on any silence → exactly two laws
+  failed: `retry_decides_is_the_session_silence` and
+  `retry_does_not_escalate_on_the_playback_silence`.
+
+Commits: `be3e377f` (HLS tier), `29d8637b` (POT reaper + mux phases).
