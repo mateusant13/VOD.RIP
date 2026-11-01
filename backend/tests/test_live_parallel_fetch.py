@@ -310,9 +310,14 @@ def test_warm_all_submits_every_saved_channel(monkeypatch, _isolate_live_state):
 # ---------------------------------------------------------------------------
 
 def test_watchdog_poll_reuses_fresh_cache(monkeypatch):
-    """_poll_live must reuse a cache entry younger than the watchdog's poll
-    interval — the 30s loop used to re-fetch every channel from scratch each
-    cycle, burning quota and warming nothing."""
+    """_poll_live must reuse a cache entry younger than the CACHE TTL, not
+    younger than its own poll period.
+
+    The 30s loop used to re-fetch every channel from scratch each cycle, burning
+    quota and warming nothing. It then still asked for `max_age_sec=30` while
+    the entry the strip reads stays valid for 60 s, so the watchdog alone
+    doubled the platform probe rate for 45 channels (~90 round trips a minute,
+    and on Kick every one is a Cloudflare attempt against a 60 s gate)."""
     calls: list = []
     monkeypatch.setattr(
         live_router, "_fetch_channel_live_payload",
@@ -338,10 +343,19 @@ def test_watchdog_poll_reuses_fresh_cache(monkeypatch):
             "started_at": "2026-08-02T10:00:00Z", "videoId": None,
         }]
 
-        # Stale cache -> blocking refresh through the (patched) fetch; result
-        # is cached for the next cycle.
+        # Between the poll period and the cache TTL the entry is still FRESH:
+        # the watchdog must not re-probe just because its own loop came round.
         live_router._LIVE_STATUS_CACHE["ch_watch1"] = (
-            time.monotonic() - wd.POLL_INTERVAL_SEC - 1.0, {"live": [], "channel_id": "ch_watch1"},
+            time.monotonic() - wd.POLL_INTERVAL_SEC - 1.0, cached,
+        )
+        wd._poll_live(channel)
+        assert calls == [], "an entry younger than the cache TTL must not be re-probed"
+
+        # Past the cache TTL -> blocking refresh through the (patched) fetch;
+        # result is cached for the next cycle.
+        live_router._LIVE_STATUS_CACHE["ch_watch1"] = (
+            time.monotonic() - live_router._LIVE_STATUS_TTL_SEC - 1.0,
+            {"live": [], "channel_id": "ch_watch1"},
         )
         entries2 = wd._poll_live(channel)
         assert len(calls) == 1
