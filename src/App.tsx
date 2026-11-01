@@ -2207,6 +2207,15 @@ export default function App() {
           : undefined,
       });
       let qualityLabels = videoInfo?.qualities;
+      // CLIP QUALITY LABELS DO NOT DEPEND ON THE SESSION. This used to be a
+      // second await AFTER the create answered, so a clip preview paid the two
+      // legs one after the other for no reason: the info request needs only the
+      // URL. Start it here and await it where its answer is used (below, after
+      // the resolve) — same two requests, overlapped.
+      const clipInfoPromise: Promise<VideoInfo | null> =
+        clipPreview && !qualityLabels?.length
+          ? apiGet<VideoInfo>(`/api/info/clip?id=${encodeURIComponent(trimmedUrl)}`).catch(() => null)
+          : Promise.resolve(null);
       const prefetched =
         previewSessionPrefetchRef.current?.url === trimmedUrl
           ? previewSessionPrefetchRef.current.session
@@ -2246,9 +2255,7 @@ export default function App() {
       if (previewExtractSourceRef.current) {
         console.info('[VOD.RIP preview] extract_source=', previewExtractSourceRef.current);
       }
-      const clipInfo = clipPreview && !qualityLabels?.length
-        ? await apiGet<VideoInfo>(`/api/info/clip?id=${encodeURIComponent(trimmedUrl)}`).catch(() => null)
-        : null;
+      const clipInfo = await clipInfoPromise;
       if (bailIfSuperseded()) return false;
       if (clipInfo?.qualities?.length) {
         qualityLabels = clipInfo.qualities;
