@@ -653,44 +653,6 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     # the extract reports its own id.
     watch_url = live_url
 
-    # A live that has not started must not be re-probed on the badge cadence.
-    #
-    # MEASURED: `ZvW6Id7tmHs` answered "Este evento ao vivo comecar em breve." 32
-    # times in 4 h, one every ~126 s, and has 0 rows in the live archive
-    # (H:\VOD.RIP-data\archive.db, 13,051 videos, read-only). Each probe was a
-    # real yt-dlp egress charged to the same learned budget the owner's preview
-    # is paced against, and it bought nothing: no video row, no stream.
-    #
-    # The check sits BEFORE both egress legs (InnerTube and yt-dlp), so a
-    # backed-off live spends no budget token and issues no request at all. It
-    # is cleared by note_started() the moment the stream is actually live, so a
-    # live that finally begins is served on the next badge poll.
-    if live_upcoming_backoff.is_backing_off(vid):
-        retry_in = live_upcoming_backoff.retry_in(vid)
-        exhausted = live_upcoming_backoff.is_exhausted(vid)
-        if exhausted:
-            logger.info(
-                "youtube_live_info(%r): live %s has not started after %d probes — "
-                "not polling it again until the channel is re-checked",
-                handle, vid, live_upcoming_backoff.attempts(vid),
-            )
-        else:
-            logger.debug(
-                "youtube_live_info(%r): live %s has not started — next probe in "
-                "%.0fs (attempt %d)",
-                handle, vid, retry_in or 0.0, live_upcoming_backoff.attempts(vid),
-            )
-        return {
-            "reason": (
-                "Live has not started yet"
-                + (" — polling stopped until this channel is re-checked"
-                   if exhausted else "")
-            ),
-            "videoId": vid,
-            "outcome": "live_upcoming",
-            "not_started": True,
-        }
-
     # Primary: app InnerTube — survives bot walls that kill yt-dlp (its
     # multi-client race + POT carries the live HLS manifest in streamingData).
     #
@@ -751,6 +713,57 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
             }
             _attach_preview_renditions(payload, low, audio_fmt)
             return payload
+
+    # A live that has not started must not be re-probed on the badge cadence.
+    #
+    # MEASURED: `ZvW6Id7tmHs` answered "Este evento ao vivo comecar em breve." 32
+    # times in 4 h, one every ~126 s, and has 0 rows in the live archive
+    # (H:\VOD.RIP-data\archive.db, 13,051 videos, read-only). Each probe was a
+    # real yt-dlp egress charged to the same learned budget the owner's preview
+    # is paced against, and it bought nothing: no video row, no stream.
+    #
+    # IT GATES YT-DLP ONLY, NEVER THE Primary LEG. The check used to sit above
+    # InnerTube and return the not-started payload before either leg ran, which
+    # made one recorded yt-dlp `LIVE_UPCOMING` outcome a veto on the WHOLE
+    # handle — the exact in-app/clean-process divergence this function was
+    # investigated for. MEASURED 2026-11-01, same box, one arm per process with
+    # a clean memo: scrape seeded `note_not_started("Pu7xsoh-K6k")` on the live
+    # @gaules id, then
+    #   youtube_live_info("gaules") -> is_live FALSE in 2 121 ms,
+    #   reason "Live has not started yet"
+    # while three other arms on the same handle answered TRUE with an HLS
+    # master (base 4 902-6 137 ms, priority_lock held 32 245 ms, AUTO pool
+    # drained 13 063 ms). The running live API answered `is_live:false` at
+    # 12 317 ms for the same reason: a latch from an earlier probe, not a
+    # failed extract. Below InnerTube it keeps its whole purpose — no repeated
+    # yt-dlp egress on a scheduled stream — and can no longer declare a live
+    # channel offline, because a stream that IS live is answered above and
+    # clears the latch with note_started().
+    if live_upcoming_backoff.is_backing_off(vid):
+        retry_in = live_upcoming_backoff.retry_in(vid)
+        exhausted = live_upcoming_backoff.is_exhausted(vid)
+        if exhausted:
+            logger.info(
+                "youtube_live_info(%r): live %s has not started after %d probes — "
+                "not polling it again until the channel is re-checked",
+                handle, vid, live_upcoming_backoff.attempts(vid),
+            )
+        else:
+            logger.debug(
+                "youtube_live_info(%r): live %s has not started — next probe in "
+                "%.0fs (attempt %d)",
+                handle, vid, retry_in or 0.0, live_upcoming_backoff.attempts(vid),
+            )
+        return {
+            "reason": (
+                "Live has not started yet"
+                + (" — polling stopped until this channel is re-checked"
+                   if exhausted else "")
+            ),
+            "videoId": vid,
+            "outcome": "live_upcoming",
+            "not_started": True,
+        }
 
     # Fallback: yt-dlp — wire the app's YouTube auth (cookies / PO
     # token / visitor data) or every live extract dies at the bot wall.
