@@ -28,14 +28,24 @@ def test_no_method_builds_a_tls_context():
             assert name != "create_default_context"
 
 
-def test_the_shared_context_exists_at_module_scope():
-    ctx = getattr(_ws, "_TLS_CONTEXT", None)
-    assert ctx is not None and isinstance(ctx, _ws.ssl.SSLContext)
+def test_the_context_is_NOT_built_at_import():
+    """Built at import it is paid by every process that merely imports the
+    sink package - measured 2026-11-01, `python -c "import
+    services.chat_sinks._ws"` cost 2 316-2 488 ms on the API's boot path."""
+    assert _ws._TLS_CONTEXT is None, (
+        "the TLS context must be built on first wss use, never at import"
+    )
+
+
+def test_the_context_is_built_once_and_shared():
+    first = _ws._tls_context()
+    assert isinstance(first, _ws.ssl.SSLContext)
+    assert _ws._tls_context() is first, "one context per process"
 
 
 def test_connect_uses_the_shared_context():
     src = inspect.getsource(_ws.WSClient.connect)
-    assert "_TLS_CONTEXT.wrap_socket" in src
+    assert "_tls_context().wrap_socket" in src
 
 
 def test_the_client_still_builds():

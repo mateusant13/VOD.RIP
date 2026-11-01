@@ -16,6 +16,7 @@ import os
 import socket
 import ssl
 import struct
+import threading
 from typing import Optional
 
 from services._version import USER_AGENT
@@ -37,7 +38,33 @@ _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # Same defect already fixed in services/http_opener.py and
 # services/twitch_gql_service.py: the guard existed, this call site did not
 # have it.
-_TLS_CONTEXT = ssl.create_default_context()
+# ... AND IT IS BUILT ON FIRST USE, NEVER AT IMPORT.
+#
+# py-spy caught a BOOTING API process inside this call (2026-11-01, the crash
+# loop that kept :7897 unanswering): `_load_windows_store_certs -> load_default
+# _certs -> create_default_context -> <module> (chat_sinks/_ws.py:40)`, i.e. the
+# process was still paying the Windows certificate-store enumeration with the
+# GIL held while dev-all's monitor had already classified the port as dead.
+# `create_default_context()` measured 35-74 ms on this box when the machine is
+# quiet - the reason it becomes seconds is that it walks the whole store and
+# holds the GIL, so it queues behind everything else during a loaded boot.
+# Paying it at import means EVERY process that imports a sink pays it on its
+# boot path. A Kick Pusher socket is the only thing that needs it, minutes into
+# a session at the earliest.
+_TLS_CONTEXT: Optional[ssl.SSLContext] = None
+_TLS_CONTEXT_LOCK = threading.Lock()
+
+
+def _tls_context() -> ssl.SSLContext:
+    """The process-wide client TLS context, built on FIRST wss use."""
+    global _TLS_CONTEXT
+    ctx = _TLS_CONTEXT
+    if ctx is not None:
+        return ctx
+    with _TLS_CONTEXT_LOCK:
+        if _TLS_CONTEXT is None:
+            _TLS_CONTEXT = ssl.create_default_context()
+    return _TLS_CONTEXT
 
 
 class WSClosed(Exception):
@@ -93,7 +120,7 @@ class WSClient:
                 # This is the same defect already fixed in services/http_opener.py
                 # and services/twitch_gql_service.py - the guard existed, the call
                 # site did not have it.
-                sock = _TLS_CONTEXT.wrap_socket(sock, server_hostname=self._host)
+                sock = _tls_context().wrap_socket(sock, server_hostname=self._host)
             key = base64.b64encode(os.urandom(16)).decode()
             host_hdr = self._host if self._port in (80, 443) else f"{self._host}:{self._port}"
             req = (
