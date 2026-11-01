@@ -423,6 +423,11 @@ export interface PreviewSessionStatusResponse {
   resolving?: boolean;
   /** Terminal resolve failure — stop polling, surface the retry UI. */
   resolve_error?: string;
+  /** The session's CURRENT playback kind ('hls' | 'progressive'). A YouTube
+   *  session is registered as window-HLS before the extract lands and can flip
+   *  to progressive afterwards; a player that binds to the create-time kind
+   *  attaches hls.js to a window master that 409s forever. */
+  kind?: string;
 }
 
 export type Tab = 'url' | 'channels' | 'queue' | 'settings';

@@ -1094,6 +1094,8 @@ export interface PreviewMuxVerdict {
   ready: boolean;
   /** Why it gave up, when the server said why. */
   upstreamError?: string;
+  /** The kind the session reports NOW, which may differ from the create body. */
+  kind?: string;
 }
 
 /**
@@ -1121,12 +1123,13 @@ export async function waitForPreviewMuxVerdict(
       const st = await apiGet<PreviewSessionStatusResponse>(
         `/api/preview/session/${sessionId}/status`,
       );
+      const kind = st.kind;
       // Short-circuit on playlist / first-segment cache — never wait for full mux.
-      if (st.playlist_ready === true || st.segment_buffer_ready === true) return { ready: true };
-      if (st.mux_ready) return { ready: true };
+      if (st.playlist_ready === true || st.segment_buffer_ready === true) return { ready: true, kind };
+      if (st.mux_ready) return { ready: true, kind };
       // The server already knows this session cannot play. Stop paying for it.
       const why = (st.live_upstream_error || '').trim();
-      if (why) return { ready: false, upstreamError: why };
+      if (why) return { ready: false, upstreamError: why, kind };
     } catch {
       /* keep polling until timeout */
     }

@@ -9523,3 +9523,68 @@ second live failure the objective left undiagnosed.
   disabled, GREEN after. Full popup suite 78 passed; `tsc --noEmit` clean.
 - Gate after `npm run build-copy`, **exit 0**, every arm under 3 s at cpu 98 %
   of 20 (20 busy): startup 1 785, live#1 2 174, live#2 548, hover 733, vod 2 672.
+
+## §141 — the kind is not a constant (the card hung on a loader the session had left behind)
+
+### What the card did
+`VODRIP_URL_PIN=https://www.youtube.com/watch?v=dQw4w9WgXcQ`, three runs of the
+standing gate: 9 034 ms, 5 554 ms, and two runs of my own probe where the video
+reached HAVE_CURRENT_DATA and **never advanced** (40 s window, `null`).
+`9bZkp7q19f0`, a video whose create body already says `progressive`: 890-2 088 ms.
+
+The browser trace (`tmp/card_probe2.mjs`) shows the shape:
+
+```
+src=blob:…            <- hls.js attached
+409 /api/preview/hls/<sid>/master.m3u8      (every ~900 ms, 900 ms -> 22 657 ms)
+200 /api/preview/session/<sid>/refresh      <- the app's own escalation
+409 /api/preview/hls/<sid>/master.m3u8
+```
+
+409 = `PreviewMuxPending`: the window master is not muxed. Meanwhile, one second
+after the same create, `/api/preview/session/<sid>` said
+`kind=progressive, mux_ready=True, playlist_ready=True` and served a real MP4
+(`ftypmp42`, `avc1` **and** `mp4a` — audio present, no ffmpeg involved).
+
+**The session's kind is not fixed at create.** A YouTube session is registered as
+window-HLS before the extract lands; `_try_fallback_from_window_hls` turns it into
+the muxed progressive when the mux fails. The client bound to the create-time
+`kind`, and nothing told it the answer had changed. `App.tsx` even carried a
+comment asserting the flip could not happen ("It cannot") — written on the theory
+that `session.kind` is only assigned before the body is built. Measured: it flips
+3 109 / 3 391 / 4 109 / 11 609 ms after create, and the client never noticed.
+
+### What landed
+- `/api/preview/session/{id}/status` carries `kind` (schema + payload + client
+  type). Not a constant, and the comment says why.
+- `waitForPreviewMuxVerdict` returns the kind it saw. `App.tsx` re-reads the body
+  **once**, only when that kind differs from the created one, and attaches the
+  loader the session actually has. `activeHeight` follows too.
+- Preflight before the first mux attempt: `anon_answer_serves_bytes` (one ranged
+  GET, 60-150 ms, cached per URL 10 min, `True` on doubt) on the window video
+  URL. A refused tier goes straight to the fallback instead of paying ffmpeg to
+  discover the 403 and then paying a re-extract cycle on top of it.
+
+### Evidence
+- `backend/tests/test_preview_status_kind.py` — the payload carries the kind and
+  follows a flip. Watched **RED** with the field removed (`KeyError: 'kind'`, 2
+  failed), GREEN after.
+- `src/previewPlayerUtils.test.ts` — the verdict reports the CURRENT kind, riding
+  the `mux_ready` branch. Watched **RED** with `kind` dropped from that return,
+  GREEN after; 37 passed.
+- Real browser, real backend, after `npm run build-copy`: the card that used to
+  hang now plays — **2 893 / 1 780 / 2 749 / 2 961 / 2 933 ms** (five runs, master
+  200, `rs=4`), versus 5 554-13 249 ms and two 40 s non-plays before.
+- Standing gate: startup 1 500, live#1 1 200, live#2 1 180, hover 828, vod 1 930
+  (a later run: vod 3 329 with every live arm under 1.3 s). Host at 93 % of 20.
+
+### The residual, stated instead of hidden
+Two runs after the preflight still took 9 237 / 3 593 ms, and the backend log
+explains them: `youtube rate budget dry` / `extract fail … all_fallbacks_exhausted`
+— the box's yt-dlp lane is rate-limited, so a cold resolve pays the throttled
+lane (`resolve_stream_info` measured **7 938 ms** in-process for this video, while
+`_youtube_muxed_progressive_for_long_explore` answered in **406 ms** off the
+cached resolve). The flip fix removes a hang; it cannot remove an extract budget.
+The standing gate also fails a different arm on each run at 93 % CPU (vod 3 329 in
+one, startup 3 317 in the next — DOM 1 694 ms, strip 1 623 ms later), which is
+host contention, not a code path this section touched.

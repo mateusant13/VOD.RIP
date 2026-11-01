@@ -3192,6 +3192,9 @@ def preview_session_mux_status(session_id: str) -> Dict[str, object]:
         "resolving": bool(getattr(session, "resolving", False)),
         "resolve_error": str(getattr(session, "resolve_error", "") or ""),
         "platform": str(getattr(session, "platform", "") or ""),
+        # Not a constant: see PreviewSessionStatusResponse.kind — a session can
+        # flip from window-HLS to progressive between two reads.
+        "kind": str(getattr(session, "kind", "") or ""),
         "yt_gate_armed": _gate_armed,
     }
     # User-facing lifecycle truth: sessions die silently at SESSION_TTL_SEC
@@ -5463,6 +5466,34 @@ def _ensure_youtube_window_hls_mux(session: PreviewSession) -> bool:
     # retry ONLY with freshly re-extracted URLs, never the same URL twice. Two
     # re-extract cycles max; the progressive fallback below stays last resort.
     failed_urls: set = set()
+    # PROVE THE URL BEFORE FFMPEG SPENDS AN ATTEMPT ON IT.
+    #
+    # The first mux attempt on a refused googlevideo URL is doomed (403 without a
+    # solved `n`, 2026-10-31), and the price of learning that inside ffmpeg is a
+    # full attempt PLUS the refresh cycle that follows it. Measured 2026-11-01 on
+    # a DASH-only YouTube VOD: the session stayed `kind=hls` with nothing ready
+    # for 3 109-11 609 ms before the fallback promoted it to the muxed
+    # progressive that plays, and every one of those milliseconds is a card the
+    # user stares at. One ranged GET settles it in 60-150 ms (cached per URL for
+    # ten minutes, so the retry is free), and a refused tier goes straight to the
+    # fallback instead of paying ffmpeg to discover it.
+    try:
+        from services.youtube_innertube import anon_answer_serves_bytes
+
+        _url_serves = anon_answer_serves_bytes(
+            {"formats": [{"url": video_url}], "http_headers": mux_hdrs}
+        )
+    except Exception:
+        # Inconclusive is NOT a refusal: the mux keeps its attempt.
+        _url_serves = True
+    if not _url_serves:
+        logger.info(
+            "window hls url REFUSED before the first mux attempt session=%s - "
+            "falling back instead of paying ffmpeg for the 403",
+            session.session_id[:8],
+        )
+        if _try_fallback_from_window_hls(session, prefer_height=height):
+            return True
     last_exc: Optional[Exception] = None
     for attempt in range(3):  # initial mux + up to 2 fresh-URL re-extract cycles
         if video_url in failed_urls or audio_url in failed_urls:

@@ -467,6 +467,15 @@ class PreviewSessionStatusResponse(BaseModel):
     # instead of spending its poll budget.
     resolving: bool = False
     resolve_error: str = ""
+    # The session's CURRENT playback kind. `kind` is not fixed at create time:
+    # a YouTube session is registered as window-HLS before the extract lands and
+    # `_apply_muxed_progressive_session` / `_refresh_youtube_preview_urls` can
+    # turn it into progressive afterwards. Measured 2026-11-01: the create body
+    # said `kind=hls`, the snapshot one second later said `kind=progressive`, and
+    # the card attached hls.js to a window master that answered 409 for 22 s and
+    # never played. The poll the client already makes carries the flip, so the
+    # client never has to guess which loader the session ended up with.
+    kind: str = ""
 
 
 class PreviewQualityUpdateRequest(BaseModel):

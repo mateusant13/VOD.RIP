@@ -263,6 +263,24 @@ describe('waitForPreviewMuxReady (window-HLS readiness poll)', () => {
     expect(apiGet).toHaveBeenCalledTimes(1); // one read, not the whole 30 s budget
   });
 
+  it('reports the kind the session has NOW, not the one it was created with', async () => {
+    // A YouTube session is registered as window-HLS before the extract lands
+    // and flips to progressive afterwards. The create body says 'hls', so a
+    // caller that trusts it binds hls.js to a window master that 409s forever
+    // while the same session is already serving a playable MP4. The poll the
+    // caller makes anyway carries the flip.
+    const apiGet = vi.fn().mockResolvedValueOnce({
+      mux_ready: true,
+      playlist_ready: false,
+      segment_buffer_ready: false,
+      kind: 'progressive',
+    });
+    const verdict = await waitForPreviewMuxVerdict('s1', apiGet, undefined, 15000);
+    expect(verdict.ready).toBe(true);
+    expect(verdict.kind).toBe('progressive');
+    expect(apiGet).toHaveBeenCalledTimes(1);
+  });
+
   it('survives transient status errors and keeps polling', async () => {
     const apiGet = vi.fn()
       .mockRejectedValueOnce(new Error('boom'))

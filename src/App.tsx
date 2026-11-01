@@ -2270,7 +2270,7 @@ export default function App() {
       const mergedQualityLabels = qualityLabels?.length
         ? qualityLabels
         : (res.quality_labels?.length ? res.quality_labels : undefined);
-      const activeHeight = res.active_height ?? previewPreferHeight;
+      let activeHeight = res.active_height ?? previewPreferHeight;
       previewSessionMetaRef.current = {
         variantHeights: res.variant_heights ?? [],
         qualityLabels: mergedQualityLabels,
@@ -2337,6 +2337,34 @@ export default function App() {
           );
         }
         timing.mark('mux_ready');
+        // THE KIND IS NOT FIXED AT CREATE. The create body says `kind=hls`
+        // before the extract lands, and the backend can turn the session into
+        // progressive a second later (`_apply_muxed_progressive_session`).
+        // Measured 2026-11-01: the card bound hls.js to that create-time kind,
+        // the window master answered 409 for 22 s, and the video never played —
+        // while the same session was already serving a playable progressive MP4.
+        // The poll above already reads `/status`, so the flip costs nothing to
+        // see; re-read the body ONCE, only when the kind actually moved.
+        if (muxWait.kind && res.kind && muxWait.kind !== res.kind) {
+          try {
+            const fresh = await apiGet<typeof res>(`/api/preview/session/${res.session_id}`);
+            if (fresh && fresh.kind === muxWait.kind) {
+              timing.mark('kind_flip', `${res.kind}->${fresh.kind}`);
+              res = fresh;
+              activeHeight = fresh.active_height ?? activeHeight;
+              previewSessionMetaRef.current = {
+                variantHeights: fresh.variant_heights ?? [],
+                qualityLabels: fresh.quality_labels?.length ? fresh.quality_labels : mergedQualityLabels,
+                activeHeight: fresh.active_height ?? previewPreferHeight,
+                anonymous: fresh.anonymous === true,
+                isLive: fresh.is_live === true,
+                channelLanguage: fresh.channel_language ?? '',
+              };
+            }
+          } catch {
+            /* the snapshot is an optimisation over the stale body, not a gate */
+          }
+        }
       } else if (youtubePreview && (res.trim_timeline || !res.segment_buffer_ready)) {
         timing.mark('attach_before_segments');
       }
