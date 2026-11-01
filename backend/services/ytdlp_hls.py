@@ -1362,8 +1362,18 @@ def wait_cached_extract_info(url: str, opts: dict, timeout: float = 0.6) -> Opti
         inflight[0].wait(min(0.2, remaining))
 
 
-def cached_extract_info(url: str, opts: dict) -> dict:
-    """yt-dlp extract_info with in-memory TTL cache (preview + /api/info share hits)."""
+def cached_extract_info(url: str, opts: dict, *, priority: Optional[str] = None) -> dict:
+    """yt-dlp extract_info with in-memory TTL cache (preview + /api/info share hits).
+
+    ``priority`` is the yt-dlp admission class this resolve draws from
+    (``"interactive"`` = a person is waiting, ``"background"`` = bulk warm).
+    It rides on the opts dict, which every downstream path — the race lanes,
+    the retry chains, the inflight recursion below — already forwards untouched,
+    so the class cannot be lost in a branch. Omitted means interactive: an
+    unknown caller is never demoted to bulk priority.
+    """
+    if priority:
+        opts = {**opts, "_priority": priority}
     key = _extract_cache_key(url, opts)
     now = time.time()
     stale_payload = None
@@ -1752,11 +1762,19 @@ def _extract_hls_info(url: str, opts: dict) -> dict:
         quiet = not logger.isEnabledFor(logging.DEBUG)
         ctx = _silence_stderr() if quiet else contextlib.nullcontext()
         with ctx:
-            # kind="interactive": this is the preview STREAM resolve, the call
-            # the owner is staring at a spinner for. It takes the next grant
-            # ahead of a queued background walk; it still never preempts one
-            # that is already running.
-            with ytdlp_guard.guarded_youtube_dl(ydl_opts, kind="interactive") as ydl:
+            # WHO IS THIS FOR, and why it cannot be hardcoded here.
+            #
+            # MEASURED 2026-11-01: the class used to be a literal
+            # `kind="interactive"` at this seam, so EVERY caller inherited the
+            # click's priority — including the background warms. With a 1.0 s
+            # hold the grant order was warm-1 -> warm-2 -> click: a real click
+            # waited two warm extracts before it even started. The class is now
+            # the caller's, carried on the opts dict the whole chain already
+            # passes around (`_priority`, stamped by `cached_extract_info` and
+            # `resolve_stream_info`). Default stays "interactive": a caller
+            # that says nothing is treated as the click, never as bulk work.
+            kind = opts.get("_priority") or "interactive"
+            with ytdlp_guard.guarded_youtube_dl(ydl_opts, kind=kind) as ydl:
                 return ydl.extract_info(url, download=False)
     except Exception as exc:
         # Twitch sub-only VODs: yt-dlp can't extract, but our cloudfront CDN

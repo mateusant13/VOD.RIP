@@ -344,6 +344,7 @@ def _youtube_preflight_mux(
         _raw, headers, platform, variant_formats, _kind, yt_info = resolve_stream_info(
             url,
             prefer_height=prefer_height,
+            priority="background",
         )
     except Exception as exc:
         logger.debug("preflight mux resolve skipped %s: %s", vid, exc)
@@ -734,6 +735,9 @@ def _resolve_and_cache_youtube_snapshot(
 
     Calls resolve_stream_info, then _build_and_cache_youtube_snapshot so
     the snapshot is stored under the exact key create_session looks up.
+    ``resolve_kwargs`` carries the yt-dlp priority class: the click path in
+    ``create_session`` leaves it interactive (the default), while
+    ``prefetch_cache`` passes ``priority="background"``.
     Returns (vid, height, snapshot_dict) or None on failure.
     """
     _await_pot_readiness_once()
@@ -918,7 +922,9 @@ def kickoff_youtube_full_mux_warm(
 
                 try:
                     _entry, headers, _platform, variant_formats, _kind, yt_info = (
-                        resolve_stream_info(url, prefer_height=prefer_height)
+                        resolve_stream_info(
+                            url, prefer_height=prefer_height, priority="background"
+                        )
                     )
                 except Exception as exc:
                     from services.ytdlp_hls import _youtube_soft_neg_error
@@ -1253,7 +1259,7 @@ def warm_youtube_preview_resolve(
         return False
     try:
         resolve_result = resolve_stream_info(
-            url, prefer_height=prefer_height
+            url, prefer_height=prefer_height, priority="background"
         )
         kickoff_youtube_preflight_mux(url, prefer_height=prefer_height)
         kickoff_youtube_prog_head_warm(url, prefer_height=prefer_height)
@@ -1335,7 +1341,7 @@ def warm_youtube_resolve_only(
         return False
     try:
         resolve_result = resolve_stream_info(
-            url, prefer_height=prefer_height, warm_light=True
+            url, prefer_height=prefer_height, warm_light=True, priority="background"
         )
     except Exception as exc:
         # ponytail: light pass failed — usually anon-bot-gated videos the full
