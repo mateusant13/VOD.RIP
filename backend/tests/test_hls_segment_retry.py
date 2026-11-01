@@ -44,7 +44,14 @@ def _patch_requests(monkeypatch, outcomes):
             raise out
         return out
 
-    monkeypatch.setattr(ytdlp_hls.requests, "get", get)
+    # THE REAL SEAM. `_download_one_segment` fetches through `_SEGMENT_HTTP`
+    # (a requests.Session with its own pool), not through `requests.get`, so
+    # patching the module-level `get` intercepted NOTHING: every case below
+    # resolved `cdn.invalid` for real and paid `_SEGMENT_RETRIES` of TLS.
+    # Measured 2026-11-01 at HEAD~1: 4 failed, all with
+    # `NameResolutionError(host='cdn.invalid')` and 3 attempts - the red was
+    # the test's own, not the retry policy's.
+    monkeypatch.setattr(ytdlp_hls._SEGMENT_HTTP, "get", get)
     return calls
 
 

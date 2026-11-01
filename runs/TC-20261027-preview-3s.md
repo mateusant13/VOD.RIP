@@ -9224,3 +9224,37 @@ The dev API process was started before this edit and is NOT reloading
 (`supervisor_restarts=0`), so the assembled bundle on :7897 still serves the old
 body until it restarts; the numbers above are from a fresh process running the
 current tree.
+
+## §133 - six red tests that were testing nothing (2026-11-01)
+
+`_download_one_segment` fetches through `_SEGMENT_HTTP` (a `requests.Session`
+with its own pool, `ytdlp_hls.py:2118`), not through `requests.get`. Three
+suites patched the module-level `get`, so they intercepted NOTHING: every case
+resolved `cdn.invalid` / `cdn.example` for real and paid `_SEGMENT_RETRIES` of
+TLS. They were red at HEAD~1 for that reason - measured before touching them:
+
+```
+test_hls_segment_retry.py          4 failed  NameResolutionError('cdn.invalid') after 3 attempts
+test_resumable_downloads.py        ~        NameResolutionError('cdn.invalid')
+test_rl_counter.py                 ~        NameResolutionError('cdn.example')
+4 failed, 37 passed in 152 s
+```
+
+Repaired to the real seam in all three files: `_SEGMENT_HTTP.get`.
+
+```
+test_hls_segment_retry.py          4 passed
+test_resumable_downloads.py + test_rl_counter.py   34 passed (was 4 failed / 37 passed)
+```
+
+Watched RED twice, on the PRODUCT, to prove the repairs bite:
+
+* `except _SEGMENT_NO_RETRY: pass` (a cancel retried) ->
+  `RuntimeError: HLS segment 0 failed after 3 attempts` in the two cancel/pause
+  tests;
+* `append = have > 0` (trust the Range blindly) ->
+  `test_segment_server_ignoring_range_restarts_clean: must be the clean full
+  body, not a splice` and `test_segment_content_range_mismatch_restarts_clean`
+  failing on the spliced body.
+
+Both mutants reverted; suites green.

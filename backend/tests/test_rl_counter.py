@@ -373,7 +373,7 @@ def test_segment_path_adds_no_db_writes(monkeypatch, tmp_path, clock):
         fetched.append(url)
         return _Resp()
 
-    monkeypatch.setattr(ytdlp_hls.requests, "get", fake_get)
+    monkeypatch.setattr(ytdlp_hls._SEGMENT_HTTP, "get", fake_get)  # the real seam: segments go through _SEGMENT_HTTP
     segments = [{"url": f"https://cdn.example/seg{i}.ts", "duration": 2.0}
                 for i in range(240)]
 

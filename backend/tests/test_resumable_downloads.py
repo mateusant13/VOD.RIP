@@ -74,7 +74,7 @@ def _patch_segment_requests(monkeypatch, responses):
         seen.append(kwargs.get("headers") or {})
         return responses[min(len(seen) - 1, len(responses) - 1)]
 
-    monkeypatch.setattr(ytdlp_hls.requests, "get", get)
+    monkeypatch.setattr(ytdlp_hls._SEGMENT_HTTP, "get", get)  # the real seam: segments go through _SEGMENT_HTTP
     return seen
 
 
@@ -175,7 +175,7 @@ def test_segment_truncated_partial_never_looks_complete(tmp_path, monkeypatch):
         r.iter_content = iter_content
         return r
 
-    monkeypatch.setattr(ytdlp_hls.requests, "get", get)
+    monkeypatch.setattr(ytdlp_hls._SEGMENT_HTTP, "get", get)  # the real seam: segments go through _SEGMENT_HTTP
 
     with pytest.raises(RuntimeError, match="after 3 attempts"):
         ytdlp_hls._download_one_segment(
