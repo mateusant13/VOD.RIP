@@ -2078,7 +2078,14 @@ describe('LivePlayerPopup live quality policy', () => {
 });
 
 describe('LivePlayerPopup session retry loop', () => {
-  it('retries up to LIVE_SESSION_MAX_RETRIES on failure before showing error', async () => {
+  /**
+   * THE LIVE CREATE BUDGET IS THREE ATTEMPTS (2026-10-31), not four with
+   * 1s + 2s + 4s backoff on top of `apiFetch`'s own 0.4s + 0.8s retries for a
+   * THROWN request - that combination kept a black <video> on screen for ~21s
+   * before any error (measured with the create forced to 503; the overlay now
+   * paints at 2.7s).
+   */
+  it('retries twice on transient failures, then plays', async () => {
     vi.useFakeTimers();
     try {
       let callCount = 0;
@@ -2086,7 +2093,7 @@ describe('LivePlayerPopup session retry loop', () => {
         const url = String(input);
         if (url.includes('/api/preview/live')) {
           callCount++;
-          if (callCount <= 3) {
+          if (callCount <= 2) {
             return new Response(JSON.stringify({ detail: 'temporarily unavailable' }), { status: 500 });
           }
           return new Response(JSON.stringify({ session_id: 's1' }), { status: 200 });
@@ -2105,22 +2112,51 @@ describe('LivePlayerPopup session retry loop', () => {
 
       renderPopup();
       await act(async () => {}); // initial render + first attempt (500)
-
-      // First retry backoff: 1s
       await act(async () => { vi.advanceTimersByTime(1000); });
       await act(async () => {}); // second attempt (500)
-
-      // Second retry backoff: 2s
       await act(async () => { vi.advanceTimersByTime(2000); });
-      await act(async () => {}); // third attempt (500)
+      await act(async () => {}); // third attempt (success)
 
-      // Third retry backoff: 4s
-      await act(async () => { vi.advanceTimersByTime(4000); });
-      await act(async () => {}); // fourth attempt (success)
-
-      // Session should be created on the 4th attempt (after 3 retries)
+      // Three attempts: the initial POST plus LIVE_SESSION_MAX_RETRIES (2).
       const liveCalls = fn.mock.calls.filter(([input]: [RequestInfo | URL]) => String(input).includes('/api/preview/live'));
-      expect(liveCalls).toHaveLength(4);
+      expect(liveCalls).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * A PERMANENT verdict must not be retried at all. Retrying a 404/403/410 is
+   * what kept the black box on screen: the popup loop used to retry every
+   * failure, including the ones that can never succeed.
+   */
+  it('does not retry a permanent failure (404) and surfaces it once', async () => {
+    vi.useFakeTimers();
+    try {
+      const fn = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/preview/live')) {
+          return new Response(JSON.stringify({ detail: 'video unavailable' }), { status: 404 });
+        }
+        if (url.includes('/api/archive/videos')) {
+          return new Response(JSON.stringify({ videos: [] }), { status: 200 });
+        }
+        if (url.includes('/api/live/captions/available')) {
+          return new Response(JSON.stringify({
+            available: false, pending: false, reason: null, translation_available: false, low_latency: false,
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 404 });
+      });
+      vi.stubGlobal('fetch', fn);
+
+      renderPopup();
+      await act(async () => {});
+      await act(async () => { vi.advanceTimersByTime(6000); });
+      await act(async () => {});
+
+      const liveCalls = fn.mock.calls.filter(([input]: [RequestInfo | URL]) => String(input).includes('/api/preview/live'));
+      expect(liveCalls).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }

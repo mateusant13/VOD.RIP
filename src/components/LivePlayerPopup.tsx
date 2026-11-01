@@ -56,7 +56,7 @@ import { EnablePluginPrompt } from './EnablePluginPrompt';
 import TwitchLogoIcon from './TwitchLogoIcon';
 import TwitchClipPopup from './TwitchClipPopup';
 import { previewRetryAfterError, previewDeadlineVerdict, type PreviewRetryState } from '../previewRetry';
-import { attachPreviewBufferingListeners, type PreviewBufferingHandle } from '../previewPlayerUtils';
+import { attachPreviewBufferingListeners, isPermanentPreviewFailure, type PreviewBufferingHandle } from '../previewPlayerUtils';
 import { noteUserUnpause, pauseOtherPreviews, registerPreviewPlayback } from '../previewPlaybackBus';
 import { nextLiveEntry } from '../liveEntryFallback';
 import { fmtDuration } from '../formatters';
@@ -153,8 +153,19 @@ const FIRST_FRAME_STALL_MS = 60_000;
  *  aborted and the next retry (or fallback entry) takes over. 15s covers
  *  cold-backend wake + transcode ramp without pinning the spinner. */
 const SESSION_STALL_MS = 15_000;
-/** Maximum retries for the session creation POST before giving up. */
-const LIVE_SESSION_MAX_RETRIES = 3;
+/** Maximum retries for the session creation POST before giving up.
+ *
+ *  WAS 3 (2026-10-31, measured with the create forced to 503): the retry loop
+ *  is 4 attempts at 1s + 2s + 4s backoff, and each attempt also waits on
+ *  `apiFetch`'s own retries for a THROWN request (0.4s + 0.8s, `useApiClient`),
+ *  so a hanging create kept a black <video> on screen for ~21s with no error
+ *  overlay (role=alert painted at 2.7s once the budget was cut).
+ *
+ *  TWO retries = 3 attempts, backoff 1s + 2s: the full silent window is ~4.5s
+ *  even when every attempt also burns both apiFetch retries, and a 5xx that
+ *  clears within ~3s still recovers. A 5xx RESPONSE is not retried by
+ *  `apiFetch` (only a thrown fetch is) - so a plain 500 gets 3 POSTs, not 9. */
+const LIVE_SESSION_MAX_RETRIES = 2;
 /** Inactivity fade for the transport + header ('rapido' per the user) — the
  *  App fullscreen pattern is 200ms; the live popup watches at 2500ms so a
  *  paused read of the rail/menus never flickers. */
@@ -1704,7 +1715,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         } catch (err) {
           window.clearTimeout(stallTimer);
           if (cancelled) return;
-          if (attempt < LIVE_SESSION_MAX_RETRIES) {
+          // A permanent verdict (404/403/410, removed/members-only text) will
+          // never succeed on a retry - and retrying it is what kept the black
+          // box on screen. Fail fast with the real message.
+          if (attempt < LIVE_SESSION_MAX_RETRIES && !isPermanentPreviewFailure(err)) {
             // Delete stale session if one was created
             if (sessionIdRef.current) {
               void apiDelete(`/api/preview/session/${sessionIdRef.current}`).catch(() => {});
@@ -2710,6 +2724,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
         {error && (
           <div
+            role="alert"
+            data-preview-error=""
             className="absolute inset-0 z-[1] flex flex-col items-center justify-center gap-2.5 bg-black/70 text-red-400 text-xs font-mono text-center px-4"
           >
             <div>{error}</div>

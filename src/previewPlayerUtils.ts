@@ -64,6 +64,10 @@ const _TRANSIENT_STATUS = new Set([408, 425, 429]);
  * plain Error from a non-HTTP path). This is what keeps a genuine 404 — a
  * video that really is gone — permanent while a 503 timeout stays retryable.
  */
+export function isPermanentPreviewFailure(err: unknown): boolean {
+  return _isPermanentPreviewFailure(err);
+}
+
 function _isPermanentPreviewFailure(err: unknown): boolean {
   if (err instanceof ApiError) {
     if (_PERMANENT_STATUS.has(err.status)) return true;

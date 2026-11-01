@@ -1993,20 +1993,127 @@ def _vod_duration_from_info(info: Optional[dict]) -> float:
     except (TypeError, ValueError):
         return 0.0
     return dur if dur > 0 else 0.0
+_AUDIO_SERVE_TTL_SEC = 180.0
+_AUDIO_SERVE_CACHE: Dict[str, Tuple[float, str]] = {}
+# The whole auth-extract answer, kept beside the serving audio URL so the HLS
+# upgrade below can reuse its ladder instead of extracting the same video twice.
+_FULL_INFO_CACHE: Dict[str, Tuple[float, dict]] = {}
+_AUDIO_SERVE_LOCK = threading.Lock()
+
+
+def _https_url_serves(url: str, timeout: float = 1.5) -> bool:
+    """Does this googlevideo URL actually hand back bytes?
+
+    One 1-byte range request. ``False`` only on an OBSERVED non-2xx refusal;
+    transport doubt (timeout, DNS, reset) answers ``True`` - the caller uses
+    this to OVERRIDE a URL, and acting on doubt would replace a working answer
+    with a second extract.
+    """
+    if not url:
+        return False
+    try:
+        from curl_cffi import requests as _cr
+
+        resp = _cr.get(
+            url,
+            headers={"Range": "bytes=0-0"},
+            impersonate="chrome",
+            timeout=timeout,
+        )
+        return 200 <= int(resp.status_code) < 300
+    except Exception:
+        return True
+
+
 def _resolve_youtube_preview_audio(yt_info: Optional[dict]) -> Optional[str]:
-    """Attach best HTTPS audio stream for DASH segment mux."""
+    """Attach best HTTPS audio stream for DASH segment mux.
+
+    MEASURED DEFECT (2026-10-31, this box, dQw4w9WgXcQ): the audio URL the FAST
+    InnerTube preview answer hands over answers **403** - the same signing
+    problem as the muxed progressive tier - while the video-only DASH URLs of
+    the same answer serve at 5-7 MB/s. The window-HLS mux then paid the whole
+    "stale URL" recovery loop (re-extract, retry, re-extract) before it could
+    start: `wait_mux 1831 -> mux_ready 8242 ms`, i.e. most of the owner's
+    YouTube card cost was a DEAD URL, not the remux.
+
+    The audio the FULL extract returns (auth tower: visitor data + PO token)
+    answers **206 in 110 ms** for the same video. So: prove the cheap answer's
+    audio, and only when it is refused fall back to the full extract - which is
+    ~2.4 s of background-able work, never the 6.4 s re-extract loop.
+    """
     if not yt_info:
         return None
     from services.ytdlp_hls import _resolve_youtube_audio_format
 
     audio = _resolve_youtube_audio_format(yt_info)
-    if audio and audio.get("url"):
+    url = (audio or {}).get("url") or ""
+    if not url:
+        tagged = yt_info.get("_preview_audio_format") or {}
+        audio, url = tagged, tagged.get("url") or ""
+    if url and _https_url_serves(url):
         yt_info["_preview_audio_format"] = audio
-        return audio["url"]
-    tagged = yt_info.get("_preview_audio_format")
-    if tagged and tagged.get("url"):
-        return tagged["url"]
-    return None
+        return url
+    # No audio URL AT ALL is not a refusal: the muxed progressive tier needs no
+    # audio, the DASH-without-audio case is re-extracted further down, and a full
+    # extract here would be paid for nothing (review finding 3).
+    if not url:
+        return None
+
+    vid = ""
+    try:
+        from services.youtube_innertube import extract_video_id
+
+        vid = extract_video_id((yt_info or {}).get("webpage_url") or "") or ""
+    except Exception:
+        vid = ""
+    if vid:
+        with _AUDIO_SERVE_LOCK:
+            hit = _AUDIO_SERVE_CACHE.get(vid)
+        if hit and time.time() - hit[0] < _AUDIO_SERVE_TTL_SEC and _https_url_serves(hit[1]):
+            yt_info["_preview_audio_format"] = {"url": hit[1], "acodec": "mp4a"}
+            return hit[1]
+    try:
+        from services.youtube_innertube import innertube_extract_info
+
+        # source="user": this runs INSIDE the click's own resolve. The default
+        # ("auto") paces through `wait_until_idle`, which waits for the user to
+        # go quiet - i.e. the click would wait on its own activity stamp for up
+        # to 10 s (review finding 1). `_reextract_youtube_for_preview` tags its
+        # legs the same way.
+        full = innertube_extract_info(
+            (yt_info or {}).get("webpage_url") or vid,
+            preview_fast=False,
+            source="user",
+        ) or {}
+        signed = full.get("_preview_audio_format") or {}
+        signed_url = signed.get("url") or ""
+    except Exception as exc:
+        logger.info("preview audio: full-extract fallback failed: %s", exc)
+        signed_url = ""
+    if signed_url and _https_url_serves(signed_url):
+        yt_info["_preview_audio_format"] = signed
+        if vid:
+            with _AUDIO_SERVE_LOCK:
+                # Prune on write: the TTL is otherwise only consulted on read,
+                # so every previewed video would keep its signed URL for the
+                # process lifetime (review finding 5).
+                now = time.time()
+                for _k, (_t, _u) in list(_AUDIO_SERVE_CACHE.items()):
+                    if now - _t >= _AUDIO_SERVE_TTL_SEC:
+                        _AUDIO_SERVE_CACHE.pop(_k, None)
+                _AUDIO_SERVE_CACHE[vid] = (now, signed_url)
+            # Finding 2: the auth upgrade downstream needs this answer's HLS
+            # ladder. Handing it over avoids a SECOND full extract (and the
+            # cache invalidation that came with `_reextract_...`).
+            with _AUDIO_SERVE_LOCK:
+                _FULL_INFO_CACHE[vid] = (now, full)
+        logger.info("preview audio: fast answer refused, full extract serves (vid=%s)", vid)
+        return signed_url
+    # Nothing proven: hand back what we have and let the mux's own recovery
+    # decide. Refusing outright would turn "unproven" into "no preview".
+    if url:
+        yt_info["_preview_audio_format"] = audio
+    return url or None
 def _boost_youtube_duration_if_underreported(
     session: PreviewSession,
     info: Optional[dict],
@@ -4220,6 +4327,16 @@ def _deduped_progressive_variants(info: dict) -> List[dict]:
             # Unknown streaming protocol — skip to stay safe.
             if "dash" in proto or "m3u" in proto:
                 continue
+        # A PLAYLIST IS NOT A FILE (§114). The auth extract's HLS formats carry
+        # no `protocol` at all, so the checks above let them through and a
+        # session was built with kind=progressive whose playback_url served
+        # `application/vnd.apple.mpegurl` (2 896 bytes) into a <video>: two 1 KB
+        # reads, then a permanent stall - measured on the owner's instance
+        # 2026-10-31, card arm 10 988 ms with no media. The body, not the label,
+        # is what the player gets, so the URL shape decides.
+        lowered = url.lower()
+        if any(m in lowered for m in (".m3u8", "/manifest", ".mpd", "playlist/index")):
+            continue
         if ext and ext not in ("mp4", "m4v", "mov", "webm"):
             continue
         # Twitch clips also ship vertical ``portrait-*`` renditions — prefer landscape.
@@ -5773,6 +5890,18 @@ def _youtube_signed_muxed_tiers(
             continue
         if fmt.get("vcodec") in (None, "none") or fmt.get("acodec") in (None, "none"):
             continue
+        # MUXED means ONE PLAYABLE FILE. yt-dlp's answer also carries the
+        # HLS variants (`protocol: m3u8_native`, `.../playlist/index.m3u8`),
+        # which are manifests, not media: handing one to the progressive lane
+        # made the browser fetch a playlist as if it were an MP4, and their
+        # segments answer 403 on this box anyway (measured 2026-10-31:
+        # playlist 200, seg0 403 with the extract's own headers). The tier that
+        # DOES serve is the `videoplayback` one (206, 2.5 MB/s, same run), so
+        # only direct media URLs are eligible.
+        if "m3u8" in (fmt.get("protocol") or "").lower() or "/playlist/index.m3u8" in url:
+            continue
+        if "manifest.googlevideo.com" in url:
+            continue
         tiers.append((int(fmt.get("height") or 0), url))
     return tiers
 
@@ -6077,6 +6206,70 @@ def resolve_stream_info(
             if picked and picked.get("http_headers"):
                 headers = {**headers, **picked["http_headers"]}
             return _yt_resolve("progressive", prog_url, muxed_progressive)
+
+        # ---- UPGRADE TO THE AUTH ANSWER WHEN THE FAST ONE CANNOT PLAY -------
+        #
+        # MEASURED (2026-10-31, this box, dQw4w9WgXcQ): the fast anonymous
+        # answer returns `formats=8 muxed=1 hls=0` and EVERY download URL it
+        # mints is refused - the muxed 403s (progressive declined above, with
+        # the reason logged) and the video-only DASH URLs of the warm snapshot
+        # 403'd too, which sent the click down
+        #   mux attempt 0 -> StaleGooglevideoUrl -> "retry would reuse the same
+        #   URL" -> fallback to progressive -> REFUSED
+        # and the arm measured 14.8 s. The SAME video through the auth tower
+        # (cookies + PO token + visitor data) answers `formats=17 muxed=17
+        # hls=17`: an HLS ladder whose segments are Playwright-proven
+        # (`segment_serve 200 video/mp2t`, 247 032 B) and that needs NO remux.
+        #
+        # So when the fast answer has no HLS at all and its progressive tier was
+        # refused, the honest next step is ONE auth extract, not a mux against
+        # URLs we already know are dead. `_reextract_youtube_for_preview` is the
+        # same full-extract lane the race already uses (~2.4 s here).
+        if not hls_variants and not prog_serves:
+            # Reuse the full extract the audio fallback already paid for (review
+            # finding 2): `_reextract_youtube_for_preview` would re-extract the
+            # same video AND invalidate the cache the first answer came from.
+            auth_info = None
+            if vid and not force_fresh:
+                with _AUDIO_SERVE_LOCK:
+                    cached_full = _FULL_INFO_CACHE.get(vid)
+                if cached_full and time.time() - cached_full[0] < _AUDIO_SERVE_TTL_SEC:
+                    auth_info = cached_full[1]
+                    logger.info("youtube auth upgrade: reusing the audio fallback's extract")
+            if auth_info is None:
+                try:
+                    auth_info = _reextract_youtube_for_preview(full_url)
+                except Exception as exc:
+                    logger.info("youtube auth upgrade failed: %s", exc)
+                    auth_info = None
+            if auth_info:
+                auth_merged = _dedupe_youtube_formats(auth_info.get("formats") or [])
+                auth_hls = _deduped_hls_variants({"formats": auth_merged})
+                if auth_hls:
+                    info = auth_info
+                    _resolve_youtube_preview_audio(info)
+                    headers = _merge_youtube_session_cookies(
+                        info.get("http_headers")
+                        or {
+                            "Referer": "https://www.youtube.com/",
+                            "Origin": "https://www.youtube.com",
+                        },
+                        full_url,
+                    )
+                    merged = auth_merged
+                    hls_variants = auth_hls
+                    muxed_hls = [f for f in hls_variants if _is_muxed_format(f)]
+                    muxed_with_height = [
+                        f for f in muxed_hls if int(f.get("height") or 0) > 0
+                    ]
+                    with_height = [
+                        f for f in hls_variants if int(f.get("height") or 0) > 0
+                    ]
+                    logger.info(
+                        "youtube auth upgrade: hls=%d heights=%s (fast answer had none)",
+                        len(with_height),
+                        [int(f.get("height") or 0) for f in with_height][:8],
+                    )
 
         if muxed_with_height:
             for fmt in muxed_hls:

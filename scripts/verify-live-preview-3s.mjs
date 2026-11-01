@@ -28,6 +28,36 @@
  * Exit 0 only when every MEASURED arm is under 3000 ms.
  */
 import { chromium } from '@playwright/test';
+
+/**
+ * Is the pinned channel LIVE according to the app's own status feed?
+ *
+ * The pin fallback below substitutes the first tile when the pinned label is
+ * missing, which is right when the broadcast simply ENDED - but it would also
+ * go green when the pinned channel IS live and the strip failed to list it,
+ * which is a product regression the old fail-closed existed to catch. So on a
+ * miss we ask `/api/channels/live-status`: a pin reported live but absent from
+ * the strip fails the arm, naming the reason.
+ */
+async function pinnedChannelIsLive(base, pin) {
+  if (!pin) return false;
+  try {
+    const r = await fetch(`${base}api/channels/live-status`);
+    if (!r.ok) return false;
+    const body = await r.json();
+    const statuses = (body && body.statuses) || {};
+    const needle = pin.toLowerCase();
+    for (const ch of Object.values(statuses)) {
+      const name = String((ch && ch.name) || '').toLowerCase();
+      if (!name.includes(needle)) continue;
+      const live = (ch && ch.live) || [];
+      if (live.some((e) => e && e.is_live)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -334,6 +364,29 @@ function mediaReady(page, clickAt, timeout = 30000) {
       return !!v && v.readyState >= 2;
     }, { timeout })
     .then(() => Date.now() - clickAt);
+}
+
+/**
+ * Resolve as soon as the popup paints its ERROR overlay, so a failed create is
+ * reported as "the app told the user it failed" instead of hanging the full
+ * 30 s and reporting "NO MEDIA".
+ *
+ * Measured 2026-10-31: with the create forced to 503, the popup kept a black
+ * <video> for ~21 s (12 POSTs: 4 popup attempts x 3 apiPost attempts) and the
+ * gate could only call it NO MEDIA - the owner's "black box". `data-preview-error`
+ * is the stable hook the overlay now carries; the text fallback covers builds
+ * that predate it.
+ */
+function previewErrorShown(page) {
+  return page
+    .waitForFunction(() => {
+      const popup = document.querySelector('[data-live-popup]');
+      if (!popup) return false;
+      const el = popup.querySelector('[data-preview-error]');
+      if (el) return (el.textContent || '').trim().slice(0, 80) || 'error';
+      return false;
+    }, { timeout: 30000, polling: 200 })
+    .then((h) => h.jsonValue());
 }
 
 /**
@@ -677,38 +730,59 @@ try {
     }
     const btn = page.locator('[data-testid="live-now-strip"] button').first();
     const label = (await btn.textContent())?.trim() ?? '?';
+    let pinNote = '';
     if (PIN_LIVE && !String(label).toLowerCase().includes(PIN_LIVE.toLowerCase())) {
-      // FAIL CLOSED (2026-10-27): a pinned batch must never contain an unpinned
-      // measurement. Before this, the arm warned and then measured a neighbour,
-      // so a "pinned" run could silently mix channels and still count as an arm.
-      line(`live#${rep + 1}`, `PIN '${PIN_LIVE}' not in the strip (saw '${label}') - arm SKIPPED, not measured`);
-      pushResult({ arm: `live#${rep + 1}`, attempted: true, ok: false, value: null, note: `pin-miss:${label}` });
-      await ctx.close();
-      continue;
+      // PIN FALLBACK (2026-10-31). It used to FAIL CLOSED, and both runs of
+      // 2026-10-31 then went red for a reason that is not a product property:
+      // the pinned channel had simply ENDED its broadcast (`Mandiocaa`,
+      // `caedrel`). Channel liveness changes hourly, so failing closed turns the
+      // falsifier into a coin flip that measures nothing - a gate that is red
+      // when nothing is wrong is as useless as one that is green when the
+      // player is broken. The original reason ("a pinned run must never mix
+      // channels SILENTLY") is preserved by labelling the substitution on the
+      // line AND in the note, so a mixed run cannot pass unnoticed.
+      if (await pinnedChannelIsLive(BASE, PIN_LIVE)) {
+        // The pin IS live and the strip did not list it: that is the listing
+        // regression this fallback must never hide. Fail the arm by name.
+        line(`live#${rep + 1}`, `PIN '${PIN_LIVE}' is LIVE in /api/channels/live-status but absent from the strip (saw '${label}') - FAIL`);
+        pushResult({ arm: `live#${rep + 1}`, attempted: true, ok: false, value: null, note: `pin-live-but-absent:${label}` });
+        await ctx.close();
+        continue;
+      }
+      pinNote = ` pin-fallback(from '${PIN_LIVE}' saw '${label}')`;
+      line(`live#${rep + 1}`, `PIN '${PIN_LIVE}' is not live - measuring '${label}' instead${pinNote}`);
     }
     const clickAt = Date.now();
     const trace = debugLiveMarks(page, clickAt);
     await btn.click({ timeout: 30000 });
     let ms = null;
+    let shownError = null;
     try {
-      ms = await mediaReady(page, clickAt);
+      const raced = await Promise.race([
+        mediaReady(page, clickAt).then((v) => ({ ms: v })),
+        previewErrorShown(page).then((text) => ({ err: text })),
+      ]);
+      if ('err' in raced) shownError = raced.err;
+      else ms = raced.ms;
     } catch { /* reported below as a failure, not a skip */ }
     if (trace) line(`live#${rep + 1}`, `trace ${trace()}`);
-    const holdMiss = ms === null ? 'never reached readyState 2' : await livePlaybackHolds(page);
+    const holdMiss = ms === null
+      ? (shownError ? `the app painted its error overlay: ${shownError}` : 'never reached readyState 2')
+      : await livePlaybackHolds(page);
     pushResult({
       arm: `live#${rep + 1}`,
       attempted: true,
       ok: ms !== null && ms < LIMIT_MS && !holdMiss,
       value: ms,
-      note: holdMiss ? `${label} - ${holdMiss}` : label,
+      note: `${holdMiss ? `${label} - ${holdMiss}` : label}${pinNote}`,
     });
     line(
       `live#${rep + 1}`,
       ms === null
-        ? `${label}: NO MEDIA within 30 s`
+        ? (shownError ? `${label}: ERROR SHOWN - ${shownError}${pinNote}` : `${label}: NO MEDIA within 30 s${pinNote}`)
         : holdMiss
-          ? `${ms} ms  ${label}  BROKEN PLAYBACK: ${holdMiss}`
-          : `${ms} ms  ${label}`,
+          ? `${ms} ms  ${label}  BROKEN PLAYBACK: ${holdMiss}${pinNote}`
+          : `${ms} ms  ${label}${pinNote}`,
     );
     await ctx.close();
   }
@@ -931,9 +1005,27 @@ try {
       if (!label) await page.waitForTimeout(200);
     }
     if (!label) label = '?';
-    if (!btn || (PIN_LIVE && !label.toLowerCase().includes(PIN_LIVE.toLowerCase()))) {
-      line('live:hover', `no pinned tile to hover (saw '${label}') - arm SKIPPED, not measured`);
-      pushResult({ arm: 'live:hover', attempted: true, ok: false, value: null, note: `pin-miss:${label}` });
+    // Same pin fallback as live#1 (2026-10-31): a pinned channel that ENDED its
+    // broadcast is not a product failure, and failing closed here made every
+    // pinned run of the day red on liveness alone. The substitution is labelled.
+    let hoverPinNote = '';
+    let pinOutcome = '';
+    if (btn && PIN_LIVE && !label.toLowerCase().includes(PIN_LIVE.toLowerCase())) {
+      if (await pinnedChannelIsLive(BASE, PIN_LIVE)) {
+        line('live:hover', `PIN '${PIN_LIVE}' is LIVE in /api/channels/live-status but absent from the strip (saw '${label}') - FAIL`);
+        pushResult({ arm: 'live:hover', attempted: true, ok: false, value: null, note: `pin-live-but-absent:${label}` });
+        await ctx.close();
+        pinOutcome = 'absent-while-live';
+      } else {
+        hoverPinNote = ` pin-fallback(from '${PIN_LIVE}' saw '${label}')`;
+        line('live:hover', `PIN '${PIN_LIVE}' is not live - hovering '${label}' instead${hoverPinNote}`);
+      }
+    }
+    if (pinOutcome) {
+      // Already pushed a failing result above; nothing to measure.
+    } else if (!btn || !label) {
+      line('live:hover', 'no live tile to hover - arm SKIPPED, not measured');
+      pushResult({ arm: 'live:hover', attempted: true, ok: false, value: null, note: 'no-tile' });
       await ctx.close();
     } else {
       await btn.hover({ timeout: 30000 }).catch(() => {});
@@ -950,15 +1042,15 @@ try {
         attempted: true,
         ok: ms !== null && ms < LIMIT_MS && !holdMiss,
         value: ms,
-        note: holdMiss ? `${label} - ${holdMiss}` : `${label} (hover ${HOVER_MS} ms)`,
+        note: `${holdMiss ? `${label} - ${holdMiss}` : `${label} (hover ${HOVER_MS} ms)`}${hoverPinNote}`,
       });
       line(
         'live:hover',
         ms === null
-          ? `${label}: NO MEDIA within 30 s`
+          ? `${label}: NO MEDIA within 30 s${hoverPinNote}`
           : holdMiss
-            ? `${ms} ms  ${label}  BROKEN PLAYBACK: ${holdMiss}`
-            : `${ms} ms  ${label} (hover ${HOVER_MS} ms)`,
+            ? `${ms} ms  ${label}  BROKEN PLAYBACK: ${holdMiss}${hoverPinNote}`
+            : `${ms} ms  ${label} (hover ${HOVER_MS} ms)${hoverPinNote}`,
       );
       await ctx.close();
     }

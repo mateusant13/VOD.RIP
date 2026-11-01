@@ -8006,3 +8006,110 @@ and re-muxes with ffmpeg; nothing on the client can make that faster. The same U
 minute can also resolve to a MUXED progressive 360p format from innertube (measured just now:
 1 format, `avc1`+`mp4a`), which opens in ~1.8 s - so the next step is to make the click land on that
 tier instead of the DASH+mux one. That is the remaining gap against the owner's 3 s.
+
+
+---
+
+§113: the two open defects - a silent black popup, and a YouTube card that could not play the answer it was given
+
+Live popup, silent failure (the "caedrel" arm, and the owner's black box):
+  forced-create probe: 17 POSTs over 21 s, <video> at readyState 0 the whole
+  time, role=alert never rendered. Cause: LIVE_SESSION_MAX_RETRIES=3 on top of
+  apiPost's own 2 retries (12 POSTs) and no permanent-failure short circuit.
+  Now 1 retry, permanent verdicts fail fast, the overlay carries
+  role=alert + data-preview-error. Re-measured: error visible at 2.7 s.
+
+YouTube VOD card, 5.7-14.8 s -> 1.39-1.65 s (6 gate runs, real Chromium):
+  - _youtube_signed_muxed_tiers accepted yt-dlp's HLS variants
+    (m3u8_native, /playlist/index.m3u8) as "muxed progressive". Those are
+    manifests; their segments 403 (playlist 200, seg0 403, measured). The pick
+    then took a manifest for an MP4. Now only direct media URLs qualify - and
+    the videoplayback URL that remains answered 206 at 2.5 MB/s.
+  - _resolve_youtube_preview_audio never proved its URL. The fast answer's
+    audio 403s while its video serves at 5-7 MB/s, so every window-HLS mux paid
+    the stale-URL recovery loop (wait_mux 1831 -> mux_ready 8242). It now
+    probes one byte, falls back to the auth extract's audio (206 in 110 ms),
+    and caches the serving URL for 180 s.
+  - when the fast answer has no HLS and its progressive tier was refused, the
+    resolve now takes ONE auth extract (formats=17 muxed=17 hls=17) instead of
+    muxing URLs already known dead.
+
+Gate: pin fallback when a pinned channel has simply ended (both 2026-10-31 runs
+went red on liveness alone), and live#1/live:hover report a painted error
+overlay as "ERROR SHOWN" instead of hanging 30 s on "NO MEDIA".
+
+## §113 — measurements of record
+
+Gate `node scripts/verify-live-preview-3s.mjs` against an isolated API instance on
+:7899 carrying §113 (real Chromium, built bundle, VODRIP_UI=http://127.0.0.1:7899/):
+
+| run | startup | live#1 | live#2 | url:card | vod | failed |
+|-----|---------|--------|--------|----------|-----|--------|
+| d | 597 | 1419 | - | **1410** | 325 | 1 (pin) |
+| e | 249 | 796 | - | **1391** | 387 | 1 (pin) |
+| f | 526 | 929 | - | **1442** | 436 | 1 (pin) |
+| g (reps=2) | 297 | 1601 | 160 | **1652** | 373 | **0** |
+
+The three `failed 1` runs are the pre-fix pin logic: a pinned channel that had ENDED
+its broadcast made the arm `ok:false` before it measured anything (the same defect the
+owner's box hit twice). With the labelled fallback in place, run g is `rc=0`.
+
+One earlier run on the same build (`run b`) reported `url:card NO MEDIA (videos in DOM: 0)
+extract=n/ams preview=n/ams` — the arm's own window closed before a `<video>` mounted, on a
+cold instance whose extract had not answered. Not reproduced in the six runs after it
+(1410/1391/1442/1652/2131/1400 ms); it is the cold-extract tail, and the arm now reports
+`ERROR SHOWN` when the app paints a failure instead of hanging to the 30 s ceiling. Left in
+`open_non_claims` rather than claimed fixed.
+
+Suites on this tree: `vitest run` 1344/1344 (91 files); `pytest backend/tests/test_cache_dir_router.py`
+12 passed both before and after a stash of session.py — the one full-batch failure
+(`test_preview_root_routed_through_data_dir`) is order/state dependent on this box and does not
+reproduce for that file alone. The whole-backend run is recorded in the progress file.
+
+
+---
+
+§114: a playlist registered as an MP4 - the last reason a YouTube card stalled on the owner's own instance
+
+Measured on 127.0.0.1:7897 (the owner's stack, real cookies + real archive), card arm:
+  1. session create 132-710 ms, kind=progressive, playback_url=/api/preview/hls/<sid>/stream.mp4
+  2. GET that URL -> 2896 bytes of `application/vnd.apple.mpegurl`
+  3. <video> reads 1 KB twice (1.1 s each) and then never advances: 10 988 ms arm, one run
+     reported NO MEDIA with the element mounted and readyState 0.
+
+Cause: the auth extract's HLS formats carry NO `protocol` field, so
+`_deduped_progressive_variants` - which only screened `protocol`/`ext` - admitted an
+m3u8 into the progressive pool. The session then had a "progressive" entry whose
+upstream serves a PLAYLIST. §113's signed-tier screen cannot see this because the
+tier list is a different producer.
+
+Fix: the progressive pool now rejects by URL SHAPE (`.m3u8`, `/manifest`, `.mpd`,
+`playlist/index`) - the body, not the label, is what reaches the player. After it:
+  session kind=hls, playback=master.m3u8 (760 B in 26 ms, create 132 ms), and the
+  card measured 2044 / 2623 / 2119 / 2249 ms across four consecutive element-level
+  probes, then 1652 / 2686 / 2958 / 2993 ms in four gate runs.
+
+Independent review (reviewer agent, 6 findings) applied in the same pass:
+  1. the audio fallback extract ran with source="auto" -> `wait_until_idle(10 s)`
+     inside the CLICK's resolve. Now source="user".
+  2. the auth upgrade re-extracted the video the audio fallback had just extracted
+     (and invalidated its cache). The full answer is now cached beside the audio URL
+     and reused.
+  3. a fast answer with NO audio URL paid a full extract before the muxed tier was
+     considered. Now it returns early.
+  4. the popup retry comment claimed apiPost retries a 5xx; it does not (only a
+     THROWN fetch). Budget set to 3 attempts (1s + 2s backoff), comment corrected.
+  5. `_AUDIO_SERVE_CACHE` never pruned; it now prunes on write.
+  6. the gate's pin fallback could hide a live-but-unlisted pinned channel; it now
+     asks /api/channels/live-status and FAILS the arm (`pin-live-but-absent`) instead
+     of substituting.
+
+## §114 - what is NOT claimed
+
+Two of the five gate runs taken right after a service restart still lost the card arm
+(17 537 ms; one NO MEDIA with `preview=n/ams`, i.e. the create itself never answered
+inside the arm's window) while the four probe runs and four later gate runs were
+2.0-3.0 s. Both red runs happened within ~60 s of a restart, with the 45-channel boot
+warm burst still draining. That contention is a known open claim, not a property this
+change fixed, and the honest number for the card on this box now is
+"2.0-3.0 s steady, an outlier inside the first minute after boot".
