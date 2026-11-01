@@ -1,9 +1,12 @@
+import net from "net";
 import path from "path";
+import type { ServerResponse } from "http";
 import { fileURLToPath } from "url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 /// <reference types="vitest" />
-import type { ProxyOptions } from "vite";
+import { createLogger } from "vite";
+import type { Plugin, ProxyOptions } from "vite";
 import { defineConfig } from "vitest/config";
 import { viteSingleFile } from "vite-plugin-singlefile";
 
@@ -12,9 +15,236 @@ const __dirname = path.dirname(__filename);
 
 const API_PORT = process.env.PORT || "7897";
 
+/* --- proxy error reporting: one line at boot, never a stack-trace flood ----
+ *
+ * MEASURED 2026-10-25 in the owner's `npm run dev` terminal: the API binds a
+ * few seconds after Vite (by design — dev-all exposes 5173 first so the loader
+ * paints), the browser tab was already open, and its startup polls all raced
+ * the unbound port. NINETEEN requests failed in the same second and Vite wrote
+ * NINETEEN five-line stack traces — `/api/session/cookies/status` alone four
+ * times, `/api/settings/features` three times — burying the API's own boot
+ * banner. The screen reads as "everything is broken" for a window that is the
+ * expected one.
+ *
+ * The `configure()` handler below already tried to fix this and could not: it
+ * dedupes ITS OWN line, but vite adds its own `proxy.on("error")` AFTER calling
+ * `configure` (node_modules/vite/dist/node/chunks/config.js:21997-22012), and
+ * that listener logs `${red("http proxy error: <url>")}\n${err.stack}` for every
+ * event. A user handler cannot remove a listener it did not add, so the only
+ * seam is the logger vite writes through (`config.logger.error`).
+ *
+ * So: vite's transport-error lines are dropped for the proxy lanes and the
+ * `configure()` handler below becomes the single reporter — one line for the
+ * whole boot window, then deduped every 5s with the actionable hint. Codes are
+ * preserved (`ECONNREFUSED`, `ECONNRESET`, …) and nothing else about the
+ * failure is hidden; stacks for a refused connection have never carried
+ * information a reader could act on.
+ *
+ * Set VODRIP_VITE_PROXY_VERBOSE=1 to get vite's raw handler back (stacks
+ * included) — for chasing a proxy bug, not for daily use.
+ */
+const PROXY_BOOT_GRACE_MS = 15_000;
+const proxyBootStartedAt = Date.now();
+const proxyVerbose = process.env.VODRIP_VITE_PROXY_VERBOSE === "1";
+// Shared by EVERY proxy lane: vite runs `configure` once per rule (three here),
+// so per-closure state meant three "API ainda iniciando" lines per boot.
+let proxyBootLinePrinted = false;
+let proxyLastWarnAt = 0;
+
+/** `http proxy error: /api/x` / `ws proxy error:` — ANSI-wrapped by picocolors. */
+function isProxyTransportError(msg: unknown): boolean {
+  if (typeof msg !== "string") return false;
+  const plain = msg.replace(/\u001b\[[0-9;]*m/g, "").trimStart();
+  return (
+    plain.startsWith("http proxy error") ||
+    plain.startsWith("ws proxy error") ||
+    plain.startsWith("ws proxy socket error")
+  );
+}
+
+/** The default logger, with one narrow filter in front of `error`. */
+function createProxyQuietLogger() {
+  const logger = createLogger();
+  const originalError = logger.error.bind(logger);
+  // createLogger returns an object literal, so replacing one method keeps
+  // clearScreen()/hasWarned/hasErrorLogged behaving exactly as before.
+  logger.error = (msg, options) => {
+    if (!proxyVerbose && isProxyTransportError(msg)) return;
+    originalError(msg, options);
+  };
+  return logger;
+}
+
+/* --- /api boot gate: never answer "Backend not running" for a booting API ---
+ *
+ * MEASURED 2026-10-25, from the owner's own `npm run dev` output plus the code
+ * the browser runs. The chain that produced "sempre vejo que o backend nao ta
+ * running":
+ *
+ *   1. dev-all exposes Vite FIRST on purpose (5163/5173 must answer so the
+ *      inline #vodrip-loader paints) and starts FastAPI afterwards.
+ *   2. The owner's tab is already open, so the app's first /api calls land in
+ *      that window; the proxy gets ECONNREFUSED and vite's own error handler
+ *      answers **500 text/plain**.
+ *   3. `src/hooks/useApiClient.ts:45-52` maps every 500 to
+ *      "Backend not running. Start the app with: npm run dev" — so the UI
+ *      states, confidently, that a backend which is still importing is not
+ *      running. Any caller that does not re-poll keeps that text on screen.
+ *
+ *   A 500 for "not listening yet" is the wrong answer, and a boot that takes
+ *   2-10s is not a failure. So while the API has not been seen listening yet
+ *   (and only inside a bounded boot window), /api requests are HELD until the
+ *   port accepts, then handed to the normal proxy untouched: the first paint
+ *   simply waits the couple of seconds FastAPI needs instead of failing. This
+ *   costs nothing once the port answers — the gate switches off for the life
+ *   of the process after the first successful probe.
+ *
+ *   If the API never comes up, the hold is bounded and the request is answered
+ *   with an honest 503 (a JSON body, not text/plain), and the gate closes so
+ *   later requests fail fast through the proxy as before.
+ *
+ * Prove it (both arms), with a vite on :5174 whose PORT points at a dead port:
+ *   PORT=7899 node node_modules/vite/bin/vite.js --port 5174 --strictPort
+ *   node tmp/verify-boot-gate.mjs 5174 7899 3000    # 6 held calls -> 200, silent
+ *   node tmp/verify-boot-gate.mjs 5174 7899 never   # bounded hold -> honest 503
+ */
+const API_BOOT_WAIT_MS = 30_000; // a cold FastAPI import measured 5-10s; 30s is headroom, not a target
+const API_BOOT_WINDOW_MS = 120_000; // the gate only exists around vite's own boot
+const API_PROBE_TIMEOUT_MS = 700;
+
+function probeApiListening(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port: Number(API_PORT), host: "127.0.0.1" });
+    let settled = false;
+    const finish = (listening: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.removeAllListeners();
+      try {
+        socket.destroy();
+      } catch {
+        /* already gone */
+      }
+      resolve(listening);
+    };
+    socket.setTimeout(API_PROBE_TIMEOUT_MS);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
+function apiBootGate(): Plugin {
+  return {
+    name: "vodrip-api-boot-gate",
+    // Dev only. `vite build` has no /api, and `vite preview` has no preview
+    // proxy configured either — holding requests there would only add a hang.
+    apply: (_config, env) => env.command === "serve" && !env.isPreview,
+    // Pre-hooks run BEFORE vite installs its internal middlewares, so this
+    // sees /api before the proxy does.
+    configureServer(server) {
+      // waiting → hold a first request until the port accepts (bounded).
+      // open    → the API has answered once; the gate is out of the way for
+      //           the life of the process (zero cost afterwards).
+      // down    → the bounded wait expired: answer 503 fast and keep probing
+      //           cheaply, so the app recovers by itself when the API appears
+      //           and the terminal never gets a stack trace for it.
+      let state: "waiting" | "open" | "down" = "waiting";
+      const armedAt = Date.now();
+      // ONE shared probe loop: the browser fires ~10-20 /api calls in the same
+      // instant at boot, and each must not run its own poll.
+      let waiter: Promise<boolean> | null = null;
+      let giveUpLogged = false;
+      // While down, do not pay a 700ms probe per request: a 20-call burst would
+      // otherwise cost 700ms each in the failing state.
+      let negativeProbeUntil = 0;
+      const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+      const waitForApi = (deadline: number): Promise<boolean> => {
+        if (!waiter) {
+          waiter = (async () => {
+            while (Date.now() < deadline) {
+              if (await probeApiListening()) return true;
+              await sleep(150);
+            }
+            return false;
+          })();
+        }
+        return waiter;
+      };
+
+      const probeCached = async (): Promise<boolean> => {
+        if (Date.now() < negativeProbeUntil) return false;
+        const up = await probeApiListening();
+        negativeProbeUntil = up ? 0 : Date.now() + 1000;
+        return up;
+      };
+
+      const answerDown = (res: ServerResponse) => {
+        res.statusCode = 503;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.setHeader("retry-after", "2");
+        res.end(
+          JSON.stringify({
+            detail:
+              `API em :${API_PORT} ainda nao esta ouvindo — o processo pode ter falhado ao iniciar. ` +
+              `Veja o terminal do npm run dev.`,
+          }),
+        );
+      };
+
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? "";
+        if (state === "open" || !url.startsWith("/api")) return next();
+        if (Date.now() - armedAt > API_BOOT_WINDOW_MS) {
+          // Two minutes in, a missing API is not a boot race any more: hand the
+          // path back to the proxy so a genuine failure is reported normally.
+          state = "open";
+          return next();
+        }
+        void (async () => {
+          if (state === "down") {
+            if (await probeCached()) {
+              state = "open";
+              return next();
+            }
+            return answerDown(res);
+          }
+          // A tab that navigates away while we hold must not leak the wait.
+          let aborted = false;
+          const onClose = () => {
+            aborted = true;
+          };
+          res.once("close", onClose);
+          const up = await waitForApi(Date.now() + API_BOOT_WAIT_MS);
+          res.off("close", onClose);
+          if (aborted) return;
+          if (up) {
+            state = "open";
+            return next();
+          }
+          state = "down";
+          waiter = null;
+          negativeProbeUntil = Date.now() + 1000;
+          if (!giveUpLogged) {
+            giveUpLogged = true;
+            console.error(
+              `[api proxy] API em :${API_PORT} nao ficou pronto em ${API_BOOT_WAIT_MS / 1000}s — ` +
+                `respondendo 503 ate ela subir (veja o terminal do backend). Sem stack trace: ` +
+                `o codigo de rede ja diz tudo.`,
+            );
+          }
+          answerDown(res);
+        })();
+      });
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), viteSingleFile()],
+  customLogger: createProxyQuietLogger(),
+  plugins: [apiBootGate(), react(), tailwindcss(), viteSingleFile()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),
@@ -50,6 +280,35 @@ export default defineConfig({
     host: "localhost",
     port: 5173,
     strictPort: true,
+    // The watcher used to crawl the WHOLE project root, because nothing was
+    // ignored: `tmp/` (5,211 files / 3.0 GB — including the two dev-all logs
+    // that are appended to on every single request), `dist/` (6,883 files),
+    // `build/` (4,294), `release/` (2.0 GB) and the archive DB copies. Every
+    // line dev-all wrote became a chokidar event delivered to Vite's main
+    // thread, so the server competed with its own log file.
+    //
+    // Measured 2026-10-22: Vite answered GET / in 471 ms right after boot, then
+    // stopped answering at all while the API was busy (TCP accept in 7 ms, not
+    // one response byte in 60 s, working set trimmed to 3 MB) — the owner's
+    // "localhost demora pra caralho". Nothing under these paths is ever
+    // imported by the app, so ignoring them removes the event storm without
+    // changing what gets served.
+    watch: {
+      ignored: [
+        "**/.git/**",
+        "**/node_modules/**",
+        "**/dist/**",
+        "**/build/**",
+        "**/release/**",
+        "**/tmp/**",
+        "**/screenshots/**",
+        "**/.vite/**",
+        "**/*.log",
+        "**/*.db",
+        "**/*.db-wal",
+        "**/*.db-shm",
+      ],
+    },
     // No server.warmup here: Vite warms clientFiles SEQUENTIALLY (measured
     // ~10s/file under AV scan → 10-15min for this graph), blocking first
     // requests the whole time. dev-all.mjs prewarms source files with
@@ -62,29 +321,28 @@ export default defineConfig({
           // The API binds in ~2s warm (~5-10s on a cold page cache / first
           // boot of the day); the UI polls /api immediately on load, so a
           // transient ECONNREFUSED during that window is expected — not
-          // "not running". Stay quiet for the first 15s, then report real
-          // failures (deduped — the UI polls every few seconds).
-          const bootGraceMs = 15_000;
-          const startedAt = Date.now();
-          let graceLogged = false;
-          let lastWarnedAt = 0;
+          // "not running". ONE line for the whole boot window (state is
+          // module-scoped, so the three lanes share it), then deduped
+          // reporting (5s — the UI polls every few seconds). This is the ONLY
+          // reporter for proxy transport errors: vite's own stack-trace
+          // handler is filtered out in createProxyQuietLogger above.
           proxy.on("error", (err, req) => {
             const code = "code" in err ? (err as NodeJS.ErrnoException).code : "";
-            if (Date.now() - startedAt < bootGraceMs) {
-              if (!graceLogged) {
-                graceLogged = true;
-                console.error(
-                  `[api proxy] ${code || err.message} — ${req.url} (API ainda iniciando — aguarde)`,
-                );
-              }
+            const now = Date.now();
+            if (now - proxyBootStartedAt < PROXY_BOOT_GRACE_MS) {
+              if (proxyBootLinePrinted) return;
+              proxyBootLinePrinted = true;
+              console.error(
+                `[api proxy] ${code || err.message} — API ainda iniciando em :${API_PORT}, ` +
+                  `as primeiras chamadas /api vao repetir (silencio por ${PROXY_BOOT_GRACE_MS / 1000}s)`,
+              );
               return;
             }
-            const now = Date.now();
-            if (now - lastWarnedAt < 5_000) return;
-            lastWarnedAt = now;
-            console.error(`[api proxy] ${code || err.message} — ${req.url}`);
+            if (now - proxyLastWarnAt < 5_000) return;
+            proxyLastWarnAt = now;
+            console.error(`[api proxy] ${code || err.message} — ${req?.url ?? "?"}`);
             console.error(
-              "  → FastAPI on :7897 is not running. Start both with: npm run dev",
+              `  → FastAPI on :${API_PORT} is not running. Start both with: npm run dev`,
             );
           });
         },

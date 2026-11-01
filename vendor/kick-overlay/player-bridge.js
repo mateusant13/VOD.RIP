@@ -7,13 +7,20 @@
 const V = document.getElementById('v');
 const params = new URLSearchParams(location.search);
 const HLS_MODE = params.get('m') === 'hls';
+const TWITCH_HLS = HLS_MODE && params.get('tw') === '1';
 const PLAYER_TOKEN = params.get('token');
 // The embed's parent page. Historically twitch.tv only; since 0.8.2 the
 // same bridge also runs over youtube.com pages (the overlay's YT layer).
 // The actual origin is LEARNED from the first token-valid message — the
 // shared secret (PLAYER_TOKEN, minted per page by the content script) is
-// what authenticates the parent, not a hardcoded host — so replies never
-// need '*'. Until a valid message arrives, twitch.tv is the default.
+// what authenticates the parent, not a hardcoded host — so replies are
+// addressed to that exact origin afterwards. Until then the frame does not
+// know who its parent is, and a post to the wrong targetOrigin is dropped
+// silently by the browser (measured 2026-10-26: 0 deliveries for
+// https://www.twitch.tv from a youtube.com page, KO-20261026-02). `ready` is
+// emitted at load, before any inbound message can teach us the real parent,
+// so an unknown parent is addressed with '*'; the payload still carries the
+// per-page token, and the page still validates origin and source.
 const PARENT_ORIGINS = new Set([
   'https://www.twitch.tv',
   'https://www.youtube.com',
@@ -21,7 +28,27 @@ const PARENT_ORIGINS = new Set([
   'https://youtube.com',
   'https://youtu.be',
 ]);
-let PARENT_ORIGIN = 'https://www.twitch.tv';
+let PARENT_ORIGIN = null; // learned from the first token-valid message
+// 0.8.41 diag (KO-20261026-02). The black box on a YouTube watch page with
+// player=kick has one measured fact and no cause: the content script never
+// received `ready`, while `st` did arrive. Two things had to be measurable
+// instead of assumed: (a) what this frame actually posted, to which origin,
+// and whether the parent origin had been learned at that moment, and (b) what
+// arrived from the parent and what was rejected. Counters only; no behaviour
+// change. Read it from the harness with `eval --target=ivs "__koBridgeDiag"`.
+const BRIDGE_DIAG = (window.__koBridgeDiag = {
+  startedAt: Date.now(),
+  mode: HLS_MODE ? (TWITCH_HLS ? 'twitch-hls' : 'yt-hls') : 'ivs',
+  token: PLAYER_TOKEN ? String(PLAYER_TOKEN).slice(0, 8) : null,
+  parentOrigin: PARENT_ORIGIN,
+  learned: false,
+  parentLearnedAt: 0,
+  learnedFrom: null,
+  posts: {},
+  firstPost: {},
+  postErrors: 0,
+  inbound: { total: 0, accepted: 0, rejected: 0, byOrigin: {}, firstReject: null },
+});
 const beacon = (ev, data) => {
   try {
     chrome.runtime.sendMessage({ __koDiag: { ev, data } }, () => void chrome.runtime.lastError);
@@ -33,12 +60,62 @@ window.addEventListener('error', (e) => beacon('ivs_page_err', { msg: String((e 
 window.addEventListener('unhandledrejection', (e) => beacon('ivs_page_err', { rej: String((e && e.reason) || '').slice(0, 150) }));
 const post = (m) => {
   if (!PLAYER_TOKEN) return;
+  const d = BRIDGE_DIAG;
+  // Unknown parent (`ready` at load) goes to '*' so it cannot be dropped by a
+  // targetOrigin mismatch; every post after the first valid inbound message
+  // uses that exact origin.
+  const target = PARENT_ORIGIN || '*';
+  d.posts[m.t] = (d.posts[m.t] || 0) + 1;
+  if (!d.firstPost[m.t]) {
+    // A post to the wrong targetOrigin is dropped by the browser with no
+    // error, so the origin in effect is the fact worth keeping.
+    d.firstPost[m.t] = {
+      ms: Math.round(performance.now()),
+      to: target,
+      learned: !!d.learned,
+      state: m.st ? m.st.state : null,
+    };
+  }
   try {
-    parent.postMessage({ __koKick: { ...m, _koToken: PLAYER_TOKEN } }, PARENT_ORIGIN);
+    parent.postMessage({ __koKick: { ...m, _koToken: PLAYER_TOKEN } }, target);
   } catch {
-    /* parent gone */
+    d.postErrors++;
   }
 };
+
+// Shared inbound bookkeeping for both engines (HLS and IVS listeners below).
+function noteInbound(ev, stage, detail) {
+  const d = BRIDGE_DIAG;
+  if (stage === 'head') {
+    d.inbound.total++;
+    const o = String((ev && ev.origin) || '(none)');
+    d.inbound.byOrigin[o] = (d.inbound.byOrigin[o] || 0) + 1;
+    return;
+  }
+  if (stage === 'reject') {
+    d.inbound.rejected++;
+    if (!d.inbound.firstReject) {
+      d.inbound.firstReject = {
+        ms: Math.round(performance.now()),
+        origin: String((ev && ev.origin) || '(none)'),
+        fromParent: !!(ev && ev.source === window.parent),
+        hasKick: !!(ev && ev.data && ev.data.__koKick),
+        reason: String(detail || ''),
+      };
+    }
+    return;
+  }
+  d.inbound.accepted++;
+  if (!d.learned) {
+    d.learned = true;
+    d.parentLearnedAt = Math.round(performance.now());
+    d.learnedFrom = {
+      origin: String(ev.origin || ''),
+      fromParent: ev.source === window.parent,
+      t: String(detail && detail.t),
+    };
+  }
+}
 
 // Keyboard relay (0.8.6, pain 2): when focus lives INSIDE the extension-page
 // iframe (after the user clicks the player — the host's document-level
@@ -66,6 +143,11 @@ if (HLS_MODE) {
   // 'seek'|'seekToLive'|'getState'} in, {t:'ready'} + ~1/s {t:'st'} + {t:'ev'}
   // out. hls.js plays the innertube hlsManifestUrl; native controls visible.
   V.controls = true; // native controls give the yt layer the embed-era UX
+  // Twitch overlay: start muted so Chrome's autoplay policy cannot park the
+  // clean player in Buffering/Idle while the native ad is still visible.
+  // The badge offers a click-to-unmute after reveal. The YouTube layer keeps
+  // its existing mute handling.
+  if (TWITCH_HLS) V.muted = true;
   // 0.8.16: Twitch SSAI ads can appear on ANY token type. A playlist that
   // looked clean at probe time can turn ad-only on its next refresh (measured
   // on necros: site/web 15 clean segments -> 15 DCM/Amazon segments). Strip
@@ -180,13 +262,47 @@ if (HLS_MODE) {
   // grants - liveBackBufferLength anchors the ~20s seekable window the bar,
   // the "LIVE -Ns" pill and the edge-clamp all promise (0.8.5 left it at the
   // hls.js default, so the window was shorter than the UI implied).
-  const h = new Hls({ maxBufferLength: 30, liveSyncDurationCount: 3, liveBackBufferLength: 20, pLoader: TwitchAdFilterLoader });
+  // The Twitch overlay is a fallback surface, not the primary player: start
+  // closer to the live edge with a smaller buffer so a clean frame appears
+  // in ~1-2s instead of hls.js buffering three live segments (~5s measured).
+  // The YouTube layer keeps its tuned 30s/3-segment live buffer.
+  const hlsConfig = TWITCH_HLS
+    ? {
+        // A 1-segment live sync left the clean player 0.04s from the edge in
+        // the 2026-10-23 10-channel run; hls.js then stalled on the first
+        // refresh. Keep one target segment of slack so the hidden player has
+        // something to play while the next segment is fetched.
+        maxBufferLength: 30,
+        liveSyncDurationCount: 2,
+        liveBackBufferLength: 30,
+        startPosition: -1,
+        // The clean autoplay/android master can be LL-HLS. hls.js's low-latency
+        // mode then follows parts with <1s of forward buffer and stalls on a
+        // normal segment refresh (measured: 0.04-0.888s buffered on jynxzi).
+        // Full-segment live sync gives the hidden/visible clean player runway.
+        lowLatencyMode: false,
+        // Start on the lowest rendition. A cold standby on the native master
+        // otherwise races a 1080p segment download before the preroll lands;
+        // ABR can step up after the first clean frame.
+        startLevel: 0,
+        pLoader: TwitchAdFilterLoader,
+      }
+    : {
+        maxBufferLength: 30,
+        liveSyncDurationCount: 3,
+        liveBackBufferLength: 20,
+        pLoader: TwitchAdFilterLoader,
+      };
+  const h = new Hls(hlsConfig);
   let currentUrl = null;
   let reloaded = false;
   // hls.js can start a DVR playlist at its oldest segment (measured: a 30s
-  // window began at currentTime 0 / lat 30). Jump once per load to the live
-  // edge as soon as the seekable range exists. A deliberate user seek later
-  // is not overridden because the flag is only reset by a new load.
+  // window began at currentTime 0 / lat 30). Jump once per load only in that
+  // case, or when the player somehow starts inside 1.5s of the edge. Do not
+  // pull a player that hls.js already placed behind live: the old unconditional
+  // `end - 0.5` jump left the 2026-10-23 clean player at 0.04s of buffer and
+  // it stalled on the first refresh. A deliberate user seek later is not
+  // overridden because the flag is only reset by a new load.
   let liveJumped = false;
   const jumpToLiveEdge = () => {
     if (liveJumped) return;
@@ -195,7 +311,13 @@ if (HLS_MODE) {
       const end = V.seekable.end(V.seekable.length - 1);
       if (!isFinite(end) || end <= 0) return;
       const pos = V.currentTime || 0;
-      if (end - pos > 2) V.currentTime = Math.max(0, end - 0.5);
+      const behind = end - pos;
+      // liveSyncDurationCount 2 with 15s segments puts a healthy clean player
+      // about 30s behind the edge. The old `behind > 20` test mistook that for
+      // a DVR start and jumped to end-2, leaving only 0.4-1.2s of forward
+      // buffer on jynxzi (2026-10-24), so the 4s readiness gate never opened.
+      // Only correct a real DVR position or a player sitting on the edge.
+      if (behind > 120 || behind < 1.5) V.currentTime = Math.max(0, end - 2);
       liveJumped = true;
       V.play().catch(() => { /* autoplay policy */ });
     } catch { /* not ready */ }
@@ -260,9 +382,17 @@ if (HLS_MODE) {
   };
   const sendSt = () => post({ t: 'st', st: st() });
   window.addEventListener('message', (ev) => {
-    if (ev.source !== window.parent || !PARENT_ORIGINS.has(ev.origin)) return;
+    noteInbound(ev, 'head');
+    if (ev.source !== window.parent || !PARENT_ORIGINS.has(ev.origin)) {
+      noteInbound(ev, 'reject', 'source-or-origin');
+      return;
+    }
     const m = ev.data && ev.data.__koKick;
-    if (!m || m._koToken !== PLAYER_TOKEN) return;
+    if (!m || m._koToken !== PLAYER_TOKEN) {
+      noteInbound(ev, 'reject', m ? 'token' : 'no-koKick');
+      return;
+    }
+    noteInbound(ev, 'accept', m);
     PARENT_ORIGIN = ev.origin; // answers follow the page that owns us
     switch (m.t) {
       case 'load':
@@ -355,6 +485,16 @@ if (HLS_MODE) {
     }
   });
   setInterval(sendSt, 1000);
+  // Report the first real frame immediately. The 1/s `st` heartbeat can lag
+  // up to a second; the content script uses this to swap surfaces exactly when
+  // the clean player can paint, not on a fixed timeout.
+  let firstFrameSent = false;
+  const firstFrame = () => {
+    if (firstFrameSent || V.readyState < 2) return;
+    firstFrameSent = true;
+    post({ t: 'ev', e: 'firstframe', st: st() });
+  };
+  V.addEventListener('playing', firstFrame);
   post({ t: 'ready' });
 } else {
   const IVS = window.IVSPlayerModule;
@@ -478,9 +618,17 @@ function sendSt() {
 }
 
 window.addEventListener('message', (ev) => {
-  if (ev.source !== window.parent || !PARENT_ORIGINS.has(ev.origin)) return;
+  noteInbound(ev, 'head');
+  if (ev.source !== window.parent || !PARENT_ORIGINS.has(ev.origin)) {
+    noteInbound(ev, 'reject', 'source-or-origin');
+    return;
+  }
   const m = ev.data && ev.data.__koKick;
-  if (!m || m._koToken !== PLAYER_TOKEN) return;
+  if (!m || m._koToken !== PLAYER_TOKEN) {
+    noteInbound(ev, 'reject', m ? 'token' : 'no-koKick');
+    return;
+  }
+  noteInbound(ev, 'accept', m);
   PARENT_ORIGIN = ev.origin; // answers follow the page that owns us
   switch (m.t) {
     case 'load':

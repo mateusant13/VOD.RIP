@@ -230,11 +230,14 @@ const NOT_CHANNEL = new Set([
   'directory', 'downloads', 'friends', 'gift', 'jobs', 'login', 'notifications',
   'p', 'prime', 'settings', 'subscriptions', 'turbo', 'events', 'search',
   'wallet', 'moderation', 'popout', 'videos', 'clips', 'team', 'tags',
+  // Single-segment pages that are NOT a channel root either: they have no
+  // channel player (and no channel of that name — Twitch reserves the path).
+  'clip', 'following', 'inventory', 'drops', 'squad', 'store', 'activate',
 ]);
 
-// Build marker for the diag stream - lets us tell which code a tab runs
+// Build marker for the diag stream — lets us tell which code a tab runs
 // (content scripts of pre-reload tabs survive extension reloads).
-const KO_VER = '0.8.20';
+const KO_VER = '0.8.43';
 // ONE canonical yt state object: every reset site (boot, teardown, the
 // frame-death watchdog) must agree, or a drained/live flag survives a rebuild.
 function freshYtState() {
@@ -285,8 +288,9 @@ const KO = {
   ytState: freshYtState(),
   ytHlsUrl: null,   // last minted HLS manifest url (refreshed under the background cache TTL)
   ytHlsAt: 0,       // epoch ms of the successful mint
-  ytHlsFailed: false, // last mint (or a fatal frame error) failed — fall back to kick
+  ytHlsFailed: false, // last mint (or a fatal frame error) failed - fall back to kick
   ytHlsFailedAt: 0,   // epoch ms of the failure (retry backoff)
+  ytKickFallbackAt: 0, // epoch ms of the last yt->kick fallback probe (5s throttle)
   ytLoadedUrl: null, // url currently handed to the yt frame (re-load on change)
   ytUnlock: false,
   twLive: false,       // sticky: Twitch channel confirmed live on this page
@@ -374,15 +378,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
     !!s.enabled !== !!prev.enabled ||
     (s.player || 'kick') !== (prev.player || 'kick') ||
     JSON.stringify(s.mappings || {}) !== JSON.stringify(prev.mappings || {});
-  // ONE deferred re-probe for the whole listener. Firing apply() from the
-  // middle of this handler is a half-updated-state bug: apply() -> probe()
-  // runs synchronously until its first await, so probeYtLayer() read the OLD
-  // KO.ytId, `ensureYtId()` short-circuited on it, and only THEN did the lines
-  // below wipe the id (the mirror takes `m.ytId`, absent on a never-resolved
-  // row) - so the resumed probe saw `!KO.ytId` and bailed with "could not
-  // resolve handle" instead of minting. That is the owner's pain 4 verbatim:
-  // re-pick YouTube, still nothing, because no mint was ever attempted.
-  let needApply = pChanged;
   KO.enabled = !!s.enabled;
   KO.adblock = s.adblock === undefined ? true : !!s.adblock;
   if (typeof s.playerAt === 'number') KO.playerAt = s.playerAt; // popup intent marker (echoes preserve it)
@@ -426,7 +421,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     KO.ytHlsFailed = false;
     KO.ytHlsFailedAt = 0;
     KO.player = 'youtube';
-    needApply = true;
+    fire(apply);
   }
   if (KO.player === KO.playerPreference || nextPlayer !== KO.playerPreference) KO.player = nextPlayer;
   KO.playerPreference = nextPlayer;
@@ -452,9 +447,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     }
   }
   applyVols(s.vols);
-  // Single fire, after every KO field above has been mirrored: probe() must
-  // never observe the settings object and the live state disagreeing.
-  if (needApply) fire(apply); // hot toggle / remap / player switch — no page reload
+  if (pChanged) fire(apply); // hot toggle / remap / player switch — no page reload
 });
 
 // ---- helpers ----------------------------------------------------------------
@@ -468,20 +461,73 @@ function currentSlug() {
   return s;
 }
 
-// Largest visible page <video> that is not ours — the active Twitch player.
-function twitchVideo() {
-  const vids = [...document.querySelectorAll('video')].filter((v) => v.getClientRects().length);
-  let best = null;
-  let bestArea = 0;
-  for (const v of vids) {
-    const r = v.getBoundingClientRect();
-    const a = r.width * r.height;
-    if (a > bestArea) {
-      bestArea = a;
-      best = v;
+// Is this route one whose PLAYER the overlay is allowed to mirror?
+// The overlay is a position:fixed layer that copies a player's viewport rect,
+// so it only makes sense where the page actually shows that player:
+//   Twitch  -> the channel root only (/<slug>). /<slug>/clips, /<slug>/videos,
+//              /<slug>/about, /clip/<id>, /directory/... are different layouts.
+//   YouTube -> the watch/live pages (and youtu.be). /@handle, /channel/...,
+//              /feed, /results, /shorts have no player slot to mirror.
+// Both hosts KEEP a stale player element in the DOM when you SPA away from a
+// player route (Twitch's .persistent-player keeps its old rect), so without
+// this gate the overlay followed that ghost and stayed pinned over the new
+// layout — the "/<channel>/clips breaks the page" bug (owner report
+// 2026-10-26). The route is the only reliable signal: the ghost element
+// still reports width/height and a plausible card ancestor.
+function overlayTargetRoute() {
+  if (onYtHost()) {
+    const p = location.pathname;
+    if (location.hostname === 'youtu.be') return /^\/[A-Za-z0-9_-]{6,20}(?:\/|$)/.test(p);
+    if (p === '/watch') {
+      try {
+        return !!new URLSearchParams(location.search).get('v');
+      } catch {
+        return false;
+      }
     }
+    return /^\/live\/[A-Za-z0-9_-]{6,20}(?:\/|$)/.test(p);
   }
-  return best;
+  // Twitch: exactly one path segment, and it must be a channel slug.
+  const segs = location.pathname.split('/').filter(Boolean);
+  if (segs.length !== 1) return false;
+  const s = decodeURIComponent(segs[0]).toLowerCase();
+  return /^[a-z0-9_]{2,25}$/.test(s) && !NOT_CHANNEL.has(s);
+}
+
+// Largest visible page <video> that is not ours — the active Twitch player.
+// Ranking (0.8.39): the channel player is a <video> inside a player CARD
+// (.video-ref / .video-player / .persistent-player) inside the page's MAIN
+// layout; Twitch portals the clip viewer modal and the sidebar hover preview
+// into a body-level root. Without the ranking the rect loop jumped the overlay
+// onto a clip modal opened from the channel page, and onto hover previews.
+// Every tier falls back to the next so an unexpected layout still resolves.
+function twitchVideo() {
+  const visible = [...document.querySelectorAll('video')].filter((v) => v.getClientRects().length);
+  const largest = (list) => {
+    let best = null;
+    let bestArea = 0;
+    for (const v of list) {
+      const r = v.getBoundingClientRect();
+      const a = r.width * r.height;
+      if (a > bestArea) {
+        bestArea = a;
+        best = v;
+      }
+    }
+    return best;
+  };
+  const inCard = (v) => {
+    for (let e = v, i = 0; e && i < 6; e = e.parentElement, i++) {
+      const cls = (e.className || '').toString();
+      if (cls.includes('video-ref') || cls.includes('video-player') || cls.includes('persistent-player')) return true;
+    }
+    return false;
+  };
+  const main = document.querySelector('main.twilight-main, main');
+  const canTestMain = !!(main && typeof main.contains === 'function');
+  const cards = visible.filter(inCard);
+  const cardsInMain = canTestMain ? cards.filter((v) => main.contains(v)) : [];
+  return largest(cardsInMain) || largest(cards) || largest(visible);
 }
 
 function twitchIsLive(v) {
@@ -827,9 +873,19 @@ function throttledYtProbe() {
 function kickSend(o) {
   const f = KO.kickFrame;
   const token = f && f.dataset.koToken;
-  if (!KO.kickWin || !token) return;
+  if (!KO.kickWin || !token) {
+    // 0.8.41 diag: a command that never leaves the page cannot teach the frame
+    // its parent origin. Recorded, not changed.
+    const dd = KO.kickDiag || (KO.kickDiag = newKickDiag());
+    dd.blockedSend = (dd.blockedSend || 0) + 1;
+    return;
+  }
   try {
     KO.kickWin.postMessage({ __koKick: { ...o, _koToken: token } }, PLAYER_ORIGIN);
+    const ds = KO.kickDiag || (KO.kickDiag = newKickDiag());
+    ds.sent++;
+    ds.sentByType[o.t] = (ds.sentByType[o.t] || 0) + 1;
+    if (!ds.firstSentAt) ds.firstSentAt = { ms: Math.round(performance.now()), t: o.t, kind: o.e || null };
   } catch {
     /* frame gone */
   }
@@ -871,13 +927,75 @@ function kickFrame() {
   return fr;
 }
 
+// 0.8.41 diag (KO-20261026-02). The black box on a YouTube watch page with
+// player=kick was measured as "no ready reached the content script, st did".
+// Nothing said WHERE a message was lost, so these counters record every
+// __koKick message that reaches the page, every guard that drops it, and every
+// command the page sends into the frame (the frame learns the parent origin
+// from the first valid command). Counters only; no behaviour change. Read with
+// `eval "KO.kickDiag"` in the content-script world.
+function newKickDiag() {
+  return {
+    startedAt: Date.now(),
+    accepted: 0,
+    byType: {},
+    firstAt: {},
+    drops: {},
+    firstDrop: null,
+    sent: 0,
+    sentByType: {},
+    firstSentAt: null,
+    readyFrame: null,
+  };
+}
+function kickDiagSeen(m) {
+  const d = KO.kickDiag || (KO.kickDiag = newKickDiag());
+  d.accepted++;
+  const t = String(m.t || '(none)') + (m.e ? ':' + m.e : '');
+  d.byType[t] = (d.byType[t] || 0) + 1;
+  if (d.firstAt[t] === undefined) d.firstAt[t] = Math.round(performance.now());
+  if (t === 'ready') {
+    d.readyFrame = {
+      ms: Math.round(performance.now()),
+      token: String(m._koToken || '').slice(0, 8),
+      frameToken: String((KO.kickFrame && KO.kickFrame.dataset && KO.kickFrame.dataset.koToken) || '').slice(0, 8),
+      frameSeq: KO.frameSeq,
+      hadPendingUrl: !!KO.pendingUrl,
+      kickReadyBefore: !!KO.kickReady,
+    };
+  }
+}
+function kickDiagDrop(reason, m) {
+  const d = KO.kickDiag || (KO.kickDiag = newKickDiag());
+  d.drops[reason] = (d.drops[reason] || 0) + 1;
+  if (!d.firstDrop) {
+    d.firstDrop = {
+      reason,
+      type: String((m && m.t) || '(none)'),
+      ms: Math.round(performance.now()),
+      hasFrame: !!KO.kickFrame,
+      frameSeq: KO.frameSeq,
+    };
+  }
+}
+
 window.addEventListener('message', (ev) => {
   const d = ev.data;
-  if (!d || !d.__koKick || ev.origin !== PLAYER_ORIGIN) return;
+  if (!d || !d.__koKick || ev.origin !== PLAYER_ORIGIN) {
+    if (d && d.__koKick) kickDiagDrop('origin', d.__koKick);
+    return;
+  }
   const ytf = document.getElementById('ko-yt');
-  if (ytf && ev.source === ytf.contentWindow) return; // the yt (hls) frame — handled by the yt listener
-  if (!KO.kickFrame || ev.source !== KO.kickFrame.contentWindow) return;
+  if (ytf && ev.source === ytf.contentWindow) {
+    kickDiagDrop('yt-frame', d.__koKick);
+    return; // the yt (hls) frame — handled by the yt listener
+  }
+  if (!KO.kickFrame || ev.source !== KO.kickFrame.contentWindow) {
+    kickDiagDrop('source', d.__koKick);
+    return;
+  }
   const m = d.__koKick;
+  kickDiagSeen(m);
   if (m.t === 'levels') {
     KO.kickState = KO.kickState || {};
     KO.kickState.qualities = Array.isArray(m.levels) ? m.levels : [];
@@ -1128,14 +1246,21 @@ function resumeTwitchIfOurs() {
   if (v) v.play().catch(() => { /* autoplay policy */ });
 }
 
-// Explicit "show the page's own player" (player=twitch / overlay disabled).
-// resumeTwitchIfOurs() only restores a video we paused while it was playing;
-// on a fresh page the Twitch element is often still paused at ct=0, so the
-// old path handed back a frozen player. The user selected this player, so a
-// paused element should be started (autoplay policy still wins if it refuses).
-function resumeNativePagePlayer() {
+// Hand the page's own player back (player=twitch / overlay disabled).
+//
+// OWNERSHIP IS THE GUARD. This used to start any paused element, and probe()
+// runs on a 20 s poll plus on every `playing` event, so on a YouTube watch page
+// with player=twitch the extension resumed a video the user had paused himself
+// (owner report 2026-10-26: "something unpauses my YouTube by itself"). Only a
+// video THIS extension paused (KO.twWasPlaying, set by syncMute) is restarted.
+// The old "a paused element should be started" case is a user intent, and the
+// user intent lives in storage/popup, not in a periodic probe.
+function resumeNativePagePlayer(opts) {
+  const ours = opts && opts.ours !== undefined ? !!opts.ours : KO.twWasPlaying;
+  if (!ours) return;
   const v = twitchVideo();
   if (!v || !v.paused) return;
+  KO.twWasPlaying = false;
   try { v.play().catch(() => { /* autoplay policy */ }); } catch { /* detached */ }
 }
 
@@ -1853,6 +1978,17 @@ async function probe() {
     teardown();
     return;
   }
+  // Route gate: only a route that actually hosts the mirrored player may run
+  // the overlay. Both hosts keep a ghost player element after an SPA
+  // navigation, so this is the ONLY reliable signal — see
+  // overlayTargetRoute(). Resuming "if ours" first hands back a channel player
+  // this overlay paused before the user left the player route.
+  if (!overlayTargetRoute()) {
+    resumeTwitchIfOurs();
+    setBadge('');
+    teardown();
+    return;
+  }
   if (onYtHost()) {
     // ---- YouTube page (inverse mapping) ---------------------------------
     KO.host = 'yt';
@@ -1893,8 +2029,11 @@ async function probe() {
     }
     if (!KO.enabled) {
       setBadge('OFF', '#6b7280');
+      // teardown() clears KO.twWasPlaying, so carry the ownership across it:
+      // turning the overlay off must still hand back a player we paused.
+      const ours = KO.twWasPlaying;
       teardown();
-      resumeNativePagePlayer();
+      resumeNativePagePlayer({ ours });
       return;
     }
     if (KO.player === 'twitch') {
@@ -1931,8 +2070,9 @@ async function probe() {
   }
   if (!KO.enabled) {
     setBadge('OFF', '#6b7280');
+    const ours = KO.twWasPlaying;
     teardown();
-    resumeNativePagePlayer();
+    resumeNativePagePlayer({ ours });
     return;
   }
   // NOTE (2026-08-13): no Twitch-live gate here anymore. It used to
@@ -2050,18 +2190,42 @@ async function probeKickLayer() {
   if (KO.wrap) hideWrap();
 }
 
+// Last-resort handover when YouTube is selected but no usable YouTube source
+// exists. Probe the Kick channel first: KO.kickSlug is either the mapped Kick
+// channel or the Twitch name (same-handle). Never switch to an offline Kick
+// channel - that was the old black-box path. The preference stays 'youtube'
+// in storage; this is a session-only fallback, exactly like the hls failure.
+async function tryKickFallback(reason) {
+  if (KO.host === 'yt' || !KO.kickSlug) return false;
+  const now = Date.now();
+  if (now - (KO.ytKickFallbackAt || 0) < 5000) return false;
+  KO.ytKickFallbackAt = now;
+  const k = await kickPlaybackUrl(KO.kickSlug);
+  if (!k.live || !k.url) return false;
+  diag('yt_fallback', {
+    kick: KO.kickSlug,
+    reason,
+    sameHandle: KO.kickSlug === KO.slug,
+  });
+  KO.player = 'kick';
+  fire(apply);
+  return true;
+}
+
 // YouTube layer decision path (identical logic on both hosts).
 async function probeYtLayer() {
   KO.ytProbeAt = Date.now(); // probe in flight: pin the layer across the mint round-trip
   if (!KO.ytRaw) {
     KO.ytProbeAt = 0;
-    setBadge('YT', '#6b7280'); // no mapping — map the channel in the popup
+    if (await tryKickFallback('no-yt-mapping')) return;
+    setBadge('YT', '#6b7280'); // no mapping - map the channel in the popup
     hideWrapForProbe();
     return;
   }
   await ensureYtId();
   if (!KO.ytId && !ytDirectVideoId(KO.ytRaw)) {
     KO.ytProbeAt = 0;
+    if (await tryKickFallback('yt-unresolved')) return;
     setBadge('YT', '#6b7280'); // could not resolve handle → check the popup value
     hideWrapForProbe();
     return;
@@ -2074,27 +2238,19 @@ async function probeYtLayer() {
   // is disarmed on a yt host / same-handle mapping, where a never-resolving
   // mint used to pin the clock forever through the in-flight stamp).
   const embedStalled = !!(KO.ytEmbedAt && !KO.ytState.ready && Date.now() - KO.ytEmbedAt > YT_EMBED_GRACE);
-  // The HLS layer never initialized: the manifest mint failed (ytHlsFailed —
+  // The HLS layer never initialized: the manifest mint failed (ytHlsFailed -
   // also set by the frame's fatal error handler after its one reload) or the
-  // frame never reached ready within YT_EMBED_GRACE. Hand over to kick ONLY
-  // when a REAL kick mapping exists (kickSlug differs from the twitch slug):
-  // KO.kickSlug always falls back to the twitch slug, so a same-handle
-  // "mapping" would bounce to a kick probe of the same channel that is
-  // offline → wrap hidden → native Twitch visible. The handover must NOT
-  // persist: the user's stored player choice stays 'youtube' (storage keeps
-  // the user's choice; only the in-memory layer switches).
+  // frame never reached ready within YT_EMBED_GRACE. Hand over to Kick only
+  // after proving that Kick is live. tryKickFallback() probes KO.kickSlug,
+  // which may be a real mapping OR the same Twitch name; a same-handle probe
+  // is safe now because it never switches to an offline channel. The handover
+  // must NOT persist: the user's stored player choice stays 'youtube' (only
+  // the in-memory layer switches).
   // Give the bridge's one automatic reload time to recover before treating a
   // fatal hls error as a dead URL (1.5s reload + manifest parse).
   const ytHardFail = !!(KO.ytHlsFailed && Date.now() - (KO.ytHlsFailedAt || 0) > 4000);
-  if (KO.host !== 'yt' && KO.kickSlug && KO.kickSlug !== KO.slug && (ytHardFail || embedStalled)) {
-    diag('yt_fallback', {
-      kick: KO.kickSlug,
-      fail: !!KO.ytHlsFailed,
-      embedMs: KO.ytEmbedAt ? Date.now() - KO.ytEmbedAt : 0,
-    });
-    KO.player = 'kick'; // no saveState() — storage keeps the user's choice
-    fire(apply);
-    return;
+  if (KO.host !== 'yt' && (ytHardFail || embedStalled)) {
+    if (await tryKickFallback(ytHardFail ? 'yt-failed' : 'yt-embed-stalled')) return;
   }
   // The mint refreshed (TTL or post-failure re-mint) while the frame was
   // alive: hand the NEW url to the frame — the old one is dead (stream
@@ -2132,15 +2288,7 @@ async function probeYtLayer() {
   } else if (++KO.ytNoEvidence >= 2) {
     KO.ytProbeAt = 0;
   }
-  // Gray for every CONCLUSIVE verdict, amber only while genuinely connecting.
-  // The keep-up clock above already treats both as conclusive, and the comment
-  // at the top of this function calls a stalled embed "a CONCLUSIVE verdict, not
-  // a loading state" - but the badge was keyed on ytHardFail alone, so a frame
-  // that never reached ready within YT_EMBED_GRACE (and whose probe clock had
-  // therefore stopped) still showed the amber "connecting" colour forever. The
-  // colour is the only surface the user has here: amber means "wait", and this
-  // verdict will never change.
-  setBadge('YT', (ytHardFail || embedStalled) ? '#6b7280' : '#d97706');
+  setBadge('YT', ytHardFail ? '#6b7280' : '#d97706');
   hideWrapForProbe();
 }
 
@@ -2410,6 +2558,15 @@ function rectTick() {
     const overlaySelected = KO.player !== 'twitch' && !!KO.wrap;
     const overlayShown = overlaySelected && KO.wrap.style.display !== 'none';
     if (overlayShown) {
+      // The SPA path poll is 900ms; do not spend that window mirroring a ghost
+      // player over a route that has no player of ours (clips/videos/directory,
+      // a YouTube channel page). Hide NOW; probe() tears the layer down.
+      if (!overlayTargetRoute()) {
+        hideWrap();
+        enforceOverlayRendering(false);
+        resumeTwitchIfOurs();
+        return;
+      }
       const pr = rectFromHost();
       if (pr) {
         const prev = KO.lastRect;
@@ -2430,6 +2587,7 @@ function rectTick() {
         s.top = `${top}px`;
         s.width = `${width}px`;
         s.height = `${height}px`;
+        KO.wrap.classList.add('ko-placed');
         // One-shot anomaly dump: the applied rect and the rendered box
         // disagree (the "mini player" symptom) — capture the constraint
         // source. Rate-limited 30s; renders fresh ground truth.
@@ -2494,6 +2652,7 @@ function rectTick() {
             s.top = `${lr.top}px`;
             s.width = `${lr.width}px`;
             s.height = `${lr.height}px`;
+            KO.wrap.classList.add('ko-placed');
           }
           if (KO.wrap.style.display === 'none') showWrap();
         }
@@ -2579,7 +2738,11 @@ function injectStyles() {
   const st = document.createElement('style');
   st.id = 'ko-style';
   st.textContent =
-    '#ko-wrap{position:fixed;z-index:5;pointer-events:none;background:#000;overflow:hidden;}' +
+    '#ko-wrap{position:fixed;z-index:5;pointer-events:none;background:#000;overflow:hidden;visibility:hidden;}' +
+    // Only a wrap that has been placed by the rect loop may paint: a mounted
+    // wrap has no left/top/width/height yet and would otherwise render at the
+    // top of its container (the "player fixed at the top of the page" look).
+    '#ko-wrap.ko-placed{visibility:visible;}' +
     '#ko-wrap #ko-ivs{width:100%;height:100%;border:0;display:block;pointer-events:none;}' +
     '#ko-wrap.ko-kick #ko-yt{display:none;}' + // one rendering: the inactive player is hidden, not covered
     '#ko-wrap.ko-yt #ko-ivs{display:none;}' +
@@ -2620,11 +2783,13 @@ function injectStyles() {
     '#ko-track{position:absolute;left:0;right:0;bottom:0;height:4px;border-radius:2px;background:rgba(146,158,166,.5);}' +
     '#ko-seekbar:hover #ko-track{height:6px;bottom:-1px;}' +
     '#ko-fill{position:absolute;left:0;top:0;bottom:0;background:#53fc18;border-radius:2px;}' +
+    '#ko-wrap.ko-yt #ko-fill{background:#ff0000;}' +
     '.ko-prog{position:absolute;left:0;right:0;bottom:0;height:4px;transform-origin:left;}' +
     '#ko-loaded{background:rgba(255,255,255,.5);}' +
     '#ko-loadind{background:rgba(255,255,255,.3);}' +
     '#ko-thumb{position:absolute;top:50%;width:16px;height:16px;border-radius:50%;background:#53fc18;' +
     'transform:translate(-50%,-50%);display:none;}' +
+    '#ko-wrap.ko-yt #ko-thumb{background:#ff0000;}' +
     '#ko-seekbar:hover #ko-thumb,#ko-seekbar.ko-drag #ko-thumb{display:block;}' +
     '#ko-hov{position:absolute;top:-20px;left:0;transform:translateX(-50%);background:rgba(0,0,0,.78);' +
     'border-radius:6px;padding:4px 6px;font-size:12px;font-weight:700;color:#fff;' +
