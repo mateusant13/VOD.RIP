@@ -92,7 +92,7 @@ import {
   isCurrentPreviewRequest,
   pinHlsToLowestLevel,
   waitForPreviewMuxReady,
-  waitForPreviewSessionResolved,
+  waitForPreviewSessionReady,
   shouldWaitForPreviewMux,
   previewPlaylistPollMaxMs,
   type PreviewLevelOption,
@@ -2222,22 +2222,21 @@ export default function App() {
       else timing.mark('session_created');
       // INSTANT CREATE: the POST answers before the upstream resolve finishes,
       // so this body holds placeholders (no variants, trim_timeline=false,
-      // duration 0). Wait for the resolve, then refetch the full session and
-      // continue with THAT body — every downstream decision (playback kind,
-      // quality menu, trim window, duration clamp) reads fields that only
-      // exist after the resolve. Done BEFORE markCreateResolved so the start
-      // guard keeps us in the session stage, where it belongs.
+      // duration 0). The poll returns the RESOLVED BODY — the snapshot it reads
+      // carries `resolving` — so every downstream decision (playback kind,
+      // quality menu, trim window, duration clamp) reads fields that exist.
+      // Done BEFORE markCreateResolved so the start guard keeps us in the
+      // session stage, where it belongs.
       if (res.resolving === true) {
         timing.mark('session_pending');
-        const resolved = await waitForPreviewSessionResolved(res.session_id, apiGet);
+        const resolved = await waitForPreviewSessionReady(res.session_id, apiGet);
         if (bailIfSuperseded()) return false;
-        if (!resolved.ok) {
+        if (!resolved.ok || !resolved.session) {
           timing.mark('session_resolve_failed');
           const deadline = previewDeadlineVerdict({ stage: 'session', firstOutputArrived: false });
           throw new Error(t(deadline.messageKey));
         }
-        res = await apiGet<PreviewSessionResponse>(`/api/preview/session/${res.session_id}`);
-        if (bailIfSuperseded()) return false;
+        res = resolved.session;
       }
       if (bailIfSuperseded()) return false;
       guard.markCreateResolved();
@@ -2319,22 +2318,18 @@ export default function App() {
       } else if (youtubePreview && (res.trim_timeline || !res.segment_buffer_ready)) {
         timing.mark('attach_before_segments');
       }
-      // Re-read the session ONCE the media is attachable. The backend can flip
-      // a session from HLS to progressive behind the create response (a
-      // single-rung resolve, a finished background mux), and the playback URL
-      // depends on `kind`: attaching the HLS manifest to a progressive session
-      // used to hang for hls.js's full 10 s manifest timeout, twice, and then
-      // report "Sem resposta do servidor". This read is ~20 ms and it is the
-      // difference between the right URL and a stalled player.
-      timing.mark('attach_reread_start');
-      {
-        const latest = await apiGet<PreviewSessionResponse>(
-          `/api/preview/session/${res.session_id}`,
-        ).catch(() => null);
-        if (latest) res = latest;
-        if (bailIfSuperseded()) return false;
-      }
-      timing.mark('attach_reread_done');
+      // NO RE-READ. This used to GET the session one more time here, on the
+      // theory that "the backend can flip a session from HLS to progressive
+      // behind the create response". It cannot, and the hop sat on every open:
+      // measured 2026-11-01 on this box, that GET cost 21 ms median with a
+      // 130-800 ms tail — a click-path round trip guarding an event that has
+      // no writer. `session.kind` is only assigned by request-path helpers
+      // (`_refresh_youtube_preview_urls`, `_apply_muxed_progressive_session`,
+      // the create/mux branches), and the body in `res` is already
+      // post-resolve: an instant create gets it back from the poll, an inline
+      // create builds it after the resolve. If a flip is ever observed, the
+      // fix is a backend field saying "kind may still change" — not a client
+      // poll of the whole body on every click.
       const playback = resolvePreviewPlayback(url.trim(), res);
       setPreviewPlayback({
         ...playback,
