@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 116,
-  "commit": "29d8637b",
+  "section": 117,
+  "commit": "6215518d",
   "verdict": "§116. YouTube's HLS-for-VOD agreed anonymously. Measured per profile on this box (dQw4w9WgXcQ): VISIONOS ok 1389ms hlsManifestUrl=True, IOS ok 2733ms True, ANDROID 3557ms False, ANDROID_VR 3305ms False. The master served 34848 B in 537ms and its first variant playlist 49060 B in 729ms anonymously (no PO token, no n-signature), 17 variants to 2160p, segments real (moof). Landed as _ANON_HLS_ORDER + _info_carries_hls_master + innertube_extract_anon_preview, wired into _extract_youtube_preview_info ahead of the 360p ladder; the two HLS clients are RACED, not walked (walk paid VISIONOS latency on top of IOS: 8890 ms cold vs 2526 ms warm, same call). REVERTED after measurement: (a) a structural DASH-only upgrade in innertube_extract_info - it duplicated the session-level auth upgrade that already waits for a PROVEN refusal and paid a player round trip on a guess; (b) require_hls on the race - when YouTube answers no HLS at all the race then waits its whole wall timeout (four videos in a row fell to the 360p fallback after the full window). NOT CLAIMED: the tier's wall clock is load-dependent (1846..10035 ms observed with this box under system pressure) and YouTube does not always answer the HLS clients. Also landed: the POT zombie reaper (a wedged bgutil server owns the port and cannot be replaced; streak of 3 mint failures reaps it) and the mux waterfall's own phase split (fetch video / fetch audio / ffmpeg). Bend gate re-verified in this section: tools/bend_verify.sh green (14 laws, 2 negative controls each on its named law, inventory pinned, 2 tamper probes), ledger green, both mirrors green and WATCHED RED by mutation (load_closest tie-break inverted -> assert 1080 == 360; previewDeadlineRetry made to escalate on any silence -> 2 laws failed).",
   "claimed_at": "2026-11-01T04:05:00+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -74,6 +74,11 @@
     "frontend_after_§114": "vitest 1344/1344 (91 files); LivePlayerPopup 77 passed with the 3-attempt budget",
     "bend_gate_after_§114": "tools/bend_verify.sh rc=0 (14 laws, 2 controls, pinned inventory, tamper A+B); tools/bend_proof_ledger.py rc=0",
     "leak_audit_20261101": "orphan census (2 detached daemons, idle, singleton-mutexed); preview/archive/ytdlp slices 74 passed; tsc --noEmit clean; vitest 3 files 56 passed; falsifier cpu=98% 0 failed (startup 711 / live 1722,721 / hover 684 / vod 859)",
+    "gate_after_§117": "node scripts/verify-live-preview-3s.mjs @7897 (cpu 96% of 20): startup 349, live#1 1489, live#2 942, live:hover 335, vod 797 ms; attempted 5 failed 0 skipped 0 no-verdict 0; 3 live tiles in the strip at startup",
+    "live_status_after_§117": "stale 45 -> 0 in 40 s with live=3 (evyh_gepiak, gaules, ironmouse); before the fix 45 -> 39 over 196 s with live=0 for the whole window",
+    "dash_only_after_§117": "dQw4w9WgXcQ snapshot deleted + fresh process: create 417 ms kind=hls mux_ready=False, master MASTER @2948 ms, 38 segments @3668 ms, seg0 1 565 403 B fMP4 @4177 ms; warm snapshot seg0 @2055 ms; in-process resolve 1651 ms hls_master=True",
+    "backend_after_§117": "pytest -k \"preview or live\" 552 passed 1 failed (test_settings_no_loop_block loop stall 530 ms vs 250 ms while 4 audit lanes + Chromium ran at cpu 96%); re-run alone: 3 passed",
+    "frontend_after_§117": "tsc --noEmit clean",
     "tls_context_cache": "4 make_ssl_context calls: 981 ms before, 295 ms after (one unavoidable first build); extracts 122/29/34/321 ms after restart; API CPU 87.6% -> 56.9%, threads 111 -> 73",
     "api_latency_under_a_gate_run": "probe while the falsifier ran (849 calls, cpu=87%): health p50 6 ms p95 45 max 548; live-status p50 7 p95 214 max 1062; settings p50 39 p95 87 max 1116 - the API is not what the 12-30 s arms wait on; browser starvation on a box at 84-98% (other projects) is. Daemon census after 5 API restarts: still exactly 2 detached daemons (singleton mutex), both idle."
   },
@@ -92,7 +97,7 @@
     "the card arm is 2.0-3.0 s steady on this box but lost twice inside the first minute after a restart, with the 45-channel boot warm burst draining (17 537 ms once; one create that never answered inside the arm window) - recorded, not fixed"
   ],
   "gate": "node scripts/verify-live-preview-3s.mjs - cold 8/8 (worst 2 438 ms), warm 12/12 (worst 2 697 ms); pytest backend/tests/test_instant_preview.py + test_json_gzip_media_bypass.py + test_master_open_rung.py green",
-  "updated": "2026-11-01T07:51:26Z",
+  "updated": "2026-11-01T05:52:00Z",
   "bend": {
     "laws": 14,
     "controls": 2,
@@ -108,5 +113,5 @@
   "note": "3x10/10 green, all arms <3000ms; full J: temp volume was the hidden tail",
   "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
   "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render",
-  "open": "url:card 5675-10647ms when the YouTube DASH window mux is needed (wait_mux 1831->mux_ready 8242)"
+  "open": "§117 closed the DASH mux class (_prefer_anon_hls_over_the_mux: dQw4w9WgXcQ cold seg0 @4177 ms with the 45-channel burst running, warm @2055 ms; no ffmpeg). Still open, measured: (a) YouTube live RESOLVE 3.8-4.5 s (page scrape + InnerTube) so a tile with no URL yet cannot paint; the click is 871 ms once the strip holds the URL; (b) in-app /api/live/youtube?handle=gaules answered 12 317 ms / is_live FALSE while a clean process answered 6 006 ms / is_live TRUE - per-process state contaminating the answer, not yet isolated; (c) Kick renders blocked as offline (Cloudflare 403 -> kick_gate 60 s -> is_live=false, reason=null), 0 of 45 strip entries are Kick. Four audit lanes are landing fixes in worktrees."
 }
