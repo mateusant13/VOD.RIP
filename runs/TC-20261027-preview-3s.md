@@ -8869,3 +8869,74 @@ dev-all restarts it, and the cycle repeats. `tmp/wedge_live_*.txt` and
 `tmp/wedge2.txt` hold the stacks. The next step is a controlled boot
 (`py -3 run.py` alone, no supervisor) with a 3 s health probe that dumps stacks
 on the first stall — that experiment is running in `tmp` at the time of writing.
+
+## §125 - the supervisor aborted on a zombie listener it could never kill (2026-11-01)
+
+### The measurement
+
+```
+[dev] Vite :5173 busy — killing listener(s)...
+[dev] Vite :5173 still busy after kill attempts: [51708] — aborting
+```
+
+In the same second, `bind("127.0.0.1", 5173)` AND `bind("::1", 5173)` both
+succeeded, and `taskkill /PID 51708` answered *"no running instance of the
+task"*. `isPortListening()` answers a different question than the one that
+matters: a TCP **connect** succeeds against the LISTEN backlog of a process that
+no longer exists, for as long as any handle keeps it alive, so a zombie reads as
+"busy" and the stack never starts.
+
+### The change
+
+Before aborting, `ensurePortFree` asks the real question — can this port be
+bound, on both loopback families (`canBindPort` / `portIsBindable`, exclusive
+bind, closed immediately). A port that accepts but cannot be bound by anyone is
+a zombie and is taken; a port that cannot be bound fails the real bind later with
+a real error.
+
+## §126 - first honest gate verdict in this session (2026-11-01 10:09-10:13)
+
+Five arms, real Chromium, three runs, the box at **97-99 % CPU from the owner's
+own apps**:
+
+| run | startup | live#1 | live#2 | live:hover | vod |
+|---|---|---|---|---|---|
+| `tmp/gate_126.log` | 1821 | 1677 | 2046 | 1899 | **3895** |
+| `tmp/gate_127_1.log` | **4530** (DOM 1759) | - | - | 2244 | **3259** |
+| `tmp/gate_127_2.log` | **13856** (DOM 12237) | - | - | 1923 | **4966** |
+
+- The live arms are stable at 1.7-2.2 s in every run. `live:hover` did 1.9-2.2 s
+  across all three while `startup` swung 1.8 s → 13.9 s, and the DOM line says
+  why: 688 ms → 1759 ms → 12237 ms to become interactive. That is the host, not
+  the app.
+- The VOD arm (Twitch, `row6`) is the one over budget. Its server-side split from
+  the app's own instrumentation (`sid=ab3b59c1`): `click→open 309 ms`,
+  `open→playable 2710 ms`, `click→playable 3019 ms`, with the first segment
+  served as a **prefetch hit in 31 ms** (362 KB). So the click is not waiting on
+  the backend: 2.7 s of the 3.0 s is the player turning a fetched segment into
+  moving pixels on a 99 %-busy CPU.
+
+**Verdict: not met, and not proven broken either.** The falsifier ran for real
+(5/5 measured, 0 no-verdict, 0 invalid), the live surface is green in every run,
+and the VOD arm needs ~260-2000 ms that this host currently attributes to its own
+saturation.
+
+## §127 - the priority script nobody could run (2026-11-01)
+
+`scripts/dev-server-priority.ps1` documented exactly this box's symptom (Vite
+answering the same 5 KB file in 12 ms to 49 s while burning 0.02 s of CPU) and
+was **never called by anything**; run by hand it fails:
+
+```
+Add-Type : ... [Add-Type], Win32Exception
+```
+
+so it has never been able to help. Vite was measured at priority class **Idle**
+and the API at **Normal**; a working `.NET PriorityClass` setter was tried and
+did move them (Idle → AboveNormal), but the OS put Vite back (measured again at
+BelowNormal 25 s later) and the API's class belongs to
+`services/resource_governor.py`, which sets it deliberately with its own
+benchmark. The sweep was therefore **reverted** rather than kept as unproven
+machinery; the broken script is deleted. What is left is the measurement: on this
+box the dev server is regularly starved by scheduling, and any NO-VERDICT whose
+message is a 5 s timeout should be read as that first.

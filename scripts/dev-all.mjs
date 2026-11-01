@@ -201,6 +201,37 @@ function releasePort(port) {
   }
 }
 
+/* A ZOMBIE LISTENER IS NOT A BUSY PORT.
+ *
+ * `isPortListening` connects, and the kernel completes a TCP handshake from the
+ * LISTEN backlog of a process that is already gone - so a zombie that nobody
+ * reaps reads as "busy" for as long as any handle keeps it alive. Measured
+ * 2026-11-01: `npm run dev -- --kill` aborted with
+ *   [dev] Vite :5173 still busy after kill attempts: [51708] - aborting
+ * while a plain bind of :5173 on 127.0.0.1 and ::1 BOTH SUCCEEDED in the same
+ * second, and `taskkill /PID 51708` reported "no running instance of the task".
+ * The stack then never started, which is indistinguishable from a broken dev
+ * script and cost several restarts.
+ *
+ * The question is not "does a connect succeed" but "can I listen here", so that
+ * is the question asked: bind both loopback families, close, report. Vite binds
+ * localhost (::1 + 127.0.0.1) and the API binds 127.0.0.1, so a port is free
+ * only when NEITHER family is held - anything else and the real bind will say so. */
+function canBindPort(port, host) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.listen({ port, host, exclusive: true }, () => {
+      server.close(() => resolve(true));
+    });
+  });
+}
+
+async function portIsBindable(port) {
+  const [v4, v6] = await Promise.all([canBindPort(port, "127.0.0.1"), canBindPort(port, "::1")]);
+  return v4 && v6;
+}
+
 async function ensurePortFree(port, label) {
   for (let attempt = 1; attempt <= 8; attempt++) {
     if (!(await isPortListening(port))) {
@@ -215,6 +246,14 @@ async function ensurePortFree(port, label) {
       console.log(`[dev] ${label} :${port} is free`);
       return;
     }
+  }
+  if (await portIsBindable(port)) {
+    // Accepts connections, owns no listener: a zombie. Take the port.
+    console.error(
+      `[dev] ${label} :${port} still ACCEPTS but cannot be bound by anyone, so it is a ` +
+        `zombie, not a live server — taking the port`,
+    );
+    return;
   }
   const pids = process.platform === "win32" ? getWinPortPids(port) : [];
   console.error(
