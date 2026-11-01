@@ -9071,3 +9071,33 @@ Nothing about a green gate on this host. The remaining red arm is `live#1`, and 
 measurement above says what it is made of: ~0.6 s server (rung playlist + first
 fragment), ~0.65 s of joined create, ~1.0 s of client-side gap, and the rest is browser
 scheduling under a box the app's own ingest is using half of.
+
+### §129.1 Two more experiments, both negative (recorded so nobody repeats them)
+
+**Process priority does not buy the first frame.** `resource_governor` keeps the API at
+ABOVE_NORMAL while interactive (`psutil.Process.nice() == 32768` observed on the running
+server) and NORMAL at rest. Measured on the live probe, five runs per class:
+
+| API class | first frame (ms) |
+|---|---|
+| BELOW_NORMAL (16384) | 4 975, 1 504, 4 070, 7 310, never |
+| ABOVE_NORMAL (32768) | 4 834, 3 430, 6 758, 2 256 |
+
+Overlapping distributions; the class does not explain the spread, so the policy was left
+alone. `/api/health` stayed p50 5 ms / max 148 ms even at BELOW_NORMAL, i.e. the server
+has headroom it cannot lend to the browser.
+
+**No arm fails consistently.** Five runs on the served bundle, same tree, host at
+96-100 % CPU (app ingest + three external `rustc` builds + Defender + WMI):
+
+| run | startup | live#1 | live#2 | live:hover | vod |
+|---|---|---|---|---|---|
+| 1 | 2 951 | 3 903 | 1 438 | 1 771 | 2 322 |
+| 2 | 485 | 10 136 | 732 | 515 | 10 865 |
+| 3 | 3 436 | 8 976 | 4 176 | 246 | 3 735 |
+| 4 | 913 | 2 214 | 3 306 | 2 221 | 4 619 |
+| 5 | 3 549 | 2 358 | 945 | 1 767 | 3 488 |
+
+Every arm is green in at least one run and red in at least one. A run whose `startup` is
+485 ms and whose `live#2` is 732 ms is not a run where the app needs 10 s for a live
+preview.

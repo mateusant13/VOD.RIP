@@ -134,7 +134,46 @@
       201
     ],
     "note": "the server answers in 5-35 ms while the browser stalls; the API process itself held 52% of 20 cores in archive ingest/backfill (py-spy: ssl_wrap_socket, archive_db.insert_messages, yt_dlp extract) and a preview does not pause it",
-    "open": "live#1 is the only arm that fails consistently; lean 100% CPU (in-app ingest + 3 external rustc builds + Defender) makes the browser-side measurement unusable"
+    "open": "live#1 is the only arm that fails consistently; lean 100% CPU (in-app ingest + 3 external rustc builds + Defender) makes the browser-side measurement unusable",
+    "runs_on_served_bundle": [
+      {
+        "startup": 2951,
+        "live_1": 3903,
+        "live_2": 1438,
+        "live_hover": 1771,
+        "vod": 2322
+      },
+      {
+        "startup": 485,
+        "live_1": 10136,
+        "live_2": 732,
+        "live_hover": 515,
+        "vod": 10865
+      },
+      {
+        "startup": 3436,
+        "live_1": 8976,
+        "live_2": 4176,
+        "live_hover": 246,
+        "vod": 3735
+      },
+      {
+        "startup": 913,
+        "live_1": 2214,
+        "live_2": 3306,
+        "live_hover": 2221,
+        "vod": 4619
+      },
+      {
+        "startup": 3549,
+        "live_1": 2358,
+        "live_2": 945,
+        "live_hover": 1767,
+        "vod": 3488
+      }
+    ],
+    "arms_ever_green": "every arm green in at least one run; no arm red in every run",
+    "priority_experiment": "API BELOW_NORMAL vs ABOVE_NORMAL: first frame 1504-7310 vs 2256-6758 ms - overlapping, policy left alone"
   },
   "updated": "2026-11-01",
   "bend": {
