@@ -67,16 +67,53 @@ let webRestartAttempts = 0; // restart budget, reset after sustained health
 let webHealthySince = 0; // first ok probe after a restart (same budget reset as the API)
 let webRespawning = false; // watchdog owns the respawn: the exit handler must not shut down
 let webMaxRestarts = 3; // budget, set by startWebWatchdog
+let webLastRestartAt = 0; // last restart or crash, for the slow-retry floor
+let webBudgetNoticeAt = 0; // the degradation notice is worth one line, not one per probe
+
+/* THE BUDGET IS NOT A DEATH SENTENCE. Measured 2026-11-01 12:1x: Vite hit the
+ * 3-restart budget (`crashed (code 15)`), the supervisor stopped restarting it,
+ * and :5173 then refused every connection on BOTH families for the rest of the
+ * episode - so the gate could not reach the app and every run was NO-VERDICT,
+ * and the owner had no UI at all until a manual `npm run dev -- --kill`.
+ * A spent budget must degrade the cadence, not amputate the app: past the
+ * budget a restart is allowed once per SLOW_RETRY window (5 min by default).
+ * Kept pure so the decision is testable without a supervisor. */
+export function webRestartVerdict({ attempts, max, lastRestartAt, now, slowRetryMs }) {
+  if (attempts < max) return { allow: true, slow: false, attempts };
+  if (now - lastRestartAt < slowRetryMs) return { allow: false, slow: true, attempts };
+  // A fresh budget per window keeps the cap at `max` restarts per SLOW_RETRY.
+  return { allow: true, slow: true, attempts: 0 };
+}
+const WEB_SLOW_RETRY_MS = Number(process.env.VODRIP_DEVALL_WEB_SLOW_RETRY_MS || "300000");
 
 /** One budget check for every path that wants to restart Vite (watchdog, code-0
  * exit, crash). Without it the code-0 path added for W-16 could loop forever. */
 function webRestartBudgetSpent() {
-  if (webRestartAttempts < webMaxRestarts) return false;
+  const verdict = webRestartVerdict({
+    attempts: webRestartAttempts,
+    max: webMaxRestarts,
+    lastRestartAt: webLastRestartAt,
+    now: Date.now(),
+    slowRetryMs: WEB_SLOW_RETRY_MS,
+  });
+  if (!verdict.slow) return false;
+  if (!verdict.allow) {
+    const waitS = Math.max(0, Math.round((WEB_SLOW_RETRY_MS - (Date.now() - webLastRestartAt)) / 1000));
+    if (Date.now() - webBudgetNoticeAt > 60000) {
+      webBudgetNoticeAt = Date.now();
+      console.error(
+        `[dev] web restart budget (${webMaxRestarts}) is spent — next restart in ~${waitS}s ` +
+          `(slow retry, ${Math.round(WEB_SLOW_RETRY_MS / 1000)}s window)`,
+      );
+    }
+    return true;
+  }
+  webRestartAttempts = verdict.attempts;
   console.error(
-    `[dev] web restart budget (${webMaxRestarts}) is spent — not restarting again this episode; ` +
-      `run "npm run dev -- --kill" to take over`,
+    `[dev] web restart budget was spent — slow retry now (${webMaxRestarts} more per ` +
+      `${Math.round(WEB_SLOW_RETRY_MS / 1000)}s window)`,
   );
-  return true;
+  return false;
 }
 let watcherTimer = null; // backend poll interval
 let pendingAfterReload = null; // change detected mid-reload — re-applied when the reload settles
@@ -1387,6 +1424,7 @@ function startWebWatchdog() {
           `[dev] web healthy for ${API_HEALTHY_RESET_MS / 1000}s — Vite restart budget reset`,
         );
         webRestartAttempts = 0;
+        webLastRestartAt = 0; // no slow-retry floor once the app has proven itself
       }
     },
     onUnhealthy: (_strikes, unresponsiveMs, reason = "refused") => {
@@ -1416,6 +1454,7 @@ function startWebWatchdog() {
 function scheduleWebRestart(reason) {
   if (shuttingDown || !webSpec) return;
   webRestartAttempts += 1;
+  webLastRestartAt = Date.now(); // the slow-retry window is measured from here
   console.error(`[dev] web restart #${webRestartAttempts} — ${reason}`);
   const spec = webSpec;
   const old = webProcess;

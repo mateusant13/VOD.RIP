@@ -131,6 +131,43 @@ await new Promise((r) => setTimeout(r, 600));
 deadWatch.stop();
 assert.ok(deadWatch.trips.length >= 1, "a refused Vite MUST trip");
 
+/* THE BUDGET MUST DEGRADE, NOT AMPUTATE.
+ *
+ * Measured 2026-11-01 12:1x: Vite spent its 3-restart budget (`crashed (code
+ * 15)`), the supervisor stopped restarting it, and :5173 then refused EVERY
+ * connection on both families for the rest of the episode - the gate had no app
+ * to reach (NO-VERDICT on every arm) and the owner had no UI until a manual
+ * `npm run dev -- --kill`. The verdict is pure, so the split is pinned here:
+ * below the budget  -> allow, not slow
+ * budget spent, recent -> REFUSE (the floor still bounds a crash loop)
+ * budget spent, window elapsed -> ALLOW again with a fresh budget
+ * Red arm: mutate webRestartVerdict to refuse whenever attempts >= max and the
+ *          third arm fails - a supervisor that never recovers cannot go green.
+ * Run:    PROBE_MODULE=<mutated dev-all.mjs> node scripts/_web_watchdog_test.mjs */
+const { webRestartVerdict } = impl;
+assert.strictEqual(
+  typeof webRestartVerdict,
+  "function",
+  "webRestartVerdict must be exported (the budget rule is otherwise untestable)",
+);
+const budgetCase = { max: 3, slowRetryMs: 300000, now: 10_000_000 };
+const vUnder = webRestartVerdict({ ...budgetCase, attempts: 1, lastRestartAt: 0 });
+assert.deepStrictEqual(
+  { allow: vUnder.allow, slow: vUnder.slow },
+  { allow: true, slow: false },
+  `an attempt below the budget must restart immediately, got ${JSON.stringify(vUnder)}`,
+);
+const vSpentRecent = webRestartVerdict({ ...budgetCase, attempts: 3, lastRestartAt: budgetCase.now - 1000 });
+assert.strictEqual(vSpentRecent.allow, false, "a spent budget must refuse a restart inside the window");
+assert.strictEqual(vSpentRecent.slow, true, "a spent budget must be reported as the slow-retry regime");
+const vSpentOld = webRestartVerdict({
+  ...budgetCase,
+  attempts: 3,
+  lastRestartAt: budgetCase.now - budgetCase.slowRetryMs - 1,
+});
+assert.strictEqual(vSpentOld.allow, true, "a spent budget must ALLOW a slow retry once the window has elapsed");
+assert.strictEqual(vSpentOld.attempts, 0, "a slow retry must start a fresh budget (otherwise the cap never lifts)");
+
 ok.server.close();
 hang.server.close();
 hang.server.closeAllConnections?.();
@@ -147,5 +184,6 @@ setTimeout(() => process.exit(0), 50).unref();
 
 console.log(
   `web watchdog self-check OK (raw: ok=${vOk.state} hang=${vHang.state} dead=${vDead.state}; ` +
-    `trips: healthy=${healthyWatch.trips.length} hang=${hangWatch.trips.length} dead=${deadWatch.trips.length})`,
+    `trips: healthy=${healthyWatch.trips.length} hang=${hangWatch.trips.length} dead=${deadWatch.trips.length}; ` +
+    `budget: under=${vUnder.allow} spent-recent=${vSpentRecent.allow} spent-old=${vSpentOld.allow}/${vSpentOld.attempts})`,
 );

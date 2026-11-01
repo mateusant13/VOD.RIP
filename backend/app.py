@@ -437,7 +437,24 @@ async def _app_lifespan(_app: FastAPI):
             _time.sleep(_DISPLAY_NAME_WARM_DELAY_SEC)
             from services.user_activity import wait_until_idle
 
-            wait_until_idle(max_wait_s=60.0)
+            idle = wait_until_idle(max_wait_s=60.0)
+            if not idle:
+                # THE OWNER IS USING THE APP - LEAVE THE CACHE COLD.
+                # `wait_until_idle` "proceeds anyway" by design, because the
+                # archive must still advance when someone leaves the app open.
+                # This warm is not that kind of work: nothing reads it until a
+                # search happens, and a search resolves the names on demand.
+                # SAMPLED WEDGE, 2026-11-01 09:07: three py-spy dumps of an API
+                # that answered NO /api/health for 300 s (dev-all killed it for
+                # it) all showed this thread - `yt-display-warm` - active+gil in
+                # yt_dlp/utils/_jsruntime._find_exe, while the event loop thread
+                # sat idle in select. The boot warm of 20 yt-dlp extractions is
+                # the one thing in the process that can hold the GIL that long.
+                logger.info(
+                    "display-name warm deferred: the owner is active "
+                    "(names resolve on the next search)"
+                )
+                return
             from services.archive_ytdlp import resolve_youtube_display_names
 
             n = resolve_youtube_display_names(20)

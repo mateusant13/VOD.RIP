@@ -1,3 +1,4 @@
+import http from "http";
 import net from "net";
 import path from "path";
 import type { ServerResponse } from "http";
@@ -13,6 +14,26 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const API_PORT = process.env.PORT || "7897";
+
+/* --- a pooled proxy socket outlived the API it pointed at ------------------
+ *
+ * MEASURED 2026-11-01 09:3x, dev-all having restarted the API: EVERY lane that
+ * proxies /api hung while the API itself answered in 6-14 ms directly
+ * (`127.0.0.1:7897/api/health` x2 -> 14 ms, 6 ms; `localhost:5173/api/health`
+ * x8 -> 8 000 ms proxyTimeout, `localhost:5173/api/live/status` x2 -> 30 000 ms).
+ * `localhost:5173/` still served the page, so the dev server was healthy and
+ * ONLY the upstream half was stuck: http-proxy's keep-alive agent kept reusing
+ * sockets opened against the API process that dev-all had already replaced, and
+ * a request written into a half-closed socket is answered by nobody - the proxy
+ * waits out its timeout and the UI paints "API down" for an API that is fine.
+ * That state does not heal by itself (8/8 hung), and it is exactly what the gate
+ * reports as NO-VERDICT.
+ *
+ * So the proxy does not pool sockets at all. On loopback a fresh TCP connect
+ * costs tenths of a millisecond, while a reused socket can cost a whole timeout,
+ * and the long-lived lanes (preview SSE, chat streams) hold their own socket for
+ * their lifetime either way. */
+const proxyAgent = new http.Agent({ keepAlive: false });
 
 /* --- proxy error reporting: one line at boot, never a stack-trace flood ----
  *
@@ -323,6 +344,7 @@ export default defineConfig({
       const base: ProxyOptions = {
         target: `http://127.0.0.1:${API_PORT}`,
         changeOrigin: true,
+        agent: proxyAgent,
         configure(proxy) {
           // The API binds in ~2s warm (~5-10s on a cold page cache / first
           // boot of the day); the UI polls /api immediately on load, so a

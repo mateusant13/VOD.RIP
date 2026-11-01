@@ -8689,3 +8689,183 @@ Neither touches the preview budget. The gate measures ms-to-media; these are
 the two ways the box spends minutes *not* answering. Live daemon state after
 the fixes: `background` and `transcribe` heartbeats both fresh, a transcribe
 child running every few minutes against the 889-row backlog.
+
+## §121 — the sink package paid 2.4 s of boot for a Pusher socket (2026-11-01)
+
+### The measurement
+
+`import services.chat_sinks._ws` on this box:
+
+| tree | import `services.chat_sinks` | import `services.chat_sinks._ws` |
+|---|---:|---:|
+| eager (HEAD~1) | **2 573 ms** | **2 316 – 2 488 ms** |
+| lazy (this section) | **9 – 37 ms** | **93 – 125 ms** |
+
+That import is on the API's BOOT chain:
+`backend/app.py:40 -> routers/subtitles.py -> services/archive_ytdlp ->
+services/chat_sinks -> kick_pusher -> _ws`. `--importtime` names the weight:
+`yt_live -> live_capture -> kick_api_service -> ytdlp_service -> the yt-dlp
+subtree`, with `youtube_session` alone 473 ms of its own work.
+
+### The proof it mattered, not just cost
+
+py-spy, taken while :7897 accepted connections and answered nothing (dev-all had
+already listed it as wedged, 301 s):
+
+```
+MainThread (active+gil):
+    _load_windows_store_certs (ssl.py:580)
+    load_default_certs -> create_default_context
+    <module> (backend/services/chat_sinks/_ws.py:40)
+```
+
+i.e. a BOOTING API process was still walking the Windows certificate store while
+the monitor had classified the port as dead and killed it — the crash loop that
+ran attempts 1..8 tonight (08:31 → 08:53), each exit `code=15`, several of them
+`BOOT_STATION ok=0 reason=port-busy` because the previous wedged process still
+held :7897.
+
+### What landed
+
+- `services/chat_sinks/__init__.py`: nothing eager (PEP 562 `__getattr__`).
+  `SINKS` and the four classes are built on first use; the registry assertion
+  (one sink per platform, each declaring its own) moved into that builder.
+  `from services.chat_sinks import kick_pusher` still works — the import system
+  falls back to the submodule when `__getattr__` declines the name.
+- `services/chat_sinks/_ws.py`: the TLS context is built on FIRST wss use, under
+  a lock, once per process (`_tls_context()`), never at import.
+  `create_default_context()` itself measured 35–74 ms quiet here; it is the
+  loaded-boot case (GIL held while walking the store) that py-spy caught.
+
+### Not claimed
+
+`import backend.main` measured **3.0–3.5 s before and 3.5–5.3 s after** — i.e.
+unchanged within this box's noise, because the app's import graph reaches yt-dlp
+through other paths as well. The 2.3 s is a win for every caller that only wants
+a sink helper; it is NOT a boot-time win for the whole app, and this section does
+not claim one.
+
+### Tests
+
+`test_ws_shared_tls_context.py` re-pinned to the lazy contract: no context at
+import, one context per process, `connect` goes through `_tls_context()`.
+`test_worker_sup_clean_exit` 9 passed (WS TLS group); `test_live_capture` +
+`test_archive_watchdog` 26 passed; `-k "chat_sink or kick_pusher or yt_live or
+twitch_irc"` 19 passed 1 skipped.
+
+Commit: `26f5a598`.
+
+## §122 - the gate's precondition could not tell a hiccup from a dead app (2026-11-01)
+
+### The measurement
+
+Three gate runs in a row, each `NO-VERDICT` before a single arm ran:
+
+| run | precondition verdict |
+|---|---|
+| `tmp/gate_121b.log` | `API down before arm 'startup' (fetch failed)` |
+| `tmp/gate_121c.log` | `... aborted due to timeout` |
+| `tmp/gate_122.log` | three attempts, all `aborted due to timeout` |
+
+A direct probe of the same URL two seconds later answered in **350 ms**
+(`localhost:5173/api/health`) and **11 ms** (`127.0.0.1:7897/api/health`). One
+slow sample was being reported as "the app is unreachable", which is the
+instrument inflating its subject in the other direction: a false NO-VERDICT
+looks exactly like a broken product.
+
+### The change
+
+The health probe is a **precondition, not the measurement**, so it now makes
+three bounded attempts (5 s each, 1 s apart) and carries the observed latencies
+in its message. A genuinely dead API still produces `NO-VERDICT` — that is the
+honest verdict — but a six-second hiccup no longer voids the run, and the reader
+can tell which one it was:
+
+```
+API down before arm 'startup' (http://localhost:5173/api/health: 3 attempts -
+1:The operation was aborted due to timeout in 5005 ms | 2:fetch failed in 7 ms |
+3:fetch failed in 80 ms) - no measurement exists
+```
+
+That message is already worth the change: attempts 2 and 3 failing in 7 ms and
+80 ms say the port was **refused**, not slow.
+
+## §123 - the web restart budget amputated the app instead of degrading it (2026-11-01)
+
+### The measurement
+
+`tmp/vodrip-devall-supervisor.log`:
+
+```
+[dev] web restart #3 - crashed (code 15)
+```
+
+After that line the supervisor never restarted Vite again: :5173 refused on both
+families for the rest of the episode (`localhost` and `127.0.0.1`, `URLError`),
+so the gate had no app to reach and the owner had no UI until a manual
+`npm run dev -- --kill`. A spent budget is not meant to mean "the app stays
+down", but that is what the code did.
+
+### The change
+
+`webRestartVerdict()` (pure, exported) decides: below the budget restart at once;
+past it, refuse inside a 5-minute window and then restart with a fresh budget —
+so the cap becomes "3 restarts per 5 minutes" instead of "3 restarts ever". Both
+sides are pinned in `scripts/_web_watchdog_test.mjs`:
+
+```
+web watchdog self-check OK (... budget: under=true spent-recent=false spent-old=true/0)
+```
+
+and the red arm (a mutant that refuses forever) fails the third case:
+
+```
+PROBE_MODULE=./_mutant_devall_never_recovers.mjs node scripts/_web_watchdog_test.mjs
+AssertionError: a spent budget must ALLOW a slow retry once the window has elapsed
+```
+
+## §124 - Vite's proxy pool, and the API wedge that is NOT explained (2026-11-01)
+
+### What was measured
+
+| probe | result |
+|---|---|
+| `127.0.0.1:7897/api/health` | 14 ms, 6 ms |
+| `localhost:5173/api/health` | 8 000 ms x8 (`proxyTimeout` lane) |
+| `localhost:5173/api/live/status` | 30 000 ms x2 (no-timeout lane) |
+| `localhost:5173/` | served |
+| raw HTTP/1.0 and HTTP/1.1 to `127.0.0.1:7897` | both stalled, both endpoints |
+
+So at that moment the whole API was silent to every client, and every client
+hung. The proxy was not the culprit: a raw socket to the API stalled too.
+
+### What the stacks said
+
+Three consecutive `py-spy dump`s of the wedged process showed the same thread
+holding the GIL (`youtube-warm` inside `curl_cffi` -> `http.cookiejar` ->
+`http.cookies.__parse_string`; earlier sample: `yt-display-warm` inside
+`yt_dlp/utils/_jsruntime._find_exe`), while the event loop sat idle in `select`.
+Both are **boot warms**, and both were disproved as the whole story: a fresh
+process parses the same Set-Cookie set in 230 ms (7 headers, 1.2 KB,
+`tmp` measurement), `_find_exe` answers in 18-27 ms, and the wedged process read
+**0.0 % CPU over a 3 s window with 40+ threads** — a GIL hog would be at 100 % of
+one core, not zero.
+
+### What was changed, and what is still open
+
+- The proxy no longer pools upstream sockets (`vite.config.ts`, one shared
+  `http.Agent({ keepAlive: false })`). A pooled socket that outlived the API
+  process is a real failure mode and a fresh loopback connect costs tenths of a
+  millisecond — but this change **did not stop the observed hang**, so it is
+  recorded as removal of one class, NOT as the cure.
+- The boot display-name warm is deferred while the owner is active
+  (`backend/app.py`): nothing reads that cache until a search happens, and the
+  search resolves the names on demand. Also a guard, not a cure.
+
+**OPEN, with evidence:** the API stops answering (accepts into the backlog,
+answers nothing, 0 % CPU, event loop in `select`) within ~1-2 minutes of a cold
+boot; its own listener watchdog counts 3 strikes and terminates it (`code 15`),
+dev-all restarts it, and the cycle repeats. `tmp/wedge_live_*.txt` and
+`tmp/wedge2.txt` hold the stacks. The next step is a controlled boot
+(`py -3 run.py` alone, no supervisor) with a 3 s health probe that dumps stacks
+on the first stall — that experiment is running in `tmp` at the time of writing.

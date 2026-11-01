@@ -158,12 +158,31 @@ async function navigate(page, arm) {
   // that describes the app being down, not a preview. Health is therefore a
   // precondition of every arm: if it fails, the arm is NO-VERDICT (rc=2), which
   // blocks the gate without claiming the product is slow.
-  try {
-    const health = await fetch(new URL('api/health', BASE), { signal: AbortSignal.timeout(5000) });
-    if (!health.ok) throw new Error(`HTTP ${health.status}`);
-  } catch (e) {
-    const why = String((e && e.message) || e).split('\n')[0].slice(0, 120);
-    const err = new Error(`API down before arm '${arm}' (${new URL('api/health', BASE).href}: ${why}) - no measurement exists`);
+  // ONE SLOW SAMPLE IS NOT "THE APP IS DOWN". The probe is a PRECONDITION, not
+  // the measurement, and this box flaps: measured 2026-11-01, a single 5 s
+  // abort produced NO-VERDICT for a run started two seconds after a direct
+  // probe of the same URL answered in 350 ms. Three bounded attempts keep a
+  // genuinely dead API at NO-VERDICT (that is the honest verdict) while a
+  // six-second hiccup no longer voids the run, and the observed latencies
+  // travel in the message so a reader can see which it was.
+  const tried = [];
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const startedAt = Date.now();
+    try {
+      const health = await fetch(new URL('api/health', BASE), { signal: AbortSignal.timeout(5000) });
+      tried.push(`${attempt}:${health.status} in ${Date.now() - startedAt} ms`);
+      if (!health.ok) throw new Error(`HTTP ${health.status}`);
+      lastErr = null;
+      break;
+    } catch (e) {
+      tried.push(`${attempt}:${String((e && e.message) || e).split('\n')[0].slice(0, 40)} in ${Date.now() - startedAt} ms`);
+      lastErr = e;
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  if (lastErr) {
+    const err = new Error(`API down before arm '${arm}' (${new URL('api/health', BASE).href}: 3 attempts - ${tried.join(' | ')}) - no measurement exists`);
     err.noVerdict = true;
     err.arm = arm;
     throw err;
