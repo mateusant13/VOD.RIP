@@ -9258,3 +9258,49 @@ Watched RED twice, on the PRODUCT, to prove the repairs bite:
   failing on the spliced body.
 
 Both mutants reverted; suites green.
+
+## §134 - the fixed stack, measured (2026-11-01 12:13-12:16 local)
+
+The dev API was started at 10:48 and does not hot-reload (`KICK_RELOAD` is an
+opt-in; touching a backend file left the pid at 48704 for 25 s). The stale
+worker was terminated at 12:13:19 and the dev supervisor respawned it on the
+current tree - `/api/health` 200 in 6 ms, boot log shows a YouTube live extract
+succeeding (`source=innertube_live_head`). §132 is now live on :7897.
+
+Falsifier, `node scripts/verify-live-preview-3s.mjs`:
+
+| arm | before (10:5x, same tree minus §132) | after (§132 live) |
+|---|---|---|
+| startup | 485-4076 | 3889 (DOM 5739, 5 live tiles) |
+| live#1 | 2214-19911 | 3329 |
+| live#2 | - | 2283 |
+| live:hover | - | 2705 |
+| vod | 2322-10865 | 11007 |
+
+Host at measurement: **cpu=97 % of 20 (19 busy)**, worst-renderer-stall 798 ms.
+`supervisor_restarts=0` on every arm, so no arm is invalidated by the restart.
+
+### The vod arm's 11 s, attributed
+
+Server legs from the same run, sid `60cd3dd9` (Twitch VOD 2913537299):
+
+```
+session_resolved  4938 ms   <- _manager.create_session, the whole resolve
+master            644 B, synthetic, at 4938-5355 ms
+segment_serve     31 ms  path=prefetch_hit 362 276 B
+segment_serve      0 ms  path=prefetch_hit
+session_ready (main) open_ms=6417   player_effect open_ms=6462
+```
+
+4 938 ms for a resolve that costs **906 ms** for the identical URL in a fresh
+process on the same code (`cProfile`: 667 ms of it is the Twitch GQL
+token+usher pair, 2 `urllib` calls; the rest is session bookkeeping). Same
+function, same URL, 5.4x slower inside the 155-thread server at 97 % CPU - the
+leg is queueing, not code. The remaining ~4.5 s between `player_effect` (6462)
+and the gate's 11 007 ms is renderer decode of the 362 KB segment under the same
+load.
+
+So: on a quiet box the vod arm's server cost is ~0.9 s + ~0.03 s, and the gate's
+failure is CPU competition from other agents on this machine - the same
+attribution §131 measured (Defender + the agent daemon that runs the gate
+itself).
