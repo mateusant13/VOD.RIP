@@ -446,3 +446,44 @@ describe("ChannelExplorePopup plugin gates", () => {
     expect(document.querySelector("[data-preview-chat-panel]")).toBeTruthy();
   });
 });
+
+/**
+ * A DURATION THAT ARRIVES LATE MUST NOT RE-CREATE THE SESSION.
+ *
+ * Measured in the owner's own session (2026-10-31), from the app's timing log:
+ *   surface=explore event=preview_open click→open=75ms
+ *   surface=explore event=retry open_ms=9
+ *   surface=explore event=session_ready open_ms=10402 kind=progressive
+ * One click, TWO session creates: `vod.durationSec` was in the create effect's
+ * dep list, so the VOD row's metadata landing a few ms after the popup opened
+ * restarted the open and threw away the first create. The user paid 10.4 s for
+ * a preview of a video that resolves in ~1 s on the second attempt.
+ *
+ * RED before the fix: this test saw 2 POSTs to /api/preview/session.
+ */
+describe("ChannelExplorePopup session create", () => {
+  it("creates ONE session even when the duration arrives after the click", async () => {
+    stubFetch({});
+    const props = {
+      id: "popup-1",
+      zIndex: 100,
+      stackIndex: 0,
+      onClose: () => {},
+      onHandoffToMain: () => {},
+      onRegisterPause: () => {},
+      onUnregisterPause: () => {},
+      onBringToFront: () => {},
+      onOpenHit: () => {},
+    };
+    const { rerender } = render(<ChannelExplorePopup {...props} vod={{ ...VOD, durationSec: 0 }} />);
+    const creates = () =>
+      (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(
+        (c) => String(c[0]) === "/api/preview/session",
+      ).length;
+    await waitFor(() => expect(creates()).toBe(1));
+    // The row's metadata lands: the same media, now with its real duration.
+    rerender(<ChannelExplorePopup {...props} vod={{ ...VOD, durationSec: 3600 }} />);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(creates()).toBe(1);
+  });
+});

@@ -7927,3 +7927,82 @@ still lands before a human click - `live:hover` (which only works if a warm happ
 
 This is the first twelve-run stretch with no red arm in this receipt, and it is the first time the
 `live#1` arm's worst case sits under 2 s.
+
+## §112 — 2026-10-31: the owner's own session, and the three defects behind it
+
+The owner reported four things after trying the app himself: a live preview that played, went black
+and reloaded, then froze with the error overlay and **no audio**; a second live that he closed; and a
+YouTube video that took more than 3 s and then paused. My gate was green for all of it, which means
+the gate was measuring the wrong thing. Both halves were fixed here, in that order.
+
+### 0. The instrument lied first (this is the root of the "why was it green" question)
+`live#1` asserted `readyState >= 2` inside `[data-live-popup]` and stopped. That is a first frame, not
+a working preview: it cannot see a pause 0.5 s later, an error overlay painted on top of a playing
+video, or a video track with no audio. `mediaReady` now runs `livePlaybackHolds`:
+ - `currentTime` must ADVANCE to >= 1.2 s (it keeps playing);
+ - `webkitAudioDecodedByteCount > 0` (the audio rendition really loaded - the owner's "no audio");
+ - the popup must not show its error/retry state (matched in pt/es/en).
+The live arm can now fail on exactly what the owner saw.
+
+### 1. REPRODUCED: the YouTube live preview froze for good
+`tmp/probe-live-hold.mjs` (real Chromium, onboarding seeded, clicks the Mandiocaa tile, then samples
+the popup's `<video>` once a second). Before the fix, twice in a row:
+
+    +0.6s  rs=0 t=0        (attaching)
+    +2.6s  rs=4 t=24.59    plays, audio decoding (14 737 B)
+    +15.8s rs=4 t=35.76    still fine
+    +16.8s rs=0 t=0        TORN DOWN - invisible session recreate, ~3 s black
+    +19.9s rs=4 t=24.05    plays again, but 3.4 s BEHIND
+    +25.0s rs=1 t=29.89    FROZEN, forever: no error, no request in flight
+
+The freeze is the playlist. Captured from the browser: the server answered
+`/api/preview/hls/<sid>/master.m3u8` with the SAME body 14 times in a row
+(`MEDIA-SEQUENCE:1125`, 15 segments, no ENDLIST). hls.js consumed those 15 segments, reached the end,
+and polled a playlist that never grew - `readyState 1`, `currentTime` nailed to 29.89 s, no error.
+
+**Cause**: `_playlist_ttl_for` gave `LIVE_MASTER_PLAYLIST_TTL_SEC` (60 s) to any live URL that equals
+`session.master_url`. For YouTube live the resolved ENTRY is the media playlist (the googlevideo
+manifest serves segments directly), so a playlist that moves every 2 s was cached as if it were a
+static rung list. 15 segments x 2 s = the 30 s the player could play before running out.
+
+**Fix** (`backend/services/preview/hls.py`): the long master TTL applies only when the body really is
+a master (`#EXT-X-STREAM-INF`); an entry that IS a media playlist gets the media TTL.
+**Verified**: two consecutive 70 s runs of the same tile - `currentTime` 24 -> 93.56 s and 24 -> 93.88 s
+with no reset, no freeze, audio decoded 1.1 MB, `MEDIA-SEQUENCE` advancing (1182 -> 1193).
+
+### 2. The ~3 s black reload at +16 s (the "played for half a second and went black")
+A single fatal `NETWORK_ERROR` called `recreateSessionInvisible()` immediately: DELETE + full
+re-resolve + new manifest + first frame, measured as ~1 s black and a 3.4 s jump BACKWARDS in the
+stream. Most live fatals are one segment/playlist fetch failing under load, which `startLoad` fixes in
+300 ms in the same session at the same position.
+**Fix** (`src/components/LivePlayerPopup.tsx`): two cheap `startLoad` retries (300/600 ms) run FIRST;
+the session recreate stays as the escalation when a fatal repeats - which is what actually proves the
+token is dead. **Verified**: two consecutive 70 s runs, zero resets.
+
+### 3. The YouTube video that took 10.4 s: the open restarted itself
+From the owner's own timing log (surface=explore, the channel popup):
+
+    preview_open  click→open=75ms
+    retry         open_ms=9          <- the open effect ran AGAIN, 9 ms in
+    session_ready open_ms=10402 kind=progressive
+    canplay       open_ms=10606
+
+`vod.durationSec` sat in the session-create effect's dep list, so the VOD row's metadata landing a few
+ms after the click restarted the whole open and threw away the first create.
+**Fix** (`src/ChannelExplorePopup.tsx`): the duration is read through `vodDurationRef` and is no longer
+a dependency. **Regression test** `src/ChannelExplorePopup.test.tsx` ("creates ONE session even when
+the duration arrives after the click") - watched RED with the dep restored (1 failed), GREEN after.
+
+### 4. Also fixed while chasing it
+`resolve_upstream` raised `Unknown preview resource` WITHOUT the id, so the 404 that killed a preview
+could not be identified at all. It now logs the id, the session kind, `is_live`, `dash_window_hls` and
+the size of the resource map, and the HTTP message carries the id.
+
+### Still open, stated plainly
+`url:card` is NOT under 3 s when the YouTube preview has to go through the local window-HLS mux:
+measured 5 675-10 647 ms across runs 60-62, and the app's own marks show where it goes -
+`session_ready` 1 830 ms, then **`wait_mux` 1 831 -> `mux_ready` 8 242 ms**. The mux re-downloads DASH
+and re-muxes with ffmpeg; nothing on the client can make that faster. The same URL in the same
+minute can also resolve to a MUXED progressive 360p format from innertube (measured just now:
+1 format, `avc1`+`mp4a`), which opens in ~1.8 s - so the next step is to make the click land on that
+tier instead of the DASH+mux one. That is the remaining gap against the owner's 3 s.

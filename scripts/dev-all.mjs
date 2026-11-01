@@ -8,6 +8,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import path from "node:path";
 import {
   createBoundedLogWriter,
+  mirrorConsoleToLog,
   tailLogFile,
   terminateActiveChildren,
   trackActiveChild,
@@ -56,6 +57,27 @@ let apiProcess = null; // current API child — health monitor + graceful exit t
 let apiSpec = null; // last API launch spec — hot-reload respawn source
 let reloading = false; // hot reload in flight: exit handler delegates to reloadApi
 let healthMonitorStop = null; // anti-hang watchdog cleanup (paused during reload)
+// The WEB child has its own watchdog because the API watchdog cannot see it:
+// measured 2026-10-26, a Vite that held :5173 and refused every connection sat
+// dead for >30 min while "[dev] :7897 missed a probe" was the only log line.
+let webProcess = null; // current Vite child — watchdog restart target
+let webSpec = null; // last web launch spec — watchdog respawn source
+let webMonitorStop = null; // web watchdog cleanup
+let webRestartAttempts = 0; // restart budget, reset after sustained health
+let webHealthySince = 0; // first ok probe after a restart (same budget reset as the API)
+let webRespawning = false; // watchdog owns the respawn: the exit handler must not shut down
+let webMaxRestarts = 3; // budget, set by startWebWatchdog
+
+/** One budget check for every path that wants to restart Vite (watchdog, code-0
+ * exit, crash). Without it the code-0 path added for W-16 could loop forever. */
+function webRestartBudgetSpent() {
+  if (webRestartAttempts < webMaxRestarts) return false;
+  console.error(
+    `[dev] web restart budget (${webMaxRestarts}) is spent — not restarting again this episode; ` +
+      `run "npm run dev -- --kill" to take over`,
+  );
+  return true;
+}
 let watcherTimer = null; // backend poll interval
 let pendingAfterReload = null; // change detected mid-reload — re-applied when the reload settles
 
@@ -164,7 +186,35 @@ async function ensurePortFree(port, label) {
   process.exit(1);
 }
 
-function apiHealthy(port, timeoutMs = 2500) {
+/* THE BUSY-vs-DEAD CONDITION: does the listening socket ACCEPT a TCP
+ * connection?
+ *
+ * Measured 2026-10-26 (tmp/vodrip-devall-supervisor.log): 35 restarts/hour,
+ * ~79 s apart, every one of them "API silent on :7897 for 60s" - a 2.5 s /
+ * 2 s HTTP probe that timed out. The API process was alive in all of them
+ * (the archive chat watchdog held 5-7 live captures and re-ran yt-dlp
+ * extractions a minute; the same pid kept logging after the restart that
+ * "fixed" it). An HTTP timeout is NOT evidence of death: it is what a busy
+ * event loop looks like from outside.
+ *
+ * The one condition this monitor uses: the kernel ACCEPTS the TCP connection
+ * (SYN -> SYN/ACK) within the probe timeout.
+ *
+ *   ok    - accepted AND answered 200 on /api/health
+ *   busy  - accepted, no usable HTTP answer (timeout, EOF, non-200). ALIVE:
+ *           something still owns the listener and the process was not
+ *           replaced. Never a strike, never a restart.
+ *   dead  - the connect itself failed (ECONNREFUSED / unreachable). Nothing
+ *           is listening. This is the only state that justifies a restart.
+ *
+ * A refused connect is not "slow", and an accepted one is not "gone"; that is
+ * the whole distinction, and it is made by the OS, not by a timeout budget.
+ *
+ * `wedged` is a separate escalation, not part of this test: a process that
+ * accepts for API_BUSY_CEILING_MS of continuous probes and never answers 200
+ * is treated as hung (the anti-hang purpose survives) - see the monitor.
+ */
+export function probeApi(port, timeoutMs = 2500) {
   return new Promise((resolve) => {
     // Probe the DEDICATED liveness endpoint, never app work. /api/settings is
     // app work: on 2026-10-11 a 9-way parallel multi-platform preview burst
@@ -175,16 +225,123 @@ function apiHealthy(port, timeoutMs = 2500) {
     // and exists for exactly this reason (deps.py: a burst of app work must
     // "never queue the health probe behind app work and fake a dead app -
     // the old watchdog-restart failure class").
-    const req = http.get(`http://127.0.0.1:${port}/api/health`, (res) => {
-      resolve(res.statusCode === 200);
-      res.resume();
+    let accepted = false;
+    let settled = false;
+    const finish = (state) => {
+      if (settled) return;
+      settled = true;
+      resolve({ state, accepted });
+    };
+    const req = http.get(
+      // agent:false - one socket per probe. With the default keep-alive agent
+      // a probe can be handed a socket to a server that has since gone away,
+      // which reads as "accepted" for a process that no longer exists.
+      { host: "127.0.0.1", port, path: "/api/health", agent: false },
+      (res) => {
+        res.resume();
+        res.on("end", () => finish(res.statusCode === 200 ? "ok" : "busy"));
+        // A reset mid-body after a successful accept is still a live listener.
+        res.on("error", () => finish("busy"));
+      },
+    );
+    req.on("socket", (socket) => {
+      if (!socket.connecting) {
+        accepted = true;
+        return;
+      }
+      socket.once("connect", () => {
+        accepted = true;
+      });
     });
-    req.on("error", () => resolve(false));
+    req.on("error", () => finish(accepted ? "busy" : "dead"));
     req.setTimeout(timeoutMs, () => {
       req.destroy();
-      resolve(false);
+      finish(accepted ? "busy" : "dead");
     });
   });
+}
+
+/** Same three-state classifier, for the WEB child (Vite).
+ *
+ * Measured 2026-10-26 06:53-07:05: pid 58208 held :5173 in `Listen` with 12
+ * sockets in CloseWait, 240 s of CPU, and REFUSED every connection ("a máquina
+ * de destino recusou ativamente") while two gate runs died on `page.goto`
+ * timeout 60 000 ms. Nothing restarted it, because `viteHealthy()` was called
+ * only from `waitForDevAllHealthy()` (startup/attach): the API was watched, the
+ * web child was not. A live-but-refusing Vite is therefore invisible, and every
+ * browser instrument returns NO-VERDICT instead of a product verdict.
+ *
+ * Vite is stateless, so unlike the API a `busy` (accepted, no answer) web child
+ * may be replaced - there is no in-flight work to destroy. `ok` still requires
+ * a real HTTP answer, so a listener that accepts and never speaks cannot fake
+ * health. */
+export async function probeVite(port, timeoutMs = 2500) {
+  // BOTH loopback families, because this box's Vite listens on ::1 ONLY.
+  //
+  // Measured 2026-10-26 17:08 on a freshly started dev stack:
+  //   Get-NetTCPConnection -State Listen -LocalPort 5173 -> LocalAddress ::1
+  //   TcpClient 127.0.0.1:5173 -> refused ("a máquina de destino recusou")
+  //   TcpClient [::1]:5173     -> CONNECTED          (cpu 2s, 16 threads: fine)
+  // A single-family probe therefore reports a perfectly healthy dev server as
+  // DEAD, and a watchdog built on that restarts it forever. The first version of
+  // this function did exactly that and killed a working Vite 90 s after boot.
+  //
+  // Best answer wins: ok if either family answers 200, busy if either accepted
+  // without answering, dead only when BOTH refused.
+  const hosts = ["127.0.0.1", "::1"];
+  const answers = await Promise.all(hosts.map((h) => probeViteOn(h, port, timeoutMs)));
+  const ok = answers.find((a) => a.state === "ok");
+  if (ok) return { state: "ok", accepted: true, host: ok.host };
+  const busy = answers.find((a) => a.state === "busy");
+  if (busy) return { state: "busy", accepted: true, host: busy.host };
+  return { state: "dead", accepted: false, host: null };
+}
+
+async function probeViteOn(host, port, timeoutMs) {
+  return new Promise((resolve) => {
+    let accepted = false;
+    let settled = false;
+    const finish = (state) => {
+      if (settled) return;
+      settled = true;
+      resolve({ state, accepted, host });
+    };
+    const req = http.get(
+      // agent:false - one socket per probe, same reason as probeApi: a
+      // keep-alive socket to a server that has since gone away reads as
+      // "accepted" for a process that no longer exists.
+      { host, port, path: "/", agent: false },
+      (res) => {
+        res.resume();
+        res.on("end", () => finish(res.statusCode === 200 ? "ok" : "busy"));
+        res.on("error", () => finish("busy"));
+      },
+    );
+    req.on("socket", (socket) => {
+      if (!socket.connecting) {
+        accepted = true;
+        return;
+      }
+      socket.once("connect", () => {
+        accepted = true;
+      });
+    });
+    req.on("error", () => finish(accepted ? "busy" : "dead"));
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      finish(accepted ? "busy" : "dead");
+    });
+  });
+}
+
+/** Boolean liveness for call sites that only need "is it serving". */
+async function apiHealthy(port, timeoutMs = 2500) {
+  return (await probeApi(port, timeoutMs)).state === "ok";
+}
+
+/** True when something still owns the listening socket (ok OR busy). */
+async function apiListening(port, timeoutMs = 2500) {
+  return (await probeApi(port, timeoutMs)).state !== "dead";
 }
 
 /** Poll /api/health until the app reports it is not serving a person.
@@ -285,6 +442,10 @@ export function startHealthMonitor({
   maxStrikes = 3,
   healthTimeoutMs = 2500,
   graceMs = 0,
+  busyCeilingMs = API_BUSY_CEILING_MS,
+  // The classifier is injectable so the WEB child can be watched by the same
+  // proven loop instead of a second, drifting copy of it.
+  probe = probeApi,
   onUnhealthy,
   onHealthy,
 }) {
@@ -295,11 +456,15 @@ export function startHealthMonitor({
   // restart announced "unresponsive for ~45s" about an API that had been
   // alive for four seconds. The number was a claim the code never made.
   let lastOkAt = Date.now();
+  let busySince = 0;
+  let wedgedFired = false;
   const timer = setInterval(async () => {
     if (Date.now() - startedAt < graceMs) return;
-    const ok = await apiHealthy(port, healthTimeoutMs);
-    if (ok) {
+    const verdict = await probe(port, healthTimeoutMs);
+    if (verdict.state === "ok") {
       strikes = 0;
+      busySince = 0;
+      wedgedFired = false;
       lastOkAt = Date.now();
       try {
         onHealthy?.();
@@ -308,10 +473,30 @@ export function startHealthMonitor({
       }
       return;
     }
+    if (verdict.state === "busy") {
+      // ACCEPTED but not answering: a live listener under load. Strikes reset
+      // because "slow" must never accumulate into "dead" - that accumulation
+      // is what killed a working API every ~79 s.
+      strikes = 0;
+      busySince = busySince || Date.now();
+      const busyMs = Date.now() - busySince;
+      // One verdict per continuous busy episode: a restart is already scheduled
+      // and firing again on every probe would taskkill the replacement while it
+      // boots (the 2026-10-12 murder loop, in its wedged form).
+      if (busyMs < busyCeilingMs || wedgedFired) return;
+      wedgedFired = true;
+      try {
+        onUnhealthy(maxStrikes, busyMs, "wedged");
+      } catch {
+        /* watchdog must never throw into the interval */
+      }
+      return;
+    }
+    busySince = 0;
     strikes += 1;
     if (strikes === maxStrikes) {
       try {
-        onUnhealthy(strikes, Date.now() - lastOkAt);
+        onUnhealthy(strikes, Date.now() - lastOkAt, "refused");
       } catch {
         /* watchdog must never throw into the interval */
       }
@@ -320,21 +505,15 @@ export function startHealthMonitor({
   return () => clearInterval(timer);
 }
 
-function viteHealthy(port) {
-  return new Promise((resolve) => {
-    // Vite binds the hostname configured in vite.config.ts (localhost may
-    // resolve to IPv6 on Windows); probing 127.0.0.1 falsely reports a live
-    // Vite as down and makes the next npm run dev take over unnecessarily.
-    const req = http.get(`http://localhost:${port}/`, (res) => {
-      resolve(res.statusCode === 200);
-      res.resume();
-    });
-    req.on("error", () => resolve(false));
-    req.setTimeout(2500, () => {
-      req.destroy();
-      resolve(false);
-    });
-  });
+async function viteHealthy(port) {
+  // ONE classifier for Vite, not two. This function used to open its own
+  // `http://localhost:` request with a comment warning that "probing 127.0.0.1
+  // falsely reports a live Vite as down" — and then the watchdog added next to
+  // it probed 127.0.0.1 and did exactly that (measured 2026-10-26 17:08: a
+  // healthy ::1-only Vite was classified dead and restarted by the new
+  // watchdog, 90 s after boot). probeVite now tries both loopback families, so
+  // both call sites share the correct answer instead of the same bug twice.
+  return (await probeVite(port, 2500)).state === "ok";
 }
 async function waitForDevAllHealthy(timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
@@ -508,6 +687,11 @@ function attachChildLogger(label, child) {
       let blocked = false;
       for (const line of lines) {
         if (!line) continue;
+        const ring = child.__logRing;
+        if (ring) {
+          ring.push(line);
+          if (ring.length > 15) ring.shift();
+        }
         const t = tag();
         try {
           log?.write(t + line + "\n");
@@ -566,6 +750,12 @@ const API_HEALTHY_RESET_MS = 60_000;
  * and treating "no answer in 2 s" as proof of a hang is what kept killing it.
  * Silence must be SUSTAINED before it counts. */
 const API_HUNG_GRACE_MS = 60_000;
+/* A listener that ACCEPTS but never answers for this long is wedged, not busy:
+ * it is the anti-hang backstop (deadlocked sqlite / stuck thread) and it is
+ * deliberately far above any load burst this box has produced. Measured
+ * 2026-10-26: the longest burst that kept a live listener answering nothing
+ * but TCP was ~45 s; the 60 s HTTP-silence rule fired 35x/hour on it. */
+const API_BUSY_CEILING_MS = Number(process.env.VODRIP_DEVALL_BUSY_CEILING_MS || 300_000);
 let apiHealthySince = 0;
 
 /* Reclaim :apiPort before a restart — the missing half of the handshake.
@@ -601,7 +791,10 @@ let apiHealthySince = 0;
  */
 async function reclaimApiPort(port) {
   if (!(await isPortListening(port))) return true;
-  if (await apiHealthy(port, 2000)) {
+  // A listener that ACCEPTS is not ours to kill, even when it is too busy to
+  // answer HTTP (see probeApi). Only a refused connect means the port holder is
+  // gone; a live-but-slow API left alone here is what the busy/dead split means.
+  if (await apiListening(port, 2000)) {
     console.log(`[dev] :${port} answers — leaving it alone`);
     return true;
   }
@@ -659,31 +852,53 @@ function scheduleApiRestart(reason) {
  */
 let alwaysOnTimer = null;
 let apiUnresponsiveSince = 0;
+let apiBusySince = 0;
 function startAlwaysOnWatchdog() {
   if (alwaysOnTimer) return;
   alwaysOnTimer = setInterval(async () => {
     if (shuttingDown || reloading) return;
-    if (await apiHealthy(apiPort, 2000)) {
+    const verdict = await probeApi(apiPort, 2000);
+    if (verdict.state === "ok") {
       apiHealthySince = apiHealthySince || Date.now();
       apiUnresponsiveSince = 0;
+      apiBusySince = 0;
       return;
     }
+    if (verdict.state === "busy") {
+      // The port still ACCEPTS: the process owns its listener. This is load,
+      // not death - the 2026-10-26 loop restarted on exactly this state every
+      // ~79 s ("silent on :7897 for 60s") while the same pid kept working.
+      apiHealthySince = 0;
+      apiUnresponsiveSince = 0;
+      apiBusySince = apiBusySince || Date.now();
+      const busyMs = Date.now() - apiBusySince;
+      if (busyMs < API_BUSY_CEILING_MS) return;
+      scheduleApiRestart(
+        `wedged on :${apiPort}: accepting connections but no HTTP answer for ${Math.round(busyMs / 1000)}s`,
+      );
+      apiBusySince = 0;
+      return;
+    }
+    // DEAD: the connect was refused, so nothing is listening. Silence is still
+    // SUSTAINED before it counts - a restart in progress and a killed child both
+    // look refused for a moment.
     apiHealthySince = 0;
+    apiBusySince = 0;
     // Silence is not a hang until it is SUSTAINED. A single missed 2 s probe is
     // what a 10 s sqlite busy_timeout looks like from the outside, and the old
     // code restarted on exactly that - killing the app mid-extract, over and
     // over, which the owner experienced as previews that never load. Retry
-    // first; restart only after API_HUNG_GRACE_MS of continuous silence.
+    // first; restart only after API_HUNG_GRACE_MS of continuous refusal.
     if (!apiUnresponsiveSince) {
       apiUnresponsiveSince = Date.now();
       console.log(
-        `[dev] :${apiPort} missed a probe — watching for ${API_HUNG_GRACE_MS / 1000}s of silence before treating it as hung`,
+        `[dev] :${apiPort} refused a probe — watching for ${API_HUNG_GRACE_MS / 1000}s of refusal before treating it as dead`,
       );
       return;
     }
     const silentMs = Date.now() - apiUnresponsiveSince;
     if (silentMs < API_HUNG_GRACE_MS) return;
-    scheduleApiRestart(`silent on :${apiPort} for ${Math.round(silentMs / 1000)}s`);
+    scheduleApiRestart(`dead on :${apiPort} for ${Math.round(silentMs / 1000)}s (connection refused)`);
   }, 10_000);
 }
 
@@ -694,9 +909,23 @@ function start(label, command, args, cwd, extraEnv = {}) {
     cwd,
     stdio,
     shell: false,
+    // windowsHide:true is NOT cosmetic. Node's default on Windows is false,
+    // which allocates a console for the child — and a console means a window
+    // on the owner's desktop. Measured 2026-10-28: `py -3.11 run.py` and
+    // `python.exe run.py` each carried a conhost.exe child, i.e. a console was
+    // created, and the owner reported terminals flashing while he was gaming.
+    // The taskkill spawns below already had this flag; the children that keep
+    // the app running did not.
+    windowsHide: true,
     env: { ...process.env, PORT: String(apiPort), ...extraEnv },
   });
   trackActiveChild(activeChildren, child);
+  child.__startedAt = Date.now(); // uptime in the exit log (W-31)
+  // Last words of this child, kept in memory so an exit can be explained by what
+  // the process itself printed (W-31: Vite 7.3.6 never calls process.exit(0) and
+  // never reads stdin, so a clean exit means its event loop drained - only the
+  // child's own tail can name which handle closed).
+  child.__logRing = [];
   if (!disableLog) {
     attachChildLogger(label, child);
   }
@@ -704,11 +933,29 @@ function start(label, command, args, cwd, extraEnv = {}) {
     apiProcess = child;
     apiSpec = { command, args, cwd, extraEnv };
   }
+  if (label === "web") {
+    webProcess = child;
+    webSpec = { command, args, cwd, extraEnv };
+  }
   child.on("exit", async (code, signal) => {
     if (shuttingDown) return;
     if (label === "api" && reloading) {
       // Hot reload: reloadApi() owns the respawn (single point — avoids a
       // double-start race with the wait loop below). Just acknowledge.
+      return;
+    }
+    if (label === "web" && webRespawning) {
+      // The web watchdog owns this death. Without this branch the generic
+      // `code !== 0` handler below would call shutdown(1) and take the API and
+      // the whole supervisor down with Vite — a watchdog that kills the app it
+      // is protecting.
+      webRespawning = false;
+      console.error("[dev] web child stopped by the watchdog — respawning");
+      setTimeout(() => {
+        if (!shuttingDown && webSpec) {
+          start("web", webSpec.command, webSpec.args, webSpec.cwd, webSpec.extraEnv);
+        }
+      }, 500);
       return;
     }
     if (signal) {
@@ -719,17 +966,47 @@ function start(label, command, args, cwd, extraEnv = {}) {
       return;
     }
     if (label === "api" && code === 0) {
-      // Exit 0 is the "another healthy API won" race — but if nothing
+      // Exit 0 is the "another healthy API won" race - but if nothing
       // answers :apiPort the API vanished cleanly (graceful /api/exit)
       // and the dev server must stay up. Re-spawn instead of idling.
-      if (await apiHealthy(apiPort)) return;
+      // "Answers" means the port still ACCEPTS: a busy winner owns the port.
+      if (await apiListening(apiPort)) return;
       scheduleApiRestart(`exited with code 0 but :${apiPort} is unserved`);
       return;
     }
+    // W-16 — the web child died SILENTLY every ~60-90 s. It printed
+    // "VITE ready", then the socket was gone (refused on BOTH loopback families,
+    // so the process exited rather than hung) with no error output at all, and a
+    // code-0 exit matched no branch below: nothing was logged, nothing was
+    // restarted, and the outage lasted until the watchdog accumulated 3 strikes
+    // (~47 s). So: log every exit with the facts that name a cause, and treat a
+    // clean web exit as a death, the same way the API's code-0 branch already is.
+    console.error(
+      `[dev] ${label} exited: code=${code === null ? "null" : code} signal=${signal || "none"} ` +
+        `pid=${child.pid} uptime=${Math.round((Date.now() - (child.__startedAt || Date.now())) / 1000)}s ` +
+        `(full output: tmp/vodrip-devall-${label}.log)`,
+    );
+    if (child.__logRing?.length) {
+      // The child's own last words, in memory: the death explains itself even when
+      // the bounded log file has already rotated past it (W-31).
+      console.error(`[dev] ${label} last ${child.__logRing.length} line(s) before exit:`);
+      for (const line of child.__logRing) console.error(`    ${line.replace(/\u001b\[[0-9;]*m/g, "")}`);
+    }
+    if (label === "web" && (code === 0 || code === null)) {
+      if (await viteHealthy(vitePort)) return; // another Vite owns the port
+      if (!webRestartBudgetSpent()) {
+        scheduleWebRestart(`exited with code ${code} but :${vitePort} is unserved`);
+      }
+      return;
+    }
     if (code !== 0 && code !== null) {
-      console.error(`[${label}] exited with code ${code}`);
       if (label === "api") {
         scheduleApiRestart(`crashed (code ${code})`);
+      } else if (label === "web") {
+        // A crashing Vite used to call shutdown(1) and take the API and the
+        // whole supervisor down with it — a browser-tool failure became a total
+        // outage. Vite is stateless; restart it, bounded.
+        if (!webRestartBudgetSpent()) scheduleWebRestart(`crashed (code ${code})`);
       } else {
         shutdown(1);
       }
@@ -759,6 +1036,10 @@ async function shutdown(code = 0) {
   if (healthMonitorStop) {
     healthMonitorStop();
     healthMonitorStop = null;
+  }
+  if (webMonitorStop) {
+    webMonitorStop();
+    webMonitorStop = null;
   }
   await reportHealth("stopping");
   // Graceful first: POST /api/exit lets the app flush watchdog sinks and
@@ -1029,7 +1310,7 @@ function startApiHealthMonitor() {
         restartAttempts = 0;
       }
     },
-    onUnhealthy: (_strikes, unresponsiveMs) => {
+    onUnhealthy: (_strikes, unresponsiveMs, reason = "refused") => {
       if (shuttingDown || reloading) return;
       if (!apiProcess || apiProcess.exitCode !== null) {
         // The child is already dead and no exit handler is going to fire for
@@ -1040,7 +1321,7 @@ function startApiHealthMonitor() {
       }
       apiHealthySince = 0;
       console.error(
-        `[dev] API on :${apiPort} unresponsive for ~${Math.round((unresponsiveMs || 0) / 1000)}s — treating as hung, restarting`,
+        `[dev] API on :${apiPort} ${reason === "wedged" ? "accepting but not answering" : "refused"} for ~${Math.round((unresponsiveMs || 0) / 1000)}s — treating as hung, restarting`,
       );
       if (process.platform === "win32") {
         spawn("taskkill", ["/PID", String(apiProcess.pid), "/T", "/F"], {
@@ -1059,6 +1340,125 @@ function startApiHealthMonitor() {
   }
 }
 
+/* The WEB child was watched by nothing.
+ *
+ * Measured 2026-10-26 06:53-07:05: pid 58208 held :5173 in `Listen` with 12
+ * sockets in CloseWait and refused every connection while two gate runs died on
+ * `page.goto` timeout 60 000 ms. `viteHealthy()` existed but was called only
+ * from `waitForDevAllHealthy()` (startup/attach) and two warm-up paths, so a
+ * Vite that hung AFTER boot was invisible; the only log line was
+ * "[dev] :7897 missed a probe" about the API. The API monitor cannot substitute
+ * because it probes apiPort and deliberately treats `busy` as healthy.
+ *
+ * Deliberate difference from the API monitor: for Vite BOTH non-ok states
+ * accumulate strikes (busy is folded into dead here). The API's "busy is
+ * healthy" rule exists to protect in-flight requests; Vite holds no such state,
+ * and the measured hang is an ACCEPTING server that never answers — the state
+ * the API monitor is built to spare. Strikes (3 x 15 s ≈ 45 s of continuous
+ * non-200) are still required so a cold transform cannot be killed: a cold Vite
+ * measured 10.7 s to DCL tonight, well under the window.
+ */
+function startWebWatchdog() {
+  if (webMonitorStop) {
+    webMonitorStop();
+    webMonitorStop = null;
+  }
+  const graceMs = Number(process.env.VODRIP_DEVALL_WEB_GRACE_MS || "60000");
+  const maxRestarts = Number(process.env.VODRIP_DEVALL_WEB_MAX_RESTARTS || "3");
+  webMaxRestarts = maxRestarts;
+  webMonitorStop = startHealthMonitor({
+    port: vitePort,
+    graceMs,
+    // A COLD Vite "/" transform was measured at 5,124 ms DOM on 2026-10-26
+    // (run3 of the arm-2 gate), so the 2,500 ms default would classify a
+    // working server as unanswered, restart it, reset its transform cache and
+    // keep it cold forever - a murder loop made of timeouts. 6 s covers the
+    // measured cold path while still bounding a genuinely hung one.
+    healthTimeoutMs: Number(process.env.VODRIP_DEVALL_WEB_PROBE_MS || "6000"),
+    probe: async (port, timeoutMs) => {
+      const r = await probeVite(port, timeoutMs);
+      return { state: r.state === "ok" ? "ok" : "dead", accepted: r.accepted };
+    },
+    onHealthy: () => {
+      const now = Date.now();
+      if (!webHealthySince) webHealthySince = now;
+      if (now - webHealthySince >= API_HEALTHY_RESET_MS && webRestartAttempts > 0) {
+        console.error(
+          `[dev] web healthy for ${API_HEALTHY_RESET_MS / 1000}s — Vite restart budget reset`,
+        );
+        webRestartAttempts = 0;
+      }
+    },
+    onUnhealthy: (_strikes, unresponsiveMs, reason = "refused") => {
+      if (shuttingDown || !webSpec) return;
+      if (!webProcess || webProcess.exitCode !== null) {
+        scheduleWebRestart(`dead and the web child is gone`);
+        return;
+      }
+      if (webRestartBudgetSpent()) return;
+      webHealthySince = 0;
+      console.error(
+        `[dev] web on :${vitePort} ${reason === "wedged" ? "accepting but not answering" : "refused"} ` +
+          `for ~${Math.round((unresponsiveMs || 0) / 1000)}s — restarting Vite`,
+      );
+      scheduleWebRestart(`unresponsive (${reason})`);
+    },
+  });
+  if (graceMs > 0) {
+    console.log(`[dev] web watchdog armed in ${Math.round(graceMs / 1000)}s`);
+  }
+}
+
+/** Kill the Vite child and respawn it from the captured spec.
+ *
+ * `webRespawning` is set BEFORE the kill so the child's exit event is claimed by
+ * the respawn branch instead of falling into `shutdown(1)`. */
+function scheduleWebRestart(reason) {
+  if (shuttingDown || !webSpec) return;
+  webRestartAttempts += 1;
+  console.error(`[dev] web restart #${webRestartAttempts} — ${reason}`);
+  const spec = webSpec;
+  const old = webProcess;
+  if (!old || old.exitCode !== null) {
+    start("web", spec.command, spec.args, spec.cwd, spec.extraEnv);
+    return;
+  }
+  webRespawning = true;
+  try {
+    if (process.platform === "win32") {
+      spawn("taskkill", ["/PID", String(old.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } else {
+      old.kill("SIGKILL");
+    }
+  } catch {
+    webRespawning = false;
+    start("web", spec.command, spec.args, spec.cwd, spec.extraEnv);
+  }
+}
+
+/* Supervisor decisions were the only important events with no instrument.
+ *
+ * attachChildLogger captures each child's stdout/stderr, but dev-all's OWN
+ * `[dev] ...` lines - every restart reason, every port reclaim, every reload -
+ * went only to whatever terminal launched it. Measured 2026-10-24: the API
+ * logged TEN `Started server process` lines between 09:25 and 09:42 while
+ * tmp/vodrip-devall-api.log held ZERO restart reasons. The consequence was on
+ * disk and the cause was not, so the one question worth asking ("why did it
+ * restart?") had no instrument - a restart loop was indistinguishable from an
+ * API that crashed by itself.
+ *
+ * The mirror lives in devall_resources.mjs next to createBoundedLogWriter so it
+ * can be exercised without booting a server (tmp/prove-supervisor-log.mjs).
+ */
+const supervisorLogPath = path.join(root, "tmp", "vodrip-devall-supervisor.log");
+function installSupervisorLog() {
+  if (process.env.VODRIP_DEVALL_DISABLE_LOG === "1") return null;
+  return mirrorConsoleToLog(supervisorLogPath);
+}
+
 async function main() {
   /** --kill-logs: empty all devall log files and exit (no server start). */
   if (process.argv.includes("--kill-logs")) {
@@ -1075,6 +1475,10 @@ async function main() {
     }
     process.exit(0);
   }
+
+  // Before any decision is made: persist it. Everything below this line can
+  // log a reason that survives the process (see installSupervisorLog).
+  installSupervisorLog();
 
   // Single-instance protocol: attach to a live dev-all by default; only
   // `--kill` takes over (stop the owner's tree, then boot everything fresh).
@@ -1101,9 +1505,9 @@ async function main() {
     removeLock(); // stale lock (owner died without cleanup)
     // A live, healthy API on apiPort with no lock is an orphaned server from
     // a crashed supervisor (lock lost, child survived). Do NOT raw-taskkill
-    // it (defect A) — reuse it instead of spawning a duplicate daemon. Only
-    // when nothing answers do we go on to ensure the port is free.
-    if (await apiHealthy(apiPort)) {
+    // it (defect A) - reuse it instead of spawning a duplicate daemon. Only
+    // when nothing ACCEPTS on the port do we go on to ensure the port is free.
+    if (await apiListening(apiPort)) {
       console.log(`[dev] live API already on :${apiPort} (orphan, no lock) — reusing its logs.`);
       console.log(`[dev] Ctrl+C detaches. Run \`npm run dev -- --kill\` to stop it and take over.`);
       process.on("SIGINT", () => process.exit(0));
@@ -1132,19 +1536,107 @@ async function main() {
     );
     console.log("        Best for shorts/simple VODs; 6h titiltei streams need npm run dev\n");
   }
-  // Vite's cold source reads overlap FastAPI imports, but the browser remains
-  // gated until the API is healthy.
-  const prewarm = prewarmSourceFiles();
+  // Vite's cold source reads must NOT overlap Vite's own cold boot.
+  //
+  // Measured 2026-10-22 (tmp/coldboot.json, this box): with the prewarm started
+  // here, Vite logged "ready in 450ms" and then needed 3.0s before GET / got a
+  // response; the SAME request answers in 182ms once the tree is warm. The only
+  // thing running in that window was prewarmSourceFiles reading ~700 files in
+  // parallel on a machine with a real-time AV scanner, so the first HTML
+  // request was competing with a disk sweep for the loader the owner is waiting
+  // for. Start it after Vite is listening instead: the HTML (and the inline
+  // #vodrip-loader in it) is served first, and the prewarm still finishes long
+  // before the browser asks for a single module.
+  let prewarm = Promise.resolve();
+  const startSourcePrewarm = () => {
+    prewarm = prewarmSourceFiles();
+    return prewarm;
+  };
 
-  // Start the API before exposing Vite to a browser. The UI requests /api
-  // immediately on load; starting both children concurrently creates a burst
-  // of ECONNREFUSED responses while FastAPI imports and binds port 7897.
+  // EXPOSE VITE FIRST — this is the whole "localhost demora pra responder" fix.
+  //
+  // The old order started FastAPI, WAITED for /api/health, and only then bound
+  // port 5173. So for the entire API boot the browser had nothing to connect
+  // to: `localhost:5173` hung, and the inline #vodrip-loader in index.html
+  // (dark screen, brand, rip bar — already written for exactly this) could not
+  // paint because the HTML was never served. The delay was ordering, not speed.
+  //
+  // Vite's HTML is a static file that needs no API. Binding it first makes the
+  // loading screen reachable in ~1s while FastAPI is still importing. The dev
+  // proxy's boot grace and the UI's own retry absorb the window where /api is
+  // not listening yet — a refused /api during boot is survivable, a dead 5173
+  // is not.
+  if (await viteHealthy(vitePort)) {
+    console.log(`[dev] Vite already running on :${vitePort} — reusing\n`);
+    console.log("(Ctrl+C stops API only; existing Vite keeps running)\n");
+  } else {
+    await ensurePortFree(vitePort, "Vite");
+    console.log("(Ctrl+C stops both)\n");
+
+    const viteBin = path.join(root, "node_modules", "vite", "bin", "vite.js");
+    if (!fs.existsSync(viteBin)) {
+      console.error("[web] vite not installed — run npm install first");
+      shutdown(1);
+      return;
+    }
+    start("web", process.execPath, [viteBin, "--port", String(vitePort), "--strictPort"], root);
+    startWebWatchdog();
+  }
+
   console.log(`Starting API  -> http://localhost:${apiPort}  (/api only)`);
   start("api", pyCmd, [...pyArgsPrefix, "run.py"], pyDir, {
     VODRIP_SKIP_PORT_RELEASE: "1",
     ...previewFastEnv,
     ...(serveBuiltUi ? { KICK_SERVE_UI: "1" } : {}),
   });
+
+  // Warm the first-load HTTP paths (HTML pipeline + entry + the one-time
+  // Tailwind CSS compile, ~10s+ cold) so the browser's first requests hit
+  // Vite's in-memory transform cache instead of paying cold costs. Run
+  // SEQUENTIALLY in browser order (html → entry → css): parallel first
+  // requests can race Vite's import analysis and leave a module stuck
+  // "loading" in the graph, hanging every later request for it. The rest of
+  // the graph transforms fast because prewarmSourceFiles already touched
+  // every source file (measured 1-24ms transforms once OS-warm).
+  //
+  // This runs CONCURRENTLY with the API health wait: the HTML/entry/css warm
+  // does not touch /api, so the browser's first paint no longer waits for
+  // FastAPI to finish importing.
+  const viteWarm = (async () => {
+    for (let i = 0; i < 240 && !(await viteHealthy(vitePort)); i++) {
+      await sleep(250);
+    }
+    // Vite is listening: the disk is free for the HTML transform now.
+    startSourcePrewarm();
+    // Vite may bind [::1] only on Windows (host:"localhost" resolves to ::1, so
+    // 127.0.0.1:5173 is REFUSED while localhost:5173 answers). A hardcoded IPv4
+    // target then fails every request and this warmup silently no-ops — and the
+    // browser pays the cold transform cost it exists to absorb. Ask which host
+    // Vite is actually on (same probe viteHealthy uses) and warm THAT one.
+    const warmHost =
+      (await firstListeningHost(["localhost", "127.0.0.1", "::1"], vitePort)) ||
+      "127.0.0.1";
+    const warmTargets = [
+      `http://${warmHost}:${vitePort}/`,
+      `http://${warmHost}:${vitePort}/src/main.tsx`,
+      `http://${warmHost}:${vitePort}/src/index.css`,
+    ];
+    console.log(`[dev] warming first-load modules (host ${warmHost})\u2026`);
+    for (const u of warmTargets) {
+      await new Promise((resolve) => {
+        const req = http.get(u, (res) => {
+          res.resume();
+          res.on("end", resolve);
+        });
+        req.on("error", () => resolve());
+        req.setTimeout(180000, () => {
+          req.destroy();
+          resolve();
+        });
+      });
+    }
+  })();
+
   let apiReady = false;
   for (let i = 0; i < 240 && !shuttingDown; i++) {
     if (await apiHealthy(apiPort)) {
@@ -1160,63 +1652,8 @@ async function main() {
     return;
   }
 
-  // Vite starts only after the API is healthy, preventing startup proxy races.
-  if (await viteHealthy(vitePort)) {
-    console.log(`[dev] Vite already running on :${vitePort} — reusing\n`);
-    console.log("(Ctrl+C stops API only; existing Vite keeps running)\n");
-  } else {
-    await ensurePortFree(vitePort, "Vite");
-    console.log("(Ctrl+C stops both)\n");
-
-    const viteBin = path.join(root, "node_modules", "vite", "bin", "vite.js");
-    if (!fs.existsSync(viteBin)) {
-      console.error("[web] vite not installed — run npm install first");
-      shutdown(1);
-      return;
-    }
-    start("web", process.execPath, [viteBin, "--port", String(vitePort), "--strictPort"], root);
-  }
-
   await prewarm;
-
-  // Warm the first-load HTTP paths (HTML pipeline + entry + the one-time
-  // Tailwind CSS compile, ~10s+ cold) so the browser's first requests hit
-  // Vite's in-memory transform cache instead of paying cold costs. Run
-  // SEQUENTIALLY in browser order (html → entry → css): parallel first
-  // requests can race Vite's import analysis and leave a module stuck
-  // "loading" in the graph, hanging every later request for it. The rest of
-  // the graph transforms fast because prewarmSourceFiles already touched
-  // every source file (measured 1-24ms transforms once OS-warm).
-  for (let i = 0; i < 240 && !(await viteHealthy(vitePort)); i++) {
-    await sleep(500);
-  }
-  // Vite may bind [::1] only on Windows (host:"localhost" resolves to ::1, so
-  // 127.0.0.1:5173 is REFUSED while localhost:5173 answers). A hardcoded IPv4
-  // target then fails every request and this warmup silently no-ops — and the
-  // browser pays the cold transform cost it exists to absorb. Ask which host
-  // Vite is actually on (same probe viteHealthy uses) and warm THAT one.
-  const warmHost =
-    (await firstListeningHost(["localhost", "127.0.0.1", "::1"], vitePort)) ||
-    "127.0.0.1";
-  const warmTargets = [
-    `http://${warmHost}:${vitePort}/`,
-    `http://${warmHost}:${vitePort}/src/main.tsx`,
-    `http://${warmHost}:${vitePort}/src/index.css`,
-  ];
-  console.log(`[dev] warming first-load modules (host ${warmHost})\u2026`);
-  for (const u of warmTargets) {
-    await new Promise((resolve) => {
-      const req = http.get(u, (res) => {
-        res.resume();
-        res.on("end", resolve);
-      });
-      req.on("error", () => resolve());
-      req.setTimeout(180000, () => {
-        req.destroy();
-        resolve();
-      });
-    });
-  }
+  await viteWarm;
   console.log(`Open UI at    -> http://localhost:${vitePort}`);
 
   if (serveBuiltUi) {

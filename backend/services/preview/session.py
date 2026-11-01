@@ -7440,7 +7440,22 @@ def resolve_upstream(session_id: str, resource_id: Optional[str]) -> str:
             )
             upstream = current
     if not upstream:
-        raise ValueError("Unknown preview resource")
+        # NAME THE ID. The 404 that killed a live preview (2026-10-31, the
+        # owner's own session: video played, the popup painted its error, then
+        # froze on a still frame) was logged as "Unknown preview resource" with
+        # no id, so the request that failed could not be identified at all. A
+        # dead resource is diagnosable only if the log says WHICH one.
+        logger.warning(
+            "preview resource %r is not registered (sid=%s kind=%s live=%s "
+            "window_hls=%s registered=%d)",
+            resource_id,
+            session_id[:8],
+            getattr(session, "kind", "?"),
+            bool(getattr(session, "is_live", False)),
+            bool(getattr(session, "dash_window_hls", False)),
+            len(session.resource_map),
+        )
+        raise ValueError(f"Unknown preview resource: {resource_id}")
     return upstream
 
 

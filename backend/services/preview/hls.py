@@ -811,6 +811,22 @@ def _playlist_ttl_for(session, upstream_url: str) -> float:
     click and the player paid the upstream fetch again.
     """
     if getattr(session, "is_live", False) and upstream_url == session.master_url:
+        # A live MASTER is a rung list: it does not move, so it can be cached for
+        # a minute. But for YouTube live the resolved ENTRY *is* the media
+        # playlist (the googlevideo manifest serves segments directly), and that
+        # same URL moves every target duration. Applying the master TTL to it
+        # froze the live preview: measured 2026-10-31, the same body
+        # `MEDIA-SEQUENCE:1125`, 15 segments, was served on 14 consecutive
+        # player reloads while `currentTime` sat at 29.89 s for a full minute -
+        # the popup showed a still frame with no error, because hls.js was
+        # polling a playlist that never grew. The long TTL now applies only when
+        # the body really is a master (#EXT-X-STREAM-INF).
+        text = getattr(session, "master_text", "") or ""
+        if not text:
+            cached_body = _playlist_cache(session).get(upstream_url)
+            text = cached_body[0].decode("utf-8", "replace") if cached_body else ""
+        if text and "#EXT-X-STREAM-INF" not in text:
+            return session.playlist_ttl_sec or PLAYLIST_REWRITE_TTL_SEC
         return LIVE_MASTER_PLAYLIST_TTL_SEC
     ttl = PLAYLIST_REWRITE_TTL_SEC
     if session.playlist_ttl_sec > 0 and upstream_url != session.master_url:

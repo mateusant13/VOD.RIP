@@ -291,6 +291,17 @@ function ChannelExplorePopupInner({
   const [previewRetry, setPreviewRetry] = useState<PreviewRetryState | null>(null);
   const previewRetryRef = useRef<PreviewRetryState | null>(null);
   const previewRetryingRef = useRef(false);
+  // LATEST duration without being an open-effect DEPENDENCY.
+  //
+  // `vod.durationSec` used to sit in the session-create effect's dep list, so a
+  // duration that arrived a few ms after the click (the VOD row's metadata
+  // landing after the popup opened) RESTARTED the whole open: measured in the
+  // owner's own session 2026-10-31, `preview_open` click→open=75 ms, then
+  // `retry` at open_ms=9, and `session_ready` only at open_ms=10402 — the first
+  // create was thrown away and the second one paid the full resolve. A duration
+  // is display + a trim hint; it is never a reason to re-create a session.
+  const vodDurationRef = useRef(vod.durationSec);
+  vodDurationRef.current = vod.durationSec;
   // Bumping these re-runs the session-create / playback-attach effects.
   const [sessionRetryTick, setSessionRetryTick] = useState(0);
   const [attachRetryTick, setAttachRetryTick] = useState(0);
@@ -623,9 +634,9 @@ function ChannelExplorePopupInner({
     setMediaDurationSec(0);
     setSessionDurationSec(0);
     setWindowHlsMuxEndSec(0);
-    if (vod.durationSec > 0) {
-      setSessionDurationSec(Math.floor(vod.durationSec));
-      setMediaDurationSec(vod.durationSec);
+    if (vodDurationRef.current > 0) {
+      setSessionDurationSec(Math.floor(vodDurationRef.current));
+      setMediaDurationSec(vodDurationRef.current);
     }
     trimTimelineRef.current = false;
     setPreviewLevels([]);
@@ -692,7 +703,7 @@ function ChannelExplorePopupInner({
         // /api/info/video which can take 30-60s on a cold YouTube URL. Fire
         // the info fetch in parallel; if it returns a real duration, send a
         // seek to clamp the trim window.
-        const knownDuration = vod.durationSec;
+        const knownDuration = vodDurationRef.current;
         const sessionPromise = createPreviewSessionWithRetry({
           url: vod.url,
           crop_start: 0,
@@ -803,7 +814,7 @@ function ChannelExplorePopupInner({
       }
       previewStartTimeoutRef.current?.settle();
     };
-  }, [vod.url, vod.durationSec, sessionRetryTick]);
+  }, [vod.url, sessionRetryTick]);
 
   /**
    * RETRY button for THIS popup's media only. First click re-runs just the

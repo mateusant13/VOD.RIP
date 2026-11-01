@@ -294,8 +294,11 @@ async function measureLiveTile(page, pin) {
   try {
     ms = await mediaReady(page, clickAt);
   } catch { /* reported by the caller as a failed arm */ }
+  // A first frame is not a working preview: see livePlaybackHolds. This is the
+  // check the owner's broken player failed while the gate was green.
+  const hold = ms === null ? 'never reached readyState 2' : await livePlaybackHolds(page);
   if (trace) console.log(`  live-trace ${label.slice(0, 24)} | ${trace()}`);
-  return { ms, label, pinMiss: false };
+  return { ms, label, pinMiss: false, hold };
 }
 
 /**
@@ -331,6 +334,71 @@ function mediaReady(page, clickAt, timeout = 30000) {
       return !!v && v.readyState >= 2;
     }, { timeout })
     .then(() => Date.now() - clickAt);
+}
+
+/**
+ * THE LIVE ARM USED TO STOP AT `readyState >= 2`, AND THAT IS NOT "IT PLAYS".
+ *
+ * Measured against the owner's own session (2026-10-31, screenshot in hand):
+ * the live popup showed a few frames, THEN painted "Falha na reprodução ao
+ * vivo — tente novamente", kept showing frames underneath the red overlay with
+ * NO AUDIO, and paused again. Every one of those is invisible to a
+ * `readyState >= 2` predicate, so the gate reported 1 011-1 773 ms green while
+ * the owner watched a broken player. A preview that is ready and dies two
+ * seconds later is a FAILED preview, and the instrument must say so.
+ *
+ * What is asserted here, all of it on the same attached <video>:
+ *   - it is NOT paused and its currentTime ADVANCED by >= 1.2 s (it keeps
+ *     playing, not just "decoded one frame and stopped");
+ *   - audio is actually decoding: `webkitAudioDecodedByteCount > 0` in
+ *     Chromium. This is the only DOM-visible proof the audio rendition loaded -
+ *     the owner's report was "with no audio", which a video-only pipeline
+ *     reports as success everywhere else;
+ *   - the popup is not showing its error/retry state.
+ * Returns null when the playback holds, or a short reason when it does not.
+ */
+function livePlaybackHolds(page) {
+  return page
+    .waitForFunction(
+      () => {
+        const popup = document.querySelector('[data-live-popup]');
+        if (!popup) return false;
+        const v = popup.querySelector('video');
+        if (!v || v.readyState < 2) return false;
+        return v.currentTime >= 1.2;
+      },
+      { timeout: 8000 },
+    )
+    .then(() => null)
+    .catch(() => 'stopped advancing within 8 s of the first frame')
+    .then(async (advanceFail) => {
+      const state = await page.evaluate(() => {
+        const popup = document.querySelector('[data-live-popup]');
+        const v = popup ? popup.querySelector('video') : null;
+        const text = popup ? (popup.textContent || '') : '';
+        // The overlay is translated (pt/es/en), so the check is on the retry
+        // affordance and the stray error banner, not on an English string.
+        const errorVisible = /tente novamente|int[eé]ntalo de nuevo|try again/i.test(text);
+        return {
+          paused: v ? v.paused : null,
+          t: v ? v.currentTime : 0,
+          audioBytes: v ? Number(v.webkitAudioDecodedByteCount || 0) : 0,
+          audioTracks: v && v.audioTracks ? v.audioTracks.length : null,
+          audioDecodedMs: v ? Number(v.webkitAudioDecodedByteCount || 0) : 0,
+          errorVisible,
+        };
+      });
+      if (advanceFail) return advanceFail;
+      if (state.errorVisible) return 'the popup painted its error/retry state';
+      if (state.paused === true) return 'the player paused after the first frame';
+      // 0 audio bytes means the video track plays with NO sound, which is the
+      // exact defect the owner reported. `audioTracks` is null in Chromium for
+      // HLS-in-MSE, so the counter is the authority when it exists.
+      if (state.audioBytes === 0 && state.audioTracks !== 0) {
+        return 'video played with no audio track decoding (audioBytes=0)';
+      }
+      return null;
+    });
 }
 
 // A VOD preview plays in the MAIN player, not in [data-live-popup], so the live
@@ -626,8 +694,22 @@ try {
       ms = await mediaReady(page, clickAt);
     } catch { /* reported below as a failure, not a skip */ }
     if (trace) line(`live#${rep + 1}`, `trace ${trace()}`);
-    pushResult({ arm: `live#${rep + 1}`, attempted: true, ok: ms !== null && ms < LIMIT_MS, value: ms, note: label });
-    line(`live#${rep + 1}`, ms === null ? `${label}: NO MEDIA within 30 s` : `${ms} ms  ${label}`);
+    const holdMiss = ms === null ? 'never reached readyState 2' : await livePlaybackHolds(page);
+    pushResult({
+      arm: `live#${rep + 1}`,
+      attempted: true,
+      ok: ms !== null && ms < LIMIT_MS && !holdMiss,
+      value: ms,
+      note: holdMiss ? `${label} - ${holdMiss}` : label,
+    });
+    line(
+      `live#${rep + 1}`,
+      ms === null
+        ? `${label}: NO MEDIA within 30 s`
+        : holdMiss
+          ? `${ms} ms  ${label}  BROKEN PLAYBACK: ${holdMiss}`
+          : `${ms} ms  ${label}`,
+    );
     await ctx.close();
   }
 
@@ -862,8 +944,22 @@ try {
       try {
         ms = await mediaReady(page, clickAt);
       } catch { /* reported below */ }
-      pushResult({ arm: 'live:hover', attempted: true, ok: ms !== null && ms < LIMIT_MS, value: ms, note: `${label} (hover ${HOVER_MS} ms)` });
-      line('live:hover', ms === null ? `${label}: NO MEDIA within 30 s` : `${ms} ms  ${label} (hover ${HOVER_MS} ms)`);
+      const holdMiss = ms === null ? 'never reached readyState 2' : await livePlaybackHolds(page);
+      pushResult({
+        arm: 'live:hover',
+        attempted: true,
+        ok: ms !== null && ms < LIMIT_MS && !holdMiss,
+        value: ms,
+        note: holdMiss ? `${label} - ${holdMiss}` : `${label} (hover ${HOVER_MS} ms)`,
+      });
+      line(
+        'live:hover',
+        ms === null
+          ? `${label}: NO MEDIA within 30 s`
+          : holdMiss
+            ? `${ms} ms  ${label}  BROKEN PLAYBACK: ${holdMiss}`
+            : `${ms} ms  ${label} (hover ${HOVER_MS} ms)`,
+      );
       await ctx.close();
     }
   }

@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { format } from "node:util";
 
 export const DEVALL_LOG_MAX_BYTES = 10 * 1024 * 1024;
 export const DEVALL_TAIL_CHUNK_BYTES = 64 * 1024;
+
+/** Console objects already mirrored, so a second install cannot double-write. */
+const mirroredConsoles = new WeakSet();
 
 function generationMarker() {
   return Buffer.from(
@@ -98,6 +102,53 @@ export function createBoundedLogWriter(filePath, maxBytes = DEVALL_LOG_MAX_BYTES
   };
 }
 
+/**
+ * Mirror every console channel into a bounded log file.
+ *
+ * Why: a supervisor's own lines - restart reasons, port reclaims, reloads - are
+ * the most important events it produces and they are the ones with no sink.
+ * attachChildLogger captures the CHILDREN; the parent's `[dev] ...` output went
+ * only to whatever terminal launched it. Measured 2026-10-24: ten API startups
+ * between 09:25 and 09:42, zero restart reasons on disk, so a restart loop was
+ * indistinguishable from an API that crashed by itself.
+ *
+ * Idempotent per console object (a second call returns null rather than
+ * double-wrapping and writing every line twice). Fail-open by construction: a
+ * locked, full or unwritable log must never take the supervisor down, so every
+ * write path is guarded and the passthrough always runs first.
+ *
+ * @param {string} filePath bounded log file to append to
+ * @param {{consoleObject?: Console, maxBytes?: number, now?: () => Date}} [options]
+ * @returns {{write: (v: string|Buffer) => void, close: () => void} | null}
+ */
+export function mirrorConsoleToLog(
+  filePath,
+  { consoleObject = console, maxBytes, now = () => new Date() } = {},
+) {
+  if (mirroredConsoles.has(consoleObject)) return null;
+  let writer;
+  try {
+    writer = createBoundedLogWriter(filePath, maxBytes);
+  } catch (error) {
+    consoleObject.error(`[dev] could not open supervisor log: ${error.message}`);
+    return null;
+  }
+  mirroredConsoles.add(consoleObject);
+  for (const method of ["log", "info", "warn", "error"]) {
+    if (typeof consoleObject[method] !== "function") continue;
+    const passthrough = consoleObject[method].bind(consoleObject);
+    consoleObject[method] = (...args) => {
+      passthrough(...args);
+      try {
+        writer.write(`${now().toISOString()} [dev] ${format(...args)}\n`);
+      } catch {
+        // Never let the mirror break the supervisor.
+      }
+    };
+  }
+  return writer;
+}
+
 function abortError() {
   const error = new Error("tail aborted");
   error.name = "AbortError";
@@ -187,6 +238,43 @@ export async function tailLogFile(
       if (fd !== undefined) fs.closeSync(fd);
     }
   }
+}
+
+/* How many supervisor restarts happened inside [t0, t1]?
+ *
+ * A rep is only evidence about the product when the API was not replaced
+ * underneath it. Measured 2026-10-26: the dev supervisor restarted the API
+ * 35x/hour ("- restarting in Ns (attempt N, never giving up)"), and a rep that
+ * straddles one of those measures a cold boot instead of a preview. Pure
+ * function so it can be proven without a browser: the caller reads the file.
+ *
+ * Returns null when the text is unreadable/absent - unknown is NOT zero, and a
+ * caller that certifies a rep needs to say so.
+ */
+export function countSupervisorRestarts(text, t0, t1) {
+  if (typeof text !== "string") return null;
+  let n = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    // The separator in the real log is an EM DASH ("for 60s — restarting in"),
+    // not a hyphen. A hyphen-only pattern counted 0 of 105 real restarts and
+    // would have certified every corrupted rep; tmp/prove-supervisor-restarts.mjs
+    // is the check that caught it.
+    const m = raw.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z).*?(?:—|–|-)\s*restarting in /);
+    if (!m) continue;
+    const ts = Date.parse(m[1]);
+    if (Number.isFinite(ts) && ts >= t0 && ts <= t1) n += 1;
+  }
+  return n;
+}
+
+export function supervisorRestartsBetween(logPath, t0, t1) {
+  let text;
+  try {
+    text = fs.readFileSync(logPath, "utf8");
+  } catch {
+    return null;
+  }
+  return countSupervisorRestarts(text, t0, t1);
 }
 
 export function trackActiveChild(children, child) {

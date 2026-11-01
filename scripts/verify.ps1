@@ -4,6 +4,10 @@
 
 .DESCRIPTION
   Runs the whole gate and exits with a real code:
+    0. the task-record gate (`scripts/task-resolver-gate.py`): every task
+       receipt dated on/after 2026-10-25 carries its performance-gate reading,
+       and every MECHANICAL acceptance row names an executable gate plus an
+       EXPECTED-RED control
     1. the live liveness/latency probe verdict (real URLs, real video id)
     2. tsc --noEmit
     3. vitest run
@@ -33,6 +37,16 @@
 
   * An unmeasured check is never a pass. It prints as NOT_MEASURED, it is listed
     in the verdict file, and -Strict turns it into exit 3.
+
+  * Step 0 exists because a rule that lives only in prose is not enforced.
+    AGENTS.md told every lane to record the performance-gate reading in its
+    receipt, and nothing read the receipts. The record gate is read-only and
+    costs about 0.2s, so it runs FIRST and fails fast: a receipt that cannot
+    say which machine state it was measured under is not evidence.
+
+.PARAMETER SkipRecords
+  Do not run the task-record gate. That step becomes not_measured - it is NOT
+  a pass, and -Strict turns it into exit 3.
 
 .PARAMETER Strict
   not_measured exits 3 instead of 0.
@@ -69,6 +83,7 @@ param(
   [switch]$Fast,
   [switch]$SkipProbe,
   [switch]$SkipLaws,
+  [switch]$SkipRecords,
   [string]$Repo = '',
   [string]$Verdict = '',
   [string]$Api = 'http://127.0.0.1:7897',
@@ -148,6 +163,38 @@ if (Test-Path $nmPath) {
 $env:VODRIP_NODE_MODULE_FILES = $nmFiles
 
 # --------------------------------------------------------------------------
+# STEP 0 - the task-record gate. Read-only, ~0.2s, and it runs FIRST: a receipt
+# that cannot name the machine state it was measured under, or a MECHANICAL
+# acceptance row with no runnable gate and no EXPECTED-RED control, is refused
+# before any expensive step is allowed to lend it credibility.
+# --------------------------------------------------------------------------
+$recordsNotMeasured = $false
+if ($SkipRecords) {
+  Write-Output 'STEP 0 task-record gate: NOT_MEASURED (-SkipRecords). A skipped step is not a pass.'
+  $recordsNotMeasured = $true
+} else {
+  $recordsGate = Join-Path $here 'task-resolver-gate.py'
+  if (-not (Test-Path $recordsGate)) {
+    Write-Output 'STEP 0 task-record gate: NOT_MEASURED (scripts/task-resolver-gate.py is missing).'
+    $recordsNotMeasured = $true
+  } else {
+    $recordsLog = Join-Path (Split-Path -Parent $verdictFile) 'task-resolver-gate.out'
+    & $python $recordsGate --repo $repoRoot 1> $recordsLog 2>&1
+    $recordsExit = $LASTEXITCODE
+    Get-Content $recordsLog
+    if ($recordsExit -eq 0) {
+      Write-Output 'STEP 0 task-record gate: PASS'
+    } elseif ($recordsExit -eq 1) {
+      Write-Output ("STEP 0 task-record gate: RED - a receipt cannot be closed (log {0})" -f $recordsLog)
+      exit 1
+    } else {
+      Write-Output ("STEP 0 task-record gate: NOT_MEASURED (rc={0}, it could not judge the records; log {1})." -f $recordsExit, $recordsLog)
+      $recordsNotMeasured = $true
+    }
+  }
+}
+
+# --------------------------------------------------------------------------
 # RUN the gate. Redirect to a file, read $LASTEXITCODE. Never pipe.
 # --------------------------------------------------------------------------
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $verdictFile) | Out-Null
@@ -181,6 +228,13 @@ if ($errText -and $errText.Trim().Length -gt 0) {
 }
 Write-Output ''
 Write-Output ("verify.ps1: gate exit code {0} (stdout {1}, stderr {2})" -f $gateExit, $stdoutLog, $stderrLog)
+
+# A not_measured record gate is never a pass. -Strict turns it into exit 3, the
+# same code every other not_measured step produces.
+if ($Strict -and $recordsNotMeasured -and $gateExit -eq 0) {
+  Write-Output 'verify.ps1: NOT_MEASURED - the task-record gate did not judge the records; -Strict exits 3.'
+  exit 3
+}
 
 # Propagate the real code. This is the only exit path.
 exit $gateExit

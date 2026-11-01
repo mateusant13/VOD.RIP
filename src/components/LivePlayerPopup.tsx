@@ -1510,10 +1510,27 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // (resume near the current position), media error recovery, then error.
       switch (data.type) {
         case Hls.ErrorTypes.NETWORK_ERROR:
-          // Invisible session recreate FIRST (fix D): a fatal NETWORK_ERROR on
-          // a live stream is usually a stale session (expired usher/master
-          // token) that startLoad cannot fix — one delete+re-POST recovers.
-          // Only after that do the bounded startLoad retries run.
+          // CHEAP RETRY FIRST, THEN the invisible session recreate.
+          //
+          // This used to recreate on the FIRST fatal network error, because a
+          // stale usher/master token cannot be fixed by startLoad. But most
+          // fatals on a live preview are ONE segment/playlist fetch failing
+          // under load, and a recreate is a full teardown: measured 2026-10-31
+          // against @Mandiocaa/live, a single fatal at +15.5 s blacked the
+          // player out for ~1 s and resumed 3.4 s BEHIND the live position
+          // (session re-resolve + new manifest + first frame). Two quick
+          // startLoad retries cost ~300-600 ms, keep the same session and the
+          // same position, and still escalate to the recreate when the token
+          // really is dead - which is what the second fatal proves.
+          if (networkRetries < 2) {
+            networkRetries += 1;
+            window.setTimeout(() => {
+              if (hlsRef.current !== hls) return;
+              const t = videoRef.current?.currentTime;
+              hls.startLoad(t && t > 0 ? t : -1);
+            }, networkRetries * 300);
+            break;
+          }
           if (modeRef.current === 'live' && !silentRecreateDoneRef.current) {
             silentRecreateDoneRef.current = true;
             recreateSessionInvisible();

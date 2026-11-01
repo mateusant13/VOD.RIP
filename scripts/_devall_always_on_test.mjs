@@ -74,10 +74,12 @@ const revivesDeadChild = (s) =>
 const hasAuthoritativeWatchdog = (s) =>
   /function startAlwaysOnWatchdog\(/.test(s) &&
   /startAlwaysOnWatchdog\(\);/.test(s) &&
-  // The message moved from a bare "not answering on" to a MEASURED
-  // "silent on :PORT for Ns". Pin the capability, not the old wording: the
-  // watchdog must still schedule a restart on its own initiative.
-  /scheduleApiRestart\(`(not answering on|silent on) :\$\{apiPort\}/.test(s);
+  // The message moved from "not answering on" to a MEASURED "silent on :PORT
+  // for Ns", and (2026-10-26) it now NAMES the classifier's verdict instead:
+  // "dead on :PORT ... (connection refused)" / "wedged on :PORT ...". Pin the
+  // capability - the watchdog must schedule a restart on its own initiative -
+  // not one historical wording.
+  /scheduleApiRestart\(`(not answering on|silent on|dead on|wedged on) :\$\{apiPort\}/.test(s);
 
 console.log("dev-all is always-on:");
 check("no restart-attempt cap remains", noGiveUp(src));
