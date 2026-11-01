@@ -8940,3 +8940,49 @@ benchmark. The sweep was therefore **reverted** rather than kept as unproven
 machinery; the broken script is deleted. What is left is the measurement: on this
 box the dev server is regularly starved by scheduling, and any NO-VERDICT whose
 message is a 5 s timeout should be read as that first.
+
+## §128 - on Twitch the SECOND tail segment is the first frame (2026-11-01)
+
+### The measurement
+
+The VOD arm's own server-side split for `sid=ab3b59c1` (click 13:08:59.336):
+
+| t | what |
+|---|---|
+| +339 ms | `session_created server_ms=93` |
+| +1 015 ms | `session_resolved server_ms=765` |
+| +1 339 ms | `master.m3u8` (synthetic, 644 B) |
+| +1 455 ms | `session_ready open_ms=1146` |
+| +1 714 ms | segment 1: `segment_serve server_ms=31 path=prefetch_hit bytes=362276` |
+| +1 876 ms | segment 2 request opens |
+| **+2 701 ms** | segment 2 response returns - **825 ms server-side, no prefetch** |
+| +2 981 ms | `canplay open_ms=2209`, `first_playable open_ms=2710` |
+| +3 019 ms | `click→playable 3019` |
+
+So the player's first frame waited 825 ms on a segment the app could have had in
+hand. `PREWARM_SEGMENT_COUNT = 1` is a **measured YouTube rule** (five 4-11 MB
+googlevideo fragments put 25-50 MB in front of the click and it landed last, at
+7 444 ms in one run); a Twitch tail fragment is 362 KB, and the rule was applied
+to a case it was never measured on.
+
+### The change
+
+After the measured tail is warmed, if the first fragment came back small
+(<= 1.5 MB), one more tail fragment is warmed. YouTube's large fragments keep
+exactly one, unchanged.
+
+### Evidence it fires (live stack, real click)
+
+```
+prewarm extra tail segment session=728f5863 bytes=366224 (small tail: the player's first frame waits on this one)
+Prewarm done session=728f5863 segments=2 inits=0 at=0.0s
+```
+
+### What is NOT claimed
+
+The latency effect is not attributable yet. The runs that followed were measured
+on a host at 96-98 % CPU with **disk latency 279.5 ms** (three `rustc` builds
+plus Windows Defender on the same box): `vod` read 4897 ms and 8294 ms in the
+same window, which is the instrument measuring the host. The claim this section
+makes is narrow and proven: the second fragment the player waits for is now a
+prefetch hit instead of an 825 ms cold fetch.

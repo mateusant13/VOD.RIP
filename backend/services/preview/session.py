@@ -151,6 +151,16 @@ _MAX_REWRITTEN_PLAYLIST_BYTES = 32 * 1024 * 1024  # long YouTube VOD media playl
 # landed LAST (7 444 ms in one run, 480/623 ms in the two beside it). The other
 # tail fragments are fetched by the player itself, after the first frame.
 PREWARM_SEGMENT_COUNT = 1
+# ...AND ONE MORE WHEN THE SEGMENT IS CHEAP. The rule above is about YouTube's
+# 4-11 MB googlevideo fragments, where five tail fragments put 25-50 MB in front
+# of the click. A Twitch VOD segment is 362 KB, and on that platform the SECOND
+# segment is what the player's first frame waits on - measured 2026-11-01,
+# sid=ab3b59c1: segment 1 was a 31 ms prefetch hit, segment 2 was a cold upstream
+# fetch that took 825 ms server-side, and `canplay` fired 1.1 s after it. So a
+# tail whose first fragment came back small warms one more, and a tail of large
+# fragments (YouTube) stays at exactly one, as measured.
+PREWARM_SMALL_SEGMENT_BYTES = 1_500_000
+PREWARM_SMALL_EXTRA_COUNT = 1
 # How many of those tail fragments are fetched at once. Independent GETs, so the
 # only thing serialising them is this number: the player joins whichever fetch
 # owns its first fragment (hls.py:750), and a queue there is paid by the click.
@@ -7548,13 +7558,38 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
             end = min(len(segments), start + PREWARM_SEGMENT_COUNT)
             targets.extend(segments[start:end])
 
+        warmed_bytes = 0
+        seg_targets = [t for t in targets if t not in set(inits)]
         for upstream in targets:
             try:
-                proxy_segment(session_id, upstream)
+                body, _ctype, _headers, _status = proxy_segment(session_id, upstream)
             # ponytail: survival guarantee for prewarm segment — best-effort; skip failed segments silently
             except Exception as exc:
                 # ponytail: best-effort — proxy_segment(session_id, upstream)
                 logger.debug("Prewarm segment skipped %s: %s", upstream[:80], exc)
+                continue
+            if upstream in seg_targets:
+                warmed_bytes += len(body)
+
+        # THE SECOND SEGMENT IS THE FIRST FRAME (Twitch/Kick). Only after a SMALL
+        # tail has been warmed, so YouTube keeps the single-fragment rule that
+        # measurement gave it (see PREWARM_SEGMENT_COUNT).
+        if segments and 0 < warmed_bytes <= PREWARM_SMALL_SEGMENT_BYTES:
+            extra_start = min(len(segments), start + len(segments[start:end]))
+            for upstream in segments[extra_start:extra_start + PREWARM_SMALL_EXTRA_COUNT]:
+                try:
+                    body, _ctype, _headers, _status = proxy_segment(session_id, upstream)
+                except Exception as exc:  # noqa: BLE001 - the player can pay for it
+                    logger.debug("Prewarm extra segment skipped %s: %s", upstream[:80], exc)
+                    continue
+                targets.append(upstream)
+                if body:
+                    logger.info(
+                        "prewarm extra tail segment session=%s bytes=%d (small tail: "
+                        "the player's first frame waits on this one)",
+                        session_id[:8],
+                        len(body),
+                    )
 
         # THE CLIMB RUNG, LAST AND ONLY WHEN NOBODY ELSE WARMED IT.
         #
