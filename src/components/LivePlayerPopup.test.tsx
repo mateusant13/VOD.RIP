@@ -1941,6 +1941,35 @@ describe('LivePlayerPopup auto-hide controls', () => {
     // Far inside FIRST_FRAME_STALL_MS (60 s): the timer did not decide this.
     expect(text).toMatch(/Live playback failed/);
   });
+
+  it('takes the error overlay DOWN once the video is playing again', async () => {
+    // Measured 2026-11-01 (tmp/soak-live2.mjs, real Chromium, 45 s): the hls
+    // fatal painted "Live playback failed — try again" at +6.8 s and never
+    // removed it, while the popup kept fetching segments every 2 s and the
+    // clock advanced for the rest of the run. The gate could not see it: the
+    // arm stops at the first frame, minutes before the overlay appears.
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await flushSession();
+    const hls = (window as unknown as { __livePopupHls?: { trigger: (e: string, ...a: unknown[]) => void } }).__livePopupHls;
+    expect(hls).toBeTruthy();
+    // A non-network, non-media fatal lands in the handler's default arm, which
+    // is the one that paints the message unconditionally.
+    act(() => { hls!.trigger('error', { type: 'otherError', details: 'other', fatal: true }); });
+    expect(document.querySelector('[data-preview-error]')).toBeTruthy();
+
+    const video = document.querySelector('video')!;
+    // First sample only records the baseline position...
+    Object.defineProperty(video, 'readyState', { value: 4, configurable: true });
+    Object.defineProperty(video, 'paused', { value: false, configurable: true });
+    video.currentTime = 12;
+    act(() => { fireEvent.timeUpdate(video); });
+    expect(document.querySelector('[data-preview-error]')).toBeTruthy();
+    // ...the SECOND proves the clock moved, which a dead player cannot do.
+    video.currentTime = 12.8;
+    act(() => { fireEvent.timeUpdate(video); });
+    expect(document.querySelector('[data-preview-error]')).toBeNull();
+  });
 });
 
 describe('LivePlayerPopup live quality registry', () => {

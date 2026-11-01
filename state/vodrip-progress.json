@@ -2,10 +2,10 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 141,
+  "section": 142,
   "commit": "0c59c4ee",
-  "verdict": "§140-§141. (140) `live_upstream_error` was plumbed end to end and read by nobody: `waitForPreviewMuxReady` polled `/status` for the whole budget without looking at it and the popup had no status read at all (its only exit was FIRST_FRAME_STALL_MS = 60 s). `waitForPreviewMuxVerdict` now returns `{ready, upstreamError}` and the popup polls while loading, so a dead upstream fails fast with the server's sentence. (141) The session's `kind` is not fixed at create: a YouTube session is registered as window-HLS and `_try_fallback_from_window_hls` turns it into a muxed progressive 3-11 s later, while the card bound hls.js to the create-time kind and the window master answered 409 for 22 s (and two runs never played at all). `/status` now carries `kind`, the mux verdict returns it, and App re-reads the body once when it moved; a ranged-GET preflight of the window URL skips the doomed ffmpeg attempt. Measured: card 5 554-13 249 ms / never -> 1 780-2 961 ms. Residual: cold extract 7 938 ms when the yt-dlp budget is dry.",
-  "claimed_at": "2026-11-01T04:05:00+00:00",
+  "verdict": "§142. The popup painted its error overlay ON TOP of a playing video and never took it down (measured: 38 s of advancing clock under 'Live playback failed - try again', segments still 200). A timeupdate listener now clears it on PROOF of playback - not paused, readyState >= 2, clock moved >= 0.5 s - so a terminal error (which cannot coexist with an advancing clock) keeps its message while a recovered stream stops lying. The gate grew the arm that could have caught it: `live#1:hold` samples 20 s and fails on a frozen clock (> 5 s), a black element at the end, dead audio, or an overlay still painted; a teardown that recovers inside the window is reported as a note (1 per run, 830 ms black, the recreate path - still open, now visible). Verified: 79/79 popup tests, new test RED under the sticky-overlay MUTANT and GREEN restored, tsc clean, gate exit 0 with live#1:hold PLAYED THROUGH.",
+  "claimed_at": "2026-11-01T14:20:00+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
   "verification": {

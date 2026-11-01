@@ -523,6 +523,82 @@ function livePlaybackHolds(page) {
     });
 }
 
+/**
+ * THE SHORT HOLD ABOVE STILL CANNOT SEE THE OWNER'S FAILURE, AND MEASURED THAT.
+ *
+ * `livePlaybackHolds` waits 8 s for `currentTime >= 1.2`, then samples ONCE.
+ * The owner's official reproduction dies at +16.8 s (rs=0, ~3 s black, resumes
+ * 3.4 s behind) and freezes at +25 s; my own 45-75 s soak of the CURRENT tree
+ * (tmp/soak-live2.mjs) found the error overlay painted at +6.8 s and never
+ * taken down while the clock advanced for the rest of the run. Both shapes pass
+ * an 8 s hold — the first because it is still playing when the sample is taken,
+ * the second because the overlay is painted a few hundred ms later.
+ *
+ * So this arm keeps watching for the whole window and fails on any of:
+ *   - the clock stops advancing for > FREEZE_MS while the element reports it is
+ *     playing (the "frozen playlist" shape);
+ *   - the element falls to rs < 2 at the END of the window (black / torn down);
+ *   - the error/retry overlay is painted when the window closes (the "error on
+ *     top of a playing video" shape).
+ * A teardown that RECOVERS inside the window is reported as a note, not a
+ * failure -- a silent recreate after a network blip is a legitimate recovery,
+ * it is the one that never comes back that is the defect.
+ */
+async function livePlaybackSoak(page, windowMs) {
+  const FREEZE_MS = 5000;
+  const t0 = Date.now();
+  let lastCt = null;
+  let lastAdvanceAt = Date.now();
+  let teardowns = 0;
+  let maxBlackMs = 0;
+  let blackSince = null;
+  let overlayAt = null;
+  while (Date.now() - t0 < windowMs) {
+    const s = await page.evaluate(() => {
+      const popup = document.querySelector('[data-live-popup]');
+      const v = popup ? popup.querySelector('video') : null;
+      const err = popup ? popup.querySelector('[data-preview-error]') : null;
+      return {
+        rs: v ? v.readyState : -1,
+        ct: v ? v.currentTime : -1,
+        paused: v ? v.paused : null,
+        audio: v ? Number(v.webkitAudioDecodedByteCount || 0) : 0,
+        err: err ? (err.textContent || '').trim().slice(0, 60) : '',
+      };
+    });
+    const at = Date.now() - t0;
+    if (s.rs >= 2 && s.ct > (lastCt ?? -1) + 0.05) lastAdvanceAt = Date.now();
+    lastCt = s.ct;
+    if (s.rs === 0 && blackSince === null) { blackSince = Date.now(); teardowns += 1; }
+    if (s.rs >= 2 && blackSince !== null) {
+      maxBlackMs = Math.max(maxBlackMs, Date.now() - blackSince);
+      blackSince = null;
+    }
+    if (s.err && overlayAt === null) overlayAt = at;
+    await page.waitForTimeout(400);
+  }
+  const end = await page.evaluate(() => {
+    const popup = document.querySelector('[data-live-popup]');
+    const v = popup ? popup.querySelector('video') : null;
+    const err = popup ? popup.querySelector('[data-preview-error]') : null;
+    return {
+      rs: v ? v.readyState : -1,
+      paused: v ? v.paused : null,
+      audio: v ? Number(v.webkitAudioDecodedByteCount || 0) : 0,
+      err: err ? (err.textContent || '').trim().slice(0, 60) : '',
+    };
+  });
+  const stalledFor = Date.now() - lastAdvanceAt;
+  const notes = [];
+  if (teardowns) notes.push(`${teardowns} teardown(s), worst black ${maxBlackMs} ms`);
+  if (overlayAt !== null) notes.push(`overlay at +${overlayAt} ms`);
+  if (end.rs < 2) return { ok: false, why: `black at the end (rs=${end.rs})`, notes };
+  if (end.err) return { ok: false, why: `error overlay still painted: ${end.err}`, notes };
+  if (stalledFor > FREEZE_MS) return { ok: false, why: `frozen: clock still for ${Math.round(stalledFor / 1000)} s`, notes };
+  if (end.audio === 0) return { ok: false, why: 'no audio decoding at the end', notes };
+  return { ok: true, why: '', notes };
+}
+
 // A VOD preview plays in the MAIN player, not in [data-live-popup], so the live
 // predicate above can never see it. This one asks for what the owner actually
 // gets: a <video> that is decoding AND advancing. `readyState >= 2` alone is not
@@ -891,6 +967,22 @@ try {
           ? `${ms} ms  ${label}  BROKEN PLAYBACK: ${holdMiss}${pinNote}`
           : `${ms} ms  ${label}${pinNote}`,
     );
+    // LONG HOLD (rep 0 only): the 8 s predicate above cannot see a freeze at
+    // +25 s or an overlay painted at +6.8 s. This one watches the whole window.
+    if (rep === 0 && ms !== null) {
+      const holdMs = Number(process.env.VODRIP_HOLD_MS || 20000);
+      const soak = await livePlaybackSoak(page, holdMs);
+      pushResult({
+        arm: 'live#1:hold',
+        attempted: true,
+        ok: soak.ok,
+        value: holdMs,
+        note: soak.ok ? `${label} held ${holdMs} ms${soak.notes.length ? ` (${soak.notes.join(', ')})` : ''}` : `${label} - ${soak.why}`,
+      });
+      line('live#1:hold', soak.ok
+        ? `${holdMs} ms window  ${label}  PLAYED THROUGH${soak.notes.length ? ` (${soak.notes.join('; ')})` : ''}`
+        : `${holdMs} ms window  ${label}  BROKEN: ${soak.why}${soak.notes.length ? ` [${soak.notes.join('; ')}]` : ''}`);
+    }
     await ctx.close();
   }
 

@@ -431,6 +431,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // only an unresolved session request blocks auto-hide.
   const sessionPendingRef = useRef(true);
   const [error, setError] = useState<string | null>(null);
+  // Clock position at the previous timeupdate, for the overlay-clearing proof
+  // below. A NUMBER, because a terminal error must survive a re-render.
+  const recoverCtRef = useRef<number | null>(null);
   // Confirmed-missing Kick/YouTube channel (live master 404): swaps the player
   // for a centered channel-name input until the user submits a correction.
   const [notFound, setNotFound] = useState(false);
@@ -1904,12 +1907,40 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       if (!sessionPendingRef.current) failFirstFrameWatchdog();
     };
     const onPlayingMarkPlayed = () => { hasPlayedOnceRef.current = true; };
+    // AN ERROR OVERLAY ON A PLAYING VIDEO IS A LIE.
+    //
+    // Measured 2026-11-01 (tmp/soak-live2.mjs, a Twitch live tile, real
+    // Chromium, 45 s): the hls fatal painted "Live playback failed — try
+    // again" at +6.8 s and NEVER took it down, while the same popup kept
+    // fetching segments every 2 s and its clock advanced for the rest of the
+    // run. Whatever recovered the stream (the network retry, hls.js itself)
+    // had no way to clear the message, so the user is told the preview failed
+    // while they are watching it.
+    //
+    // Clear it on PROOF of playback — the same predicate the gate uses: not
+    // paused, decoding, and the clock ADVANCED since the previous sample. A
+    // terminal error cannot coexist with an advancing clock, so this can never
+    // hide a real failure; a paused video keeps its message.
+    const onTimeRecover = () => {
+      const v = videoRef.current;
+      if (!v || v.paused || v.readyState < 2) return;
+      const prev = recoverCtRef.current;
+      if (prev === null || v.currentTime <= prev) {
+        recoverCtRef.current = v.currentTime;
+        return;
+      }
+      if (v.currentTime - prev < 0.5) return;
+      recoverCtRef.current = v.currentTime;
+      setError((current) => (current ? null : current));
+      clearRetry();
+    };
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
     video.addEventListener('volumechange', onVolumeChange);
     video.addEventListener('timeupdate', onTime);
     video.addEventListener('durationchange', onDuration);
     video.addEventListener('timeupdate', onTimeClearBuffer);
+    video.addEventListener('timeupdate', onTimeRecover);
     video.addEventListener('playing', onPlayingMarkPlayed);
     video.addEventListener('error', onMediaError);
     video.addEventListener('playing', onFirstFrame);
@@ -1929,6 +1960,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       video.removeEventListener('error', onMediaError);
       video.removeEventListener('timeupdate', onFirstFrame);
       video.removeEventListener('timeupdate', onTimeClearBuffer);
+      video.removeEventListener('timeupdate', onTimeRecover);
       video.removeEventListener('canplay', onPlayingMarkPlayed);
       video.removeEventListener('loadeddata', onLoadedData);
     };

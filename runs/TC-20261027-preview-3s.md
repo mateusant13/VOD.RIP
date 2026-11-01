@@ -9588,3 +9588,70 @@ cached resolve). The flip fix removes a hang; it cannot remove an extract budget
 The standing gate also fails a different arm on each run at 93 % CPU (vod 3 329 in
 one, startup 3 317 in the next — DOM 1 694 ms, strip 1 623 ms later), which is
 host contention, not a code path this section touched.
+
+## §142 — the overlay outlived the stream it apologised for (2026-11-01)
+
+The owner's complaint has two halves that the gate could not see: the popup paints
+"Live playback failed — try again" **on top of a playing video**, and it never takes
+it down. Measured on this tree before the change (`tmp/soak-live2.mjs`, real Chromium,
+one live Twitch tile, 45 s window):
+
+```
+MARKS
+ 6793 rs4 ct=17.29 a=9161 ERR
+ 8286 rs4 ct=19.23  a=21013
+10879 rs4 ct=20.13 a=30025
+18085 rs4 ct=21.13 a=41561
+... (38 s of advancing clock) ...
+40476 rs2 PLAYER ENDED
+```
+
+The clock advanced 4 s while the overlay was painted, the segment fetches kept
+returning 200, and the overlay was still there at the end. Nothing in the product
+takes it down: the error is a `useState` written by the hls ERROR handler and only
+cleared by a successful retry, and the retry that DID recover this stream
+(`startLoad` -> first segment 200 at 6907 in the next run) has no path that clears
+the message. So the one visible signal the user has was a lie that never expired.
+
+**The fix** (`src/components/LivePlayerPopup.tsx`): a `timeupdate` listener on the
+same <video> clears the overlay on PROOF of playback — the predicate the gate already
+uses, not a timer: not paused, `readyState >= 2`, and the clock moved >= 0.5 s since
+the previous sample. A terminal error cannot coexist with an advancing clock; an
+error that persists alongside a frozen element keeps its message, because that one
+is true.
+
+Measured after the change, same instrument, same channel:
+
+```
+ 5189 rs2 ERR ct=13.38 a=8938
+ 5701 rs1 ERR ct=13.38 a=4325
+ 6205 rs4 ERR ct=13.83 a=12246
+ 6711 rs4 ct=14.34 a=20663      <- ERR gone, clock advanced
+```
+
+**The instrument** (`scripts/verify-live-preview-3s.mjs`): the live arm only ever
+held playback for 8 s and sampled once, so a freeze at +25 s or an overlay painted at
++6.8 s passed it. New arm `live#1:hold` samples the same popup for
+`VODRIP_HOLD_MS` (default 20 000) and fails on a clock still for > 5 s, `rs < 2` at
+the end, an audio track that stopped decoding, or an overlay still painted when the
+window closes. A teardown that recovers inside the window is a note, not a failure —
+a silent recreate after a network blip is a legitimate recovery; the one that never
+comes back is the defect.
+
+**Verified**
+
+| check | result |
+|---|---|
+| `vitest LivePlayerPopup.test.tsx` | 79/79 (26.97 s) |
+| new test `takes the error overlay DOWN once the video is playing again` | RED under the MUTANT `// overlay never clears` (1 failed), GREEN restored |
+| `npx tsc --noEmit` | clean |
+| `node scripts/verify-live-preview-3s.mjs` | exit 0, 6 arms: startup 1 453 · live#1 1 875 · **live#1:hold 20 000 PLAYED THROUGH (1 teardown, worst black 830 ms)** · live#2 461 · live:hover 416 · vod 686 |
+| `tmp/soak-live2.mjs` 50 s | overlay paints at 5 189 ms and clears at 6 711 ms (was: never) |
+
+**Still open, and said out loud**: one silent teardown per run survives (830 ms black,
+resumes ~1.5 s behind) after a network fatal that outlives the two `startLoad`
+retries. That is the recreate path, not the overlay; the hold arm now reports it as a
+note so the number is visible on every gate run instead of being rediscovered by soak.
+The YouTube-live freeze (§132) could not be re-measured this run: no channel in this
+profile is live on YouTube (`/api/channels/live-status?platform=youtube` returns
+`"live": []` for all three), so §132's 70 s evidence stands unrefuted and unextended.
