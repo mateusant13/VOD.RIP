@@ -8536,3 +8536,87 @@ Verdict for this section: startup and vod arms are inside the budget; the live
 arms are **UNVERIFIED at best and FAIL as measured**, on a box at 90% CPU owned
 mostly by another project. This run makes no claim that the live path regressed,
 and no claim that it passes.
+
+### §119. Three boot defects the gate could not see until it stopped being green
+
+Each number below is a measurement on this box, and the box was BUSY: 80-96% of
+20 cores, 16-19 busy, leased mostly to other projects (a `H:\!gravador` capture
+browser at 191%+95%+81%, `WmiPrvSE` 159%, Defender 59%).
+
+**1. The live strip could not render on a boot in a background tab.**
+
+`/api/channels/live-status` was skipped outright by `if (document.hidden)`, so a
+page loaded in a background tab never learned anything was live: the strip
+painted from whatever the previous session had persisted in localStorage, and a
+fresh profile painted NOTHING. Headless Chromium — every arm of this gate — is
+always `document.hidden`, which is precisely how the startup arm produced
+
+```
+startup: NO MEDIA (live strip NEVER became visible within 45 s - the app rendered no live surface at all)
+```
+
+while the server was answering three live channels in 13 ms. Fixed: the boot
+tick always fetches, only the steady-state cadence stays quiet, and becoming
+visible polls at once instead of waiting out the 30 s interval.
+`src/liveAtStart.test.tsx` pins it (watched RED with the old condition, GREEN
+with the new one: 3 assertions in the new arm).
+
+| startup arm | before | after |
+|---|---|---|
+| strip visible | NO MEDIA (45 s, nothing) | **1 058 / 822 / 837 ms** (three runs) |
+| DOM | 4 697 ms | 385-873 ms |
+
+**2. A cold boot fetched /api/settings twice — 3.25 MB each.**
+
+Trace from the page itself (request marks, page clock):
+
+```
++4 667ms batch@4667-8622   +6 399ms status@6399-8645   +6 400ms features@6400-8892
++6 401ms presence@6401-10242   +6 402ms status@6402-10566 (136kb)
++6 403ms live-status@6403-10565   +6 405ms downloads@10603
+```
+
+with `/api/settings` appearing at +2.2 s and +4.1 s (3 requests counted in 6 s
+including one that follows a write). `apiGetShared` in
+`src/hooks/useApiClient.ts` shares the in-flight GET; the channel hydration and
+the download-folder check now issue ONE. Its test asserts both halves: one
+request for concurrent callers, a fresh request afterwards (a cache that never
+expires would be a worse bug than the duplicate).
+
+**3. index.html was 1 597 kB because `vite-plugin-singlefile` inlined the app.**
+
+The whole bundle — React, Tailwind output, hls.js — sat inside the document. The
+gate's own debug output names the cost: `longTasks: [[601, 4100]]`, a single
+4.1 s main-thread task right after the document arrived, and `load: 124 943` ms
+on that run. The API already mounts `/assets` and `npm run build-copy` already
+copies both, so the plugin bought nothing. Dropped (and removed from
+package.json): `dist/index.html` is now **4.97 kB**, the app is a hashed
+immutable chunk (`index-diiO57dN.js`, 1 509 kB) that a reload takes from cache.
+Measured after: dcl 385 ms, load 458 ms, chunk fetched in 255 ms, strip at
+1 163 ms, no 4xx, no page error.
+
+**4. The gate killed itself on a starved box.** `await btn.click()` in the
+live arm was the one uncaught action: Playwright's "waiting for element to be
+visible, enabled and stable" throws after 30 s, and the run died with a raw
+trace, losing the other arms. The tile does not move — sampled 12x over 3 s at
+`[512,641,146,28]`, and a click on a quiet moment takes 444 ms — so the stability
+check is a property of the host, not the app. It is now a reported
+`INSTRUMENT FAULT`.
+
+**What is still NOT green, with the number.** Live arms remain over budget when
+the CDN stalls a segment. The traced first live click:
+
+```
++76ms  POST preview/warm/vod        +145ms POST preview/live   (dedupe hit, 200 at +316ms)
++382ms GET master.m3u8              +1144ms 200
++1145ms GET resource (segment)      +1790ms 200
++1790ms GET resource                +5961ms 200   <-- 4.17 s for one segment
+live#2 (same tile, session warm)    532 ms
+```
+
+So the product path is 532 ms warm and ~1.1 s to first media cold; the 4.2 s
+tail is ONE upstream Twitch segment fetch through the proxy, in a run whose host
+was 80% busy. Same run: `vod` reached playing in **3 061 ms** in a direct
+browser probe on the split build (`284x160`, currentTime advancing), while the
+gate's own vod arm reported NO MEDIA in 12 s — the arm's 12 s window is shorter
+than this box's tail.
