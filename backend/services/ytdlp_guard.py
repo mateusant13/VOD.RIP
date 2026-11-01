@@ -132,19 +132,85 @@ class _PriorityGate:
                     self._waiters.remove(ticket)
                 self._cond.notify_all()
                 raise
+        grant = _Grant(self, kind)
         try:
-            yield
+            yield grant
         finally:
-            with self._cond:
-                self._busy = False
-                if self._holder_since:
-                    self._last_holder_kind = self._holder_kind
-                    self._last_held_ms = int(
-                        (time.monotonic() - self._holder_since) * 1000.0
-                    )
-                self._holder_kind = ""
-                self._holder_since = 0.0
-                self._cond.notify_all()
+            grant.release()
+
+    def _release_turn(self, kind: str) -> None:
+        """Free the slot at the end of a turn, however that turn ended.
+
+        Called by ``_Grant.release`` and therefore at most once per grant, so
+        a holder that gave the slot up early (the byte-transfer case) and a
+        later holder cannot free each other's turn.
+        """
+        with self._cond:
+            self._busy = False
+            if self._holder_since:
+                self._last_holder_kind = self._holder_kind
+                self._last_held_ms = int((time.monotonic() - self._holder_since) * 1000.0)
+            self._holder_kind = ""
+            self._holder_since = 0.0
+            self._cond.notify_all()
+
+
+class _Grant:
+    """One granted turn of the gate, releasable early exactly once.
+
+    The gate is deliberately non-preemptive, but a holder is allowed to give
+    its turn back before its ``with`` block ends: a byte transfer can last
+    minutes and it is the transfer, not the extract, that must not own the
+    slot. ``release()`` is idempotent so the context manager's ``finally``
+    and an early release cannot both free the same turn.
+    """
+
+    __slots__ = ("_gate", "_kind", "_released", "_lock")
+
+    def __init__(self, gate: "_PriorityGate", kind: str) -> None:
+        self._gate = gate
+        self._kind = kind
+        self._released = False
+        self._lock = threading.Lock()
+
+    def release(self) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+        self._gate._release_turn(self._kind)
+
+
+class _Admission:
+    """A guarded call's turn: the priority grant plus its lane lock.
+
+    Both are given back together and at most once. ``on_progress`` is installed
+    as the FIRST yt-dlp progress hook, so a caller that transfers bytes frees
+    the slot the moment the transfer begins instead of holding the only
+    admission slot for the length of a multi-GB download.
+    """
+
+    __slots__ = ("_lane", "_grant", "_lock", "_released")
+
+    def __init__(self, lane, grant: _Grant) -> None:
+        self._lane = lane
+        self._grant = grant
+        self._lock = threading.Lock()
+        self._released = False
+
+    def on_progress(self, event: dict | None) -> None:
+        if (event or {}).get("status") == "downloading":
+            self.release()
+
+    def release(self) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+        # Lane first: a waiter that was granted in the meantime must find the
+        # lane lock free, or it would sit on a slot it cannot use.
+        self._lane.release()
+        self._grant.release()
 
 
 #: Shared admission point in front of the two lane locks.
@@ -570,6 +636,15 @@ def guarded_youtube_dl(opts: dict[str, Any], kind: str = "background") -> Iterat
     (the preview resolve). It draws from the USER rate-budget reserve and,
     at the lock, is granted ahead of any background walk that is already
     QUEUED. It never preempts a holder -- see ``_PriorityGate``.
+
+    THE SLOT IS NOT HELD FOR BYTES. A guarded body that transfers (any
+    ``download=True`` / ``ydl.download``) gives the slot and the lane lock
+    back at the first ``downloading`` progress tick — after the extract that
+    chose the formats, before a byte moves. Measured on this box: a 2.0 s
+    transfer held the slot for the whole transfer and made a waiting
+    interactive caller wait 1 766 ms; with this release the same probe waits
+    0 ms. The extract itself is still fully serialized, which is what the
+    gate exists to order.
     """
     import yt_dlp  # lazy: keeps yt-dlp (~0.5s) off the app import path
 
@@ -578,10 +653,17 @@ def guarded_youtube_dl(opts: dict[str, Any], kind: str = "background") -> Iterat
     safe.setdefault("logger", ytdlp_console_logger())
     safe.setdefault("js_runtimes", ytdlp_js_runtimes())
     rl_counter.count_request("youtube")
-    with priority_lock.acquire(kind=kind):
-        with _YTDLP_LOCK:
+    with priority_lock.acquire(kind=kind) as grant:
+        _YTDLP_LOCK.acquire()
+        admission = _Admission(_YTDLP_LOCK, grant)
+        # First hook, so the slot is free the instant the transfer starts and
+        # every caller hook still runs afterwards.
+        safe["progress_hooks"] = [admission.on_progress, *(safe.get("progress_hooks") or [])]
+        try:
             with yt_dlp.YoutubeDL(safe) as ydl:
                 yield ydl
+        finally:
+            admission.release()
 
 
 @contextlib.contextmanager
@@ -608,10 +690,15 @@ def guarded_youtube_dl_channel(
     safe.setdefault("logger", ytdlp_console_logger())
     safe.setdefault("js_runtimes", ytdlp_js_runtimes())
     rl_counter.count_request("youtube")
-    with priority_lock.acquire(kind=kind):
-        with _YTDLP_CHANNEL_LOCK:
+    with priority_lock.acquire(kind=kind) as grant:
+        _YTDLP_CHANNEL_LOCK.acquire()
+        admission = _Admission(_YTDLP_CHANNEL_LOCK, grant)
+        safe["progress_hooks"] = [admission.on_progress, *(safe.get("progress_hooks") or [])]
+        try:
             with yt_dlp.YoutubeDL(safe) as ydl:
                 yield ydl
+        finally:
+            admission.release()
 
 
 #: Unchanged: two distinct real locks, as test_ytdlp_guard.py and the

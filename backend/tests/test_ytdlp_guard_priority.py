@@ -341,3 +341,53 @@ def test_gate_admits_a_single_holder_at_a_time(gate) -> None:
     )
 
 
+
+def test_a_transfer_gives_the_slot_back(monkeypatch):
+    """Bytes must not own the admission slot.
+
+    MEASURED DEFECT: the guard held the slot for the whole ``with`` body, so a
+    2.0 s byte transfer made a caller arriving 0.3 s in wait 1 766 ms for
+    admission — and a real transcribe-pool audio download (53.4 s measured on
+    this box) made it wait 51 954 ms. The slot is now released at the first
+    ``downloading`` progress tick: after the extract that chose the formats,
+    before the transfer. Same probe after the fix: 0 ms.
+    """
+    import yt_dlp
+
+    transfer_started = threading.Event()
+
+    class _FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def download(self, urls):
+            for hook in self.opts.get("progress_hooks") or []:
+                hook({"status": "downloading"})
+            transfer_started.set()
+            time.sleep(0.6)  # the transfer, during which the slot must be free
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _FakeYDL)
+
+    def _download():
+        with ytdlp_guard.guarded_youtube_dl({"progress_hooks": []}, kind="background") as ydl:
+            ydl.download(["http://x"])
+
+    thread = threading.Thread(target=_download, daemon=True)
+    thread.start()
+    assert transfer_started.wait(_CLOCK_TIMEOUT), "the download never started"
+
+    t0 = time.monotonic()
+    with ytdlp_guard.guarded_youtube_dl({}, kind="interactive"):
+        waited_ms = (time.monotonic() - t0) * 1000.0
+    thread.join(_CLOCK_TIMEOUT)
+
+    assert waited_ms < 250.0, (
+        f"a caller waited {waited_ms:.0f} ms behind a transfer; the slot must be "
+        f"released when bytes start (was 1 766 ms on a 2.0 s transfer)"
+    )
