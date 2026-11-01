@@ -42,6 +42,7 @@ export default function BotGateBanner({
     let alive = true;
     const poll = async () => {
       try {
+        if (document.hidden) return; // app-wide 30 s poll: none while hidden
         const s = await apiGet<GateStatus>('/api/session/cookies/status');
         if (!alive) return;
         setGate(s);

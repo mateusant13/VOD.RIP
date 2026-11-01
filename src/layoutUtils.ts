@@ -644,13 +644,19 @@ export function startPanelResizeDrag(
     loop.onMove(ev.clientX, ev.clientY);
   };
 
-  const onUp = (ev: PointerEvent) => {
-    if (ev.pointerId !== e.pointerId) return;
+  const onUp = (ev: Event) => {
+    const pid = (ev as PointerEvent).pointerId;
+    // `blur` carries no pointerId; a real pointer event must match this drag's.
+    if (typeof pid === 'number' && pid !== e.pointerId) return;
     loop.flushSync();
-    handle.releasePointerCapture(e.pointerId);
+    // The capture may already be gone (that is exactly the case this listener
+    // set exists for), and releasePointerCapture throws on an unknown pointer.
+    try { handle.releasePointerCapture(e.pointerId); } catch { /* already lost */ }
     handle.removeEventListener('pointermove', onMove);
     handle.removeEventListener('pointerup', onUp);
     handle.removeEventListener('pointercancel', onUp);
+    handle.removeEventListener('lostpointercapture', onUp);
+    window.removeEventListener('blur', onUp);
     document.body.style.userSelect = prevUserSelect;
     document.body.style.cursor = prevCursor;
     restorePanelTransitions(panelEl, prevTransition);
@@ -666,6 +672,12 @@ export function startPanelResizeDrag(
   handle.addEventListener('pointermove', onMove);
   handle.addEventListener('pointerup', onUp);
   handle.addEventListener('pointercancel', onUp);
+  // A lost capture (window blur, element detach mid-drag) fires NEITHER pointerup
+  // nor pointercancel, and used to leave `pointermove` on the handle plus
+  // body.userSelect='none' and a stuck cursor for the rest of the session
+  // (audit 2026-11-01). Same pattern PanelResizer.tsx already uses.
+  handle.addEventListener('lostpointercapture', onUp);
+  window.addEventListener('blur', onUp);
 }
 export function applyPanelWidth(el: HTMLElement, width: number) {
   el.style.width = `${width}px`;
@@ -776,13 +788,19 @@ export function startPanelWidthResize(
     loop.onMove(ev.clientX, ev.clientY);
   };
 
-  const onUp = (ev: PointerEvent) => {
-    if (ev.pointerId !== e.pointerId) return;
+  const onUp = (ev: Event) => {
+    const pid = (ev as PointerEvent).pointerId;
+    // `blur` carries no pointerId; a real pointer event must match this drag's.
+    if (typeof pid === 'number' && pid !== e.pointerId) return;
     loop.flushSync();
-    handle.releasePointerCapture(e.pointerId);
+    // The capture may already be gone (that is exactly the case this listener
+    // set exists for), and releasePointerCapture throws on an unknown pointer.
+    try { handle.releasePointerCapture(e.pointerId); } catch { /* already lost */ }
     handle.removeEventListener('pointermove', onMove);
     handle.removeEventListener('pointerup', onUp);
     handle.removeEventListener('pointercancel', onUp);
+    handle.removeEventListener('lostpointercapture', onUp);
+    window.removeEventListener('blur', onUp);
     document.body.style.userSelect = prevUserSelect;
     document.body.style.cursor = prevCursor;
     restorePanelTransitions(panelEl, prevTransition);
@@ -801,6 +819,9 @@ export function startPanelWidthResize(
   handle.addEventListener('pointermove', onMove);
   handle.addEventListener('pointerup', onUp);
   handle.addEventListener('pointercancel', onUp);
+  // Same lost-capture fallback as the resize path above (audit 2026-11-01).
+  handle.addEventListener('lostpointercapture', onUp);
+  window.addEventListener('blur', onUp);
 }
 export function defaultPanelLayout(): PersistedPanelLayout {
   const scale = readUiScale();

@@ -1422,7 +1422,23 @@ _deep_jobs_lock = threading.Lock()
 # VODRIP_ARCHIVE_DB still creates the table on its fresh scratch DB).
 _deep_jobs_tables_ok: set[str] = set()
 # Per-channel in-memory enumerate cache (monotonic ts, items, truncated).
+# Up to 1000 rows per channel, and the TTL was only consulted on a HIT — a
+# channel swept once and never again kept its list for the process lifetime
+# (audit 2026-11-01, P2). Pruned on write.
 _deep_enumerate_cache: dict[str, tuple[float, list[dict], bool]] = {}
+_DEEP_ENUM_CACHE_MAX = 64
+
+
+def _prune_deep_enumerate_cache(now: float) -> None:
+    """Drop expired channel lists, then oldest-first past the cap."""
+    for _k, _row in list(_deep_enumerate_cache.items()):
+        if now - _row[0] >= _DEEP_ENUM_CACHE_TTL_S:
+            _deep_enumerate_cache.pop(_k, None)
+    while len(_deep_enumerate_cache) > _DEEP_ENUM_CACHE_MAX:
+        _deep_enumerate_cache.pop(
+            min(_deep_enumerate_cache, key=lambda k: _deep_enumerate_cache[k][0]),
+            None,
+        )
 # Per-channel caption-ingest locks: settings channel-add and the scheduler
 # pass may race on the same channel's cursor — serialize the sweep pump.
 _caption_ingest_locks: dict[str, threading.Lock] = {}
@@ -2059,6 +2075,7 @@ def _run_channel_caption_ingest(
             # TAIL, so a resume with cursor < len always reaches it. Stable;
             # a missing created_at is treated as OLDEST (processed first).
             videos = sorted(raw_videos, key=_deep_caption_created_key)
+            _prune_deep_enumerate_cache(now)
             _deep_enumerate_cache[norm] = (now, videos, bool(truncated))
         else:
             videos, truncated = cached[1], cached[2]

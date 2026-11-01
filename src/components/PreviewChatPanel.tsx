@@ -815,6 +815,10 @@ export function PreviewChatPanel({
   const backfillRunning = payload?.backfill === 'running';
   useEffect(() => {
     if (!backfillRunning) return;
+    // NOT visibility-gated: this timeout is the only writer of `pollTick`, so
+    // skipping the bump while hidden stops the chain for good — no further
+    // timeout is ever scheduled and the panel freezes for the rest of the
+    // backfill (review 2026-11-01, P2).
     const t = window.setTimeout(() => setPollTick((n) => n + 1), PANEL_POLL_MS);
     return () => window.clearTimeout(t);
   }, [backfillRunning, pollTick]);

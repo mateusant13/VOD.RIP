@@ -1283,6 +1283,21 @@ def _submit_extract_swr_refresh(key: str, url: str, opts: dict) -> None:
         logger.debug("extract SWR submit rejected for %s", url[:60], exc_info=True)
 
 
+def _cache_prune_bounded(cache: dict, *, now: float, ttl: float) -> None:
+    """Drop expired keys, then oldest-first until below the shared cap.
+
+    The fatal/negative caches below are keyed per failing URL and their ONLY
+    eviction was a lazy pop when the SAME key was looked up again — a video
+    that failed once and was never retried stayed for the process lifetime
+    (audit 2026-11-01, P2). Caller holds ``_EXTRACT_CACHE_LOCK``.
+    """
+    for k, (t, _v) in list(cache.items()):
+        if now - t >= ttl:
+            cache.pop(k, None)
+    while len(cache) >= _EXTRACT_CACHE_MAX:
+        cache.pop(min(cache, key=lambda k: cache[k][0]), None)
+
+
 def _cache_extract_result(key: str, info: dict) -> None:
     now = time.time()
     # Degenerate YouTube extracts (bot-wall with ≤1 format) get 60s TTL
@@ -1573,13 +1588,21 @@ def cached_extract_info(url: str, opts: dict) -> dict:
             # no verdict at all).
             if _pb_kind != "retry":
                 with _EXTRACT_CACHE_LOCK:
-                    _EXTRACT_FATAL_CACHE[key] = (time.time(), str(exc)[:300])
+                    _now = time.time()
+                    _cache_prune_bounded(
+                        _EXTRACT_FATAL_CACHE, now=_now, ttl=_EXTRACT_FATAL_TTL_SEC
+                    )
+                    _EXTRACT_FATAL_CACHE[key] = (_now, str(exc)[:300])
         elif isinstance(exc, Exception) and _should_neg_cache_youtube(exc, opts, _pb_kind):
             # Don't cache warm_light failures — the click's full chain may still work.
             # Don't cache when InnerTube last probed the video OK — the collapse is
             # transient (network/bot-gate elsewhere), not a dead video.
             with _EXTRACT_CACHE_LOCK:
-                _EXTRACT_NEG_CACHE[key] = (time.time(), str(exc)[:300])
+                _now = time.time()
+                _cache_prune_bounded(
+                    _EXTRACT_NEG_CACHE, now=_now, ttl=_EXTRACT_NEG_TTL_SEC
+                )
+                _EXTRACT_NEG_CACHE[key] = (_now, str(exc)[:300])
         raise exc  # not bare `raise` — re-raise the possibly-enriched message
     finally:
         with _EXTRACT_CACHE_LOCK:

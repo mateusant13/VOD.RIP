@@ -84,6 +84,9 @@ export default function NotificationsPanel() {
     let timer: number | undefined;
     const poll = async () => {
       try {
+        // Same reason as the live-status batch: no requests for a tab nobody
+        // is looking at; the timer keeps the cadence (audit 2026-11-01, P3).
+        if (document.hidden) return;
         const rows = await fetchJobs();
         if (!cancelled) setJobs(rows);
       } catch {

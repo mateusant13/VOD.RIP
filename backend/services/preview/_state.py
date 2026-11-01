@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import socket
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -75,8 +76,33 @@ _WARM_COOLDOWN_SEC: int = 120  # 2 minutes
 _YOUTUBE_WARM_RATE_LIMIT_LOCK = threading.Lock()
 
 # --- Warmed URLs dedup ---
-_WARMED_URLS: set = set()
+# url -> monotonic insert time. It was a plain `set` that only ever grew: one
+# entry per URL the boot wave and every periodic prewarm touched, for the
+# process lifetime (audit 2026-11-01, P2). Bounded by insertion age now — an
+# entry aging out only means a later wave may warm that URL again, which costs
+# one warm pass and is the dedup's whole purpose, not its safety.
+_WARMED_URLS: dict = {}
+_WARMED_URLS_MAX: int = 2000
+# An entry older than this is dropped: a URL warmed six hours ago has been
+# re-resolved by the app's own caches since, so keeping its dedup slot only
+# grows the map. Bound AND age, or the comment above is a lie (review 2026-11-01).
+_WARMED_URLS_TTL_SEC: float = 6 * 3600.0
 _WARMED_URLS_LOCK = threading.Lock()
+
+
+def mark_warmed(url: str) -> bool:
+    """Record `url` as warmed. True when it was not already known."""
+    with _WARMED_URLS_LOCK:
+        now = time.monotonic()
+        stale = [k for k, t in _WARMED_URLS.items() if now - t >= _WARMED_URLS_TTL_SEC]
+        for k in stale:
+            _WARMED_URLS.pop(k, None)
+        if url in _WARMED_URLS:
+            return False
+        while len(_WARMED_URLS) >= _WARMED_URLS_MAX:
+            _WARMED_URLS.pop(min(_WARMED_URLS, key=_WARMED_URLS.get), None)
+        _WARMED_URLS[url] = now
+        return True
 
 # --- YouTube warm locks ---
 _YOUTUBE_WARM_LOCK = threading.Lock()

@@ -47,8 +47,6 @@ from services.preview._state import (
     _SESSION_SNAPSHOT_LOCK,
     _SESSION_SNAPSHOT_MAX,
     _SESSION_SNAPSHOT_TTL_SEC,
-    _WARMED_URLS,
-    _WARMED_URLS_LOCK,
     _WARM_COOLDOWN_SEC,
     _WARM_DEAD_VIDS,
     _WARM_DEAD_VIDS_LOCK,

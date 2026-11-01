@@ -17,6 +17,7 @@ timestampUsec.
 from __future__ import annotations
 
 import html
+import contextlib
 import json
 import logging
 import os
@@ -813,7 +814,10 @@ def _fetch_caption(ydl: Any, info: dict) -> tuple[Optional[str], Optional[str], 
             continue
         for attempt in range(_CAPTION_RETRIES):
             try:
-                data = ydl.urlopen(url).read().decode("utf-8", "replace")
+                # closing: the response holds a socket, and an unclosed one
+                # was only reclaimed by GC (audit 2026-11-01, P2).
+                with contextlib.closing(ydl.urlopen(url)) as _resp:
+                    data = _resp.read().decode("utf-8", "replace")
                 return lang, fmt, data
             except Exception as exc:
                 if getattr(exc, "code", None) == 429 and attempt < _CAPTION_RETRIES - 1:
@@ -841,7 +845,10 @@ def _fetch_captions(ydl: Any, info: dict, *, family: Optional[str] = None) -> li
                 continue  # one track per language family is enough
             for attempt in range(_CAPTION_RETRIES):
                 try:
-                    data = ydl.urlopen(url).read().decode("utf-8", "replace")
+                    # closing: the response holds a socket, and an unclosed one
+                    # was only reclaimed by GC (audit 2026-11-01, P2).
+                    with contextlib.closing(ydl.urlopen(url)) as _resp:
+                        data = _resp.read().decode("utf-8", "replace")
                     out.append((lang, fmt, data))
                     break
                 except Exception as exc:

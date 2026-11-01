@@ -942,6 +942,9 @@ function ChannelExplorePopupInner({
     };
     youtubeIframeListen(youtubeIframeRef.current);
     const poll = window.setInterval(() => {
+      // Same reason as App.tsx's bridge tick: hidden tabs do not need it, and
+      // this interval is multiplied by every stacked explore popup.
+      if (document.hidden) return;
       youtubeIframeListen(youtubeIframeRef.current);
       postYoutubeCommand('getCurrentTime');
     }, 250);

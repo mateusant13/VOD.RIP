@@ -29,12 +29,22 @@ const _WARM_CACHE_TTL_MS = 600_000;
   } catch { /* localStorage unavailable or corrupted */ }
 })();
 
+// Coalesced: a rail of rows warms in a burst, and each warm used to pay a
+// synchronous JSON.stringify of up to 1000 entries plus a localStorage write
+// ON THE MAIN THREAD — the exact thread the click's first frame needs
+// (audit 2026-11-01). One trailing write per burst; the cache is a hint, so
+// losing the last second of it on a hard close costs nothing.
+let _persistTimer: number | null = null;
 function _persistWarmCache(): void {
-  try {
-    const obj: Record<string, number> = {};
-    _warmCache.forEach((v, k) => { obj[k] = v; });
-    localStorage.setItem('warmCache', JSON.stringify(obj));
-  } catch { /* quota exceeded or blocked */ }
+  if (_persistTimer != null) return;
+  _persistTimer = window.setTimeout(() => {
+    _persistTimer = null;
+    try {
+      const obj: Record<string, number> = {};
+      _warmCache.forEach((v, k) => { obj[k] = v; });
+      localStorage.setItem('warmCache', JSON.stringify(obj));
+    } catch { /* quota exceeded or blocked */ }
+  }, 1000);
 }
 
 /**
@@ -206,8 +216,12 @@ export function warmTwitchVodPreview(url: string, delayMs = 90): void {
   if (!trimmed || isClipUrl(trimmed)) return;
   const platform = detectUrlPlatform(trimmed);
   if (platform !== 'twitch' && platform !== 'kick') return;
+  const now = Date.now();
   const doneAt = _warmVodDone.get(trimmed);
-  if (doneAt !== undefined && Date.now() - doneAt < WARM_VOD_DONE_TTL_MS) return;
+  if (doneAt !== undefined) {
+    if (now - doneAt < WARM_VOD_DONE_TTL_MS) return;
+    _warmVodDone.delete(trimmed); // TTL-only entry: drop it now that it is dead
+  }
   if (_warmVodInflight.has(trimmed)) return;
   const existing = _warmVodTimers.get(trimmed);
   if (existing != null) window.clearTimeout(existing);
@@ -225,7 +239,16 @@ export function warmTwitchVodPreview(url: string, delayMs = 90): void {
       url: trimmed,
       platform,
     }, { signal: backgroundSignal() })
-      .then(() => { _warmVodDone.set(trimmed, Date.now()); })
+      .then(() => {
+        // Bounded like every other hint map here: one entry per warmed VOD for
+        // the session lifetime was only TTL-checked on read (audit 2026-11-01).
+        if (_warmVodDone.size >= 500) {
+          const cutoff = Date.now() - WARM_VOD_DONE_TTL_MS;
+          _warmVodDone.forEach((at, k) => { if (at < cutoff) _warmVodDone.delete(k); });
+          if (_warmVodDone.size >= 500) _warmVodDone.clear();
+        }
+        _warmVodDone.set(trimmed, Date.now());
+      })
       .catch(() => {})
       .finally(() => { _warmVodInflight.delete(trimmed); });
   };

@@ -515,7 +515,7 @@ async def _app_lifespan(_app: FastAPI):
         wait_until_idle(max_wait_s=30.0)
 
         from services.preview_service import (
-            _WARMED_URLS, _WARMED_URLS_LOCK,
+            mark_warmed,
             warm_youtube_resolve_only,
         )
         from services.youtube_innertube import extract_video_id
@@ -637,8 +637,7 @@ async def _app_lifespan(_app: FastAPI):
                     # the browser's canplay path doesn't hit googlevideo cold.
                     with WARM_WORK_SEMAPHORE:
                         warm_youtube_resolve_only(u, prefer_height=360, channel_key=ch_key)
-                    with _WARMED_URLS_LOCK:
-                        _WARMED_URLS.add(u)
+                    mark_warmed(u)
                     logger.info(
                         "STARTUP_SYNC_WARM: %s done in %.1fs",
                         u[:50],
@@ -717,10 +716,9 @@ async def _app_lifespan(_app: FastAPI):
         wait_until_idle(max_wait_s=30.0)
 
         from services.preview_service import (
-            _WARMED_URLS,
-            _WARMED_URLS_LOCK,
             kickoff_youtube_warm,
             kickoff_youtube_batch_warm,
+            mark_warmed,
         )
 
         # Collect per-channel YouTube video lists, sorted newest-first by date.
@@ -783,10 +781,7 @@ async def _app_lifespan(_app: FastAPI):
             if not wave_urls:
                 break
 
-            with _WARMED_URLS_LOCK:
-                fresh = [(u, ck) for u, ck in wave_urls if u not in _WARMED_URLS]
-                for u, _ in fresh:
-                    _WARMED_URLS.add(u)
+            fresh = [(u, ck) for u, ck in wave_urls if mark_warmed(u)]
 
             if not fresh:
                 continue

@@ -207,7 +207,7 @@ from services.preview._state import (
     _PREFLIGHT_MUX_INFLIGHT,
     _RESOLVED_STREAM_CACHE,
     _SESSION_SNAPSHOT,
-    _WARMED_URLS,
+    mark_warmed,
     _YOUTUBE_WARM_CACHE,
     _YOUTUBE_WARM_COOLDOWN_UNTIL,
     _YOUTUBE_WARM_INFLIGHT,
@@ -691,12 +691,28 @@ def _try_prog_head_proxy(
                 if err is not None:
                     raise err
                 raise RuntimeError("preview upstream splice did not open in time")
-            # Wall-clock watchdog — same stall bound as segment fetches.
+            # Wall-clock watchdog — same stall bound as segment fetches — AND a
+            # BYTE BUDGET. The splice opens an upstream range and forwards what
+            # comes back; when the upstream honours the range loosely (or answers
+            # 200 with the whole body) the response carried MORE bytes than the
+            # Content-Length we declared, and uvicorn raised
+            # `RuntimeError: Response content longer than Content-Length`
+            # mid-stream - the player then saw a truncated/garbled body (measured
+            # 2026-10-31 in the dev stack's own traceback). The declared length is
+            # the contract, so the generator enforces it.
+            budget = max(0, end - start + 1) - (head_end - start + 1)
             for chunk in _iter_upstream_bounded(
                 resp, _UPSTREAM_SEGMENT_DEADLINE_SEC, session.entry_url[:80]
             ):
+                if not chunk:
+                    continue
+                if len(chunk) > budget:
+                    chunk = chunk[:budget]
                 if chunk:
                     yield chunk
+                budget -= len(chunk)
+                if budget <= 0:
+                    break
         finally:
             if opener is not None:
                 cancelled.set()
@@ -1997,7 +2013,12 @@ _AUDIO_SERVE_TTL_SEC = 180.0
 _AUDIO_SERVE_CACHE: Dict[str, Tuple[float, str]] = {}
 # The whole auth-extract answer, kept beside the serving audio URL so the HLS
 # upgrade below can reuse its ladder instead of extracting the same video twice.
+# Each value is a multi-MB extract dict, and the reader only checks the TTL on
+# a HIT — so without a prune-on-write this map held one extract per video ever
+# previewed for the life of the process (audit 2026-11-01, P1). Read TTL stays
+# _AUDIO_SERVE_TTL_SEC; the cap covers a burst of distinct videos inside it.
 _FULL_INFO_CACHE: Dict[str, Tuple[float, dict]] = {}
+_FULL_INFO_CACHE_MAX = 8
 _AUDIO_SERVE_LOCK = threading.Lock()
 
 
@@ -2106,6 +2127,14 @@ def _resolve_youtube_preview_audio(yt_info: Optional[dict]) -> Optional[str]:
             # ladder. Handing it over avoids a SECOND full extract (and the
             # cache invalidation that came with `_reextract_...`).
             with _AUDIO_SERVE_LOCK:
+                for _k, (_t, _v) in list(_FULL_INFO_CACHE.items()):
+                    if now - _t >= _AUDIO_SERVE_TTL_SEC:
+                        _FULL_INFO_CACHE.pop(_k, None)
+                while len(_FULL_INFO_CACHE) >= _FULL_INFO_CACHE_MAX:
+                    _FULL_INFO_CACHE.pop(
+                        min(_FULL_INFO_CACHE, key=lambda k: _FULL_INFO_CACHE[k][0]),
+                        None,
+                    )
                 _FULL_INFO_CACHE[vid] = (now, full)
         logger.info("preview audio: fast answer refused, full extract serves (vid=%s)", vid)
         return signed_url
@@ -3217,14 +3246,23 @@ def _clear_youtube_mux_cache(session: PreviewSession) -> None:
 def _full_mux_cache_path(
     video_id: str, height: int, crop_start: float, crop_end: float
 ) -> Path:
-    """Path to cached full-VOD mux — keyed by video_id and quality only.
+    """Where a mux for this video/height/window lands.
 
-    The cache file covers the entire VOD so any subsequent trim window is
-    served via byte-range seeks against the same file. Older cache entries
-    with crop-range keys are no longer written; existing ones are tolerated
-    until TTL evicts them.
+    A WHOLE-VOD mux is `{vid}_{height}_full.mp4` and is served to any trim
+    window by byte-range seeks. A CROP-WINDOW job writes to its own key,
+    `{vid}_{height}_c<start_ms>-<end_ms>.mp4` — the two used to share the
+    `_full` name, so a 60 s clip previewed at 3600 s and a later whole-VOD
+    preview at the same height found each other: the reader adopted the clip
+    as the full timeline, `playback_url` became `/stream.mp4`, and the player
+    was served 60 s of media starting an hour into the source while the
+    session advertised the VOD's real duration (review 2026-11-01, P2).
     """
-    cache_key = f"{video_id}_{height}_full"
+    start = max(0.0, float(crop_start or 0.0))
+    end = max(0.0, float(crop_end or 0.0))
+    if start <= 0.0 and end <= 0.0:
+        cache_key = f"{video_id}_{height}_full"
+    else:
+        cache_key = f"{video_id}_{height}_c{int(start * 1000)}-{int(end * 1000)}"
     return _full_mux_cache_dir() / f"{cache_key}.mp4"
 def _try_use_full_mux_cache(session: PreviewSession) -> Optional[Path]:
     """Return cached full mux path if it exists and is within TTL."""
@@ -3234,7 +3272,10 @@ def _try_use_full_mux_cache(session: PreviewSession) -> Optional[Path]:
     if not vid:
         return None
     height = session_active_height(session) or 720
-    cached = _full_mux_cache_path(vid, height, session.crop_start, session.crop_end)
+    # The WHOLE-VOD file only: a crop-window mux has its own key now, and
+    # adopting one as the session's media would hand the player a clip where it
+    # expects the full timeline (review 2026-11-01, P2).
+    cached = _full_mux_cache_path(vid, height, 0.0, 0.0)
     if cached.is_file() and cached.stat().st_size >= MIN_VALID_OUTPUT_BYTES:
         age = time.time() - cached.stat().st_mtime
         if age < FULL_MUX_CACHE_TTL_SEC:
@@ -3292,7 +3333,8 @@ def _schedule_background_full_mux(session_id: str) -> None:
     if not vid:
         return
     height = session_active_height(session) or 720
-    cached = _full_mux_cache_path(vid, height, session.crop_start, session.crop_end)
+    # Same whole-VOD key the reader uses: "is the FULL file already there".
+    cached = _full_mux_cache_path(vid, height, 0.0, 0.0)
     if cached.is_file() and cached.stat().st_size >= MIN_VALID_OUTPUT_BYTES:
         return
     threading.Thread(
@@ -3407,11 +3449,16 @@ def _youtube_entry_needs_mux(session: PreviewSession) -> bool:
     # the 360p tier, decided "needs mux", set mux_status="pending" and every
     # /stream.mp4 answered 503 PreviewMuxPending — measured 2026-10-31 on the URL
     # card: session_ready 1.4 s then NO MEDIA (one 503, no retry).
+    # `kind == "progressive"` IS the claim that the entry is a single MP4 with
+    # its audio inside — that is what the resolver means by it. Consulting the
+    # `variant_muxed` map instead let a ladder entry that omits `acodec`
+    # ({"height": 360, "url": ...}) read "not muxed" and every /stream.mp4
+    # answered 503 PreviewMuxPending forever, because a progressive session
+    # schedules no mux to clear that status (measured 2026-10-31: two sessions,
+    # h=360, map={360: False}, 503 at 0.5 s each). A stream that must be
+    # muxed is not progressive; it is DASH, and the resolver says so.
     if session.kind == "progressive":
-        _height = session_active_height(session)
-        if not _height or session.variant_muxed.get(_height):
-            # entry is a muxed tier (or a bare file) - nothing to join
-            return False
+        return False
     if getattr(session, "dash_window_hls", False):
         return bool(session.preview_audio_url) and bool(session.variant_entries)
     # Synthetic / CDN HLS — hls.js proxies googlevideo; no full-file ffmpeg mux.
@@ -3445,21 +3492,26 @@ def _finalize_youtube_session(session: PreviewSession, crop_start: float) -> Pre
         dur = float(getattr(session, "vod_duration", 0) or 0)
         session.crop_end = dur if dur > 0 else 7200.0
 
-    if _youtube_entry_needs_mux(session):
-        cached_full = _try_use_full_mux_cache(session)
-        if cached_full:
-            # Cached full-VOD mux is available. Mark the session as
-            # progressive and remember the cached file path — the
-            # proxy checks `cached_progressive_path` and serves the
-            # local MP4 directly with HTTP Range support. Original
-            # state (variant_entries, audio_url, etc.) is left
-            # intact for diagnostics.
-            session.kind = "progressive"
-            session.dash_window_hls = False
-            session.cached_progressive_path = str(cached_full)
-            session.mux_status = "ready"
-        else:
-            schedule_youtube_preview_mux(session_id)
+    # A warm full-VOD mux beats any upstream: the proxy serves the local MP4
+    # with native Range support, so the click costs a file read instead of a
+    # googlevideo round trip. It used to be reachable only through the
+    # needs-mux branch, which the progressive early return now skips — the
+    # measurement that decided that branch (the 503-forever map bug) had
+    # nothing to do with the cache (review 2026-11-01, P3).
+    cached_full = _try_use_full_mux_cache(session)
+    if cached_full:
+        # Cached full-VOD mux is available. Mark the session as
+        # progressive and remember the cached file path — the
+        # proxy checks `cached_progressive_path` and serves the
+        # local MP4 directly with HTTP Range support. Original
+        # state (variant_entries, audio_url, etc.) is left
+        # intact for diagnostics.
+        session.kind = "progressive"
+        session.dash_window_hls = False
+        session.cached_progressive_path = str(cached_full)
+        session.mux_status = "ready"
+    elif _youtube_entry_needs_mux(session):
+        schedule_youtube_preview_mux(session_id)
 
     if session.kind == "progressive":
         from services.youtube_diag import log_preview_session
@@ -3735,6 +3787,15 @@ def open_progressive_proxy(
         if ready:
             return _open_local_file_proxy(ready, range_header)
         if session.mux_status == "pending":
+            # A 503 with no reason in the log cost an hour on 2026-10-31: the
+            # client retried into a status nobody was clearing. Name the state.
+            logger.info(
+                "preview stream 503: mux pending session=%s h=%s map=%s audio=%s",
+                session_id[:8],
+                session_active_height(session),
+                session.variant_muxed,
+                bool(session.preview_audio_url),
+            )
             raise PreviewMuxPending("YouTube preview mux in progress")
         try:
             mux_path = _ensure_youtube_preview_mux(session, fast=True)
@@ -5093,6 +5154,17 @@ def _try_fallback_from_window_hls(
         for fmt in variant_formats
         if int(fmt.get("height") or 0) > 0
     }
+    if kind == "progressive":
+        # MEASURED 2026-10-31: the ladder's own synthesised format
+        # ({"height": 360, "url": ...}) carries no `acodec`, so the map read
+        # "not muxed" for a tier that IS a single muxed MP4 - and every
+        # /stream.mp4 answered 503 PreviewMuxPending forever, because a
+        # progressive session schedules no mux to clear the status. `kind`
+        # "progressive" means the entry is an MP4 with its audio inside, so the
+        # map is True by construction, not by a field the answer may omit.
+        session.variant_muxed = {
+            h: True for h in session.variant_muxed
+        } or {max(1, int(prefer_height or 360)): True}
     session.preview_audio_url = _resolve_youtube_preview_audio(yt_info)
     session.dash_window_hls = False
     session.custom_master = None

@@ -95,3 +95,67 @@ def test_find_progressive_skips_video_only():
     }
     fmt = _find_progressive_format(info)
     assert fmt["height"] == 720
+
+
+def test_progressive_session_never_needs_a_mux():
+    """A progressive session must never answer 503 PreviewMuxPending.
+
+    Measured 2026-10-31 on the owner's instance: the ladder's synthesised
+    format carries no `acodec`, so `variant_muxed` read {360: False} for a
+    tier that IS a single muxed MP4. `_youtube_entry_needs_mux` consulted the
+    map, said "needs mux", and every /stream.mp4 answered 503 — twice, 0.5 s
+    each, with no mux scheduled that could ever clear the status.
+    """
+    from services.preview import session as S
+
+    sess = S.PreviewSession(
+        session_id="prog0001",
+        vod_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        master_url="/api/preview/hls/prog0001/master.m3u8",
+        entry_url="https://rr1---sn.example.googlevideo.com/videoplayback?itag=18",
+        platform="YouTube",
+        kind="progressive",
+        variant_entries=[(360, "https://rr1---sn.example.googlevideo.com/videoplayback?itag=18")],
+        variant_muxed={360: False},
+        preview_audio_url="https://rr1---sn.example.googlevideo.com/videoplayback?itag=140",
+    )
+    assert S._youtube_entry_needs_mux(sess) is False
+    # control: the same map on a DASH session DOES need a mux — the fix must
+    # not have disabled the real case.
+    sess.kind = "dash"
+    assert S._youtube_entry_needs_mux(sess) is True
+
+
+def test_clip_mux_and_full_mux_never_share_a_cache_key(tmp_path, monkeypatch):
+    """A crop-window mux must never be adopted as the whole-VOD media.
+
+    Measured 2026-11-01 (review P2): both wrote `{vid}_{h}_full.mp4`, so a 60 s
+    clip previewed at 3600 s and a later whole-VOD preview at the same height
+    found each other — the session adopted the clip, advertised the VOD's real
+    duration and served 60 s of media starting an hour in.
+    """
+    from services.preview import session as S
+
+    monkeypatch.setattr(S, "preview_root", lambda: tmp_path, raising=True)
+    whole = S._full_mux_cache_path("dQw4w9WgXcQ", 360, 0.0, 0.0)
+    clip = S._full_mux_cache_path("dQw4w9WgXcQ", 360, 3600.0, 3660.0)
+    assert whole != clip
+    assert whole.name == "dQw4w9WgXcQ_360_full.mp4"
+    assert clip.name == "dQw4w9WgXcQ_360_c3600000-3660000.mp4"
+
+    # A clip file on disk is invisible to the full-mux reader.
+    clip.parent.mkdir(parents=True, exist_ok=True)
+    clip.write_bytes(b"\x00" * (S.MIN_VALID_OUTPUT_BYTES + 1))
+    sess = S.PreviewSession(
+        session_id="trim0001",
+        vod_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        master_url="/api/preview/hls/trim0001/master.m3u8",
+        entry_url="https://rr1---sn.example.googlevideo.com/videoplayback?itag=18",
+        platform="YouTube",
+        kind="hls",
+        variant_entries=[(360, "https://rr1---sn.example.googlevideo.com/videoplayback?itag=18")],
+        variant_muxed={360: True},
+        crop_start=3600.0,
+        crop_end=3660.0,
+    )
+    assert S._try_use_full_mux_cache(sess) is None

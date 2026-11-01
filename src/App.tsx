@@ -1530,6 +1530,15 @@ export default function App() {
   // first, staggered — a warm per row is the global warm storm that already
   // cost this box seconds (§81 of the 3s receipt).
   const eagerVodWarmedRef = useRef<Map<string, number>>(new Map());
+  const eagerWarmTimersRef = useRef<number[]>([]);
+  useEffect(
+    () => () => {
+      while (eagerWarmTimersRef.current.length) {
+        window.clearTimeout(eagerWarmTimersRef.current.pop() as number);
+      }
+    },
+    [],
+  );
   useEffect(() => {
     const EAGER_WARM_ROWS = 3;
     const EAGER_WARM_REFRESH_MS = 60_000;
@@ -1538,13 +1547,24 @@ export default function App() {
       ...savedChannels.filter((c) => c.id === selectedChannelId),
       ...savedChannels.filter((c) => c.id !== selectedChannelId),
     ].slice(0, EAGER_WARM_ROWS);
+    const timers = eagerWarmTimersRef.current;
     ordered.forEach((ch, i) => {
       const url = pickChannelRowVodToWarm(ch);
       if (!url) return;
       const last = eagerVodWarmedRef.current.get(url) ?? 0;
       if (now - last < EAGER_WARM_REFRESH_MS) return;
       eagerVodWarmedRef.current.set(url, now);
-      window.setTimeout(() => warmTwitchVodPreview(url, 0), i * 250);
+      // Tracked so an unmount can drop the pending stagger. It must NOT be
+      // dropped when `savedChannels` changes: this effect re-runs on every
+      // channel poll, and cancelling there killed the warm the `vod` arm
+      // measures (gate 2026-11-01: vod 11 094 ms with the cancel in place,
+      // 989 ms the run before). Self-removing on fire keeps the list bounded.
+      const id = window.setTimeout(() => {
+        const at = timers.indexOf(id);
+        if (at >= 0) timers.splice(at, 1);
+        warmTwitchVodPreview(url, 0);
+      }, i * 250);
+      timers.push(id);
     });
     // `savedChannels` changes shape on every poll; the map above is what stops
     // that from becoming a warm per poll.
@@ -2620,6 +2640,13 @@ export default function App() {
     // the ~900KB chunk on the live-click critical path.
     void import('hls.js').catch(() => {});
     const tick = async () => {
+      // A hidden tab still pays for the badge paint it cannot show. Skip the
+      // request, keep the cadence (audit 2026-11-01, P3).
+      if (document.hidden) {
+        lastLivePollAtRef.current = Date.now();
+        timeout = window.setTimeout(tick, SLOW_POLL_MS);
+        return;
+      }
       livePollCountRef.current++;
       const pollCount = livePollCountRef.current;
       lastLivePollAtRef.current = Date.now();
@@ -2886,12 +2913,16 @@ export default function App() {
         },
       });
       video.addEventListener('loadedmetadata', onLoadedMeta, { once: true });
-      video.addEventListener('canplay', () => {
+      // Named, so a preview that is torn down before its first `canplay` does
+      // not keep this closure on the persistent <video> (audit 2026-11-01).
+      const onCanPlayOnce = () => {
         syncClipRelative();
         onCanPlay();
-      }, { once: true });
+      };
+      video.addEventListener('canplay', onCanPlayOnce, { once: true });
       cleanup = () => {
         video.removeEventListener('loadedmetadata', onLoadedMeta);
+        video.removeEventListener('canplay', onCanPlayOnce);
         video.removeEventListener('playing', clearStallUi);
         cleanupRecovery();
         detachProgressivePreview(video);
@@ -3317,6 +3348,11 @@ export default function App() {
     };
     youtubeIframeListen(previewYoutubeIframeRef.current);
     const poll = window.setInterval(() => {
+      // A hidden tab cannot show a playhead, and the iframe posts its own
+      // `infoDelivery` (currentTime + playerState, handled above) while it
+      // plays — so polling a hidden page spent 8-12 postMessage/s into a
+      // YouTube iframe for nothing (audit 2026-11-01, P2).
+      if (document.hidden) return;
       youtubeIframeListen(previewYoutubeIframeRef.current);
       postYoutubePreviewCommand('getCurrentTime');
       postYoutubePreviewCommand('getPlayerState');
@@ -4982,9 +5018,16 @@ export default function App() {
 
   useEffect(() => {
     if (activeDownloadIds.length === 0) return;
+    // Per-download SSE already carries every progress and terminal event
+    // (`handleDownloadSseEvent` / `handleDownloadTerminal`), so this is a
+    // RECONCILE for a missed event, not the live feed. At 2.5 s it refetched
+    // the whole /api/downloads list and re-rendered the queue with fresh array
+    // identities while the SSE was delivering the same rows (audit
+    // 2026-11-01, P2). Slow it down and stop it while the tab is hidden.
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void refreshDownloads();
-    }, 2500);
+    }, 10000);
     return () => window.clearInterval(timer);
   }, [activeDownloadIds.length, refreshDownloads]);
 
