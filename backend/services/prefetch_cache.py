@@ -573,7 +573,9 @@ def _prefetch_youtube(video_id: str, channel: dict, prefer_height: int) -> bool:
         return False
     url = _prefetch_url_for("youtube", video_id, channel)
     try:
-        resolved = _resolve_and_cache_youtube_snapshot(url, prefer_height=prefer_height)
+        resolved = _resolve_and_cache_youtube_snapshot(
+            url, prefer_height=prefer_height, priority="background"
+        )
     except Exception as exc:
         _note_gate_if_youtube(exc)
         return False

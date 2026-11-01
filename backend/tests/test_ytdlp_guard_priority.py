@@ -391,3 +391,71 @@ def test_a_transfer_gives_the_slot_back(monkeypatch):
         f"a caller waited {waited_ms:.0f} ms behind a transfer; the slot must be "
         f"released when bytes start (was 1 766 ms on a 2.0 s transfer)"
     )
+
+
+def test_warm_resolves_are_background_at_the_gate(monkeypatch):
+    """A bulk warm must not take the click's class.
+
+    MEASURED DEFECT: `_extract_hls_info` passed a literal kind="interactive" to
+    the guard, so every caller inherited the click's class. With a 1.0 s hold
+    the grant order was warm-1 -> warm-2 -> click: the click waited two warm
+    extracts before it was even admitted. With the class threaded through
+    (`cached_extract_info(..., priority=...)` / `resolve_stream_info(...,
+    priority=...)`) the same probe gives warm-1 -> CLICK -> warm-2.
+    """
+    import contextlib
+
+    import yt_dlp
+
+    from services.ytdlp_hls import cached_extract_info
+
+    real_guard = ytdlp_guard.guarded_youtube_dl
+    kinds: list[str] = []
+    order: list[str] = []
+
+    class _FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            time.sleep(0.3)
+            return {
+                "id": "x",
+                "formats": [{"url": "https://cdn/x/a.m3u8", "protocol": "m3u8_native"}],
+                "http_headers": {},
+            }
+
+    @contextlib.contextmanager
+    def _spy(opts, kind="background"):
+        with real_guard(opts, kind=kind) as ydl:
+            kinds.append(kind)
+            order.append(threading.current_thread().name)
+            yield ydl
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _FakeYDL)
+    monkeypatch.setattr(ytdlp_guard, "guarded_youtube_dl", _spy)
+
+    def _resolve(name, priority):
+        cached_extract_info(f"https://example.com/vod?t={name}", {}, priority=priority)
+
+    plan = [("warm-1", "background"), ("warm-2", "background"), ("click", "interactive")]
+    threads = []
+    for name, priority in plan:
+        thread = threading.Thread(target=_resolve, args=(name, priority), name=name)
+        thread.start()
+        threads.append(thread)
+        time.sleep(0.05)
+    for thread in threads:
+        thread.join(_CLOCK_TIMEOUT)
+
+    # `kinds` is in GRANT order: the first warm holds the slot, the click takes
+    # the next grant, and the second warm waits for it.
+    assert kinds == ["background", "interactive", "background"], (
+        f"grant order must be warm-1 -> click -> warm-2; got {list(zip(order, kinds))}"
+    )

@@ -4216,7 +4216,7 @@ def _prefer_anon_hls_over_the_mux(
 
 
 def _extract_youtube_preview_info(
-    full_url: str, *, warm_light: bool = False
+    full_url: str, *, warm_light: bool = False, priority: str = "interactive"
 ) -> dict:
     """Cached YouTube resolve — InnerTube multi-client, then yt-dlp fallback.
 
@@ -4335,7 +4335,7 @@ def _extract_youtube_preview_info(
     if warm_light:
         opts["_warm_light"] = True
     try:
-        info = cached_extract_info(full_url, opts)
+        info = cached_extract_info(full_url, opts, priority=priority)
     except Exception:
         if anon_fut is not None:
             try:
@@ -6087,10 +6087,19 @@ def resolve_stream_info(
     force_fresh: bool = False,
     warm_light: bool = False,
     origin: str = "auto",
+    priority: str = "interactive",
 ) -> Tuple[str, dict, str, List[dict], str, Optional[dict]]:
     """Return (master_url, headers, platform, variant_formats, kind, yt_info).
 
     ``yt_info`` is set for YouTube (avoids a second extract in create_session).
+
+    ``priority`` is the yt-dlp admission class for the legs this resolve may
+    run: ``"interactive"`` (a person is waiting on this call — the click) or
+    ``"background"`` (a bulk warm). It defaults to interactive so a caller that
+    says nothing is treated as the click; the warm entry points in
+    ``preview/warm.py`` pass ``"background"`` explicitly. MEASURED 2026-11-01:
+    with the class hardcoded, two warms arriving first were granted ahead of a
+    click that was already queued (grant order warm-1 -> warm-2 -> click).
 
     ``kind`` is ``"hls"`` for normal HLS streams (Kick clip/VOD, Twitch VOD) and
     ``"progressive"`` for direct progressive MP4 sources (Twitch clips). For
@@ -6150,6 +6159,7 @@ def resolve_stream_info(
         if not variants:
             try:
                 opts = _build_ydl_opts(full_url, os.devnull)
+                opts["_priority"] = priority
                 clip_info = _extract_hls_info(full_url, opts)
                 variants = _deduped_progressive_variants(clip_info)
                 first_with_headers = next(
@@ -6193,7 +6203,9 @@ def resolve_stream_info(
         info = (
             _reextract_youtube_for_preview(full_url)
             if force_fresh
-            else _extract_youtube_preview_info(full_url, warm_light=warm_light)
+            else _extract_youtube_preview_info(
+                full_url, warm_light=warm_light, priority=priority
+            )
         )
         _resolve_youtube_preview_audio(info)
         if _youtube_info_is_dash_only_progressive(info):
@@ -6625,6 +6637,7 @@ def resolve_stream_info(
             )
 
     opts = _build_ydl_opts(full_url, os.devnull)
+    opts["_priority"] = priority
     hls_info = _extract_hls_info(full_url, opts)
     variants = _deduped_hls_variants(hls_info)
     with_height = [fmt for fmt in variants if int(fmt.get("height") or 0) > 0]
