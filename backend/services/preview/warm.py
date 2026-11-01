@@ -1035,7 +1035,20 @@ _ANON_PROBE_EXECUTOR = _TPE(max_workers=6, thread_name_prefix="yt-anon")
 # YouTube clicks took 6.7s / 10.8s / 11.0s while 3 Twitch VODs and 3 Kick VODs
 # answered in 1.5-1.9s. These probes are pure HTTP InnerTube calls with no lock
 # and no subprocess, so 6 workers let a burst stay on the lock-free path.
-_ANON_PROBE_HEAD_START_SEC = 2.0
+# Solo window for the anonymous probe before the yt-dlp chain starts beside it.
+#
+# It was 2.0 s, and that wait was SERIAL: the click sat for the full 2.0 s, then
+# paid the chain. Measured on this box 2026-11-01 with the anonymous probe run
+# alone: 2 688 ms for an answer that was USABLE (one muxed 360 rung), so the
+# 2.0 s expired on every cold click and bought nothing - `_extract_youtube_
+# preview_info` then added 5 125-9 172 ms of chain on top, and a cold resolve
+# measured 9 172 ms in process / 6 921-10 906 ms against the live API.
+#
+# 0.35 s still covers the documented healthy path (~150 ms) with room to spare,
+# so a fast anonymous answer still starts no chain and burns no cookie quota.
+# `_ANON_PROBE_EARLY_ACCEPT_SEC` (session.py) is what now bounds the click: the
+# two answers RACE and the first one that can play wins.
+_ANON_PROBE_HEAD_START_SEC = 0.35
 _full_warm_backoff_until = 0.0
 # Research (2026-08): YouTube's "sign in to confirm you're not a bot" check has
 # no official duration; community reports say it clears in hours (IP-level 403
