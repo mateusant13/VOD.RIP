@@ -336,6 +336,20 @@ async def _app_lifespan(_app: FastAPI):
         except Exception:
             logger.debug("startup archive retention skipped", exc_info=True)
 
+        # Requeue jobs whose worker died holding the row. The stall watchdog
+        # lives in the worker process and dies with it, so nothing else can
+        # notice; measured 2026-11-01, two rows had been 'running' since
+        # 2026-10-30 and `latest_job` skips running work, so those videos could
+        # never be enqueued again. Cheap UPDATE, before any job is claimed.
+        try:
+            from services.archive_db import reap_orphaned_running_jobs
+
+            _reaped = reap_orphaned_running_jobs()
+            if _reaped:
+                logger.info("startup: requeued %d job(s) left running by a dead worker", _reaped)
+        except Exception:
+            logger.debug("orphaned job reap skipped", exc_info=True)
+
         # Keep FTS5 search fast as the archive grows: PRAGMA optimize merges
         # fragmented FTS index b-tree pages and refreshes stats. Cheap no-op
         # when nothing is pending; no exclusive lock (safe with live readers).

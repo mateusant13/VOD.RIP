@@ -514,6 +514,16 @@ def sanitize_ytdlp_opts(opts: dict[str, Any]) -> dict[str, Any]:
     if bgutil:
         ext["youtubepot-bgutilhttp"] = bgutil
     out["extractor_args"] = ext
+    # A STALLED SOCKET MUST NOT PIN THE ONE YT-DLP SLOT. yt-dlp's own default
+    # is no timeout at all, and the archive paths set 30 s by hand while the
+    # INTERACTIVE metadata resolve (ytdlp_download.get_video_info) set none.
+    # Measured 2026-11-01 in backend/logs/background.log: an interactive
+    # holder logged at held_ms=301844 while another interactive caller waited
+    # 422031 ms behind it - five minutes of a stalled read, not of work, with
+    # every live warm and the whole background daemon queued behind the gate.
+    # 30 s matches the value the archive paths already use; yt-dlp's retry
+    # ladder still rides out a slow link, and an explicit per-call value wins.
+    out.setdefault("socket_timeout", 30)
     return _apply_remote_challenge_solver(out)
 
 

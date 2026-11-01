@@ -24,3 +24,16 @@ def test_guarded_youtube_dl_channel_has_separate_lock():
 
     assert isinstance(YTDLP_CHANNEL_LOCK, type(threading.Lock()))
     assert YTDLP_CHANNEL_LOCK is not YTDLP_EXTRACT_LOCK
+
+
+def test_sanitize_bounds_the_socket_so_a_stall_cannot_pin_the_gate():
+    """Measured 2026-11-01: an interactive holder at held_ms=301844 with a
+    second interactive caller 422031 ms behind it. yt-dlp's default socket
+    timeout is NONE, and the interactive metadata resolve set none, so a
+    stalled read held the single slot for minutes."""
+    out = sanitize_ytdlp_opts({})
+    assert out["socket_timeout"] == 30, (
+        "every guarded yt-dlp call must carry a socket timeout"
+    )
+    explicit = sanitize_ytdlp_opts({"socket_timeout": 5})
+    assert explicit["socket_timeout"] == 5, "a per-call value must win"

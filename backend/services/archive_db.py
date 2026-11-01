@@ -3775,6 +3775,53 @@ def resume_job(job_id: str) -> bool:
     return bool(cur.rowcount == 1)
 
 
+# TWO HOURS, not minutes. `work_heartbeat` only advances on progress/status
+# writes, and a YouTube live-chat replay download legitimately carries no
+# progress callback (it sits at 0.0 for the whole run - see the stall-watchdog
+# note above), so a tight lease would requeue a HEALTHY long jog and run the
+# same video twice. Two hours still clears every real orphan on this box
+# (measured: the stale rows were 2 days old) while making a false positive the
+# exception rather than the rule.
+ORPHANED_JOB_LEASE_SEC = 7200
+
+
+def reap_orphaned_running_jobs(lease_sec: int = ORPHANED_JOB_LEASE_SEC) -> int:
+    """Requeue jobs a dead worker left behind in 'running'.
+
+    Measured 2026-11-01 on this box's archive DB (11.6 GB): seven rows sat in
+    'running', two of them unchanged since 2026-10-30 — a worker that dies
+    mid-job leaves its claim on the row forever. `latest_job` treats
+    queued/running work as "already handled", so those videos could never be
+    enqueued again; and /api/health reports `queue_pending: true` with no live
+    worker for the tag, which is the same pair the dev supervisor watches.
+
+    The stall watchdog cannot cover this case: it runs INSIDE the worker
+    process, so it dies with the worker it is supposed to police. This runs at
+    boot instead, before any job is claimed, and only touches rows whose last
+    work stamp (work_heartbeat, else heartbeat, else created_at) is older than
+    the lease. A live worker re-stamps work_heartbeat on every progress or
+    status update, so a running job inside the lease is never touched.
+
+    Requeued, not failed: the job did not fail, its executor vanished.
+    Attempts are left alone for the same reason.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(seconds=max(60, int(lease_sec)))
+    ).isoformat(timespec="seconds")
+    now = _now_iso()
+    cur = execute(
+        "UPDATE archive_jobs SET status='queued', updated_at=?, heartbeat=?, "
+        "next_retry_at=NULL, progress=0, "
+        "error=COALESCE(error, 'requeued: worker vanished mid-job') "
+        "WHERE status='running' "
+        "AND COALESCE(work_heartbeat, heartbeat, created_at) < ?",
+        (now, now, cutoff),
+    )
+    return int(cur.rowcount or 0)
+
+
 def set_job_priority(job_id: str, priority: int) -> bool:
     """Re-prioritise a queued/paused job. Running and terminal rows are
     refused (see the shared rule above)."""
