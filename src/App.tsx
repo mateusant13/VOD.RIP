@@ -638,6 +638,12 @@ export default function App() {
   const progressiveErrorRetriesRef = useRef(0);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
+  // Audible only once the first frame is actually PLAYING. `play()` on an
+  // unmuted element is the one call Chromium's autoplay policy can refuse, and
+  // the refusal costs a rejected promise plus a second play() (instrumented as
+  // `play_rejected_muted`). A muted start cannot be refused, and the element
+  // goes audible on the same `playing` event that ends the spinner.
+  const [previewAudible, setPreviewAudible] = useState(false);
   const [previewVolume, setPreviewVolume] = useState(PREVIEW_DEFAULT_VOLUME);
   const [previewFullscreen, setPreviewFullscreen] = useState(false);
   const [previewFsControlsVisible, setPreviewFsControlsVisible] = useState(true);
@@ -2138,6 +2144,7 @@ export default function App() {
     previewVolumeRef.current = PREVIEW_DEFAULT_VOLUME;
     setPreviewVolume(PREVIEW_DEFAULT_VOLUME);
     setPreviewMuted(false);
+    setPreviewAudible(false);
     const initialAspect = clipPreview ? 9 / 16 : PREVIEW_VIDEO_ASPECT_DEFAULT;
     previewVideoAspectRef.current = initialAspect;
     setPreviewVideoAspect(initialAspect);
@@ -2774,8 +2781,12 @@ export default function App() {
       video.volume = PREVIEW_DEFAULT_VOLUME;
       previewVolumeRef.current = PREVIEW_DEFAULT_VOLUME;
       setPreviewVolume(PREVIEW_DEFAULT_VOLUME);
-      video.muted = false;
-      setPreviewMuted(false);
+      // AUDIBLE AFTER THE FRAME, NOT BEFORE IT. This used to do
+      // `video.muted = false` here, one line before `play()` - i.e. it handed
+      // Chromium a request it is allowed to refuse (autoplay policy) and then
+      // paid a rejected promise plus a second `play()` in the catch below. The
+      // element stays muted for the first play and `onFirstPlaying` makes it
+      // audible on the same event that ends the spinner.
       performInitialSeek();
       if (!previewInitialPlayDoneRef.current && video.paused) {
         previewInitialPlayDoneRef.current = true;
@@ -2788,9 +2799,9 @@ export default function App() {
         void video.play().then(() => {
           previewTimingRef.current?.mark('play_resolved');
         }).catch(() => {
+          // Muted already, so the autoplay policy is not the reason: one more
+          // attempt, then let the stall watchdog own it.
           previewTimingRef.current?.mark('play_rejected_muted');
-          video.muted = true;
-          setPreviewMuted(true);
           void video.play().catch(() => {});
         });
       }
@@ -2834,6 +2845,10 @@ export default function App() {
       previewTimingRef.current?.markFirstPlayable();
       previewApplyDefaultLevelRef.current?.();
       previewApplyDefaultLevelRef.current = null;
+      // The frame is on screen - audio may join now (see `previewAudible`).
+      // React writes `muted={previewMuted}` on the next commit, so a user who
+      // muted before the first frame keeps their choice.
+      setPreviewAudible(true);
     };
     video.addEventListener('playing', onFirstPlaying, { once: true });
 
@@ -8062,7 +8077,7 @@ export default function App() {
                   <video
                     ref={previewVideoRef}
                     className="w-full h-full object-contain pointer-events-none"
-                    muted={previewMuted}
+                    muted={previewMuted || !previewAudible}
                     playsInline
                     poster={previewPosterSrc || videoInfoThumbSrc || undefined}
                     onLoadedMetadata={handlePreviewLoadedMetadata}
