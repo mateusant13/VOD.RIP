@@ -9648,6 +9648,11 @@ comes back is the defect.
 | `node scripts/verify-live-preview-3s.mjs` | exit 0, 6 arms: startup 1 453 · live#1 1 875 · **live#1:hold 20 000 PLAYED THROUGH (1 teardown, worst black 830 ms)** · live#2 461 · live:hover 416 · vod 686 |
 | `tmp/soak-live2.mjs` 50 s | overlay paints at 5 189 ms and clears at 6 711 ms (was: never) |
 
+Final gate run on the committed tree (exit 0) recorded the fix INSIDE the instrument:
+`live#1:hold 20000 ms window  PLAYED THROUGH (2 teardown(s), worst black 823 ms; overlay at +4910 ms)` —
+the overlay was painted at +4.9 s and the window still closed as PLAYED THROUGH, which is exactly
+the sequence that failed before this section.
+
 **Still open, and said out loud**: one silent teardown per run survives (830 ms black,
 resumes ~1.5 s behind) after a network fatal that outlives the two `startLoad`
 retries. That is the recreate path, not the overlay; the hold arm now reports it as a
