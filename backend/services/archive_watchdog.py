@@ -104,10 +104,24 @@ def _poll_live(channel: dict) -> list:
     per-channel extracts (a 30s poll loop used to re-fetch every channel
     from scratch every cycle, burning quota). Entries are normalized to
     lowercase platform keys.
-    """
-    from routers.live import _fetch_or_cached_channel_live_payload
 
-    payload = _fetch_or_cached_channel_live_payload(channel, max_age_sec=POLL_INTERVAL_SEC)
+    The age it accepts is the CACHE's own freshness, not this loop's period.
+    Passing ``POLL_INTERVAL_SEC`` (30 s) asked for a platform fetch every
+    30 s while the entry the strip reads stays valid for 60 s
+    (``routers.live._LIVE_STATUS_TTL_SEC``), so the watchdog alone doubled
+    the probe rate for 45 channels — ~90 platform round trips a minute, and
+    on Kick each one is a Cloudflare attempt against a 60 s gate. The strip
+    reads the cache only and tolerates 600 s (``_LIVE_STATUS_MAX_STALE_SEC``),
+    so a 60 s freshness floor changes nothing a user can see.
+    """
+    from routers.live import (
+        _LIVE_STATUS_TTL_SEC,
+        _fetch_or_cached_channel_live_payload,
+    )
+
+    payload = _fetch_or_cached_channel_live_payload(
+        channel, max_age_sec=max(POLL_INTERVAL_SEC, _LIVE_STATUS_TTL_SEC)
+    )
     out: list = []
     for ent in payload.get("live") or []:
         plat = (ent.get("platform") or "").lower()
