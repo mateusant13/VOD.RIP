@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Captions, ExternalLink, Languages, Loader2, Maximize2, Minimize2, MessageSquare, Pause, Play, Search, Type, Volume2, VolumeX, RefreshCw, X } from 'lucide-react';
-import { apiDelete, apiPost } from '../hooks/useApiClient';
+import { apiDelete, apiGet, apiPost } from '../hooks/useApiClient';
 import { archiveVideoIdFromUrl } from '../archiveScope';
 import { buildVodUrl } from '../channelUtils';
 import { useI18n } from '../i18n';
@@ -1218,10 +1218,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     }
   }, []);
 
-  const failFirstFrameWatchdog = useCallback(() => {
+  const failFirstFrameWatchdog = useCallback((serverReason?: string) => {
     clearFirstFrameWatchdog();
     destroyHls();
-    setError(t('Live playback failed — try again'));
+    const base = t('Live playback failed — try again');
+    setError(serverReason ? `${base} — ${serverReason}` : base);
     setLoading(false);
     markPreviewError();
   }, [clearFirstFrameWatchdog, destroyHls, markPreviewError, t]);
@@ -1939,6 +1940,44 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     firstFrameTimerRef.current = window.setTimeout(failFirstFrameWatchdog, FIRST_FRAME_STALL_MS);
     return clearFirstFrameWatchdog;
   }, [activeEntry.url, clearFirstFrameWatchdog, failFirstFrameWatchdog, loading, retryTick]);
+
+  /**
+   * Ask the server WHY, while the spinner is still up.
+   *
+   * `FIRST_FRAME_STALL_MS` is 60 s and it was the ONLY way out of the spinner,
+   * even when the backend already knew the session could never play: for a live
+   * tile whose stream ended inside the cache TTL the prewarm records
+   * `live_upstream_error` (403 master / "not currently live" / no output) and
+   * `/status` reports it from the first second. Measured 2026-11-01 in the
+   * gate: the `live#1` arm sat at "NO MEDIA within 30 s" on exactly such a
+   * channel, i.e. 30 s of spinner for an answer the server had already given.
+   * Now the popup stops waiting as soon as the server names the cause and shows
+   * that sentence in the error UI.
+   */
+  useEffect(() => {
+    if (!loading) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      if (cancelled) return;
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      try {
+        const st = await apiGet<{ live_upstream_error?: string; resolve_error?: string }>(
+          `/api/preview/session/${sid}/status`,
+        );
+        const why = (st.live_upstream_error || st.resolve_error || '').trim();
+        if (!why || cancelled) return;
+        window.clearInterval(timer);
+        failFirstFrameWatchdog(why);
+      } catch {
+        /* a status read that fails is not evidence: keep watching */
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [failFirstFrameWatchdog, loading, retryTick]);
 
   // Track fullscreen state — element-equality like App.tsx and
   // ChannelExplorePopup: this popup only claims fullscreen when IT is the

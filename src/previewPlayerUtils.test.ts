@@ -7,6 +7,7 @@ import {
   shouldWaitForPreviewMux,
   snapHeightToTier,
   waitForPreviewMuxReady,
+  waitForPreviewMuxVerdict,
   waitForPreviewSessionReady,
   youtubePreviewAllowHeights,
 } from './previewPlayerUtils';
@@ -244,6 +245,22 @@ describe('waitForPreviewMuxReady (window-HLS readiness poll)', () => {
     await vi.advanceTimersByTimeAsync(150);
     await expect(done).resolves.toBe(false);
     expect(apiGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops on the server reason: a dead live upstream is an answer, not a timeout', async () => {
+    // Measured 2026-11-01 in the gate: the live#1 arm sat at "NO MEDIA within
+    // 30 s" on a channel whose stream had ended, while /status had been saying
+    // so from the first second. The poll must hand back the reason.
+    const apiGet = vi.fn().mockResolvedValue({
+      playlist_ready: false, segment_buffer_ready: false, mux_ready: false,
+      live_upstream_error: 'upstream master 403 (stream ended)',
+    });
+    const done = waitForPreviewMuxVerdict('s1', apiGet, undefined, 30_000);
+    await vi.advanceTimersByTimeAsync(0);
+    const verdict = await done;
+    expect(verdict.ready).toBe(false);
+    expect(verdict.upstreamError).toContain('403');
+    expect(apiGet).toHaveBeenCalledTimes(1); // one read, not the whole 30 s budget
   });
 
   it('survives transient status errors and keeps polling', async () => {

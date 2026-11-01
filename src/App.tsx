@@ -91,7 +91,7 @@ import {
   channelRowWarmKind,
   isCurrentPreviewRequest,
   pinHlsToLowestLevel,
-  waitForPreviewMuxReady,
+  waitForPreviewMuxVerdict,
   waitForPreviewSessionReady,
   shouldWaitForPreviewMux,
   previewPlaylistPollMaxMs,
@@ -2312,7 +2312,7 @@ export default function App() {
       // short-circuit immediately (shouldWaitForPreviewMux).
       if (youtubePreview && res.kind === 'hls' && shouldWaitForPreviewMux(res, 'hls')) {
         timing.mark('wait_mux');
-        const muxReady = await waitForPreviewMuxReady(
+        const muxWait = await waitForPreviewMuxVerdict(
           res.session_id,
           apiGet,
           undefined,
@@ -2320,13 +2320,21 @@ export default function App() {
         );
         if (guard.handled) return false;
         if (bailIfSuperseded()) return false;
-        if (!muxReady) {
+        if (!muxWait.ready) {
           // Backend mux never produced a playable window playlist — surface
           // the retry UI (session-stage: a fresh create re-muxes) instead of
           // attaching to an empty playlist and spinning until the guard.
           timing.mark('wait_mux_timeout');
           const deadline = previewDeadlineVerdict({ stage: 'session', firstOutputArrived: false });
-          throw new Error(t(deadline.messageKey));
+          // The poll stops as soon as the SERVER names the cause (a stream that
+          // ended mid-TTL, a 403 master), so say what it said instead of only
+          // "timed out" — that sentence is the difference between a spinner
+          // and a reason the user can act on.
+          throw new Error(
+            muxWait.upstreamError
+              ? `${t(deadline.messageKey)} — ${muxWait.upstreamError}`
+              : t(deadline.messageKey),
+          );
         }
         timing.mark('mux_ready');
       } else if (youtubePreview && (res.trim_timeline || !res.segment_buffer_ready)) {

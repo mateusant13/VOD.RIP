@@ -1898,6 +1898,49 @@ describe('LivePlayerPopup auto-hide controls', () => {
     act(() => { vi.advanceTimersByTime(6000); }); // < SESSION_STALL_MS (15s)
     expect(header.className).toContain('opacity-100');
   });
+
+  it('shows the SERVER reason while the spinner is up instead of waiting the 60 s stall budget', async () => {
+    // Measured 2026-11-01 in the gate: live#1 sat at "NO MEDIA within 30 s" on a
+    // channel whose stream had just ended, while /status had been reporting
+    // live_upstream_error from the first second. Failure must be the server's
+    // sentence, not a timer.
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/preview/session/s1/status')) {
+        return new Response(JSON.stringify({
+          mux_ready: false, playlist_ready: false, segment_buffer_ready: false,
+          live_upstream_error: 'upstream master 403 (stream ended)',
+        }), { status: 200 });
+      }
+      if (url.includes('/api/preview/live')) {
+        // A real dead-stream session: it HAS a master URL, so the popup attaches
+        // (loading stays true, no frame ever arrives) — the exact shape that
+        // used to spin until the 60 s stall budget.
+        return new Response(JSON.stringify({
+          session_id: 's1',
+          kind: 'hls',
+          master_url: '/api/preview/hls/s1/master.m3u8',
+          playback_url: '/api/preview/hls/s1/master.m3u8',
+        }), { status: 200 });
+      }
+      if (url.includes('/api/live/captions/available')) {
+        return new Response(JSON.stringify({
+          available: false, pending: false, reason: 'n/a', translation_available: false, low_latency: false,
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    }));
+    renderPopup();
+    await act(async () => {});
+    for (let i = 0; i < 6; i++) {
+      await act(async () => { vi.advanceTimersByTime(500); });
+    }
+    const text = (document.body.textContent || '');
+    expect(text).toContain('upstream master 403');
+    // Far inside FIRST_FRAME_STALL_MS (60 s): the timer did not decide this.
+    expect(text).toMatch(/Live playback failed/);
+  });
 });
 
 describe('LivePlayerPopup live quality registry', () => {

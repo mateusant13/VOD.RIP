@@ -9479,3 +9479,47 @@ of the machine was 35 % of a single core with 20 of 20 cores busy. The remaining
 lever for those two arms is the bundle split (make `hls.js` and the
 rarely-opened popups lazy). Recorded, not done - a dynamic-import rewrite of the
 player pipeline is not a change to make while the arms are being measured.
+
+## §140 — the server knew why, and nobody asked (2026-11-01)
+
+### The defect
+`live_upstream_error` was plumbed end to end and read by NOTHING. The backend
+records it the moment a live master/media prewarm fails (`session.py` — the
+`_prewarm_live_edge` except branch and the stage-timing ceiling), `/status`
+returns it, `PreviewSessionStatusResponse` declares it with a comment saying it
+exists "instead of leaving the player spinning on an all-green status" — and both
+players ignored it:
+
+* `waitForPreviewMuxReady` polled `/status` every 150 ms for the whole budget and
+  never looked at the field;
+* `LivePlayerPopup` had no status read at all: its only way out of the spinner
+  was `FIRST_FRAME_STALL_MS = 60 000`.
+
+Measured in the gate 2026-11-01: `live#1 NecrosOWYouTube: NO MEDIA within 30 s`
+on a channel whose stream had ended minutes earlier. The API, asked directly in
+the same window, answered `is_live=False reason="ERROR: [youtube] eRe9rE6uqNQ:
+Esse conteúdo não está disponível"`. So the popup spent 30 s (and would have spent
+60) waiting on an answer the server had from the first second — this is the
+second live failure the objective left undiagnosed.
+
+### What landed
+- `waitForPreviewMuxVerdict` (previewPlayerUtils): same poll, but a non-empty
+  `live_upstream_error` ends it immediately and is returned as `upstreamError`.
+  `waitForPreviewMuxReady` stays as the boolean wrapper (its callers/tests keep
+  working).
+- `App.tsx` uses the verdict and appends the server's sentence to the deadline
+  message instead of only "timed out".
+- `LivePlayerPopup` polls `/status` every 500 ms while a session is loading and
+  fails fast with the reason (`failFirstFrameWatchdog(serverReason)`), instead of
+  waiting the 60 s stall budget.
+
+### Evidence
+- `src/previewPlayerUtils.test.ts` — "stops on the server reason: a dead live
+  upstream is an answer, not a timeout": watched **RED** with the early return
+  removed (1 failed), GREEN after; asserts ONE status read, not the 30 s budget.
+- `src/components/LivePlayerPopup.test.tsx` — "shows the SERVER reason while the
+  spinner is up…": a session with a master URL that never produces a frame and a
+  `/status` carrying `upstream master 403`. Watched **RED** with the watch
+  disabled, GREEN after. Full popup suite 78 passed; `tsc --noEmit` clean.
+- Gate after `npm run build-copy`, **exit 0**, every arm under 3 s at cpu 98 %
+  of 20 (20 busy): startup 1 785, live#1 2 174, live#2 548, hover 733, vod 2 672.

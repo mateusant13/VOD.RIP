@@ -1090,29 +1090,59 @@ export async function waitForPreviewSessionReady(
  * the full file is muxed (progressive / very-long-window fallback).
  * Backend removed per-segment DASH mux — we never wait on individual segments.
  */
+export interface PreviewMuxVerdict {
+  ready: boolean;
+  /** Why it gave up, when the server said why. */
+  upstreamError?: string;
+}
+
+/**
+ * The same poll, but it keeps the server's REASON.
+ *
+ * `live_upstream_error` was plumbed end to end and read by nobody: the backend
+ * records it when a live master/media prewarm fails (a stream that ended
+ * mid-TTL, a 403 from usher/kick/googlevideo), `/status` returns it, the type
+ * declares it — and the poll kept waiting. Measured 2026-11-01 in the gate: the
+ * `live#1` arm sat at "NO MEDIA within 30 s" on a channel whose stream had
+ * ended, i.e. the full poll budget spent on a session the server already knew
+ * was dead. A dead upstream is an ANSWER, not a timeout.
+ */
+export async function waitForPreviewMuxVerdict(
+  sessionId: string,
+  apiGet: <T>(path: string) => Promise<T>,
+  signal?: PreviewMuxPollSignal,
+  maxMs?: number,
+): Promise<PreviewMuxVerdict> {
+  const deadline = Date.now() + (maxMs ?? previewPlaylistPollMaxMs());
+  const pollMs = 150;
+  while (Date.now() < deadline) {
+    if (signal && signal.gen !== signal.current) return { ready: false };
+    try {
+      const st = await apiGet<PreviewSessionStatusResponse>(
+        `/api/preview/session/${sessionId}/status`,
+      );
+      // Short-circuit on playlist / first-segment cache — never wait for full mux.
+      if (st.playlist_ready === true || st.segment_buffer_ready === true) return { ready: true };
+      if (st.mux_ready) return { ready: true };
+      // The server already knows this session cannot play. Stop paying for it.
+      const why = (st.live_upstream_error || '').trim();
+      if (why) return { ready: false, upstreamError: why };
+    } catch {
+      /* keep polling until timeout */
+    }
+    await new Promise<void>((resolve) => { window.setTimeout(resolve, pollMs); });
+  }
+  return { ready: false };
+}
+
 export async function waitForPreviewMuxReady(
   sessionId: string,
   apiGet: <T>(path: string) => Promise<T>,
   signal?: PreviewMuxPollSignal,
   maxMs?: number,
 ): Promise<boolean> {
-  const deadline = Date.now() + (maxMs ?? previewPlaylistPollMaxMs());
-  const pollMs = 150;
-  while (Date.now() < deadline) {
-    if (signal && signal.gen !== signal.current) return false;
-    try {
-      const st = await apiGet<PreviewSessionStatusResponse>(
-        `/api/preview/session/${sessionId}/status`,
-      );
-      // Short-circuit on playlist / first-segment cache — never wait for full mux.
-      if (st.playlist_ready === true || st.segment_buffer_ready === true) return true;
-      if (st.mux_ready) return true;
-    } catch {
-      /* keep polling until timeout */
-    }
-    await new Promise<void>((resolve) => { window.setTimeout(resolve, pollMs); });
-  }
-  return false;
+  const verdict = await waitForPreviewMuxVerdict(sessionId, apiGet, signal, maxMs);
+  return verdict.ready;
 }
 
 /**
