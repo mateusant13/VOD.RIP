@@ -9101,3 +9101,32 @@ has headroom it cannot lend to the browser.
 Every arm is green in at least one run and red in at least one. A run whose `startup` is
 485 ms and whose `live#2` is 732 ms is not a run where the app needs 10 s for a live
 preview.
+
+## §130 - the DASH-only answer has a guard now (2026-11-01)
+
+The objective's one open item was: "a YouTube video that only has DASH (no PO
+token) still needs the local ffmpeg mux - wait_mux 1831 -> mux_ready 8242 ms".
+`_prefer_anon_hls_over_the_mux` (session.py:4289) swaps that answer for the
+anonymous clients' HLS master; nothing in the tree bound it to the network or to
+bytes, so a regression there would only show up as a slow click.
+
+New guard: `backend/tests/test_youtube_anon_hls_e2e_real.py`, 3 tests, real
+network, no mocks.
+
+1. the fixture is what `_youtube_info_is_dash_only_progressive` calls DASH-only
+   (so the fixture cannot drift away from the predicate it feeds);
+2. a progressive answer is returned untouched (the swap must not fire on the
+   fast path);
+3. a DASH-only ladder is upgraded to an HLS master, and that master leads to a
+   variant playlist and a media segment whose body is fMP4 (`ftyp`/`moof`) or
+   transport stream - not a SABR blob.
+
+Watched RED on the pre-fix behaviour (the upgrade returning its input):
+`the DASH-only ladder was not upgraded to a playlist in 0 ms (formats=['137','136'])`,
+1 failed / 2 passed. Mutant reverted, 3 passed in 6.2 s.
+
+Measured today for the record (host at 98 % CPU, so these are upper bounds):
+anonymous HLS answer 3 061 ms cold for dQw4w9WgXcQ (VISIONOS/IOS race), master
+`#EXTM3U` with 8 heights, and its media served as fMP4 (`moof`/`trun` observed).
+The file's own earlier measurement on a quiet box is 1 389 ms (VISIONOS) /
+2 733 ms (IOS).
