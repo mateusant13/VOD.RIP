@@ -7898,11 +7898,14 @@ peek_session = _manager.peek_session
 # land in 2.5 s, so that wait was paid IN FULL on every cold click and
 # returned `resolving=true` anyway - the whole 3 s preview budget, spent to
 # learn nothing. `done.wait()` returns the moment the resolve lands, so the
-# value only has to cover the warm case it was written for: 300 ms is ~6x the
-# slowest measured snapshot hit. Cold clicks now answer in ~50-100 ms; the
-# client's existing poll path (App.tsx `res.resolving === true`) carries the
-# resolve, and the status endpoint reports `resolve_error` for failures.
-_PREVIEW_PENDING_INLINE_WAIT_SEC = 0.3
+# value only has to cover the warm case it was written for. Measured 2026-11-01
+# on two never-previewed videos: this wait was 300 ms of the POST's 313 / 329 /
+# 375 ms — i.e. the whole of it, paid on every cold click to learn nothing.
+# 80 ms is still ~1.7x the slowest measured snapshot hit (47 ms), so a warm body
+# still comes back complete in one round trip; a cold click answers in ~35-80 ms
+# and the client's existing poll path (App.tsx `res.resolving === true`) carries
+# the resolve, with the status endpoint reporting `resolve_error` for failures.
+_PREVIEW_PENDING_INLINE_WAIT_SEC = 0.08
 # FIRST-OUTPUT CEILING for a pending resolve, not a wall clock on the work.
 # The owner's sentence is "e para de fazer timeout. e fail fast ou sucesso": a
 # preview that produces NO event at all must produce an honest failure with a
