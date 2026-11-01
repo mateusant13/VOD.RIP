@@ -8420,3 +8420,119 @@ regression from §117.
 - Kick returns Cloudflare 403 on `/api/v2/channels/*`, `kick_gate` freezes 60 s, and
   `/api/live/kick?slug=` then reports `is_live=false, reason=null` — blocked renders as
   offline, so 0 of 45 strip entries are Kick.
+
+## §118 — 2026-11-01: five audit lanes merged, and two TLS-handshake defects no
+## lane was looking for
+
+The audit's five lanes (frontend, gate, live, cold path, falsifier) reported
+working fixes. This section records what the merge itself measured, including
+one defect class that two independent profiles found and no lane had in scope.
+
+### What the profiles said
+
+`tools/perf_probe.py spy` (py-spy 200 Hz, aggregated over EVERY thread profile —
+reading only `profiles[activeProfileIndex]` printed 6 samples out of 2 750 and is
+the mistake the tool now prevents) on the API, twice:
+
+| run | workload | SELF top | what it meant |
+|---|---|---|---|
+| pre-fix | preview/instant-preview downloads, 15 profiles, 13.73 s | **49.85% `ssl_wrap_socket`**, 6.70% `os.path.exists`, 3.64% `do_handshake`, 0.73% `getaddrinfo`; INCLUSIVE 53.68% `_ssl_wrap_socket_and_match_hostname` ← `connection.py:812 connect` | a **new TCP connection and a full TLS handshake per HLS segment** |
+| post-fix, merged tree | live warm burst, 58 profiles, 30.92 s | **77.52% `ssl_wrap_socket`**, 7.08% `create_default_context` | the HLS half was fixed; the **live probes were doing the same thing**, two `requests.get` per channel × 45 channels |
+
+Cause in both places: `requests.get` at module scope builds a **new connection
+pool per call**. Not a CDN problem, not a bandwidth problem — the app was
+burning CPU on handshakes while the bytes were the same.
+
+### The two fixes, and their A/B
+
+| tree | path | same payload, `time.process_time` (CPU) | wall |
+|---|---|---|---|
+| HLS segments (8) | `ytdlp_hls._SEGMENT_HTTP` | bare 7 171.9 / 7 265.6 ms → pooled **4 687.5 / 4 906.2 ms** (−34%) | 20.1/20.2 s → 14.3/12.9 s |
+| twitch usher masters (6 channels) | `live_capture._LIVE_HTTP` | bare 2 515.6 / 2 828.1 ms → pooled **406.2 / 15.6 ms** | 6 724/9 225 ms → 4 006/2 075 ms |
+
+Both ran A,B,B,A with the byte count asserted equal (1 175 643 KiB / 29 KiB), so
+neither arm fetched less. Extrapolated to the 45-channel burst: ~90 handshakes
+and ~20 s of CPU per burst removed — the burst is exactly what kept the box at
+70–100% CPU while every other measurement in this receipt was taken.
+
+Wall time alone would have lied here: on a bandwidth-dominated payload the same
+8 segments measured 25 087→15 760 ms in one pair and 25 153→26 600 ms in the
+next (CDN throttling). The CPU column and the leaf name are the evidence.
+
+### Merged lanes (each verified by its own lane, re-run here where cheap)
+
+| lane | commits | measured by the lane | re-run here |
+|---|---|---|---|
+| gate G1+G2 | `a3790ed1`, `2c943eb3` | slot released at the first `downloading` tick: interactive admission wait 1 766 ms → **0 ms**; real yt-dlp MODE B 30 406 ms → **47 ms**; warm resolves now carry `priority="background"` (grant order warm-1 → **click** → warm-2) | `test_ytdlp_guard*.py` 10 passed |
+| live L1/L3/L2 | `8a6bf8d1`, `26338eb3`, `11e581f2`, `44473c25` | a latched yt-dlp `LIVE_UPCOMING` was vetoing InnerTube **above both egress legs** → `is_live` false (2 121 ms) where a clean process said true; after: true in 3 107 ms cold / 2 597.9 ms warm / **0.0 ms** on the badge cycle. Kick's Cloudflare block was rendered as "offline"; it now carries `reason_code=kick_blocked, retry_after_sec` and a BLOCKED chip | live test set 53 passed |
+| cold C1/C2 | `ab3bab30`, `22e3b643` | the resolve waited **2 015 ms of dead time** for an anon probe before starting the chain; racing them (`_first_playable_answer`) took the same video 8 594 → **2 297 ms**; the POST's 300 ms inline wait is now 80 ms | preview+guard 34 passed |
+| frontend F1/F2/F3 | `fa736935`, `ecec8109`, `be69c6fb` | create→attachable body 47 → **23 ms** (three serial session GETs collapsed); clip labels rode *after* create+resolve and cost **2 937 ms of the click** (8 624 → 5 687 ms median); `canplay` mutated `muted=false` before `play()` (the one request autoplay may refuse) | `tsc --noEmit` rc=0, vitest **91 files / 1 347 tests** |
+| F4 duplicate warm | — (declined) | duplicate warm costs **0 ms** (create→resolved 376 with-warm vs 406 alone, n=4 alternating, cold each rep) | — |
+
+Conflicts were resolved by keeping both intents, never by picking a side that
+silently dropped a fix: the cold lane's race structure now threads
+`priority=priority` into both its chain submit and its synchronous branch, so
+merging it did not re-lose gate G2.
+
+### One defect found while merging, that both lanes called "pre-existing"
+
+`test_anon_serves_bytes_proves_once_per_URL` was red on the base tree and both
+audit lanes reported it as pre-existing, not theirs. It is a real defect:
+`resp.headers.get("Content-Type")` raised for any opener response without a
+`headers` attribute, the `except Exception: unproven` arm swallowed it, and the
+anon-bytes proof then (a) **never cached its verdict** — the same URL was
+re-probed on every call, adding a network round trip to the click path — and
+(b) could not inspect what came back, which is the exact guard that exists for
+the 200-with-an-`#EXTM3U`-body failure. Fixed by reading the header defensively;
+`test_youtube_innertube.py` went 14 passed / 1 failed → **15 passed**.
+
+### The falsifier on the merged tree — measured, and NOT green
+
+Two runs, `VODRIP_UI=http://127.0.0.1:7897/ node scripts/verify-live-preview-3s.mjs`
+(the built UI served by the API, because the dev Vite on :5173 was wedged: it
+accepted TCP and never answered — the failure mode `dev-all.mjs`'s watchdog
+exists for, and its own comment records it).
+
+| arm | run 1 | run 2 |
+|---|---|---|
+| startup | **1 770 ms** ✓ | NO MEDIA (strip never rendered) |
+| live#1 | NO MEDIA (strip never visible in 45 s) | NO MEDIA |
+| live#2 | 18 993 ms | NO MEDIA |
+| live:hover | 14 482 ms | 9 061 ms |
+| vod | **2 724 ms** ✓ | **794 ms** ✓ |
+
+host at both measurements: **cpu 88% / 90% of 20 cores**, gate GREEN,
+disk-latency 0.2–0.3 ms.
+
+What the box was busy with, measured by process: `msedge` **191% + 95% + 81%**
+(a `H:\!gravador` capture browser and its renderers — another project),
+`WmiPrvSE` 159%, `python run.py` 106%, Defender 59%, a `watcher serve` 45%.
+Not this lane's processes: the falsifier's own browser leak is 2 `chrome.exe`
+with a playwright profile. So the live arms were measured on ~4 leased cores of
+someone else's work, and run 2 could not even render the strip while run 1 could
+— the variance is the host, not the branch.
+
+**Server-side live chain, measured on the same instance while the arms failed:**
+
+| step | measured |
+|---|---|
+| `GET /api/live/twitch?login=…` | 700 ms (gaules) / 767 ms (ironmouse) / 1 552 ms (evyh_gepiak), all `is_live=true` — the L1 latch defect is gone |
+| `POST /api/preview/live` | 57 ms |
+| `GET /api/preview/session/{sid}` | 11–153 ms |
+| `GET …/master.m3u8` | 410 ms, `#EXT-X-TWITCH-INFO` + 6 variants |
+| `segment_serve` (from the log) | 188–625 ms per segment, 53 KiB each |
+
+So the 9–19 s live arms are **client-side** on this host; nothing in the server
+chain is close to the budget.
+
+**Still open, with the evidence that names it:** the live master opens with
+`BANDWIDTH=7949756,RESOLUTION=1920x1080` (1080p60) and `?h=` / `?height=` do not
+reorder it for a live session — the preview therefore starts by downloading and
+decoding 7.9 Mbps fragments. Whether that is what costs the seconds could not be
+separated from host saturation in these two runs; the discriminating experiment
+is the same arm with a 720p first variant on an idle box, and it has not been run.
+
+Verdict for this section: startup and vod arms are inside the budget; the live
+arms are **UNVERIFIED at best and FAIL as measured**, on a box at 90% CPU owned
+mostly by another project. This run makes no claim that the live path regressed,
+and no claim that it passes.
