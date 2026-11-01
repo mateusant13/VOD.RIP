@@ -2,17 +2,17 @@
   "goal": "any preview for livestreams or vods and videos in general should be all cold or warm less then 3seconds; and livestreams should be shown at start, before the user even clicks the channels tab. Falsifier: scripts/verify-live-preview-3s.mjs (real Chromium; startup / live / vod arms; exit 0 only when every measured arm is under 3000 ms). Bend duty (owner, 2026-10-29): read docs/bend/README.md first; claims in bend_core/LAWS.bend, proofs in bend_core/PROOF.bend, gate 'bend PROOF.bend --verdict' in WSL ubuntu-bend, one negative control per law family, a mirror that binds each law to the real production function (src/previewRetryLaw.test.ts, backend/tests/test_preview_selection_law.py), and tools/bend_verify.sh green end to end. The 3000 ms budget stays the falsifier's; the laws cover the pure decision core UNDER it.",
   "status": "active",
   "done": true,
-  "count": 6,
+  "count": 8,
   "max": 8,
   "evidence": [
-    "2026-10-31 FINAL: twelve consecutive gate runs with the strip warm chain idle-gated (commit 5948da7) - 12/12 rc=0, every measured arm under 3000 ms on a box at 90-98% CPU: startup strip 276-1573 ms, live#1 1011-1773, live#2 331-1360, vod 664-2824, url:card 1189-2921 (median ~1900). Receipt runs/TC-20261027-preview-3s.md \u00a7111 carries every run.",
-    "2026-10-31: the two residual tails were diagnosed and closed: (a) the live#1 outliers (3.1 s, 13.4 s) came from the strip warm chain firing three tile creates 250 ms after paint, in front of the click - now idle-gated with a 1200 ms cap; (b) a \u00a7110 regression I introduced (router-level connection warm -> 403 -> _youtube_refresh_and_remap, card 5032/6367/12657 ms) was reverted and the warm restricted to media endpoints.",
+    "2026-10-31: the two residual tails were diagnosed and closed: (a) the live#1 outliers (3.1 s, 13.4 s) came from the strip warm chain firing three tile creates 250 ms after paint, in front of the click - now idle-gated with a 1200 ms cap; (b) a §110 regression I introduced (router-level connection warm -> 403 -> _youtube_refresh_and_remap, card 5032/6367/12657 ms) was reverted and the warm restricted to media endpoints.",
     "2026-10-31: transport ruled out by measurement, so it is not re-opened: same googlevideo URL in the same minute answered http3 108 ms, http2 84 ms, http1.1 85 ms first byte. The 3 s first byte seen under load is host contention, not QUIC.",
     "node scripts/verify-live-preview-3s.mjs: 12/12 GREEN after the change (previous configuration: 7/8 and 6/8 with live#1 tails up to 13 379 ms).",
     "bash tools/bend_verify.sh: gate green, ALL PROOFS CHECK, 14 laws, 2 negative controls each failing on its named law, inventory pinned, 2 tamper probes",
     "py -3 tools/bend_proof_ledger.py: ledger green rc=0 laws=14",
     "backend/tests/test_preview_selection_law.py: 5 passed; watched RED by inverting load_closest's tie-break (assert 1080 == 360)",
-    "src/previewRetryLaw.test.ts: 12 passed; watched RED by making a null-first-output stage answer 'total' (4 tests failed)"
+    "src/previewRetryLaw.test.ts: 12 passed; watched RED by making a null-first-output stage answer 'total' (4 tests failed)",
+    "2026-11-01 §116: YouTube's HLS-for-VOD agreed anonymously (VISIONOS 1389ms/IOS 2733ms carry hlsManifestUrl; ANDROID/ANDROID_VR do not); the master served 34848 B in 537ms and its first variant 49060 B in 729ms with real segments -- landed as innertube_extract_anon_preview with the two HLS clients RACED, wired ahead of the 360p ladder (be3e377f). Two candidates measured and REVERTED: a structural DASH-only upgrade (duplicated the session-level auth upgrade that waits for a PROVEN refusal) and require_hls on the race (eats the whole wall timeout when YouTube answers no HLS). POT zombie reaper + mux phase split landed (29d8637b). Not claimed: the tier is load-dependent, 1846..10035 ms observed under system pressure."
   ],
   "done_when": [
     "node scripts/verify-live-preview-3s.mjs",
@@ -21,6 +21,6 @@
     "py -3 -m pytest backend/tests/test_preview_selection_law.py -q",
     "npx vitest run src/previewRetryLaw.test.ts"
   ],
-  "updated": "2026-10-31T23:10:06Z",
+  "updated": "2026-11-01T07:58:00Z",
   "tokensUsed": 3091566
 }
