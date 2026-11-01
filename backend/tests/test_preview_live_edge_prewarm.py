@@ -168,6 +168,7 @@ def test_dead_upstream_never_raises(monkeypatch):
         "services.preview.hls",
         types.SimpleNamespace(
             _http_get_bytes=boom,
+            fetch_playlist_joining_inflight=lambda *_a, **_k: (_ for _ in ()).throw(OSError("no")),
             proxy_segment=lambda *_a, **_k: (_ for _ in ()).throw(OSError("no")),
         ),
     )
@@ -192,6 +193,7 @@ def test_warm_walks_lowest_rung_then_tail_segments(monkeypatch):
         "services.preview.hls",
         types.SimpleNamespace(
             _http_get_bytes=fake_get,
+            fetch_playlist_joining_inflight=fake_get,
             proxy_segment=lambda _sid, url, *a, **k: stored.append(url),
         ),
     )
@@ -212,8 +214,57 @@ def test_not_a_live_session_is_a_no_op(monkeypatch):
         "services.preview.hls",
         types.SimpleNamespace(
             _http_get_bytes=lambda *a: called.append(a) or (b"", "", {}, 0),
+            fetch_playlist_joining_inflight=lambda *a: called.append(a) or (b"", "", {}, 0),
             proxy_segment=lambda *a, **k: called.append(a),
         ),
     )
     S._prewarm_live_edge("abcdef1234567890")
     assert called == []
+
+
+# --- 4. one fetch per playlist, not three -----------------------------------
+
+
+def test_the_live_media_entry_is_fetched_ONCE_by_the_prewarm(monkeypatch):
+    """A YouTube live master IS its media playlist: ONE fetch, not two.
+
+    Measured 2026-11-01 on a real live session: ONE player
+    ``GET /api/preview/hls/<sid>/master.m3u8`` produced TWO
+    ``upstream_playlist`` lines for the same fingerprint (672 ms then 500 ms,
+    both status=200), and a third followed on the next request. The prewarm
+    fetched the master, then fetched the SAME url again as the "rung" -
+    ``rung = master`` holds whenever the body carries no ``#EXT-X-STREAM-INF``,
+    which is exactly the YouTube live shape.
+
+    REFUTED ALTERNATIVE, recorded because it looked obvious: routing this fetch
+    through ``proxy_playlist`` (to join the in-flight key and store the body).
+    Measured on a live session - the served body is the REWRITTEN DVR, 654 KB on
+    a 6-hour broadcast, the prewarm took **10 172 ms**, and the body was still
+    refused by the playlist cache's byte cap. Slower and still uncached, so the
+    prewarm keeps the raw manifest and the duplicate is removed here instead.
+    """
+    fetched = []
+    sess = _fake_session(master_text="")  # empty: the prewarm must fetch it
+
+    def fake_bytes(_s, url):
+        fetched.append(url)
+        return LIVE_MEDIA.encode(), "", {}, 200
+
+    import sys
+
+    monkeypatch.setattr(S, "get_session", lambda _sid: sess)
+    monkeypatch.setitem(
+        sys.modules,
+        "services.preview.hls",
+        types.SimpleNamespace(
+            _http_get_bytes=fake_bytes,
+            fetch_playlist_joining_inflight=lambda _s, url: fake_bytes(_s, url),
+            proxy_segment=lambda *_a, **_k: b"",
+        ),
+    )
+    S._prewarm_live_edge("abcdef1234567890")
+
+    assert fetched == [BASE], (
+        "one live media playlist, one fetch: the rung is not fetched again when "
+        f"the master IS the rung; the prewarm fetched {fetched}"
+    )

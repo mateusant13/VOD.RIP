@@ -9367,3 +9367,44 @@ The strip's cold tiles still pay `playlist_serve path=fetched 484-891 ms` on
 first paint because a YouTube live master IS a media playlist (2 s TTL) and the
 keeper walks tiles at 2 per 5 s pass - that fetch is the price of a fresh live
 edge, and it is 5 parallel requests, not a queue.
+
+## §137 - the live prewarm fetched the master twice, and joined nobody
+
+`_prewarm_live_edge` fetched the master with `_http_get_bytes`, which reads
+neither the playlist cache nor the in-flight key, then fetched the SAME url
+again as the "rung" (`rung = master` whenever the body carries no
+`#EXT-X-STREAM-INF` - the YouTube live shape).
+
+Measured on a real live session, one player `GET /master.m3u8`:
+
+```
+upstream_playlist server_ms=672 status=200 fp=efbec512   <- the prewarm
+upstream_playlist server_ms=500 status=200 fp=efbec512   <- the player, same bytes
+```
+
+Two changes:
+
+1. **`rung == master` is not fetched twice** - a live media entry IS its own
+   rung; the second fetch was pure waste.
+2. **`hls.fetch_playlist_joining_inflight(session, url)`** - read the cache,
+   else join whoever is already fetching this URL on the same in-flight key,
+   else fetch. The prewarm now takes the key, so a click that lands mid-prewarm
+   JOINS instead of racing.
+
+After, same scenario (prewarm started in a thread, player's GET 50 ms later):
+
+```
+playlist_serve server_ms=250 path=join_hit     <- the player joined the prewarm
+playlist_serve server_ms=422 path=fetched      <- next reload, past the 2 s media TTL
+```
+
+REFUTED ALTERNATIVE, kept because it was the obvious move: route the prewarm
+through `proxy_playlist` instead of a new helper. Measured - `proxy_playlist`
+returns the REWRITTEN DVR, 654 KB of local-URL lines on a 6-hour broadcast, the
+prewarm took **10 172 ms**, and the body was still refused by the playlist
+cache's byte cap. Slower and still uncached. The prewarm wants the raw
+manifest, so the helper returns raw bytes and shares only the key.
+
+Tests: `test_the_live_media_entry_is_fetched_ONCE_by_the_prewarm` (watched RED
+against the restored duplicate fetch: `the prewarm fetched ['…index.m3u8',
+'…index.m3u8']`). 64 passed across the five preview suites.

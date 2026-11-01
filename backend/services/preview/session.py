@@ -7692,7 +7692,11 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
     Best-effort by construction: every failure is logged at debug and swallowed
     — an unreachable edge must never fail a create that already answered 200.
     """
-    from services.preview.hls import _http_get_bytes, proxy_segment
+    from services.preview.hls import (
+        _http_get_bytes,
+        fetch_playlist_joining_inflight,
+        proxy_segment,
+    )
 
     try:
         session = get_session(session_id)
@@ -7701,7 +7705,13 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
         master = session.master_url or ""
         text = session.master_text or ""
         if not text:
-            raw, _, _, _ = _http_get_bytes(session, master)
+            # NOT THROUGH `proxy_playlist` EITHER (measured 2026-11-01): the
+            # served body is the REWRITTEN DVR, which on a 6-hour YouTube live
+            # is 654 KB of local-URL lines - the prewarm then took 10 172 ms and
+            # the body was refused by the cache byte cap, i.e. slower AND still
+            # uncached. The prewarm only needs the raw manifest, and it must not
+            # be the slowest thing on the click path.
+            raw = fetch_playlist_joining_inflight(session, master)
             if not raw:
                 return
             text = raw.decode("utf-8", errors="replace")
@@ -7713,10 +7723,16 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
         rung = master
         if "#EXT-X-STREAM-INF" in text:
             rung = _pick_preview_variant(text, master, 0) or master
-        media, _, _, _ = _http_get_bytes(session, rung)
-        if not media or not media.lstrip().startswith(b"#EXTM3U"):
-            return
-        media_text = media.decode("utf-8", errors="replace")
+        if rung == master:
+            # A YouTube live entry IS its own media playlist: the master body is
+            # already the rung body, and fetching it a second time here was a
+            # third duplicate of the same ~9 KB playlist per create.
+            media_text = text
+        else:
+            media, _, _, _ = _http_get_bytes(session, rung)
+            if not media or not media.lstrip().startswith(b"#EXTM3U"):
+                return
+            media_text = media.decode("utf-8", errors="replace")
         if "#EXT-X-STREAM-INF" in media_text:
             return  # still a master (nested resolution) — nothing to warm
         inits, segments = _live_prewarm_targets(media_text, rung, edge_count)

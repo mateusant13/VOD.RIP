@@ -916,6 +916,41 @@ def _refresh_playlist_async(
         pass
 
 
+def fetch_playlist_joining_inflight(session, upstream_url: str, wait_sec: float = 3.0):
+    """READ the cache, else JOIN whoever is already fetching this URL, else fetch.
+
+    The live prewarm (`session._prewarm_live_edge`) fetched the master straight
+    through `_http_get_bytes`, around the playlist cache AND around the
+    in-flight key, so a click that landed while the prewarm was running made the
+    player pay a second cold fetch of the same body. Measured on a real live
+    session 2026-11-01: one player `GET /master.m3u8` produced TWO
+    `upstream_playlist` lines for the same fingerprint (672 ms then 500 ms, both
+    status=200).
+
+    Deliberately NOT `proxy_playlist`: that returns the REWRITTEN body, which on
+    a long YouTube DVR is 654 KB of local-URL lines and cost the prewarm
+    10 172 ms - slower than the duplicate it removed. This helper returns the
+    RAW upstream bytes, which is what the prewarm actually wants (it parses the
+    segment list), and it still shares the key so there is only one fetch.
+    """
+    cached = _playlist_cached(session, upstream_url)
+    if cached is not None:
+        return cached
+    key = _inflight_key(session, upstream_url)
+    event, is_leader = _inflight_begin(key)
+    if not is_leader:
+        event.wait(wait_sec)
+        cached = _playlist_cached(session, upstream_url)
+        if cached is not None:
+            return cached
+    try:
+        data, _status = _fetch_and_rewrite_playlist_streaming(session, upstream_url)
+        return data
+    finally:
+        if is_leader:
+            _inflight_finished(key, event)
+
+
 def _live_stale_rung(session, upstream_url: str) -> Optional[bytes]:
     """Serve a slightly-old live playlist instantly, refreshing behind it.
 
