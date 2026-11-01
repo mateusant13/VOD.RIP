@@ -4171,6 +4171,110 @@ def _youtube_ladder_size(info: dict) -> int:
 # worth the click, and falling back to the mux is what happens today anyway.
 _ANON_HLS_LATE_WAIT_SEC = 1.2
 
+# EARLY ACCEPT. The anonymous InnerTube probe and the yt-dlp chain are the same
+# question asked of two different doors, and they used to run one after the
+# other: a 2.0 s solo window for the probe, then the chain from scratch.
+# Measured on this box 2026-11-01 (cold, never-previewed video): probe alone
+# 2 688 ms and USABLE, chain 5 125-9 172 ms, and the same click against the live
+# API took 6 921 / 10 906 ms to resolve - with a 32 953 / 39 563 ms sample when
+# YouTube decided to grind. The client blocks on the resolve before it attaches
+# the player (src/App.tsx:2219), so all of it is the click.
+#
+# So the chain starts at `_ANON_PROBE_HEAD_START_SEC` ALONGSIDE the probe, and
+# this is how long the click is willing to wait for whichever answer can play
+# first. Past it, the chain is taken as before - the budget never fails a
+# resolve, it only stops one from being spent on the slower door.
+_ANON_PROBE_EARLY_ACCEPT_SEC = 2.8
+# The chain gets its own workers: it is the long leg (seconds), and sharing the
+# anonymous probe's pool would let two cold clicks queue the probe behind it.
+_PREVIEW_CHAIN_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="preview-chain"
+)
+
+
+def _anon_answer_is_playable(info: Optional[dict]) -> bool:
+    """True when the anonymous answer is not DASH-only and its URL SERVES.
+
+    The one-byte range read is the same evidence gate §117 gave the
+    progressive-first path (measured 47 ms): it decides "googlevideo answers
+    403 for this URL" with a proof instead of a guess, and a network blip
+    counts as serving so doubt never turns into "this preview cannot work".
+    """
+    if not info or _youtube_info_is_dash_only_progressive(info):
+        return False
+    url = ""
+    for fmt in info.get("formats") or []:
+        if fmt.get("url") and int(fmt.get("height") or 0) > 0:
+            url = fmt["url"]
+            break
+    if not url:
+        return False
+    try:
+        from services.youtube_innertube import anon_answer_serves_bytes
+
+        return bool(
+            anon_answer_serves_bytes(
+                {"formats": [{"url": url, "acodec": "mp4a", "vcodec": "avc1"}]}
+            )
+        )
+    except Exception:  # noqa: BLE001 - unproven counts as serving
+        return True
+
+
+def _first_playable_answer(
+    chain_fut,
+    anon_fut,
+    deadline: float,
+    vid: Optional[str],
+    anon_declined: Optional[dict] = None,
+):
+    """Return whichever of the two answers can play first, chain last.
+
+    Returns the chain's dict, or the anonymous dict when it lands and serves
+    inside ``deadline``. Raises only the chain's own exception - which is what
+    the caller's failure handling (negative cache, warm kickoff) expects.
+
+    ``anon_declined`` is an anonymous answer the ladder rule already set aside
+    (cookies imported, a single rung): it may NOT win early - that would spend
+    the chain's ladder for nothing - but it is what the budget falls back to.
+    """
+    while True:
+        if chain_fut.done():
+            return chain_fut.result()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if anon_declined is None and anon_fut is not None and anon_fut.done():
+            try:
+                late = anon_fut.result()
+            except Exception:  # noqa: BLE001 - a failed probe is just a miss
+                late = None
+            if late is not None and _anon_answer_is_playable(late):
+                logger.info(
+                    "preview resolve: anonymous answer accepted while the chain "
+                    "was still running vid=%s",
+                    (vid or "")[:40],
+                )
+                return late
+        time.sleep(min(0.025, remaining))
+    # The budget is spent and the chain has not answered: an anonymous answer
+    # that PLAYS now beats a ladder that may never land. The ladder is one
+    # POST /quality away, and a preview's job is the first frame.
+    if anon_declined is not None and _anon_answer_is_playable(anon_declined):
+        return anon_declined
+    if anon_fut is not None:
+        try:
+            late = anon_fut.result(timeout=0)
+        except Exception:  # noqa: BLE001
+            late = None
+        if late is not None and _anon_answer_is_playable(late):
+            logger.info(
+                "preview resolve: chain outran the budget, anonymous answer "
+                "taken vid=%s", (vid or "")[:40],
+            )
+            return late
+    return chain_fut.result()
+
 
 def _prefer_anon_hls_over_the_mux(
     info: dict,
@@ -4249,6 +4353,8 @@ def _extract_youtube_preview_info(
     from services.yt_gate import youtube_gate_active
 
     _gate_armed = youtube_gate_active()
+    _resolve_started = time.monotonic()
+    anon_declined: Optional[dict] = None
     if vid and not warm_light:
         # Staggered hedge: the anonymous probe gets a short solo window (its
         # healthy path lands in <1s — common case starts no chain and burns no
@@ -4288,11 +4394,17 @@ def _extract_youtube_preview_info(
             # variant_heights=[360]. So accept a single-rung anonymous answer
             # only when there are no cookies to lose.
             if _youtube_has_cookies() and _youtube_ladder_size(anon_info) < 2:
+                # Declined for the ladder, but KEPT: if the chain has not
+                # answered inside `_ANON_PROBE_EARLY_ACCEPT_SEC`, an answer that
+                # plays beats a ladder that has not arrived (measured 2026-11-01:
+                # this same chain ground for 32 953 / 39 563 ms on a cold click
+                # while the anonymous answer had been ready for seconds).
                 logger.debug(
                     "anonymous 360p gave a single rung for %s - cookies are "
-                    "present, continuing to the auth chain for the full ladder",
+                    "present, waiting for the auth chain's full ladder",
                     vid,
                 )
+                anon_declined = anon_info
             else:
                 return anon_info
         if anon_fut is None:
@@ -4334,8 +4446,34 @@ def _extract_youtube_preview_info(
     opts = youtube_preview_ytdl_opts(full_url, cookies_file=cookies)
     if warm_light:
         opts["_warm_light"] = True
+    # Race the chain against the anonymous probe when both are in flight; the
+    # first answer that can PLAY wins (`_first_playable_answer`). The bulk warm
+    # keeps the plain synchronous call: it has no user waiting and must not
+    # start a chain the fast pass was designed to skip.
+    _chain_fut = None
+    if anon_fut is not None and not warm_light:
+        _chain_fut = _PREVIEW_CHAIN_EXECUTOR.submit(
+            cached_extract_info, full_url, dict(opts)
+        )
     try:
-        info = cached_extract_info(full_url, opts)
+        if _chain_fut is not None:
+            info = _first_playable_answer(
+                _chain_fut,
+                anon_fut,
+                _resolve_started + _ANON_PROBE_EARLY_ACCEPT_SEC,
+                vid,
+                anon_declined,
+            )
+            if anon_declined is not None and info is anon_declined:
+                logger.info(
+                    "preview resolve: anonymous single-rung answer taken inside "
+                    "the %.1fs budget vid=%s (the full ladder stays one "
+                    "POST /quality away)",
+                    _ANON_PROBE_EARLY_ACCEPT_SEC,
+                    (vid or "")[:40],
+                )
+        else:
+            info = cached_extract_info(full_url, opts)
     except Exception:
         if anon_fut is not None:
             try:
