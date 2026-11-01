@@ -465,10 +465,19 @@ def _youtube_info_is_live(info: dict) -> bool:
 # trips a different channel's TTL). This memo is the layer where the duplication
 # is visible: same handle, same window, one extract - shared by everyone.
 #
-# A live URL carries a token that lives for hours, so a 45 s window cannot serve
-# a stale-enough-to-fail manifest; the window is deliberately BELOW the 60 s
-# status TTL so a status cycle still always sees a fresh answer.
-_YT_LIVE_MEMO_TTL_SEC = 45.0
+# A live URL carries a token that lives for hours, so the window cannot serve a
+# stale-enough-to-fail manifest. It used to be 45 s, deliberately BELOW the
+# status TTL, so every status cycle re-resolved from scratch. That made the
+# strip's own poll the slow case: measured 2026-11-01, a cold resolve is
+# 4 902-6 137 ms (page 1 104-1 672 ms + InnerTube 3 407-4 645 ms) against a
+# 60 s status TTL (`routers/live.py:_LIVE_STATUS_TTL_SEC`), so with 45 s < 60 s
+# every TTL trip missed the memo and paid the full cold extract — and the
+# status refresh only WAITS 1 s for it (`_LIVE_REFRESH_WAIT_SEC`), so the trip
+# served the previous payload and a live tile had no URL to paint for a whole
+# cycle. At 75 s (status TTL + 15 s of jitter headroom) the trip is a memo hit:
+# 0.3-7 ms measured, inside the 1 s wait, so the tile paints. Detection lag is
+# bounded by the same 60 s status cycle either way.
+_YT_LIVE_MEMO_TTL_SEC = 75.0
 _YT_LIVE_MEMO_MAX = 64
 _yt_live_memo: dict[str, tuple[float, dict]] = {}
 _yt_live_memo_lock = threading.Lock()
@@ -513,14 +522,38 @@ def _yt_live_memo_put(key: str, payload: Optional[dict]) -> None:
                 _yt_live_memo.pop(oldest, None)
 
 
+# The last videoId a handle resolved AS LIVE, process lifetime. It is the one
+# thing the page scrape is asked for, and the scrape is 1 104-1 672 ms of a
+# 4.9-6.1 s resolve, so a warm handle probes the remembered id first and skips
+# the page fetch entirely when the answer is still live (measured 2026-11-01:
+# a cold resolve that pays it 5 750 ms, the same handle answered off the
+# remembered vid 302-940 ms). A changed broadcast is NOT trusted to this: an id
+# that no longer answers live falls through to the scrape exactly as before.
+_YT_LIVE_LAST_VID: dict[str, str] = {}
+
+
+def _yt_live_last_vid(key: str) -> Optional[str]:
+    return _YT_LIVE_LAST_VID.get(key)
+
+
+def _yt_live_set_last_vid(key: str, vid: str) -> None:
+    if not key or not vid:
+        return
+    with _yt_live_memo_lock:
+        _YT_LIVE_LAST_VID[key] = vid
+        while len(_YT_LIVE_LAST_VID) > _YT_LIVE_MEMO_MAX:
+            _YT_LIVE_LAST_VID.pop(next(iter(_YT_LIVE_LAST_VID)), None)
+
+
 def clear_youtube_live_memo() -> None:
     """Drop the memo (tests, and after a cookie/auth change)."""
     with _yt_live_memo_lock:
         _yt_live_memo.clear()
+        _YT_LIVE_LAST_VID.clear()
 
 
 def youtube_live_info(handle: str) -> Optional[dict]:
-    """Memoised front door: one extract per handle per 45 s."""
+    """Memoised front door: one extract per handle per 75 s."""
     key = _yt_live_memo_key(handle)
     cached = _yt_live_memo_get(key)
     if cached is not None:
@@ -609,6 +642,63 @@ def _live_preview_renditions(
     return low, (audio[0] if audio else None)
 
 
+def _yt_live_probe(vid: str) -> Optional[dict]:
+    """Ask InnerTube about the VIDEO, on the narrow live path.
+
+    Not the channel URL: InnerTube answers None for anything that is not a
+    video. `live_fast` tries one live client, then the three that actually
+    answer a broadcast, and only then the full chain — see
+    `youtube_innertube._LIVE_FAST_CLIENTS` for the per-client measurement.
+    """
+    try:
+        from services.youtube_innertube import innertube_extract_info
+
+        return innertube_extract_info(
+            f"https://www.youtube.com/watch?v={vid}", timeout=20.0, live_fast=True
+        )
+    except Exception as exc:  # noqa: BLE001 — an extract miss is not a failure
+        logger.debug("youtube_live_info: innertube failed for %s: %s", vid, exc)
+        return None
+
+
+def _yt_live_payload(info: dict, vid: str, handle: str) -> Optional[dict]:
+    """Payload for a confirmed-live extract, None when it lists no HLS rung.
+
+    Best m3u8 at <=720p, ORDER-INDEPENDENT: the loop this replaces latched on
+    the FIRST rendition whenever the list began with a low rung (`best is None`
+    on entry one, and nothing above 720 could ever replace it), so the archive
+    download took whatever the extract happened to list first — the same stream
+    gave 144p or 1080p depending on list order.
+    """
+    formats = (info or {}).get("formats") or []
+    candidates = [
+        f for f in formats
+        if f.get("protocol") in ("m3u8", "m3u8_native")
+    ]
+    graded = [f for f in candidates if int(f.get("height") or 0) > 0]
+    capped = [f for f in graded if int(f.get("height") or 0) <= 720]
+    best = max(
+        capped or graded or candidates,
+        key=lambda f: int(f.get("height") or 0),
+        default=None,
+    )
+    if not best:
+        return None
+    low, audio_fmt = _live_preview_renditions(formats)
+    payload = {
+        "url": best["url"],
+        "headers": dict(info.get("http_headers") or {}),
+        "title": info.get("title") or handle,
+        "viewers": info.get("viewer_count") or 0,
+        "platform": "YouTube",
+        # Real videoId — the archive watchdog stores it as video_id so archive
+        # rows link to the actual video instead of a synthetic id.
+        "videoId": vid,
+    }
+    _attach_preview_renditions(payload, low, audio_fmt)
+    return payload
+
+
 def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     """Return live-stream metadata dict or None if offline/unavailable.
 
@@ -625,6 +715,24 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
         if handle.startswith("UC")
         else f"https://www.youtube.com/@{handle.lstrip('@')}/live"
     )
+    # WARM LEG: the page fetch exists only to DISCOVER the videoId, and it is
+    # 1 104-1 672 ms of a 4.9-6.1 s resolve. A handle that resolved live before
+    # therefore probes its remembered id first and skips the scrape entirely
+    # when that id still answers live. MEASURED 2026-11-01, same probe, same
+    # handle: cold (scrape + InnerTube) 5 750 ms vs remembered-vid 302-940 ms.
+    # A finished broadcast is not trusted to the memory: an id that no longer
+    # answers live falls through to the scrape below and costs the same as
+    # before, plus one bounded probe.
+    key = _yt_live_memo_key(handle)
+    remembered = _yt_live_last_vid(key)
+    if remembered:
+        info = _yt_live_probe(remembered)
+        if info and _youtube_info_is_live(info):
+            payload = _yt_live_payload(info, remembered, handle)
+            if payload:
+                live_upcoming_backoff.note_started(remembered)
+                return payload
+
     # Fetch the /live redirect page to get the actual videoId
     try:
         resp = requests.get(
@@ -675,43 +783,15 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     #   lofigirl page 1 287 ms + innertube 2 272 ms -> is_live True, hls 7 rungs 144-1080
     # A wrong scraped id is not a hazard here: a finished VOD answers
     # `is_live` False and falls through to yt-dlp exactly as before.
-    try:
-        from services.youtube_innertube import innertube_extract_info
-
-        info = innertube_extract_info(
-            f"https://www.youtube.com/watch?v={vid}", timeout=20.0
-        )
-    except Exception as exc:
-        logger.debug("youtube_live_info(%r) innertube failed: %s", handle, exc)
-        info = None
+    # The scraped id is usually the one the hint above already asked about:
+    # never pay for the same player request twice.
+    info = None if vid == remembered else _yt_live_probe(vid)
     if info and _youtube_info_is_live(info):
         # The stream is actually up: drop any backoff this id was carrying.
         live_upcoming_backoff.note_started(vid)
-        candidates = [
-            f for f in (info.get("formats") or [])
-            if f.get("protocol") in ("m3u8", "m3u8_native")
-        ]
-        best = None
-        for f in candidates:
-            h = int(f.get("height") or 0)
-            if best is None or (h <= 720 and h > int(best.get("height") or 0)):
-                best = f
-        if not best:
-            best = next((f for f in candidates), None)
-        if best:
-            low, audio_fmt = _live_preview_renditions(info.get("formats") or [])
-            payload = {
-                "url": best["url"],
-                "headers": dict(info.get("http_headers") or {}),
-                "title": info.get("title") or handle,
-                "viewers": info.get("viewer_count") or 0,
-                "platform": "YouTube",
-                # Real videoId from the /live redirect page — the archive
-                # watchdog stores it as video_id so archive rows link to the
-                # actual video instead of a synthetic id.
-                "videoId": vid,
-            }
-            _attach_preview_renditions(payload, low, audio_fmt)
+        payload = _yt_live_payload(info, vid, handle)
+        if payload:
+            _yt_live_set_last_vid(key, vid)
             return payload
 
     # A live that has not started must not be re-probed on the badge cadence.
@@ -833,36 +913,10 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
         # exactly, and callers branch on "reason".
         return {"reason": "Stream is not live"}
 
-    formats = info.get("formats") or []
-    # Best m3u8 at ≤720p — ORDER-INDEPENDENT. The old loop latched on the FIRST
-    # rendition whenever the list began with a low rung (`best is None` on entry
-    # one, and nothing above 720 could ever replace it), so the archive download
-    # took whatever yt-dlp happened to list first: the same stream gave 144p or
-    # 1080p depending on list order.
-    candidates = [
-        f for f in formats
-        if f.get("protocol") in ("m3u8", "m3u8_native")
-    ]
-    graded = [f for f in candidates if int(f.get("height") or 0) > 0]
-    capped = [f for f in graded if int(f.get("height") or 0) <= 720]
-    best = max(
-        capped or graded or candidates,
-        key=lambda f: int(f.get("height") or 0),
-        default=None,
-    )
-    if not best:
+    payload = _yt_live_payload(info, vid, handle)
+    if not payload:
         return {"reason": "No suitable HLS format found"}
-
-    low, audio_fmt = _live_preview_renditions(formats)
-    payload = {
-        "url": best["url"],
-        "headers": dict(info.get("http_headers") or {}),
-        "title": info.get("title") or handle,
-        "viewers": info.get("viewer_count") or 0,
-        "platform": "YouTube",
-        "videoId": vid,
-    }
-    _attach_preview_renditions(payload, low, audio_fmt)
+    _yt_live_set_last_vid(key, vid)
     return payload
 
 

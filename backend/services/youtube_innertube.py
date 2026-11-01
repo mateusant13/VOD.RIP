@@ -43,6 +43,14 @@ _PREVIEW_INNERTUBE_RACE_SEC = 2.0
 # lands inside this wall bound and moves on. Measured 2026-10-19 — an unbounded
 # backfill put ~2.7 s inside a 4.6 s cold click while the race itself took 250 ms.
 _PREVIEW_CREATED_AT_WALL_SEC = 1.0
+# The clients a LIVE probe races (2026-11-01). A live badge/preview needs ONE
+# live answer, not the full itag table, and the table is what costs the seconds:
+# measured on @gaules (live, vid Pu7xsoh-K6k) the 9-profile race spent 1 788 ms
+# while ANDROID alone answered live in 249-298 ms with 6 HLS rungs
+# (144..1080). Racing these three answered live in 289-380 ms warm / 1 612 ms
+# on the first shot of a process. A miss falls through to the normal chain, so
+# narrowing the table here can never deny an answer the full table can give.
+_LIVE_FAST_CLIENTS: tuple[str, ...] = ("ANDROID", "ANDROID_VR", "VISIONOS")
 
 if TYPE_CHECKING:
     from services.youtube_session import YouTubeSession
@@ -1819,6 +1827,7 @@ def innertube_extract_info(
     *,
     allow_session_refresh: bool = True,
     preview_fast: bool = False,
+    live_fast: bool = False,
     source: str = "auto",
 ) -> Optional[dict[str, Any]]:
     """Resolve YouTube metadata + streams via merged InnerTube clients.
@@ -1853,6 +1862,36 @@ def innertube_extract_info(
 
     if not video_id:
         return None
+
+    if live_fast:
+        # ONE client first, then the narrow race, then the full chain.
+        # Measured on the same live video: ANDROID alone answered live in
+        # 249-298 ms (4/4), the 3-client race in 289-380 ms warm but 1 612 ms
+        # on a process's first shot, the 9-client race in 1 788 ms. A live
+        # badge only needs one live answer, so pay for one client and escalate
+        # only on a miss — the fall-through means narrowing can never deny an
+        # answer the full table can give.
+        head = _PROFILE_BY_NAME.get(_LIVE_FAST_CLIENTS[0])
+        if head is not None:
+            info = _resolve_profile(
+                video_id, head, session, _READ_TIMEOUT_PLAYER_SEC, source
+            )
+            if info:
+                from services.youtube_diag import log_extract_ok
+
+                log_extract_ok(video_id, "innertube_live_head", info, session)
+                return info
+        profiles = tuple(
+            _PROFILE_BY_NAME[n] for n in _LIVE_FAST_CLIENTS if n in _PROFILE_BY_NAME
+        )
+        info = _race_profiles(
+            profiles, video_id, session, _READ_TIMEOUT_PLAYER_SEC, _RACE_TIMEOUT_SEC, source
+        )
+        if info:
+            from services.youtube_diag import log_extract_ok
+
+            log_extract_ok(video_id, "innertube_live_fast", info, session)
+            return info
 
     if preview_fast:
         read_timeout = _PREVIEW_INNERTUBE_READ_SEC
