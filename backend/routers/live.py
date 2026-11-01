@@ -43,6 +43,11 @@ class LiveStatus(BaseModel):
     preview_url: str = ""
     preview_height: int = 0
     audio_url: str = ""
+    # Why a NOT-live answer is not "offline": a price on being refused (Kick
+    # Cloudflare gate). Both fields default to empty/zero, so every existing
+    # is_live=false consumer keeps working untouched.
+    reason_code: str = ""
+    retry_after_sec: int = 0
 
 
 class LiveDownloadRequest(BaseModel):
@@ -260,6 +265,8 @@ def check_live_status(
             is_live=False,
             platform=label,
             reason=reason or "Stream offline or unavailable",
+            reason_code=info.get("reason_code", "") or "",
+            retry_after_sec=int(info.get("retry_after_sec") or 0),
         )
 
     return LiveStatus(
@@ -560,7 +567,25 @@ def _fetch_channel_live_payload(
             "preview_height": int(yt_info.get("preview_height") or 0),
             "audio_url": yt_info.get("audio_url", "") or "",
         })
-    return {"live": live, "channel_id": str(channel.get("id") or "")}
+    # A platform that answered "refused" (see kick_live_info) is not live, so
+    # it must not become a tile — but dropping the reason entirely is what made
+    # the strip render a Cloudflare block as an offline channel. Carry it beside
+    # `live`; the frontend renders `blocked` and ignores the field when absent.
+    blocked: list[dict] = []
+    for plat, info in infos.items():
+        if info.get("url") or not info.get("reason_code"):
+            continue
+        blocked.append({
+            "platform": _PLATFORM_LABEL.get(plat, plat.capitalize()),
+            "reason": info.get("reason", ""),
+            "reason_code": info.get("reason_code", ""),
+            "retry_after_sec": int(info.get("retry_after_sec") or 0),
+        })
+
+    payload = {"live": live, "channel_id": str(channel.get("id") or "")}
+    if blocked:
+        payload["blocked"] = blocked
+    return payload
 
 
 def _fetch_or_cached_channel_live_payload(

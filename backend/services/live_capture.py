@@ -14,7 +14,12 @@ from urllib.parse import urlencode
 
 import requests
 
-from services.kick_api_service import get_channel_api as _get_kick_channel
+from services import kick_gate
+from services.kick_api_service import (
+    KickGateError as _KickGateError,
+    KickRateLimitError as _KickRateLimitError,
+    get_channel_api as _get_kick_channel,
+)
 from services.os_services import _NO_WINDOW, _kill_pid, register_child_pid, unregister_child_pid
 from services.http_fingerprint import twitch_http_headers
 from services.youtube_fingerprint import youtube_http_headers
@@ -33,16 +38,50 @@ _YT_LIVE_PAGE_RE = re.compile(
 # ---------------------------------------------------------------------------
 
 
-def kick_live_info(slug: str) -> Optional[dict]:
-    """Return live-stream metadata dict or None if channel is offline.
+# Machine-readable cause for a Kick answer the gate refused. The strip renders
+# reason_code-bearing payloads as BLOCKED instead of offline; keep the string
+# stable (frontend + any operator tooling key off it).
+KICK_BLOCKED_REASON_CODE = "kick_blocked"
 
-    The returned dict uses keys: url, headers, title, viewers, platform.
+
+def _kick_blocked_cooldown_sec(exc: BaseException) -> Optional[int]:
+    """Cooldown seconds when *exc* is kick_gate refusing to answer, else None.
+
+    A gate rejection is NOT "offline": swallowing it into None is what made a
+    Cloudflare block render as an offline channel for the whole cooldown. The
+    deadline belongs to kick_gate — read it, never invent one here.
+    """
+    if not isinstance(exc, (_KickGateError, _KickRateLimitError)) and not kick_gate.kick_gate_active():
+        return None
+    return max(0, int(round(kick_gate.gate_remaining_sec())))
+
+
+def kick_live_info(slug: str) -> Optional[dict]:
+    """Live-stream metadata dict, a blocked payload, or None if offline.
+
+    Keys of a live dict: url, headers, title, viewers, platform.
+    A gate-refused probe returns ``{url: "", reason, reason_code,
+    retry_after_sec, platform}`` — still not live, but distinguishable from a
+    genuinely offline channel.
     """
     try:
         ch = _get_kick_channel(f"https://kick.com/{slug}")
     except Exception as exc:
-        logger.debug("kick_live_info(%r) failed: %s", slug, exc)
-        return None
+        cooldown = _kick_blocked_cooldown_sec(exc)
+        if cooldown is None:
+            logger.debug("kick_live_info(%r) failed: %s", slug, exc)
+            return None
+        logger.debug("kick_live_info(%r) blocked by kick_gate: %s (%ss left)", slug, exc, cooldown)
+        return {
+            "url": "",
+            "headers": {},
+            "title": "",
+            "viewers": 0,
+            "platform": "Kick",
+            "reason_code": KICK_BLOCKED_REASON_CODE,
+            "retry_after_sec": cooldown,
+            "reason": f"Kick blocked by Cloudflare/rate-limit gate — retry in {cooldown}s",
+        }
 
     if not ch.is_live or not ch.playback_url:
         return None
