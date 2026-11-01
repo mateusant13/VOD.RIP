@@ -1837,10 +1837,17 @@ def innertube_extract_info(
     background work, and AUTO is the pool that is allowed to wait. Only
     background callers are ever paced, and only for a bounded moment.
     """
-    # Pace the extract as a whole, once, before the profile race starts. The
-    # per-POST metering happens in _player_request; this only supplies the
-    # wait, so the two cannot double-charge the same request.
-    _governor_pace(source, "innertube_extract")
+    # A LIVE probe is exempt (2026-11-01): the pace is what an AUTO pool that a
+    # 45-channel refresh wave has drained adds in front of a badge, and it was
+    # measured at 9 259.9 ms for a resolve whose own work is 0.3-1.6 s
+    # (backoff_s 5.65 reported mid-probe). One request per poll is not the load
+    # the budget exists to bound, and the per-POST admission in _player_request
+    # still counts it.
+    if not live_fast:
+        # Pace the extract as a whole, once, before the profile race starts. The
+        # per-POST metering happens in _player_request; this only supplies the
+        # wait, so the two cannot double-charge the same request.
+        _governor_pace(source, "innertube_extract")
     video_id = extract_video_id(url)
     if session is None:
         from services.youtube_session import youtube_session_from_settings

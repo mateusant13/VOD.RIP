@@ -466,17 +466,22 @@ def _youtube_info_is_live(info: dict) -> bool:
 # is visible: same handle, same window, one extract - shared by everyone.
 #
 # A live URL carries a token that lives for hours, so the window cannot serve a
-# stale-enough-to-fail manifest. It used to be 45 s, deliberately BELOW the
-# status TTL, so every status cycle re-resolved from scratch. That made the
-# strip's own poll the slow case: measured 2026-11-01, a cold resolve is
-# 4 902-6 137 ms (page 1 104-1 672 ms + InnerTube 3 407-4 645 ms) against a
-# 60 s status TTL (`routers/live.py:_LIVE_STATUS_TTL_SEC`), so with 45 s < 60 s
-# every TTL trip missed the memo and paid the full cold extract — and the
-# status refresh only WAITS 1 s for it (`_LIVE_REFRESH_WAIT_SEC`), so the trip
-# served the previous payload and a live tile had no URL to paint for a whole
-# cycle. At 75 s (status TTL + 15 s of jitter headroom) the trip is a memo hit:
-# 0.3-7 ms measured, inside the 1 s wait, so the tile paints. Detection lag is
-# bounded by the same 60 s status cycle either way.
+# stale-enough-to-fail manifest.
+#
+# THIS REVERSES THE OLD INVARIANT. It used to be 45 s, deliberately BELOW the
+# 60 s status TTL "so a status cycle always sees a fresh answer", and that is
+# exactly what made the strip's own poll the slow case: measured 2026-11-01, at
+# 45 s < 60 s every status-TTL trip missed the memo and paid the full cold
+# resolve (3 390.0 ms; a cold extract is 3 031-6 137 ms) while the status
+# refresh only WAITS 1 s for it (`routers/live.py:_LIVE_REFRESH_WAIT_SEC`), so
+# the trip served the PREVIOUS payload and a live tile had no URL to paint for
+# a whole cycle. What replaces "always fresh": fresh enough for what the URL is
+# used for (hours of token life) and cheap enough to land inside the 1 s wait —
+# at 75 s (status TTL + jitter headroom) the same trip is a memo hit, measured
+# 0.0 ms. The cost is paid in DETECTION LAG, not in wrong URLs: a stream that
+# ENDS keeps a live badge and a dead-but-parseable manifest for up to 75 s, and
+# a stream that starts is seen on the status cycle after the handle is
+# re-extracted (<= 75 s), where both were ~60 s before.
 _YT_LIVE_MEMO_TTL_SEC = 75.0
 _YT_LIVE_MEMO_MAX = 64
 _yt_live_memo: dict[str, tuple[float, dict]] = {}
@@ -546,7 +551,11 @@ def _yt_live_set_last_vid(key: str, vid: str) -> None:
 
 
 def clear_youtube_live_memo() -> None:
-    """Drop the memo (tests, and after a cookie/auth change)."""
+    """Drop the memo AND the remembered-vid hint (tests, cookie/auth change).
+
+    It is not just a cache flush: the hint is what makes a warm resolve skip the
+    page fetch, so calling this resets the handle to a cold resolve.
+    """
     with _yt_live_memo_lock:
         _yt_live_memo.clear()
         _YT_LIVE_LAST_VID.clear()
