@@ -44,6 +44,30 @@ def test_progressive_variants_skip_video_only():
     assert prog[0]["format_id"] == "progressive-18"
 
 
+def test_progressive_variants_skip_a_playlist_with_no_protocol():
+    """The auth extract's HLS formats carry NO `protocol` and no useful `ext`.
+
+    Measured 2026-10-31 on the owner's instance: one of them entered the
+    progressive pool, the session reported kind=progressive, and its
+    playback_url served `application/vnd.apple.mpegurl` (2 896 bytes) into a
+    <video> - 1 KB twice, then no frame ever (card arm 10 988 ms / NO MEDIA).
+    The body, not the label, is what the player receives.
+    """
+    info = {
+        "formats": [
+            {
+                "url": "https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1/a/playlist/index.m3u8",
+                "height": 720,
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+            },
+            {"url": "https://x/mux.mp4", "height": 720, "vcodec": "avc1", "acodec": "mp4a", "format_id": "18"},
+        ],
+    }
+    prog = _deduped_progressive_variants(info)
+    assert [f.get("format_id") for f in prog] == ["18"]
+
+
 def test_innertube_info_keeps_video_only_for_multi_height_preview():
     from services.youtube_innertube import _info_from_player_data
 
