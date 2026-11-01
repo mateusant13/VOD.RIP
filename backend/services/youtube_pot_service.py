@@ -66,9 +66,18 @@ _POT_GET_TIMEOUT_S = 5.0
 _POT_TOKEN_KEYS = ("poToken", "po_token", "pot")
 
 # Module-level state — guarded by ``_state_lock``.
-_state_lock = threading.Lock()
+_state_lock = threading.RLock()  # ensure_* nests reap -> same lock
 _warm_thread: Optional[threading.Thread] = None
 _last_ready: bool = False
+# Consecutive ``/get_pot`` failures. A bgutil server that has minted a few
+# hundred tokens can wedge in a way that /ping still answers but every mint
+# hangs; the process is then a zombie that owns the port and can never be
+# replaced (spawn fails on EADDRINUSE). Measured 2026-11-01: the server started
+# at 04:06 was hung by 04:26 and every YouTube DASH-only preview after that ran
+# the anonymous 360p + window-HLS mux path (25 s to first segment) instead of a
+# signed progressive URL.
+_token_fail_streak: int = 0
+_TOKEN_FAIL_STREAK_LIMIT: int = 3
 
 
 # ===================================================================
@@ -265,11 +274,14 @@ def fetch_video_po_token(
     url = base.rstrip("/") + _POT_GET_PATH
     data = _http_post_json(url, {"content_binding": vid}, timeout=timeout)
     if not data:
+        _note_token_failure(vid)
         return None
     for key in _POT_TOKEN_KEYS:
         value = data.get(key)
         if isinstance(value, str) and value.strip():
+            _note_token_success()
             return value.strip()
+    _note_token_failure(vid)
     return None
 
 
@@ -341,6 +353,89 @@ def _bootstrap_pot_server_bundle() -> bool:
         logger.debug("POT bootstrap build failed: %s", exc)
         return False
     return _pot_main_js() is not None
+
+
+def _pot_server_pids(port: int = POT_DEFAULT_PORT) -> list[int]:
+    """PIDs of bgutil servers launched for *port* (the ones THIS module spawns).
+
+    Matched on the exact argv we pass (``build/main.js --port <port>``), so a
+    user's own bgutil instance on another port is never touched. Returns [] when
+    psutil is unavailable — the reaper is best-effort, never load-bearing.
+    """
+    try:
+        import psutil
+    except ImportError:  # pragma: no cover - psutil is a hard dep elsewhere
+        return []
+    needle = f"--port {port}"
+    pids: list[int] = []
+    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            name = (proc.info.get("name") or "").lower()
+            if "node" not in name:
+                continue
+            cmd = " ".join(proc.info.get("cmdline") or [])
+            if "build/main.js" in cmd and needle in cmd:
+                pids.append(int(proc.info["pid"]))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return pids
+
+
+def reap_pot_server(reason: str = "") -> int:
+    """Kill the bgutil servers this module owns. Returns how many were killed.
+
+    The port is a singleton: a wedged server keeps the port and the next spawn
+    dies on EADDRINUSE, so the ONLY way back to a working PO token is to kill
+    the wedged one. Never raises.
+    """
+    killed = 0
+    for pid in _pot_server_pids():
+        try:
+            import psutil
+
+            proc = psutil.Process(pid)
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except psutil.TimeoutExpired:
+                proc.kill()
+            killed += 1
+        except Exception as exc:  # noqa: BLE001 - a reap must never raise
+            logger.debug("POT reap pid=%s failed: %s", pid, exc)
+    if killed:
+        logger.info("POT server reaped (%d process(es)) %s", killed, reason)
+        global _last_ready
+        with _state_lock:
+            _last_ready = False
+    return killed
+
+
+def _note_token_failure(video_id: str) -> None:
+    """Count consecutive mint failures and replace a wedged server."""
+    global _token_fail_streak
+    with _state_lock:
+        _token_fail_streak += 1
+        streak = _token_fail_streak
+    if streak < _TOKEN_FAIL_STREAK_LIMIT:
+        return
+    with _state_lock:
+        _token_fail_streak = 0
+
+    def _restart() -> None:
+        try:
+            reap_pot_server(reason=f"after {streak} mint failures (video={video_id})")
+            ensure_pot_server_started()
+        except Exception as exc:  # noqa: BLE001 - background recovery
+            logger.debug("POT restart failed: %s", exc)
+
+    threading.Thread(target=_restart, name="pot-restart", daemon=True).start()
+
+
+def _note_token_success() -> None:
+    global _token_fail_streak
+    if _token_fail_streak:
+        with _state_lock:
+            _token_fail_streak = 0
 
 
 def _spawn_pot_server() -> Optional[subprocess.Popen]:
@@ -437,6 +532,11 @@ def ensure_pot_server_started() -> bool:
         if not _pot_main_js():
             _bootstrap_pot_server_bundle()
 
+        # A listening-but-hung server is indistinguishable from a healthy one
+        # until /ping times out, and it OWNS the port: the spawn below would
+        # exit on EADDRINUSE and every future mint would hang. Reap first.
+        reap_pot_server(reason="ping failed before start")
+
         if _spawn_pot_server() is None:
             _last_ready = False
             return False
@@ -505,6 +605,7 @@ assert _POT_GET_TIMEOUT_S > 0
 assert callable(pot_service_ping)
 assert callable(fetch_video_po_token)
 assert callable(ensure_pot_server_started)
+assert callable(reap_pot_server)
 assert callable(schedule_pot_service_warm)
 assert callable(pot_service_is_ready)
 

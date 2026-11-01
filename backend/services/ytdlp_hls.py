@@ -3778,6 +3778,7 @@ def _download_muxed_dash_clip(
                 }
             )
         try:
+            _t_fetch = time.monotonic()
             v_ss = _fetch_googlevideo_window_local(
                 video_url,
                 start_sec,
@@ -3787,6 +3788,7 @@ def _download_muxed_dash_clip(
                 cancel_event,
                 prefix_cache=video_prefix_cache,
             )
+            _t_v = time.monotonic()
             a_ss = _fetch_googlevideo_window_local(
                 audio_url,
                 start_sec,
@@ -3795,6 +3797,17 @@ def _download_muxed_dash_clip(
                 a_local,
                 cancel_event,
                 prefix_cache=audio_prefix_cache,
+            )
+            _t_a = time.monotonic()
+            # The mux's own waterfall. `wait_mux -> mux_ready 8 242 ms` on the
+            # owner's card had no phase breakdown, so the whole number was
+            # unattributable: this splits fetch from ffmpeg, per stream.
+            logger.info(
+                "dash clip fetch video=%.0fms audio=%.0fms (%d+%d KB)",
+                (_t_v - _t_fetch) * 1000,
+                (_t_a - _t_v) * 1000,
+                os.path.getsize(v_local) // 1024 if os.path.exists(v_local) else 0,
+                os.path.getsize(a_local) // 1024 if os.path.exists(a_local) else 0,
             )
             if _local_dash_slice_valid(v_local) and _local_dash_slice_valid(
                 a_local, audio=True
@@ -3844,6 +3857,7 @@ def _download_muxed_dash_clip(
             ]
         else:
             p1 += ["-c", "copy", muxed_path]
+        _t_p1 = time.monotonic()
         _run_ffmpeg(
             p1,
             cancel_event=cancel_event,
@@ -3851,6 +3865,7 @@ def _download_muxed_dash_clip(
             register_abort=register_abort,
             phase="Muxing",
         )
+        _t_p2 = time.monotonic()
         # pass 2: trim the clean mux to the requested crop
         cmd += probe + ["-ss", str(start_sec), "-i", muxed_path]
         cmd += ["-t", str(duration), "-map", "0:v:0", "-map", "0:a:0"]
@@ -3869,6 +3884,12 @@ def _download_muxed_dash_clip(
             cmd += ["-movflags", "+faststart", output_path]
         else:
             cmd.append(output_path)
+        logger.info(
+            "dash clip ffmpeg mux=%.0fms trim=%.0fms window=%.1fs",
+            (_t_p2 - _t_a) * 1000,
+            (time.monotonic() - _t_p2) * 1000,
+            duration,
+        )
     else:
         cmd += probe + inp_hdr + ["-ss", str(v_ss), "-i", v_input]
         cmd += probe + inp_hdr + ["-ss", str(a_ss), "-i", a_input]
