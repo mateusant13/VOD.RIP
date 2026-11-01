@@ -3,7 +3,7 @@
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
   "section": 142,
-  "commit": "0c59c4ee",
+  "commit": "0e602960",
   "verdict": "§142. The popup painted its error overlay ON TOP of a playing video and never took it down (measured: 38 s of advancing clock under 'Live playback failed - try again', segments still 200). A timeupdate listener now clears it on PROOF of playback - not paused, readyState >= 2, clock moved >= 0.5 s - so a terminal error (which cannot coexist with an advancing clock) keeps its message while a recovered stream stops lying. The gate grew the arm that could have caught it: `live#1:hold` samples 20 s and fails on a frozen clock (> 5 s), a black element at the end, dead audio, or an overlay still painted; a teardown that recovers inside the window is reported as a note (1 per run, 830 ms black, the recreate path - still open, now visible). Verified: 79/79 popup tests, new test RED under the sticky-overlay MUTANT and GREEN restored, tsc clean, gate exit 0 with live#1:hold PLAYED THROUGH.",
   "claimed_at": "2026-11-01T14:20:00+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
