@@ -1581,11 +1581,23 @@ export async function awaitPlayerBox(
   const existing = getBox();
   if (existing) return existing;
   const started = now();
-  for (;;) {
-    await nextFrame();
-    const box = getBox();
-    if (box) return box;
-    if (now() - started >= timeoutMs) return null;
+  // The bound must be TIME, not frames. `requestAnimationFrame` does not run in
+  // a hidden or fully occluded document, so a frame-only loop never returns and
+  // the whole preview POST waits for a window the user cannot even see.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // ponytail: executor form — tsconfig lib predates ES2024 Promise.withResolvers
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+  });
+  try {
+    for (;;) {
+      await Promise.race([nextFrame(), deadline]);
+      const box = getBox();
+      if (box) return box;
+      if (now() - started >= timeoutMs) return null;
+    }
+  } finally {
+    clearTimeout(timer);
   }
 }
 

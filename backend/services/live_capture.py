@@ -542,15 +542,20 @@ def youtube_live_info(handle: str) -> Optional[dict]:
         return copy.deepcopy(payload) if payload is not None else None
 
 
-# Live extraction ORDER (2026-10-30, measured): the companion extension's
-# cookie jar is what makes YouTube answer at all. Same URL, same second —
-# without cookies yt-dlp dies at "Sign in to confirm you're not a bot"; with
-# ``%APPDATA%\VOD.RIP\bridge-cookies\youtube.txt`` it returns ``is_live`` True.
-# InnerTube does not carry that jar, so for LIVE it is no longer the primary
-# path: it answered LOGIN_REQUIRED while the cookie-authenticated extract
-# succeeded. yt-dlp also lists every per-itag rendition, which is what lets a
-# preview open small (see ``_live_preview_renditions``).
-_PREFER_YTDLP_FOR_LIVE = True
+# Live extraction ORDER. InnerTube first (token-free, answers a live video with
+# an HLS master in 2.3-3.5 s and never touches the yt-dlp gate), yt-dlp second.
+#
+# It used to be yt-dlp FIRST, on a measurement that still holds: the companion
+# extension's cookie jar is what makes YouTube answer at all — same URL, same
+# second, without cookies yt-dlp dies at "Sign in to confirm you're not a bot",
+# with ``%APPDATA%\VOD.RIP\bridge-cookies\youtube.txt`` it returns ``is_live``
+# True, and it also lists every per-itag rendition. But that ordering was bought
+# with the global priority gate, and a live-status burst of 45 channels queues
+# behind it: py-spy during the 2026-11-01 caedrel investigation showed
+# live-warm_0..5 and live-platform_0..2 all blocked in
+# ``ytdlp_guard.priority_lock.acquire`` while one preview extract held it. A
+# channel InnerTube can answer is therefore answered by InnerTube, and yt-dlp
+# stays what it always was — the fallback for what InnerTube will not serve.
 
 # A preview's first frame is a DECODE event, not a byte event. Measured on this
 # box 2026-10-30 (@gaules/live): the DVR manifest served 1080p60 and the popup
@@ -687,15 +692,37 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
         }
 
     # Primary: app InnerTube — survives bot walls that kill yt-dlp (its
-    # multi-client race + POT carries live HLS manifest in streamingData).
+    # multi-client race + POT carries the live HLS manifest in streamingData).
+    #
+    # IT MUST BE ASKED ABOUT THE VIDEO, NOT THE CHANNEL. Measured 2026-11-01:
+    # this leg was handed `watch_url`, which is `https://www.youtube.com/@h/live`
+    # — a channel page — and InnerTube answers None for anything that is not a
+    # video URL (870 ms to fail on the first handle, 3 ms on the next). So the
+    # "primary" leg had never once worked, and every probe fell through to
+    # yt-dlp, which is the single most contended lock in the process: py-spy on
+    # the live API during this investigation put live-warm_0..5 and
+    # live-platform_0..2 ALL blocked in `ytdlp_guard.priority_lock.acquire`
+    # while one preview extract held the gate. That is why
+    # /api/channels/live-status answered `stale: 45, live_tiles: 0` for four
+    # minutes straight — the strip had no live tile to paint, so a live tile
+    # (caedrel) could only ever report NO MEDIA.
+    #
+    # Asked about the SCRAPED id instead, the same channel answers live with an
+    # HLS master and 7 rungs in 2.3-3.5 s with no gate involvement at all:
+    #   SkyNews  page 1 241 ms + innertube 3 537 ms -> is_live True, hls 7 rungs 144-1080
+    #   lofigirl page 1 287 ms + innertube 2 272 ms -> is_live True, hls 7 rungs 144-1080
+    # A wrong scraped id is not a hazard here: a finished VOD answers
+    # `is_live` False and falls through to yt-dlp exactly as before.
     try:
         from services.youtube_innertube import innertube_extract_info
 
-        info = innertube_extract_info(watch_url, timeout=20.0)
+        info = innertube_extract_info(
+            f"https://www.youtube.com/watch?v={vid}", timeout=20.0
+        )
     except Exception as exc:
         logger.debug("youtube_live_info(%r) innertube failed: %s", handle, exc)
         info = None
-    if info and _youtube_info_is_live(info) and not _PREFER_YTDLP_FOR_LIVE:
+    if info and _youtube_info_is_live(info):
         # The stream is actually up: drop any backoff this id was carrying.
         live_upcoming_backoff.note_started(vid)
         candidates = [

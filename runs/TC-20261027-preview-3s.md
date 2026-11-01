@@ -8312,3 +8312,111 @@ Both mirrors **watched RED by mutation**, not asserted green only:
   `retry_does_not_escalate_on_the_playback_silence`.
 
 Commits: `be3e377f` (HLS tier), `29d8637b` (POT reaper + mux phases).
+
+## §117 — the two root causes behind "live tile NO MEDIA" and the 8 s mux (2026-11-01)
+
+### §117.1 The live resolver's InnerTube leg had never worked
+
+`_youtube_live_info_uncached` handed `innertube_extract_info()` the value `watch_url`,
+which for a handle is `https://www.youtube.com/@h/live` — a CHANNEL page. InnerTube
+answers `None` for anything that is not a video URL. Measured:
+
+```
+innertube_extract_info('https://www.youtube.com/@SkyNews/live')  -> None in 870 ms
+innertube_extract_info('https://www.youtube.com/@lofigirl/live') -> None in   3 ms
+```
+
+So every live probe fell through to yt-dlp, and `_PREFER_YTDLP_FOR_LIVE = True`
+discarded the answer even when InnerTube did work. yt-dlp is the most contended lock
+in the process. py-spy on the live API (`py-spy dump --pid 45480`) during the
+investigation:
+
+```
+Thread 42668 "archive-watchdog"    -> _fetch_or_cached_channel_live_payload (live.py:593)
+Thread 45816 "archive-scheduler"   -> ytdlp_guard.priority_lock.acquire (ytdlp_guard.py:129)
+Thread 45948 "yt-display-warm"     -> priority_lock.acquire (ytdlp_guard.py:129)
+live-warm_2..5                     -> _fetch_channel_live_payload (live.py:492)
+                                   -> _refresh_channel_live_cache (live.py:720)
+Thread 45700 "preview-pending_0"   active+gil inside yt_dlp __extract_info   <-- the holder
+```
+
+Eight live lanes queued behind one preview extract. Effect, measured with a 4-minute
+poll of `/api/channels/live-status`:
+
+```
+before:  stale=45 .. 39 over 196 s, live_tiles=0 for the whole window
+after :  stale=45 -> 0 in 40 s,     live=3 (evyh_gepiak, gaules, ironmouse)
+```
+
+Fix: ask InnerTube about `watch?v=<scraped id>`, accept a live+HLS answer, delete the
+dead flag. Measured on the patched code:
+
+```
+SkyNews   page 1 241 ms + innertube 3 537 ms -> is_live True, HLS master, 7 rungs 144-1080
+lofigirl  page 1 287 ms + innertube 2 272 ms -> is_live True, HLS master, 7 rungs 144-1080
+caedrel   (offline) 7 967 ms -> "The channel is not currently live"   [yt-dlp fallback, correct]
+```
+
+### §117.2 The DASH-only answer paid an 8 s local mux it did not need
+
+Measured before: `wait_mux 1831 -> mux_ready 8242 ms`. The same video has an HLS master
+one player request away. `_prefer_anon_hls_over_the_mux()` now waits up to 1 200 ms for
+that answer on a DASH-only resolve, and asks for one when the bulk-warm path skipped
+the head start.
+
+```
+dQw4w9WgXcQ, snapshot deleted, fresh process:
+  create 417 ms  kind=hls  mux_ready=False   (no mux, no ffmpeg)
+  master  MASTER (#EXT-X-STREAM-INF) @ +2 948 ms   (45-channel live burst running)
+  variant 38 segments              @ +3 668 ms
+  seg0    200  1 565 403 B fMP4 (`00 00 03 7c 6d 6f`) @ +4 177 ms
+
+same video, warm snapshot:
+  create 388 ms kind=hls  master @ +550 ms  variant(38) @ +1 900 ms  seg0 @ +2 055 ms
+```
+
+The resolve itself, measured on the cold path in-process:
+
+```
+_extract_youtube_preview_info('dQw4w9WgXcQ') -> 1 651 ms, hls_master=True, 17 formats (hls-2160..hls-144)
+```
+
+### §117.3 Frontend: two click-path waits that were not bounded by time
+
+- `awaitPlayerBox` (`src/previewPlayerUtils.ts:1573`) bounded itself by FRAMES only. In a
+  hidden or fully occluded document `requestAnimationFrame` never fires, so the loop never
+  returned and the preview POST never started. It now races a `setTimeout` deadline.
+- `requestAnimationFrame(() => requestAnimationFrame(loadPlayback))` before `hls.loadSource`
+  (`src/App.tsx`, `src/ChannelExplorePopup.tsx`) cost two frames on the click path for no
+  ordering reason; the live popup already loads immediately. Now called in-tick.
+
+### §117.4 The owner's gate, after all of §117.1-§117.3
+
+```
+VODRIP_UI=http://localhost:7897/ node scripts/verify-live-preview-3s.mjs
+  startup   349 ms  supervisor_restarts=0  valid=true
+  live#1   1489 ms  valid=true        (strip had 3 live tiles)
+  live#2    942 ms  valid=true
+  live:hover 335 ms valid=true
+  vod       797 ms  valid=true
+limit 3000 ms | attempted 5 | failed 0 | skipped 0 | invalid 0 | no-verdict 0
+host at measurement: cpu=96% of 20 (19 busy)
+```
+
+`py -3 -m pytest backend/tests -k "preview or live" -q` -> 552 passed, 1 failed
+(`test_settings_no_loop_block.py::test_liveness_endpoints_stay_live_during_busy_settings_save`,
+loop stalled 530 ms against a 250 ms budget). Re-run alone: **3 passed** — the failure is
+load noise from four concurrent audit lanes plus Chromium on a box at 96 % CPU, not a
+regression from §117.
+
+### §117.5 Still open after this section (measured, not guessed)
+
+- YouTube live **resolve** is 3.8-4.5 s (page scrape + InnerTube), so a YouTube live tile
+  that has no URL yet cannot paint under 3 s. The CLICK is 871 ms once the strip holds the
+  URL, so the fix belongs in the strip's warm rate, not in the click.
+- In-app `GET /api/live/youtube?handle=gaules` answered **12 317 ms / is_live FALSE** while a
+  clean process answered **6 006 ms / is_live TRUE** on the same channel. Per-process state
+  is contaminating the answer. Not isolated yet.
+- Kick returns Cloudflare 403 on `/api/v2/channels/*`, `kick_gate` freezes 60 s, and
+  `/api/live/kick?slug=` then reports `is_live=false, reason=null` — blocked renders as
+  offline, so 0 of 45 strip entries are Kick.

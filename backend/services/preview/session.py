@@ -4158,6 +4158,63 @@ def _youtube_ladder_size(info: dict) -> int:
     return len(heights)
 
 
+# A DASH-only answer cannot be played without the local window-HLS mux, and the
+# mux is the whole remaining gap against the owner's 3 s: measured 2026-11-01,
+# `wait_mux 1831 -> mux_ready 8242 ms`, i.e. the ffmpeg remux costs more than the
+# budget on its own. The SAME video has an HLS master one player request away
+# (measured: VISIONOS 1 389 ms / IOS 2 733 ms answer hlsManifestUrl for a video
+# whose muxed progressive URL 403s), so when the resolve lands on a DASH-only
+# answer the honest move is to wait a moment for that playlist instead of
+# paying 8 s to manufacture one locally.
+#
+# The wait is bounded: an HLS answer that has not arrived in this window is not
+# worth the click, and falling back to the mux is what happens today anyway.
+_ANON_HLS_LATE_WAIT_SEC = 1.2
+
+
+def _prefer_anon_hls_over_the_mux(
+    info: dict,
+    anon_fut,
+    vid,
+    full_url: str,
+) -> dict:
+    """Swap a DASH-only resolve for the HLS answer when one is obtainable.
+
+    Returns ``info`` unchanged for every answer that is not DASH-only, and for
+    an HLS answer that arrives inside ``_ANON_HLS_LATE_WAIT_SEC``. Never raises:
+    this runs on the click's own thread, and a failed upgrade must cost nothing
+    but the wait it already spent.
+    """
+    if not info or not _youtube_info_is_dash_only_progressive(info):
+        return info
+    try:
+        from services.youtube_innertube import (
+            _info_carries_hls_master,
+            innertube_extract_anon_preview,
+        )
+
+        anon = None
+        if anon_fut is not None:
+            try:
+                anon = anon_fut.result(timeout=_ANON_HLS_LATE_WAIT_SEC)
+            except Exception:
+                anon = None
+        # No probe in flight (the bulk warm path skips the head start, and a
+        # warm snapshot is exactly what makes the NEXT click instant): ask for
+        # one here, so the snapshot carries a playlist instead of a mux.
+        if anon is None:
+            anon = innertube_extract_anon_preview(full_url, read_timeout=4.0)
+        if anon and _info_carries_hls_master(anon):
+            logger.info(
+                "youtube resolve: DASH-only answer replaced by the HLS master for %s",
+                (vid or full_url)[:40],
+            )
+            return anon
+    except Exception as exc:  # noqa: BLE001 - the upgrade is best-effort
+        logger.debug("anon HLS upgrade skipped for %s: %s", vid, exc)
+    return info
+
+
 def _extract_youtube_preview_info(
     full_url: str, *, warm_light: bool = False
 ) -> dict:
@@ -4278,7 +4335,7 @@ def _extract_youtube_preview_info(
     if warm_light:
         opts["_warm_light"] = True
     try:
-        return cached_extract_info(full_url, opts)
+        info = cached_extract_info(full_url, opts)
     except Exception:
         if anon_fut is not None:
             try:
@@ -4306,6 +4363,7 @@ def _extract_youtube_preview_info(
         except Exception:  # noqa: BLE001 - a warm must never mask the real error
             logger.debug("post-failure warm kickoff skipped for %s", vid, exc_info=True)
         raise
+    return _prefer_anon_hls_over_the_mux(info, anon_fut, vid, full_url)
 def _deduped_hls_variants(info: dict) -> List[dict]:
     formats = info.get("formats") or []
     hls = [

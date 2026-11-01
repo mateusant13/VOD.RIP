@@ -3046,7 +3046,11 @@ export default function App() {
         if (cancelled) return;
         hls.loadSource(playbackUrl);
       };
-      requestAnimationFrame(() => requestAnimationFrame(loadPlayback));
+      // Load the manifest in the same tick as attachMedia. hls.js accepts either
+      // order, and the two-frame wait cost a full frame (60-150 ms at 90 % CPU) on
+      // the click path. The live popup already loads immediately
+      // (LivePlayerPopup.tsx:1361).
+      loadPlayback();
       let levelsInitialized = false;
       let maxMenuHeight = 0;
       const playerCap = measurePlayerHeightCap(
