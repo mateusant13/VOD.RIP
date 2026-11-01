@@ -9408,3 +9408,50 @@ manifest, so the helper returns raw bytes and shares only the key.
 Tests: `test_the_live_media_entry_is_fetched_ONCE_by_the_prewarm` (watched RED
 against the restored duplicate fetch: `the prewarm fetched ['…index.m3u8',
 '…index.m3u8']`). 64 passed across the five preview suites.
+
+## §139 - the first live click after a launch paid 13 s, and 1.3 s of it was browser cookies
+
+Cold API (fresh boot, nothing warm), first live click measured over HTTP:
+
+```
+1 resolve      5625 ms
+2 create live    16 ms
+3 master GET    765 ms
+4 first frag    594 ms
+COLD CLICK TOTAL 13031 ms     (warm machine state: 797 ms)
+```
+
+cProfile of the cold resolve (`youtube_live_info`, main-thread work only -
+3 484 ms with 3 125 ms inside the platform-pool future):
+
+* `youtube_auth.load_best_browser_session` -> `browser_cookie_session` ->
+  `yt_dlp.cookies.extract_cookies_from_browser`, four browsers tried in order:
+  **1 311 ms**, on the request thread, once per process.
+* three InnerTube HTTP requests: 2 426 ms cold.
+
+Two changes:
+
+1. **`app._warm_live_transport`** - a boot daemon thread (`live-transport-warm`)
+   that populates the browser-cookie cache and resolves ONE saved channel's
+   live status, i.e. the exact work the first click would do, off the request
+   path. Bounded: one settings read + at most one probe; never raises.
+2. **`http_session_for` caches the anonymous `requests.Session`.** It minted a
+   new one per call whenever the caller had no `http_session`, so every
+   InnerTube call paid its own TLS handshake; cProfile of a warm resolve: 2
+   connects, `_ssl_wrap_socket` 734 ms of 1 390 ms, and a py-spy stack showed
+   `weakref._close_pool_connections` tearing down the previous pool.
+
+After (same cold boot, first click):
+
+```
+resolve 1235 ms | create 47 ms | master 1484 ms | frag 609 ms | TOTAL 3375 ms
+```
+
+And a channel the boot probe did not touch, on the warm process: resolve 969 ms,
+master 453 ms, fragment 625 ms -> **2 047 ms**; the channel it did touch: **47 ms**
+(resolve 16, master cache hit 0, fragment 16).
+
+Tests: `test_the_anonymous_http_session_is_reused_not_minted_per_call` (watched
+RED against the un-cached mint: "the anonymous session must be cached: a new one
+per call pays a TLS handshake"). 91 passed across the youtube/innertube/live
+selection.

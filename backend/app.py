@@ -420,6 +420,52 @@ async def _app_lifespan(_app: FastAPI):
     except Exception:
         logger.debug("resource governor start skipped", exc_info=True)
 
+    def _warm_live_transport() -> None:
+        """Open the YouTube live transport BEFORE the first click needs it.
+
+        The first live resolve after a launch paid for things that are warmed
+        once per process and then free forever:
+
+        * ``youtube_auth.load_best_browser_session`` walks the installed
+          browsers through ``yt_dlp.cookies.extract_cookies_from_browser`` -
+          measured 2026-11-01 with cProfile on a cold process: **1 311 ms** of
+          the 3 484 ms ``youtube_live_info`` call, four browsers tried in order;
+        * the first InnerTube request pays DNS + TLS on a fresh connection.
+
+        Both sat on the click path, so a live tile cost 13 031 ms end to end
+        (cold API, measured through HTTP) against 797 ms once warm. This thread
+        runs the same warmup that the click would do, off the request path. It
+        is bounded - one settings read and, at most, ONE channel probe - and it
+        never raises into the boot path.
+        """
+        try:
+            s = settings_mgr.get()
+            from services.youtube_auth import load_best_browser_session
+
+            load_best_browser_session(
+                getattr(s, "cookies_from_browser", None),
+                getattr(s, "auto_auth", True),
+            )
+        except Exception:
+            logger.debug("live transport warm: cookies skipped", exc_info=True)
+        try:
+            from routers.live import _fetch_or_cached_channel_live_payload
+
+            for ch in (getattr(s, "saved_channels", None) or []):
+                slug = (ch.get("youtubeSlug") or "").strip() if isinstance(ch, dict) else ""
+                if slug:
+                    _fetch_or_cached_channel_live_payload(
+                        {"id": ch.get("id") or "live-warm", "youtubeSlug": slug},
+                        max_age_sec=0.0,
+                    )
+                    break
+        except Exception:
+            logger.debug("live transport warm: probe skipped", exc_info=True)
+
+    threading.Thread(
+        target=_warm_live_transport, daemon=True, name="live-transport-warm",
+    ).start()
+
     # Warm the YouTube chat display-name cache: resolve a bounded batch of
     # UC channel ids (the @handle-only rows) to the names viewers see, so
     # the USER search filter matches displayed names from the first search.

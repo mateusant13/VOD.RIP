@@ -55,16 +55,25 @@ class YouTubeSession:
 
 
 def http_session_for(session: Optional[YouTubeSession]) -> requests.Session:
-    """Reuse TLS + cookies across bootstrap, InnerTube player, and manifest fetches."""
+    """Reuse TLS + cookies across bootstrap, InnerTube player, and manifest fetches.
+
+    The anonymous session is CACHED, not just returned: this used to mint a new
+    ``requests.Session`` on every call whenever ``session`` carried no
+    ``http_session``, so every InnerTube call paid its own TLS handshake and the
+    previous pool was torn down by the GC (``weakref._close_pool_connections``
+    in a py-spy stack, 2026-11-01). cProfile of a live resolve on a warm
+    process: 2 connects, ``_ssl_wrap_socket`` 734 ms of the 1 390 ms call.
+    """
     if session and session.http_session is not None:
         return session.http_session
     with _ANON_LOCK:
         cached = _ANON_CACHE.get("http_session")
         if isinstance(cached, requests.Session):
             return cached
-    http = requests.Session()
-    http.headers.update(youtube_http_headers())
-    return http
+        http = requests.Session()
+        http.headers.update(youtube_http_headers())
+        _ANON_CACHE["http_session"] = http
+        return http
 
 
 def _attach_anon_http(http: requests.Session) -> None:
