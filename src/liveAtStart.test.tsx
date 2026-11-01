@@ -110,6 +110,28 @@ describe('live content on startup, before the Channels tab', () => {
     expect(tap.perChannel).toBe(0);
   });
 
+  it('shows the live strip on a boot in a BACKGROUND tab (headless is always hidden)', async () => {
+    // Measured 2026-11-01: `document.hidden` at boot skipped the batch request
+    // outright, so a page loaded in a background tab never learned anything was
+    // live - the strip rendered from whatever the previous session had persisted
+    // and a fresh profile rendered NOTHING. Headless Chromium (the 3 s gate) is
+    // always hidden, so the gate's startup arm measured that path and reported
+    // "no live surface at all" while the server was answering three live
+    // channels in 13 ms. Only the steady-state cadence may stay quiet.
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    try {
+      const tap = installLiveTap({ live: true });
+      render(<App />);
+      const strip = await screen.findByTestId('live-now-strip');
+      expect(within(strip).getByText('chan 0')).toBeTruthy();
+      expect(tap.batch).toBeGreaterThanOrEqual(1);
+    } finally {
+      Reflect.deleteProperty(document, 'hidden');
+      if (original) Object.defineProperty(Document.prototype, 'hidden', original);
+    }
+  });
+
   it('the strip is a real entry point: clicking a channel hands its live entry to onOpen', async () => {
     // Why this is asserted on the component and not through <App />: App's live
     // popup is created through a portal and needs a session before it paints, so in

@@ -131,6 +131,28 @@ export async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
   });
 }
 
+/**
+ * One in-flight GET per path, shared by every caller.
+ *
+ * Measured 2026-11-01 on a cold boot of the built UI: `/api/settings` left the
+ * browser TWICE (+2.2 s and +4.1 s) because the channel hydration and the
+ * download-folder check each ask for it, and the payload is 3.25 MB — 6.5 MB of
+ * JSON parsed on the main thread while the start view is trying to paint.
+ * Concurrent callers now share the transfer; the entry is dropped the moment it
+ * settles, so a later caller still gets fresh data.
+ */
+const sharedGets = new Map<string, Promise<unknown>>();
+
+export function apiGetShared<T>(path: string, init?: RequestInit): Promise<T> {
+  const inFlight = sharedGets.get(path);
+  if (inFlight) return inFlight as Promise<T>;
+  const started = apiGet<T>(path, init).finally(() => {
+    sharedGets.delete(path);
+  });
+  sharedGets.set(path, started);
+  return started;
+}
+
 export async function apiPost<T>(path: string, body: unknown, init?: RequestInit): Promise<T> {
   const res = await apiFetch(path, {
     method: 'POST',

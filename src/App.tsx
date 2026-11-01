@@ -138,7 +138,7 @@ import CookieInstallOffer from './components/CookieInstallOffer';
 import { isFirstTime as isFirstTimeFlag } from './lib/firstTime';
 import { PanelResizeHandles, type ResizeEdge } from './explorePopupUtils';
 import { shouldIgnorePlayerKeyEvent } from './keyboardUtils';
-import { applyDownloadSseEvent, useDownloadStreams } from './hooks/useDownloadStreams';import { apiGet, apiPost, apiDelete } from './hooks/useApiClient';
+import { applyDownloadSseEvent, useDownloadStreams } from './hooks/useDownloadStreams';import { apiGet, apiGetShared, apiPost, apiDelete } from './hooks/useApiClient';
 import { useViewportTier } from './useViewportTier';
 import { usePreviewPlayer } from './hooks/usePreviewPlayer';
 import { useInstantPreview } from './hooks/useInstantPreview';
@@ -2660,9 +2660,16 @@ export default function App() {
     // the ~900KB chunk on the live-click critical path.
     void import('hls.js').catch(() => {});
     const tick = async () => {
-      // A hidden tab still pays for the badge paint it cannot show. Skip the
-      // request, keep the cadence (audit 2026-11-01, P3).
-      if (document.hidden) {
+      // A hidden tab still pays for the badge paint it cannot show, so the
+      // steady-state cadence stays quiet (audit 2026-11-01, P3) — but the BOOT
+      // fetch is the one tick the skip is wrong. Measured 2026-11-01: a page
+      // loaded in a background tab never sent /api/channels/live-status at all,
+      // so the live strip rendered from whatever the previous session had
+      // persisted and a fresh profile rendered NOTHING. Headless Chromium is
+      // always `document.hidden` (`scripts/verify-live-preview-3s.mjs`), which
+      // is exactly how the startup arm got "no live surface at all" while the
+      // server was answering three live channels in 13 ms.
+      if (document.hidden && livePollCountRef.current > 0) {
         lastLivePollAtRef.current = Date.now();
         timeout = window.setTimeout(tick, SLOW_POLL_MS);
         return;
@@ -2702,8 +2709,19 @@ export default function App() {
     } else {
       timeout = window.setTimeout(tick, FAST_POLL_MS - sinceLast);
     }
+    // Coming back to the tab must not wait out the 30 s slow cadence: a window
+    // that was hidden at boot has an EMPTY strip until the first visible tick,
+    // and the owner's default view is the surface the objective is about.
+    const onVisible = () => {
+      if (cancelled || document.hidden) return;
+      if (Date.now() - lastLivePollAtRef.current < FAST_POLL_MS) return;
+      if (timeout) window.clearTimeout(timeout);
+      void tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
       if (timeout) window.clearTimeout(timeout);
     };
   }, [savedChannels.length, previewOpen, applyLiveStatuses]);
@@ -4915,7 +4933,7 @@ export default function App() {
     let folder = settings?.download_folder?.trim();
     if (confirmed === undefined || !folder) {
       try {
-        const s = await apiGet<AppSettings>('/api/settings');
+        const s = await apiGetShared<AppSettings>('/api/settings');
         folder = s.download_folder?.trim();
         confirmed = s.download_folder_confirmed;
         setSettings(s);
@@ -6673,7 +6691,7 @@ export default function App() {
   }, []);
   const loadSettings = useCallback(async () => {
     try {
-      const s = await apiGet<AppSettings>('/api/settings');
+      const s = await apiGetShared<AppSettings>('/api/settings');
       setSettings(s);
       if (typeof s.channel_kick_enabled === 'boolean') {
         setKickEnabled(s.channel_kick_enabled);

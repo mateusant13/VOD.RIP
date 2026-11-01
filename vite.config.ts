@@ -8,7 +8,6 @@ import react from "@vitejs/plugin-react";
 import { createLogger } from "vite";
 import type { Plugin, ProxyOptions } from "vite";
 import { defineConfig } from "vitest/config";
-import { viteSingleFile } from "vite-plugin-singlefile";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -244,7 +243,14 @@ function apiBootGate(): Plugin {
 // https://vite.dev/config/
 export default defineConfig({
   customLogger: createProxyQuietLogger(),
-  plugins: [apiBootGate(), react(), tailwindcss(), viteSingleFile()],
+  // NO viteSingleFile(). Every boot paid for it: the whole app was inlined into
+  // index.html (measured 2026-11-01: 1 597 kB of HTML, ~1.6 MB of inline script
+  // to parse and compile on the critical path), and the browser could not cache
+  // the JS separately — a revalidation of a 1.6 MB document is what a warm open
+  // paid. The API already serves this directory (`/assets` is mounted, and
+  // `npm run build-copy` copies both), so the app ships as an HTML shell plus
+  // hashed, immutable assets that a reload takes from cache.
+  plugins: [apiBootGate(), react(), tailwindcss()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),

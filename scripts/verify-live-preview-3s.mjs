@@ -757,7 +757,18 @@ try {
     }
     const clickAt = Date.now();
     const trace = debugLiveMarks(page, clickAt);
-    await btn.click({ timeout: 30000 });
+    // A click that never becomes actionable must be REPORTED, not thrown:
+    // measured 2026-11-01, a run died here with a raw Playwright TimeoutError
+    // ("waiting for element to be visible, enabled and stable") and lost every
+    // other arm's result - the same defect class the strip wait was fixed for.
+    // Playwright's own words name the property, so the note carries it.
+    const clicked = await btn.click({ timeout: 30000 }).then(() => null).catch((err) => String(err).split('\n')[0].slice(0, 160));
+    if (clicked) {
+      line(`live#${rep + 1}`, `INSTRUMENT FAULT - the strip tile never became clickable (${clicked})`);
+      pushResult({ arm: `live#${rep + 1}`, attempted: true, ok: false, value: null, note: `unclickable-tile: ${clicked}` });
+      await ctx.close();
+      continue;
+    }
     let ms = null;
     let shownError = null;
     try {
