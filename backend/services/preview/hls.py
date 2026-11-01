@@ -876,11 +876,13 @@ def _refresh_playlist_async(
         # in the log to say why. `logger.debug` was invisible, so a failing refresh
         # and a successful one looked identical from outside.
         result = "refreshed"
+        platform = ""
         try:
             session = get_session(session_id) if touch else peek_session(session_id)
             if not session:
                 result = "no-session"
                 return
+            platform = getattr(session, "platform", "") or ""
             key = _inflight_key(session, upstream_url)
             event, is_leader = _inflight_begin(key)
             if not is_leader:
@@ -898,11 +900,12 @@ def _refresh_playlist_async(
                 from services.preview_timing import log_preview_timing
 
                 log_preview_timing(
+                    platform=platform,
                     surface="server",
                     event="playlist_refresh",
                     server_ms=0.0,
                     session_id=session_id or "",
-                    detail=f"result={result} fp={_url_fp(upstream_url)}",
+                    detail=f"result={result} touch={int(touch)} fp={_url_fp(upstream_url)}",
                 )
             except Exception:
                 pass

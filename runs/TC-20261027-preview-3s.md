@@ -9304,3 +9304,31 @@ So: on a quiet box the vod arm's server cost is ~0.9 s + ~0.03 s, and the gate's
 failure is CPU competition from other agents on this machine - the same
 attribution §131 measured (Defender + the agent daemon that runs the gate
 itself).
+
+## §135 - the refresh receipt had never been written (and what it hid)
+
+`_refresh_playlist_async` ends every refresh with a `playlist_refresh` receipt.
+It called `log_preview_timing` **without `platform=`**, a required keyword, so
+every receipt died as a `TypeError` inside the `except Exception: pass` that
+guards it. The receipt has existed since §36.3 and had never emitted a line.
+
+That is what made the question "is the background refresh storing or dropping?"
+unanswerable: on the running app a live session (`a4f0d950`) sat on a cache
+entry **1 026 236 ms old** while the keeper warmed it every 5 s with the
+refresh pool idle - and the log said nothing at all about why.
+
+Fixed: `platform` is captured from the session and passed; the detail now also
+carries `touch=<0|1>`. Regression test added
+(`test_the_background_refresh_receipt_is_emitted`) and watched RED against the
+restored defect:
+
+```
+E  AssertionError: the receipt must name its platform; a missing required kwarg
+   is what swallowed every one of these lines
+```
+
+then GREEN.
+
+On the current tree the receipts say the refresh kind is healthy: 9/9
+`result=refreshed` in a gate run, and the keeper's cached-age distribution went
+from `min 0 / median 44790 / max 1066251 ms` to `min 0 / median 0 / max 44550`.

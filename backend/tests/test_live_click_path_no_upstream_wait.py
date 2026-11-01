@@ -319,6 +319,52 @@ def test_the_background_refresh_replaces_the_stale_entry(fake_upstream):
     assert time.time() - H._playlist_cache(sess)[rung][1] < S.LIVE_MEDIA_PLAYLIST_TTL_SEC
 
 
+# --- 4b. the refresh receipt exists -------------------------------------------------
+
+def test_the_background_refresh_receipt_is_emitted(monkeypatch, fake_upstream):
+    """Every refresh ends in a `playlist_refresh` line NAMING its result.
+
+    The line was there from the start and had never been written: it called
+    `log_preview_timing` without `platform=`, which is a required argument, so
+    every receipt died as a `TypeError` inside the `except Exception: pass` that
+    guards it. Measured 2026-11-01 on the running app: 291 keeper refreshes a
+    minute and ZERO `playlist_refresh` lines, so "is the background refresh
+    storing or dropping?" could not be answered from the log at all - and the
+    live session `a4f0d950` sat on a 17-minute-old cache entry, warming every
+    5 s, with the pool idle.
+    """
+    seen = []
+    from services import preview_timing as PT
+
+    real = PT.log_preview_timing
+
+    def spy(**kw):
+        seen.append(kw)
+        return real(**kw)
+
+    monkeypatch.setattr(PT, "log_preview_timing", spy)
+    rung = "https://cdn.example/live/160/index.m3u8"
+    sess = _live_session()
+    _register(sess)
+    H._cache_playlist(sess, rung, b"#EXTM3U\n#EXT-X-VERSION:3\n", time.time())
+    _backdate(sess, rung, S.LIVE_MEDIA_PLAYLIST_TTL_SEC + 1.0)
+
+    H._refresh_playlist_async(sess.session_id, rung)
+    deadline = time.time() + 10
+    while time.time() < deadline and not any(
+        kw.get("event") == "playlist_refresh" for kw in seen
+    ):
+        time.sleep(0.02)
+
+    receipts = [kw for kw in seen if kw.get("event") == "playlist_refresh"]
+    assert receipts, "no playlist_refresh receipt: the refresh is invisible"
+    assert receipts[-1].get("platform") == "youtube", (
+        "the receipt must name its platform; a missing required kwarg is what "
+        "swallowed every one of these lines"
+    )
+    assert "result=refreshed" in receipts[-1].get("detail", "")
+
+
 # --- 5. a live player does not WAIT for the warm's copy of a 5 KB playlist ----
 #
 # Joining the in-flight leader is right for a 1 MB fragment and wrong for a
