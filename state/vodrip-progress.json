@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 127,
-  "commit": "57d4817b",
-  "verdict": "§120. Two stalls on the live archive DB, both measured before and after. (1) Seven archive_jobs rows sat in 'running'; two had not moved since 2026-10-30 and could never be retried because the stall watchdog lives inside the worker process and `latest_job` skips running work. reap_orphaned_running_jobs() runs at boot with a 7200 s lease: measured on the real DB, lease 900 s claims 5 rows (3 of them 20-40 min old, i.e. live work) and 7200 s claims exactly the 2 dead ones; applied for real, both are 'queued' again with error='requeued: worker vanished mid-job'. (2) backend/logs/background.log logged `ytdlp gate: interactive waited 422031ms held=interactive held_ms=301844` - the ONE-slot yt-dlp gate was pinned five minutes by a stalled read on the interactive metadata resolve, which was the only guarded path with no socket timeout; sanitize_ytdlp_opts now setdefaults socket_timeout=30 for every call.",
+  "section": 129,
+  "commit": "pending",
+  "verdict": "§129. The cold live click is attributed end to end (client timeline + server timing): create 656 ms joined, master 67 ms warm, first rung playlist 714 ms, 1 011 ms client-side gap, first frame 4 834 ms. The live prewarm is NOT the cause (4 104 ms with it off, and the master then costs 1 002 ms cold). The prewarm warms the rung hls.js opens on (verified against hls.js's own level sort). The falsifier cannot produce a clean verdict on this host: /api/health is p50 5 ms while the API process holds 52% of 20 cores in its own archive ingest, and Chromium stalls.",
   "claimed_at": "2026-11-01T04:05:00+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -100,19 +100,41 @@
     "the card arm is 2.0-3.0 s steady on this box but lost twice inside the first minute after a restart, with the 45-channel boot warm burst draining (17 537 ms once; one create that never answered inside the arm window) - recorded, not fixed"
   ],
   "gate": {
-    "last_run": "2026-11-01T10:13Z",
+    "last_run": "2026-11-01T11:05Z",
+    "surface": "served bundle on :7897 (the app's own static build, refreshed with npm run build-copy)",
     "armed": {
-      "startup": 1821,
-      "live": 1677,
-      "live_2": 2046,
-      "live_hover": 1899
+      "startup": 485,
+      "live_2": 732,
+      "live_hover": 515
     },
     "failed": {
-      "vod": 3895
+      "live_1": 10136,
+      "vod": 10865
     },
-    "host_cpu_percent": 97,
-    "note": "vod 3259-4966 ms across 3 runs; server split click->open 309 ms, open->playable 2710 ms, first segment served as a 31 ms prefetch hit",
-    "open": "vod arm over 3000 ms on a host at 97-99% CPU (3 rustc builds + Defender), not attributable to the API"
+    "other_runs": [
+      {
+        "startup": 3436,
+        "live_1": 8976,
+        "live_2": 4176,
+        "live_hover": 246,
+        "vod": 3735
+      },
+      {
+        "startup": 913,
+        "live_1": 2214,
+        "live_2": 3306,
+        "live_hover": 2221,
+        "vod": 4619
+      }
+    ],
+    "host_cpu_percent": 99,
+    "server_health_p50_p95_max_ms": [
+      5,
+      35,
+      201
+    ],
+    "note": "the server answers in 5-35 ms while the browser stalls; the API process itself held 52% of 20 cores in archive ingest/backfill (py-spy: ssl_wrap_socket, archive_db.insert_messages, yt_dlp extract) and a preview does not pause it",
+    "open": "live#1 is the only arm that fails consistently; lean 100% CPU (in-app ingest + 3 external rustc builds + Defender) makes the browser-side measurement unusable"
   },
   "updated": "2026-11-01",
   "bend": {

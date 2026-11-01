@@ -8986,3 +8986,88 @@ plus Windows Defender on the same box): `vod` read 4897 ms and 8294 ms in the
 same window, which is the instrument measuring the host. The claim this section
 makes is narrow and proven: the second fragment the player waits for is now a
 prefetch hit instead of an 825 ms cold fetch.
+
+## §129 - where the cold live click's 3.9 s actually is (2026-11-01)
+
+### The arm under the microscope
+
+`live#1` (first live click of a run) read 3 903 ms while `live#2` on the same tile read
+1 438 ms and `live:hover` 1 771 ms. A probe
+(`tmp/probe-live-first-frame.mjs`, real Chromium, served bundle on :7897) prints the
+click's whole network + media timeline. One run, in order:
+
+| t | event |
+|---|---|
+| +113 ms | `POST /api/preview/warm/vod` (a VOD warm fired by a live click) |
+| +169 / +221 ms | two `POST /api/preview/live`; the second aborts at +873 (the priority window cancels background work by design) |
+| +877 ms | the surviving create answers (`+656 ms` on the wire) |
+| +944 ms | `master.m3u8` answers (`+67 ms`) |
+| +945 ms | first rung playlist requested |
+| +1 659 ms | first rung playlist answers (714 ms) |
+| +1 742 / +1 904 ms | a second resource answers |
+| +2 915 ms | `readyState` reaches 1 - **1 011 ms with nothing in flight** |
+| +4 834 ms | first frame |
+
+### What the server was doing in the same ms
+
+From the API's own timing log for that click's session: `segment_serve server_ms=563
+path=upstream` (270 KB), `playlist_serve server_ms=516 path=fetched`, `session_created
+server_ms=78`. The server's share is 0.5-0.6 s per playlist/segment; the client's 1 s
+gap and its inflated request turnaround are not server time.
+
+### Measured alternatives
+
+1. **The live prewarm is not the cause.** Disabling it entirely
+   (`_prewarm_live_edge` early-return, a switch that was added, measured and removed):
+   first frame **4 104 ms** with it off vs **4 834 ms** with it on - and with it off the
+   master itself became a cold fetch (`master.m3u8 DONE +1 002 ms`). The warm buys the
+   master; it does not buy the first frame.
+2. **The prewarm warms the rung the player opens on.** `_pick_preview_variant(text,
+   master, 0)` returns the lowest variant WITH a height; hls.js sorts levels
+   low-to-high (`hls.js:38726`) and the popup sets `startLevel: 0`. The probe confirms
+   the player's first rung request is the lowest listed variant - the comment in
+   `_prewarm_live_edge` ("exactly the rung hls.js opens on") holds.
+3. **The duplicate creates are the priority window, not a defect.** `openLivePreview`
+   calls `beginPreviewPriorityWindow()`, which aborts the strip/hover warms; the
+   server's `_LIVE_CREATE_INFLIGHT` shields the leader, so the click joins work that is
+   already running. Server-side `live preview create TIMED` lines over the whole log:
+   `queue_ms` 0-93, `work_ms` 485-703 - the executor is not the bottleneck.
+
+### The host is the instrument's problem, and it is the app's own work
+
+Over 284 samples of `/api/health` in 60 s while the box sat at 96 % CPU: **p50 5 ms,
+p95 35 ms, max 201 ms**. The server is responsive; the browser is not. The API process
+itself consumed **52 % of 20 cores** (4 s window) and `py-spy` sampled its active stacks
+in `ssl_wrap_socket`, `archive_db.insert_messages` (via `_backfill_locked`) and
+`yt_dlp` extract - the archive ingest/backfill and transcription budget, not the preview
+path. A preview request does not pause it: CPU read 96.6 % before a preview create and
+99.5/97.0/98.1/99.7 % over the eight seconds after it.
+
+Consequence, stated plainly: **on this host the falsifier cannot separate a slow preview
+from a starved browser.** Three consecutive runs on the served bundle, same tree:
+
+| run | startup | live#1 | live#2 | live:hover | vod | host |
+|---|---|---|---|---|---|---|
+| a | 485 | 10 136 | 732 | 515 | 10 865 | cpu 99 %, 20/20 busy |
+| b | 3 436 | 8 976 | 4 176 | 246 | 3 735 | cpu 99 %, 20/20 busy |
+| c | 913 | 2 214 | 3 306 | 2 221 | 4 619 | cpu 100 %, 20/20 busy |
+
+A run whose `startup` is 485 ms and whose `live#2` is 732 ms cannot also be a run where
+the app takes 10 s to paint a live preview; that is the machine.
+
+### Landed in this section
+
+`backend/tests/test_preview_residual_fixes.py` patched the wrong seam:
+`patch.object(ytdlp_hls.requests, "get", ...)` while the module fetches through
+`_SEGMENT_HTTP` (a module-level Session, `ytdlp_hls.py:1882/1950`). The test therefore
+reached the real network and failed on DNS for `cdn.example.test`, which is why it was
+red. Now patches `_SEGMENT_HTTP.get`; **watched RED** by mutating `_parse_m3u8` to drop
+the MAP (`1 failed - assert info["init_url"] == "https://cdn.example.test/path/init.mp4"`)
+and **GREEN** after (3 passed).
+
+### Not claimed
+
+Nothing about a green gate on this host. The remaining red arm is `live#1`, and the
+measurement above says what it is made of: ~0.6 s server (rung playlist + first
+fragment), ~0.65 s of joined create, ~1.0 s of client-side gap, and the rest is browser
+scheduling under a box the app's own ingest is using half of.

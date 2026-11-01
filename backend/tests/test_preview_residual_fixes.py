@@ -21,7 +21,13 @@ def test_m3u8_map_is_preserved_for_fmp4_segments():
         def raise_for_status(self):
             return None
 
-    with patch.object(ytdlp_hls.requests, "get", return_value=Response()):
+    # The seam is the module's pooled client, not `requests.get`: ytdlp_hls
+    # fetches both the variant check and the media playlist through
+    # `_SEGMENT_HTTP` (a module-level Session, src: ytdlp_hls.py:1882/1950).
+    # Patching `requests.get` here intercepted nothing and the test reached the
+    # real network, failing on DNS for cdn.example.test instead of on the
+    # assertion it exists for.
+    with patch.object(ytdlp_hls._SEGMENT_HTTP, "get", return_value=Response()):
         segments, info = ytdlp_hls._parse_m3u8(
             "https://cdn.example.test/path/media.m3u8", {}, 720
         )
