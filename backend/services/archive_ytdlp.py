@@ -17,7 +17,6 @@ timestampUsec.
 from __future__ import annotations
 
 import html
-import contextlib
 import json
 import logging
 import os
@@ -799,6 +798,17 @@ def _pick_caption_for(info: dict, fmt: str) -> tuple[Optional[str], Optional[str
     return (picks[0][0], picks[0][1]) if picks else (None, None)
 
 
+def _close_quietly(resp: Any) -> None:
+    """Close an HTTP response, tolerating a duck-typed one that has no close."""
+    close = getattr(resp, "close", None)
+    if close is None:
+        return
+    try:
+        close()
+    except Exception:  # noqa: BLE001 - a close must never mask the fetch result
+        pass
+
+
 def _fetch_caption(ydl: Any, info: dict) -> tuple[Optional[str], Optional[str], Optional[str]]:
     """Fetch the best caption track with format fallback (vtt -> json3 -> srv3).
 
@@ -814,10 +824,15 @@ def _fetch_caption(ydl: Any, info: dict) -> tuple[Optional[str], Optional[str], 
             continue
         for attempt in range(_CAPTION_RETRIES):
             try:
-                # closing: the response holds a socket, and an unclosed one
-                # was only reclaimed by GC (audit 2026-11-01, P2).
-                with contextlib.closing(ydl.urlopen(url)) as _resp:
+                # The response holds a socket; an unclosed one is only
+                # reclaimed by GC (audit 2026-11-01, P2). NOT contextlib.closing:
+                # a duck-typed response without `close()` would raise there, and
+                # the except below reads that AttributeError as a fetch failure.
+                _resp = ydl.urlopen(url)
+                try:
                     data = _resp.read().decode("utf-8", "replace")
+                finally:
+                    _close_quietly(_resp)
                 return lang, fmt, data
             except Exception as exc:
                 if getattr(exc, "code", None) == 429 and attempt < _CAPTION_RETRIES - 1:
@@ -845,10 +860,11 @@ def _fetch_captions(ydl: Any, info: dict, *, family: Optional[str] = None) -> li
                 continue  # one track per language family is enough
             for attempt in range(_CAPTION_RETRIES):
                 try:
-                    # closing: the response holds a socket, and an unclosed one
-                    # was only reclaimed by GC (audit 2026-11-01, P2).
-                    with contextlib.closing(ydl.urlopen(url)) as _resp:
+                    _resp = ydl.urlopen(url)
+                    try:
                         data = _resp.read().decode("utf-8", "replace")
+                    finally:
+                        _close_quietly(_resp)
                     out.append((lang, fmt, data))
                     break
                 except Exception as exc:
