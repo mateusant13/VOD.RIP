@@ -41,7 +41,7 @@ import FirstRunWizard from './components/FirstRunWizard';
 import { backgroundSignal, beginPreviewPriorityWindow } from './lib/backgroundBudget';
 import { syncFromBackend } from './lib/featureFlags';
 import { syncPluginsFromBackend, tabsForPlugins, usePlugin } from './lib/plugins';
-import { LiveBadge } from './components/LiveBadge';
+import { BlockedBadge, LiveBadge } from './components/LiveBadge';
 import { liveArchiveContext, appendLivePopup } from './livePlayerLevels';
 import {
   PREVIEW_CLIP_DEFAULT_HEIGHT,
@@ -185,6 +185,16 @@ interface ChannelLiveStatus {
     preview_url?: string;
     preview_height?: number;
     audio_url?: string;
+  }>;
+  /** Platforms that answered "refused", not "offline" (the Kick Cloudflare/
+   *  rate-limit gate). Present only while a platform refuses; an entry here is
+   *  NEVER live and never becomes a tile — the ChannelRow renders a BLOCKED
+   *  chip instead of leaving the channel looking merely offline. */
+  blocked?: Array<{
+    platform: string;
+    reason: string;
+    reason_code: string;
+    retry_after_sec: number;
   }>;
 }
 
@@ -408,6 +418,7 @@ const ChannelRow = memo(function ChannelRow({
             onRemoveYoutube={() => removePlatformFromChannel(ch.id, 'YouTube')}
           />
         </div>
+      <BlockedBadge entries={liveStatus?.blocked ?? []} />
       <LiveBadge
         entries={liveEntries}
         invisible={liveEntries.length === 0}
