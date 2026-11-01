@@ -7,6 +7,7 @@ import {
   shouldWaitForPreviewMux,
   snapHeightToTier,
   waitForPreviewMuxReady,
+  waitForPreviewSessionReady,
   youtubePreviewAllowHeights,
 } from './previewPlayerUtils';
 
@@ -252,5 +253,62 @@ describe('waitForPreviewMuxReady (window-HLS readiness poll)', () => {
     const done = waitForPreviewMuxReady('s1', apiGet, undefined, 15_000);
     await vi.advanceTimersByTimeAsync(150);
     await expect(done).resolves.toBe(true);
+  });
+});
+
+/**
+ * The instant-create poll must hand the caller the RESOLVED BODY.
+ *
+ * It used to return only `{ok}` and the caller paid a second GET for the
+ * snapshot — one extra round trip between "the resolve landed" and "the player
+ * attaches". `PreviewSessionResponse` already carries `resolving`, so the poll
+ * can read the snapshot itself and the body that ends the wait IS the body the
+ * player attaches with.
+ */
+describe('waitForPreviewSessionReady (instant-create resolve poll)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const resolvedBody = {
+    session_id: 's1',
+    master_url: '/api/preview/hls/s1/master.m3u8',
+    playback_url: '/api/preview/hls/s1/master.m3u8',
+    kind: 'hls',
+    variant_heights: [360, 720],
+    trim_timeline: true,
+    resolving: false,
+  };
+
+  it('returns the resolved body and reads the SNAPSHOT endpoint, never /status', async () => {
+    const apiGet = vi.fn()
+      .mockResolvedValueOnce({ ...resolvedBody, variant_heights: [], resolving: true })
+      .mockResolvedValueOnce(resolvedBody);
+    const done = waitForPreviewSessionReady('s1', apiGet);
+    await vi.advanceTimersByTimeAsync(40);
+    await expect(done).resolves.toEqual({ ok: true, session: resolvedBody });
+    expect(apiGet).toHaveBeenCalledTimes(2);
+    for (const [path] of apiGet.mock.calls) {
+      expect(path).toBe('/api/preview/session/s1');
+    }
+  });
+
+  it('fails fast on a terminal resolve_error instead of burning the poll budget', async () => {
+    const apiGet = vi.fn().mockResolvedValue({ ...resolvedBody, resolving: true, resolve_error: 'video unavailable' });
+    await expect(waitForPreviewSessionReady('s1', apiGet)).resolves.toEqual({
+      ok: false,
+      error: 'video unavailable',
+    });
+    expect(apiGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the session only when the wait ends with a non-resolving body', async () => {
+    const apiGet = vi.fn().mockResolvedValue({ ...resolvedBody, resolving: true });
+    const done = waitForPreviewSessionReady('s1', apiGet, 100);
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(done).resolves.toEqual({ ok: false, error: 'preview resolve did not finish' });
   });
 });

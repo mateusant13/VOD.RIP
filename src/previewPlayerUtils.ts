@@ -1037,17 +1037,27 @@ export function previewResolvePollMaxMs(): number {
 }
 
 /**
- * Poll until the instant-create session finishes resolving.
+ * Poll until the instant-create session finishes resolving, and HAND BACK THE
+ * RESOLVED BODY.
  *
- * Resolves as soon as `resolving` is false. `resolve_error` is a terminal
- * ANSWER (the upstream said no), not a timeout — returning it immediately is
- * what makes a dead VOD fail fast instead of burning the poll budget.
+ * The poll reads the session snapshot, not `/status`: `PreviewSessionResponse`
+ * already carries `resolving`/`resolve_error` (backend/models/schemas.py:392),
+ * so the answer that ends the poll IS the body the caller attaches with. The
+ * old pair — poll `/status`, then GET the snapshot — was one extra round trip
+ * on every instant create, and it sat exactly between "the resolve landed" and
+ * "the player attaches". Measured on the loaded box (2026-11-01): snapshot GET
+ * 21 ms median / 130-800 ms tail; `/status` 56 ms median. Polling the heavier
+ * body is therefore not a cost, and it removes a hop.
+ *
+ * `resolve_error` is a terminal ANSWER (the upstream said no), not a timeout —
+ * returning it immediately is what makes a dead VOD fail fast instead of
+ * burning the poll budget.
  */
-export async function waitForPreviewSessionResolved(
+export async function waitForPreviewSessionReady(
   sessionId: string,
   apiGet: <T>(path: string) => Promise<T>,
   maxMs = previewResolvePollMaxMs(),
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; session?: PreviewSessionResponse }> {
   const deadline = Date.now() + maxMs;
   // TIGHT FIRST, THEN LOOSE. The resolve lands 300 ms-1.2 s after the create,
   // and every tick of this cadence is dead time between "the server knows" and
@@ -1060,11 +1070,11 @@ export async function waitForPreviewSessionResolved(
   let tick = 0;
   while (Date.now() < deadline) {
     try {
-      const st = await apiGet<PreviewSessionStatusResponse>(
-        `/api/preview/session/${sessionId}/status`,
+      const snap = await apiGet<PreviewSessionResponse>(
+        `/api/preview/session/${sessionId}`,
       );
-      if (st.resolve_error) return { ok: false, error: st.resolve_error };
-      if (st.resolving !== true) return { ok: true };
+      if (snap.resolve_error) return { ok: false, error: snap.resolve_error };
+      if (snap.resolving !== true) return { ok: true, session: snap };
     } catch {
       /* keep polling until the deadline */
     }
