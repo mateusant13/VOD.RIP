@@ -4178,7 +4178,7 @@ def _extract_youtube_preview_info(
     try:
         from services.youtube_innertube import (
             extract_video_id,
-            innertube_extract_360p_anonymous,
+            innertube_extract_anon_preview,
         )
         vid = extract_video_id(full_url)
     except Exception:
@@ -4197,8 +4197,12 @@ def _extract_youtube_preview_info(
         # healthy path lands in <1s — common case starts no chain and burns no
         # cookie quota). If it hasn't won by then, the full chain starts
         # alongside; a late anon win is still honored if the chain fails.
+        # HLS-for-VOD first, muxed 360p second (both token-free). The 360p
+        # ladder alone answers DASH-only videos with a URL YouTube 403s, which
+        # is what put them on the window-HLS ffmpeg mux (24 969 ms to seg0,
+        # measured 2026-11-01). The HLS answer is a playlist attach instead.
         anon_fut = _ANON_PROBE_EXECUTOR.submit(
-            innertube_extract_360p_anonymous, full_url, read_timeout=3.0
+            innertube_extract_anon_preview, full_url, read_timeout=3.0
         )
         try:
             # With the gate armed this probe is the LAST chance a preview has, so

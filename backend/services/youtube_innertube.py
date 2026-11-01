@@ -352,6 +352,21 @@ _CLIENT_ORDER: tuple[str, ...] = (
 # measured live: ANDROID 21.26.364 -> progressive [360] + 29 adaptive,
 # IOS/VISIONOS -> HLS/adaptive only, WEB/TVHTML5/MWEB -> gated.
 _ANON_360P_ORDER: tuple[str, ...] = ("ANDROID", "ANDROID_VR")
+# Anonymous clients that answer a VOD with a real HLS master
+# (``streamingData.hlsManifestUrl``) instead of DASH-only ladders.
+#
+# Measured 2026-11-01 on this box, per profile, for a DASH-only video
+# (dQw4w9WgXcQ - its muxed progressive URL answers 403):
+#   VISIONOS  ok  1 389 ms  hlsManifestUrl=True
+#   IOS       ok  2 733 ms  hlsManifestUrl=True
+#   ANDROID   ok  3 557 ms  hlsManifestUrl=False
+#   ANDROID_VR ok 3 305 ms  hlsManifestUrl=False
+# The HLS master then served 34 848 B in 537 ms and its first variant playlist
+# 49 060 B in 729 ms, segments included - anonymously, with no PO token and no
+# n-signature. That is the whole difference between a mux (`wait_mux 1 831 ->
+# mux_ready 8 242 ms`, 24 969 ms observed) and a playlist the player can attach
+# to in one round trip.
+_ANON_HLS_ORDER: tuple[str, ...] = ("VISIONOS", "IOS")
 
 
 _ANON_SERVE_VERDICT: dict[str, tuple[float, bool]] = {}
@@ -1967,6 +1982,54 @@ def _anon_360p_info_from_player(
     return info, len(adaptive)
 
 
+def _info_carries_hls_master(info: Optional[dict[str, Any]]) -> bool:
+    """True when this answer's media is an HLS playlist, not a DASH ladder."""
+    for fmt in (info or {}).get("formats") or []:
+        if (fmt.get("format_id") or "") == "hls-master":
+            return True
+        if (fmt.get("protocol") or "").lower() in ("m3u8", "m3u8_native", "m3u8_ffmpeg"):
+            return True
+    return False
+
+
+def innertube_extract_anon_preview(
+    url: str, *, read_timeout: float = 3.0
+) -> Optional[dict[str, Any]]:
+    """Anonymous preview answer: YouTube HLS first, muxed 360p ladder second.
+
+    Both are token-free, but only one of them PLAYS. The 360p ladder answers a
+    single unsigned URL that YouTube 403s for the clients that can still be
+    reached anonymously (see ``anon_answer_serves_bytes``), which drops the
+    click into the local window-HLS ffmpeg mux. The HLS clients hand back a
+    ``manifest.googlevideo.com`` master whose variants need no signature, so
+    the preview becomes a playlist attach instead of a mux.
+
+    Returns None when neither tier answers; the caller keeps its own fallback
+    chain. Never raises.
+    """
+    video_id = extract_video_id(url)
+    if not video_id:
+        return None
+    profiles = tuple(
+        p for p in (_PROFILE_BY_NAME.get(n) for n in _ANON_HLS_ORDER) if p is not None
+    )
+    # RACE the HLS clients, do not walk them. Both answer the same master, and
+    # the walk paid the slower one's latency on top of the faster one's: measured
+    # 2026-11-01, the same call took 8 890 ms cold and 2 526 ms warm, and the
+    # per-profile table above has VISIONOS at 1 389 ms and IOS at 2 733 ms, so a
+    # failing VISIONOS put 2.7 s of extra wall clock in front of every click that
+    # needed this tier. The race is the same one the auth path already uses.
+    winner = _race_profiles(
+        profiles, video_id, None, read_timeout, read_timeout + 1.0, source="user"
+    )
+    if winner and _info_carries_hls_master(winner):
+        from services.youtube_diag import log_extract_ok
+
+        log_extract_ok(video_id, "innertube_anonymous_hls", winner, None)
+        return winner
+    return innertube_extract_360p_anonymous(url, read_timeout=read_timeout)
+
+
 def innertube_extract_360p_anonymous(url: str, *, read_timeout: float = 3.0) -> Optional[dict[str, Any]]:
     """Anonymous InnerTube extract for 360p preview — no cookies, no POT.
 
@@ -2031,6 +2094,8 @@ def innertube_extract_360p_anonymous(url: str, *, read_timeout: float = 3.0) -> 
     return muxed_only
 
 
+assert _info_carries_hls_master({"formats": [{"format_id": "hls-master"}]})
+assert not _info_carries_hls_master({"formats": [{"format_id": "18", "protocol": "https"}]})
 assert extract_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "dQw4w9WgXcQ"
 assert extract_video_id("https://youtu.be/dQw4w9WgXcQ") == "dQw4w9WgXcQ"
 assert canonical_youtube_watch_url("https://www.youtube.com/shorts/dQw4w9WgXcQ") == (
