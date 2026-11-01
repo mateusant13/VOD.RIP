@@ -153,7 +153,14 @@ def cmd_spy(args) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [exe, "record", "--pid", str(args.pid), "--duration", str(args.seconds),
            "--rate", "200", "--format", "speedscope", "--nonblocking", "-o", str(out)]
-    subprocess.run(cmd, check=False, timeout=args.seconds + 90)
+    try:
+        subprocess.run(cmd, check=False, timeout=args.seconds + 90)
+    except subprocess.TimeoutExpired:
+        # py-spy can wedge when the target is saturated: the sample window
+        # never finishes but the JSON has already been written. Analyse what
+        # exists instead of losing the capture (measured: a 22 s window hit the
+        # 112 s ceiling on a busy API and the profile was still usable).
+        sys.stderr.write("perf_probe: py-spy overran its window; analysing the capture\n")
     if not out.exists():
         sys.stderr.write("perf_probe: py-spy wrote no profile\n")
         return 1

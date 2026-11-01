@@ -177,10 +177,36 @@ def _twitch_master_for_player_type(login: str, player_type: str) -> Optional[dic
     return {"url": _twitch_usher_master_url(login, sig, tok), "player_type": player_type}
 
 
+# One pooled HTTP client for the live probes.
+#
+# `requests.get` at module scope builds a NEW connection pool per call AND a new
+# SSLContext (`create_default_context`). py-spy at 200 Hz over the live warm
+# burst (58 thread profiles, 30.92 s of samples) after the HLS path had already
+# been pooled still measured:
+#   SELF 77.52% ssl_wrap_socket (ssl_.py:411), 7.08% create_default_context,
+#        2.94% _poll, 0.94% ssl read, 0.60% do_handshake
+# and the callers were all in this file:
+#   probe_twitch_live_master -> _twitch_pick_media_variant  2.95 s
+#   probe_twitch_live_master -> _twitch_media_has_ads       3.29 s
+#   _ytlive_probe / youtube_live_info                       1.49 s / 2.72 s
+# Two probes per channel over 45 channels is ~90 handshakes per burst, all of
+# them against the SAME usher host for 45 of those. One Session keeps the pool
+# per host and the TLS session alive between probes.
+_LIVE_HTTP = requests.Session()
+_LIVE_HTTP.mount(
+    "https://",
+    requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=64, max_retries=0),
+)
+_LIVE_HTTP.mount(
+    "http://",
+    requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=64, max_retries=0),
+)
+
+
 def _twitch_pick_media_variant(master_url: str) -> Optional[str]:
     """Fetch an usher master and return its first (highest-quality) variant URL."""
     try:
-        resp = requests.get(master_url, headers=_TWITCH_HEADERS, timeout=8.0)
+        resp = _LIVE_HTTP.get(master_url, headers=_TWITCH_HEADERS, timeout=8.0)
         resp.raise_for_status()
     except (requests.RequestException, OSError, ValueError):
         logger.debug("usher master fetch failed: %s", master_url)
@@ -199,7 +225,7 @@ def _twitch_media_has_ads(media_url: str) -> Optional[bool]:
     None means the fetch failed — the caller should try the next player type.
     """
     try:
-        resp = requests.get(media_url, headers=_TWITCH_HEADERS, timeout=8.0)
+        resp = _LIVE_HTTP.get(media_url, headers=_TWITCH_HEADERS, timeout=8.0)
         resp.raise_for_status()
         return "stitched" in resp.text
     except (requests.RequestException, OSError, ValueError):
@@ -783,7 +809,7 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
 
     # Fetch the /live redirect page to get the actual videoId
     try:
-        resp = requests.get(
+        resp = _LIVE_HTTP.get(
             live_url,
             headers=youtube_http_headers(extra={"Accept-Language": "en-US,en;q=0.9"}),
             timeout=15,
