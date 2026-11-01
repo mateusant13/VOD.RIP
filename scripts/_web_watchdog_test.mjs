@@ -168,7 +168,38 @@ const vSpentOld = webRestartVerdict({
 assert.strictEqual(vSpentOld.allow, true, "a spent budget must ALLOW a slow retry once the window has elapsed");
 assert.strictEqual(vSpentOld.attempts, 0, "a slow retry must start a fresh budget (otherwise the cap never lifts)");
 
+/* ASK "CAN I BIND", NOT "DID A CONNECT SUCCEED".
+ *
+ * Measured 2026-11-01: `npm run dev -- --kill` aborted with "Vite :5173 still
+ * busy after kill attempts: [51708]" while BOTH loopback families bound the same
+ * port in the same second and taskkill said "no running instance of the task".
+ * A connect is completed from the LISTEN backlog of a process that no longer
+ * exists, so a zombie reads as busy forever and the stack never starts.
+ * The two arms below pin the predicate itself: a port with a live listener is not
+ * bindable, and the same port is bindable the moment that listener closes.
+ * Red arm: make canBindPort always resolve true and the first arm fails. */
+const { canBindPort, portIsBindable } = impl;
+assert.strictEqual(typeof portIsBindable, "function", "portIsBindable must be exported");
+const probePort = ok.server.address().port;
+const boundWhileServing = await portIsBindable(probePort);
+assert.strictEqual(
+  boundWhileServing,
+  false,
+  `a port with a live listener must not report bindable (got ${boundWhileServing})`,
+);
+if (v6only) {
+  v6only.server.close();
+  v6only.server.closeAllConnections?.();
+}
 ok.server.close();
+await new Promise((r) => setTimeout(r, 200));
+const boundWhenFree = await portIsBindable(probePort);
+assert.strictEqual(
+  boundWhenFree,
+  true,
+  `a closed port must report bindable - a zombie listener would keep the stack from starting (got ${boundWhenFree})`,
+);
+
 hang.server.close();
 hang.server.closeAllConnections?.();
 if (v6only) {

@@ -217,7 +217,7 @@ function releasePort(port) {
  * is the question asked: bind both loopback families, close, report. Vite binds
  * localhost (::1 + 127.0.0.1) and the API binds 127.0.0.1, so a port is free
  * only when NEITHER family is held - anything else and the real bind will say so. */
-function canBindPort(port, host) {
+export function canBindPort(port, host) {
   return new Promise((resolve) => {
     const server = net.createServer();
     server.once("error", () => resolve(false));
@@ -227,7 +227,7 @@ function canBindPort(port, host) {
   });
 }
 
-async function portIsBindable(port) {
+export async function portIsBindable(port) {
   const [v4, v6] = await Promise.all([canBindPort(port, "127.0.0.1"), canBindPort(port, "::1")]);
   return v4 && v6;
 }
