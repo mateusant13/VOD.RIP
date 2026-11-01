@@ -9130,3 +9130,38 @@ anonymous HLS answer 3 061 ms cold for dQw4w9WgXcQ (VISIONOS/IOS race), master
 `#EXTM3U` with 8 heights, and its media served as fMP4 (`moof`/`trun` observed).
 The file's own earlier measurement on a quiet box is 1 389 ms (VISIONOS) /
 2 733 ms (IOS).
+
+## §131 - who holds the box, measured by process (2026-11-01)
+
+The gate was re-run under a house heavy lease (`performance-gate.py status` ->
+GREEN, `heavy_allowed=True`; lease granted owner=vod-rip ttl=900):
+
+```
+startup 4076 ms (DOM 1953 ms, 3 live tiles) | live#1 8961 | live#2 1000
+live:hover 1641 | vod 10018     host at measurement: cpu=96% (19 busy) gate=GREEN
+```
+
+Six runs on the same tree today now read startup 485-4076, live#1 2214-10136,
+vod 2322-10865. Unchanged code cannot vary 4x between runs; the box can.
+
+`psutil` over a 3 s window, same minute:
+
+| cpu% | process | what it is |
+|---|---|---|
+| 113 | MsMpEng.exe | Windows Defender real-time scanning |
+| 104 | droid.exe | the Factory agent daemon driving this session |
+| 94 | python.exe (48704) | the app's API (idle at the py-spy dump instant: 130 threads, 0 busy) |
+| 73 | rustc.exe | another lane's build |
+| 43 | pythonw.exe | another agent |
+| 41 | python.exe (45628) | another agent |
+| 31 | bun.exe | another agent |
+
+So the measurement instrument (headless Chromium) competes with the tool that
+RUNS the measurement, with the AV scanner, and with three other agents' builds.
+The app's own process measured ~94 % over a window while a `py-spy dump` taken
+in the same period found all 130 of its threads idle - its CPU is bursty archive
+work, not a spinning loop.
+
+This is why the earlier "the app starves the browser" read is only half true: the
+app contributes, and so does everything else on the box. A sub-3 s verdict cannot
+be earned here; it is not being faked either - the gate exits 1 and says so.

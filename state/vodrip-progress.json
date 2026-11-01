@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 129,
-  "commit": "pending",
-  "verdict": "§129. The cold live click is attributed end to end (client timeline + server timing): create 656 ms joined, master 67 ms warm, first rung playlist 714 ms, 1 011 ms client-side gap, first frame 4 834 ms. The live prewarm is NOT the cause (4 104 ms with it off, and the master then costs 1 002 ms cold). The prewarm warms the rung hls.js opens on (verified against hls.js's own level sort). The falsifier cannot produce a clean verdict on this host: /api/health is p50 5 ms while the API process holds 52% of 20 cores in its own archive ingest, and Chromium stalls.",
+  "section": 131,
+  "commit": "9d14a892",
+  "verdict": "§130/§131. The DASH-only YouTube answer now has a permanent guard: a DASH-only ladder is upgraded to an anonymous HLS master and its first segment is asserted to be fMP4/TS (watched RED on the pre-fix behaviour, then green). The falsifier cannot earn a sub-3 s verdict on this box: six runs on one tree read startup 485-4076 / live#1 2214-10136 / vod 2322-10865 ms while Defender (113%), the Factory agent daemon that RUNS the measurement (104%) and three other agents' processes hold ~3.5 of 20 cores. The app's own process is bursty archive work: 130 threads, 0 busy at a py-spy dump taken mid-window.",
   "claimed_at": "2026-11-01T04:05:00+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -173,7 +173,25 @@
       }
     ],
     "arms_ever_green": "every arm green in at least one run; no arm red in every run",
-    "priority_experiment": "API BELOW_NORMAL vs ABOVE_NORMAL: first frame 1504-7310 vs 2256-6758 ms - overlapping, policy left alone"
+    "priority_experiment": "API BELOW_NORMAL vs ABOVE_NORMAL: first frame 1504-7310 vs 2256-6758 ms - overlapping, policy left alone",
+    "leased_run_20261101": {
+      "startup": 4076,
+      "live_1": 8961,
+      "live_2": 1000,
+      "live_hover": 1641,
+      "vod": 10018,
+      "host_cpu": 96,
+      "house_gate": "GREEN heavy_allowed=True leased"
+    },
+    "contention_measured": {
+      "MsMpEng": 113,
+      "droid(factory daemon)": 104,
+      "api": 94,
+      "rustc(other lane)": 73,
+      "pythonw(other agent)": 43,
+      "python(other agent)": 41,
+      "bun(other agent)": 31
+    }
   },
   "updated": "2026-11-01",
   "bend": {
