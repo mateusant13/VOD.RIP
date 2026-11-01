@@ -77,6 +77,8 @@ const GATE_STATUS_SCRIPT = process.env.VODRIP_GATE_TOOL || 'I:/!manager/tools/pe
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const runStart = Date.now();
 const results = [];
+/** arm -> longest main-thread gap (ms) measured by measureRendererStall(). */
+const armStalls = {};
 let armStart = runStart;
 
 /* SUPERVISOR RESTARTS PER REP.
@@ -151,6 +153,48 @@ async function killBrowserTree() {
   } catch { /* nothing to kill */ }
 }
 
+/* WAS THE RENDERER STARVED WHILE THIS ARM RAN?
+ *
+ * The arms measure a <video> in a real Chromium, so every stall the machine
+ * inflicts on that renderer is charged to the product. Measured 2026-11-01 on
+ * this box: the same tree, six runs, `startup` 485-4076 ms and `live#1`
+ * 2214-10136 ms - a spread unchanged code cannot produce - while Defender
+ * (113 %), the agent daemon that RUNS this falsifier (104 %) and three other
+ * agents' processes held ~3.5 of 20 cores. `DOM 1953 ms` for a page whose own
+ * probe measures a 169-189 ms strip is the same fact one layer down.
+ *
+ * This control is a 50 ms interval on the page's main thread for 600 ms; the
+ * largest gap between two ticks is the longest time the renderer was not
+ * running. It is a DIAGNOSTIC and never gates: a green run at 300 ms of stall
+ * is still green, and a red run at 300 ms of stall is attributable instead of
+ * mysterious. Published per arm, and the worst value travels in the host line.
+ */
+async function measureRendererStall(page, windowMs = 600) {
+  try {
+    const ms = await page.evaluate(
+      (win) =>
+        new Promise((resolve) => {
+          const started = performance.now();
+          let last = started;
+          let worst = 0;
+          const id = setInterval(() => {
+            const now = performance.now();
+            if (now - last > worst) worst = now - last;
+            last = now;
+          }, 50);
+          setTimeout(() => {
+            clearInterval(id);
+            resolve(Math.round(worst));
+          }, win);
+        }),
+      windowMs,
+    );
+    return typeof ms === 'number' && Number.isFinite(ms) ? ms : null;
+  } catch {
+    return null; // a control that cannot run is not evidence of anything
+  }
+}
+
 async function navigate(page, arm) {
   // A DEAD API IS NOT A SLOW ARM. Measured 2026-10-27: five back-to-back runs
   // left the API not answering (`/api/health` refused), and the next arm then sat
@@ -206,6 +250,9 @@ async function navigate(page, arm) {
     err.arm = arm;
     throw err;
   }
+  // Measure the renderer's own health while this arm is about to run. Cheap
+  // (~600 ms, once per arm) and the only way a red number can name its cause.
+  armStalls[arm] = await measureRendererStall(page);
   return t0;
 }
 
@@ -530,7 +577,34 @@ async function watchPreview(page, clickAt, watchMs = 10000) {
     else if (sawVideo) return { ms: null, failFastMs: Date.now() - clickAt };
     await page.waitForTimeout(150);
   }
-  return { ms: null, failFastMs: null };
+  // NO VERDICT IS NOT NO EVIDENCE (2026-11-01). This arm printed "NO MEDIA"
+  // for a window in which the server log showed the session created, resolved
+  // and FOUR segment serves - i.e. the product had answered and the harness
+  // simply could not see a playing <video>. Returning a bare null threw away
+  // the one thing that separates "the player never mounted" from "the player
+  // mounted, decoded, and the selector/predicate missed it". Capture the DOM
+  // as it stands at the deadline.
+  const snapshot = await page
+    .evaluate(() => {
+      const vids = [...document.querySelectorAll('video')].map((v) => ({
+        src: (v.currentSrc || v.src || '').slice(0, 120),
+        rs: v.readyState,
+        ns: v.networkState,
+        paused: v.paused,
+        t: Math.round(v.currentTime * 100) / 100,
+        err: v.error ? { code: v.error.code, msg: v.error.message } : null,
+        w: v.videoWidth,
+        h: v.videoHeight,
+        muted: v.muted,
+        volume: v.volume,
+        rect: (() => { const r = v.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; })(),
+        display: getComputedStyle(v).display,
+      }));
+      const txt = (document.body.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      return { videos: vids, text: txt };
+    })
+    .catch((e) => ({ error: String(e && e.message) }));
+  return { ms: null, failFastMs: null, snapshot };
 }
 
 // REAL CHROME, NOT BUNDLED CHROMIUM. Playwright's bundled Chromium is built
@@ -1342,12 +1416,14 @@ try {
             });
             line('vod', `INSTRUMENT FAULT - the click never requested a preview session  ${vodLabel}`);
           } else {
+            const snap = out.snapshot ? JSON.stringify(out.snapshot) : '{}';
+            console.log(`  vod-dom ${snap.slice(0, 1200)}`);
             pushResult({
               arm: 'vod',
               attempted: true,
               ok: false,
               value: null,
-              note: `${vodLabel}: no playback and no fail-fast in 12 s`,
+              note: `${vodLabel}: no playback and no fail-fast in 12 s; dom=${snap.slice(0, 400)}`,
             });
             line('vod', `NO MEDIA - neither played nor failed within 12 s  ${vodLabel}`);
           }
@@ -1549,7 +1625,8 @@ for (const r of results) {
   console.log(
     `  ${r.arm.padEnd(9)} ${r.value === null ? 'NO MEDIA' : `${r.value} ms`}` +
       `  supervisor_restarts=${r.supervisor_restarts === null ? 'unknown' : r.supervisor_restarts}` +
-      `  valid=${r.valid}`,
+      `  valid=${r.valid}` +
+      (armStalls[r.arm] == null ? '' : `  renderer_stall=${armStalls[r.arm]}ms`),
   );
 }
 for (const f of failed) console.log(`  FAIL ${f.arm}: ${f.value === null ? 'NO MEDIA' : `${f.value} ms`} (${f.note})`);
@@ -1569,7 +1646,13 @@ for (const u of unknown) {
 for (const n of unobservable) console.log(`  NO-VERDICT ${n.arm}: ${n.note}`);
 
 // Diagnostic only: it never changes the exit code. See hostSnapshot().
-console.log(`host at measurement: ${hostSnapshot()} (diagnostic, not a gate)`);
+const stalls = Object.values(armStalls).filter((v) => typeof v === 'number');
+const worstStall = stalls.length ? Math.max(...stalls) : null;
+console.log(
+  `host at measurement: ${hostSnapshot()}` +
+    (worstStall === null ? '' : ` worst-renderer-stall=${worstStall}ms`) +
+    ' (diagnostic, not a gate)',
+);
 console.log(`ui at measurement: ${uiIdentity()}`);
 
 // Could-not-observe exits 2, not 1. Measured 2026-10-26: two runs died as a raw

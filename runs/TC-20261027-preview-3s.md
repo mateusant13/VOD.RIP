@@ -9332,3 +9332,38 @@ then GREEN.
 On the current tree the receipts say the refresh kind is healthy: 9/9
 `result=refreshed` in a gate run, and the keeper's cached-age distribution went
 from `min 0 / median 44790 / max 1066251 ms` to `min 0 / median 0 / max 44550`.
+
+## §136 - NO MEDIA was hiding an evidence gap, and the arms now cost what they cost
+
+Three gate runs after §132/§135, same tree, host at **98-99 % of 20 cores**:
+
+| run | startup (DOM) | live#1 | live#2 | hover | vod | verdict |
+|---|---|---|---|---|---|---|
+| A | 3495 (2755) | 1774 | 2587 | 1139 | 3124 | FAIL 2 |
+| B (pin caedrel) | 2130 (1669) | 1760 | 1042 | 1006 | **NO MEDIA** | FAIL 1 |
+| C | 1841 (1336) | **3857** | 1793 | 2709 | 2952 | FAIL 1 |
+
+Run B's vod arm is the interesting one: the click DID reach the product. The
+server log for that window shows `session_created server_ms=93`,
+`session_resolved server_ms=406`, then **four `segment_serve` lines** (two
+`path=prefetch_hit` at 0 ms, two `path=upstream` at 359 ms) - the product
+answered and delivered media - and the arm still printed `NO MEDIA - neither
+played nor failed within 12 s`. `watchPreview` returned a bare `null` there, so
+the one thing that separates "the player never mounted" from "the player
+mounted and the selector missed it" was thrown away.
+
+Fixed: the deadline now returns a DOM snapshot - every `<video>`'s
+`currentSrc/readyState/networkState/paused/currentTime/error/videoWidth/rect/
+display`, plus 300 chars of body text - printed as `vod-dom` and carried in the
+result note. This is the same class of gap the owner's strengthened predicate
+closed for `live#1`.
+
+Run C's `live#1` (3857 ms) is server 2123 ms of it: `session_created 93`,
+`session_resolved 750`, `session_ready open_ms=1922`, `player_effect 2123`;
+the remaining 1 734 ms is the browser attaching the media element and decoding
+the first frame - at 99 % CPU, `renderer_stall=249 ms` and 20/20 cores busy.
+
+The strip's cold tiles still pay `playlist_serve path=fetched 484-891 ms` on
+first paint because a YouTube live master IS a media playlist (2 s TTL) and the
+keeper walks tiles at 2 per 5 s pass - that fetch is the price of a fresh live
+edge, and it is 5 parallel requests, not a queue.
