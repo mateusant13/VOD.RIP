@@ -448,8 +448,22 @@ def anon_answer_serves_bytes(info: dict[str, Any], timeout: float = 1.5) -> bool
         )
         with http_opener.open_url(req, timeout=timeout) as resp:
             status = getattr(resp, "status", None) or resp.getcode()
-            resp.read(1)
+            head = resp.read(7)
+            ctype = (resp.headers.get("Content-Type") or "").lower()
             ok = status in (200, 206)
+            # A 200 IS NOT PROOF OF MEDIA (2026-10-31). One muxed tier of the
+            # card's video answered 200 with `application/vnd.apple.mpegurl` and
+            # a body starting `#EXTM3U`; the session was then built as
+            # kind=progressive and the player received a PLAYLIST as its MP4 -
+            # 1 KB twice and never a frame (card arm 10 988 ms / NO MEDIA on the
+            # owner's instance). The proof has to look at WHAT came back.
+            if ok and ("mpegurl" in ctype or head.startswith(b"#EXTM3U")):
+                logger.info(
+                    "ladder URL returns a PLAYLIST, not media (ctype=%s): %s",
+                    ctype or "-",
+                    url[:80],
+                )
+                ok = False
     except urllib.error.HTTPError as exc:
         # An OBSERVED refusal: the CDN answered, and the answer was no. This is
         # the case the proof exists for (403 `c=ANDROID_VR` with no `n=`, while

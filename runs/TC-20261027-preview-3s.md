@@ -8113,3 +8113,40 @@ inside the arm's window) while the four probe runs and four later gate runs were
 warm burst still draining. That contention is a known open claim, not a property this
 change fixed, and the honest number for the card on this box now is
 "2.0-3.0 s steady, an outlier inside the first minute after boot".
+
+
+---
+
+§115: a 200 is not proof of media - the playlist kept coming back one level deeper
+
+After §114's URL-shape screen the card still failed on the owner's instance
+(5 of 6 gate runs: 8.7-27.5 s, one NO MEDIA) and the session still reported
+kind=progressive while `/stream.mp4` answered `application/vnd.apple.mpegurl`
+(1 217 bytes, `#EXTM3U`). The muxed tier's URL is a `videoplayback` URL, so no
+path/extension screen can see it: the answer is only wrong in its BODY.
+`anon_answer_serves_bytes` proved "2xx", not "media". It now reads the first
+7 bytes and the Content-Type and refuses a playlist. Server-side after that,
+four consecutive creates on 127.0.0.1:7897:
+
+  create 32/25/49/17 ms, kind=progressive h=360, first 65 536 B in
+  72/74/78/82 ms, `video/mp4`, body starts `\x00\x00\x00\x18ftypmp42`.
+
+Also in this pass:
+- the progressive pool reuses the tested `_is_playlist_url` instead of an ad-hoc
+  marker list (the googlevideo quirk it documents: segments embed index.m3u8);
+- a session that resolves STRAIGHT to progressive now warms its upstream
+  connection (`_kick_upstream_connection_warm` was only reachable from the
+  mux->progressive switch, so the card always paid the connection cost on the
+  player's first read: first range 3 058 ms, next 64 KB 99 ms);
+- the gate's card and live arms poll at 100 ms instead of rAF. A software-
+  decoding headless page under a saturated box fires rAF callbacks seconds
+  apart, and the same card arm read 18 970 / 17 821 / 27 470 ms while a
+  100 ms poll of the same pages read 2 044 / 2 119 / 2 249 ms. That was the
+  instrument lying, not the product.
+
+What is still over budget, measured on this box right now: the card's
+open->playable is 2.6-3.4 s typically (server resolve 17-49 ms, entry bytes
+72-82 ms) with a tail to 6.8-16 s on a box that is simultaneously running the
+45-channel live warm, archive ingest and the preview sessions of the previous
+measurements. That tail is NOT fixed here.
+

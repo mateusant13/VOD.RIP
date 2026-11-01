@@ -362,7 +362,10 @@ function mediaReady(page, clickAt, timeout = 30000) {
       if (!popup) return false;
       const v = popup.querySelector('video');
       return !!v && v.readyState >= 2;
-    }, { timeout })
+    // polling:100 for the same reason as the card arm: a software-decoding
+    // headless page under a saturated box fires rAF callbacks seconds apart,
+    // so the default rAF poll reports the frame later than it exists.
+    }, { timeout, polling: 100 })
     .then(() => Date.now() - clickAt);
 }
 
@@ -861,11 +864,18 @@ try {
     // The card is two-step on this build: Enter fetches info, and the preview
     // pane renders after. Both are inside the measured window on purpose — a
     // user waits for the frame, not for the extract.
+    // polling:100 - NOT the default rAF poll. A headless page whose media is
+    // decoding in software (this box saturates 20 cores during the live warm)
+    // runs its rAF callbacks far below 60 Hz, so an rAF poll reports the frame
+    // SECONDS after it exists: measured 2026-10-31, the same card arm read
+    // 18 970 / 17 821 / 27 470 ms while a Node-side 100 ms poll of the same
+    // page read 2 044 / 2 119 / 2 249 ms. The gate must measure the product,
+    // not its own poller.
     const waitFrame = (timeout) =>
       page
         .waitForFunction(
           () => [...document.querySelectorAll('video')].some((v) => v.readyState >= 2),
-          { timeout },
+          { timeout, polling: 100 },
         )
         .then(() => true)
         .catch(() => false);
@@ -892,7 +902,7 @@ try {
             ? 'single-press'
             : false;
         },
-        { timeout: 45000 },
+        { timeout: 45000, polling: 100 },
       )
       .then((h) => h.jsonValue())
       .catch(() => null);

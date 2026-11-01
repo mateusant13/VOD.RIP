@@ -4334,8 +4334,7 @@ def _deduped_progressive_variants(info: dict) -> List[dict]:
         # reads, then a permanent stall - measured on the owner's instance
         # 2026-10-31, card arm 10 988 ms with no media. The body, not the label,
         # is what the player gets, so the URL shape decides.
-        lowered = url.lower()
-        if any(m in lowered for m in (".m3u8", "/manifest", ".mpd", "playlist/index")):
+        if _is_playlist_url(url):
             continue
         if ext and ext not in ("mp4", "m4v", "mov", "webm"):
             continue
@@ -8004,6 +8003,14 @@ def _resolve_pending_session(
         return
     try:
         _adopt_resolved_session(shell, resolved)
+        # The player's FIRST read of a progressive session opens the upstream
+        # connection itself (measured 2026-10-31: first range 3 058 ms, next
+        # 64 KB 99 ms). That cost is the connection, so it belongs in the
+        # background the moment the URL exists - `_kick_upstream_connection_warm`
+        # was only reached from the mux->progressive switch, never from a
+        # session that resolved straight to progressive (the card's path).
+        if (getattr(shell, "kind", "") or "") == "progressive":
+            _kick_upstream_connection_warm(shell)
         from services.preview_timing import log_preview_timing
 
         log_preview_timing(
