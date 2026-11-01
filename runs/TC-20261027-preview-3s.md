@@ -8226,4 +8226,9 @@ re-arm (caught by review before merge).
   writes key on their own window; readers only look at the whole-VOD key.
   `test_clip_mux_and_full_mux_never_share_a_cache_key` watched RED then GREEN.
 
-Commits: `fde4178` (TLS), `4118c1e` (the rest).
+Commits: `fde4178` (TLS), `31a69f44` (the rest), `1c5e4c3` (the caption
+response close, reshaped after its own tests went red: `contextlib.closing`
+raises on a duck-typed response that has no `close()`, and the fetch wrapper
+read that AttributeError as a failed fetch).
+
+Full frontend suite after the change: 1344/1344 in 91 files.
