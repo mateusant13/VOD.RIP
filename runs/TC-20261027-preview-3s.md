@@ -8620,3 +8620,72 @@ was 80% busy. Same run: `vod` reached playing in **3 061 ms** in a direct
 browser probe on the split build (`284x160`, currentTime advancing), while the
 gate's own vod arm reported NO MEDIA in 12 s — the arm's 12 s window is shorter
 than this box's tail.
+
+## §120 — two stalls the archive DB was hiding (2026-11-01)
+
+### 120.1 Seven rows stuck in 'running', two of them since 2026-10-30
+
+`archive_jobs` on this box (11.6 GB) held seven `status='running'` rows.
+Two of them had a work stamp of **2026-10-30** and never moved again:
+
+```
+tw-backfill-2906996865    2026-10-30T04:11:43+00:00
+chat-twitch-2915062847    2026-10-30T20:23:22+00:00
+```
+
+Nothing could ever retry them: the stall watchdog lives **inside the worker
+process** and dies with it, and `latest_job` skips running work, so the UI
+reported "your job is running" forever while the queue never issued those
+videos again.
+
+Fix: `archive_db.reap_orphaned_running_jobs()`, called from
+`_boot_maintenance`. It requeues rows whose latest stamp is older than the
+lease, with `error='requeued: worker vanished mid-job'` and
+`next_retry_at=NULL` (the ordinary requeue path).
+
+The lease is **7200 s, not 900 s**, and that is the whole design decision:
+`work_heartbeat` only advances on progress/status writes, and a YouTube
+live-chat replay download legitimately carries no progress callback (it sits
+at 0.0 for the entire run). Measured on the real DB:
+
+| lease | rows claimed | what they are                                     |
+|------:|-------------:|---------------------------------------------------|
+| 900 s |            5 | the 2 dead ones **plus 3 that were 20-40 min old** |
+| 7200 s|            2 | exactly the 2 dead ones                           |
+
+Applied for real: `reaped 2`, both now `queued`, `next_retry_at` cleared.
+
+Test: `backend/tests/test_archive_jobs_orphan_reap.py` (2 passed), watched RED
+by replacing the cutoff predicate with `AND 0` -> *"the reaper must claim the
+row it found: assert 0 >= 1"*.
+
+### 120.2 The one-slot yt-dlp gate was pinned five minutes by a stalled read
+
+`backend/logs/background.log`:
+
+```
+07:55:26 services.ytdlp_guard: ytdlp gate: interactive waited 159109ms held=interactive held_ms=159203
+08:00:28 services.ytdlp_guard: ytdlp gate: interactive waited 422031ms held=interactive held_ms=301844
+```
+
+`_PriorityGate` is ONE slot. The archive paths all set `socket_timeout: 30`
+by hand; the **interactive metadata resolve** (`ytdlp_download.get_video_info`,
+`kind="interactive"`) set none, and yt-dlp's default is no timeout at all. One
+stalled read therefore held the slot for 301 s while another interactive caller
+waited 422 s behind it, and every live warm, the scheduler and the background
+daemon queued behind that.
+
+Fix: `sanitize_ytdlp_opts` now `setdefault("socket_timeout", 30)` — the same
+value the archive paths already use — so every guarded call is bounded and an
+explicit per-call value still wins. yt-dlp's retry ladder still rides out a
+slow link.
+
+Test: `test_sanitize_bounds_the_socket_so_a_stall_cannot_pin_the_gate`
+(`test_ytdlp_guard.py` + `test_ytdlp_guard_single_funnel.py`: 10 passed).
+
+### 120.3 What these two are NOT
+
+Neither touches the preview budget. The gate measures ms-to-media; these are
+the two ways the box spends minutes *not* answering. Live daemon state after
+the fixes: `background` and `transcribe` heartbeats both fresh, a transcribe
+child running every few minutes against the 889-row backlog.

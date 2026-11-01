@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 119,
-  "commit": "95dc849e",
-  "verdict": "§119. Three boot defects fixed at the cause, each with a measured before/after: (1) /api/channels/live-status was skipped when document.hidden, so a background-tab boot rendered no live surface at all - headless Chromium is always hidden, so the gate's startup arm measured exactly that path; the boot tick now always fetches and a visibilitychange polls immediately -> startup NO MEDIA/21 832 ms became 1 058 / 822 / 837 ms. (2) a cold boot fetched /api/settings twice (3.25 MB each); apiGetShared shares the in-flight transfer. (3) index.html was 1 597 kB because vite-plugin-singlefile inlined the app and the page's own long-task log showed a 4.1 s blocking task; the plugin is gone, index.html is 4.97 kB and the bundle is a cacheable hashed chunk (dcl 385 ms, load 458 ms, strip 1 163 ms). Also the gate's live-arm click now REPORTS an unclickable tile instead of throwing and killing the run. Still open with evidence: live#1 6 359 ms traced to ONE upstream segment taking 4.17 s (same tile warm: 532 ms), and the host was 80-96% CPU leased to other projects; vod measured 3 061 ms in a direct browser probe on the same build.",
+  "section": 120,
+  "commit": "f991e067",
+  "verdict": "§120. Two stalls on the live archive DB, both measured before and after. (1) Seven archive_jobs rows sat in 'running'; two had not moved since 2026-10-30 and could never be retried because the stall watchdog lives inside the worker process and `latest_job` skips running work. reap_orphaned_running_jobs() runs at boot with a 7200 s lease: measured on the real DB, lease 900 s claims 5 rows (3 of them 20-40 min old, i.e. live work) and 7200 s claims exactly the 2 dead ones; applied for real, both are 'queued' again with error='requeued: worker vanished mid-job'. (2) backend/logs/background.log logged `ytdlp gate: interactive waited 422031ms held=interactive held_ms=301844` - the ONE-slot yt-dlp gate was pinned five minutes by a stalled read on the interactive metadata resolve, which was the only guarded path with no socket timeout; sanitize_ytdlp_opts now setdefaults socket_timeout=30 for every call.",
   "claimed_at": "2026-11-01T04:05:00+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -80,7 +80,10 @@
     "backend_after_§117": "pytest -k \"preview or live\" 552 passed 1 failed (test_settings_no_loop_block loop stall 530 ms vs 250 ms while 4 audit lanes + Chromium ran at cpu 96%); re-run alone: 3 passed",
     "frontend_after_§117": "tsc --noEmit clean",
     "tls_context_cache": "4 make_ssl_context calls: 981 ms before, 295 ms after (one unavoidable first build); extracts 122/29/34/321 ms after restart; API CPU 87.6% -> 56.9%, threads 111 -> 73",
-    "api_latency_under_a_gate_run": "probe while the falsifier ran (849 calls, cpu=87%): health p50 6 ms p95 45 max 548; live-status p50 7 p95 214 max 1062; settings p50 39 p95 87 max 1116 - the API is not what the 12-30 s arms wait on; browser starvation on a box at 84-98% (other projects) is. Daemon census after 5 API restarts: still exactly 2 detached daemons (singleton mutex), both idle."
+    "api_latency_under_a_gate_run": "probe while the falsifier ran (849 calls, cpu=87%): health p50 6 ms p95 45 max 548; live-status p50 7 p95 214 max 1062; settings p50 39 p95 87 max 1116 - the API is not what the 12-30 s arms wait on; browser starvation on a box at 84-98% (other projects) is. Daemon census after 5 API restarts: still exactly 2 detached daemons (singleton mutex), both idle.",
+    "orphan_reap": "test_archive_jobs_orphan_reap 2 passed, watched RED (cutoff predicate removed -> 'the reaper must claim the row it found'); live DB: would-reap 900 s=5 / 7200 s=2, real run reaped 2",
+    "ytdlp_socket_bound": "test_ytdlp_guard + test_ytdlp_guard_single_funnel 10 passed (new default 30 s + explicit per-call override)",
+    "archive_jobs_after_§120": "test_archive_jobs_retry + control + api + worker_sup_clean_exit 34 passed"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
@@ -97,7 +100,7 @@
     "the card arm is 2.0-3.0 s steady on this box but lost twice inside the first minute after a restart, with the 45-channel boot warm burst draining (17 537 ms once; one create that never answered inside the arm window) - recorded, not fixed"
   ],
   "gate": "node scripts/verify-live-preview-3s.mjs - cold 8/8 (worst 2 438 ms), warm 12/12 (worst 2 697 ms); pytest backend/tests/test_instant_preview.py + test_json_gzip_media_bypass.py + test_master_open_rung.py green",
-  "updated": "2026-11-01T05:52:00Z",
+  "updated": "2026-11-01T11:20:00Z",
   "bend": {
     "laws": 14,
     "controls": 2,
