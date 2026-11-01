@@ -914,17 +914,37 @@ def _refresh_playlist_async(
 
 
 def _live_stale_rung(session, upstream_url: str) -> Optional[bytes]:
-    """Serve a slightly-old live RUNG playlist instantly, refreshing behind it.
+    """Serve a slightly-old live playlist instantly, refreshing behind it.
 
-    Strictly bounded: live sessions only, never the master, and only inside
+    Strictly bounded: live sessions only, never a REAL master, and only inside
     LIVE_PLAYLIST_STALE_GRACE_SEC past the normal TTL — beyond that the caller
     blocks on a real fetch exactly as before, because a rung old enough to have
     lost its fragments is not a shortcut, it is a guaranteed miss.
+
+    A REAL MASTER IS STILL REFUSED, and for a real reason: its rung URLs are
+    signed per response (Twitch usher / googlevideo), so serving a body minted a
+    minute ago can hand the player a rung that has already lost its signature.
+
+    BUT A YOUTUBE LIVE ENTRY IS A MEDIA PLAYLIST AT THE MASTER URL. `is_live`
+    sessions whose resolved entry serves segments directly (no
+    `#EXT-X-STREAM-INF`) were being refused by the `master_url == upstream_url`
+    test, so every manifest reload blocked on a cold upstream fetch. Measured
+    2026-11-01 on the click path (tmp/probe-live-first-frame.mjs, PROBE_TILE=
+    YouTube): `GET master.m3u8` at click+320 finished at click+3 267 — a 2 947 ms
+    manifest fetch out of a 5 464 ms first frame, 54 % of the arm. `_playlist_ttl_for`
+    already gives that body the 2 s media TTL (it is not a master), so the stale
+    window below is exactly the trade the rung path already makes.
     """
     if not getattr(session, "is_live", False):
         return None
     if getattr(session, "master_url", None) == upstream_url:
-        return None
+        text = getattr(session, "master_text", "") or ""
+        if not text:
+            entry = _playlist_cache(session).get(upstream_url)
+            text = entry[0].decode("utf-8", "replace") if entry else ""
+        if not text or "#EXT-X-STREAM-INF" in text:
+            # Unknown role, or a real master: only a real fetch may answer it.
+            return None
     # The OPEN-window gate used to be the only way in, and it closed the door on
     # exactly the sessions this exists for: a TILE session nobody has clicked yet
     # has `live_open_at == 0`, so a rung the keeper refreshed 3 s ago was ignored

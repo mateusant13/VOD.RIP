@@ -123,3 +123,33 @@ def test_a_vod_session_is_unchanged():
     assert H._playlist_ttl_for(sess, _MASTER_URL) == PLAYLIST_REWRITE_TTL_SEC, (
         "a VOD session never had the master TTL and must not acquire it"
     )
+
+
+def test_a_stale_media_playlist_at_the_master_url_is_served_instantly(monkeypatch):
+    """The click's manifest fetch must not block on a media playlist that IS the entry.
+
+    Measured 2026-11-01 on the YouTube live click path: `GET master.m3u8` at
+    click+320 finished at click+3 267 - a 2 947 ms upstream fetch out of a
+    5 464 ms first frame - because the stale serve refused every URL equal to
+    `master_url`, and for YouTube live that URL carries a MEDIA playlist.
+    """
+    refreshes = []
+    monkeypatch.setattr(H, "_refresh_playlist_async", lambda sid, url, **kw: refreshes.append(url))
+    sess = _session(is_live=True, entry_body=_MEDIA_BODY)
+    sess.rewritten_playlists[_MASTER_URL] = (_MEDIA_BODY, time.time() - 3.0)
+
+    served = H._live_stale_rung(sess, _MASTER_URL)
+
+    assert served == _MEDIA_BODY, "a 3 s old media playlist is inside the stale grace and must be served"
+    assert refreshes == [_MASTER_URL], "the stale serve must refresh behind the player, not instead of it"
+
+
+def test_a_stale_real_master_at_the_master_url_is_still_refused(monkeypatch):
+    """Negative control: a real master's rung URLs are signed per response."""
+    refreshes = []
+    monkeypatch.setattr(H, "_refresh_playlist_async", lambda sid, url, **kw: refreshes.append(url))
+    sess = _session(is_live=True, entry_body=_MASTER_BODY)
+    sess.rewritten_playlists[_MASTER_URL] = (_MASTER_BODY, time.time() - 3.0)
+
+    assert H._live_stale_rung(sess, _MASTER_URL) is None
+    assert refreshes == []

@@ -9165,3 +9165,62 @@ work, not a spinning loop.
 This is why the earlier "the app starves the browser" read is only half true: the
 app contributes, and so does everything else on the box. A sub-3 s verdict cannot
 be earned here; it is not being faked either - the gate exits 1 and says so.
+
+## §132 - the live manifest that IS a media playlist was blocking every reload
+
+### The measurement that found it
+
+`tmp/probe-live-first-frame.mjs`, targeting the YouTube tile
+(`PROBE_TILE=YouTube`), first frame 5 464 ms. The timeline:
+
+```
+   320  REQ  GET .../master.m3u8
+  3267  DONE +2947ms  GET .../master.m3u8      <-- 54 % of the whole arm
+  3267  REQ  GET .../resource?id=17178a…
+  4351  DONE +983ms   GET .../resource?id=0435e5…
+  4980  DONE +607ms   GET .../resource?id=abf54ed…
+  5464  FIRST_FRAME
+```
+
+Not the browser: the arm's own renderer-stall control read 209 ms. Not the
+create: `POST /api/preview/live` answered in 14-16 ms server-side, and the live
+resolve in 15 ms.
+
+### The cause
+
+`_live_stale_rung` refuses to serve a stale body when
+`master_url == upstream_url`, because a REAL master's rung URLs are signed per
+response. But for a YouTube live the resolved entry IS a media playlist served
+at that same URL: `_playlist_ttl_for` already gives it the 2 s media TTL (its
+body carries no `#EXT-X-STREAM-INF`), so every player reload fell past the TTL
+and blocked on a cold upstream manifest fetch.
+
+### The fix (backend/services/preview/hls.py)
+
+The refusal now keys on the BODY, not on the URL: if the master-URL body carries
+`#EXT-X-STREAM-INF` it is a real master and still blocks; if it is a media
+playlist, the normal stale-grace path applies - serve instantly, refresh behind.
+
+Watched RED on the pre-fix code:
+`a 3 s old media playlist is inside the stale grace and must be served` -
+`assert None == b'#EXTM3U…'`, 1 failed / 8 passed. With the fix: 9 passed.
+The negative control (a real master at the same URL) still returns None, and
+does not even start a refresh.
+
+In-process smoke on the current tree (`tmp/smoke_live_media_master.py`, real
+YouTube live handle, real routes, cache aged by hand):
+
+```
+create 1373 ms sid=706c2b7a
+master cold fetch 1178 ms 8945 B streaminf=False
+master after 3 s age 0 ms
+receipt: PREVIEW_TIMING platform=YouTube event=playlist_serve server_ms=0
+         sid=706c2b7a path=stale_rung age_ms=3003
+```
+and the background refresh still ran (a trailing `upstream_playlist
+server_ms=484` line for the same fingerprint).
+
+The dev API process was started before this edit and is NOT reloading
+(`supervisor_restarts=0`), so the assembled bundle on :7897 still serves the old
+body until it restarts; the numbers above are from a fresh process running the
+current tree.
