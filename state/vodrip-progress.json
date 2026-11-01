@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 131,
-  "commit": "9d14a892",
-  "verdict": "§130/§131. The DASH-only YouTube answer now has a permanent guard: a DASH-only ladder is upgraded to an anonymous HLS master and its first segment is asserted to be fMP4/TS (watched RED on the pre-fix behaviour, then green). The falsifier cannot earn a sub-3 s verdict on this box: six runs on one tree read startup 485-4076 / live#1 2214-10136 / vod 2322-10865 ms while Defender (113%), the Factory agent daemon that RUNS the measurement (104%) and three other agents' processes hold ~3.5 of 20 cores. The app's own process is bursty archive work: 130 threads, 0 busy at a py-spy dump taken mid-window.",
+  "section": 133,
+  "commit": "c09e8447",
+  "verdict": "§129-§133. (129) The cold live click is attributed end to end and a test that patched a seam the server never calls was repaired (watched RED). (130) The DASH-only YouTube answer now has a permanent guard: a DASH-only ladder is swapped for an anonymous HLS master whose first segment must be fMP4/TS. (131) Six gate runs on one tree read startup 485-4076 / live#1 2214-19911 / vod 2322-10865 ms; per-process attribution: Defender 113 %, the Factory agent daemon that RUNS the measurement 104 %, three other agents ~3.5 cores. (132) A YouTube live entry IS a media playlist at the master URL, and the stale serve refused every URL equal to master_url - so every reload blocked on a cold upstream fetch (measured: GET master.m3u8 = 2 947 ms of a 5 464 ms first frame, renderer stall only 209 ms). The refusal now keys on the body: #EXT-X-STREAM-INF still blocks, a media playlist takes the stale-grace path. Watched RED; in-process smoke: master after a 3 s age -> 0 ms with path=stale_rung age_ms=3003, refresh still behind. (133) Six red tests in three suites were patching requests.get while the downloader uses _SEGMENT_HTTP; repaired to the real seam, watched RED on two product mutations, 38 green.",
   "claimed_at": "2026-11-01T04:05:00+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -191,6 +191,13 @@
       "pythonw(other agent)": 43,
       "python(other agent)": 41,
       "bun(other agent)": 31
+    },
+    "dev_process_note": "the API on :7897 was started before §132 and does not reload, so the browser gate still measures the pre-fix body; §132 is proven by an in-process smoke on the current tree",
+    "youtube_live_click_20261101": {
+      "master_blocked_ms": 2947,
+      "first_frame_ms": 5464,
+      "renderer_stall_ms": 209,
+      "after_fix_master_ms": 0
     }
   },
   "updated": "2026-11-01",
