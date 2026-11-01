@@ -1861,7 +1861,7 @@ def _resolve_media_playlist(
         raise RuntimeError(
             f"HLS playlist resolution exceeded max depth (10) at {media_url}"
         )
-    r = requests.get(media_url, headers=headers, timeout=30)
+    r = _SEGMENT_HTTP.get(media_url, headers=headers, timeout=30)
     r.raise_for_status()
     text = r.text
     if len(text) > 5 * 1024 * 1024:
@@ -1929,7 +1929,7 @@ def _parse_m3u8(
 ) -> tuple[list[dict], dict]:
     """Download and parse an HLS media playlist, return segments and stream info."""
     media_url, stream_info = _resolve_media_playlist(media_url, headers, prefer_height)
-    r = requests.get(media_url, headers=headers, timeout=30)
+    r = _SEGMENT_HTTP.get(media_url, headers=headers, timeout=30)
     r.raise_for_status()
     lines = r.text.splitlines()
     MAX_PLAYLIST_LINES = 100_000
@@ -2085,6 +2085,29 @@ def _range_append_is_safe(response, have: int) -> bool:
     return start == have
 
 
+# One HTTP pool for every playlist and segment fetch in this module.
+#
+# `requests.get` at module scope builds a NEW connection pool per call, so each
+# HLS segment paid a fresh TCP connect plus a full TLS handshake. Measured with
+# py-spy at 200 Hz over a real preview download (15 thread profiles, 13.73 s of
+# samples):
+#   SELF      49.85% ssl_wrap_socket (ssl_.py:411), 6.70% os.path.exists,
+#             3.64% ssl.do_handshake, 2.84% ssl read, 0.73% getaddrinfo
+#   INCLUSIVE 53.68% _ssl_wrap_socket_and_match_hostname <- connection.py:812 connect
+# Half the click path's CPU was handshakes, not bytes. A pooled Session keeps the
+# socket and the TLS session alive between segments; the response is still closed
+# after the body is read, which returns the connection to the pool.
+_SEGMENT_HTTP = requests.Session()
+_SEGMENT_HTTP.mount(
+    "https://",
+    requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16, max_retries=0),
+)
+_SEGMENT_HTTP.mount(
+    "http://",
+    requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16, max_retries=0),
+)
+
+
 def _download_one_segment(
     index: int,
     seg: dict,
@@ -2151,7 +2174,7 @@ def _download_one_segment(
             req_headers["Range"] = f"bytes={have}-"
         try:
             with rl_counter.request_scope(platform):
-                r = requests.get(
+                r = _SEGMENT_HTTP.get(
                     seg["url"],
                     headers=req_headers,
                     stream=True,
