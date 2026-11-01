@@ -9789,4 +9789,52 @@ timing measured on the handler rather than guessed at.
 The overlay behaved correctly on that same run: painted at 10 897 ms, only after the clock
 had been still since 7 830 ms (the debounce), never on the fatal.
 
+## §144 — the app recreated the session over errors hls.js was already fixing (2026-11-01)
+
+§143.5 left the freeze attributed but not explained: `rs=2`, clock frozen, `buf: []`, the
+recreate restoring it 3.4 s later. A temporary diagnostic on the handler (removed after
+measuring) put the answer in the ERROR event itself:
+
+```
+7224 DIAG fatal t=7220 type=networkError det=aborted fatal=false rs=4 buf=1 netR=0
+7532 DIAG fatal t=7527 type=networkError det=aborted fatal=false rs=2 buf=1 netR=1
+7532 DIAG fatal t=7529 type=mediaError  det=bufferStalledError fatal=false rs=2 buf=1 netR=2
+7536 DIAG fatal t=7532 type=networkError det=aborted fatal=false rs=0 buf=0 netR=2 medR=1
+7536 DIAG recreate t=7533
+```
+
+**Every one of those is `fatal=false`.** hls.js emits `networkError/aborted` whenever it
+abandons a fragment load (a level switch, a live re-sync) and `bufferStalledError` when a
+buffer needs a nudge, and it retries BOTH itself. The popup's switch never checked
+`data.fatal`, so each recoverable, self-healing abort walked the retry ladder
+(`startLoad` → `startLoad` → `recreateSessionInvisible`) and tore down a playing stream:
+the recreate that costs 3.4 s of empty buffer was being triggered by hls.js's own routine
+housekeeping. Three soak runs, each one:
+
+```
+diag1  netR=0 -> netR=1 -> netR=2 -> recreate at 7533
+diag2  netR=0 -> netR=1 -> netR=2 -> recreate at 5694
+diag3  bufferStalled -> netR ... -> recreate at 5875
+```
+
+**Fix** (`src/components/LivePlayerPopup.tsx`): `if (data?.fatal === false) return;` before
+the retry switch. `fatal` is hls.js saying it has given up; anything less is the library's
+and the stall guard's business. A stream that truly dies still escalates: hls.js promotes
+its own stall to `fatal` after the nudges fail, which is the event this handler wants.
+
+| check | before | after |
+|---|---|---|
+| `tmp/soak-live2.mjs` 32 s, live tile | **1 `STALL3S` in 4 of 4 runs** (`buf: []`, recreate 3.4 s later) | **0 in 3 runs**; teardowns 1-2 samples (~1 s), no frozen window |
+| error overlay paints | 4 per 40 s (§143) | 0 |
+| `vitest LivePlayerPopup.test.tsx` | 81 | **82**, new test: four non-fatal network errors + a non-fatal stall must not POST the session again |
+| new test under MUTANT (guard removed) | — | **RED** `expected 2 to be 1` (session posted twice); GREEN restored |
+| `npx tsc --noEmit` | clean | clean |
+
+### Still open, with the numbers
+
+The once-per-run recreate that remains is the FATAL path and is by design (823 ms worst
+black in the hold arm). Shortening it further means making the recreate itself cheaper
+(attach a new MediaSource without a new session POST), which is a design change, not a
+guard: not claimed here.
+
 Commits: see the state pin.

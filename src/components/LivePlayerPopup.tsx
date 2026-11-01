@@ -1577,6 +1577,25 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       const liveStallNetwork = modeRef.current === 'live' && data?.fatal === true
         && data?.type === Hls.ErrorTypes.NETWORK_ERROR;
       if (liveStallNetwork && tryAdvanceEntry()) return;
+      // A NON-FATAL ERROR IS HLS.JS'S OWN BUSINESS, AND REACTING TO IT COSTS A
+      // FULL SESSION RECREATE.
+      //
+      // Measured 2026-11-01 (temporary diagnostic on the handler, 32 s soak):
+      // every error reaching this switch carried `fatal=false`
+      // (`networkError/aborted` and `mediaError/bufferStalledError`, both
+      // recoverable and both retried INSIDE hls.js), and the retry counters
+      // below escalated them anyway:
+      //
+      //   7224 fatal=false netR=0   -> startLoad
+      //   7532 fatal=false netR=1   -> startLoad
+      //   7532 fatal=false bufferStalled
+      //   7536 fatal=false netR=2   -> recreateSessionInvisible (new blob)
+      //
+      // The recreate cost 3.4 s of frozen picture with an EMPTY buffer
+      // (`STALL3S buf=[]`), which is the owner's "+25 s frozen forever" shape.
+      // Only `data.fatal` means "hls.js has given up"; the rest is handled by
+      // the library and by the stall guard, so it returns here.
+      if (data?.fatal === false) return;
       // Same retry wiring as the mini preview player: bounded network retries
       // (resume near the current position), media error recovery, then error.
       switch (data.type) {

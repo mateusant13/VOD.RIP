@@ -1975,6 +1975,33 @@ describe('LivePlayerPopup auto-hide controls', () => {
     expect(document.querySelector('[data-preview-error]')).toBeNull();
   });
 
+  it('ignores non-fatal hls errors instead of recreating the session', async () => {
+    // Measured 2026-11-01 on the real handler (temporary diagnostic, 32 s
+    // soak): every error reaching the switch carried `fatal=false` -
+    // `networkError/aborted` and `mediaError/bufferStalledError` - and the retry
+    // counters escalated them anyway into `recreateSessionInvisible`, which
+    // cost 3.4 s of frozen picture with an EMPTY buffer (`STALL3S buf=[]`).
+    // hls.js retries non-fatal errors itself; only `fatal` means it gave up.
+    const fetchMock = mockFetchWithLiveSrc();
+    renderPopup();
+    await flushSession();
+    const hls = (window as unknown as { __livePopupHls?: { trigger: (e: string, ...a: unknown[]) => void } }).__livePopupHls;
+    expect(hls).toBeTruthy();
+    const sessionPosts = () =>
+      fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/preview/live')).length;
+    const before = sessionPosts();
+    await act(async () => {
+      for (let i = 0; i < 4; i += 1) {
+        hls!.trigger('error', { type: 'networkError', details: 'aborted', fatal: false });
+      }
+      hls!.trigger('error', { type: 'mediaError', details: 'bufferStalledError', fatal: false });
+    });
+    // Give a recreate (if any was scheduled) time to POST.
+    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+    expect(sessionPosts()).toBe(before);
+    expect(document.querySelector('[data-preview-error]')).toBeNull();
+  });
+
   it('never paints the error overlay over a stream that is still advancing', async () => {
     // Measured 2026-11-01 (tmp/soak-live2.mjs, 40 s): with only the
     // clear-on-timeupdate in place the banner painted, cleared, and painted
