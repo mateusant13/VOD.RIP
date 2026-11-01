@@ -472,7 +472,16 @@ def anon_answer_serves_bytes(info: dict[str, Any], timeout: float = 1.5) -> bool
         with http_opener.open_url(req, timeout=timeout) as resp:
             status = getattr(resp, "status", None) or resp.getcode()
             head = resp.read(7)
-            ctype = (resp.headers.get("Content-Type") or "").lower()
+            # `headers` is not guaranteed by the opener contract: a wrapper (and
+            # this module's own test fake) may return a response without it, and
+            # `resp.headers.get` then raised INSIDE the try below - which the
+            # `except Exception: unproven` arm swallowed, so the proof answered
+            # the benefit of the doubt, NEVER cached its verdict (measured: the
+            # same URL was re-probed on every call) and could not spot a
+            # playlist dressed as media. Read it defensively; an absent header
+            # is "no content type", not a failed proof.
+            _hdrs = getattr(resp, "headers", None) or {}
+            ctype = ((_hdrs.get("Content-Type") if hasattr(_hdrs, "get") else None) or "").lower()
             ok = status in (200, 206)
             # A 200 IS NOT PROOF OF MEDIA (2026-10-31). One muxed tier of the
             # card's video answered 200 with `application/vnd.apple.mpegurl` and
