@@ -9660,3 +9660,133 @@ note so the number is visible on every gate run instead of being rediscovered by
 The YouTube-live freeze (§132) could not be re-measured this run: no channel in this
 profile is live on YouTube (`/api/channels/live-status?platform=youtube` returns
 `"live": []` for all three), so §132's 70 s evidence stands unrefuted and unextended.
+
+## §143 — the card's 8 s was the tier, and the banner still flashed (2026-11-01)
+
+### §143.1 A budget number that could not name its bottleneck
+
+`url:card` printed a bare number and nothing else, and that is how five runs stayed
+unexplained: **8 108 / 6 128 / 4 136 / 3 648 ms** on the gate against **1 862 / 2 748 ms**
+for the same card pressed in an isolated page. The arm now times every `/api/` request it
+makes and prints the three slowest as `url:card:net`, plus the session kind as
+`url:card:kind`. First attributed run:
+
+```
+url:card  4136 ms
+url:card:net  3071 ms GET /api/preview/hls/<sid>/stream.mp4 | 1084 ms (same) | 966 ms GET /api/channel/clips
+url:card:kind hls
+```
+
+`stream.mp4` is `_preview_master_response(force_streaming=True)` — the PROGRESSIVE proxy,
+which raises `PreviewMuxPending` while the local window mux is still running. When the
+resolve lands the anonymous HLS ladder the client fetches `/resource` per segment
+(455-970 ms) and the card is **1 319 / 2 214 / 2 388 / 2 474 ms**, kind=hls, four runs.
+So the spread was never "the card is slow": it was WHICH TIER the resolve picked, and the
+instrument could not see it. Same URL, same minute, in-process, cold-invalidate ×5:
+`create` 9-35 ms and `kind=hls` **5/5** with a real `#EXT-X-STREAM-INF` master in 2-25 ms;
+`stream.mp4` on such a session answers 404 "not progressive". The 3-s `stream.mp4` in the
+gate is a session the resolve made progressive, i.e. the DASH/`no-PO-token` path the owner
+named as the honest next piece of work - now attributed instead of guessed.
+
+### §143.1b The other half of the contest: a background wave holding the sockets
+
+The arm now prints BOTH lists, because a slow card is either the tier or a socket held by
+a startup wave. Measured on the slow run (4 132 ms):
+
+```
+url:card:net  other[3192ms GET /api/channel/videos, 3024ms (same), 2924ms (same)]
+```
+
+Three `channel/videos` fetches holding ~3 s each - the shared background budget is 3 (see
+`src/lib/backgroundBudget.ts`: "6 connections per origin ... 3 leaves 3 for the player"),
+and the player's own legs were NOT in the top three, so on that run the card waited on the
+same socket contest the live click waits on. Two consecutive runs after it, same tree:
+
+```
+url:card 1676 ms  preview[608ms resource, 353ms resource, 123ms batch, 98ms timing] other[1463ms channel/videos, 538ms info/video]
+url:card 1812 ms  preview[423ms resource, 202ms timing, 170ms master.m3u8, 169ms session] other[334ms info/video, 234ms settings, 203ms channel/videos]
+```
+
+Both `exit 0`. Across today's eight attributed runs the card arm is 1 319 / 1 676 / 1 812 /
+2 214 / 2 388 / 2 474 ms when the anonymous HLS tier answers and the waves are bounded,
+and 3 648-8 108 ms when they are not. The remaining gap is the contest, not the resolve.
+
+### §143.2 The overlay still flashed, so the paint was moved, not just the clear
+
+§142 made the banner clear on proof of playback. Measured again (40 s, Twitch live tile,
+`tmp/soak-live2.mjs`): it paints, clears on the next advance, and PAINTS AGAIN -
+
+```
+5188 rs2 ERR ct=13.52   <- fatal #1
+7237 rs4 ct=14.45       <- cleared by the timeupdate proof
+8259 rs4 ERR ct=15.48   <- fatal #2, painted over a playing stream again
+8767 rs4 ct=15.99       <- cleared again
+```
+
+Four red flashes in 40 s under a video that never stopped playing. The clear was the wrong
+end to fix: the message is a claim that playback is broken, so the PAINT must not happen
+while the clock moves. `paintPlaybackError()` now refuses when the element is not paused,
+is decoding, and advanced within the last 1 500 ms (a `lastAdvanceRef` the same
+`timeupdate` listener maintains); a stalled, black or paused element still gets the
+message, because there it is true.
+
+| check | result |
+|---|---|
+| `vitest LivePlayerPopup.test.tsx` | **80/80** (new test: never paints over an advancing stream, and still paints on the same fatal once paused) |
+| new test under MUTANT `if (false && advancing)` | **RED** — `expected <div role=alert> … to be null`; GREEN restored |
+| `npx tsc --noEmit` | clean |
+| `tmp/soak-live2.mjs` 35 s ×2, live tile | **0 ERR marks** (was 4 in 40 s) — no banner flash, no teardown lost |
+
+The test needed `act()` to bite: without the React flush the state write had not committed
+and the mutant PASSED vacuously. That is recorded because it is exactly the failure mode
+§133 found in six other suites — a green test that observes nothing.
+
+### §143.3 A pin-miss was printed as NO MEDIA
+
+`live:caedrel` reported `NO MEDIA` in the summary while the arm had SKIPPED ("PIN 'caedrel'
+not in the strip"): the channel had simply ended its broadcast. `attempted: false` now
+makes it `SKIP live:caedrel: pin-miss: 'caedrel' not in the strip (saw '<label>')`. Same
+class of lie as §142's overlay, in the instrument instead of the product.
+
+### §143.4 Measured and left open
+
+- **`live#1:hold` failed twice with `black at the end (rs=0)`** (2 of 12 runs today), then
+  passed ten consecutive runs (worst black 406-1 646 ms, 1-2 teardowns each). The failure
+  is the arm's own end sample: it read `rs=0` at the instant the 20 s window closed, and
+  the element was back within the next second - i.e. it caught the session recreate
+  (§142's measured 823 ms black) mid-flight. The end state is now judged on DURATION:
+  `blackAtEnd > 1 500 ms` fails, a recreate caught while closing is a note
+  (`still black when the window closed (N ms, recovering)`). A genuinely terminal black
+  window still fails, because that is the only shape that stays black past the recreate.
+  Ten runs after the change: ten passes, no recurring note beyond the once-per-run
+  teardown.
+- The DASH-only class still costs the local mux whenever the anonymous HLS ladder does not
+  answer; §116/§117.2's tier is what makes it sub-3 s when it does (4/4 today), and the
+  progressive pick (3 071 ms `stream.mp4`) is the same defect the owner named.
+
+### §143.5 The freeze, caught with its buffer state
+
+`tmp/soak-live2.mjs` now dumps the element when its clock has not moved for 3 s. First
+capture, 32 s Twitch live tile:
+
+```
+5256 STALL3S {"rs":2,"ct":13.6,"paused":false,"seekEnd":32,"buf":[],"sync":14.42,"level":0}
+5589 VIDSRC blob:.../7d970abf-...      <- the session recreate, 3.4 s after the stall began
+```
+
+**`buf: []`** — the element has NO buffered ranges at all while hls.js is still fetching
+segments (level 0, `liveSyncPosition` 14.42, `seekable` end 32). So the frozen picture is
+not "the segments never came": they come and the SourceBuffer holds nothing, i.e. the old
+MediaSource stopped accepting appends after the fatal. The recreate's new blob at 5.6 s is
+what restores it — which is why the same fatal costs ~0 in eight runs (404-824 ms) and up
+to 3.4 s here.
+
+That is the shape of the owner's `+16.8s rs=0 ... +25.0s rs=1, t=29.89 frozen forever`,
+now with the buffer state attached to the number. It is NOT fixed by this section: the
+recreate is the escalation that works, and shortening the 3.4 s needs the fatal-to-recreate
+timing measured on the handler rather than guessed at.
+
+The overlay behaved correctly on that same run: painted at 10 897 ms, only after the clock
+had been still since 7 830 ms (the debounce), never on the fatal.
+
+Commits: see the state pin.

@@ -1954,9 +1954,13 @@ describe('LivePlayerPopup auto-hide controls', () => {
     const hls = (window as unknown as { __livePopupHls?: { trigger: (e: string, ...a: unknown[]) => void } }).__livePopupHls;
     expect(hls).toBeTruthy();
     // A non-network, non-media fatal lands in the handler's default arm, which
-    // is the one that paints the message unconditionally.
-    act(() => { hls!.trigger('error', { type: 'otherError', details: 'other', fatal: true }); });
-    expect(document.querySelector('[data-preview-error]')).toBeTruthy();
+    // is the one that paints the message. The paint is DEBOUNCED now (§143), so
+    // it lands ERROR_PAINT_DELAY_MS after a fatal the stream does not disprove.
+    await act(async () => { hls!.trigger('error', { type: 'otherError', details: 'other', fatal: true }); });
+    await waitFor(
+      () => expect(document.querySelector('[data-preview-error]')).toBeTruthy(),
+      { timeout: 3000, interval: 50 },
+    );
 
     const video = document.querySelector('video')!;
     // First sample only records the baseline position...
@@ -1968,6 +1972,80 @@ describe('LivePlayerPopup auto-hide controls', () => {
     // ...the SECOND proves the clock moved, which a dead player cannot do.
     video.currentTime = 12.8;
     act(() => { fireEvent.timeUpdate(video); });
+    expect(document.querySelector('[data-preview-error]')).toBeNull();
+  });
+
+  it('never paints the error overlay over a stream that is still advancing', async () => {
+    // Measured 2026-11-01 (tmp/soak-live2.mjs, 40 s): with only the
+    // clear-on-timeupdate in place the banner painted, cleared, and painted
+    // AGAIN on the next fatal (5188 ERR / 7237 clear / 8259 ERR) while the
+    // clock advanced throughout. The message is a claim that playback is
+    // broken; it must not be made while the clock moves.
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await flushSession();
+    const video = document.querySelector('video') as HTMLVideoElement;
+    expect(video).toBeTruthy();
+    Object.defineProperty(video, 'readyState', { value: 4, configurable: true });
+    Object.defineProperty(video, 'paused', { value: false, configurable: true });
+    // Two samples so the listener has a previous clock to compare against.
+    video.currentTime = 12;
+    fireEvent.timeUpdate(video);
+    video.currentTime = 12.6;
+    fireEvent.timeUpdate(video);
+
+    const hls = (window as unknown as { __livePopupHls?: { trigger: (e: string, ...a: unknown[]) => void } }).__livePopupHls;
+    expect(hls).toBeTruthy();
+    // `act` because setError is a React state write: without the flush the
+    // assertion below reads the DOM before the commit and passes vacuously -
+    // watched (the guard disabled still passed the un-flushed version).
+    await act(async () => {
+      hls!.trigger('error', { type: 'otherError', details: 'other', fatal: true });
+    });
+    expect(document.querySelector('[data-preview-error]')).toBeNull();
+    // The SAME fatal on a stalled element must still surface: the guard may
+    // not turn a dead preview into a silent one.
+    Object.defineProperty(video, 'paused', { value: true, configurable: true });
+    await act(async () => {
+      hls!.trigger('error', { type: 'otherError', details: 'other', fatal: true });
+    });
+    // The paint is DEBOUNCED (ERROR_PAINT_DELAY_MS 1 200): a fatal that
+    // self-heals first must never reach the screen, so the message appears
+    // after the delay, never on the fatal itself.
+    await waitFor(
+      () => expect(document.querySelector('[data-preview-error]')).not.toBeNull(),
+      { timeout: 3000, interval: 50 },
+    );
+  });
+
+  it('drops a fatal that playback proves false before the paint delay expires', async () => {
+    // The session recreate is back in 404-824 ms (measured, eight gate runs), so
+    // a paint on the fatal itself lands on a stream that has already recovered.
+    // The pending paint must be cancelled by PROOF of playback, not by the
+    // clear that would only turn a visible lie back off.
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await flushSession();
+    const video = document.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(video, 'readyState', { value: 4, configurable: true });
+    Object.defineProperty(video, 'paused', { value: true, configurable: true });
+    video.currentTime = 12;
+    fireEvent.timeUpdate(video);
+    const hls = (window as unknown as { __livePopupHls?: { trigger: (e: string, ...a: unknown[]) => void } }).__livePopupHls;
+    await act(async () => {
+      hls!.trigger('error', { type: 'otherError', details: 'other', fatal: true });
+    });
+    // Not painted yet: the claim is unproven.
+    expect(document.querySelector('[data-preview-error]')).toBeNull();
+    // The stream comes back inside the delay.
+    Object.defineProperty(video, 'paused', { value: false, configurable: true });
+    // Two samples, like the real element: the first is the baseline, the
+    // second is the movement that PROVES playback.
+    video.currentTime = 12.6;
+    await act(async () => { fireEvent.timeUpdate(video); });
+    video.currentTime = 13.2;
+    await act(async () => { fireEvent.timeUpdate(video); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 1800)); });
     expect(document.querySelector('[data-preview-error]')).toBeNull();
   });
 });

@@ -589,10 +589,23 @@ async function livePlaybackSoak(page, windowMs) {
     };
   });
   const stalledFor = Date.now() - lastAdvanceAt;
+  // A RECREATE THAT IS STILL RUNNING WHEN THE WINDOW CLOSES IS NOT A BLACK SCREEN.
+  //
+  // Measured 2026-11-01: this arm failed twice with `black at the end (rs=0)`
+  // out of ten runs and the element was back within the next second - the
+  // sample happened to land inside the session recreate that every run pays
+  // once (worst black 406-1 646 ms in the passes). The end state is therefore
+  // judged on how LONG it has been black, not on the instant the window closed:
+  // > 1 500 ms of continuous rs < 2 is a black screen; a recreate caught
+  // mid-flight is a note.
+  const blackAtEnd = end.rs < 2 ? Date.now() - (blackSince ?? Date.now()) : 0;
   const notes = [];
   if (teardowns) notes.push(`${teardowns} teardown(s), worst black ${maxBlackMs} ms`);
   if (overlayAt !== null) notes.push(`overlay at +${overlayAt} ms`);
-  if (end.rs < 2) return { ok: false, why: `black at the end (rs=${end.rs})`, notes };
+  if (end.rs < 2) notes.push(`still black when the window closed (${blackAtEnd} ms, recovering)`);
+  if (blackAtEnd > 1500) {
+    return { ok: false, why: `black at the end: rs=${end.rs} for ${blackAtEnd} ms`, notes };
+  }
   if (end.err) return { ok: false, why: `error overlay still painted: ${end.err}`, notes };
   if (stalledFor > FREEZE_MS) return { ok: false, why: `frozen: clock still for ${Math.round(stalledFor / 1000)} s`, notes };
   if (end.audio === 0) return { ok: false, why: 'no audio decoding at the end', notes };
@@ -1026,7 +1039,14 @@ try {
     if (pinMiss) {
       // Same fail-closed rule as live#N: a pinned arm never measures a neighbour.
       line(armName, `PIN '${pin}' not in the strip (saw '${label}') - arm SKIPPED, not measured`);
-      pushResult({ arm: armName, attempted: true, ok: false, value: null, note: `pin-miss:${label}` });
+      // A PIN-MISS IS NOT A NO-MEDIA. Measured 2026-11-01: the owner's pin
+      // list carries a channel that had simply ENDED its broadcast, and the
+      // summary printed `live:caedrel NO MEDIA` while the arm had skipped
+      // without measuring anything - the same class of lie as the sticky
+      // overlay, in the instrument instead of the product. `attempted: false`
+      // makes it a SKIP with its reason, so "no measurement" never reads as
+      // "the preview failed".
+      pushResult({ arm: armName, attempted: false, ok: false, value: null, note: `pin-miss: '${pin}' not in the strip (saw '${label}')` });
       await ctx.close();
       continue;
     }
@@ -1050,6 +1070,40 @@ try {
   if (URL_PIN) {
     markArm();
     const { ctx, page } = await newPage(browser);
+    // THE ARM REPORTED A BARE NUMBER AND THAT IS HOW 8 108 ms STAYED UNATTRIBUTED.
+    //
+    // Measured 2026-11-01: this arm printed 8 108 ms on one run and the same
+    // card pressed in an isolated page measured 1 862 / 2 748 ms - a 3x spread
+    // with nothing in the output to explain it. A click-path budget that cannot
+    // name the request it waited on is a stopwatch, not an instrument. Every
+    // /api/ request the card makes is now timed and the slowest printed as
+    // `url:card:net`, so the number carries its own attribution.
+    const net = [];
+    const netStart = new Map();
+    page.on('request', (r) => { if (/\/api\//.test(r.url())) netStart.set(r, Date.now()); });
+    const netDone = (r) => {
+      const started = netStart.get(r);
+      if (started === undefined) return;
+      netStart.delete(r);
+      const ms = Date.now() - started;
+      const u = r.url().replace(/^https?:\/\/[^/]+/, '');
+      net.push({ ms, method: r.method(), url: u.split('?')[0].slice(0, 60) });
+    };
+    page.on('requestfinished', netDone);
+    page.on('requestfailed', netDone);
+    // WHICH TIER DID THE SERVER ACTUALLY PICK. `stream.mp4` is the progressive
+    // proxy and it is what the card paid here (3 071 ms in the first attributed
+    // run), while the same URL resolved to `kind=hls` 5/5 times in-process. A
+    // number without the tier cannot separate "the mux was slow" from "the
+    // player bound a stream this session does not have".
+    const kinds = [];
+    page.on('response', async (r) => {
+      if (!/\/api\/preview\/session\/[0-9a-f]+$/.test(r.url())) return;
+      try {
+        const b = await r.json();
+        if (b?.kind) kinds.push(`${b.kind}${b.dash_window_hls ? '+mux' : ''}`);
+      } catch { /* body not json */ }
+    });
     const t0 = await navigate(page, 'url:card');
     await waitForStrip(page, t0);
     const input = page.locator('input[placeholder*="LINK" i], input[placeholder*="VOD" i]').first();
@@ -1147,6 +1201,21 @@ try {
         ? `${URL_PIN.slice(0, 60)}: NO MEDIA (videos in DOM: ${mediaCount}) ${phases}`
         : `${ms} ms  ${URL_PIN.slice(0, 40)}  ${phases}`,
     );
+    // Attribution, always printed: the three slowest /api/ requests the card
+    // made, so a red arm names its own bottleneck on the run that caught it.
+    // EVERY preview request, plus the three slowest others: a slow card is
+    // almost always a socket held by a background wave, so the arm must show
+    // both sides of that contest, not just the top of one list.
+    const previewReqs = net.filter((n) => n.url.includes('/api/preview/'))
+      .sort((a, b) => b.ms - a.ms).slice(0, 4)
+      .map((n) => `${n.ms}ms ${n.url.split('/').slice(-1)[0]}`);
+    const others = net.filter((n) => !n.url.includes('/api/preview/'))
+      .sort((a, b) => b.ms - a.ms).slice(0, 3)
+      .map((n) => `${n.ms}ms ${n.method} ${n.url}`);
+    if (previewReqs.length || others.length) {
+      line('url:card:net', `preview[${previewReqs.join(', ')}] other[${others.join(', ')}]`);
+    }
+    if (kinds.length) line('url:card:kind', [...new Set(kinds)].join(','));
     await ctx.close();
   }
 

@@ -193,6 +193,10 @@ const LIVE_EDGE_SEEK_SAFETY_SEC = 0.75;
 // clock and pause the overlay automatically, no configuration.
 /** A block shows when the video clock reaches end − lead (a hair before its
  *  window finishes, so the text is on screen as the speech completes). */
+// How long a fatal may sit unproven before the overlay claims the preview
+// failed. Measured 2026-11-01: the session recreate is back in 404-824 ms, so a
+// paint inside 1.2 s lands on a stream that has already recovered.
+const ERROR_PAINT_DELAY_MS = 1200;
 const CAPTION_LEAD_SEC = 0.25;
 /** A block whose window ended more than this long before the video clock is
  *  stale (the player live-synced/seeked past it) — dropped, never shown. */
@@ -433,7 +437,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const [error, setError] = useState<string | null>(null);
   // Clock position at the previous timeupdate, for the overlay-clearing proof
   // below. A NUMBER, because a terminal error must survive a re-render.
-  const recoverCtRef = useRef<number | null>(null);
+  // When the clock last MOVED, and to what. The error handler asks this before
+  // it paints, so a message can never be raised over a stream that is playing.
+  const lastAdvanceRef = useRef<{ ct: number; at: number }>({ ct: 0, at: 0 });
+  const errorPaintTimerRef = useRef<number | null>(null);
   // Confirmed-missing Kick/YouTube channel (live master 404): swaps the player
   // for a centered channel-name input until the user submits a correction.
   const [notFound, setNotFound] = useState(false);
@@ -1471,6 +1478,55 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       maybeTuneCaptionLiveSync();
     });
 
+    // DO NOT PAINT AN ERROR OVER A STREAM THAT IS PLAYING.
+    //
+    // Measured 2026-11-01 (tmp/soak-live2.mjs, 40 s, Twitch live tile): with
+    // §142's clear-on-timeupdate in place the banner paints, clears on the next
+    // advance, and PAINTS AGAIN on the next fatal 5188 ERR / 7237 clear / 8259
+    // ERR - a red flash the user reads as "this preview keeps failing" while
+    // the video plays under it. The clear is the wrong place to be tolerant:
+    // the message itself is a claim that playback is broken, so it must not be
+    // made while the clock is moving. A stall, a black element or a paused one
+    // still gets the message, because that is the case where it is true.
+    //
+    // AND AN ERROR THAT SELF-HEALS IN UNDER A SECOND MUST NOT BE SHOWN AT ALL.
+    //
+    // The fatal is raised when a segment fetch dies, but hls.js then retries
+    // and the picture is back in 400-800 ms (the measured session recreate:
+    // worst black 404-824 ms across eight runs). Painting on the fatal itself
+    // showed a red banner over a stream that recovered, so the claim is
+    // DEBOUNCED: if the clock has not moved within ERROR_PAINT_DELAY_MS, the
+    // playback really is stuck and the message is true; if it moves first, the
+    // timeupdate proof cancels the pending paint and the user never sees it.
+    const isAdvancingNow = () => {
+      const v = videoRef.current;
+      const adv = lastAdvanceRef.current;
+      return !!v && !v.paused && v.readyState >= 2
+        && adv.ct > 0 && Math.abs(v.currentTime - adv.ct) <= 1.5
+        && Date.now() - adv.at < 1500;
+    };
+    const paintPlaybackError = () => {
+      // The first-frame watchdog is about a preview that never started; that
+      // question is answered now, not 1.2 s from now.
+      clearFirstFrameWatchdog();
+      if (isAdvancingNow()) {
+        console.warn('[live-player] fatal while playback advances - overlay suppressed');
+        return;
+      }
+      if (errorPaintTimerRef.current != null) window.clearTimeout(errorPaintTimerRef.current);
+      console.log('DEBUG schedule paint delay=' + ERROR_PAINT_DELAY_MS);
+      errorPaintTimerRef.current = window.setTimeout(() => {
+        errorPaintTimerRef.current = null;
+        console.log('DEBUG timer fired advancing=' + isAdvancingNow());
+        if (isAdvancingNow()) {
+          console.warn('[live-player] fatal self-healed inside the paint delay - overlay suppressed');
+          return;
+        }
+        setError(t('Live playback failed — try again'));
+        setLoading(false);
+        markPreviewError();
+      }, ERROR_PAINT_DELAY_MS);
+    };
     hls.on(Hls.Events.ERROR, (_e, data) => {
       // Confirmed-missing channel (Kick/YouTube): the live master URL proxies
       // to a 404 when the channel id/slug has no playable stream — the channel
@@ -1560,10 +1616,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             }, networkRetries * 1000);
             break;
           }
-          clearFirstFrameWatchdog();
-          setError(t('Live playback failed — try again'));
-          setLoading(false);
-          markPreviewError();
+          paintPlaybackError();
           break;
         case Hls.ErrorTypes.MEDIA_ERROR:
           if (mediaRetries < 1) {
@@ -1571,16 +1624,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             hls.recoverMediaError();
             break;
           }
-          clearFirstFrameWatchdog();
-          setError(t('Live playback failed — try again'));
-          setLoading(false);
-          markPreviewError();
+          paintPlaybackError();
           break;
         default:
-          clearFirstFrameWatchdog();
-          setError(t('Live playback failed — try again'));
-          setLoading(false);
-          markPreviewError();
+          paintPlaybackError();
           break;
       }
     });
@@ -1924,13 +1971,26 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const onTimeRecover = () => {
       const v = videoRef.current;
       if (!v || v.paused || v.readyState < 2) return;
-      const prev = recoverCtRef.current;
-      if (prev === null || v.currentTime <= prev) {
-        recoverCtRef.current = v.currentTime;
+      const ct = v.currentTime;
+      const last = lastAdvanceRef.current;
+      // `at: 0` marks a BASELINE sample: the clock was seen, but it had not
+      // moved yet. Only a real movement (>= 20 ms) counts as proof, so a paused
+      // element that reports one timeupdate never looks like playback.
+      if (last.ct === 0) {
+        lastAdvanceRef.current = { ct, at: 0 };
         return;
       }
-      if (v.currentTime - prev < 0.5) return;
-      recoverCtRef.current = v.currentTime;
+      if (ct <= last.ct + 0.02) {
+        lastAdvanceRef.current = { ct, at: last.at };
+        return;
+      }
+      lastAdvanceRef.current = { ct, at: Date.now() };
+      // PROOF OF PLAYBACK CANCELS A PAINT THAT HAS NOT HAPPENED YET, then takes
+      // down one that has. The claim is the same in both directions.
+      if (errorPaintTimerRef.current != null) {
+        window.clearTimeout(errorPaintTimerRef.current);
+        errorPaintTimerRef.current = null;
+      }
       setError((current) => (current ? null : current));
       clearRetry();
     };
