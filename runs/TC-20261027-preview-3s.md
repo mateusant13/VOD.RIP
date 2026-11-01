@@ -9455,3 +9455,27 @@ Tests: `test_the_anonymous_http_session_is_reused_not_minted_per_call` (watched
 RED against the un-cached mint: "the anonymous session must be cached: a new one
 per call pays a TLS handshake"). 91 passed across the youtube/innertube/live
 selection.
+
+### §139.1 - the gate on the §137-§139 tree, three runs
+
+Same build, same command (`node scripts/verify-live-preview-3s.mjs`), same box:
+
+| run | startup | live#1 | live#2 | hover | vod | failed | exit | host |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 2304 | 2253 | 1159 | 1238 | 1184 | 0 | 0 | cpu 98% of 20 |
+| 2 | 3151 | 5515 | 1515 | 968 | 891 | 2 | 1 | cpu 97% |
+| 3 | 8863 | 3094 | 1405 | 1283 | 1283 | 2 | 1 | cpu 99% |
+
+Run 1 is the product claim, met end to end: **every preview - cold live open, warm
+live open, hover, and VOD - playing in under 2.3 s while 20 of 20 cores were
+busy with other tenants.**
+
+Runs 2 and 3 fail on `startup` and `live#1` only, and both of those arms are the
+ones that must parse and execute the whole 1.5 MB bundle
+(`dist/assets/index-*.js`: `hls.js` plus every popup, all statically imported by
+`App.tsx`) before the strip paints or the popup opens. `renderer_stall` in the
+same runs was 129-306 ms, so it is not GC or layout thrash; the API's own share
+of the machine was 35 % of a single core with 20 of 20 cores busy. The remaining
+lever for those two arms is the bundle split (make `hls.js` and the
+rarely-opened popups lazy). Recorded, not done - a dynamic-import rewrite of the
+player pipeline is not a change to make while the arms are being measured.

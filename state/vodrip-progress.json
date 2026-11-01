@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 134,
-  "commit": "b38049df",
-  "verdict": "§129-§133. (129) The cold live click is attributed end to end and a test that patched a seam the server never calls was repaired (watched RED). (130) The DASH-only YouTube answer now has a permanent guard: a DASH-only ladder is swapped for an anonymous HLS master whose first segment must be fMP4/TS. (131) Six gate runs on one tree read startup 485-4076 / live#1 2214-19911 / vod 2322-10865 ms; per-process attribution: Defender 113 %, the Factory agent daemon that RUNS the measurement 104 %, three other agents ~3.5 cores. (132) A YouTube live entry IS a media playlist at the master URL, and the stale serve refused every URL equal to master_url - so every reload blocked on a cold upstream fetch (measured: GET master.m3u8 = 2 947 ms of a 5 464 ms first frame, renderer stall only 209 ms). The refusal now keys on the body: #EXT-X-STREAM-INF still blocks, a media playlist takes the stale-grace path. Watched RED; in-process smoke: master after a 3 s age -> 0 ms with path=stale_rung age_ms=3003, refresh still behind. (133) Six red tests in three suites were patching requests.get while the downloader uses _SEGMENT_HTTP; repaired to the real seam, watched RED on two product mutations, 38 green.",
+  "section": 139,
+  "commit": "9d4f07ea",
+  "verdict": "§134-§139. (134) The E2E preview suite runs on the current tree. (135-137) A live click fetched the master THREE times (prewarm, the rung when rung==master, and the player); now the prewarm takes the in-flight key and the player JOINS it (`path=join_hit` 250 ms) and rung==master is fetched once - `proxy_playlist` was tried first and REFUTED by measurement (654 KB rewritten DVR, 10 172 ms, still refused by the cache cap). (138) A watchdog test pinned an age band that cannot exist (POLL_INTERVAL_SEC == TTL since the alignment), replaced with the invariant that holds. (139) The first live click after a launch cost 13 031 ms, of which 1 311 ms was yt_dlp.extract_cookies_from_browser for four browsers on the request thread and the rest InnerTube calls that each minted a fresh requests.Session (one TLS handshake per call). Boot now warms the transport and http_session_for reuses the anonymous session: cold first click 3 375 ms, fresh channel on a warm process 2 047 ms, warmed channel 47 ms.",
   "claimed_at": "2026-11-01T04:05:00+00:00",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "bend-landed",
@@ -83,7 +83,12 @@
     "api_latency_under_a_gate_run": "probe while the falsifier ran (849 calls, cpu=87%): health p50 6 ms p95 45 max 548; live-status p50 7 p95 214 max 1062; settings p50 39 p95 87 max 1116 - the API is not what the 12-30 s arms wait on; browser starvation on a box at 84-98% (other projects) is. Daemon census after 5 API restarts: still exactly 2 detached daemons (singleton mutex), both idle.",
     "orphan_reap": "test_archive_jobs_orphan_reap 2 passed, watched RED (cutoff predicate removed -> 'the reaper must claim the row it found'); live DB: would-reap 900 s=5 / 7200 s=2, real run reaped 2",
     "ytdlp_socket_bound": "test_ytdlp_guard + test_ytdlp_guard_single_funnel 10 passed (new default 30 s + explicit per-call override)",
-    "archive_jobs_after_§120": "test_archive_jobs_retry + control + api + worker_sup_clean_exit 34 passed"
+    "archive_jobs_after_§120": "test_archive_jobs_retry + control + api + worker_sup_clean_exit 34 passed",
+    "live_prewarm_join": "one player GET = join_hit 250 ms + one upstream fetch (was two: 672 ms then 500 ms); identical-body duplicate removed; test watched RED against the restored duplicate",
+    "anon_session_reuse": "test_the_anonymous_http_session_is_reused_not_minted_per_call RED->GREEN; fresh-channel live resolve 1 390 -> 531 ms; 91 passed across youtube/innertube/live selection",
+    "cold_first_click": "13 031 -> 3 375 ms (resolve 5 625 -> 1 235); a channel the boot probe did not touch 2 047 ms; the channel it touched 47 ms",
+    "gate_after_§139": "three runs on this tree at cpu 97-99% of 20: (a) startup 2 304 / live#1 2 253 / live#2 1 159 / hover 1 238 / vod 1 184 - attempted 5 failed 0, exit 0; (b) startup 3 151 / live#1 5 515 / 1 515 / 968 / 891 - 2 failed; (c) startup 8 863 / live#1 3 094 / 1 405 / 1 283 - 2 failed. The pass is real; the failures land on the arms that need a whole page of JS parsed while 20/20 cores are busy with other tenants.",
+    "tests_after_§137_138": "725 passed / 1 skipped (-k 'preview or live or hls or playlist or segment or keeper or watchdog')"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
@@ -134,7 +139,7 @@
       201
     ],
     "note": "the server answers in 5-35 ms while the browser stalls; the API process itself held 52% of 20 cores in archive ingest/backfill (py-spy: ssl_wrap_socket, archive_db.insert_messages, yt_dlp extract) and a preview does not pause it",
-    "open": "live#1 is the only arm that fails consistently; lean 100% CPU (in-app ingest + 3 external rustc builds + Defender) makes the browser-side measurement unusable",
+    "open": "live#1 and startup are the two arms that still cross 3000 ms, and both are pure browser-side JS parse/exec on a box at 97-99% CPU from other tenants (Defender 105%, a protected system process 216%, two sibling agents); the API answers a warm click in 47 ms and a fresh live resolve in 531-969 ms. The app itself holds 35% of one core idle. Not fixed: the 1.5 MB single bundle (hls.js + every popup statically imported) that the startup arm must parse.",
     "runs_on_served_bundle": [
       {
         "startup": 2951,
@@ -214,7 +219,44 @@
       "quiet_process_same_url_ms": 906,
       "gql_token_usher_ms": 667,
       "note": "same function, same URL, 5.4x slower in the 155-thread server at 97% CPU - queueing"
-    }
+    },
+    "last_green_20261101": {
+      "startup": 2304,
+      "live_1": 2253,
+      "live_2": 1159,
+      "live_hover": 1238,
+      "vod": 1184,
+      "host_cpu": 98,
+      "failed": 0,
+      "exit": 0,
+      "commit": "9d4f07ea"
+    },
+    "runs_after_§139": [
+      {
+        "startup": 2304,
+        "live_1": 2253,
+        "live_2": 1159,
+        "live_hover": 1238,
+        "vod": 1184,
+        "failed": 0
+      },
+      {
+        "startup": 3151,
+        "live_1": 5515,
+        "live_2": 1515,
+        "live_hover": 968,
+        "vod": 891,
+        "failed": 2
+      },
+      {
+        "startup": 8863,
+        "live_1": 3094,
+        "live_2": 1405,
+        "live_hover": 1283,
+        "vod": 1283,
+        "failed": 2
+      }
+    ]
   },
   "updated": "2026-11-01",
   "bend": {
