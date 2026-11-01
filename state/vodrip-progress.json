@@ -74,7 +74,8 @@
     "frontend_after_§114": "vitest 1344/1344 (91 files); LivePlayerPopup 77 passed with the 3-attempt budget",
     "bend_gate_after_§114": "tools/bend_verify.sh rc=0 (14 laws, 2 controls, pinned inventory, tamper A+B); tools/bend_proof_ledger.py rc=0",
     "leak_audit_20261101": "orphan census (2 detached daemons, idle, singleton-mutexed); preview/archive/ytdlp slices 74 passed; tsc --noEmit clean; vitest 3 files 56 passed; falsifier cpu=98% 0 failed (startup 711 / live 1722,721 / hover 684 / vod 859)",
-    "tls_context_cache": "4 make_ssl_context calls: 981 ms before, 295 ms after (one unavoidable first build); extracts 122/29/34/321 ms after restart; API CPU 87.6% -> 56.9%, threads 111 -> 73"
+    "tls_context_cache": "4 make_ssl_context calls: 981 ms before, 295 ms after (one unavoidable first build); extracts 122/29/34/321 ms after restart; API CPU 87.6% -> 56.9%, threads 111 -> 73",
+    "api_latency_under_a_gate_run": "probe while the falsifier ran (849 calls, cpu=87%): health p50 6 ms p95 45 max 548; live-status p50 7 p95 214 max 1062; settings p50 39 p95 87 max 1116 - the API is not what the 12-30 s arms wait on; browser starvation on a box at 84-98% (other projects) is. Daemon census after 5 API restarts: still exactly 2 detached daemons (singleton mutex), both idle."
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
