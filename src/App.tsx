@@ -3223,6 +3223,15 @@ export default function App() {
         syncPreviewLevels(hls.levels);
       });
       video.addEventListener('canplay', onCanPlay, { once: true });
+      // HOW LONG DOES A FATAL COST? (§144 residual)
+      //
+      // The recovery path retries with `networkRetries * 500` backoff, then a URL
+      // refresh, then gives up. Nothing measured the gap in between, so "the
+      // recreate is fast" and "the recreate costs 6 s of black" both looked the
+      // same in a gate run - the soak only sees the clock freeze, never the cause.
+      // `hls_fatal` / `hls_recovered_after_fatal` bracket it, per fatal, with the
+      // count so a retry storm is visible instead of averaging away.
+      let fatalCount = 0;
       hls.on(Hls.Events.ERROR, (_event, data) => {
         const status = data?.response?.code;
         // The request that failed may belong to ANOTHER session: a playlist body
@@ -3247,6 +3256,25 @@ export default function App() {
           return;
         }
         if (!data.fatal) return;
+        fatalCount += 1;
+        const fatalAt = performance.now();
+        previewTimingRef.current?.mark(
+          'hls_fatal',
+          `n=${fatalCount} type=${String(data.type)} details=${String(data.details)}`,
+        );
+        // One `playing` after this fatal closes the interval. Attached per fatal
+        // because only the first recovery matters for the empty-buffer window;
+        // a second fatal attaches its own listener.
+        video.addEventListener(
+          'playing',
+          () => {
+            previewTimingRef.current?.mark(
+              'hls_recovered_after_fatal',
+              `fatal→playing=${(performance.now() - fatalAt).toFixed(0)}ms n=${fatalCount}`,
+            );
+          },
+          { once: true },
+        );
         switch (data.type) {
           case Hls.ErrorTypes.NETWORK_ERROR:
             if (networkRetries < 2) {

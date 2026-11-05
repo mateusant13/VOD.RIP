@@ -1283,6 +1283,24 @@ def _start_live_keepwarm() -> None:
         _LIVE_KEEPER_STARTED.set()
 
 
+def _served_playlist_motion(session, upstream_url: str) -> str:
+    """The `seq=… segs=…` half of a playlist_serve line, read from the cached body.
+
+    Same reason as `preview.session._playlist_motion`: path=cache_hit/stale_rung plus
+    an unchanged URL fingerprint reads like progress, and a frozen live playlist
+    looks exactly like that. MEDIA-SEQUENCE per serve makes the difference visible.
+    """
+    try:
+        from services.preview.session import _playlist_motion
+
+        entry = _playlist_cache(session).get(upstream_url)
+        if not entry:
+            return ""
+        return " " + _playlist_motion(entry[0].decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - timing must never fail a serve
+        return ""
+
+
 def _note_live_playlist_serve(
     session, path: str, started: float, upstream_url: str = ""
 ) -> None:
@@ -1305,7 +1323,10 @@ def _note_live_playlist_serve(
             event="playlist_serve",
             server_ms=(time.monotonic() - started) * 1000.0,
             session_id=getattr(session, "session_id", "") or "",
-            detail=f"path={path} fp={_url_fp(upstream_url)}",
+            detail=(
+                f"path={path} fp={_url_fp(upstream_url)}"
+                + _served_playlist_motion(session, upstream_url)
+            ),
         )
     except Exception:
         pass

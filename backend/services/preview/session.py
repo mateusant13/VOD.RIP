@@ -7174,6 +7174,24 @@ def _rewrite_playlist_line(
     return _proxy_url(session, abs_url)
 
 
+_EXTINF_RE = re.compile(r"#EXTINF:")
+_MEDIA_SEQ_RE = re.compile(r"#EXT-X-MEDIA-SEQUENCE:\s*(\d+)")
+
+
+def _playlist_motion(text: str) -> str:
+    """`seq=… segs=…` for a playlist body: did the live edge actually MOVE?
+
+    Measured 2026-11-05: the 20 s hold arm froze in 4 of 6 gate runs while the log
+    showed `playlist_refresh result=refreshed` and `live_keepwarm` on schedule.
+    Those two lines prove the SERVER did work; they cannot prove the body the
+    player got was any newer, and `fp=` is a fingerprint of the URL, not of the
+    bytes - so a playlist returning the same body forever looks identical to a
+    healthy one. MEDIA-SEQUENCE is the only field that answers it.
+    """
+    m = _MEDIA_SEQ_RE.search(text)
+    return f"seq={m.group(1) if m else '-'} segs={len(_EXTINF_RE.findall(text))}"
+
+
 def _rewrite_playlist(content: str, session: PreviewSession, playlist_url: str) -> str:
     base = playlist_url.rsplit("/", 1)[0] + "/"
     m = _ORIGIN_RE.match(playlist_url)
@@ -7436,6 +7454,7 @@ def _fetch_and_rewrite_playlist_streaming(
                 # byte size does not settle it either (a VOD master and its
                 # picked variant differ by 100 KB+ without differing in kind).
                 f"fp={_playlist_url_fp(upstream_url)} "
+                f"{_playlist_motion(trimmed)} "
                 f"url={upstream_url[:60]}"
             ),
         )
