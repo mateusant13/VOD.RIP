@@ -652,7 +652,6 @@ def open_progressive_proxy(
 
     def _generate():
         from services.preview.hls import (
-            _UPSTREAM_FIRST_SEGMENT_BYTE_SEC,
             _UPSTREAM_SEGMENT_DEADLINE_SEC,
             _iter_upstream_bounded,
         )
@@ -779,6 +778,7 @@ def open_segment_proxy(
 
     def _generate() -> object:
         from services.preview.hls import (
+            _UPSTREAM_FIRST_SEGMENT_BYTE_SEC,
             _UPSTREAM_SEGMENT_DEADLINE_SEC,
             _iter_upstream_bounded,
         )
