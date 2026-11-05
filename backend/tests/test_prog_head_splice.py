@@ -18,11 +18,19 @@ import threading
 
 import pytest
 
+from services.preview import prog_head
 from services.preview import session as preview_session
 
 VID = "k3gYX1c0wKI"
 HEAD = b"H" * (600 * 1024)  # above _PROG_HEAD_MIN_BYTES
 TOTAL = 10_000_000
+
+
+def _proxy(session, range_header):
+    # `prog_head` may not import session; the seam is the injected deps bundle.
+    return prog_head._try_prog_head_proxy(
+        session, range_header, preview_session._prog_head_deps()
+    )
 
 
 class _FakeSession:
@@ -35,7 +43,7 @@ class _FakeSession:
 
 @pytest.fixture()
 def head_on_disk(tmp_path, monkeypatch):
-    monkeypatch.setattr(preview_session, "preview_root", lambda: tmp_path)
+    monkeypatch.setattr(prog_head, "preview_root", lambda: tmp_path)
     head_dir = tmp_path / "prog_head"
     head_dir.mkdir(parents=True)
     bin_path = head_dir / f"{VID}_360.bin"
@@ -69,9 +77,7 @@ def test_the_player_receives_the_cached_head_then_the_upstream(
         lambda resp, deadline, label: iter([b"UPSTREAM"]),
     )
 
-    generate, _ctype, headers, status, _cleanup = preview_session._try_prog_head_proxy(
-        _FakeSession(), "bytes=0-"
-    )
+    generate, _ctype, headers, status, _cleanup = _proxy(_FakeSession(), "bytes=0-")
     body = _drain(generate())
 
     assert status == 206
@@ -101,7 +107,7 @@ def test_the_upstream_opens_while_the_head_is_still_streaming(
         lambda resp, deadline, label: iter([b"UPSTREAM"]),
     )
 
-    generate, *_ = preview_session._try_prog_head_proxy(_FakeSession(), "bytes=0-")
+    generate, *_ = _proxy(_FakeSession(), "bytes=0-")
     gen = generate()
     first = next(gen)  # first head chunk is out, splice thread already started
 
@@ -123,7 +129,7 @@ def test_a_failed_splice_surfaces_after_the_cached_head_is_delivered(
 
     monkeypatch.setattr(preview_session, "_open_upstream_stream", _boom)
 
-    generate, *_ = preview_session._try_prog_head_proxy(_FakeSession(), "bytes=0-")
+    generate, *_ = _proxy(_FakeSession(), "bytes=0-")
     gen = generate()
     delivered = b""
     with pytest.raises(_Boom):
@@ -137,6 +143,6 @@ def test_a_failed_splice_surfaces_after_the_cached_head_is_delivered(
 
 
 def test_a_missing_head_falls_back_to_the_plain_upstream_path(tmp_path, monkeypatch):
-    monkeypatch.setattr(preview_session, "preview_root", lambda: tmp_path)
+    monkeypatch.setattr(prog_head, "preview_root", lambda: tmp_path)
 
-    assert preview_session._try_prog_head_proxy(_FakeSession(), None) is None
+    assert _proxy(_FakeSession(), None) is None

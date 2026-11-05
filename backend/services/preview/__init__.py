@@ -2,6 +2,8 @@
 
 Re-exports all public names from the sub-modules.
 """
+from services.preview._state import _YOUTUBE_WARM_INFLIGHT
+
 from services.preview.session import (
     FULL_MUX_CACHE_TTL_SEC,
     KNOWN_STALE_HTTP,
@@ -30,10 +32,6 @@ from services.preview.session import (
     _MAX_SESSIONS,
     _PREFLIGHT_MUX_INFLIGHT,
     _PREVIEW_MUX_LOCKS,
-    _PROG_HEAD_BYTES,
-    _PROG_HEAD_MAX_BYTES,
-    _PROG_HEAD_MIN_EVICT_AGE_SEC,
-    _PROG_HEAD_TTL_SEC,
     _RESOLUTION_RE,
     _RESOLVED_STREAM_CACHE,
     _SESSION_DELETE_GRACE_SEC,
@@ -46,7 +44,6 @@ from services.preview.session import (
     _WINDOW_HLS_RUNNING,
     _YOUTUBE_WARM_CACHE,
     _YOUTUBE_WARM_COOLDOWN_UNTIL,
-    _YOUTUBE_WARM_INFLIGHT,
     _apply_muxed_progressive_session,
     _apply_youtube_custom_master,
     _best_muxed_variant_url,
@@ -97,10 +94,6 @@ from services.preview.session import (
     _pick_variant_by_height,
     _playlist_cache,
     _prewarm_session,
-    _prog_head_enforce_budget,
-    _prog_head_lookup,
-    _prog_head_paths,
-    _prog_head_range,
     _proxy_url,
     _read_cache,
     _rebuild_synthetic_resource_map,
@@ -123,7 +116,6 @@ from services.preview.session import (
     _stash_youtube_preview_formats,
     _total_from_content_range,
     _try_fallback_from_window_hls,
-    _try_prog_head_proxy,
     _try_use_full_mux_cache,
     _upstream_response_meta,
     _url_looks_like_master,
@@ -137,7 +129,6 @@ from services.preview.session import (
     _youtube_mux_file_if_ready,
     _youtube_muxed_progressive_for_long_explore,
     _youtube_needs_dash_window_hls,
-    _youtube_prog_head_warm,
     _youtube_refresh_and_remap,
     create_live_session,
     create_session_pending,
@@ -171,6 +162,19 @@ from services.preview.session import (
     session_variant_heights,
     set_session_prefer_height,
     youtube_window_hls_seek_remux,
+)
+
+from services.preview.prog_head import (  # progressive-head cache (report.md #7)
+    _PROG_HEAD_BYTES,
+    _PROG_HEAD_MAX_BYTES,
+    _PROG_HEAD_MIN_EVICT_AGE_SEC,
+    _PROG_HEAD_TTL_SEC,
+    _prog_head_enforce_budget,
+    _prog_head_lookup,
+    _prog_head_paths,
+    _prog_head_range,
+    _try_prog_head_proxy,
+    _youtube_prog_head_warm,
 )
 
 from services.preview.window_hls import (  # window-HLS mechanics (report.md #7)

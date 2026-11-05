@@ -10940,3 +10940,51 @@ rc=0 with real network: `startup 218 ms`, `live#1 1230 ms` (gaulesTwitch),
 `supervisor_restarts=0`, host gate GREEN (disk 9.7 ms), governor `warn`
 (`peak_gap 363 ms`). So the strict host rule is proven against a real live stream
 end to end, not just in unit arms.
+
+
+## §166 - prog-head out of session.py, the player stage out of App.tsx, and a final full-stack run
+
+**#7 backend, `preview/session.py` 8 486 -> 8 029** (measured before the cut; the
+lane's own `_LearnedHosts` addition had taken it from 8 403 to 8 486). The YouTube
+progressive-head cache moved to `backend/services/preview/prog_head.py` (559 lines):
+dir/paths, moov-covers check, eviction with its grace window, splice, and the warm
+kickoff. The named seams (`_prog_head_dir`, `_PROG_HEAD_MAX_BYTES`, `preview_root`,
+`_open_upstream_stream`) were not enough on their own - the warm path also needs
+`resolve_stream_info` and four variant pickers, so the four named seams plus those
+six callables travel as one frozen `ProgHeadDeps` bundle built by
+`session._prog_head_deps()` at CALL time, which is what keeps the suite's
+monkeypatching of `_open_upstream_stream` steering the splice. `prog_head` imports
+session only under TYPE_CHECKING. Four imports left dead by the move were deleted
+from session. Parity: 447 removed non-blank lines vs 453 in the new module, 10 diff
+hunks, every one a deps seam or a wrap.
+
+**#8 frontend, `src/App.tsx` 8 310 -> 8 114.** The player stage + transport bar moved
+to `src/components/PreviewStage.tsx` (418 lines): media element, loading/buffering
+overlays, controls slab, live chat overlay, and the transport/quality/volume group.
+24 props on the stage, 12 on the transport bar, grouped as `youtube{3} video{7}
+instant(UseInstantPreviewResult) chat{9}` and `volume{4} quality{5}`. Effects cross
+as callbacks (`onActivity`, `onIdle`, `onFocusPlayer`, `onTogglePlay`, `onKeyDown`);
+the timeline and transport are ReactNode slots so App's trim/needle refs never move.
+Three `as any` around the hls.js live-edge API were replaced by one typed cast while
+the body moved verbatim.
+
+**Final run, full stack, fresh processes.** Backend restarted AFTER every edit
+(pid 51336 at 04:57Z; session.py 04:51Z, prog_head.py 04:48Z) and the UI rebuilt at
+07:57 - so this run is the first one that exercises all of this section's code.
+`node scripts/verify-live-preview-3s.mjs` -> **rc=0**: `startup 185 ms`,
+`live#1 868 ms` (gaulesTwitch), `live#1:hold 20 s` PLAYED THROUGH, `live:hover
+297 ms`, `vod 1 286 ms`, `attempted 5 | failed 0 | skipped 0 | invalid 0`, every arm
+`valid=true`, `supervisor_restarts=0`, host gate GREEN, ui `built 07:57 current`.
+
+**Also verified this round:** `py -3 -m pytest` 59 passed across the prog-head,
+splice, instant-preview, read-protection, segment-retry, cold-resolve and the new
+host-allowlist files; the session `__main__` self-check prints `SELF-CHECK OK`
+(it now exercises four extracted modules through their public seams); `tsc --noEmit`
+0; `vitest` 93 files / 1 371 passed.
+
+**Standing state of the two concentration rows (not closed, and why).** #7 sits at
+8 029 lines holding the `PreviewSession` lifecycle itself plus the HTTP proxy and
+mux orchestration; #8 sits at 8 114 holding the tab shell, all App state and the
+remaining tab bodies. Closing either means splitting the lifecycle/state owner,
+not another leaf extraction - a design decision with a bigger blast radius than the
+six cuts above. Everything else in `report.md` is CLOSED: 32 of 34.

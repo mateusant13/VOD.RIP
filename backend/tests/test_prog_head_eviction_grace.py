@@ -14,7 +14,7 @@ _backend_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 if _backend_root not in sys.path:
     sys.path.insert(0, _backend_root)
 
-import services.preview.session as _preview_session
+import services.preview.prog_head as _prog_head
 from services.preview_service import _PROG_HEAD_MIN_EVICT_AGE_SEC
 
 # Spec: grace MUST exceed typical click-to-play latency so a user clicking
@@ -31,7 +31,7 @@ def main() -> int:
     # Pin the routed preview/cache root to a scratch dir so the sandbox never
     # touches the real cache drive (works standalone and under pytest).
     os.environ.setdefault("VODRIP_CACHE_DIR", tempfile.mkdtemp(prefix="prog-head-grace-"))
-    sandbox = _preview_session._prog_head_dir() / "_eviction_grace_test"
+    sandbox = _prog_head._prog_head_dir() / "_eviction_grace_test"
     sandbox.mkdir(parents=True, exist_ok=True)
     try:
         # Two files: fresh (1MB, mtime=now) and old (3MB, mtime far past).
@@ -49,15 +49,15 @@ def main() -> int:
         os.utime(old_meta, (old_mtime, old_mtime))
 
         # Redirect real production function to sandbox with tightened cap.
-        original_dir = _preview_session._prog_head_dir
-        original_max = _preview_session._PROG_HEAD_MAX_BYTES
-        _preview_session._prog_head_dir = lambda: sandbox
-        _preview_session._PROG_HEAD_MAX_BYTES = 1024 * 1024
+        original_dir = _prog_head._prog_head_dir
+        original_max = _prog_head._PROG_HEAD_MAX_BYTES
+        _prog_head._prog_head_dir = lambda: sandbox
+        _prog_head._PROG_HEAD_MAX_BYTES = 1024 * 1024
         try:
-            _preview_session._prog_head_enforce_budget()
+            _prog_head._prog_head_enforce_budget()
         finally:
-            _preview_session._prog_head_dir = original_dir
-            _preview_session._PROG_HEAD_MAX_BYTES = original_max
+            _prog_head._prog_head_dir = original_dir
+            _prog_head._PROG_HEAD_MAX_BYTES = original_max
 
         # Fresh file (mtime=now) is within grace \u2192 not a candidate \u2192 survives.
         # Old file (mtime=cutoff-60) is past grace \u2192 candidate \u2192 over cap \u2192 purged.

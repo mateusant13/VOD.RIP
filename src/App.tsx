@@ -19,23 +19,21 @@ import Hls from 'hls.js';
 import { createTwitchAdRotationHandler, twitchAdBlockHlsConfig } from './twitchAdBlock';
 import { detectSystemLanguage, langFamily, setLanguage, useI18n, type Lang } from './i18n';
 import {
-  Download, Play, Pause, Link2, X,
+  Download, Play, Link2, X,
   Users, Settings2, Loader2, Search,
   AlertCircle, RefreshCw, Plus,
-  ExternalLink, Volume2, VolumeX, Maximize2, Minimize2,
+  ExternalLink,
   MessageSquare,
 } from 'lucide-react';
 import { twitchClipDownloadRequest, clipSlugFromUrl, type TwitchClipRecord } from './twitchClip';
 import { EMPTY_CHAT_MARKERS, type ChatMarkers } from './components/ChatRangeMarkers';
 import TwitchClipPopup from './components/TwitchClipPopup';
-import TwitchLogoIcon from './components/TwitchLogoIcon';
 import ChannelExplorePopup, { type ExplorePopupVod } from './ChannelExplorePopup';
 import ArchiveSearchPopup from './components/ArchiveSearchPopup';
 import { buildArchiveVodUrl, formatArchiveOffset, pickLeastOpenedTarget, type ArchiveOpenTarget, type ArchiveSearchHit, type ArchiveVideoRow } from './archiveSearchUtils';
 import { archiveVideoIdFromUrl, isNativeArchiveVideoId } from './archiveScope';
 import { useArchiveFocusSignal } from './archiveFocus';
 import LocalFilePopup, { type LocalFilePopupItem } from './LocalFilePopup';
-import PreviewQualityMenu from './PreviewQualityMenu';
 import { LivePlayerPopup } from './components/LivePlayerPopup';
 import FirstRunWizard from './components/FirstRunWizard';
 import { backgroundSignal, beginPreviewPriorityWindow } from './lib/backgroundBudget';
@@ -98,7 +96,7 @@ import { pauseOtherPreviews, autoPauseOtherPreviews, noteUserUnpause, registerPr
 import DownloadConfirmDialog from './components/DownloadConfirmDialog';
 import { formatHmsFull } from './utils';
 import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGate';
-import { actionBtnHover, platformPreviewCtrlBtn, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, type PlatformStyleKey } from './platformStyles';
+import { actionBtnHover, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, type PlatformStyleKey } from './platformStyles';
 import { fmtDuration, formatClipDurationHuman, parseVideoTs, basename } from './formatters';
 import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, UpdateInfo, DownloadState, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
 import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, mapApiChannelItem, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
@@ -117,7 +115,7 @@ import { platformAccentColor, platformStyleKey } from './platformColors';
 import { clampTrimEndpoints, trimButtonDeltaForEndpoint, adjustTrimEndpointByDelta, zoomWindowFromView, fracToSec, zoomTrimViewAround, resolveTimestampSeek, TRIM_ZOOM_STEP, type TrimRangeOpts, type TrimViewWindow } from './trimUtils';
 import { setPreviewTime, resetPreviewTime, getPreviewTime } from './hooks/usePreviewTime';
 import PreviewTimelineBar from './components/PreviewTimelineBar';
-import PreviewChatPanelTime from './components/PreviewChatPanelTime';
+import PreviewStage, { PreviewTransportBar } from './components/PreviewStage';
 import { panelMaxW, layoutMaxPanelHeight, layoutMaxPanelWidthAtSiblingMins, clampPanelSizeForLayout, clampAllLayoutPanels, clampPreviewPanelWidth, previewContainerHeight, previewPlayerColumnWidth, resizeLayoutGivingWidthTo, layoutRowEdgeInsets, layoutRowHasMultiplePanels as layoutHasMultiplePanels, applyPanelSize, startPanelResizeDrag, applyPanelWidth, startPanelWidthResize, defaultPanelLayout, loadPanelLayout, persistPanelLayout, clampLayoutNumber, sanitizeStoredPanelSize, effectiveLayoutFromPreferred, userOwnedWidthsFrom, healSqueezedPanelLayout, repairInconsistentPanelLayout, rowPanelHeightFromPreview, ownedPanelHeightSeed, type EffectivePanelLayout, PREVIEW_KEY_SKIP_SEC, PREVIEW_FS_CONTROLS_HIDE_MS, PREVIEW_DEFAULT_VOLUME, PREVIEW_PANEL_MIN_W, PREVIEW_PANEL_CHROME_H_EST, PREVIEW_VIDEO_ASPECT_DEFAULT, PANEL_MIN, EXPLORE_POPUP_Z, SEARCH_POPUP_Z, MAX_EXPLORE_POPUPS } from './layoutUtils';
 import ChannelListIndexBadge from './components/ChannelListIndexBadge';
 import ChannelParkedOutcomes from './components/ChannelParkedOutcomes';
@@ -7150,64 +7148,57 @@ export default function App() {
     </div>
   ) : null;
 
-  const previewCtrlBtn = (fsOverlay: boolean, large = false) =>
-    platformPreviewCtrlBtn(layoutPlatform, fsOverlay, large);
+  /** `<video>` play: a suppressed start (see previewSuppressPlayRef) is
+   *  re-paused instead of flipping the transport. */
+  const handlePreviewVideoPlay = useCallback(() => {
+    if (previewSuppressPlayRef.current) {
+      previewVideoRef.current?.pause();
+      return;
+    }
+    setPreviewPlaying(true);
+  }, []);
 
-  function VolumeControlPopover(opts: {
-    volume: number;
-    muted: boolean;
-    onMuteToggle: () => void;
-    onVolumeChange: (level: number) => void;
-    disabled: boolean;
-    buttonClassName: string;
-    popoverFs?: boolean;
-  }) {
-    const [hovered, setHovered] = useState(false);
-    const displayVol = opts.muted ? 0 : opts.volume;
-    const popoverClass = opts.popoverFs
-      ? 'border border-white/20 bg-black/85 backdrop-blur-sm'
-      : 'border-2 border-zinc-600 bg-zinc-950';
-    return (
-      <div
-        className="relative"
-        data-volume-menu
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-      >
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            opts.onMuteToggle();
-          }}
-          disabled={opts.disabled}
-          className={opts.buttonClassName}
-          title={opts.muted ? t('Unmute') : t('Mute')}
-        >
-          {opts.muted || opts.volume <= 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
-        </button>
-        {hovered && (
-          <div
-            className={`absolute left-full bottom-0 ml-1.5 z-30 flex items-center gap-2 px-2.5 py-2 shadow-lg ${popoverClass}`}
-            onClick={(e) => e.stopPropagation()}
-            onMouseEnter={() => setHovered(true)}
-            onMouseLeave={() => setHovered(false)}
-          >
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={displayVol}
-              disabled={opts.disabled}
-              onChange={(e) => opts.onVolumeChange(parseFloat(e.target.value))}
-              className={`w-24 accent-white ${opts.popoverFs ? 'h-1' : 'h-1.5'}`}
-            />
-          </div>
-        )}
-      </div>
-    );
-  }
+  const handlePreviewVideoPause = useCallback(() => setPreviewPlaying(false), []);
+
+  /** YouTube embed onLoad: mark the session ready, wire the message bridge,
+   *  and hand the iframe the current volume. */
+  const handlePreviewYoutubeFrameLoad = useCallback(() => {
+    previewStartTimeoutRef.current?.markReady();
+    setPreviewVideoReady(true);
+    setPreviewVideoLoading(false);
+    youtubeIframeListen(previewYoutubeIframeRef.current);
+    postYoutubePreviewCommand('setVolume', [Math.round(previewVolumeRef.current * 100)]);
+  }, [postYoutubePreviewCommand]);
+
+  /** Fullscreen chrome idle: hide the controls once the pointer has left. */
+  const previewStageIdle = useCallback(() => {
+    if (trimDragActiveRef.current) return;
+    if (previewFsHideTimerRef.current) window.clearTimeout(previewFsHideTimerRef.current);
+    previewFsHideTimerRef.current = window.setTimeout(() => {
+      if (!trimDragActiveRef.current) {
+        setPreviewFsControlsVisible(false);
+      }
+    }, PREVIEW_FS_CONTROLS_HIDE_MS);
+  }, []);
+
+  /** ● LIVE: snap the live window back to the real edge. */
+  const seekPreviewLiveEdge = useCallback(() => {
+    const hls = previewHlsRef.current;
+    if (!hls?.media) return;
+    // Belt-and-suspenders: verify the Hls instance is in live mode
+    if (hls.levels[0]?.details?.live !== true) return;
+    // Real HLS.js members the bundled typings do not declare.
+    const live = hls as unknown as { seekToLiveEdge?: () => void; liveEdgePosition?: number };
+    if (typeof live.seekToLiveEdge === 'function') {
+      live.seekToLiveEdge();
+      return;
+    }
+    // Fallback for older HLS.js — prefer liveEdgePosition, else compute
+    if (!live.liveEdgePosition && !isFinite(hls.media.duration)) return;
+    const syncDur = hls.config.liveSyncDuration ?? 3;
+    const pos = live.liveEdgePosition ?? hls.media.duration - syncDur;
+    if (pos > 0 && isFinite(pos)) hls.media.currentTime = pos;
+  }, []);
 
   const previewTrimView: TrimViewWindow = useMemo(
     () => zoomWindowFromView(previewTrimZoom, previewTrimAnchorFrac, vodDurationSec),
@@ -7316,105 +7307,41 @@ export default function App() {
     />
   );
 
-  const previewTransportUi = (opts: { fsCornerExit?: boolean }) => (
-    <div className="flex items-center gap-2 justify-between">
-      <div className="flex items-center gap-1.5">
-        <button type="button" onClick={togglePreviewPlay}
-          disabled={!previewVideoReady}
-          className={previewCtrlBtn(previewFullscreen, true)}>
-          {previewPlaying ? <Pause size={18} /> : <Play size={18} />}
-        </button>
-        <VolumeControlPopover
-          volume={previewVolume}
-          muted={previewMuted}
-          onMuteToggle={() => {
-            setPreviewMuted((m) => {
-              const next = !m;
-              const video = previewVideoRef.current;
-              if (video) video.muted = next;
-              return next;
-            });
-          }}
-          onVolumeChange={setPreviewVolumeLevel}
-          disabled={!previewVideoReady}
-          buttonClassName={previewCtrlBtn(previewFullscreen, true)}
-          popoverFs={previewFullscreen}
-        />
-      </div>
-      <div className="flex items-center gap-1.5 ml-auto relative z-20 overflow-visible">
-        {urlPlatform === 'twitch' && !isLive && (
-          <button
-            type="button"
-            onClick={() => void openPreviewTwitchClip()}
-            disabled={!videoInfo?.channel?.trim()}
-            className={`${previewCtrlBtn(previewFullscreen, true)} flex items-center gap-1.5`}
-            title={
-              !videoInfo?.channel?.trim()
-                ? t('Extract VOD info first to enable Twitch clip')
-                : t('Open the Twitch clip mini-preview at the playhead')
-            }
-          >
-            <TwitchLogoIcon size={15} className="shrink-0" />
-            {/* Logo already says Twitch — label stays bare "clip" (user request). */}
-            <span className="text-[9px] font-bold uppercase tracking-wider whitespace-nowrap leading-none">clip</span>
-          </button>
-        )}
-        {isLive && (
-          <button
-            type="button"
-            onClick={() => {
-              const hls = previewHlsRef.current;
-              if (!hls?.media) return;
-              // Belt-and-suspenders: verify the Hls instance is in live mode
-              if (hls.levels[0]?.details?.live !== true) return;
-              if (typeof (hls as any).seekToLiveEdge === 'function') {
-                (hls as any).seekToLiveEdge();
-                return;
-              }
-              // Fallback for older HLS.js — prefer liveEdgePosition, else compute
-              if (!(hls as any).liveEdgePosition && !isFinite(hls.media.duration)) return;
-              const syncDur = (hls.config as any).liveSyncDuration ?? 3;
-              const pos = (hls as any).liveEdgePosition ?? hls.media.duration - syncDur;
-              if (pos > 0 && isFinite(pos)) hls.media.currentTime = pos;
-            }}
-            className={previewCtrlBtn(false, true)}
-            title={t('Real Time — snap to live edge')}
-          >
-            <span className="text-[9px] font-bold tracking-wider">{t('● LIVE')}</span>
-          </button>
-        )}
-        <PreviewQualityMenu
-          levels={previewLevels}
-          currentLevel={previewQualityLevel}
-          menuOpen={previewQualityMenuOpen}
-          setMenuOpen={setPreviewQualityMenuOpen}
-          onSelect={applyPreviewQuality}
-          disabled={!previewVideoReady}
-          buttonClassName={previewCtrlBtn(previewFullscreen, true)}
-          iconSize={18}
-          onMenuOpen={() => {}}
-          popoverPlacement="up"
-          popoverClassName={previewFullscreen
-            ? 'border border-white/20 bg-black/85 backdrop-blur-sm'
-            : 'border-2 border-zinc-600 bg-zinc-950'}
-        />
-        {opts.fsCornerExit ? (
-          <button type="button" onClick={() => void togglePreviewFullscreen()}
-            disabled={!previewVideoReady}
-            className={previewCtrlBtn(false, true)}
-            title={t('Exit fullscreen')}>
-            <Minimize2 size={18} />
-          </button>
-        ) : (
-          <button type="button" onClick={() => void togglePreviewFullscreen()}
-            disabled={!previewVideoReady}
-            className={previewCtrlBtn(false, true)}
-            title={t('Fullscreen')}>
-            <Maximize2 size={18} />
-          </button>
-        )}
-      </div>
-    </div>
+  const previewTransportUi = (
+    <PreviewTransportBar
+      platform={layoutPlatform}
+      fullscreen={previewFullscreen}
+      playing={previewPlaying}
+      videoReady={previewVideoReady}
+      onTogglePlay={togglePreviewPlay}
+      volume={{
+        level: previewVolume,
+        muted: previewMuted,
+        // The element's `muted` is imperative state owned by the <video>, so the
+        // toggle writes both the element and React's flag.
+        onMuteToggle: () => {
+          setPreviewMuted((m) => {
+            const next = !m;
+            const video = previewVideoRef.current;
+            if (video) video.muted = next;
+            return next;
+          });
+        },
+        onLevelChange: setPreviewVolumeLevel,
+      }}
+      quality={{
+        levels: previewLevels,
+        currentLevel: previewQualityLevel,
+        menuOpen: previewQualityMenuOpen,
+        setMenuOpen: setPreviewQualityMenuOpen,
+        onSelect: applyPreviewQuality,
+      }}
+      onOpenTwitchClip={urlPlatform === 'twitch' && !isLive ? () => void openPreviewTwitchClip() : null}
+      twitchClipDisabled={!videoInfo?.channel?.trim()}
+      onSeekLiveEdge={isLive ? seekPreviewLiveEdge : null}
+      onToggleFullscreen={() => void togglePreviewFullscreen()}
+      fsCornerExit={previewFullscreen}
+    />
   );
 
   const edgePinnedRow = triplePanelLayout;
@@ -7594,177 +7521,54 @@ export default function App() {
               </button>
             </div>
           </div>
-          <div ref={previewRowRef} className="flex flex-row gap-2 w-full min-h-0 items-stretch" data-preview-panel>
-            <div
-              ref={previewContainerRef}
-              tabIndex={0}
-              role="application"
-              aria-label={t('Trim preview player')}
-              onKeyDown={handlePreviewContainerKeyDown}
-              onMouseMove={previewFullscreen ? bumpPreviewFsControls : undefined}
-              onMouseLeave={previewFullscreen ? () => {
-                if (trimDragActiveRef.current) return;
-                if (previewFsHideTimerRef.current) window.clearTimeout(previewFsHideTimerRef.current);
-                previewFsHideTimerRef.current = window.setTimeout(() => {
-                  if (!trimDragActiveRef.current) {
-                    setPreviewFsControlsVisible(false);
-                  }
-                }, PREVIEW_FS_CONTROLS_HIDE_MS);
-              } : undefined}
-              onFocus={focusPreviewPlayer}
-              className={`preview-fs-host outline-none focus:ring-2 focus:ring-white/30 bg-black overflow-hidden flex flex-col ${
-                previewFullscreen
-                  ? 'relative flex-1 min-w-0 border-0'
-                  : 'relative flex-1 min-w-0 shrink-0 border-2 border-zinc-700'
-              }`}
-              style={!previewFullscreen ? { height: previewContainerHeight(previewPanelHeightRef.current, previewPlayerColumnWidth(effectivePreviewPanelWidth, 0), previewVideoAspect, previewChromeHRef.current), maxHeight: previewVideoAspect < 1 ? '80vh' : undefined, transition: 'max-height 0.3s ease' } : undefined}
-
-            >
-              <div
-                className="relative bg-black overflow-hidden cursor-pointer absolute inset-0 z-0"
-                onClick={() => {
-                  focusPreviewPlayer();
-                  togglePreviewPlay();
-                }}
-              >
-                {previewYoutubeEmbedUrl ? (
-                  <>
-                    <iframe
-                      ref={previewYoutubeIframeRef}
-                      className="youtube-embed-frame pointer-events-none"
-                      src={previewYoutubeEmbedUrl}
-                      title={t('YouTube trim preview')}
-                      allow="autoplay; encrypted-media; picture-in-picture"
-                      tabIndex={-1}
-                      onLoad={() => {
-                        previewStartTimeoutRef.current?.markReady();
-                        setPreviewVideoReady(true);
-                        setPreviewVideoLoading(false);
-                        youtubeIframeListen(previewYoutubeIframeRef.current);
-                        postYoutubePreviewCommand('setVolume', [Math.round(previewVolumeRef.current * 100)]);
-                      }}
-                    />
-                    <div className="absolute inset-0 z-[1]" aria-hidden="true" />
-                  </>
-                ) : (
-                  <video
-                    ref={previewVideoRef}
-                    className="w-full h-full object-contain pointer-events-none"
-                    muted={previewMuted || !previewAudible}
-                    playsInline
-                    poster={previewPosterSrc || videoInfoThumbSrc || undefined}
-                    onLoadedMetadata={handlePreviewLoadedMetadata}
-                    onTimeUpdate={handlePreviewTimeUpdate}
-                    onPlay={() => {
-                      if (previewSuppressPlayRef.current) {
-                        previewVideoRef.current?.pause();
-                        return;
-                      }
-                      setPreviewPlaying(true);
-                    }}
-                    onPause={() => setPreviewPlaying(false)}
-                  />
-                )}
-                {!previewYoutubeEmbedUrl && instantPreview.show && instantPreview.matched && (
-                  <video
-                    ref={instantPreview.videoRef}
-                    className="absolute inset-0 w-full h-full object-contain pointer-events-none z-30"
-                    src={instantPreview.matched.media_url}
-                    autoPlay
-                    muted
-                    playsInline
-                    preload="auto"
-                    onEnded={instantPreview.onOverlayEnded}
-                    onError={instantPreview.onOverlayError}
-                  />
-                )}
-                {previewVideoLoading && !previewVideoReady && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/60 z-20 pointer-events-none">
-                    <Loader2 size={40} className="animate-spin text-zinc-300" />
-                    {!previewPlayback && (
-                      <span className="text-zinc-300 text-xs font-mono">
-                        {urlPlatform === 'youtube' ? t('Starting YouTube preview…') : t('Preparing preview…')}
-                      </span>
-                    )}
-                  </div>
-                )}
-                {previewBuffering && previewVideoReady && !previewVideoLoading && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/35 z-20 pointer-events-none">
-                    <Loader2 size={32} className="animate-spin text-zinc-200/90" />
-                  </div>
-                )}
-              </div>
-              <div
-                ref={previewControlsRef}
-                data-player-controls
-                data-preview-fs-ui={previewFullscreen ? '' : undefined}
-
-                className={
-                  previewFullscreen
-                    ? `absolute bottom-0 left-0 right-0 z-10 flex flex-col gap-1 px-2 pb-2 pt-2 max-h-[50vh] overflow-x-hidden overflow-y-visible bg-gradient-to-t from-black/90 to-black/75 transition-opacity duration-150 ${
-                      previewFsControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                    }`
-                    : 'absolute bottom-0 left-0 right-0 z-10 flex flex-col gap-1.5 px-2 pb-2 pt-2 bg-gradient-to-t from-black/80 to-black/50'
-                }
-                onClick={previewFullscreen ? (e) => e.stopPropagation() : undefined}
-                onPointerDown={previewFullscreen ? (e) => e.stopPropagation() : undefined}
-                onPointerUp={previewFullscreen ? (e) => e.stopPropagation() : undefined}
-                onMouseMove={previewFullscreen ? bumpPreviewFsControls : undefined}
-              >
-                {previewTimelineUi}
-                {previewTransportUi({ fsCornerExit: previewFullscreen })}
-                {clipOpenNotice && (
-                  <div className={`flex items-center gap-1.5 text-[9px] font-mono uppercase tracking-wider px-1 ${
-                    clipOpenNotice.kind === 'error' ? 'text-red-400' : 'text-[#53fc18]'
-                  }`}>
-                    <AlertCircle size={11} className="shrink-0" />
-                    <span className="truncate">{clipOpenNotice.text}</span>
-                  </div>
-                )}
-              </div>
-              {previewChatOpen && (
-                <div
-                  data-preview-chat-overlay
-                  // Floating overlay anchored to the right edge of the player
-                  // container: above the video (z-0) and the transport controls
-                  // (z-10), below the fullscreen exit (z-30). The chat no
-                  // longer occupies row width — the player column keeps its
-                  // full width whether the chat is open or closed. `hidden`
-                  // (fullscreen) keeps the panel mounted so its state survives.
-                  className="absolute top-0 right-0 bottom-0 z-20 flex max-w-full"
-                >
-                  <PreviewChatPanelTime
-                    platform={activePlatform}
-                    videoId={previewArchiveVideoId}
-                    open={previewChatOpen}
-                    onOpenChange={setPreviewChatOpen}
-                    // Channel-scoped custom emotes (BTTV/FFZ/7TV) for twitch rows.
-                    channel={videoInfo?.channel ?? null}
-                    // Age-gated caption park: its remedy is a YouTube sign-in,
-                    // which lives in Settings > Cookie Bridge. Same handler the
-                    // bot-gate banner uses to send the user there.
-                    onOpenCookieBridge={() => setTab('settings')}
-                    // Click-to-seek: chat/transcript/event rows and the subtitle
-                    // caption seek the CURRENT preview player. handlePreviewChatSeek
-                    // widens the trim when the click falls outside it so the jump
-                    // always lands on the archive-absolute offset (seekPreviewVideo
-                    // no-ops until the player is ready; the shared seekToTimestamp
-                    // helper owns the dispatch).
-                    onSeek={handlePreviewChatSeek}
-                    hidden={previewFullscreen}
-                    // Clamp the overlay to the player container's width so a
-                    // narrow preview never overflows it. Container = card minus
-                    // p-4(16) and border-2(2) per side = 36. The panel's own
-                    // PANEL_MIN_W collapse below 220px is handled internally.
-                    maxWidth={Math.max(0, effectivePreviewPanelWidth - 36)}
-                    // Start/end markers lifted for the next download's chat .txt
-                    // export (the panel clears them on video switch too).
-                    onMarkersChange={handleChatMarkersChange}
-                  />
-                </div>
-              )}
-            </div>
-          </div>
+          <PreviewStage
+            fullscreen={previewFullscreen}
+            rowRef={previewRowRef}
+            containerRef={previewContainerRef}
+            controlsRef={previewControlsRef}
+            containerHeight={previewContainerHeight(previewPanelHeightRef.current, previewPlayerColumnWidth(effectivePreviewPanelWidth, 0), previewVideoAspect, previewChromeHRef.current)}
+            aspect={previewVideoAspect}
+            controlsVisible={previewFsControlsVisible}
+            onKeyDown={handlePreviewContainerKeyDown}
+            onFocusPlayer={focusPreviewPlayer}
+            onTogglePlay={togglePreviewPlay}
+            onActivity={bumpPreviewFsControls}
+            onIdle={previewStageIdle}
+            youtube={previewYoutubeEmbedUrl ? {
+              src: previewYoutubeEmbedUrl,
+              iframeRef: previewYoutubeIframeRef,
+              onLoad: handlePreviewYoutubeFrameLoad,
+            } : null}
+            video={{
+              ref: previewVideoRef,
+              muted: previewMuted || !previewAudible,
+              poster: previewPosterSrc || videoInfoThumbSrc || undefined,
+              onLoadedMetadata: handlePreviewLoadedMetadata,
+              onTimeUpdate: handlePreviewTimeUpdate,
+              onPlay: handlePreviewVideoPlay,
+              onPause: handlePreviewVideoPause,
+            }}
+            instant={instantPreview}
+            ready={previewVideoReady}
+            loading={previewVideoLoading}
+            buffering={previewBuffering}
+            hasPlayback={!!previewPlayback}
+            youtubePlatform={urlPlatform === 'youtube'}
+            clipNotice={clipOpenNotice}
+            timeline={previewTimelineUi}
+            transport={previewTransportUi}
+            chat={{
+              open: previewChatOpen,
+              onOpenChange: setPreviewChatOpen,
+              platform: activePlatform,
+              videoId: previewArchiveVideoId,
+              channel: videoInfo?.channel ?? null,
+              onOpenCookieBridge: () => setTab('settings'),
+              onSeek: handlePreviewChatSeek,
+              maxWidth: Math.max(0, effectivePreviewPanelWidth - 36),
+              onMarkersChange: handleChatMarkersChange,
+            }}
+          />
           {!previewFullscreen && (
             <PanelResizeHandles onPointerDown={onPreviewPanelResize} />
           )}

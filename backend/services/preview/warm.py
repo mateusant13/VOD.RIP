@@ -1348,7 +1348,7 @@ def warm_youtube_resolve_only(
     of 5 warm slots, so the frontend's YOUTUBE_WARM_VOD_LIMIT is respected
     on the backend side too.
     """
-    from services.preview.session import _prog_head_paths
+    from services.preview.prog_head import _prog_head_paths
     from services.preview.session import resolve_stream_info
     from services.preview.session import kickoff_youtube_prog_head_warm
     from services.youtube_innertube import extract_video_id as _warm_evid
