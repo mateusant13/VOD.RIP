@@ -10403,3 +10403,131 @@ already run, so the boot path could not be responsible:
           0badf00d0badf00d   (25 h parent, fresh child)    -> survived, child intact
 
 Both control dirs removed afterwards and the server stopped; one minute of process lifetime.
+
+## §159 — the gate ran on the new code: numbers, and why they are not a certificate
+
+The governor could not answer an admission query at any point in this session
+(`GET :47891/status` refused; its CLI still times out on the pid query), so the runs below are
+executed and reported, but attributed to a machine whose own governor says
+`stall.window=crit peak_gap=35753ms stutter.machine=crit`, `mood` flipping between `steady` and
+`emergency` while `cpu=79-92% of 20` with 16-18 cores busy. The falsifier itself printed
+`gate=GREEN` on each run and `disk-latency=0.4-36.4 ms`.
+
+Server: current HEAD (`24aae46d` + the three commits below it), `run.py --port 7898`, UI built at
+04:10, `VODRIP_SUPERVISOR_LOG` pointed at this server's own log so every rep certified
+`supervisor_restarts=0 valid=true`.
+
+### Full arm set, one valid rep
+
+    startup   4713 ms  (strip) DOM 5269 ms  4 live tile(s)    FAIL over 3000
+    live#1    1359 ms
+    live#1:hold 20000 ms  PLAYED THROUGH
+    live:hover  642 ms
+    vod       2391 ms
+    5 attempted | failed 1 | invalid 0 | no-verdict 0 | restarts-unknown 0
+
+### Startup arm, three further reps on the same build
+
+    305 ms (DOM 822)   ·   250 ms (DOM 822)   ·   1674 ms (DOM 2103)
+
+Spread **250 → 4713 ms** across four certified reps of identical code, and the strip time tracks the
+DOM time (822 → 5269 ms) rather than any product path. The endpoint the strip needs is not the cause:
+
+    GET /api/channels/live-status -> 0.01 s, 0.00 s, 0.01 s, 0.01 s (11 463 B each)
+
+So on this box the startup arm measures page bootstrap under 16-18/20 busy cores, and cannot separate
+the product from the environment. Recorded as a measurement, NOT as a pass: the arm's value is only
+meaningful when the governor can certify a quiet window.
+
+### What the fail did NOT show
+
+The same build measured 305 ms 40 minutes earlier, the server log for the whole session carries
+`playlist_serve` 127 / `segment_serve` 295 / `playlist_frozen` **0** / `hls_fatal` **0**, and no client
+stall line at all. A 4.7 s strip is a slow page under load, not a broken pipeline, and the difference
+between the two is exactly what the governor exists to decide.
+
+### The hold arm, five reps at 30 s — the watchdog's A/B
+
+`src/playbackStallWatchdog.ts` was written for a measured shape: the 20 s live hold froze in **4 of 6**
+gate runs with "clock still for 7-13 s" while the server log showed playlists refreshing on schedule.
+The arm now watches the whole window (freeze predicate: currentTime still for 5 s while the element says
+it is playing). Five consecutive reps on the current build, one pinned channel (`kingsman265`), 30 s
+window each:
+
+| rep | live#1 (first frame) | hold 30 s | verdict |
+|---|---|---|---|
+| 1 | 1 410 ms | PLAYED THROUGH | valid |
+| 2 | 6 819 ms | PLAYED THROUGH | valid (first-frame FAIL) |
+| 3 | 1 550 ms | PLAYED THROUGH | valid |
+| 4 | 2 770 ms | PLAYED THROUGH | valid |
+| 5 | 1 822 ms | PLAYED THROUGH | valid |
+
+**5/5 held** where the pre-watchdog build broke 4/6, and the server log for the whole session carries
+`playlist_frozen` 0 / `hls_fatal` 0 — the watchdog did not need to fire, which is the property it is
+for. The one first-frame outlier (6 819 ms, rep 2) is a live#1 arm, not the hold, and it is the same
+load-sensitivity the startup arm shows: `cpu=80% of 20 (16 busy)` on that rep, `74% (15 busy)` on the
+two neighbours that measured 1.4-1.5 s.
+
+## §160 — a certified gate pass, and the session that vanishes without a sound
+
+### The gate, on the committed build, with the admission line attached
+
+The daemon came back at ~04:40Z (it had been down 04:10-04:22Z: `start` waits 15 s for the bus, the
+box needs ~30 s). `/admission` answers in 0.03 s, and the honest verdict is `degrade`, not "CPU is
+high":
+
+    ADMISSION-BEFORE  verdict=degrade mood=cruise
+      stalls=[{rule:"stall.window", severity:"crit", measured:"95", threshold:"1",
+               total_ms:"105405", peak_gap_ms:"19378"}]
+    governor at measurement: stall.window=crit/99 stallwindows peak_gap=19378ms
+                             stutter.machine=crit/3independentsignalsoverline
+
+`degrade` with `advice: "Heavy work is slow-and-steady. Proceed."` — so the run was executed and every
+rep certified (`supervisor_restarts=0 valid=true`), the number quoted is the admission line rather than
+a load adjective, and `ui=built 2026-11-05 05:05 current` (the previous pass said STALE by 372 s and was
+re-run for that reason alone).
+
+| arm | value | verdict |
+|---|---|---|
+| startup | **261 ms** (strip) | pass |
+| live#1 | **1 396 ms** | pass |
+| live#1:hold 20 000 ms | PLAYED THROUGH | pass |
+| live:hover | **673 ms** | pass |
+| vod | **614 ms** | pass |
+| host | cpu=86% of 20 (17 busy), disk-latency 2.4 ms, renderer stall 196 ms | diagnostic |
+
+5 attempted, 5 valid, 0 failed, 0 no-verdict.
+
+### fatal → recreate → playing: the recovery existed, the TRIGGER did not
+
+`tmp/fatal-recover-probe.mjs` (real Chrome, real live channel): wait until `currentTime` is genuinely
+advancing, then delete the session under the player. Four iterations, each one fixing an instrument
+error that would have produced a false finding:
+
+1. clicked a strip entry with `onboardingDone` unset -> the FirstRunWizard intercepted the click;
+2. killed at `ct=0.00` (a decoded first frame, not progress) -> that tests the START path, not the
+   fatal path; the probe now requires two samples with `+0.15 s` between them;
+3. "no page requests after the kill" was wrong - the filter only matched `session|invalidate`, so
+   playlist re-requests were invisible;
+4. the fault itself: `DELETE /api/preview/session/<sid>` does NOT make the session disappear. It marks
+   it `closed` and keeps it readable while still read (`_SESSION_READ_PROTECT_SEC`, capped by
+   `_SESSION_CLOSED_MAX_LINGER_SEC`) so in-flight segments never 404 under a player - so `/status`
+   kept answering **200** for 5 minutes of polls. Measured, not assumed: `DELETE -> 200`, then
+   `GET /status -> 200` every 5 s, and `/api/preview/hls/<sid>/resource -> 200`, from the server log.
+
+What IS true, and was measured at `currentTime` 40.4-41.5 s: while a preview played, the page asked
+for nothing on the session's own lifecycle - no new session in 30 s after the delete, no error, a
+frozen picture. The app's recovery (`recreateSessionInvisible` in `LivePlayerPopup`, `markSessionGone`
++ retry ladder in `App.tsx`) was only reachable from an hls.js **fatal**, and hls.js re-requests a dead
+playlist without raising one, so the branch never ran. `/status` was only ever polled until READY.
+
+### The fix
+
+Both players poll `/api/preview/session/<sid>/status` every 5 s while a session is attached and take
+the 404/410 path they already had. Control pair in `LivePlayerPopup.test.tsx`: first poll 200, next
+poll 404 -> the popup must POST a NEW session with no owner-facing error. GREEN committed, RED with the
+observer replaced by an early return. 83 popup tests pass; `tsc --noEmit` clean; `build-copy` current.
+
+The App.tsx half (VOD/general preview) is the same observer with the same predicate; it could not be
+provoked end to end for the reason in item 4, so its evidence is the popup's control pair plus the
+shared shape — recorded as `[INFERENCE]` for the runtime leg.
