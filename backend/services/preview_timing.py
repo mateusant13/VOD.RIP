@@ -148,10 +148,17 @@ def log_preview_timing(
         note_vod_warm_miss(detail)
     line = " ".join(parts)
     logger.info(line)
-    # uvicorn dev config swallows child loggers — mirror to inherited stdout.
-    # Use a console-safe writer so non-UTF-8 consoles (e.g. Windows cp1252) don't
-    # raise UnicodeEncodeError on characters like the U+2192 arrow.
-    _safe_stdout_write(line)
+    # Mirror to inherited stdout ONLY when the logger will not emit. The mirror
+    # existed because a uvicorn dev config swallowed child loggers, but with
+    # run.py's config the logger DOES emit, so every timing event was written
+    # twice into the same dev log - measured 2026-11-05: of 184 `(sid, fp)` keys
+    # in `tmp/vodrip-devall-api.log`, 143 "duplicate" upstream_playlist fetches
+    # were this double write, and only 8 were real (all at the 2 s live TTL).
+    # A measurement surface that duplicates itself corrupts every census taken
+    # from it, and it costs an extra flush per served fragment (PS20).
+    if not logger.isEnabledFor(logging.INFO):
+        _safe_stdout_write(line)
+
 
 
 def log_server_session_created(
