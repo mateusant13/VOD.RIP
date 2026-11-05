@@ -211,8 +211,6 @@ def _analyse(path: Path, top: int) -> int:
 
 def cmd_ab(args) -> int:
     """A,B,B,A on the same payload: two pairs, so a single warm cache cannot lie."""
-    import resource  # noqa: F401  (POSIX only; Windows path uses process_time)
-
     order = ["A", "B", "B", "A"]
     results: dict[str, list[tuple[float, float]]] = {"A": [], "B": []}
     cmds = {"A": args.cmd[0], "B": args.cmd[1]}

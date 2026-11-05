@@ -9982,3 +9982,61 @@ next logon). Until then the skills prescribe the identical fallback: `python -m 
 | `perf-analysis` (repo `.agents/skills/`) | new "The governor is part of the ruler" section: the question→command table, the 404 fallback, and the rule that every report row carries `governor:` (mood, presence, overlapping stall verdicts) |
 
 Commits: see the state pin.
+
+
+## §148 — the warm tier was being deleted on every boot (and two instruments repaired)
+
+Source: `runs/optimization-static.md`, row PS01, found by the static optimisation lane; verified
+here against the code, then fixed with a control pair.
+
+### The defect
+
+`backend/services/disk_hygiene.py:83` sweeps every subdirectory of `kd_preview` whose **directory**
+mtime is older than 24 h (`_ORPHAN_AGE_SEC`), because "an active session's dir is continuously
+written". True for a session; false for a cache tier:
+
+| tier | written | read for | consequence of the 24 h gate |
+|---|---|---|---|
+| `full_mux_cache` | once | up to 7 days (`FULL_MUX_CACHE_TTL_SEC`) | **the entire tier** is deleted wholesale on the next boot |
+| `prog_head` | once per video | a day of previews | idem |
+| session dirs | continuously | 30 min of inactivity | correct — this is the real orphan |
+
+The lane measured the consequence live: `kd_preview` **1.1 GB / 5 175 dirs → 9.2 KB / 4 entries** in
+two minutes, with `sessions.json` still reading `{"version":1,"sessions":[]}` — no deleted dir belonged
+to a known session. So every "warm preview" number this receipt reports was a property of *how
+recently the process booted*, not of the code: after a boot the cache was empty and cold until the
+first warm repopulated it, then it was destroyed again.
+
+### The fix
+
+`_PREVIEW_CACHE_DIRS = {"full_mux_cache", "prog_head"}` and one `continue` in the sweep. Each tier
+already owns its reaper: `session._enforce_full_mux_cache_budget` (age + 2 GB bound) for muxes.
+
+| control | result |
+|---|---|
+| new test `test_hygiene_never_sweeps_the_warm_cache_tiers` (25 h old mux + head + orphan session dir) | **passed** |
+| same test with the `continue` removed (RED control) | **failed**: `assert 3 == 1` — all three dirs swept |
+| guard restored | passed |
+| `pytest test_exhaust_disk_scratch.py` | 21 passed |
+| `pytest test_exhaust_disk_scratch.py test_disk_tiering.py test_disk_router.py` | **51 passed** |
+
+### Instrument repair: the A/B ruler could not run on this box at all
+
+PS21: `tools/perf_probe.py:214` carried `import resource  # noqa: F401` — a dead POSIX-only import
+inside `cmd_ab`, so **every** `perf_probe ab` run died with `ModuleNotFoundError: No module named
+'resource'` on Windows. Deleted (nothing used it; the timing path is `time.process_time()`).
+
+    py -3 tools/perf_probe.py ab --cmd "python -c "pass"" --cmd "python -c "pass""
+    A rc=0 cpu=0 ms wall=84 ms ... A: cpu 8 ms wall 81 ms | B: cpu 0 ms wall 82 ms
+
+### Disk: what was deleted, byte-counted
+
+| target | before | after | freed |
+|---|---|---|---|
+| `tmp/` (console dumps, 13-14 MB transcript extracts, profiler blobs, `*.bak`/`*.good` source snapshots, `_gateprobe`/`bendprobe`/`so`/`patchgen*`/`spans*`/`law-scratch*` dirs) | 117.2 MB / 2 206 files | 46.1 MB / 1 980 files | **71.1 MB / 226 files** |
+| `__pycache__` + `.pytest_cache` (37 dirs) | — | — | **19.7 MB** |
+| total | | | **90.8 MB** |
+
+Kept on purpose: `runs/`, `state/`, `.agent-work/`, `backend/logs` (38.5 MB of diagnostics), every
+`*.py`/`*.mjs` probe source (the receipts cite them as evidence paths), `tmp/nowin.py` and
+`tmp/procscan.py` (used by live diagnostics), `dist/`, `node_modules/`. No owner data touched.

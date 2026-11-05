@@ -511,3 +511,44 @@ def test_reaper_report_partitions_every_outcome(monkeypatch, tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# --- the warm tier is not an orphan (measured 2026-11-04) -----------------
+
+def test_hygiene_never_sweeps_the_warm_cache_tiers(tmp_path, monkeypatch):
+    """A cache tier's age is not a lease, and the 24 h orphan gate read it as one.
+
+    Measured on this box 2026-11-04 23:52 -> 23:54: kd_preview held 1.1 GB in
+    5 175 dirs, 5 174 of them older than 24 h, and the startup sweep took the
+    whole tree down to 9.2 KB / 4 entries while `sessions.json` still said
+    `{"version": 1, "sessions": []}` — so not one deleted dir belonged to a live
+    session. `full_mux_cache` (7-day TTL, session.FULL_MUX_CACHE_TTL_SEC) and
+    `prog_head` are cache tiers that live in the same root; deleting them makes
+    the "warm" half of the <3000 ms budget a property of boot time.
+
+    RED before the fix: kd_preview 3, full_mux_cache gone.
+    """
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    root = tmp_path / "kd_preview"
+    old = time.time() - 25 * 3600
+
+    mux = root / "full_mux_cache"
+    mux.mkdir(parents=True)
+    mux_entry = mux / "dQw4w9WgXcQ-720.mp4"
+    mux_entry.write_bytes(b"\x00" * 32)
+    head = root / "prog_head"
+    head.mkdir()
+    head_entry = head / "dQw4w9WgXcQ.bin"
+    head_entry.write_bytes(b"\x00" * 16)
+    orphan = root / "9f3c1a2b4d5e6f70"
+    orphan.mkdir()
+    (orphan / "init.mp4").write_bytes(b"\x00" * 8)
+
+    for p_ in (mux, mux_entry, head, head_entry, orphan, orphan / "init.mp4"):
+        os.utime(p_, (old, old))
+
+    stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
+
+    assert stats["kd_preview"] == 1, "only the orphan session dir is a sweep candidate"
+    assert not orphan.exists(), "a 25 h old session dir is still an orphan"
+    assert mux_entry.exists() and head_entry.exists(), "cache tiers own their TTL"

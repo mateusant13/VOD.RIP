@@ -42,6 +42,19 @@ def _stale(path: Path, cutoff: float) -> bool:
         return False
 
 
+# Cache tiers live under the SAME root as session dirs, and their age is not a
+# lease: a full-mux entry is written once and then read for up to 7 days
+# (session.FULL_MUX_CACHE_TTL_SEC), a prog_head serves a day of previews. Judging
+# them by the 24 h orphan gate therefore deleted the entire warm tier on every
+# boot. Measured 2026-11-04 23:52 -> 23:54 on this box: kd_preview 1.1 GB /
+# 5 174 dirs older than 24 h -> 9.2 KB / 4 entries, with sessions.json empty, so
+# nothing deleted belonged to a live session. Every "warm" result the <3000 ms
+# budget leans on was a property of how recently the process booted.
+# Each tier owns its own reaper: _enforce_full_mux_cache_budget (age + size
+# bound) for muxes, the prog_head writer for heads.
+_PREVIEW_CACHE_DIRS = frozenset({"full_mux_cache", "prog_head"})
+
+
 # A directory's mtime does NOT track writes to a child file - it only moves when
 # an entry is created, renamed or removed. So "the dir is 26 h old" does not prove
 # the job that owns it has stopped: a transcription that keeps APPENDING to the same
@@ -107,6 +120,8 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
         if not root.is_dir():
             continue
         for entry in root.iterdir():
+            if entry.is_dir() and entry.name in _PREVIEW_CACHE_DIRS:
+                continue          # own TTL, own reaper - see _PREVIEW_CACHE_DIRS
             if entry.is_dir() and _stale(entry, orphan_cutoff):
                 shutil.rmtree(entry, ignore_errors=True)
                 if not entry.exists():
