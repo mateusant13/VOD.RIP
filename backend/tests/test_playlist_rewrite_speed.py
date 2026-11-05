@@ -35,7 +35,7 @@ _SHAPES = [
 
 @pytest.mark.parametrize("uri", _SHAPES)
 def test_fast_path_matches_urljoin(uri):
-    from services.preview.session import _resolve_playlist_uri
+    from services.preview.playlist import _resolve_playlist_uri
 
     base = _BASE_URL.rsplit("/", 1)[0] + "/"
     assert _resolve_playlist_uri(uri, base, _BASE_URL) == urljoin(_BASE_URL, uri)

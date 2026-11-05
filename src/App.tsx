@@ -104,7 +104,7 @@ import { formatHmsFull } from './utils';
 import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGate';
 import { actionBtnHover, platformPreviewCtrlBtn, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, type PlatformStyleKey } from './platformStyles';
 import { fmtDuration, formatClipDurationHuman, fmtDateAndAgo, fmtViews, parseVideoTs, formatBytes, basename, sourceQualityOptionLabel } from './formatters';
-import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, UpdateInfo, DownloadState, DownloadsResponse, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
+import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, UpdateInfo, DownloadState, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
 import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, reorderChannelsById, mapApiChannelItem, channelInsertIndex, estimateDownloadBytes, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
@@ -136,7 +136,8 @@ import CookieInstallOffer from './components/CookieInstallOffer';
 import { isFirstTime as isFirstTimeFlag } from './lib/firstTime';
 import { PanelResizeHandles, type ResizeEdge } from './explorePopupUtils';
 import { shouldIgnorePlayerKeyEvent } from './keyboardUtils';
-import { applyDownloadSseEvent, useDownloadStreams } from './hooks/useDownloadStreams';import { apiGet, apiGetShared, apiPost, apiDelete } from './hooks/useApiClient';
+import { apiGet, apiGetShared, apiPost, apiDelete } from './hooks/useApiClient';
+import { useDownloadQueue } from './hooks/useDownloadQueue';
 import { useViewportTier } from './useViewportTier';
 import { usePreviewPlayer } from './hooks/usePreviewPlayer';
 import { createPreviewHlsPlayer, type PreviewHlsErrorData, type PreviewHlsPlayer } from './hooks/previewHls';
@@ -1235,7 +1236,6 @@ export default function App() {
   const [selectedQueueIds, setSelectedQueueIds] = useState<Set<string>>(new Set());
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<string>>(new Set());
   const [selectedRecentIds, setSelectedRecentIds] = useState<Set<string>>(new Set());
-  const pendingRemovalIdsRef = useRef<Set<string>>(new Set());
   const [selectedChannelVodUrls, setSelectedChannelVodUrls] = useState<Set<string>>(new Set());
   // Channels — persisted in localStorage (survives server restarts).
   const [savedChannels, setSavedChannels] = useState<SavedChannel[]>(() => loadSavedChannels());
@@ -5113,95 +5113,35 @@ export default function App() {
     setDownloadConfirmOpen(true);
   }, [videoInfo, effectiveDownloadTrim]);
 
-  // ── Refresh downloads ──
+  // ── Download queue: fetch + SSE + row actions ──
 
-  const refreshDownloads = useCallback(async () => {
-    try {
-      const data = await apiGet<DownloadsResponse>('/api/downloads');
-      const pending = pendingRemovalIdsRef.current;
-      const withoutPending = (list: DownloadState[] | undefined) =>
-        (list || []).filter((d) => !pending.has(d.download_id));
-      setQueueDownloads(withoutPending(data.queue));
-      setRecentDownloads(withoutPending(data.recent));
-      setHistoryDownloads(withoutPending(data.history));
-    } catch {}
-  }, []);
-
-  const hideDownloadOptimistic = useCallback((id: string) => {
-    pendingRemovalIdsRef.current.add(id);
-    setHistoryDownloads((prev) => prev.filter((d) => d.download_id !== id));
-    setRecentDownloads((prev) => prev.filter((d) => d.download_id !== id));
-    setQueueDownloads((prev) => prev.filter((d) => d.download_id !== id));
-    setSelectedHistoryIds((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-    setSelectedRecentIds((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-    setSelectedQueueIds((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-  }, []);
-
-  const finishDownloadRemoval = useCallback((id: string, ok: boolean) => {
-    pendingRemovalIdsRef.current.delete(id);
-    if (!ok) void refreshDownloads();
-  }, [refreshDownloads, ensureDownloadFolder, settings?.download_transcript_sidecar]);
-
-  const requestDownloadRemoval = useCallback((id: string) => {
-    hideDownloadOptimistic(id);
-    void apiPost(`/api/download/${id}/remove`, {})
-      .then(() => finishDownloadRemoval(id, true))
-      .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : t('Failed to remove download');
-        setError(msg);
-        finishDownloadRemoval(id, false);
-      });
-  }, [hideDownloadOptimistic, finishDownloadRemoval]);
-
-  const activeDownloadIds = useMemo(
-    () => queueDownloads
-      .filter((d) => !d.download_id.startsWith('pending_'))
-      .filter((d) => !['Paused', 'Failed', 'Cancelled', 'Interrupted'].includes(d.status))
-      .map((d) => d.download_id),
-    [queueDownloads],
-  );
-
-  const handleDownloadSseEvent = useCallback((id: string, event: { type: string; data: unknown }) => {
-    setQueueDownloads((prev) =>
-      prev.map((dl) => (dl.download_id === id ? applyDownloadSseEvent(dl, event) : dl)),
-    );
-  }, []);
-
-  const handleDownloadTerminal = useCallback(() => {
-    void refreshDownloads();
-  }, [refreshDownloads]);
-
-  useDownloadStreams(activeDownloadIds, handleDownloadSseEvent, handleDownloadTerminal);
-
-  useEffect(() => {
-    if (activeDownloadIds.length === 0) return;
-    // Per-download SSE already carries every progress and terminal event
-    // (`handleDownloadSseEvent` / `handleDownloadTerminal`), so this is a
-    // RECONCILE for a missed event, not the live feed. At 2.5 s it refetched
-    // the whole /api/downloads list and re-rendered the queue with fresh array
-    // identities while the SSE was delivering the same rows (audit
-    // 2026-11-01, P2). Slow it down and stop it while the tab is hidden.
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void refreshDownloads();
-    }, 10000);
-    return () => window.clearInterval(timer);
-  }, [activeDownloadIds.length, refreshDownloads]);
+  const {
+    refreshDownloads,
+    handleCancel,
+    handlePause,
+    handleResume,
+    handleDeleteHistory,
+    handleRemoveFromQueue,
+    toggleQueueSelection,
+    toggleHistorySelection,
+    toggleRecentSelection,
+    handleBulkDeleteRecent,
+    handleBulkDeleteQueue,
+    handleBulkDeleteHistory,
+  } = useDownloadQueue({
+    tab,
+    queueDownloads,
+    setQueueDownloads,
+    setRecentDownloads,
+    setHistoryDownloads,
+    selectedQueueIds,
+    setSelectedQueueIds,
+    selectedRecentIds,
+    setSelectedRecentIds,
+    selectedHistoryIds,
+    setSelectedHistoryIds,
+    onError: setError,
+  });
 
   const executeStartDownload = useCallback(async () => {
     setDownloadConfirmOpen(false);
@@ -5346,93 +5286,6 @@ export default function App() {
     setDlIncludeChat(true);
   }, [downloadConfirmOpen, downloadConfirmCopy.defaultFilename, settings?.download_transcript_sidecar]);
 
-  // ── Cancel download ──
-
-  const handleCancel = useCallback(async (id: string) => {
-    try {
-      await apiPost(`/api/download/${id}/cancel`, {});
-    } catch (err: any) {
-      setError(err.message || t('Failed to cancel download'));
-    }
-    refreshDownloads();
-  }, [refreshDownloads]);
-
-  const handlePause = useCallback(async (id: string) => {
-    try {
-      await apiPost(`/api/download/${id}/pause`, {});
-    } catch (err: any) {
-      setError(err.message || t('Failed to pause download'));
-    }
-    refreshDownloads();
-  }, [refreshDownloads]);
-
-  const handleResume = useCallback(async (id: string) => {
-    try {
-      await apiPost(`/api/download/${id}/resume`, {});
-    } catch (err: any) {
-      setError(err.message || t('Failed to resume download'));
-    }
-    refreshDownloads();
-  }, [refreshDownloads]);
-
-  const handleDeleteHistory = useCallback((id: string) => {
-    if (!window.confirm(t('Remove this download from history? The file on disk will also be deleted.'))) return;
-    requestDownloadRemoval(id);
-  }, [requestDownloadRemoval]);
-
-  const handleRemoveFromQueue = useCallback(async (id: string) => {
-    if (!window.confirm(t('Remove this download from the queue? Any partial file on disk will also be deleted.'))) return;
-    requestDownloadRemoval(id);
-  }, [requestDownloadRemoval]);
-
-  const toggleQueueSelection = useCallback((id: string) => {
-    setSelectedQueueIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const toggleHistorySelection = useCallback((id: string) => {
-    setSelectedHistoryIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const toggleRecentSelection = useCallback((id: string) => {
-    setSelectedRecentIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const handleBulkDeleteRecent = useCallback(() => {
-    if (selectedRecentIds.size === 0) return;
-    if (!window.confirm(t('Remove {count} download(s) from recent? Files on disk will also be deleted.', { count: selectedRecentIds.size }))) return;
-    const ids = [...selectedRecentIds];
-    setSelectedRecentIds(new Set());
-    ids.forEach((id) => requestDownloadRemoval(id));
-  }, [selectedRecentIds, requestDownloadRemoval]);
-
-  const handleBulkDeleteQueue = useCallback(() => {
-    if (selectedQueueIds.size === 0) return;
-    if (!window.confirm(t('Remove {count} download(s) from the queue? Partial files on disk will also be deleted.', { count: selectedQueueIds.size }))) return;
-    const ids = [...selectedQueueIds];
-    setSelectedQueueIds(new Set());
-    ids.forEach((id) => requestDownloadRemoval(id));
-  }, [selectedQueueIds, requestDownloadRemoval]);
-
-  const handleBulkDeleteHistory = useCallback(() => {
-    if (selectedHistoryIds.size === 0) return;
-    if (!window.confirm(t('Remove {count} download(s) from history? Files on disk will also be deleted.', { count: selectedHistoryIds.size }))) return;
-    const ids = [...selectedHistoryIds];
-    setSelectedHistoryIds(new Set());
-    ids.forEach((id) => requestDownloadRemoval(id));
-  }, [selectedHistoryIds, requestDownloadRemoval]);
-
   const handleBulkDownloadChannelVods = useCallback(async () => {
     if (selectedChannelVodUrls.size === 0) return;
     const count = selectedChannelVodUrls.size;
@@ -5529,16 +5382,6 @@ export default function App() {
       return next;
     });
   }, []);
-
-  useEffect(() => {
-    void refreshDownloads();
-  }, [refreshDownloads]);
-
-  // Refresh queue when opening the tab
-  useEffect(() => {
-    if (tab !== 'queue') return;
-    refreshDownloads();
-  }, [tab, refreshDownloads]);
 
   // ── Channel browsing (localStorage) ──
 

@@ -27,6 +27,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from services.preview import session as S  # noqa: E402
+from services.preview.playlist import LIVE_DVR_WINDOW_SEGMENTS  # noqa: E402
 
 
 def _playlist(count: int, *, endlist: bool = True, live_type: str = "VOD") -> str:
@@ -55,12 +56,12 @@ def test_dvr_playlist_is_trimmed_to_its_live_edge() -> None:
     lines = [l for l in out.splitlines() if l]
     assert "#EXT-X-ENDLIST" not in lines
     assert not any(l.startswith("#EXT-X-PLAYLIST-TYPE") for l in lines)
-    assert f"#EXT-X-MEDIA-SEQUENCE:{200 - S.LIVE_DVR_WINDOW_SEGMENTS}" in lines
+    assert f"#EXT-X-MEDIA-SEQUENCE:{200 - LIVE_DVR_WINDOW_SEGMENTS}" in lines
     segs = [l for l in lines if l.startswith("/api/preview/hls/abc/resource?id=seg")]
-    assert len(segs) == S.LIVE_DVR_WINDOW_SEGMENTS
+    assert len(segs) == LIVE_DVR_WINDOW_SEGMENTS
     # The window is the TAIL: the last segment of the DVR is the last one kept.
     assert segs[-1].endswith("seg0199")
-    assert segs[0].endswith(f"seg{200 - S.LIVE_DVR_WINDOW_SEGMENTS:04d}")
+    assert segs[0].endswith(f"seg{200 - LIVE_DVR_WINDOW_SEGMENTS:04d}")
     # The header the player needs survives the trim.
     assert any(l.startswith("#EXT-X-MAP:") for l in lines)
     assert any(l.startswith("#EXT-X-TARGETDURATION") for l in lines)
@@ -85,17 +86,17 @@ def test_the_replay_snapshot_of_the_archive_is_never_cut() -> None:
 
 
 def test_a_short_dvr_is_left_alone() -> None:
-    text = _playlist(S.LIVE_DVR_WINDOW_SEGMENTS)
+    text = _playlist(LIVE_DVR_WINDOW_SEGMENTS)
     assert S._trim_live_dvr_playlist(text, _session(True), "https://cdn/x.m3u8") == text
 
 
-@pytest.mark.parametrize("count", [S.LIVE_DVR_WINDOW_SEGMENTS + 1])
+@pytest.mark.parametrize("count", [LIVE_DVR_WINDOW_SEGMENTS + 1])
 def test_one_segment_over_the_window_trims_exactly_one(count: int) -> None:
     lines = S._trim_live_dvr_playlist(
         _playlist(count), _session(True), "https://cdn/x.m3u8"
     ).splitlines()
     segs = [l for l in lines if "resource?id=seg" in l]
-    assert len(segs) == S.LIVE_DVR_WINDOW_SEGMENTS
+    assert len(segs) == LIVE_DVR_WINDOW_SEGMENTS
     assert segs[0].endswith("seg0001")
 
 
@@ -105,7 +106,7 @@ def test_an_upstream_media_sequence_is_carried_into_the_window() -> None:
         "#EXT-X-TARGETDURATION:6", "#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:500"
     )
     out = S._trim_live_dvr_playlist(text, _session(True), "https://cdn/x.m3u8")
-    assert f"#EXT-X-MEDIA-SEQUENCE:{500 + 100 - S.LIVE_DVR_WINDOW_SEGMENTS}" in out
+    assert f"#EXT-X-MEDIA-SEQUENCE:{500 + 100 - LIVE_DVR_WINDOW_SEGMENTS}" in out
 
 
 def test_tags_that_introduce_a_segment_survive_the_trim() -> None:

@@ -1294,10 +1294,8 @@ def _served_playlist_motion(session, upstream_url: str, body: Optional[bytes] = 
     the observation nothing in this codebase used to make.
     """
     try:
-        from services.preview.session import (
-            _playlist_target_duration,
-            note_live_edge_motion,
-        )
+        from services.preview.playlist import _playlist_target_duration
+        from services.preview.session import note_live_edge_motion
 
         if body is None:
             entry = _playlist_cache(session).get(upstream_url)

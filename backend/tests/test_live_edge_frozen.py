@@ -246,7 +246,7 @@ def test_the_window_comes_from_the_playlists_own_target_duration():
     2026-11-05).
     """
     from services.preview import hls as H
-    from services.preview.session import _playlist_target_duration
+    from services.preview.playlist import _playlist_target_duration
 
     body = (
         b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n"
