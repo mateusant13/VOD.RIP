@@ -10549,7 +10549,7 @@ payload), `extreme-optimization-audit` (shared-resource seconds, delete the term
 | R4 | a settings save cannot lose another writer's field | `test_settings_save_interleave.py` GREEN; lock disabled at the seam → RED ("writer B's field was reverted") | **PASS** |
 | R5 | cancel stops spending the catch window when nothing is alive | probe 2.58 s → 0.18 s (10/10); regression RED at 2.56 s with the early exit removed | **PASS** |
 | R6 | release guards: tag==version, pinned toolchain, signed bootstrapper | local extraction match/mismatch; 4/4 pins from `requirements.lock`; ACCEPT real / REJECT unsigned / REJECT signed-non-Microsoft | **PASS** |
-| R7 | the idle API's dominant cost is gone | thread absent from a fresh boot; 88→60 threads, 282.9→201.8 MB | **PASS** (CPU re-window pending, §161.5) |
+| R7 | the idle API's dominant cost is gone | settled window at the SAME uptime: 7.13 → **0.63** CPU-s/60 s (−91 %, 11.3×); `yt-display-warm` absent (py-spy dump) | **PASS** |
 | R8 | preview budget still met after the backend changes | §161.6: 5/5 valid, restarts=0, every arm <3000 ms | **PASS**
 
 ### 161.2 Perf — what the product costs while nobody uses it
@@ -10573,9 +10573,15 @@ CAUSE:        20 yt-dlp channel extractions per boot (display-name warm) against
               of the queue AND duplicated by the search path (routers/archive.py)
 CHANGE:       backend/app.py — boot warm deleted (comment records why); the dead
               _DISPLAY_NAME_WARM_DELAY_SEC removed
-AFTER:        fresh boot: 60 threads, 201.8 MB, 5.58 CPU-s/60 s (that window still
-              carries the live/yt/ASR boot work; a settled-window re-measure is
-              pending and is NOT claimed here)
+AFTER:        settled window at the SAME uptime as the baseline (11.7 min vs 12):
+              **0.63 CPU-s/60 s** — 7.13 -> 0.63, a 91 % cut / 11.3x less idle CPU
+              per minute; `yt-display-warm` absent from a py-spy dump.
+              Window conditions, stated because they matter: it was taken right
+              after the §161.6 gate run, so the process carried the preview
+              sessions the falsifier opened — 136 threads, 315.9 MB. Thread count
+              and RSS are therefore NOT comparable to the 88/282.9 baseline;
+              only CPU time is, and only because both windows are 60 s of the
+              same measurement on the same process kind.
 NEXT LEAF:    archive-scheduler (0.89 CPU-s/60 s) — the archive ingest, a feature,
               not a leak
 BUDGET:       falsifier §161.6
