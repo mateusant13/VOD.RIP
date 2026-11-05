@@ -235,8 +235,7 @@ async def client():
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    with subtitles_router._subs_cache._lock:
-        subtitles_router._subs_cache._data.clear()
+    subtitles_router._subs_cache.clear()
     monkeypatch.setenv("VODRIP_CAPTION_FIRST", "0")
 
 

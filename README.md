@@ -3,12 +3,12 @@
 A desktop app for downloading Twitch, Kick, and YouTube VODs, clips, highlights, and live streams. Paste a link, preview the content, trim what you need, save an editor-ready file. Works offline, keeps everything on your machine, no account required.
 
 <p>
-  <a href="https://github.com/mateusant13/VOD.RIP/releases"><img src="https://img.shields.io/badge/download-Windows%20%E2%80%A2%20macOS%20%E2%80%A2%20Linux-53fc18?style=flat-square"/></a>
+  <a href="https://github.com/mateusant13/VOD.RIP/releases"><img src="https://img.shields.io/badge/download-Windows%20x64-53fc18?style=flat-square"/></a>
   <a href="https://github.com/mateusant13/VOD.RIP/releases"><img src="https://img.shields.io/github/v/release/mateusant13/VOD.RIP?style=flat-square&color=53fc18"/></a>
   <a href="LICENSE.txt"><img src="https://img.shields.io/badge/license-MIT-53fc18?style=flat-square"/></a>
 </p>
 
-[Download the latest release](https://github.com/mateusant13/VOD.RIP/releases) - Windows, macOS, and Linux.
+[Download the latest release](https://github.com/mateusant13/VOD.RIP/releases) - Windows x64.
 
 ![VOD.RIP main window showing video info, quality options, trim controls, and the download queue](screenshots/readme/hero.png)
 
@@ -48,9 +48,12 @@ VOD.RIP ships as a standalone desktop app.
 
 | Platform | Format |
 |---|---|
-| **Windows** | `.exe` installer or portable `.zip` |
-| **macOS** | `.app` bundle |
-| **Linux** | Portable `.zip` |
+| **Windows x64** | `.exe` installer or portable `.zip` |
+
+macOS and Linux are NOT packaged today: CI builds Windows only, so there is no
+`.app` and no Linux zip to download. The claims this table used to make were
+artifacts that never existed (report.md #27). Running from source on macOS or
+Linux is untested by CI - if that changes, this table changes with it.
 
 Grab the latest build from the [Releases page](https://github.com/mateusant13/VOD.RIP/releases).
 

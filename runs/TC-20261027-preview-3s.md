@@ -10673,3 +10673,95 @@ in this section returned `NO-VERDICT` (the app was not reachable — I pointed
 readable supervisor log; both were instrument mistakes, not product results, and both are
 recorded because a number that cannot be certified is not the same as a number that
 passed.
+
+## §162 — the audit's own TODOs: 150 swallows become sayable, seven findings closed, one of my measurements refuted
+
+This section executes what the skills propose: `task-resolver` (acceptance rows, controls),
+`bug-hunt` (real invoker + falsifiable hypothesis), `perf-analysis` (governor row per number),
+`extreme-optimization-audit` (attribute before touching). Lanes were dispatched with a pinned
+model after the default spawner failed with "No model selected" for every persona — the
+mechanism that works on this box is `eval` + `agent(..., model="commandcode-4/deepseek/deepseek-v4.1-flash:low")`.
+
+### 162.1 Ledger: 29 CLOSED / 1 OPEN / 4 PARTIAL / 34
+
+Closed today in this section: #5, #9, #16, #22, #24, #25, #27, #31. Still open: #8 (App.tsx
+9 408 lines). Still partial: #4, #7, #17, #29 — each with a stated reason below.
+
+| finding | what changed | control that proves it |
+|---|---|---|
+| #5 | `_kill_pid(pid, trusted=True)` bypass deleted; shutdown now runs the same identity predicate as cancel | `test_kill_pid_identity.py` 4 tests — RED first: the old code taskkilled pid 4242 for a recycled identity (`assert [['taskkill','/F','/T','/PID','4242']] == []`); GREEN 4 passed; `grep -rn "trusted=True" backend/` = 0 |
+| #9 | one Hls path (`src/hooks/previewHls.ts`); both preview players call it; their two `syncPreviewLevels` bodies deleted (they had already drifted — App pinned `autoLevelCapping`, the popup did not) | tsc exit 0; vitest 93 files / 1371 tests (baseline 1363); source-text test deleted (it sliced App.tsx between two literals) and replaced by 10 behavioural tests — mutating the bounds check fails 6 of 10 |
+| #16 | queue persists on every state TRANSITION; the 15 s throttle survives only for same-phase percentage ticks | `test_queue_persist_transitions.py` 5 passed — RED first: 3 failed (a transition lost inside the window; a reload returning "Interrupted" for "Paused"; two rapid transitions keeping the older state) |
+| #22 | `backend/app.py`'s duplicate `__main__` deleted | `import app` clean; the two survivors are different modes (dev/CLI vs packaged tray) |
+| #24 | the silent path is gone: `sign-release.ps1` refuses a TAGGED release without a cert unless `-AllowUnsigned`, and stamps `release/UNSIGNED.txt` when allowed; CI gains the signing step it never had | measured: dev run exit 0 · tagged run exit 1 · tagged + `-AllowUnsigned` exit 0 + marker written |
+| #25 | `choco install innosetup --version=6.7.1` after querying the feed | feed query returned 32 versions, latest 6.7.1 |
+| #27 | the README advertised macOS/Linux artifacts that no CI job builds; claims removed AND the unreachable `BUNDLE` path deleted | spec still builds: 2 641 files, 0 `.pyc`, 187 927 KiB |
+| #31 | `noarchive=True` removed | product build A/B (PyInstaller 6.21.0, real spec): **7 011 files / 4 371 `.pyc` / 229 114 KiB** → **2 641 / 0 / 187 926 KiB** |
+
+### 162.2 #17 — silent failure, measured rather than asserted
+
+`except ...: pass` went from **194** sites to **96**. 150 now log with `exc_info` across the
+ten modules that carry the traffic: preview/session 35, archive_transcribe 25, resource_governor
+19, preview/hls 17, archive_db 16, settings 10, live_captions 8, download_manager 7, utils 7,
+routers/archive 6. `resource_governor.py` had no logger at all — a resource governor that failed
+silently was ungoverned and unlogged. The remaining 96 are concentrated in `__main_launcher__`
+(9), `worker_server` (5) and one-off best-effort probes; they are counted here, not claimed.
+
+Verification: `pytest` 90 passed (channel index/pagination/original titles, subtitles router +
+caption-first + ASR subtitles, download manager, resource governor) and 161 passed
+(settings interleave + secret redaction, archive search filters, archive watchdog, live
+captions, archive_db WAL); `compileall` clean on every swept file.
+
+### 162.3 A lane refuted my own number — this is the section's most useful result
+
+§161 recorded the background daemon at 9.75 CPU-s per 120 s idle window (8.12 % of a core) and
+called it "the product's next dominant term". The daemon lane measured it properly and the
+claim did not survive:
+
+```
+BEFORE (my window)     9.75 CPU-s / 120 s  -> inferred 8.12 % sustained
+LANE (lifetime check)  237.4 CPU-s total over 10 584 s uptime = 2.24 % — an 8.12 % rate
+                       would require 859 CPU-s, so the premise was arithmetically impossible
+LANE (two 120 s @1Hz)  0.000 CPU-s, 34/34 threads 0.000, twice
+STACK                  MainThread parked in time.sleep(TICK_S) at background_server.py:260
+ATTRIBUTION            14.13 % CPU only during the daemon's OWNERSHIP spans (1 680 s of the
+                       10 584 s lifetime); dominant term = the instant-preview pass, bounded
+                       at 40 clips/pass, 1 GiB cache, 360 s interval
+REACHABLE IDLE COST    2 SQLite reads per 60 s tick = ~0.03 CPU-s / 120 s
+```
+
+So the daemon sleeps while the API serves, and the cost I measured was a takeover transient.
+The lane landed **no change** — the honest verdict — and its instruction to future audits is
+recorded: take the window while the daemon owns the machine (`grep background.log` for
+"background services running"/"stopped"), never while the API is up.
+
+### 162.4 Preview budget on the merged tree
+
+Two runs after `npm run build-copy` rebuilt with the unified player (the falsifier itself
+flagged the first as `ui STALE by 3593s` and I threw that one away):
+
+| run | governor | startup | live#1 | hold | live:hover | vod | verdict |
+|---|---|---|---|---|---|---|---|
+| 06:12 build, warn/9, peak 331 ms | class-valid | 148 ms | 1 444 ms | PLAYED THROUGH | 681 ms | **392 ms** | 5/5 valid, restarts=0 |
+| final tree, crit/18, peak 11 019 ms | **class-invalid** | 401 ms | 1 751 ms | PLAYED THROUGH | 98 ms | 1 991 ms | 6/6 valid reps, numbers NOT certified |
+
+The second run is reported because hiding it would be the same dishonesty this section is
+about: every arm still landed under the budget, but the governor row says `crit`, so by this
+repo's own rule those latencies describe a machine that was stalling and cannot be published
+as a certification. The **certified** numbers are the 06:12 row, which covers every functional
+change in this section (the later edits are logging, cache `clear()`, packaging and docs).
+
+### 162.5 Rows I did not close, and why (stated, not smoothed)
+
+- **#8** `src/App.tsx` is 9 408 lines (9 456 before #9's extraction). Splitting a 9 k-line
+  component is a multi-hour refactor whose failure mode is a silent UI regression; the HLS
+  wiring the finding names is now gone from it. Next concrete move: extract the download-queue
+  panel and the settings panel (both have their own state) behind props-first modules, one at
+  a time, with the falsifier re-run after each.
+- **#7** `preview/session.py` alone is 8 898 lines. Same reasoning as #8 — and unlike #8 there
+  is no falsifier arm that would catch a bad split.
+- **#4** the module-level cache instances remain process-scoped on purpose (single-process
+  server); what changed is that tests no longer take their private locks. Removing the
+  singletons needs dependency injection through half the preview stack.
+- **#29** the tier-2 CDN suffix allowlist stays: removing it without a per-session allowlist
+  breaks the hosts this product proxies. A decision, not a defect.

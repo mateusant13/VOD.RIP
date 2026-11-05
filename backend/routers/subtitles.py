@@ -181,6 +181,11 @@ class _SubsCache:
             while len(self._data) > self._maxsize:
                 self._data.popitem(last=False)
 
+    def clear(self) -> None:
+        """Drop every entry (the public reset the tests used to take the lock for)."""
+        with self._lock:
+            self._data.clear()
+
 
 _subs_cache = _SubsCache(_CACHE_MAX)
 _inflight_lock = threading.Lock()

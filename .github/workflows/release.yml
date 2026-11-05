@@ -222,6 +222,27 @@ jobs:
           Write-Host "WebView2 bootstrapper signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
           Write-Host ("WebView2 bootstrapper: {0:N0} bytes" -f (Get-Item $out).Length)
 
+      # Signing was the missing half of the release pipeline: `build-dist` in
+      # package.json called scripts/sign-release.ps1, but CI never did, so every
+      # shipped artifact was unsigned and nobody noticed (report.md #24).
+      # This step runs the same script under the release's tag ref, so the script
+      # REFUSES to continue if signing is not configured... except we pass
+      # -AllowUnsigned on purpose: this repo has no certificate yet, and a
+      # pipeline that breaks on day one teaches nobody. What it buys today is the
+      # opposite of silence - an unsigned artifact now carries release/UNSIGNED.txt,
+      # and the moment VODRIP_CERT_B64/VODRIP_CERT_PWD exist, the same step signs
+      # and verifies with signtool without another edit.
+      - name: Sign release artifacts (stamps UNSIGNED until a cert exists)
+        shell: pwsh
+        env:
+          VODRIP_CERT_PWD: ${{ secrets.VODRIP_CERT_PWD }}
+        run: |
+          if ('${{ secrets.VODRIP_CERT_B64 }}') {
+            New-Item -ItemType Directory -Force -Path signing | Out-Null
+            [IO.File]::WriteAllBytes('signing\vodrip.pfx', [Convert]::FromBase64String('${{ secrets.VODRIP_CERT_B64 }}'))
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-release.ps1 -AllowUnsigned
+
       - name: Package Windows zip
         shell: pwsh
         run: |
@@ -315,6 +336,7 @@ jobs:
             release/*-Setup.exe
             release/*-manifest.json
             release/SHA256SUMS.txt
+            release/UNSIGNED.txt
           if-no-files-found: error
 
 

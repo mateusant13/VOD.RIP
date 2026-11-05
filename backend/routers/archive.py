@@ -236,7 +236,7 @@ def _kick_backfill(
         try:
             coroutine.close()
         except (NameError, UnboundLocalError):
-            pass
+            logger.debug("archive: swallowed in a best-effort path", exc_info=True)
         return "failed"
 
 def kick_preview_backfill(
@@ -1746,7 +1746,7 @@ def _deep_store_transcript(video_id: str, payload: dict) -> list[tuple[float, st
         if _subs_cache.get(video_id) is _MISS:
             _subs_cache.put(video_id, payload)
     except Exception:
-        pass
+        logger.debug("archive: swallowed in a best-effort path", exc_info=True)
     if not rows:
         return segments
     try:
@@ -1844,7 +1844,7 @@ def _deep_covered_ids(video_ids: list[str]) -> tuple[set[str], set[str]]:
                 ):
                     marked.add(str(r["video_id"]))
             except (TypeError, ValueError):
-                pass  # unparseable stamp — treat as absent (retry once)
+                logger.debug("archive: swallowed in a best-effort path", exc_info=True)  # unparseable stamp — treat as absent (retry once)
     return covered, marked
 
 
@@ -2395,19 +2395,19 @@ def _paced_caption_fetch(video_id: str, handle: str) -> bool:
         try:
             archive_db.mark_captions_unavailable("youtube", video_id)
         except Exception:
-            pass
+            logger.debug("archive: swallowed in a best-effort path", exc_info=True)
         return False
     segments = _deep_store_transcript(video_id, payload)
     if segments:
         try:
             archive_db.clear_captions_unavailable("youtube", video_id)
         except Exception:
-            pass
+            logger.debug("archive: swallowed in a best-effort path", exc_info=True)
         return True
     try:
         archive_db.mark_captions_unavailable("youtube", video_id)
     except Exception:
-        pass
+        logger.debug("archive: swallowed in a best-effort path", exc_info=True)
     return False
 
 

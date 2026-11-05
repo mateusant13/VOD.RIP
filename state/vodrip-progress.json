@@ -2,7 +2,7 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 161,
+  "section": 162,
   "commit": "ee9570bc",
   "verdict": "§144. The recreate that cost 3.4 s of empty buffer was triggered by hls.js's own recoverable errors: a temporary diagnostic on the ERROR handler showed every event reaching the retry switch carried fatal=false (networkError/aborted on level switch or live re-sync, mediaError/bufferStalledError), so the popup walked startLoad -> startLoad -> recreateSessionInvisible over housekeeping. `if (data?.fatal === false) return;` before the switch. Soak 32 s live tile: STALL3S (rs=2, buf=[]) 1 per run in 4 of 4 before, 0 in 3 runs after; popup suite 82/82 with the new test RED under the guard removed ('expected 2 to be 1'). Standing gate exit 0 under 83% CPU: startup 1707, live#1 842, live#1:hold PLAYED THROUGH, live#2 864, hover 958, vod 2684. Goal checks re-run: bend gate green, ledger green, preview_selection_law 5 passed, previewRetryLaw 12 passed.",
   "claimed_at": "2026-11-01T15:20:00+00:00",

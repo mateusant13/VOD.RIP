@@ -52,12 +52,19 @@ class ChannelCache:
                 oldest = min(self._cache.items(), key=lambda item: item[1][0])
                 self._cache.pop(oldest[0], None)
 
+    def clear(self) -> None:
+        """Drop every entry. The public way to reset the cache (tests used to
+        reach into `_cache._cache` and take the private lock to do it)."""
+        with self._lock:
+            self._cache.clear()
+
 
 # Module-level singleton so existing importers keep working.
 # module-level singleton — one cache per process; safe because the app runs a single backend server.
 _cache = ChannelCache()
 get_cached = _cache.get_cached
 set_cached = _cache.set_cached
+clear = _cache.clear
 
 
 def make_channel_cache_key(*parts: object) -> str:

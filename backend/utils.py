@@ -303,7 +303,7 @@ def allow_foreground() -> None:
         ctypes.windll.user32.AllowSetForegroundWindow(0xFFFFFFFF)
     except Exception:
     # ctypes/Win32 API errors only — best-effort foreground unlock
-        pass
+        logger.debug("utils: swallowed in a best-effort path", exc_info=True)
 
 
 def _normalize_folder_path(path: str) -> str:
@@ -319,7 +319,7 @@ def _normalize_folder_path(path: str) -> str:
         if os.path.exists(p):
             p = os.path.realpath(p)
     except OSError:
-        pass
+        logger.debug("utils: swallowed in a best-effort path", exc_info=True)
     p = p.rstrip("\\/")
     if len(p) == 2 and p[1] == ":":
         p += "\\"
@@ -448,7 +448,7 @@ WScript.Echo(out.join("\\n"));
             try:
                 os.unlink(script_path)
             except OSError:
-                pass
+                logger.debug("utils: swallowed in a best-effort path", exc_info=True)
 
 
 if os.name == "nt":
@@ -490,7 +490,7 @@ def _raise_hwnd_foreground(root: int, user32, kernel32, ctypes, wintypes) -> Non
         if explorer_pid.value:
             user32.AllowSetForegroundWindow(explorer_pid.value)
     except Exception:
-        pass  # best-effort foreground unlock
+        logger.debug("utils: swallowed in a best-effort path", exc_info=True)  # best-effort foreground unlock
     try:
         fg = user32.GetForegroundWindow()
         fg_thread = user32.GetWindowThreadProcessId(fg, 0)
@@ -512,7 +512,7 @@ def _raise_hwnd_foreground(root: int, user32, kernel32, ctypes, wintypes) -> Non
             if attached:
                 user32.AttachThreadInput(my_thread, fg_thread, False)
     except Exception:
-        pass
+        logger.debug("utils: swallowed in a best-effort path", exc_info=True)
     try:
         HWND_TOPMOST = -1
         HWND_NOTOPMOST = -2
@@ -522,7 +522,7 @@ def _raise_hwnd_foreground(root: int, user32, kernel32, ctypes, wintypes) -> Non
         user32.SetWindowPos(root, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
         user32.SetWindowPos(root, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
     except Exception:
-        pass
+        logger.debug("utils: swallowed in a best-effort path", exc_info=True)
 
 
 def _explorer_hwnd_by_title(folder_path: str, item_name: Optional[str] = None) -> int:
@@ -831,7 +831,7 @@ def looks_like_clip_entry(entry: dict) -> bool:
             if float(duration) > 60:
                 return False
         except (TypeError, ValueError):
-            pass
+            logger.debug("utils: swallowed in a best-effort path", exc_info=True)
     return True
 
 

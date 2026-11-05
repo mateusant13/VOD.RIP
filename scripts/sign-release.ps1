@@ -14,15 +14,40 @@ Password:
   - <repo>/signing/.pwd
 Timestamp server: $env:VODRIP_TIMESTAMP, default http://timestamp.digicert.com
 
-No certificate -> prints "no signing cert â€” skipping" and exits 0, so the
-build pipeline never fails because signing is not configured. See
-docs/SIGNING.md for how to obtain a certificate.
+No certificate during a TAGGED RELEASE build -> refuses to continue (exit 1),
+so a release can never ship unsigned by accident. Pass -AllowUnsigned to accept
+an unsigned artifact on purpose; the run then prints a warning and stamps
+<repo>/release/UNSIGNED.txt so the artifact carries its own caveat.
+A non-release run (dev, PR, local) still skips quietly and exits 0.
 
-Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-release.ps1
+See docs/SIGNING.md for how to obtain a certificate.
+
+Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-release.ps1 [-AllowUnsigned]
 #>
+param(
+    [switch]$AllowUnsigned
+)
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+
+# A tagged release build must never ship an unsigned artifact silently.
+$isReleaseBuild = ($env:GITHUB_REF -like 'refs/tags/*') -or [bool]$env:VODRIP_RELEASE
+
+function Stop-OrSkip([string]$why) {
+    if ($isReleaseBuild -and -not $AllowUnsigned) {
+        Write-Error "RELEASE BUILD REFUSED: $why. Sign the artifact, or pass -AllowUnsigned to ship it unsigned on purpose."
+        exit 1
+    }
+    Write-Host "$why - skipping"
+    if ($isReleaseBuild) {
+        $relDir = Join-Path $repoRoot 'release'
+        if (-not (Test-Path $relDir)) { New-Item -ItemType Directory -Force -Path $relDir | Out-Null }
+        "UNSIGNED: $why" | Set-Content -Path (Join-Path $relDir 'UNSIGNED.txt') -Encoding UTF8
+        Write-Host 'WARNING: shipping an UNSIGNED release (release\UNSIGNED.txt written)'
+    }
+    exit 0
+}
 
 # --- resolve certificate -------------------------------------------------
 $certFile = $null
@@ -33,8 +58,7 @@ if ($env:VODRIP_CERT_FILE -and (Test-Path $env:VODRIP_CERT_FILE)) {
     if (Test-Path $defaultCert) { $certFile = $defaultCert }
 }
 if (-not $certFile) {
-    Write-Host 'no signing cert â€” skipping'
-    exit 0
+    Stop-OrSkip 'no signing cert'
 }
 
 $certPassword = $null
@@ -47,8 +71,7 @@ if ($env:VODRIP_CERT_PWD) {
     }
 }
 if (-not $certPassword) {
-    Write-Host 'signing cert found but no password (env VODRIP_CERT_PWD or signing\.pwd) â€” skipping'
-    exit 0
+    Stop-OrSkip 'signing cert found but no password (env VODRIP_CERT_PWD or signing\.pwd)'
 }
 
 $timestamp = if ($env:VODRIP_TIMESTAMP) { $env:VODRIP_TIMESTAMP } else { 'http://timestamp.digicert.com' }
@@ -65,8 +88,7 @@ if (-not $signtool) {
     if ($cmd) { $signtool = $cmd.Source }
 }
 if (-not $signtool) {
-    Write-Host 'signtool.exe not found (Windows SDK not installed) â€” skipping signing'
-    exit 0
+    Stop-OrSkip 'signtool.exe not found (Windows SDK not installed)'
 }
 Write-Host "Using signtool: $signtool"
 
@@ -83,8 +105,7 @@ if (Test-Path $releaseDir) {
 }
 
 if ($targets.Count -eq 0) {
-    Write-Host 'no release artifacts found to sign â€” skipping'
-    exit 0
+    Stop-OrSkip 'no release artifacts found to sign'
 }
 
 foreach ($target in $targets) {

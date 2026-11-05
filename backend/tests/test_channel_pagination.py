@@ -77,8 +77,7 @@ def _shorts_pool(prefix: str, total: int) -> list[dict]:
 def _scratch_archive_db(monkeypatch, tmp_path):
     db = tmp_path / "archive.db"
     monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(db))
-    with channel_cache._cache._lock:
-        channel_cache._cache._cache.clear()
+    channel_cache.clear()
     yield db
 
 

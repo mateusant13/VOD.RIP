@@ -220,7 +220,7 @@ def _torch_cuda_vram() -> Optional[tuple[int, int]]:
             free_b, total_b = torch.cuda.mem_get_info()
             return int(total_b), int(free_b)
     except Exception:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     return None
 
 
@@ -290,7 +290,7 @@ def _cuda_runtime_vram() -> Optional[tuple[int, int]]:
     CUDA_PATH/lib/x64 (covers CUDA 12+ and non-standard installs)."""
     if os.name != "nt":
         return None
-    # ponytail: try system nvcuda.dll first, then CUDA_PATH locations
+    # try system nvcuda.dll first, then CUDA_PATH locations
     # Upgrade path: use ctypes.util.find_library("cuda") when it stops
     # returning the stub DLL on Windows.
     dll_paths: list[str] = ["nvcuda.dll"]
@@ -468,7 +468,7 @@ def _gpu_free_vram_bytes() -> int:
 def _gpu_vram_allowance() -> int:
     """Free VRAM the worker may use (median measurement minus a manual reserve).
 
-    ponytail: a future user setting 'reserve N GB of VRAM for other apps'
+    a future user setting 'reserve N GB of VRAM for other apps'
     becomes ONE line here (`max(0, free - N GiB)`) — the lane gate consumes
     the result, so the reserve never has to touch the decision logic."""
     return _gpu_free_vram_bytes()
@@ -609,7 +609,7 @@ def _gpu_thermal_guard() -> None:
 # skips the row until next_retry_at) instead of stacking a second video.
 # CPU lanes never touch the gate — they keep claiming their own jobs in
 # parallel. A live-caption session (their reservation) also blocks new GPU
-# dispatch. ponytail: per-process only — cross-process serialization is
+# dispatch. per-process only — cross-process serialization is
 # already covered by the _gpu_held_by_other tasklist gate.
 _gpu_gate_lock = threading.Lock()
 _gpu_gate_video: Optional[tuple[str, str]] = None  # (platform, video_id) on the GPU now
@@ -646,7 +646,7 @@ def _gpu_gate_held() -> bool:
 # Per-worker peak host-RAM estimates (system RAM, not VRAM). The real peak
 # depends on model size, chunk length and ffmpeg decode buffers; the 20%
 # headroom below is the safety net for estimate error.
-# ponytail: estimates, not measurements — tuned for parakeet int8 on CPU and
+# estimates, not measurements — tuned for parakeet int8 on CPU and
 # for host-side buffers when the model lives on VRAM. If a machine OOMs at
 # budget 2, lower the env knob or bump these constants.
 # Upgrade path: track per-job RSS (psutil.Process().memory_info().rss around
@@ -802,7 +802,7 @@ def _rss_cap_bytes() -> int:
         try:
             return int(float(env_val)) * 1024 * 1024
         except (ValueError, OverflowError):
-            pass
+            logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     total = _total_system_ram_bytes()
     if total <= 0:
         return 0  # unknown — no cap enforced
@@ -824,7 +824,7 @@ def _vram_cap_bytes() -> int:
         try:
             return int(float(env_val)) * 1024 * 1024
         except (ValueError, OverflowError):
-            pass
+            logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     global _dynamic_gpu_cap_cache, _dynamic_gpu_cap_at
     now = time.monotonic()
     if now - _dynamic_gpu_cap_at >= _DYNAMIC_GPU_CAP_REFRESH_S or _dynamic_gpu_cap_at == 0.0:
@@ -833,7 +833,7 @@ def _vram_cap_bytes() -> int:
             _dynamic_gpu_cap_cache = get_dynamic_gpu_cap()
             _dynamic_gpu_cap_at = now
         except Exception:
-            pass  # keep previous cached value
+            logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)  # keep previous cached value
     present, total_vram, _free = _real_gpu_info()
     if not present or total_vram <= 0:
         return 0  # no GPU — no VRAM cap
@@ -853,7 +853,7 @@ def _process_rss_bytes() -> int:
 
         return psutil.Process().memory_info().rss
     except Exception:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     # stdlib fallback: no extra dependency, works in the frozen exe.
     try:
         if os.name == "nt":
@@ -901,7 +901,7 @@ def _process_rss_bytes() -> int:
                 # Heuristic: absurdly small value (< 64 MiB) on a big process is likely KiB.
                 return rss * 1024 if rss < 64 * 1024 else rss
     except Exception:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     return 0
 
 def _check_resource_caps() -> bool:
@@ -974,7 +974,7 @@ def caption_reserved_vram_bytes() -> int:
 
 def _gpu_copies() -> int:
     """GPU lane: 0 (no GPU) or 1 (single shared model per device).
-    ponytail: multi-copy VRAM-counting removed — one shared recognizer is
+    multi-copy VRAM-counting removed — one shared recognizer is
     reused by all GPU-pinned threads via create_stream(). VODRIP_TRANSCRIBE_GPU_COPIES
     is NOT read here (nor anywhere): it is a dead knob kept for compatibility."""
     if _parakeet_cuda_ok is False:
@@ -1122,7 +1122,7 @@ def _worker_plan() -> list[tuple[str, str]]:
     default; 0 disables the CPU side). CPU-only host: [("cpu","int8")] *
     WORKERS (same dynamic default). Every CPU slot is RAM-clamped; the clamp is
     conservative on purpose because CPU and GPU copies share the same host
-    RAM (ponytail: per-slot RSS is an estimate — if a box OOMs, lower
+    RAM (per-slot RSS is an estimate — if a box OOMs, lower
     VODRIP_TRANSCRIBE_WORKERS). CPU slots are
     additionally capped at the VODRIP_TRANSCRIBE_CPU_CAP thread budget (40%
     of logical threads by default), GPU slots included: the CPU side shrinks
@@ -1152,7 +1152,7 @@ def _worker_plan() -> list[tuple[str, str]]:
                 if g.ram_pause():
                     slots = min(slots, 1)
         except Exception:
-            pass
+            logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
         if _cpu_load_high() or caption_session_active():
             slots = min(slots, 1)  # contended box / live captions — at most one quiet thread
         return [("cpu", "int8")] * slots
@@ -1177,7 +1177,7 @@ def _worker_plan() -> list[tuple[str, str]]:
             if g.ram_pause():
                 cpu_slots = min(cpu_slots, 1)
     except Exception:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     if _cpu_load_high() or caption_session_active():
         cpu_slots = min(cpu_slots, 1)
     plan: list[tuple[str, str]] = [("cpu", "int8")] * cpu_slots
@@ -1281,7 +1281,7 @@ def _make_pool(plan: list[tuple[str, str]], budget: int) -> ThreadPoolExecutor:
 # overlapping downloads via the pool halves wall-clock (download A +
 # download B in parallel, then transcribe A + transcribe B).
 #
-# ponytail (measured 2026-10-13 on this host): the width is bounded by the
+#  (measured 2026-10-13 on this host): the width is bounded by the
 # JOB cap, NOT by the lane budget — each running job submits exactly ONE
 # prefetch, so in-flight downloads <= queue_policy.transcribe_job_concurrency()
 # (live = 1, on 104/104 worker starts in backend/logs/worker.log), while the
@@ -1322,7 +1322,7 @@ def _governor_download_acquire(timeout: float = 30.0) -> bool:
         if '_GOVERNOR_AVAILABLE' in globals() and _GOVERNOR_AVAILABLE:
             return get_governor().acquire_download(timeout=timeout)
     except Exception:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     return True
 
 def _governor_download_release() -> None:
@@ -1330,7 +1330,7 @@ def _governor_download_release() -> None:
         if '_GOVERNOR_AVAILABLE' in globals() and _GOVERNOR_AVAILABLE:
             get_governor().release_download()
     except Exception:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
 
 def _prefetch_youtube_audio(video_id: str, audio_stash: dict) -> Path:
@@ -1443,8 +1443,8 @@ def _ensure_cuda_libs() -> None:
                 if d.is_dir() and str(d) not in os.environ.get(env_name, ""):
                     os.environ[env_name] = str(d) + os.pathsep + os.environ.get(env_name, "")
         except Exception:
-            # ponytail: best-effort — missing wheels just mean CPU fallback
-            pass
+            # best-effort — missing wheels just mean CPU fallback
+            logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
 
 def close_model() -> None:
@@ -1542,7 +1542,7 @@ def prewarm_parakeet() -> bool:
             silence = _np.zeros(16000, dtype=_np.float32)
             _transcribe_batch_parakeet(_parakeet_global, silence, [(0.0, 1.0)], None)
         except Exception:
-            pass
+            logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
         return True
     except Exception as exc:
         logger.debug("prewarm_parakeet failed: %s", exc)
@@ -1622,7 +1622,7 @@ def _governor_set_background() -> None:
             from services.resource_governor import _set_background_io_priority
             _set_background_io_priority()
     except Exception:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
 def _worker_thread_init(plan: list[tuple[str, str]], lane_model: Optional[str] = None) -> None:
     """Pin a pool thread and retain the executor's immutable plan snapshot.
@@ -1764,7 +1764,7 @@ def _parakeet_cuda_available() -> bool:
     so the build tag is the cheap static probe and ``_load_parakeet(
     provider='cuda')`` is the AUTHORITATIVE runtime probe — it raises unless
     the CUDA EP actually initializes, then degrades to CPU and flips this
-    flag (ponytail: if k2-fsa ever changes the tag scheme, the construction
+    flag (if k2-fsa ever changes the tag scheme, the construction
     fallback still keeps behavior correct). The tag alone is NOT enough: a
     fake adapter (Virtual Display Driver — no CUDA device, no nvidia-smi)
     must never route GPU work, so the wheel tag is ANDed with the real-GPU
@@ -1801,8 +1801,8 @@ def _real_cuda_works() -> bool:
 
         return bool(torch.cuda.is_available())
     except Exception:
-        pass
-    # ponytail: torch unavailable — fall back to nvidia-smi VRAM probe.
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+    # torch unavailable — fall back to nvidia-smi VRAM probe.
     # Upgrade path: use _nvidia_smi_vram() once when torch is always
     # present in the bundle.
     smi = _nvidia_smi_vram()
@@ -1935,7 +1935,7 @@ def _governor_vram_headroom_bytes() -> int:
             g = get_governor()
             return int(g.state.vram_headroom) or _VRAM_HEADROOM_MIN
     except Exception:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     return _GPU_VRAM_HEADROOM
 
 def _parakeet_batch_size() -> int:
@@ -1958,7 +1958,7 @@ def _parakeet_batch_size() -> int:
         free = _vram_free_bytes if fresh else 0
     if free <= 0:
         return 1
-    # P2-1: headroom max(4GiB,30%) from governor, recomputed per chunk (ponytail: when tests stub _vram_free_bytes to 8GiB but governor probes real 16GiB, extra would break test; apply governor extra only when stubbed free matches governor free within 2GiB, else legacy math)
+    # P2-1: headroom max(4GiB,30%) from governor, recomputed per chunk (when tests stub _vram_free_bytes to 8GiB but governor probes real 16GiB, extra would break test; apply governor extra only when stubbed free matches governor free within 2GiB, else legacy math)
     gov_extra = 0
     try:
         if '_GOVERNOR_AVAILABLE' in globals() and _GOVERNOR_AVAILABLE:
@@ -2495,7 +2495,7 @@ def _transcribe_batch_parakeet(
     timestamps — the shape is the transcript contract, not an engine
     detail). An empty transcript (silence -> no words — the parakeet
     no-hallucination behavior) yields no segment for that clip.
-    ponytail: whisper split segments on its own sentence boundaries; here
+    whisper split segments on its own sentence boundaries; here
     one VAD chunk is one segment. Upgrade path: split a segment at word
     gaps > 1 s if the UI ever needs finer granularity."""
     global _parakeet_last_used
@@ -2662,7 +2662,7 @@ def _photon_gpu_allowed() -> bool:
             if g.state.cpu_raw >= _GOVERNOR_BACKOFF or g.ram_pause():
                 return False
     except Exception:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     floor = photon_asr.min_vram_bytes()
     # Unknown free VRAM (0 = probe failed) trusts the parakeet gate, which
     # already decided this lane may hold a GPU slot.
@@ -3082,7 +3082,7 @@ def _decode_to_shards(
                 try:
                     proc.kill()
                 except OSError:
-                    pass
+                    logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
                 proc.wait()
             if feeder is not None:
                 # The dead pipe ends a blocked read; join before closing the
@@ -3093,7 +3093,7 @@ def _decode_to_shards(
                     try:
                         stream.close()
                     except OSError:
-                        pass
+                        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
         if own_dir:
             shutil.rmtree(tmpdir, ignore_errors=True)
         _ffmpeg_guard.__exit__(None, None, None)
@@ -3737,7 +3737,7 @@ def _read_manifest(path: Path) -> tuple[Optional[dict], dict[int, dict]]:
                 elif isinstance(data.get("ci"), int):
                     entries[data["ci"]] = data
     except OSError:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     return header, entries
 
 
@@ -4878,7 +4878,7 @@ def _transcribe_audio_source(
     try:
         manifest.unlink(missing_ok=True)
     except OSError:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
     if twin_won:
         _ran = _ran_device()
@@ -5034,7 +5034,7 @@ _RECLAIM_EXHAUSTED_ERROR = (
 # the app is closed the worker falls back to slow-and-steady volume
 # (_YOUTUBE_CHAT_QUIET_INTERVAL_S) — the machine is the user's, so the
 # quota-sensitive YouTube chat fetch throttles to a crawl rather than
-# racing. ponytail: per-process only — cross-process pacing needs a shared
+# racing. per-process only — cross-process pacing needs a shared
 # lock file if worker_server and the in-process worker ever overlap on one
 # box.
 YT_CHAT_ACTIVE_INTERVAL_ENV = "VODRIP_YT_CHAT_ACTIVE_INTERVAL_S"
@@ -5755,7 +5755,7 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
         # here; the retry call finds the stash and the job-level finally
         # releases whatever is left.
 
-        _download_governor_released = False  # ponytail: guard against double-release on retry
+        _download_governor_released = False  # guard against double-release on retry
 
         def _run_transcribe() -> dict:
             nonlocal _download_governor_released
@@ -5766,7 +5766,7 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                 try:
                     _prefetch_future.result(timeout=_REMOTE_AUDIO_FETCH_TIMEOUT_S)
                 except Exception:
-                    pass
+                    logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
                 finally:
                     if not _download_governor_released:
                         _governor_download_release()
@@ -5951,7 +5951,7 @@ def _reap_stale_shard_dirs(max_age_s: float = 24 * 3600.0) -> None:
             except OSError:
                 continue
     except OSError:
-        pass
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
 
 _WORKER_MUTEX_NAME = r"Local\VODRIP.archive-transcribe"
@@ -6255,7 +6255,7 @@ def _run_worker(
                             if len(pending) >= 1:
                                 break
                 except Exception:
-                    pass
+                    logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
                 rss_cap = _rss_cap_bytes()
                 if rss_cap > 0:
                     rss = _process_rss_bytes()
@@ -6554,8 +6554,7 @@ def _set_worker_low_priority() -> None:
     Archive transcription is background work: at Normal priority its decode
     threads compete evenly with the user's interactive apps and the machine
     stutters. BelowNormal keeps the queue draining while Windows schedules
-    foreground work first. No-op on non-Windows / non-frozen runs. ponytail:
-    per-process call at the worker entry points (module __main__, frozen
+    foreground work first. No-op on non-Windows / non-frozen runs. per-process call at the worker entry points (module __main__, frozen
     launcher); the supervisor could also set it at spawn — this covers every
     spawn path with one call."""
     if os.name != "nt":
@@ -6574,7 +6573,7 @@ def _set_worker_low_priority() -> None:
         set_prio.restype = ctypes.c_int
         set_prio(get_cur(), _BELOW_NORMAL_PRIORITY_CLASS)
     except Exception:
-        pass  # best-effort — never fail a worker start over priority
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)  # best-effort — never fail a worker start over priority
 
 
 if __name__ == "__main__":
@@ -6633,7 +6632,7 @@ if __name__ == "__main__":
         try:
             signal.signal(signal.SIGBREAK, lambda *_a: _WORKER_STOP.set())
         except (AttributeError, ValueError, OSError):
-            pass
+            logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     run_worker(once=args.once, poll_interval=max(0.1, args.poll_interval))
     if args.once:
         # R1, the belt. run_worker above already did what it can (bounded pool

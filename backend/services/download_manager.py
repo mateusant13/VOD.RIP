@@ -103,7 +103,7 @@ def _stall_tick(
             fn()
         # survival guarantee for arbitrary abort callbacks
         except Exception:
-            pass
+            logger.debug("download_manager: swallowed in a best-effort path", exc_info=True)
     return True
 
 
@@ -279,7 +279,7 @@ class DownloadManager:
                     fn()
                 # survival guarantee — deadline enforcement errors must not block cleanup
                 except Exception:
-                    pass
+                    logger.debug("download_manager: swallowed in a best-effort path", exc_info=True)
             elapsed_min = max(1, int((time.monotonic() - job_started) // 60))
             raise ytdlp_service.DownloadTimeoutError(
                 f"Download timed out after {elapsed_min} minutes"
@@ -807,7 +807,7 @@ class DownloadManager:
                         remove_temp_dirs(temp_dirs)
                 # cleanup survival — remove_temp_dirs can raise OSError
                 except OSError:
-                    pass
+                    logger.debug("download_manager: swallowed in a best-effort path", exc_info=True)
                 # Stops the postprocess poller BEFORE the terminal write: a live
                 # poller can upsert the queue row from a progress tick and would
                 # re-add what remove_queue_entry just deleted.
@@ -861,7 +861,7 @@ class DownloadManager:
                 fn()
             # survival guarantee for arbitrary abort callbacks
             except Exception:
-                pass
+                logger.debug("download_manager: swallowed in a best-effort path", exc_info=True)
         with self._lock:
             state = self._downloads.get(download_id)
             if state:
@@ -1140,7 +1140,7 @@ class DownloadManager:
                     fn()
                 # survival guarantee for arbitrary abort callbacks
                 except Exception:
-                    pass
+                    logger.debug("download_manager: swallowed in a best-effort path", exc_info=True)
             kill_pp_state_procs(pp_state)
             kill_download_ffmpeg_pids(download_id, remove=False)
             if time.monotonic() >= deadline:
@@ -1311,7 +1311,7 @@ class DownloadManager:
                 queue.put_nowait({"type": event_type, "data": data})
             # survival guarantee for SSE notification
             except Exception:
-                pass
+                logger.debug("download_manager: swallowed in a best-effort path", exc_info=True)
         return True
 
     def set_max_workers(self, max_workers: int) -> None:
@@ -1352,4 +1352,4 @@ class DownloadManager:
                 q.put_nowait({"type": event_type, "data": data})
             # survival guarantee for SSE notification
             except Exception:
-                pass
+                logger.debug("download_manager: swallowed in a best-effort path", exc_info=True)

@@ -148,7 +148,7 @@ def _settings_write_lock(directory: Path):
                 fh.close()
             # best-effort — closing releases the lock either way
             except OSError:
-                pass
+                logger.debug("settings: swallowed in a best-effort path", exc_info=True)
 
 
 def _replace_with_retry(src: str, dst: Path) -> None:
@@ -320,13 +320,13 @@ class SettingsManager:
             ).start()
         except Exception:
             # A probe that cannot start must not break a settings read.
-            pass
+            logger.debug("settings: swallowed in a best-effort path", exc_info=True)
 
     def _run_ffmpeg_probe(self) -> None:
         try:
             self._autofill_ffmpeg_if_needed()
         except Exception:
-            pass
+            logger.debug("settings: swallowed in a best-effort path", exc_info=True)
         finally:
             with self._ffmpeg_probe_lock:
                 self._ffmpeg_probe_started = False
@@ -398,7 +398,7 @@ class SettingsManager:
                 invalidate_enabled_cache()
             except Exception:
             # best-effort — invalidation must never break a save
-                pass
+                logger.debug("settings: swallowed in a best-effort path", exc_info=True)
             # Gap 3a: the archive DB path memo reads settings.data_dir — any
             # save may change the data-disk pick, so drop the memo too. Lazy
             # import, same pattern as feature_registry above.
@@ -407,7 +407,7 @@ class SettingsManager:
 
                 invalidate_db_path_cache()
             except Exception:
-                pass  # best-effort — invalidation must never break a save
+                logger.debug("settings: swallowed in a best-effort path", exc_info=True)  # best-effort — invalidation must never break a save
             # When this save actually edited data_dir, also drop the auto
             # pick (the fallback the explicit value replaces): both caches
             # must move together, or the next resolution re-answers from the
@@ -420,7 +420,7 @@ class SettingsManager:
 
                     invalidate_auto_data_dir_cache()
             except Exception:
-                pass  # best-effort — invalidation must never break a save
+                logger.debug("settings: swallowed in a best-effort path", exc_info=True)  # best-effort — invalidation must never break a save
             # One fresh ffmpeg probe re-armed per explicit save.
             self._ffmpeg_probe_failed = False
             return merged
@@ -487,7 +487,7 @@ class SettingsManager:
                     os.unlink(tmp)
                 except Exception:
                 # best-effort — I/O errors only
-                    pass
+                    logger.debug("settings: swallowed in a best-effort path", exc_info=True)
         return merged, data_dir_changed
 
 
@@ -542,17 +542,17 @@ def _probe_ram_bytes() -> int:
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
                 return int(st.ullTotalPhys)
         except (AttributeError, OSError):
-            pass
+            logger.debug("settings: swallowed in a best-effort path", exc_info=True)
     elif sys.platform == "darwin":
         try:
             return int(os.sysconf("SC_PHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
         except (ValueError, OSError):
-            pass
+            logger.debug("settings: swallowed in a best-effort path", exc_info=True)
     else:
         try:
             return int(os.sysconf("SC_PHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
         except (ValueError, OSError):
-            pass
+            logger.debug("settings: swallowed in a best-effort path", exc_info=True)
     return 8 * 1024**3
 
 

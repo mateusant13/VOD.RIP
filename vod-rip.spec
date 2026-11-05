@@ -183,20 +183,7 @@ coll = COLLECT(
     upx_exclude=[],
     name="VOD-RIP",
 )
-if _IS_MAC:
-    _bundle_icon = str(H.ICON_ICNS) if H.ICON_ICNS.is_file() else None
-    app = BUNDLE(
-        coll,
-        name="VOD.RIP.app",
-        icon=_bundle_icon,
-        bundle_identifier="com.vodrip.app",
-        info_plist={
-            "CFBundleDisplayName": "VOD.RIP",
-            "CFBundleExecutable": "VOD-RIP",
-            "CFBundleName": "VOD.RIP",
-            "CFBundleVersion": _spec_version,
-            "CFBundleShortVersionString": _spec_version,
-            "NSHighResolutionCapable": True,
-            "NSRequiresAquaSystemAppearance": False,
-        },
-    )
+# No macOS BUNDLE here: CI builds Windows only, so no .app has ever been produced
+# (report.md #27 - the README advertised one that did not exist). When a macOS CI
+# job exists, re-add the BUNDLE *with* codesign/notarytool and the README line in
+# the same commit - not before.

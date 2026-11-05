@@ -144,11 +144,9 @@ def _patch_guard(monkeypatch, fake: _FakeYdl) -> None:
 
 @pytest.fixture(autouse=True)
 def _clean_subs_cache():
-    with subtitles_router._subs_cache._lock:
-        subtitles_router._subs_cache._data.clear()
+    subtitles_router._subs_cache.clear()
     yield
-    with subtitles_router._subs_cache._lock:
-        subtitles_router._subs_cache._data.clear()
+    subtitles_router._subs_cache.clear()
 
 
 def test_fast_path_hit_never_enters_yt_dlp(monkeypatch):

@@ -72,17 +72,17 @@ def _record_error(kind: str, message: str, platform: str = "", channel: str = ""
                 try:
                     bak.unlink(missing_ok=True)
                 except Exception:
-                    pass
+                    logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)
                 pp.rename(bak)
         except Exception:
-            pass
+            logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)
         ts = datetime.fromtimestamp(entry["ts"], tz=timezone.utc).isoformat()
         msg = entry["message"]
         line = f"{ts} [{kind}] {platform}/{channel} {msg}\n"
         with pp.open("a", encoding="utf-8") as f:
             f.write(line)
     except Exception:
-        pass
+        logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)
 def get_error_ring(limit: int = 50) -> list[dict]:
     with _ERROR_RING_LOCK:
         items = list(_ERROR_RING)[-max(1, min(limit, _ERROR_RING_MAX)):]
@@ -105,7 +105,7 @@ LOW_LATENCY_ENV = "VODRIP_CAPTION_LOW_LATENCY"
 # and the buffer is healthy (>4s), and the backend honors it by
 # flushing captions as soon as the VAD window completes with no extra
 # queue delay (call_soon_threadsafe put_nowait in _emit — see _asr_worker).
-CAPTION_TARGET_ALIGN_SEC = 0.9  # ponytail: comment constant; upgrade path is env knob if per-site tuning needed
+CAPTION_TARGET_ALIGN_SEC = 0.9  # comment constant; upgrade path is env knob if per-site tuning needed
 # NOTE: this value documents the *ASR pipeline* internal latency target
 # (audio-in → caption-out). The *end-to-end* behind-speech latency is
 # higher: HLS live edge count 2 ≈ 4s + parakeet 0.3–1s ≈ 4.3–5s total.
@@ -320,7 +320,7 @@ def _resolve_live_master(platform: str, channel: str) -> Optional[dict]:
                 _record_error("hls", "youtube gate active — cooldown", platform, channel)
                 return None
         except Exception:
-            pass
+            logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)
         try:
             from services.live_capture import youtube_live_info
             info = youtube_live_info(channel)
@@ -516,7 +516,7 @@ def _warm_translate(evidence: Optional[str], target_family: Optional[str] = None
         if evidence and evidence == app:
             return  # stream known to be in the effective target — never translates
     except Exception:
-        pass
+        logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)
     threading.Thread(
         target=ct.prewarm, daemon=True, name="live-captions-translate-warm"
     ).start()
@@ -589,7 +589,7 @@ def _maybe_translate(
 
 _CAPTIONERS: dict[tuple[str, str], "LiveCaptioner"] = {}
 _REGISTRY_LOCK = threading.Lock()
-_MAX_CONCURRENT_CAPTIONERS = 10  # ponytail: env knob if needed; prevents anon resource exhaustion
+_MAX_CONCURRENT_CAPTIONERS = 10  # env knob if needed; prevents anon resource exhaustion
 
 # Live-caption session count across ALL captioners. While >= 1 the archive
 # worker's GPU lane is paused (services.archive_transcribe holds the flag;
@@ -610,7 +610,7 @@ def _session_begin() -> None:
 
                 at.set_caption_session_active(True)
             except Exception:
-                pass  # best-effort reservation — never break the SSE path
+                logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)  # best-effort reservation — never break the SSE path
 
 
 def _session_end() -> None:
@@ -625,7 +625,7 @@ def _session_end() -> None:
                 at.set_caption_session_active(False)
                 at.keep_parakeet_resident(False)
             except Exception:
-                pass
+                logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)
 
 
 
@@ -699,7 +699,7 @@ class LiveCaptioner:
             if max_backlog_sec is not None
             else _env_float(MAX_BACKLOG_SEC_ENV, _MAX_BACKLOG_SEC)
         )
-        # ponytail: low-latency uses smaller windows which produce more
+        # low-latency uses smaller windows which produce more
         # empty/short transcriptions; raise the failure threshold so the
         # captioner doesn't go offline on transient short windows.
         self._flush_fail_limit = _FLUSH_FAIL_LIMIT_LOW_LATENCY if self._low_latency else _FLUSH_FAIL_LIMIT
@@ -749,8 +749,7 @@ class LiveCaptioner:
         self._target_family: Optional[str] = None
         # Per-session translate-target override (?lang= on the SSE) — the
         # LAST explicit selection wins for all subscribers of the shared
-        # captioner; None = follow the app language at flush time. ponytail:
-        # a per-connection target would need per-viewer translation; the
+        # captioner; None = follow the app language at flush time. # a per-connection target would need per-viewer translation; the
         # shared captioner emits one stream, so one target applies.
 
     # --- lifecycle -------------------------------------------------------
@@ -1247,7 +1246,7 @@ class LiveCaptioner:
             try:
                 q.put_nowait((ev, payload))
             except asyncio.QueueFull:
-                pass  # slow subscriber — drop rather than stall the worker
+                logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)  # slow subscriber — drop rather than stall the worker
 
         self.loop.call_soon_threadsafe(
             lambda: [_put(q, event, data) for q in targets]
