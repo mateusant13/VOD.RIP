@@ -20,11 +20,12 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 
 import pytest
-
 from deps import settings_mgr
 from models.schemas import AppSettings
+from services import settings as settings_module
 from services.settings import SettingsManager
 
 
@@ -197,3 +198,45 @@ def test_second_manager_instance_does_not_revert_the_first() -> None:
     # singleton's commit out from under it.
     assert disk["quality"] == "480p"
     assert disk["cookie_bridge_enabled"] is True
+
+
+def test_overlapping_saves_from_two_managers_both_land(tmp_path, monkeypatch) -> None:
+    """The lost-update window: B commits INSIDE A's read→write gap.
+
+    The merge can only restore a key a third writer already put on disk, so two
+    saves that both read before either replaces the file still lose one edit —
+    across instances (and across processes, `services/settings.py`'s
+    `_settings_write_lock`). A sleep placed inside `_read_disk_settings` makes
+    that overlap deterministic: with the lock, B waits and reads A's commit;
+    without it, A replaces the file with the stale disk it read and B's field
+    is gone. Watched RED: the `slow_read` sleep is only survivable when the
+    read+merge+replace is one critical section.
+    """
+    monkeypatch.setattr(settings_module, "_get_appdata_dir", lambda: tmp_path)
+    first, second = SettingsManager(), SettingsManager()
+    for mgr in (first, second):
+        mgr._ffmpeg_probe_failed = True          # no background ffmpeg save
+
+    mine = first.get()
+    mine.download_threads = 3                    # non-default (8)
+    theirs = second.get()
+    theirs.cache_dir = "D:/probe-cache"          # non-default ("")
+
+    read = first._read_disk_settings
+
+    def slow_read():
+        disk = read()
+        time.sleep(0.05)                         # a slow disk / AV scan
+        return disk
+
+    first._read_disk_settings = slow_read
+    writer = threading.Thread(target=first.save, args=(mine,))
+    writer.start()
+    time.sleep(0.01)                             # land B inside A's gap
+    second.save(theirs)
+    writer.join(timeout=10)
+    assert not writer.is_alive(), "the settings write lock deadlocked"
+
+    disk = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+    assert disk["download_threads"] == 3, "writer A's field was reverted"
+    assert disk["cache_dir"] == "D:/probe-cache", "writer B's field was reverted"

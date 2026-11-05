@@ -1,15 +1,20 @@
 """Settings manager — persists settings to a JSON file."""
 
+import contextlib
 import json
+import logging
 import os
 import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
 from models.schemas import AppSettings
+
+logger = logging.getLogger(__name__)
 
 
 def _get_appdata_dir() -> Path:
@@ -63,13 +68,113 @@ def cache_root() -> Optional[Path]:
     return None
 
 
+# A save is read → three-way merge → atomic replace. Two writers that BOTH read
+# before either replaces the file lose one edit (the merge can only restore a
+# key the other writer already committed), and while one writer holds the
+# target open the other's `os.replace` fails on Windows with WinError 5. Both
+# are that single unsynchronised window, so both are closed here: the window is
+# serialised by a per-file OS lock, and the replace retries the transient
+# sharing violation a non-cooperating reader (AV scanner) still causes.
+_SETTINGS_LOCK_TIMEOUT_SEC = 2.0
+_SETTINGS_REPLACE_RETRY_SEC = 0.5
+_LOCK_FALLBACK_REPORTED = False  # one log line per process, not per save
+
+
+def _try_os_lock(fh) -> bool:  # type: ignore[no-untyped-def]
+    """Take a non-blocking exclusive lock on *fh*'s first byte. True if held.
+
+    The seek is load-bearing on Windows: ``msvcrt.locking`` locks bytes from the
+    file POSITION, so two writers whose positions differ would lock different
+    bytes and both believe they hold it.
+    """
+    try:
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    # no locking primitive on this host
+    except (ImportError, OSError):
+        return False
+
+
+@contextlib.contextmanager
+def _settings_write_lock(directory: Path):
+    """Serialise read→merge→replace of settings.json across ALL writers.
+
+    Per-file OS lock, so it spans the second `SettingsManager` instance
+    (`services/app_lifecycle.py`) and a second VOD.RIP process — the startup
+    race — not just the threads behind one manager's `self._lock`. Released by
+    closing the handle. Best-effort: if the lock cannot be taken within the
+    deadline the body still runs, because a wedged lock file must never block a
+    settings save forever.
+    """
+    fh = None
+    locked = False
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        fh = open(directory / "settings.lock", "a+b")
+    # no lock file (read-only data dir) — degrade to the in-process lock
+    except OSError:
+        fh = None
+    if fh is not None:
+        deadline = time.monotonic() + _SETTINGS_LOCK_TIMEOUT_SEC
+        while not _try_os_lock(fh):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        else:  # the while-else runs only when no break happened: the lock is ours
+            locked = True
+    try:
+        global _LOCK_FALLBACK_REPORTED
+        if not locked and not _LOCK_FALLBACK_REPORTED:
+            # Never silent: an unserialised save can lose a concurrent write,
+            # and a guard that degrades quietly reads as "protected" when it is
+            # not — the failure mode this log line exists to make visible.
+            _LOCK_FALLBACK_REPORTED = True
+            logger.warning(
+                "settings lock not held (%s) — save runs unserialised",
+                "no lock file" if fh is None else "deadline %.1fs" % _SETTINGS_LOCK_TIMEOUT_SEC,
+            )
+        yield
+    finally:
+        if fh is not None:
+            try:
+                fh.close()
+            # best-effort — closing releases the lock either way
+            except OSError:
+                pass
+
+
+def _replace_with_retry(src: str, dst: Path) -> None:
+    """`os.replace` with a bounded retry for Windows sharing violations.
+
+    WinError 5/32 means another handle still has the target open; it clears in
+    milliseconds. Bounded so a real failure still reaches the caller.
+    """
+    deadline = time.monotonic() + _SETTINGS_REPLACE_RETRY_SEC
+    while True:
+        try:
+            os.replace(src, str(dst))
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 class SettingsManager:
     def __init__(self):
         self._settings_dir = _get_appdata_dir()
         self._settings_file = self._settings_dir / "settings.json"
         self._lock = threading.RLock()  # get() → _autofill_ffmpeg_if_needed → save() re-enters
         self._settings = self._load()
-        # ponytail: negative-cache for the ffmpeg probe — get() runs on every
+        # negative-cache for the ffmpeg probe — get() runs on every
         # request; when _find_ffmpeg() fails (no ffmpeg installed), re-probing
         # per call is a syscall ladder for nothing. Reset by save() so a
         # settings change re-arms one probe (upgrade path: settings field).
@@ -109,7 +214,7 @@ class SettingsManager:
                     json.loads(self._settings_file.read_text(encoding="utf-8"))
                 )
         except Exception:
-        # ponytail: best-effort — fall back to defaults rather than crash boot
+        # best-effort — fall back to defaults rather than crash boot
             settings = None
         if settings is None:
             settings = AppSettings()
@@ -271,60 +376,18 @@ class SettingsManager:
         sqlite or to `archive_db._lock`: holding any lock across a
         `busy_timeout` spin re-creates the event-loop wedge that 23c600f9 just
         removed, and the CAS must stay file-level for exactly that reason.
+        Inside that, `_settings_write_lock` holds a per-file OS lock across the
+        read+merge+replace, so the CAS is atomic against another manager
+        instance and another VOD.RIP process too — a lost update is exactly the
+        window where two writers both read before either commits.
 
         Returns the object actually written (the merged result), so a caller
         that cares can read back what stuck.
         """
         with self._lock:
             prev = self._settings
-            disk = self._read_disk_settings()
-            merged = settings
-            if disk is not None:
-                merged = self._three_way_merge(settings, disk)
-                # ai_api_key_set is derived from the key, never authored —
-                # recompute so a restored key can't desync its own flag.
-                merged.ai_api_key_set = bool(merged.ai_api_key)
-            # The auto data-dir pick is pinned in disk_hygiene._auto_data_dir
-            # (resolved once per process), and the DB path memo keys on it.
-            # Only an ACTUAL EFFECTIVE CHANGE — a merged value that differs
-            # from the previously persisted state captured in `prev` — may
-            # un-pin it: saves fire constantly (window geometry, toggles),
-            # and dropping the pin on every one would re-run the drive
-            # inventory on the next DB touch for no reason.
-            data_dir_changed = merged.data_dir != prev.data_dir
-            # Baseline for this writer's NEXT save. It has to be a DEEP copy:
-            # it is what the merge diffs against, and a caller may mutate a
-            # nested container in place (`s = get(); s.features["x"] = True;
-            # save(s)`). Shallow-aliased, that edit would read as "unchanged"
-            # (payload == base) and another writer's value would revert it.
-            # The previous generation is detached FIRST because deep copy
-            # recurses through `_vodrip_base`: without the reset every save
-            # would chain one level deeper (window-geometry saves are frequent),
-            # leaking memory and making each copy slower.
-            merged._vodrip_base = None
-            snapshot = merged.model_copy(deep=True)
-            merged._vodrip_base = snapshot
-            self._settings = merged
-            self._settings_dir.mkdir(parents=True, exist_ok=True)
-            # Atomic write: write to temp file, then replace to avoid corruption
-            tmp = None
-            try:
-                fd, tmp_path = tempfile.mkstemp(
-                    dir=str(self._settings_dir),
-                    prefix="settings_",
-                    suffix=".tmp",
-                )
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(merged.model_dump_json(indent=2))
-                os.replace(tmp_path, str(self._settings_file))
-                tmp = tmp_path
-            finally:
-                if tmp is not None and os.path.exists(tmp):
-                    try:
-                        os.unlink(tmp)
-                    except Exception:
-                    # ponytail: best-effort — I/O errors only
-                        pass
+            with _settings_write_lock(self._settings_dir):
+                merged, data_dir_changed = self._merge_and_write(settings, prev)
             # Feature-gate consumers (routers, captioner, etc.) read the
             # memoized map on every request; any save re-arms it. Lazy import
             # — module-level would be a cycle (feature_registry -> deps ->
@@ -334,7 +397,7 @@ class SettingsManager:
 
                 invalidate_enabled_cache()
             except Exception:
-            # ponytail: best-effort — invalidation must never break a save
+            # best-effort — invalidation must never break a save
                 pass
             # Gap 3a: the archive DB path memo reads settings.data_dir — any
             # save may change the data-disk pick, so drop the memo too. Lazy
@@ -361,6 +424,71 @@ class SettingsManager:
             # One fresh ffmpeg probe re-armed per explicit save.
             self._ffmpeg_probe_failed = False
             return merged
+
+    def _merge_and_write(
+        self, settings: AppSettings, prev: AppSettings
+    ) -> tuple[AppSettings, bool]:
+        """Read → three-way merge → atomic replace, under the file lock.
+
+        Split out of `save()` so the cross-process critical section has one
+        entry and one exit: the merge only protects against a concurrent writer
+        when the read it diffs against and the replace it publishes sit inside
+        the same `_settings_write_lock` hold.
+        """
+        disk = self._read_disk_settings()
+        merged = settings
+        if disk is not None:
+            merged = self._three_way_merge(settings, disk)
+            # ai_api_key_set is derived from the key, never authored —
+            # recompute so a restored key can't desync its own flag.
+            merged.ai_api_key_set = bool(merged.ai_api_key)
+        # The auto data-dir pick is pinned in disk_hygiene._auto_data_dir
+        # (resolved once per process), and the DB path memo keys on it.
+        # Only an ACTUAL EFFECTIVE CHANGE — a merged value that differs
+        # from the previously persisted state captured in `prev` — may
+        # un-pin it: saves fire constantly (window geometry, toggles),
+        # and dropping the pin on every one would re-run the drive
+        # inventory on the next DB touch for no reason.
+        data_dir_changed = merged.data_dir != prev.data_dir
+        # Baseline for this writer's NEXT save. It has to be a DEEP copy:
+        # it is what the merge diffs against, and a caller may mutate a
+        # nested container in place (`s = get(); s.features["x"] = True;
+        # save(s)`). Shallow-aliased, that edit would read as "unchanged"
+        # (payload == base) and another writer's value would revert it.
+        # The previous generation is detached FIRST because deep copy
+        # recurses through `_vodrip_base`: without the reset every save
+        # would chain one level deeper (window-geometry saves are frequent),
+        # leaking memory and making each copy slower.
+        merged._vodrip_base = None
+        snapshot = merged.model_copy(deep=True)
+        merged._vodrip_base = snapshot
+        self._settings = merged
+        # Atomic write: write to temp file, then replace to avoid corruption.
+        # `tmp` must be assigned BEFORE the replace: when the replace fails
+        # (Windows: the target is open in a concurrent reader), a `tmp`
+        # assigned only on success leaves the written snapshot behind, and
+        # every retry of a write storm leaks another full settings copy.
+        # Measured 2026-11-01: 15 orphans × 4.7 MB, all from one 8-minute
+        # burst in %APPDATA%\VOD.RIP on 2026-10-27.
+        tmp = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(
+                dir=str(self._settings_dir),
+                prefix="settings_",
+                suffix=".tmp",
+            )
+            tmp = tmp_path
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(merged.model_dump_json(indent=2))
+            _replace_with_retry(tmp_path, self._settings_file)
+        finally:
+            if tmp is not None and os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except Exception:
+                # best-effort — I/O errors only
+                    pass
+        return merged, data_dir_changed
 
 
 # --- recommended resource defaults (Settings > Recommended) -----------------
