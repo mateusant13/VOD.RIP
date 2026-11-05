@@ -1682,6 +1682,49 @@ function cpuSince() {
   return { pct: Math.round(used * 100), cores: os.cpus().length };
 }
 
+/* WHAT THE GOVERNOR THINKS OF THIS MOMENT (I:\\!watcher, 24/7).
+ *
+ * One HTTP GET, 4 s budget, and it degrades to `unreachable` - a governor that
+ * is down (or an older daemon without /admission) must never turn a measurement
+ * into a NO-VERDICT by itself. It answers the one question a browser cannot:
+ * was the MACHINE stopped while this arm ran? The verdict fields are already the
+ * governor's own measurement (measured/threshold/unit/peak_gap_ms), so this line
+ * quotes rather than interprets.
+ */
+function governorSnapshot() {
+  try {
+    const out = execFileSync(
+      'py',
+      [
+        '-3',
+        '-c',
+        [
+          'import json,urllib.request',
+          'try:',
+          '    d=json.load(urllib.request.urlopen("http://127.0.0.1:47891/status",timeout=4))',
+          'except Exception as exc:',
+          '    print("unreachable ("+type(exc).__name__+")"); raise SystemExit',
+          'p=[]',
+          'p.append("mood="+str(d.get("mood")))',
+          'if d.get("gaming"): p.append("gaming=1")',
+          'if d.get("paused"): p.append("paused=1")',
+          'for v in (d.get("perf") or {}).get("verdicts") or []:',
+          '    r=str(v.get("rule") or "")',
+          '    if r in ("stall.window","stutter.machine","tick.stall"):',
+          '        e=v.get("evidence") or {}',
+          '        p.append(r+"="+str(v.get("severity"))+"/"+str(e.get("measured"))+str(e.get("unit","")).replace(" ",""))',
+          '        if e.get("peak_gap_ms"): p.append("peak_gap="+str(e.get("peak_gap_ms"))+"ms")',
+          'print(" ".join(p))',
+        ].join('\n'),
+      ],
+      { timeout: 8000, encoding: 'utf8', windowsHide: true },
+    ).trim();
+    return out || 'unreachable';
+  } catch {
+    return 'unreachable';
+  }
+}
+
 function hostSnapshot() {
   const out = [];
   const cpu = cpuSince();
@@ -1815,6 +1858,13 @@ console.log(
     ' (diagnostic, not a gate)',
 );
 console.log(`ui at measurement: ${uiIdentity()}`);
+// The MACHINE's own verdict, from the 24/7 governor (I:\!watcher). Diagnostic
+// only, like the host line above: it never changes the exit code. It exists
+// because 2026-11-05 measured the same commit's live#1 at 594 ms and 5 684 ms
+// on one box, and the governor's own /status carried the reason -
+// `stall.window crit, measured 224, total_ms 162 535, peak_gap_ms 10 035` - a
+// ten-second scheduler gap the gate cannot see from inside a browser.
+console.log(`governor at measurement: ${governorSnapshot()} (diagnostic, not a gate)`);
 
 // Could-not-observe exits 2, not 1. Measured 2026-10-26: two runs died as a raw
 // `page.goto: Timeout 60000ms exceeded` trace while the UI was refusing every
