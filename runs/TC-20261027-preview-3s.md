@@ -10091,3 +10091,34 @@ fresh tmp may be the write in flight and is left alone).
 | `test_save_enforces_the_file_cap_that_nothing_used_to_enforce` | **FAILED** — `6 != 3`, all six shells kept | passed, and the 3 survivors are the newest |
 | `test_a_fresh_tmp_is_left_alone` | passed | passed (no race introduced) |
 | `pytest test_preview_snapshot_store.py` | 12 passed | **14 passed** |
+
+
+## §150 — a 3 s boot tax: two POT pings per yt-dlp call, memoised to one
+
+Source: `runs/optimization-runtime.md` R01 (the runtime lane's `-X importtime` census of 963 rows).
+
+| what was measured | number |
+|---|---|
+| `import app` with the POT server **down** | 5 622 ms |
+| `import app` with the POT server **up** (min of 3) | 2 054 ms |
+| `services.ytdlp_guard` self time | **3 004.6 ms** |
+| one `pot_service_ping` against a closed port | 1 500 ms (`_POT_PING_TIMEOUT_S`) |
+| one `pot_service_ping` against a live server | 1.3 ms |
+
+`sanitize_ytdlp_opts` called `_pot_auto_enabled()` — and therefore a full HTTP GET — **twice**
+(`ytdlp_guard.py:504,509`), and `sanitize_ytdlp_opts` runs once per yt-dlp invocation. The boot path
+is exactly the window where port 4416 has not answered yet, so every cold boot paid ~3 s before the
+first extract could start.
+
+### The fix
+
+One ping per call; memoised 30 s while the server answers, 5 s while it does not (a POT restart must be
+seen within seconds, and `reset_pot_auto_cache()` exists for tests and for that restart).
+
+| control | result |
+|---|---|
+| `test_one_pot_ping_per_sanitize_and_it_is_memoised` (ping counter monkeypatched) | passes: **1** ping per sanitize, 0 within the TTL |
+| same test with the pre-fix double ping reinstalled | **FAILED**: `assert 2 == 1` — two pings per call |
+| memo expiry (`_POT_PING_TTL_DOWN_S = 0`) | pings again, so the cache cannot hide a recovered server |
+| `test_a_recovered_pot_server_is_picked_up` | `fetch_pot` flips to `["auto"]` **and** the bgutil `base_url` the plugin reads is set |
+| `pytest backend/tests/test_ytdlp_guard.py` | **6 passed** |
