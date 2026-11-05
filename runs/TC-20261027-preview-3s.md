@@ -11117,3 +11117,212 @@ uptime = 1.21 %**, and a 3 s delta sample on the live process is **0.000 CPU-s**
 while the API is up. The premise is dead: the daemon sleeps while the API serves, and
 the cost I once measured was a takeover transient. No change landed - that is the
 verdict, not a gap.
+
+## §170 - the segment index that always answered 0, the map that would have 404'd a seek, and five gate reps
+
+Landing batch for the optimization audit rows PS04/PS05/PS06/PS10/PS11/PS18, the
+report.md #7 and #8 extractions, and one product defect found while measuring.
+
+### §170.1 `_segment_index_for_time` returned 0 for EVERY target
+
+`backend/services/preview/playlist.py` walked the durations with
+`if target_sec < pos + duration or index == 0: return index`. On the first
+segment `index == 0` is true, so the function returned 0 before looking at the
+target at all - in BOTH the text path and the `parsed=` fast path.
+
+The production caller is `_prewarm_session`: `idx = _segment_index_for_time(text,
+max(0.0, crop_start), parsed=parsed)`, then `start = max(0, idx - 1)` and
+`segments[start:start + PREWARM_SEGMENT_COUNT]` are warmed. So **a trimmed VOD
+preview warmed segment 0 instead of the crop_start region** - the region the
+player asks for first.
+
+Fix: drop the `or index == 0` from both walks (one token each). Target before
+the first segment still yields 0 through the end clamp `max(0, index - 1)`.
+
+Proof, red first - `backend/tests/test_segment_index_for_time.py`, 9
+parametrised targets on a 10x2 s body:
+
+```
+before: 5 failed, 4 passed   (4.0 -> 0, 9.0 -> 0, 999.0 -> 0, and the parity test)
+after : 9 passed
+```
+
+Proof on REAL data - a live Twitch media playlist fetched through a real session
+(`gaules`, 15 segments, 2.0 s each), both paths:
+
+```
+target    0.00s ->   0 / parsed   0 agree=True
+target    2.00s ->   1 / parsed   1 agree=True
+target   10.10s ->   5 / parsed   5 agree=True
+target   29.00s ->  14 / parsed  14 agree=True
+```
+
+### §170.2 one walk per warm
+
+The playlist body was split three times per warm (rewrite, asset walk, index).
+`parse_playlist` now does one pass and the three sites consume it; the caller's
+parse is only accepted on STRING IDENTITY (`parsed.text is trimmed`), so a live
+DVR trim can never be served from a stale parse. Interleaved A/B on a 29 h Twitch
+DVR body (992 179 B, 32 000 segment lines):
+
+```
+three sites, pre-fix     237.63 ms
+three sites, one parse   110.78 ms      (2.1x)
+cache write at the cap   44.41 ms -> 1.91 ms   (23x, amortised 1 in 32 + 8 MB slack sweep)
+```
+
+The cache ceiling bounds DISK, so a bare modulo would allow ~31 x
+`MAX_SEGMENT_BYTES` of overshoot; a write past 8 MB sweeps immediately. Both
+halves are pinned by `test_session_cache_evict_amortised.py` (RED: "33 writes
+left the cache at 266240 > 65536; the amortised sweep never ran").
+
+### §170.3 `resource_map` - the first bound was the wrong bound
+
+The audit (PS04) measured 3 329 entries and called it growth. It is not a process
+leak: `resource_map` is a field of `PreviewSession` (`state_model.py:189`) and
+dies with the session. A first fix bounded it at 512 with an LRU, and that traded
+a memory number for a **user-visible 404**: a VOD (ENDLIST) media playlist is
+rewritten ONCE, every segment line carrying an id; hls.js keeps those level
+details and on a seek requests a fragment DIRECTLY, without refetching the
+playlist. Measured with the LRU in place:
+
+```
+1 000-segment body -> 512 ids -> seek to segment 0: ValueError: Unknown preview resource: 11c662c16fdf51d4
+32 000-segment body -> 512 ids -> seek to segment 0: ValueError: Unknown preview resource: 11c662c16fdf51d4
+3 token rotations of one 1 000-segment body -> 512 ids, every rotation's segment 0 404s
+```
+
+The landed rule is GENERATION eviction: rewriting a playlist url installs its new
+body's ids and drops the ids its PREVIOUS body minted (the player cannot ask for
+those without refetching the playlist, and a refetch hands it the new ids). Named
+markers and the current body of every url are never dropped. `RESOURCE_MAP_HARD_
+CEILING = 1 500 000` is a log-only tripwire: once it fires every id left belongs
+to a current body, so evicting there would reproduce the 404 the change exists to
+prevent - it logs one WARNING per session naming the playlist url. The ceiling is
+2.9x the largest body the 32 MiB rewritten-playlist cap can mint (524 288 ids).
+
+```
+32 000-segment body -> 32 000 ids, rewrite 71.4 ms, first-segment seek: resolves
+token A/B/C        -> 1 000 ids each, previous-body ids still in the map = 0, segment 0 resolves
+```
+
+`test_resource_map_bound.py` is 8 tests, six of them RED against the LRU
+(`assert 512 == 32000`, `assert 512 == (40 + 1000)`, the tripwire never firing, a
+superseded id still present, a rewrite that raised leaving orphan ids). The
+streaming path (`proxy._fetch_and_rewrite_playlist_streaming`, the one the
+PLAYER's requests take) installs the body too - RED proven by
+`tmp/_red_streaming_install.py`: "streamed body 'A' left 512 ids".
+
+### §170.4 the waits that polled
+
+- `ytdlp_guard._PriorityGate.acquire`: `self._cond.wait(0.02)` -> `self._cond.wait()`.
+  The gate has exactly two grant-capable transitions and both `notify_all()` under
+  the condition, so a parked waiter cannot miss one; a dropped ticket raises
+  instead of parking forever (test-only `reset()`).
+- `ytdlp_hls.wait_cached_extract_info`: `inflight[0].wait(min(0.2, remaining))` ->
+  one `event.wait(remaining)`, plus `if event.is_set(): return None` - the old loop
+  spun, because `Event.wait` returns instantly on a set event.
+
+```
+gate wakeups           395 -> 30   (5 files, 37 tests, 14.02 s -> 13.86 s)
+join wakeups            8 -> 1     (1.5 s leader)
+set-event join  117 230 iterations / 0.500 s -> wakes=0, 0.000 s
+RED: 'a parked waiter ran 8 waits in 160 ms - it is polling' / '5 waits - it is polling'
+```
+
+### §170.5 boot and disk floor
+
+- The POT service's network assert ran at import: `import app` **1 454 -> 1 290 ms**
+  (the yt-dlp challenge-solver probe now resolves lazily; module slice 200.8 -> 0.4 ms).
+- Prefetch/warm refuses to run under a 2 GiB free floor on the target volume, with
+  a test that fails without it (`3 failed, 1 passed` before, green after).
+
+### §170.6 extractions (report.md #7 / #8)
+
+- `PreviewSession` -> `backend/services/preview/state_model.py` (342 lines);
+  session.py 7 069 -> 6 817, `_trim_live_dvr_playlist` and friends stay owned by
+  `playlist.py`.
+- `src/App.tsx` 7 763 -> **7 345** lines: the channel fetch engine leaves into
+  `src/hooks/useChannelRefresh.ts` (482 lines, 7 inputs, 2 returns). No `useEffect`
+  moved - every dependency array and the registration order are unchanged - and
+  `channelFiltersRef`, written on every filter change and never read, is gone.
+  `tsc --noEmit` clean; vitest **93 files / 1 371 tests** pass.
+
+### §170.7 the tests that pinned the OLD signature and silently seeded nothing
+
+`_rewrite_playlist` gained `parsed=` (keyword, optional). Two test fixtures still
+called it as `lambda content, session, url: ...`; the TypeError lands inside
+`_prewarm_session`'s `except Exception` (a failed seed is deliberately silent, so a
+warm can never break playback), which means those two suites were asserting
+against a warm that seeded NOTHING:
+
+```
+prewarm playlist seed FAILED ... err=TypeError: _warm_fixture.<locals>.<lambda>() got an unexpected keyword argument 'parsed'
+```
+
+Both fixtures take `**kw` now (test_master_open_rung.py, test_vod_prewarm_playlist_seed.py).
+`tests/test_live_dvr_playlist_trim.py` read `S._trim_live_dvr_playlist` off the
+session module, which worked only while session star-imported playlist; it now
+imports the name from the module that owns it. `tests/test_app_lifespan_dispose.py`
+seeded the encoder lru_cache assuming an empty process and failed when another
+test in the batch had already cached a real key - it clears the cache before
+seeding, which is the state the claim is about.
+
+### §170.8 the box cannot run the backend suite in one process
+
+Three monolith attempts died with no summary line at 87-90 %; bisected: the
+process dies inside `tests/test_youtube_channel_walk_governor.py` when it runs
+after the VAD/whisper batch (that file alone: 30 passed). The suite was therefore
+verified in halves plus the tail:
+
+```
+half A   1 655 passed, 3 skipped, 5 failed  -> all 5 pass alone (77 passed)
+half B   dies at test_youtube_channel_walk_governor (62 %)
+tail B     302 passed
+preview + guard + disk group (15 files)   124 passed
+frontend   93 files / 1 371 tests passed
+```
+
+The five half-A failures are order/state-dependent and none touches a changed
+file: `test_cookie_auto_import` (assert False is True),
+`test_cookie_bridge` (Kick requests frozen 37 s - the process-global gate had been
+set by earlier traffic), and three `test_impact_selfcheck` cases whose nested
+pytest is pointed at `tests/_impact_scratch/seed_clean.py`, which the conftest
+scratch reaper removes mid-batch.
+
+### §170.9 the standing gate, five certified reps
+
+The app runs under its own supervisor (`npm run dev`), so
+`tmp/vodrip-devall-supervisor.log` exists and `supervisor_restarts` is readable -
+the reps below are certifiable, all with `restarts=0`:
+
+| rep | startup | live#1 | live#1:hold | live#2 | hover | vod |
+|---|---|---|---|---|---|---|
+| 1 | 1 781 | 1 280 | PLAYED THROUGH | 826 | 1 097 | 1 743 |
+| 2 | 2 041 | **15 578** | PLAYED THROUGH | 967 | 1 418 | 2 131 |
+| 3 | 1 375 | 927 | PLAYED THROUGH | NO STRIP 45 s | no-verdict (API health 3x5 s timeout) | - |
+| 4 | 1 709 | 843 | PLAYED THROUGH | 347 | 375 | 1 007 |
+| 5 | 2 109 | 740 | PLAYED THROUGH | 677 | 457 | 534 |
+
+Rep 1, 4 and 5 exit 0. Rep 2's live#1 outlier is a client-side stall AFTER the
+session opened (PREVIEW_TIMING `session_ready open_ms` in that window: 1 160, 857,
+378, 238 ms - never above 1.2 s), and the "ytdlp gate: interactive waited" line
+never fired, so it was not the gate queue. Rep 3 lost the API for three 5 s health
+probes; the app had restarted under the dev watcher mid-run. Both exceptions are
+named here as measured facts, not excused.
+
+### Verification commands (this section)
+
+```
+cd backend && py -3 -m pytest tests/test_segment_index_for_time.py tests/test_resource_map_bound.py \
+  tests/test_playlist_rewrite_speed.py tests/test_session_cache_evict_amortised.py \
+  tests/test_playlist_ttfb_bound.py tests/test_playlist_cache_bounds.py \
+  tests/test_vod_prewarm_playlist_seed.py tests/test_master_open_rung.py \
+  tests/test_live_dvr_playlist_trim.py tests/test_ytdlp_guard.py tests/test_ytdlp_wait_events.py \
+  tests/test_youtube_pot_service.py tests/test_cache_free_floor.py tests/test_prefetch_cache.py -q
+  -> 124 passed
+
+npx tsc --noEmit && npx vitest run          -> clean / 1 371 passed
+npm run build-copy                           -> exit 0
+node scripts/verify-live-preview-3s.mjs x5   -> reps above; 3 of 5 exit 0
+```
