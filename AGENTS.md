@@ -935,3 +935,22 @@ Agent/reviewer fallback (mandatory): free routes first; then DeepSeek V4.1 Flash
 ## Owner amendment — paid worker time budgets (2026-10-25)
 
 Paid DeepSeek and MiniMax lanes use task-sized ceilings, not work quotas: allow at least 300 seconds to first output and 1,800 seconds wall time by default, longer for broader tasks. The live performance lease must outlast the wall ceiling plus cancellation/cleanup margin. If a heavy-process lease cannot cover a task, split the heavy work and continue non-heavy/independent items; never idle or mark the lane blocked for model/lease exhaustion. A timeout triggers route/liveness diagnosis and retry; it does not erase work or prove provider failure.
+
+## Owner amendment — pane thread ceiling (2026-11-05)
+
+The pane was measured at 33 processes / 661 threads / 2.28 GB RSS against a box at
+86.6 % CPU with the interactive p95 at 3.7 s. Two rules, both enforced by a command:
+
+- **Measure before and after any heavy run:** `py -3 scripts/pane-threads.py`.
+  It measures THIS pane (nearest `omp.exe` ancestor), prints threads/proc and RSS,
+  and exits 2 over any ceiling: 24 threads per process (runtime hosts allowed 90),
+  320 threads total, 2.0 GB RSS.
+- **Close what you opened:** `py -3 scripts/pane-threads.py --kill-orphans` after
+  every falsifier/browser run. The managed Chromium is a daemon - releasing the last
+  tab does not stop it, and it holds ~123-156 threads until killed.
+- **At most two lanes at once.** Each lane is another `bun` process with its own
+  runtime threads; five parallel lanes is what produced the 661.
+
+Disk work is queued, not parallelised, when the target volume is already busy:
+`I:` sat at queue 4 (>4 = saturated) while this pane held no handle on it, so the
+rule there is "do not add concurrency to a saturated volume", not "add a queue".

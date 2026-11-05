@@ -11326,3 +11326,101 @@ npx tsc --noEmit && npx vitest run          -> clean / 1 371 passed
 npm run build-copy                           -> exit 0
 node scripts/verify-live-preview-3s.mjs x5   -> reps above; 3 of 5 exit 0
 ```
+
+## §171 - the pane's 661 threads: what they were, what closed them, and the ceiling that keeps them closed
+
+Owner complaint (2026-11-05 11:0xZ): this pane measured **33 processes /
+661 threads / 2.28 GB RSS** - "20 threads per process, twice any other pane" -
+while the box sat at 86.6 % CPU with the interactive latency p99 at 3.7 s, and
+I: was at queue 6.5 against a limit of 4. The ask: (1) a fixed pool instead of
+thread-per-work, (2) measure threads/process and SET a ceiling, (3) queue disk
+work instead of opening concurrency.
+
+### §171.1 census, by owner of the threads
+
+Measured with `py -3 scripts/pane-threads.py` (new, this section). The pane root
+is `omp.exe` pid 2508; its subtree is this session.
+
+```
+BEFORE (the complaint window, owner's own measurement)   33 procs / 661 threads / 2.28 GB
+mid-run, falsifier Chromium still up                     16 procs / 363 threads / 1.37 GB
+killed the managed Chromium tree (5 procs, omp profile)  15 procs / 240 threads / 1.36 GB
+idle, nothing running                                    16 procs / 229 threads / 1.30 GB
+```
+
+Where the threads actually live, measured per process:
+
+| owner | procs | threads | what it is |
+|---|---|---|---|
+| `bun.exe` `cli.js --continue` | 1 | 78 | the session host (event loop for every tool call) - irreducible |
+| `bun.exe __omp_worker_daemon_broker` | 1 | 59 | runtime broker for services - irreducible |
+| `bun.exe __omp_worker_js_eval_process` | 1 | 50 | the JS eval kernel (Bun's own pool) |
+| `chrome.exe` (omp headless profile) | 5-6 | 123-156 | the managed browser: releasing the last TAB does not stop the daemon |
+| the app under `npm run dev` (outside this subtree) | 10 | 133 | vite 35, esbuild 24, API worker 36/10, supervisor 14 |
+| shells, conhost, sleep, the tool itself | 5-7 | ~30 | transient |
+
+So "20 threads per process" is not a worker pattern in the product - it is the
+runtime host plus a browser daemon that outlived its last tab. The measured
+thread-per-work defect in the PRODUCT is audit row PS09 (two OS threads per
+buffered fetch in `hls.py`), which is being closed separately.
+
+### §171.2 the cleanup, and the command that repeats it
+
+```bash
+py -3 scripts/pane-threads.py                # table + ceiling verdict, exit 2 when over
+py -3 scripts/pane-threads.py --kill-orphans  # + close the leftover managed browser tree
+py -3 scripts/pane-threads.py --json          # for another tool
+```
+
+The tool resolves the session host itself (nearest `omp.exe` ancestor), so it
+measures THIS pane rather than the machine, groups by process name, prints
+threads/proc and RSS, and enforces three ceilings measured on this box:
+
+- **24 threads per process**, except the runtime hosts (`bun.exe` 90, `omp.exe` 8),
+  because a host owns the loop for every tool call and a worker does not;
+- **320 threads total** for the pane (229 idle, 240 with a lane running);
+- **2.0 GB RSS** (1.30 GB idle, 2.28 GB with a falsifier run).
+
+Self-check that the ceiling is not decorative:
+
+```
+py -3 scripts/pane-threads.py --max-threads 100 --json
+  -> over: ['pane: 229 threads > 100']
+py -3 scripts/pane-threads.py --max-threads 100; echo $?
+  -> 2
+```
+
+`--kill-orphans` only touches Chromium launched with
+`omp.browser.headless.profile`; the owner's own Chrome never matches.
+
+Two operating rules follow, and they are what stopped the number from coming
+back during this session: **close the managed browser after every falsifier run**
+(`--kill-orphans`), and **at most two lanes at once** - each lane is another
+`bun` process with its own runtime threads.
+
+### §171.3 disk: this pane writes nothing to I:
+
+Measured while the complaint was live
+(`Win32_PerfFormattedData_PerfDisk_LogicalDisk`, one sample):
+
+```
+C: queue 0  disk-time  17%   read 13.7 MB/s  write 4.9 MB/s     <- repo, node_modules
+G: queue 0  disk-time   0%   (pytest scratch, idle)
+H: queue 0  disk-time   4%   (VOD.RIP data dir)
+I: queue 4  disk-time 224%   write 359 KB/s                     <- NOT this pane
+```
+
+The repo's scratch roots are `C:` (source), `G:` (pytest temp) and `H:`
+(data dir); no pane process holds a path on `I:`. I: is saturated by the
+manager volume's own actors, so queueing this lane's work would not move it -
+and there is no concurrency here to queue.
+
+### §171.4 what is NOT fixed by this section
+
+The 187 threads of the runtime host are the harness, not this repo: reducing
+them means changing the runtime, not the app. The app's own 133 threads under
+`npm run dev` are vite (35) + esbuild (24) + the supervisor and the API; serving
+the built bundle on the API port (`KICK_SERVE_UI=1`, which `dev-all` already
+prints as the "fast UI") removes the vite+esbuild half whenever a page reload
+loop is not needed. That is a dev-loop choice, not a product defect, and it is
+left as a named option rather than silently changed under the owner.
