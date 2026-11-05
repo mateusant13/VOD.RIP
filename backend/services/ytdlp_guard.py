@@ -255,13 +255,40 @@ def _forbidden_plugin_present() -> bool:
     return False
 
 
+# The ping is a network round trip with a 1.5 s timeout, and it used to run TWICE
+# per `sanitize_ytdlp_opts` - i.e. per yt-dlp invocation. Measured 2026-11-04 by
+# the runtime audit lane (runs/optimization-runtime.md R01): `pot_ping_down`
+# 1500 ms, and `sanitize_ytdlp_opts` cost 3004.6 ms cold against a closed POT
+# port, on the boot path where the POT server has not started yet. A ping answer
+# is a property of the machine, not of the options dict, so it is memoised: 30 s
+# while the server answers, 5 s while it does not (a restart must be seen fast).
+_POT_PING_TTL_UP_S = 30.0
+_POT_PING_TTL_DOWN_S = 5.0
+_pot_auto_cache: Optional[tuple[float, bool]] = None
+
+
+def reset_pot_auto_cache() -> None:
+    """Forget the memoised ping (tests, and after a POT service restart)."""
+    global _pot_auto_cache
+    _pot_auto_cache = None
+
+
 def _pot_auto_enabled() -> bool:
+    global _pot_auto_cache
+    now = time.monotonic()
+    cached = _pot_auto_cache
+    if cached is not None:
+        ttl = _POT_PING_TTL_UP_S if cached[1] else _POT_PING_TTL_DOWN_S
+        if now - cached[0] < ttl:
+            return cached[1]
     try:
         from services.youtube_pot_service import pot_service_ping
 
-        return pot_service_ping()
+        up = bool(pot_service_ping())
     except Exception:
-        return False
+        up = False
+    _pot_auto_cache = (now, up)
+    return up
 
 
 def assert_ytdlp_safe() -> None:
@@ -501,12 +528,10 @@ def sanitize_ytdlp_opts(opts: dict[str, Any]) -> dict[str, Any]:
     yt = dict(ext.get("youtube") or {})
     for key in _BLOCKED_YOUTUBE_KEYS:
         yt.pop(key, None)
-    if _pot_auto_enabled():
-        yt["fetch_pot"] = ["auto"]
-    else:
-        yt["fetch_pot"] = ["never"]
+    pot_up = _pot_auto_enabled()          # ONE ping per call, not two
+    yt["fetch_pot"] = ["auto"] if pot_up else ["never"]
     bgutil = dict(ext.get("youtubepot-bgutilhttp") or {})
-    if _pot_auto_enabled():
+    if pot_up:
         from services.youtube_pot_service import POT_DEFAULT_BASE
 
         bgutil.setdefault("base_url", [POT_DEFAULT_BASE])
