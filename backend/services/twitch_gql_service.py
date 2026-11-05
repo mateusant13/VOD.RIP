@@ -872,7 +872,7 @@ def _gql_headers() -> Dict[str, str]:
         if cookie:
             headers["Cookie"] = cookie
     except Exception:
-        pass
+        logger.debug("twitch_gql_service: swallowed in a best-effort path", exc_info=True)
     return headers
 
 
@@ -1249,7 +1249,7 @@ def list_channel_clips_sync(
                         if float(duration) > CLIP_MAX_DURATION_SEC:
                             continue
                     except (TypeError, ValueError):
-                        pass
+                        logger.debug("twitch_gql_service: swallowed in a best-effort path", exc_info=True)
                 clip_url = node.get("url") or f"https://clips.twitch.tv/{slug}"
                 out.append({
                     "id": str(node.get("id") or slug),

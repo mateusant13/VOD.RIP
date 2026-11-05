@@ -1,3 +1,4 @@
+
 """
 VOD.RIP — Production launch entry point (all platforms).
 
@@ -29,6 +30,8 @@ from pathlib import Path
 # Import shared path helper from settings (single source of truth).
 from services.os_services import _NO_WINDOW
 from services.settings import SettingsManager, _get_appdata_dir
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +194,7 @@ def _setup_logging() -> Path:
 
         install_error_handler()
     except Exception:
-        pass
+        logger.debug("__main_launcher__: swallowed in a best-effort path", exc_info=True)
 
     return log_path
 
@@ -215,11 +218,11 @@ def _enable_windows_dpi_awareness() -> None:
         # ctypes/Win32 API errors only — best-effort DPI fallback
         except Exception:
         # ctypes/Win32 API errors only — best-effort DPI fallback
-            pass
+            logger.debug("__main_launcher__: swallowed in a best-effort path", exc_info=True)
     # ctypes/Win32 API errors only — best-effort DPI awareness
     except Exception:
     # best-effort — pass
-        pass
+        logger.debug("__main_launcher__: swallowed in a best-effort path", exc_info=True)
 
 
 def _setup_environment():
@@ -252,7 +255,7 @@ def _check_linux_webkit() -> None:
             )
     except Exception:
     # PyGObject/WebKitGTK import errors only — best-effort detection
-        pass
+        logger.debug("__main_launcher__: swallowed in a best-effort path", exc_info=True)
 
 
 _WINDOWS_APP_ID = "mateusant13.VODRIP.1"
@@ -450,7 +453,7 @@ def _wait_for_server(port: int, timeout_sec: int = 45) -> bool:
                 return True
         except Exception:
         # network errors only — best-effort polling
-            pass
+            logger.debug("__main_launcher__: swallowed in a best-effort path", exc_info=True)
         time.sleep(0.05)
     return False
 
@@ -646,12 +649,12 @@ def _launch_pywebview(port: int, *, start_hidden: bool = False, url: str | None 
                 webview._state = type(webview._state)() if hasattr(webview, "_state") else None
             except Exception:
             # survival guarantee — best-effort PyWebView state reset
-                pass
+                logger.debug("__main_launcher__: swallowed in a best-effort path", exc_info=True)
             try:
                 webview.windows = []
             except Exception:
             # survival guarantee — best-effort PyWebView windows reset
-                pass
+                logger.debug("__main_launcher__: swallowed in a best-effort path", exc_info=True)
             continue
 
     logger.error("No PyWebView backend works — cannot open native window")
@@ -692,7 +695,7 @@ def _launch_browser_and_tray(
             root.destroy()
         except Exception:
         # tkinter GUI errors only — best-effort WebView2 warning dialog
-            pass
+            logger.debug("__main_launcher__: swallowed in a best-effort path", exc_info=True)
 
     if open_browser:
         webbrowser.open(url or f"http://127.0.0.1:{port}")
@@ -815,7 +818,7 @@ def main():
             globals()["_SINGLETON_LOCK"] = lock_token
         except Exception:
         # single-instance errors only — best-effort; continues if it fails
-            pass
+            logger.debug("__main_launcher__: swallowed in a best-effort path", exc_info=True)
 
     log_path = _setup_logging()
     _setup_environment()

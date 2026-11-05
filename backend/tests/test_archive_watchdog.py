@@ -262,6 +262,46 @@ def test_poll_live_passthrough_video_id(monkeypatch):
                         "started_at": STARTED_AT, "videoId": "AbCdEfGhIjK"}]
 
 
+def test_the_poll_period_never_out_paces_the_cache_it_reads():
+    """ONE poll driver: the watchdog must not ask for fresher data than the
+    router's live-status TTL, or it doubles the platform round trips for the
+    same channels. 2026-11-01, live pid: 30 s loop against a 60 s cache meant
+    every saved channel was fetched twice per minute (135 fetches per warm
+    pass, `[youtube:tab] ... not currently live` 558x in 10.2 h)."""
+    from routers import live as live_router
+
+    assert wd.POLL_INTERVAL_SEC == live_router._LIVE_STATUS_TTL_SEC
+
+
+def test_poll_live_reads_the_cache_instead_of_tripping_it(monkeypatch):
+    """Two passes inside one freshness window => ONE platform fetch.
+
+    The watchdog and the frontend strip share the live-status cache; a second
+    pass must be a cache read, not a second warm of the same channel.
+    """
+    from routers import live as live_router
+
+    live_router._LIVE_STATUS_CACHE.clear()
+    fetches: list[str] = []
+
+    def _fetch(channel):
+        fetches.append(channel["id"])
+        return {"live": [{"platform": "YouTube", "title": "T", "url": "u",
+                          "videoId": "AbCdEfGhIjK", "started_at": STARTED_AT}]}
+
+    monkeypatch.setattr(live_router, "_fetch_channel_live_payload", _fetch)
+    channel = {"id": "ch_cache_probe", "youtubeSlug": "@cacheprobe"}
+
+    first = wd._poll_live(channel)
+    second = wd._poll_live(channel)
+
+    assert first == second and first, "the cached pass lost the payload"
+    assert fetches == ["ch_cache_probe"], (
+        f"the watchdog tripped the cache it reads: {fetches!r}"
+    )
+    live_router._LIVE_STATUS_CACHE.clear()
+
+
 def test_dead_sink_is_restarted_while_still_live():
     wd.stop_archive_watchdog()
     created, factory = _make_sinks()

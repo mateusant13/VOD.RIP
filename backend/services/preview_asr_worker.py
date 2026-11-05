@@ -356,7 +356,7 @@ def _asr(platform: str, video_id: str, channel: str, head_sec: float,
                 try:
                     on_rows(fresh, first_row_s)
                 except Exception:  # noqa: BLE001 - a broken pipe ends the reply,
-                    pass          # not the decode; the final event still lands
+                    logger.debug("preview_asr_worker: swallowed in a best-effort path", exc_info=True)          # not the decode; the final event still lands
 
         decode_s = _elapsed() - fetch_s
         out["decode_s"] = round(decode_s, 3)
@@ -512,7 +512,7 @@ def _bootstrap_stdio() -> None:
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
         except Exception:  # noqa: BLE001
-            pass
+            logger.debug("preview_asr_worker: swallowed in a best-effort path", exc_info=True)
 
 
 def main() -> int:

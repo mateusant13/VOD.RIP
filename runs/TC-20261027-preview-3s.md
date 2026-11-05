@@ -10765,3 +10765,49 @@ change in this section (the later edits are logging, cache `clear()`, packaging 
   singletons needs dependency injection through half the preview stack.
 - **#29** the tier-2 CDN suffix allowlist stays: removing it without a per-session allowlist
   breaks the hosts this product proxies. A decision, not a defect.
+
+## §163 — zero silent failures in production, and the monolith loses 475 more lines
+
+### 163.1 #17 closed on a count, not a claim
+
+`except ...: pass` in production code: **194 → 0**. 247 sites converted across every
+backend module (the count exceeds 194 because the same pattern appears with narrower
+exception types). Twelve modules had no logger at all and got one — `resource_governor.py`
+among them, a governor whose every failure was invisible.
+
+The sweep was mechanical and its failure modes were real, so they are recorded: the first
+pass put `logger = logging.getLogger(__name__)` above module docstrings and before the
+`from __future__` import, breaking 15 files (`SyntaxError: from __future__ imports must
+occur at the beginning of the file`) and placing the assignment inside a multi-line
+`from routers import (...)` block in `app.py`. Repair was AST-based (insert after the last
+top-level import node), and the verification is an import sweep of all backend modules
+(0 failures) plus `compileall` (0 errors), not a reading of the diff.
+
+Full suite with `-n 4`: **3 006 passed, 4 failed, 1 error** — every one traced:
+- `test_rl_counter::test_counter_module_is_a_stdlib_leaf` — an import-inventory test whose
+  allowlist did not include `logging` (stdlib). Correct fix: extend the allowlist; the
+  intent (no `services.*` at module scope) is untouched. 23 passed after.
+- `test_youtube_cookie_policy` (2) + `test_settings_no_loop_block` + an `ERROR` with
+  `PermissionError [WinError 32]` on a shared temp file — **xdist artifacts**: all four pass
+  serially in 87 s. Recorded rather than smoothed: a parallel suite run is not evidence
+  about a lock-bound test.
+
+### 163.2 #8 — the second extraction
+
+`src/App.tsx` 9 408 → **8 933** lines. The selected-channel detail pane (517 inline lines)
+became `src/panels/SelectedChannelPanel.tsx`: 39 props, effects only through callbacks, no
+`useState`/`useEffect`/`useRef` in the new file, and a mechanical diff of the moved JSX
+(515 lines, normalised for indentation) showing **0 differing lines**.
+
+Verified independently: `tsc --noEmit` exit 0; `vitest` 93 files / 1 371 tests (unchanged);
+UI rebuilt (`build-copy`) and the falsifier re-run — startup 160 ms, live#1 1 658 ms,
+live:hover 295 ms, vod 992 ms, 20 s hold played through, 5/5 reps valid, `ui current`.
+The governor on that run reads `crit/3 stall windows, peak gap 7 378 ms`, so those
+latencies are reported and NOT certified; the certified row remains §162.4's 06:12 run.
+
+### 163.3 Ledger after this pass
+
+**30 CLOSED / 1 OPEN / 3 PARTIAL / 34.** Open: #8 (App.tsx 8 933 — still a monolith, next
+candidates named in the row). Partial: #4 (module-level cache instances stay process-scoped
+by design; the private-lock backdoor is gone), #7 (`preview/session.py` 8 898 lines),
+#29 (the CDN suffix allowlist is a product decision, not a defect).

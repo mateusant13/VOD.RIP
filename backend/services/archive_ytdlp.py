@@ -185,7 +185,7 @@ def _journal_refusal(kind: str, decision: Any, wait_s: float) -> None:
             min_interval_s=120.0,
         )
     except Exception:  # noqa: BLE001
-        pass
+        logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)
 
 # Priority rule: YouTube > Twitch > Kick (lower number wins).
 _CAPTION_LANG_PREF = ("pt", "pt-br", "en", "en-orig")
@@ -806,7 +806,7 @@ def _close_quietly(resp: Any) -> None:
     try:
         close()
     except Exception:  # noqa: BLE001 - a close must never mask the fetch result
-        pass
+        logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)
 
 
 def _fetch_caption(ydl: Any, info: dict) -> tuple[Optional[str], Optional[str], Optional[str]]:
@@ -970,7 +970,7 @@ def ingest_video(id_or_url: str, *, temp_dir: Optional[Path] = None) -> dict:
     try:
         _db_write(archive_db.enqueue_job, job_id, "ingest", PLATFORM, video_id, priority=0)
     except sqlite3.IntegrityError:
-        pass  # row from an earlier attempt — reuse it in place
+        logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)  # row from an earlier attempt — reuse it in place
     report: dict = {
         "video_id": video_id,
         "title": "",
@@ -1131,7 +1131,7 @@ def ingest_video(id_or_url: str, *, temp_dir: Optional[Path] = None) -> dict:
                 error = f"extract error: {exc}"
             _db_write(archive_db.update_job, job_id, status="failed", error=error)
         except Exception:
-            pass
+            logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)
         raise
     finally:
         if own_dir:
@@ -1140,7 +1140,7 @@ def ingest_video(id_or_url: str, *, temp_dir: Optional[Path] = None) -> dict:
                     f.unlink(missing_ok=True)
                 outdir.rmdir()
             except OSError:
-                pass
+                logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)
     return report
 
 
@@ -1221,7 +1221,7 @@ def _finished_audio_files(d: Path) -> list:
                 if f.stat().st_size > 0:
                     out.append(f)
             except OSError:
-                pass
+                logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)
     return out
 
 
@@ -1242,7 +1242,7 @@ def _partial_bytes(d: Path) -> int:
             try:
                 total += f.stat().st_size
             except OSError:
-                pass
+                logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)
     return total
 
 
@@ -1391,7 +1391,7 @@ def download_bestaudio(
             if leftover.is_file():
                 leftover.unlink()
         except OSError:
-            pass
+            logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)
     return dest
 
 
@@ -1480,7 +1480,7 @@ def backfill_live_chat(video_id: str) -> dict:
                 f.unlink(missing_ok=True)
             outdir.rmdir()
         except OSError:
-            pass
+            logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)
     return report
 
 
@@ -1492,7 +1492,7 @@ def _started_at_iso(info: dict) -> Optional[str]:
                 timespec="seconds"
             )
         except (TypeError, ValueError, OSError):
-            pass
+            logger.debug("archive_ytdlp: swallowed in a best-effort path", exc_info=True)
     ud = str(info.get("upload_date") or "").strip()
     if _TS_RE.match(ud):
         return f"{ud[0:4]}-{ud[4:6]}-{ud[6:8]}T00:00:00+00:00"

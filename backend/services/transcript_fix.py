@@ -494,7 +494,7 @@ class ChampionFixer:
             try:
                 return float(v)
             except ValueError:
-                pass
+                logger.debug("transcript_fix: swallowed in a best-effort path", exc_info=True)
         return _DEFAULT_CONF.get(engine, 0.5)
 
 

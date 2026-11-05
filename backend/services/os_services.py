@@ -431,7 +431,7 @@ def _pid_looks_like_ffmpeg(pid: int) -> bool:
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", errors="replace")
         return "ffmpeg" in cmdline.lower()
     except (OSError, FileNotFoundError):
-        pass
+        logger.debug("os_services: swallowed in a best-effort path", exc_info=True)
     try:
         out = _run_text(["ps", "-o", "comm=", "-p", str(pid)])
         return "ffmpeg" in out.lower()
@@ -462,7 +462,7 @@ def _kill_pid(pid: int) -> None:
         else:
             os.kill(pid, 9)
     except ProcessLookupError:
-        pass  # Already exited
+        logger.debug("os_services: swallowed in a best-effort path", exc_info=True)  # Already exited
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.debug("kill_pid(%d): %s", pid, exc)
 
@@ -560,7 +560,7 @@ def _tk_pick_folder() -> Optional[str]:
         try:
             root.destroy()
         except (tk.TclError, RuntimeError):
-            pass
+            logger.debug("os_services: swallowed in a best-effort path", exc_info=True)
 
 def _pick_folder_macos_fallback() -> Optional[str]:
     """Use AppleScript to show a native folder picker."""

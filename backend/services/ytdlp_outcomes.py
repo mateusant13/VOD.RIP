@@ -165,7 +165,17 @@ _LIVE_UPCOMING_RE = re.compile(
     r"|come[çc]ar[áa] em breve",
     re.I,
 )
-_LIVE_OFFLINE_RE = re.compile(r"(?:^|[:\s])offline\.?\s*$", re.I)
+_LIVE_OFFLINE_RE = re.compile(
+    r"(?:^|[:\s])offline\.?\s*$"
+    # "ERROR: [youtube:tab] @handle: The channel is not currently live" - the
+    # tab extractor's answer for a channel with no live right now. Measured
+    # 2026-11-01: 558 of these in 10.2 h of tmp/vodrip-devall-api.log, every one
+    # UNKNOWN before this marker, so each one took a slot in the 500-record
+    # error ring away from a real defect (and every badge poll paid a full
+    # chain to hear it again - routers/live polls each channel per minute).
+    r"|the channel is not currently live",
+    re.I,
+)
 # Per-video expected verdicts, pt-BR and en. Each names a specific known
 # YouTube state, so none can swallow a defect.
 _VIDEO_RESTRICTED_RE = re.compile(

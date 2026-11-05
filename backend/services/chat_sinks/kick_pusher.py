@@ -139,7 +139,7 @@ class KickPusherSink(ChatSink):
             try:
                 ws.close()
             except Exception:
-                pass
+                logger.debug("kick_pusher: swallowed in a best-effort path", exc_info=True)
 
     def _run(self) -> None:
         backoff = RECONNECT_BASE_SEC
@@ -214,7 +214,7 @@ class KickPusherSink(ChatSink):
             try:
                 ws.close()
             except Exception:
-                pass
+                logger.debug("kick_pusher: swallowed in a best-effort path", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

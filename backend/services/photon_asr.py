@@ -418,7 +418,7 @@ def models_root() -> Path:
         if drive:
             return Path(drive) / "VOD.RIP-models"
     except Exception:
-        pass
+        logger.debug("photon_asr: swallowed in a best-effort path", exc_info=True)
     # Last resort: per-user and writable, per the split-runtime rule. Only
     # reached if the project helper cannot answer at all.
     return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "VOD.RIP" / "models"
@@ -648,7 +648,7 @@ def _find_payload(model: str, name: str, expected: int, sha: str) -> Optional[Pa
                 if not sha or _sha256(canonical) == sha:
                     return canonical
         except OSError:
-            pass
+            logger.debug("photon_asr: swallowed in a best-effort path", exc_info=True)
     for blob in _iter_blobs(hf_home()):
         try:
             if expected > 0 and blob.stat().st_size != expected:
@@ -680,7 +680,7 @@ def _link_or_copy(src: Path, dest: Path) -> None:
     try:
         staged.unlink()
     except OSError:
-        pass
+        logger.debug("photon_asr: swallowed in a best-effort path", exc_info=True)
     try:
         os.link(real, staged)
     except OSError:
@@ -928,14 +928,14 @@ def kill_tree(pid: int) -> bool:
                 creationflags=_NO_WINDOW,
             )
         except Exception:
-            pass
+            logger.debug("photon_asr: swallowed in a best-effort path", exc_info=True)
     try:
         # 9 == SIGKILL on POSIX; on Windows os.kill ignores the signal for
         # termination purposes and calls TerminateProcess(handle, 9). Not
         # signal.SIGKILL — that name does not exist on Windows.
         os.kill(pid, 9)
     except (ProcessLookupError, PermissionError, OSError):
-        pass
+        logger.debug("photon_asr: swallowed in a best-effort path", exc_info=True)
     # Bounded settle: the caller's budget is one wait, never an unbounded spin.
     deadline = time.monotonic() + _KILL_GRACE_S
     while time.monotonic() < deadline:
@@ -1083,7 +1083,7 @@ def run_sidecar(
         try:
             proc.communicate(timeout=_KILL_GRACE_S)
         except Exception:
-            pass
+            logger.debug("photon_asr: swallowed in a best-effort path", exc_info=True)
         _note_failure(
             "timeouts",
             f"no result within {budget:.0f}s (pid {pid}, killed={gone})",

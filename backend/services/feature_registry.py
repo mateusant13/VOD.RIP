@@ -5,7 +5,12 @@ backend/services/feature_manifest.json is NOT needed — the two files
 are the canonical source; a future codegen could emit one from the other.
 """
 from __future__ import annotations
+
+
+import logging
 from typing import Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 MANIFEST: List[Dict] = [
     {
@@ -69,7 +74,7 @@ def _get_stored_features() -> Dict[str, bool]:
         if isinstance(stored, dict):
             return {k: bool(v) for k, v in stored.items() if k in _ALL_IDS}
     except Exception:
-        pass
+        logger.debug("feature_registry: swallowed in a best-effort path", exc_info=True)
     return {}
 
 

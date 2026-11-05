@@ -158,7 +158,7 @@ class UpdateChecker:
                 return data
         # I/O + JSON decode errors only
         except (OSError, json.JSONDecodeError, ValueError):
-            pass
+            logger.debug("updater: swallowed in a best-effort path", exc_info=True)
         return None
 
     def download_and_install(self, release_info: dict) -> UpdateApplyResult:
@@ -188,7 +188,7 @@ class UpdateChecker:
             try:
                 dest.unlink(missing_ok=True)
             except OSError:
-                pass
+                logger.debug("updater: swallowed in a best-effort path", exc_info=True)
             return UpdateApplyResult(
                 False,
                 "Update rejected: SHA-256 checksum missing or mismatch. "
@@ -272,7 +272,7 @@ class UpdateChecker:
             self.cache_path.write_text(json.dumps(data), encoding="utf-8")
         # I/O errors only
         except OSError:
-            pass
+            logger.debug("updater: swallowed in a best-effort path", exc_info=True)
 
     def _save_pending(self, data: dict) -> None:
         try:
@@ -280,7 +280,7 @@ class UpdateChecker:
             self.pending_path.write_text(json.dumps(data), encoding="utf-8")
         # I/O errors only
         except OSError:
-            pass
+            logger.debug("updater: swallowed in a best-effort path", exc_info=True)
 
     def _clear_pending(self) -> None:
         try:
@@ -288,7 +288,7 @@ class UpdateChecker:
                 self.pending_path.unlink()
         # I/O errors only
         except OSError:
-            pass
+            logger.debug("updater: swallowed in a best-effort path", exc_info=True)
 
     def _platform_keywords(self) -> Tuple[List[str], List[str]]:
         if sys.platform == "win32":

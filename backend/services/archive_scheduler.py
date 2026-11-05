@@ -275,7 +275,7 @@ def _youtube_covered(video_id: str) -> bool:
             ):
                 return True  # known captionless — skip while the marker is fresh
         except (TypeError, ValueError):
-            pass  # unparseable stamp — fall through to the caption checks
+            logger.debug("archive_scheduler: swallowed in a best-effort path", exc_info=True)  # unparseable stamp — fall through to the caption checks
     if archive_db.captions_cover("youtube", video_id):
         return True
     return bool(
@@ -384,7 +384,7 @@ def _journal_skip(handle: str, reason: str, rate_budget) -> None:
             min_interval_s=300.0,
         )
     except Exception:  # noqa: BLE001 — journal is best-effort
-        pass
+        logger.debug("archive_scheduler: swallowed in a best-effort path", exc_info=True)
 
 
 def _chat_job_guard(platform: str, video_id: str, *, retry_fresh_failed: bool = False) -> bool:
@@ -1023,7 +1023,7 @@ def _loop(*, interval: Optional[float] = None, delay: float = 0.0) -> None:
 
             wait_until_idle(max_wait_s=20.0, stop=_stop)
         except Exception:  # noqa: BLE001 - pacing must never kill the loop
-            pass
+            logger.debug("archive_scheduler: swallowed in a best-effort path", exc_info=True)
         try:
             _run_pass()
         except Exception:  # noqa: BLE001 - a pass must never kill the daemon

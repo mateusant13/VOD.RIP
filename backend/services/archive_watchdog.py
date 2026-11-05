@@ -26,7 +26,15 @@ from services.chat_sinks.base import ChatSink
 
 logger = logging.getLogger(__name__)
 
-POLL_INTERVAL_SEC = 30.0
+# The ROUTER's live-status TTL governs this loop, not the other way round:
+# `routers.live._LIVE_STATUS_TTL_SEC` is the freshness a channel payload can
+# have, so polling faster than it only re-reads the same entry (and, before the
+# alignment, made the watchdog the SECOND poll driver: at 30 s against a 60 s
+# cache it asked for a platform fetch twice as often as the strip it reads).
+# 60 s == that TTL: one pass per freshness window, so the watchdog is the only
+# driver when no UI is open, and a duplicate of the strip's refresh (deduped
+# per channel by `_LIVE_REFRESH_INFLIGHT`) when one is.
+POLL_INTERVAL_SEC = 60.0
 FLUSH_INTERVAL_SEC = 5.0
 FLUSH_MAX_ROWS = 100
 RESTART_COOLDOWN_SEC = 60.0
@@ -98,21 +106,18 @@ def _poll_live(channel: dict) -> list:
     """Live entries for one saved channel — the live router's own poller.
 
     ``routers.live._fetch_or_cached_channel_live_payload`` reads the shared
-    live-status cache (kicking a refresh only when the entry is older than
-    the watchdog's poll interval), so the watchdog never re-implements
-    platform checks and never duplicates the warm pool / frontend poll's
-    per-channel extracts (a 30s poll loop used to re-fetch every channel
-    from scratch every cycle, burning quota). Entries are normalized to
-    lowercase platform keys.
+    live-status cache (kicking a refresh only when the entry is older than the
+    cache's own freshness bound), so the watchdog never re-implements platform
+    checks and never duplicates the warm pool / frontend poll's per-channel
+    extracts (a 30s poll loop used to re-fetch every channel from scratch every
+    cycle, burning quota). Entries are normalized to lowercase platform keys.
 
-    The age it accepts is the CACHE's own freshness, not this loop's period.
-    Passing ``POLL_INTERVAL_SEC`` (30 s) asked for a platform fetch every
-    30 s while the entry the strip reads stays valid for 60 s
-    (``routers.live._LIVE_STATUS_TTL_SEC``), so the watchdog alone doubled
-    the probe rate for 45 channels — ~90 platform round trips a minute, and
-    on Kick each one is a Cloudflare attempt against a 60 s gate. The strip
-    reads the cache only and tolerates 600 s (``_LIVE_STATUS_MAX_STALE_SEC``),
-    so a 60 s freshness floor changes nothing a user can see.
+    The age asked for is the CACHE's freshness (``_LIVE_STATUS_TTL_SEC``), never
+    this loop's period: asking for anything younger makes the watchdog the
+    second poll driver for the same 45 channels — ~90 platform round trips a
+    minute instead of 45, and on Kick each extra one is a Cloudflare attempt
+    against a 60 s gate. `POLL_INTERVAL_SEC` is therefore equal to that TTL
+    (see its comment); the TTL is what governs.
     """
     from routers.live import (
         _LIVE_STATUS_TTL_SEC,
@@ -120,7 +125,7 @@ def _poll_live(channel: dict) -> list:
     )
 
     payload = _fetch_or_cached_channel_live_payload(
-        channel, max_age_sec=max(POLL_INTERVAL_SEC, _LIVE_STATUS_TTL_SEC)
+        channel, max_age_sec=_LIVE_STATUS_TTL_SEC
     )
     out: list = []
     for ent in payload.get("live") or []:

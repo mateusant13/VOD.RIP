@@ -160,7 +160,7 @@ def _maybe_rotate_pot_log(log_path: Path, max_bytes: int = _POT_LOG_MAX_BYTES) -
         if log_path.exists() and log_path.stat().st_size > max_bytes:
             log_path.replace(log_path.with_name("pot-server.log.1"))
     except OSError:
-        pass
+        logger.debug("youtube_pot_service: swallowed in a best-effort path", exc_info=True)
 
 
 def _pot_main_js() -> Optional[Path]:
@@ -505,7 +505,7 @@ def _spawn_pot_server() -> Optional[subprocess.Popen]:
             try:
                 log_file.close()
             except OSError:
-                pass
+                logger.debug("youtube_pot_service: swallowed in a best-effort path", exc_info=True)
         return None
 
     logger.info("POT server spawned pid=%d port=%d", proc.pid, POT_DEFAULT_PORT)

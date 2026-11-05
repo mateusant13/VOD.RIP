@@ -69,7 +69,7 @@ def _terminate_ffmpeg_proc(proc: sp.Popen) -> None:
         proc.kill()
         proc.wait(timeout=5)
     except (OSError, sp.TimeoutExpired):
-        pass
+        logger.debug("ytdlp_ffmpeg: swallowed in a best-effort path", exc_info=True)
 
 
 class _FakeProcForTerminate:
@@ -532,7 +532,7 @@ def _run_ffmpeg(
                     try:
                         _emit_encode_progress(int(line.split("=", 1)[1]))
                     except ValueError:
-                        pass
+                        logger.debug("ytdlp_ffmpeg: swallowed in a best-effort path", exc_info=True)
                 elif line.startswith("speed="):
                     raw = line.split("=", 1)[1].strip()
                     if raw and raw != "N/A":
@@ -947,7 +947,7 @@ def _apply_mp4_faststart(
     try:
         os.remove(src)
     except OSError:
-        pass
+        logger.debug("ytdlp_ffmpeg: swallowed in a best-effort path", exc_info=True)
     _atomic_replace(
         tmp_out, dst,
         cancel_event=cancel_event,
@@ -1071,7 +1071,7 @@ def _verify_output_file(path: str) -> None:
         try:
             os.remove(path)
         except OSError:
-            pass
+            logger.debug("ytdlp_ffmpeg: swallowed in a best-effort path", exc_info=True)
         raise RuntimeError(
             f"Output file too small ({size} bytes); download incomplete"
         )

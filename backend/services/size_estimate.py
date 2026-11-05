@@ -102,7 +102,7 @@ def _format_bitrate_kbps(fmt: dict) -> Optional[float]:
             if val > 0:
                 return val
         except (TypeError, ValueError):
-            pass
+            logger.debug("size_estimate: swallowed in a best-effort path", exc_info=True)
     vbr = fmt.get("vbr")
     abr = fmt.get("abr")
     try:
@@ -116,7 +116,7 @@ def _format_bitrate_kbps(fmt: dict) -> Optional[float]:
         if total > 0:
             return total
     except (TypeError, ValueError):
-        pass
+        logger.debug("size_estimate: swallowed in a best-effort path", exc_info=True)
     filesize = fmt.get("filesize") or fmt.get("filesize_approx")
     duration = fmt.get("duration")
     if filesize and duration:
@@ -126,7 +126,7 @@ def _format_bitrate_kbps(fmt: dict) -> Optional[float]:
             if fs > 0 and dur > 0:
                 return (fs * 8.0) / (dur * 1000.0)
         except (TypeError, ValueError):
-            pass
+            logger.debug("size_estimate: swallowed in a best-effort path", exc_info=True)
     return None
 
 
@@ -184,7 +184,7 @@ def size_by_quality_from_formats(
                     by_label[label] = max(by_label.get(label, 0), fs)
                     continue
             except (TypeError, ValueError):
-                pass
+                logger.debug("size_estimate: swallowed in a best-effort path", exc_info=True)
 
         kbps = _format_bitrate_kbps(fmt)
         if kbps:
@@ -224,7 +224,7 @@ def audio_size_bytes_from_formats(
                     best = int(fs)
                 continue
             except (TypeError, ValueError):
-                pass
+                logger.debug("size_estimate: swallowed in a best-effort path", exc_info=True)
         abr = fmt.get("abr")
         if abr is not None:
             try:
@@ -235,7 +235,7 @@ def audio_size_bytes_from_formats(
                         best = est
                 continue
             except (TypeError, ValueError):
-                pass
+                logger.debug("size_estimate: swallowed in a best-effort path", exc_info=True)
         tbr = fmt.get("tbr")
         if tbr is not None:
             try:
@@ -245,7 +245,7 @@ def audio_size_bytes_from_formats(
                     if est > best:
                         best = est
             except (TypeError, ValueError):
-                pass
+                logger.debug("size_estimate: swallowed in a best-effort path", exc_info=True)
     return best if best > 0 else None
 
 

@@ -30,6 +30,9 @@ TIME_WAIT bind retry — belt and suspenders.
 """
 from __future__ import annotations
 
+
+import logging
+
 import argparse
 import locale
 import os
@@ -47,6 +50,8 @@ MAX_CONSECUTIVE_CRASHES = len(BACKOFF_SECONDS)
 
 from rotating_log import open_rotating  # noqa: E402  (DISK-06: 5 MB x 3 rotation)
 
+logger = logging.getLogger(__name__)
+
 
 def _log(logf, msg: str) -> None:
     line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
@@ -54,7 +59,7 @@ def _log(logf, msg: str) -> None:
     try:
         logf.write(line + "\n")
     except OSError:
-        pass
+        logger.debug("dev_server: swallowed in a best-effort path", exc_info=True)
 
 
 def _pump(stream, logf) -> None:

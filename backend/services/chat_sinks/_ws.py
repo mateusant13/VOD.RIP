@@ -10,6 +10,9 @@ import proves the wire protocol without any external network.
 """
 from __future__ import annotations
 
+
+import logging
+
 import base64
 import hashlib
 import os
@@ -20,6 +23,8 @@ import threading
 from typing import Optional
 
 from services._version import USER_AGENT
+
+logger = logging.getLogger(__name__)
 
 MAX_FRAME_SIZE = 1 << 20  # 1 MiB — generous for Pusher chat events
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -153,7 +158,7 @@ class WSClient:
             try:
                 sock.close()
             except OSError:
-                pass
+                logger.debug("_ws: swallowed in a best-effort path", exc_info=True)
             raise
 
     def close(self) -> None:
@@ -162,11 +167,11 @@ class WSClient:
         try:
             self._send_frame(0x8, b"")  # close handshake, best effort
         except OSError:
-            pass
+            logger.debug("_ws: swallowed in a best-effort path", exc_info=True)
         try:
             self._sock.close()
         except OSError:
-            pass
+            logger.debug("_ws: swallowed in a best-effort path", exc_info=True)
         self._sock = None
 
     # -- frames ------------------------------------------------------------

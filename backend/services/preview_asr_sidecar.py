@@ -231,7 +231,7 @@ class _Sidecar:
             for line in proc.stderr:  # type: ignore[union-attr]
                 logger.warning("preview-asr-sidecar: %s", line.rstrip())
         except Exception:  # noqa: BLE001
-            pass
+            logger.debug("preview_asr_sidecar: swallowed in a best-effort path", exc_info=True)
 
     def _read_loop(self, proc: subprocess.Popen) -> None:
         """Demultiplex stdout by id. Never blocks a caller's request."""
@@ -267,7 +267,7 @@ class _Sidecar:
                     continue
                 q.put(msg)
         except Exception:  # noqa: BLE001 - pipe died; requests fail by ceiling
-            pass
+            logger.debug("preview_asr_sidecar: swallowed in a best-effort path", exc_info=True)
         finally:
             with self._state_lock:
                 pending, self._pending = self._pending, {}
@@ -410,7 +410,7 @@ class _Sidecar:
             try:
                 proc.kill()
             except Exception:  # noqa: BLE001
-                pass
+                logger.debug("preview_asr_sidecar: swallowed in a best-effort path", exc_info=True)
         finally:
             self._unregister(rid + ":ack")
 

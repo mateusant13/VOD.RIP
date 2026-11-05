@@ -22,8 +22,13 @@ it must keep working exactly as before.
 """
 from __future__ import annotations
 
+
+import logging
+
 import threading
 import time
+
+logger = logging.getLogger(__name__)
 
 # How long after the last user action the app still counts as "in use". Long
 # enough to cover a click plus the playlist/segment burst that follows it,
@@ -48,13 +53,13 @@ def mark_user_activity() -> None:
         with _lock:
             _last_active = time.monotonic()
     except Exception:  # noqa: BLE001 - a gate must never fail a request
-        pass
+        logger.debug("user_activity: swallowed in a best-effort path", exc_info=True)
     try:
         from services.resource_governor import set_interactive_priority
 
         set_interactive_priority(True)
     except Exception:  # noqa: BLE001 - priority must never fail a request
-        pass
+        logger.debug("user_activity: swallowed in a best-effort path", exc_info=True)
 
 
 def seconds_since_user_activity() -> float:

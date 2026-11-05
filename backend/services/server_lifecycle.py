@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+
 import json
 import logging
 import os
@@ -12,6 +13,8 @@ import time
 from typing import Any, Optional
 
 from services.os_services import _NO_WINDOW
+
+logger = logging.getLogger(__name__)
 
 _logger = logging.getLogger(__name__)
 
@@ -311,7 +314,7 @@ def _kill_pid(port: int, pid: int) -> bool:
                 os.kill(pid, 0)
                 os.kill(pid, 9)
             except OSError:
-                pass
+                logger.debug("server_lifecycle: swallowed in a best-effort path", exc_info=True)
     # os.kill/os errors only — OSError, AttributeError
     except (OSError, AttributeError) as exc:
         _logger.debug("kill pid %s: %s", pid, exc)
@@ -334,7 +337,7 @@ def _pid_is_vodrip_api(port: int, pid: int) -> bool:
             return True
     # best-effort API identity check — any error means not-our-API
     except (ImportError, OSError, requests.RequestException, json.JSONDecodeError, KeyError):
-        pass
+        logger.debug("server_lifecycle: swallowed in a best-effort path", exc_info=True)
     return False
 
 
@@ -362,7 +365,7 @@ def vodrip_api_healthy(port: int, *, timeout: float = 12.0) -> bool:
                 return True
         # best-effort health probe — any error means not-healthy-yet
         except (OSError, requests.RequestException, json.JSONDecodeError, KeyError):
-            pass
+            logger.debug("server_lifecycle: swallowed in a best-effort path", exc_info=True)
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.4)

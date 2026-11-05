@@ -71,7 +71,6 @@ import {
   warmYoutubePreviewBatch,
   warmYoutubePreviewFull,
   warmTwitchVodPreview,
-  cancelWarmYoutubePreviewFull,
   bindYoutubeChannelScrollWarm,
   clampPreviewTimeToVodTrim,
   PREVIEW_SEEK_DEBOUNCE_MS,
@@ -103,10 +102,10 @@ import DownloadConfirmDialog from './components/DownloadConfirmDialog';
 import EditableHmsTime from './components/EditableHmsTime';
 import { formatHmsFull } from './utils';
 import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGate';
-import { actionBtnHover, platformPreviewCtrlBtn, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, platformBulkDownloadBtn, type PlatformStyleKey } from './platformStyles';
+import { actionBtnHover, platformPreviewCtrlBtn, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, type PlatformStyleKey } from './platformStyles';
 import { fmtDuration, formatClipDurationHuman, fmtDateAndAgo, fmtViews, parseVideoTs, formatBytes, basename, sourceQualityOptionLabel } from './formatters';
 import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, UpdateInfo, DownloadState, DownloadsResponse, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
-import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, hiddenPlatformCounts, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, channelVodSubline, reorderChannelsById, mapApiChannelItem, channelInsertIndex, estimateDownloadBytes, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
+import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, reorderChannelsById, mapApiChannelItem, channelInsertIndex, estimateDownloadBytes, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
   backendContentForFilter,
@@ -118,7 +117,7 @@ import {
 } from './channelContentFilter';
 import { channelFilterFromSettings } from './applyPersistedChannelFilter';
 import { newWindowId } from './windowId';
-import { YOUTUBE_COLOR, platformAccentColor, platformStyleKey, platformActiveBorder, vodCheckboxStyle } from './platformColors';
+import { platformAccentColor, platformStyleKey, vodCheckboxStyle } from './platformColors';
 import { clampTrimEndpoints, trimButtonDeltaForEndpoint, adjustTrimEndpointByDelta, zoomWindowFromView, fracToSec, zoomTrimViewAround, resolveTimestampSeek, TRIM_ZOOM_STEP, type TrimRangeOpts, type TrimViewWindow } from './trimUtils';
 import { setPreviewTime, resetPreviewTime, getPreviewTime } from './hooks/usePreviewTime';
 import PreviewTimelineBar from './components/PreviewTimelineBar';
@@ -127,11 +126,10 @@ import { panelMaxW, layoutMaxPanelHeight, layoutMaxPanelWidthAtSiblingMins, clam
 import ChannelListIndexBadge from './components/ChannelListIndexBadge';
 import ChannelParkedOutcomes from './components/ChannelParkedOutcomes';
 import ChannelPlatformLabel from './components/ChannelPlatformLabel';
-import PlatformVodIcon from './components/PlatformVodIcon';
-import ChannelClipThumb from './components/ChannelClipThumb';
 import ClipDurationAdjustButtons from './components/ClipDurationAdjustButtons';
 import NeedleGlancePopup, { type NeedleGlanceState } from './components/NeedleGlancePopup';
 import QueueTab from './components/QueueTab';
+import SelectedChannelPanel from './panels/SelectedChannelPanel';
 import SettingsTab from './components/SettingsTab';
 import BotGateBanner from './components/BotGateBanner';
 import CookieInstallOffer from './components/CookieInstallOffer';
@@ -8600,521 +8598,48 @@ export default function App() {
                     onPrefetchLive={prefetchLiveSession}
                   />
                   {selectedChannelId === ch.id && (
-                    <div className="flex flex-col gap-2 ml-1 pl-2 border-l-2 border-zinc-700 py-1 min-w-0">
-                      {(() => {
-                        const platformFiltersOn = Number(effectiveKickEnabled) + Number(effectiveTwitchEnabled) + Number(effectiveYoutubeEnabled);
-                        // Per-channel lock: a channel whose only platform is enabled must keep it on,
-                        // otherwise the chip toggle (which is global) empties this channel's view.
-                        const channelPlatformsOn = (['Kick', 'Twitch', 'YouTube'] as const).filter((p) => {
-                          const s = p === 'Kick' ? ch.kickSlug : p === 'Twitch' ? ch.twitchSlug : ch.youtubeSlug;
-                          const on = p === 'Kick' ? effectiveKickEnabled : p === 'Twitch' ? effectiveTwitchEnabled : effectiveYoutubeEnabled;
-                          return Boolean(s?.trim()) && on;
-                        }).length;
-                        const chipLocked = (enabled: boolean) => enabled && (platformFiltersOn <= 1 || channelPlatformsOn <= 1);
-                        return (
-                      <div className="flex flex-col gap-1.5 min-w-0 w-full">
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        {(['Kick', 'Twitch', 'YouTube'] as const).map((platform) => {
-                          const slug = platform === 'Kick'
-                            ? ch.kickSlug
-                            : platform === 'Twitch'
-                              ? ch.twitchSlug
-                              : ch.youtubeSlug;
-                          if (!slug?.trim()) return null;
-                          const enabled = platform === 'Kick'
-                            ? effectiveKickEnabled
-                            : platform === 'Twitch'
-                              ? effectiveTwitchEnabled
-                              : effectiveYoutubeEnabled;
-                          const color = platform === 'Kick'
-                            ? '#53fc18'
-                            : platform === 'Twitch'
-                              ? '#9146FF'
-                              : YOUTUBE_COLOR;
-                          const setEnabled = platform === 'Kick'
-                            ? setKickEnabled
-                            : platform === 'Twitch'
-                              ? setTwitchEnabled
-                              : setYoutubeEnabled;
-                          const loading = channelsLoading;
-                          const editing = editingSlug?.channelId === ch.id && editingSlug.platform === platform;
-                          return (
-                            <div key={platform} className="group relative flex items-center shrink-0">
-                              {editing ? (
-                                <input type="text" value={editingSlugValue}
-                                  onChange={(e) => setEditingSlugValue(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') commitEditPlatformSlug();
-                                    if (e.key === 'Escape') setEditingSlug(null);
-                                  }}
-                                  onBlur={commitEditPlatformSlug}
-                                  autoFocus
-                                  className="w-28 bg-zinc-950 border text-white font-mono text-[10px] px-1.5 py-0.5 focus:outline-none"
-                                  style={{ borderColor: color }} />
-                              ) : (
-                                <div
-                                  role="button"
-                                  tabIndex={0}
-                                  onClick={() => {
-                                    if (chipLocked(enabled)) return;
-                                    setEnabled((v) => !v);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' || e.key === ' ') {
-                                      e.preventDefault();
-                                      if (chipLocked(enabled)) return;
-                                      setEnabled((v) => !v);
-                                    }
-                                  }}
-                                  title={chipLocked(enabled) ? t('At least one platform filter must stay on') : undefined}
-                                  className={`flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none ${
-                                    enabled ? '' : 'opacity-40'
-                                  }`}
-                                  style={enabled ? { borderColor: color, color } : { borderColor: '#3f3f46' }}
-                                >
-                                  <input type="checkbox" checked={enabled} readOnly tabIndex={-1}
-                                    className="vod-cb-sm pointer-events-none" style={vodCheckboxStyle(color)} />
-                                  <span>{platform}</span>
-                                  <span className="text-zinc-500 normal-case font-normal">{slug}</span>
-                                  <span className="inline-flex w-3 h-3 shrink-0 items-center justify-center">
-                                    {loading ? <Loader2 size={9} className="animate-spin" /> : null}
-                                  </span>
-                                </div>
-                              )}
-                              {!editing && (
-                                <button type="button" title={`Edit ${platform} name`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    startEditPlatformSlug(ch.id, platform);
-                                  }}
-                                  className="absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 p-0.5 bg-zinc-900 border rounded-sm"
-                                  style={{ borderColor: color, color }}>
-                                  <Pencil size={9} />
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                      {(() => {
-                        // Gap 2: cached rows dropped by an OFF platform filter
-                        // were invisible with no explanation ("zero Kick VODs"
-                        // while 48 sat in the cache). Name the count and offer
-                        // the one-click fix (turn that filter on).
-                        const hidden = hiddenPlatformCounts(selectedChannel, effectiveFlags, channelContentFilter);
-                        if (hidden.length === 0) return null;
-                        return (
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[9px] text-zinc-500">
-                            {hidden.map(({ platform, count }) => (
-                              <button
-                                key={platform}
-                                type="button"
-                                onClick={() => {
-                                  if (platform === 'Kick') setKickEnabled(true);
-                                  else if (platform === 'Twitch') setTwitchEnabled(true);
-                                  else setYoutubeEnabled(true);
-                                }}
-                                className="underline decoration-dotted underline-offset-2 hover:text-zinc-300"
-                              >
-                                {t('{platform}: {n} hidden by filter — show', { platform, n: count })}
-                              </button>
-                            ))}
-                          </div>
-                        );
-                      })()}
-                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] uppercase w-full min-w-0 pt-0.5">
-                        <span className="text-zinc-500 shrink-0">Show:</span>
-                        <button
-                          type="button"
-                          onClick={() => setChannelContentFilter('vods')}
-                          className={`px-2 py-0.5 border font-bold ${
-                            channelContentFilter === 'vods'
-                              ? 'border-white text-white bg-zinc-900'
-                              : 'border-zinc-700 text-zinc-500 hover:text-white'
-                          }`}
-                        >
-                          {youtubePlatformOnly ? t('Videos') : t('VODs')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setChannelContentFilter('shorts')}
-                          className={`px-2 py-0.5 border font-bold ${
-                            channelContentFilter === 'shorts'
-                              ? 'border-white text-white bg-zinc-900'
-                              : 'border-zinc-700 text-zinc-500 hover:text-white'
-                          }`}
-                        >
-                          {t('Shorts')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setChannelContentFilter('clips')}
-                          className={`px-2 py-0.5 border font-bold ${
-                            channelContentFilter === 'clips'
-                              ? 'border-white text-white bg-zinc-900'
-                              : 'border-zinc-700 text-zinc-500 hover:text-white'
-                          }`}
-                        >
-                          {t('Clips')}
-                        </button>
-                        {youtubePlatformOnly && (
-                          <button
-                            type="button"
-                            onClick={() => setChannelContentFilter('streams')}
-                            className={`px-2 py-0.5 border font-bold ${
-                              channelContentFilter === 'streams'
-                                ? 'border-white text-white bg-zinc-900'
-                                : 'border-zinc-700 text-zinc-500 hover:text-white'
-                            }`}
-                          >
-                            VODs
-                          </button>
-                        )}
-                      </div>
-                      {channelContentFilter === 'clips' && !youtubePlatformOnly && (
-                        <div className="flex flex-wrap items-center gap-1 font-mono text-[9px] uppercase w-full min-w-0 pt-0.5">
-                          <span className="text-zinc-500 shrink-0 mr-1">{t('Range:')}</span>
-                          {([
-                            { label: t('Today'), days: 1 },
-                            { label: '1–7d', days: 7 },
-                            { label: '7–14d', days: 14 },
-                            { label: '14d–1mo', days: 30 },
-                            { label: '1–6mo', days: 180 },
-                            { label: '6mo–1y', days: 365 },
-                            { label: 'All', days: 0 },
-                          ] as const).map((r) => (
-                            <button
-                              key={r.label}
-                              type="button"
-                              onClick={() => setClipRangeDays(r.days)}
-                              className={`px-1.5 py-0.5 border ${
-                                clipRangeDays === r.days
-                                  ? 'border-white text-white bg-zinc-900'
-                                  : 'border-zinc-700 text-zinc-500 hover:text-white'
-                              }`}
-                            >
-                              {r.label}
-                            </button>
-                          ))}
-                          <span className="text-zinc-500 shrink-0 ml-2 mr-1">{t('Sort:')}</span>
-                          <button
-                            type="button"
-                            onClick={() => setClipSort('date')}
-                            className={`px-1.5 py-0.5 border ${
-                              clipSort === 'date'
-                                ? 'border-white text-white bg-zinc-900'
-                                : 'border-zinc-700 text-zinc-500 hover:text-white'
-                            }`}
-                          >
-                            {t('Newest')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setClipSort('views')}
-                            className={`px-1.5 py-0.5 border ${
-                              clipSort === 'views'
-                                ? 'border-white text-white bg-zinc-900'
-                                : 'border-zinc-700 text-zinc-500 hover:text-white'
-                            }`}
-                          >
-                            {t('Most Views')}
-                          </button>
-                        </div>
-                      )}
-                      </div>
-                        );
-                      })()}
-                      {channelsLoading && visibleChannelVideos.length === 0 ? (
-                        <div className="flex justify-center py-4 text-zinc-500">
-                          <Loader2 size={18} className="animate-spin" />
-                        </div>
-                      ) : visibleChannelVideos.length === 0 ? (
-                        <>
-                          {selectedChannelFirstLiveEntry && (
-                            <div
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => void openLivePreview(selectedChannelFirstLiveEntry, selectedChannelLiveEntries, selectedChannel?.displayName, selectedChannel)}
-                              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void openLivePreview(selectedChannelFirstLiveEntry, selectedChannelLiveEntries); } }}
-                              onMouseEnter={() => void prefetchLiveSession(selectedChannelFirstLiveEntry)}
-                              className="flex items-center gap-1.5 px-1.5 py-1 rounded border border-red-800/40 bg-zinc-800/20 hover:bg-zinc-800/50 cursor-pointer"
-                            >
-                              <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse shrink-0" />
-                              <span className="text-[9px] font-bold text-red-400 shrink-0">{t('● LIVE')}</span>
-                              <span className="text-[10px] text-zinc-300 truncate">{selectedChannelFirstLiveEntry.title}</span>
-                              <span className="text-[9px] text-zinc-500 shrink-0 ml-auto">{t('LIVE')}</span>
-                              {selectedChannelFirstLiveEntry.viewer_count != null && (
-                                <span className="text-[9px] text-zinc-500 shrink-0">{selectedChannelFirstLiveEntry.viewer_count}w</span>
-                              )}
-                            </div>
-                          )}
-                          <p className="text-center text-zinc-600 font-mono text-[10px] py-3">
-                            {channelContentFilter === 'shorts'
-                              ? t('No shorts')
-                              : channelContentFilter === 'clips'
-                                ? t('No clips')
-                                : channelContentFilter === 'streams'
-                                  ? t('No VODs')
-                                  : (youtubePlatformOnly ? t('No videos') : t('No VODs'))}
-                          </p>
-                        </>
-                      ) : (
-                        <div className="flex flex-col gap-1">
-                          {selectedChannelVodUrls.size > 0 && (
-                            <div className="flex items-center justify-between mb-1">
-                              <label className="flex items-center gap-1.5 text-[9px] font-mono text-zinc-500 cursor-pointer hover:text-zinc-300">
-                                <input
-                                  type="checkbox"
-                                  checked={selectedChannelVodUrls.size === visibleChannelVideos.length}
-                                  onChange={() => {
-                                    if (selectedChannelVodUrls.size === visibleChannelVideos.length) {
-                                      setSelectedChannelVodUrls(new Set());
-                                    } else {
-                                      setSelectedChannelVodUrls(new Set(visibleChannelVideos.map(v => buildVodUrl(v))));
-                                    }
-                                  }}
-                                  className="shrink-0"
-                                  style={vodCheckboxStyle('#a1a1aa')}
-                                />
-                                {t('Select all')}
-                              </label>
-                              <button
-                                type="button"
-                                onClick={handleBulkDownloadChannelVods}
-                                className={platformBulkDownloadBtn(bulkDownloadPlatform, bulkDownloadPlatforms.size > 1)}
-                              >
-                                <Download size={10} /> {t('Download {count}', { count: selectedChannelVodUrls.size })}
-                              </button>
-                            </div>
-                          )}
-                          <div className={`flex flex-col gap-1 transition-opacity duration-150 ${channelsLoading ? 'opacity-60' : ''}`}>
-                          {selectedChannelFirstLiveEntry && (
-                            <div
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => void openLivePreview(selectedChannelFirstLiveEntry, selectedChannelLiveEntries, selectedChannel?.displayName, selectedChannel)}
-                              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void openLivePreview(selectedChannelFirstLiveEntry, selectedChannelLiveEntries); } }}
-                              onMouseEnter={() => void prefetchLiveSession(selectedChannelFirstLiveEntry)}
-                              className="flex items-center gap-1.5 px-1.5 py-1 rounded border border-red-800/40 bg-zinc-800/20 hover:bg-zinc-800/50 cursor-pointer"
-                            >
-                              <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse shrink-0" />
-                              <span className="text-[9px] font-bold text-red-400 shrink-0">{t('● LIVE')}</span>
-                              <span className="text-[10px] text-zinc-300 truncate">{selectedChannelFirstLiveEntry.title}</span>
-                              <span className="text-[9px] text-zinc-500 shrink-0 ml-auto">{t('LIVE')}</span>
-                              {selectedChannelFirstLiveEntry.viewer_count != null && (
-                                <span className="text-[9px] text-zinc-500 shrink-0">{selectedChannelFirstLiveEntry.viewer_count}w</span>
-                              )}
-                            </div>
-                          )}
-                          {/* `data-vod-row` / `data-vod-platform` are the acceptance
-                              instrument's stable handles (scripts/verify-live-preview-3s.mjs).
-                              Its vod arm used to hunt for "the shortest element whose text
-                              looks like MM:SS" anywhere in the document, which can land on a
-                              live row's uptime or another channel's list and click something
-                              inert — reported as NO MEDIA, a product verdict for the
-                              instrument's own miss. */}
-                          {visibleChannelVideos.map((v, i) => {
-                            const fullUrl = buildVodUrl(v);
-                            const subline = channelVodSubline(v);
-                            const durSec = channelVideoDurationSec(v);
-                            const isClipItem = v.content_kind === 'clip' || isClipLikeFilter(channelContentFilter);
-                            const isShortItem = isShortsVideo(v);
-                            const isMembersOnly = isMembersOnlyVideo(v);
-                            const isSyntheticYt = (v.platform || '').toLowerCase() === 'youtube' && isSyntheticArchiveId(v.id);
-                            const isActiveVod = url.trim() === fullUrl.trim();
-                            const rowAccent = platformAccentColor(v.platform);
-                            const rowBorder = platformActiveBorder(v.platform);
-                            return (
-                              <div
-                                key={`${v.platform}-${v.id}-${i}`}
-                                role="button"
-                                tabIndex={isSyntheticYt ? -1 : 0}
-                                aria-disabled={isSyntheticYt || undefined}
-                                title={isSyntheticYt ? t('Live chat capture — no video') : undefined}
-                                data-vod-row="true"
-                                data-vod-platform={(v.platform || '').toLowerCase()}
-                                data-youtube-warm={isYoutubePlatformLabel(v.platform) && !isMembersOnly && !isClipItem && !isShortItem ? fullUrl : undefined}
-                                onClick={() => {
-                                  if (isSyntheticYt) return;
-                                  selectVod(fullUrl, {
-                                  platform: v.platform,
-                                  platformListIndex: v.platformListIndex,
-                                  isClip: isClipItem,
-                                }, {
-                                  durationSec: durSec ?? undefined,
-                                  title: v.title || undefined,
-                                  thumbnailUrl: v.thumbnail_url ?? undefined,
-                                  createdAt: v.created_at ?? null,
-                                  views: v.views ?? null,
-                                  channel: v.channel,
-                                  skipNetwork: true,
-                                })}}
-                                onMouseEnter={() => {
-                                  // The platform is the UI LABEL ('YouTube'), so this
-                                  // decision lives in one tested helper: comparing the
-                                  // label to the lowercase slug here made the YouTube
-                                  // branch dead and sent YouTube rows down the Twitch
-                                  // warm, which refuses a YouTube URL (2026-10-28).
-                                  const warmKind = channelRowWarmKind(v.platform, {
-                                    membersOnly: isMembersOnly,
-                                    clip: isClipItem,
-                                    short: isShortItem,
-                                  });
-                                  if (warmKind === 'youtube') {
-                                    warmYoutubePreview(fullUrl);
-                                    // longer-delay full-VOD mux on hover.
-                                    // Fires after ~1s of mouse rest so it only runs
-                                    // when the user is genuinely browsing rather than
-                                    // sweeping the list. Cache hit makes the next
-                                    // click ~instant from local MP4.
-                                    warmYoutubePreviewFull(fullUrl, 1000);
-                                  } else if (warmKind === 'vod') {
-                                    // Twitch/Kick had NO hover warm at all: the click
-                                    // paid the whole resolve before asking for a
-                                    // playlist (409-1 069 ms in POST /api/preview/session).
-                                    warmTwitchVodPreview(fullUrl);
-                                  }
-                                }}
-                                onMouseLeave={() => {
-                                  if (isYoutubePlatformLabel(v.platform) && !isMembersOnly) cancelWarmYoutubePreviewFull(fullUrl);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (isSyntheticYt) return;
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
-                                    selectVod(fullUrl, {
-                                      platform: v.platform,
-                                      platformListIndex: v.platformListIndex,
-                                      isClip: isClipItem,
-                                    }, {
-                                      durationSec: durSec ?? undefined,
-                                      title: v.title || undefined,
-                                      thumbnailUrl: v.thumbnail_url ?? undefined,
-                                      createdAt: v.created_at ?? null,
-                                      views: v.views ?? null,
-                                      channel: v.channel,
-                                      skipNetwork: true,
-                                    });
-                                  }
-                                }}
-                                data-frame-card={frameMode ? fullUrl : undefined}
-                                draggable={frameMode || undefined}
-                                onDragStart={frameMode ? (e: React.DragEvent) => {
-                                  e.dataTransfer.setData('text/plain', fullUrl);
-                                  e.dataTransfer.effectAllowed = 'move';
-                                } : undefined}
-                                className={`flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white ${isSyntheticYt ? 'cursor-not-allowed' : 'cursor-pointer group'} ${
-                                  isActiveVod ? `${rowBorder} bg-zinc-900` : 'border-zinc-800'
-                                }`}
-                              >
-                                <label
-                                  className="flex items-center self-stretch pl-2 -ml-2 pr-1 cursor-pointer"
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    if (isSyntheticYt) return;
-                                    toggleChannelVodSelection(fullUrl);
-                                  }}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedChannelVodUrls.has(fullUrl)}
-                                    readOnly
-                                    tabIndex={-1}
-                                    disabled={isSyntheticYt}
-                                    className="shrink-0 pointer-events-none"
-                                    style={vodCheckboxStyle(rowAccent)}
-                                  />
-                                </label>
-                                <span className="@max-xs:hidden shrink-0"><ChannelClipThumb video={v} /></span>
-                                <span className="@max-xs:hidden shrink-0"><ChannelListIndexBadge platform={v.platform} index={v.platformListIndex} /></span>
-                                <div className="flex-1 min-w-0 text-left text-[11px] font-mono text-zinc-300 group-hover:text-white">
-                                  <span className="truncate flex items-center gap-1">
-                                    <PlatformVodIcon platform={v.platform} />
-                                    <span className="truncate">
-                                      {v.title || t('Untitled')}
-                                      {v.channel_language ? (
-                                        <span
-                                          title={`Channel language: ${v.channel_language}`}
-                                          className="ml-1 shrink-0 border border-zinc-700 px-1 py-px text-[8px] font-bold uppercase tracking-wider text-zinc-400"
-                                        >
-                                          {v.channel_language}
-                                        </span>
-                                      ) : null}
-                                    </span>
-                                  </span>
-                                  {subline && (
-                                    <span className="text-[11px] text-zinc-300 block truncate font-medium">
-                                      {subline}
-                                    </span>
-                                  )}
-                                </div>
-                                {isMembersOnly ? (
-                                  <span
-                                    title={t('Members-only video — preview requires channel membership')}
-                                    className="shrink-0 border border-amber-900 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-amber-600 flex items-center gap-0.5 cursor-not-allowed"
-                                  >
-                                    <Eye size={10} />
-                                    Members
-                                  </span>
-                                ) : isSyntheticYt ? (
-                                  <span
-                                    title={t('Live chat capture — no video')}
-                                    className="shrink-0 border border-zinc-800 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-zinc-600 flex items-center gap-0.5 cursor-not-allowed"
-                                  >
-                                    <Eye size={10} />
-                                    Chat only
-                                  </span>
-                                ) : (
-                                <button
-                                  type="button"
-                                  title={isClipItem ? t('Preview clip') : t('Preview VOD')}
-                                  onMouseEnter={() => {
-                                    // Same decision as the row body - one helper, one
-                                    // spelling rule (the platform is the UI LABEL).
-                                    const warmKind = channelRowWarmKind(v.platform, { clip: isClipItem });
-                                    if (warmKind === 'youtube') {
-                                      warmYoutubePreview(fullUrl);
-                                      warmYoutubePreviewFull(fullUrl, 1000);
-                                    } else if (warmKind === 'vod') {
-                                      warmTwitchVodPreview(fullUrl);
-                                    }
-                                  }}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void openExplorePlayer(v);
-                                  }}
-                                  className="shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5"
-                                >
-                                  <Eye size={10} />
-                                  Preview
-                                </button>
-                                )}
-                                <button
-                                  type="button"
-                                  title={isSyntheticYt ? t('Live chat capture — no video') : t('Open in browser')}
-                                  disabled={isSyntheticYt}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    window.open(fullUrl, '_blank', 'noopener,noreferrer');
-                                  }}
-                                  className="text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600"
-                                >
-                                  <ExternalLink size={11} />
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                      )}
-                      {canExpandChannelList && (
-                        <button type="button" onClick={handleExpandChannelList}
-                          className="text-[10px] font-mono text-zinc-500 hover:text-white uppercase">
-                          +{CHANNEL_EXPAND_STEP} more
-                        </button>
-                      )}
-                    </div>
+                    <SelectedChannelPanel
+                      channel={ch}
+                      selectedChannel={selectedChannel}
+                      effectiveFlags={effectiveFlags}
+                      effectiveKickEnabled={effectiveKickEnabled}
+                      effectiveTwitchEnabled={effectiveTwitchEnabled}
+                      effectiveYoutubeEnabled={effectiveYoutubeEnabled}
+                      setKickEnabled={setKickEnabled}
+                      setTwitchEnabled={setTwitchEnabled}
+                      setYoutubeEnabled={setYoutubeEnabled}
+                      youtubePlatformOnly={youtubePlatformOnly}
+                      channelContentFilter={channelContentFilter}
+                      setChannelContentFilter={setChannelContentFilter}
+                      clipRangeDays={clipRangeDays}
+                      setClipRangeDays={setClipRangeDays}
+                      clipSort={clipSort}
+                      setClipSort={setClipSort}
+                      editingSlug={editingSlug}
+                      editingSlugValue={editingSlugValue}
+                      setEditingSlug={setEditingSlug}
+                      setEditingSlugValue={setEditingSlugValue}
+                      startEditPlatformSlug={startEditPlatformSlug}
+                      commitEditPlatformSlug={commitEditPlatformSlug}
+                      channelsLoading={channelsLoading}
+                      visibleChannelVideos={visibleChannelVideos}
+                      selectedChannelVodUrls={selectedChannelVodUrls}
+                      setSelectedChannelVodUrls={setSelectedChannelVodUrls}
+                      toggleChannelVodSelection={toggleChannelVodSelection}
+                      onBulkDownloadSelected={handleBulkDownloadChannelVods}
+                      bulkDownloadPlatform={bulkDownloadPlatform}
+                      bulkDownloadPlatforms={bulkDownloadPlatforms}
+                      canExpandChannelList={canExpandChannelList}
+                      onExpandChannelList={handleExpandChannelList}
+                      selectedChannelFirstLiveEntry={selectedChannelFirstLiveEntry}
+                      selectedChannelLiveEntries={selectedChannelLiveEntries}
+                      onOpenLive={openLivePreview}
+                      onPrefetchLive={prefetchLiveSession}
+                      onSelectVod={selectVod}
+                      onOpenExplore={openExplorePlayer}
+                      frameMode={frameMode}
+                      url={url}
+                    />
                   )}
                   </Fragment>
                   );

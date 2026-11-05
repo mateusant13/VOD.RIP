@@ -113,7 +113,7 @@ def resolve_cookiefile(platform: str = "youtube") -> Optional[str]:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
             except OSError:
-                pass
+                logger.debug("cookie_bridge: swallowed in a best-effort path", exc_info=True)
         _export_state[platform] = (count, time.monotonic())
         return str(path)
     except OSError as exc:

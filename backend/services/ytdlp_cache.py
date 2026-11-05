@@ -29,7 +29,7 @@ def _get_cache_dir() -> Path:
             target.mkdir(parents=True, exist_ok=True)
             return target
         except OSError:
-            pass
+            logger.debug("ytdlp_cache: swallowed in a best-effort path", exc_info=True)
     base = Path.home() / ".cache" / "KickDownloader"
     try:
         base.mkdir(parents=True, exist_ok=True)
@@ -70,7 +70,7 @@ def _prune_cache_dir(cache_dir: Path, max_bytes: int) -> None:
                 oldest.unlink()
             current_size -= oldest_size
         except OSError:
-            pass
+            logger.debug("ytdlp_cache: swallowed in a best-effort path", exc_info=True)
 
 def _dir_size(path: Path) -> int:
     total = 0
@@ -81,7 +81,7 @@ def _dir_size(path: Path) -> int:
                 try:
                     total += fpath.stat().st_size
                 except OSError:
-                    pass
+                    logger.debug("ytdlp_cache: swallowed in a best-effort path", exc_info=True)
     except OSError:
-        pass
+        logger.debug("ytdlp_cache: swallowed in a best-effort path", exc_info=True)
     return total

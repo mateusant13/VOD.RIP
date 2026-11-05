@@ -186,7 +186,7 @@ def _registry_reported_path(hive: int, subkey: str) -> Optional[Path]:
                 if isinstance(pv_value, str) and pv_value and pv_value not in _INVALID_VERSIONS:
                     pv = pv_value
             except OSError:
-                pass
+                logger.debug("webview2_setup: swallowed in a best-effort path", exc_info=True)
     except OSError:
         return None
     if not location:
@@ -343,7 +343,7 @@ def _show_setup_dialog() -> bool:
         root.attributes("-topmost", True)
     except Exception:
     # best-effort — root.attributes("-topmost", True)
-        pass
+        logger.debug("webview2_setup: swallowed in a best-effort path", exc_info=True)
 
     result = {"ok": False}
 
@@ -404,7 +404,7 @@ def _show_setup_dialog() -> bool:
         style.theme_use("clam")
     except Exception:
     # best-effort — style.theme_use("clam")
-        pass
+        logger.debug("webview2_setup: swallowed in a best-effort path", exc_info=True)
 
     ttk.Button(btn_row, text="Open Microsoft installer", command=on_download).pack(side="left", padx=(0, 8))
     ttk.Button(btn_row, text="Check again", command=on_retry).pack(side="left", padx=(0, 8))

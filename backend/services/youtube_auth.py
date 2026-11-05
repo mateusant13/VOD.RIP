@@ -66,7 +66,7 @@ def find_fresh_cookie_cache() -> Optional[str]:
                     best_mtime = path.stat().st_mtime
                     best_path = str(path)
             except OSError:
-                pass
+                logger.debug("youtube_auth: swallowed in a best-effort path", exc_info=True)
         if best_path:
             return best_path
     try:
@@ -121,15 +121,15 @@ def _prune_cookie_exports() -> None:
                 if cur is None or path.stat().st_mtime > (base / cur).stat().st_mtime:
                     newest[prefix] = path.name
             except OSError:
-                pass
+                logger.debug("youtube_auth: swallowed in a best-effort path", exc_info=True)
         for path in base.glob("youtube_cookies_*.txt"):
             if newest.get(path.stem[len("youtube_cookies_"):].split("_", 1)[0]) != path.name:
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:
-                    pass
+                    logger.debug("youtube_auth: swallowed in a best-effort path", exc_info=True)
     except OSError:
-        pass
+        logger.debug("youtube_auth: swallowed in a best-effort path", exc_info=True)
 
 
 def export_browser_cookies_to_cache(browser: str) -> Optional[str]:
@@ -212,7 +212,7 @@ def infer_default_browser() -> Optional[str]:
             if "edge" in pl or "msedge" in pl:
                 return "edge"
         except OSError:
-            pass
+            logger.debug("youtube_auth: swallowed in a best-effort path", exc_info=True)
     for name in ("chrome", "edge", "firefox", "brave", "chromium"):
         if _browser_likely_installed(name):
             return name

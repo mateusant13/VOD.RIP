@@ -731,7 +731,7 @@ def note_limit(platform: str, *, kind: Optional[str] = None, status: Optional[in
             min_interval_s=60.0,
         )
     except Exception:  # noqa: BLE001 — journal is best-effort
-        pass
+        logger.debug("rate_budget: swallowed in a best-effort path", exc_info=True)
     decision = Decision(
         platform=st.platform,
         source=src,
@@ -883,7 +883,7 @@ def _log_decision(decision: Decision) -> None:
         with _log_lock:
             _decisions.append(decision.as_dict())
     except Exception:  # noqa: BLE001 — logging must never break a request
-        pass
+        logger.debug("rate_budget: swallowed in a best-effort path", exc_info=True)
 
 
 def recent_decisions(limit: int = 20) -> List[Dict[str, Any]]:

@@ -137,7 +137,7 @@ def delete_partial_output(
         if leftover.is_file() and leftover.stat().st_size < 1024:
             leftover.unlink(missing_ok=True)
     except OSError:
-        pass
+        logger.debug("download_cleanup: swallowed in a best-effort path", exc_info=True)
 
 
 def remove_temp_dirs(paths: Optional[Iterable[str]] = None) -> int:
@@ -177,7 +177,7 @@ def remove_temp_dirs(paths: Optional[Iterable[str]] = None) -> int:
                 if not os.path.isdir(path):
                     removed += 1
             except OSError:
-                pass
+                logger.debug("download_cleanup: swallowed in a best-effort path", exc_info=True)
     return removed
 
 

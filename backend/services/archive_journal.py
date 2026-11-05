@@ -24,6 +24,7 @@ The live journal path is ``<appdata>/logs/journal.jsonl`` (the same root
 """
 from __future__ import annotations
 
+
 import json
 import logging
 import os
@@ -32,6 +33,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 _log = logging.getLogger(__name__)
 
@@ -101,10 +104,10 @@ def _rotate(path: Path) -> None:
         try:
             prev.unlink()
         except OSError:
-            pass
+            logger.debug("archive_journal: swallowed in a best-effort path", exc_info=True)
         path.replace(prev)
     except OSError:
-        pass
+        logger.debug("archive_journal: swallowed in a best-effort path", exc_info=True)
 
 
 def emit(

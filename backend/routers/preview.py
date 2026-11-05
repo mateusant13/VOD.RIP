@@ -572,7 +572,7 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
                     ),
                 )
             except Exception:
-                pass
+                logger.debug("preview: swallowed in a best-effort path", exc_info=True)
 
     tasks = [asyncio.create_task(_warm_one(u)) for u in urls]
     await asyncio.gather(*tasks, return_exceptions=True)
@@ -707,7 +707,7 @@ def _priority_transcribe_for_preview(session) -> None:
                 priority=_PREVIEW_TRANSCRIBE_PRIORITY,
             )
         except sqlite3.IntegrityError:
-            pass  # raced with another enqueue — the queued row already exists
+            logger.debug("preview: swallowed in a best-effort path", exc_info=True)  # raced with another enqueue — the queued row already exists
     elif latest["status"] == "queued":
         archive_db.execute(
             "UPDATE archive_jobs SET priority = ?, updated_at = ? "
@@ -739,7 +739,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         if "kick.com" in preview_url.lower() and extract_clip_id(preview_url):
             preview_url = canonical_kick_clip_url(preview_url)
     except ValueError:
-        pass
+        logger.debug("preview: swallowed in a best-effort path", exc_info=True)
     # Twitch clips are a DIFFERENT resource (clips.twitch.tv/<slug>), not a VOD
     # id: before this guard the URL drained into the Twitch VOD chain and
     # answered 500 "Preview failed - try again." after 8,034 ms (measured
@@ -759,7 +759,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
     except HTTPException:
         raise
     except Exception:
-        pass
+        logger.debug("preview: swallowed in a best-effort path", exc_info=True)
     # mark the URL the user is actively previewing in a context var so
     # stale warm jobs (channel-list scroll-over, hover) yield INFO_EXECUTOR
     # workers instead of stampeding the backend.
@@ -1261,7 +1261,7 @@ async def _preview_apply_prefer_height(session_id: str, prefer_height: Optional[
             lambda: set_session_prefer_height(session_id, prefer_height),
         )
     except ValueError:
-        pass
+        logger.debug("preview: swallowed in a best-effort path", exc_info=True)
 
 
 # A preview body is written in chunks for as long as the person watches. The
@@ -1301,7 +1301,7 @@ def _watching_stream(gen):
                     try:
                         await aclose()
                     except Exception:  # noqa: BLE001 - close must never raise
-                        pass
+                        logger.debug("preview: swallowed in a best-effort path", exc_info=True)
 
         return _aiter()
 
@@ -1320,7 +1320,7 @@ def _watching_stream(gen):
                 try:
                     close()
                 except Exception:  # noqa: BLE001 - close must never raise
-                    pass
+                    logger.debug("preview: swallowed in a best-effort path", exc_info=True)
 
     return _iter()
 

@@ -59,10 +59,21 @@ def test_the_same_handle_costs_one_extract(monkeypatch):
     assert len(calls) == 1
 
 
-def test_a_negative_is_never_memoised(monkeypatch):
-    # Polarity: a live that just went up must not wait out a window.
-    calls = _patch_uncached(monkeypatch, NOT_STARTED)
-    lc.youtube_live_info("@somechannel")
+def test_an_offline_channel_costs_one_extract_per_negative_window(monkeypatch):
+    """The measured waste: an offline handle re-paid the WHOLE chain per cycle.
+
+    2026-11-01, tmp/vodrip-devall-api.log: 481 x
+    `[youtube:tab] @handle: The channel is not currently live`, 55 of them for
+    one handle. The negative is now memoised with its own window.
+    """
+    calls = _patch_uncached(monkeypatch, {"reason": "Stream is not live"})
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(lc.time, "monotonic", lambda: clock["now"])
+    assert lc.youtube_live_info("@somechannel") == {"reason": "Stream is not live"}
+    assert lc.youtube_live_info("@somechannel") == {"reason": "Stream is not live"}
+    assert len(calls) == 1
+
+    clock["now"] += lc._YT_LIVE_NEGATIVE_TTL_SEC + 1.0
     lc.youtube_live_info("@somechannel")
     assert len(calls) == 2
 
@@ -74,11 +85,52 @@ def test_a_hard_failure_is_never_memoised(monkeypatch):
     assert len(calls) == 2
 
 
-def test_a_reason_payload_without_a_url_is_not_memoised(monkeypatch):
-    calls = _patch_uncached(monkeypatch, {"reason": "Stream is not live"})
+def test_a_transport_failure_is_not_memoised(monkeypatch):
+    """A network blip must not hide a channel for a negative window."""
+    calls = _patch_uncached(monkeypatch, {"reason": "Page fetch failed: timeout"})
     lc.youtube_live_info("@somechannel")
     lc.youtube_live_info("@somechannel")
     assert len(calls) == 2
+
+
+def test_a_scheduled_live_keeps_the_short_window(monkeypatch):
+    """`not_started` re-probes on the 60 s backoff rung, not on the 300 s one:
+    its probe is a single player request, so responsiveness stays cheap."""
+    calls = _patch_uncached(monkeypatch, NOT_STARTED)
+    lc.youtube_live_info("@somechannel")
+    lc.youtube_live_info("@somechannel")
+    assert len(calls) == 1, "the same not-started answer cost a second probe"
+    assert lc._YT_LIVE_UPCOMING_TTL_SEC < lc._YT_LIVE_NEGATIVE_TTL_SEC
+    assert lc._YT_LIVE_UPCOMING_TTL_SEC <= 60.0
+
+
+def test_note_started_clears_the_negative(monkeypatch):
+    """A live that comes up must not wait out the negative window."""
+    calls = _patch_uncached(monkeypatch, NOT_STARTED)
+    lc.youtube_live_info("@somechannel")
+    lc.youtube_live_info("@somechannel")
+    assert len(calls) == 1
+
+    lc._yt_live_note_started("abc")  # the extract just saw videoId "abc" as live
+    lc.youtube_live_info("@somechannel")
+    assert len(calls) == 2
+
+
+def test_clear_negative_live_memo_keeps_live_answers(monkeypatch):
+    calls = _patch_uncached(monkeypatch, LIVE)
+    lc.youtube_live_info("@livechannel")
+    calls.clear()
+    monkeypatch.setattr(
+        lc, "_youtube_live_info_uncached", lambda h: {"reason": "Stream is not live"}
+    )
+    lc.youtube_live_info("@offlinechannel")
+    assert lc.clear_negative_live_memo() == 1
+    # The live answer survived: no re-extract for it.
+    lc.youtube_live_info("@livechannel")
+    assert calls == []
+    # The negative is gone: the next poll re-extracts.
+    lc.youtube_live_info("@offlinechannel")
+    assert len(lc._yt_live_memo) == 2
 
 
 def test_the_window_expires(monkeypatch):
@@ -101,10 +153,13 @@ def test_the_memo_returns_a_copy(monkeypatch):
     assert b["url"] == LIVE["url"]
 
 
-def test_the_window_is_below_the_status_ttl(monkeypatch):
-    # routers/live.py refreshes a channel every 60 s; a memo at or above that
-    # would make every status cycle a memo hit and the badge would never update.
-    assert lc._YT_LIVE_MEMO_TTL_SEC < 60.0
+def test_the_live_window_straddles_the_status_ttl(monkeypatch):
+    # routers/live.py refreshes a channel every 60 s. The memo must be AT LEAST
+    # that (so the status trip is a memo hit instead of a second cold resolve)
+    # and not much more (a stream that ends keeps a stale-but-parseable answer
+    # for this long). Measured 2026-11-01: at 45 s < 60 s every status-TTL trip
+    # missed the memo and paid a 3 390 ms cold resolve.
+    assert 60.0 <= lc._YT_LIVE_MEMO_TTL_SEC <= 90.0
 
 
 def test_concurrent_callers_share_one_extract(monkeypatch):

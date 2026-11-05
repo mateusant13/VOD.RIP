@@ -200,7 +200,7 @@ def _atomic_write_text(path: Path, body: str) -> None:
         try:
             os.unlink(tmp)
         except OSError:
-            pass
+            logger.debug("download_sidecars: swallowed in a best-effort path", exc_info=True)
         raise
 
 

@@ -37,7 +37,7 @@ def _tmpdir(prefix: str, dir: Optional[str] = None) -> str:
             root.mkdir(parents=True, exist_ok=True)
             return tempfile.mkdtemp(prefix=prefix, dir=str(root))
     except Exception:
-        pass
+        logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
     try:
         return tempfile.mkdtemp(prefix=prefix, dir=dir)
     except Exception:
@@ -354,7 +354,7 @@ def _youtube_manual_auth_configured() -> bool:
         if (getattr(s, "youtube_tokens_file", "") or "").strip():
             return True
     except Exception:
-        pass
+        logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
     return False
 
 
@@ -2052,7 +2052,7 @@ def _note_segment_call(platform: str, source: str, *, limited: bool = False) -> 
 
         note_hot_call(platform, source, limited=limited, kind="hls_segment")
     except Exception:  # noqa: BLE001 — observability must never break a download
-        pass
+        logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
 
 
 def _segment_platform(url: str) -> str:
@@ -2337,7 +2337,7 @@ def _feed_path_to_stdin(
     try:
         os.remove(path)
     except OSError:
-        pass
+        logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
 
 def _progressive_hls_copy_to_mp4(
     segments: list[dict],
@@ -2544,18 +2544,18 @@ def _progressive_hls_copy_to_mp4(
                 try:
                     proc.stdin.close()
                 except (BrokenPipeError, OSError):
-                    pass
+                    logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
             except BrokenPipeError:
                 try:
                     proc.stdin.close()
                 except OSError:
-                    pass
+                    logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
             # segment cleanup I/O errors only
             except (OSError, AttributeError) as exc:
                 try:
                     proc.stdin.close()
                 except OSError:
-                    pass
+                    logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
                 if _is_broken_pipe_error(exc):
                     pipe_eof_exc = exc
                 else:
@@ -2609,7 +2609,7 @@ def _progressive_hls_copy_to_mp4(
         try:
             os.remove(tmp_mp4)
         except OSError:
-            pass
+            logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
         if progress_hook:
             progress_hook(
                 {
@@ -2854,7 +2854,7 @@ def download_hls_media_clip(
         # survival guarantee for register_pp_state callback ÔÇö arbitrary callback
         except Exception:
             # best-effort ÔÇö register_temp_dir(tmpdir)
-            pass
+            logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
     try:
         first_path: Optional[str] = None
         init_path: Optional[str] = None
@@ -3120,14 +3120,14 @@ def _clen_dur_from_googlevideo_url(url: str) -> tuple[Optional[int], Optional[fl
                 try:
                     clen = int(cm.group(1))
                 except ValueError:
-                    pass
+                    logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
         if not dur:
             dm = re.search(r"dur=([\d.]+)", blob, re.I)
             if dm:
                 try:
                     dur = float(dm.group(1))
                 except ValueError:
-                    pass
+                    logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
     return clen, dur
 
 
@@ -3146,14 +3146,14 @@ def _resolve_googlevideo_clen(
             try:
                 return int(fs)
             except (TypeError, ValueError):
-                pass
+                logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
         tbr = fmt.get("tbr")
         dur = fmt.get("duration") or vod_duration
         if tbr and dur:
             try:
                 return int(float(tbr) * 1000.0 / 8.0 * float(dur))
             except (TypeError, ValueError):
-                pass
+                logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
     return None
 
 
@@ -3174,7 +3174,7 @@ def _resolve_googlevideo_dur(
                 if v > 0:
                     return v
             except (TypeError, ValueError):
-                pass
+                logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
     if vod_duration and vod_duration > 0:
         return float(vod_duration)
     return None
@@ -3350,7 +3350,7 @@ def _fetch_googlevideo_range_try(
             _lo, hi = span.split("-", 1)
             expected = int(hi) - int(_lo) + 1
     except (TypeError, ValueError):
-        pass
+        logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
     written = 0
     with open(dest, "wb") as out:
         for chunk in resp.iter_content(256 * 1024):
@@ -3519,7 +3519,7 @@ def _fetch_googlevideo_range(
                 try:
                     os.remove(dest)
                 except OSError:
-                    pass
+                    logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
 
     with open(dest, "wb") as out:
         pos = b0
@@ -3668,7 +3668,7 @@ def _trim_fragmented_tail(path: str) -> None:
                 o += box_size
                 last_end = o
     except OSError:
-        pass
+        logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
 
 
 def _fetch_googlevideo_window_local(
@@ -4081,7 +4081,7 @@ def _split_fmp4_window_fragments(
         try:
             os.remove(frag_path)
         except OSError:
-            pass
+            logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
     boxes = []
     i = 0
     n = len(data)
@@ -4273,7 +4273,7 @@ def _mux_dash_window_to_hls(
                     if os.path.isfile(_partial):
                         os.remove(_partial)
                 except OSError:
-                    pass
+                    logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
             err = str(exc).lower()
             if isinstance(exc, StaleGooglevideoUrl) and not isinstance(
                 exc, GooglevideoTruncatedBody

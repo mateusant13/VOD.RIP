@@ -122,7 +122,7 @@ def _echo_clip_event(src: str, event: str, data: Dict[str, Any]) -> None:
     try:
         print(line, flush=True)
     except Exception:
-        pass
+        logger.debug("twitch_clips: swallowed in a best-effort path", exc_info=True)
     logger.info("%s", line)
 
 

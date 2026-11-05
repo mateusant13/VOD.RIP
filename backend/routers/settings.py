@@ -455,7 +455,7 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
             from services.app_lifecycle import _WINDOW_POLICY
             _WINDOW_POLICY.update(merged)
         except (ImportError, AttributeError):
-            pass
+            logger.debug("settings: swallowed in a best-effort path", exc_info=True)
     if update.caption_low_latency is not None:
         current.caption_low_latency = bool(update.caption_low_latency)
     if update.features is not None:

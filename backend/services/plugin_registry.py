@@ -29,9 +29,14 @@ concurrent whole-object writers (same guarantee "features" has).
 """
 from __future__ import annotations
 
+
+import logging
+
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+
+logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class PluginDef:
@@ -308,7 +313,7 @@ def _stored_features() -> Dict[str, bool]:
         if isinstance(stored, dict):
             return {str(k): bool(v) for k, v in stored.items()}
     except Exception:
-        pass
+        logger.debug("plugin_registry: swallowed in a best-effort path", exc_info=True)
     return {}
 
 
@@ -329,7 +334,7 @@ def _stored_plugins() -> Dict[str, bool]:
         if isinstance(stored, dict):
             return {str(k): bool(v) for k, v in stored.items()}
     except Exception:
-        pass
+        logger.debug("plugin_registry: swallowed in a best-effort path", exc_info=True)
     return {}
 
 

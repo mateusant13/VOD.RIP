@@ -98,7 +98,7 @@ class TwitchIRCSink(ChatSink):
             try:
                 self._sock.close()
             except OSError:
-                pass
+                logger.debug("twitch_irc: swallowed in a best-effort path", exc_info=True)
 
     def _run(self) -> None:
         backoff = RECONNECT_BASE_SEC
@@ -142,7 +142,7 @@ class TwitchIRCSink(ChatSink):
             try:
                 sock.close()
             except OSError:
-                pass
+                logger.debug("twitch_irc: swallowed in a best-effort path", exc_info=True)
 
     def _handle_line(self, line: str) -> None:
         if is_ping(line):
@@ -150,7 +150,7 @@ class TwitchIRCSink(ChatSink):
                 try:
                     self._send(self._sock, "PONG " + line[5:])
                 except OSError:
-                    pass
+                    logger.debug("twitch_irc: swallowed in a best-effort path", exc_info=True)
             return
         if " PRIVMSG " not in line:
             return

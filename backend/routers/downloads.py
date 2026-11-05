@@ -182,7 +182,7 @@ def _validate_download_url(url: str) -> str:
     except HTTPException:
         raise
     except Exception:
-        pass
+        logger.debug("downloads: swallowed in a best-effort path", exc_info=True)
     raise HTTPException(status_code=400, detail="Unsupported URL — only Kick, Twitch, and YouTube URLs are accepted")
 
 

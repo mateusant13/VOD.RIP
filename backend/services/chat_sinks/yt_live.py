@@ -435,7 +435,7 @@ class YTLiveSink(ChatSink):
                             str(exc), surface="chat", origin="auto"
                         )
                 except Exception:  # noqa: BLE001 - instrumentation must never break the sink
-                    pass
+                    logger.debug("yt_live: swallowed in a best-effort path", exc_info=True)
                 return
             if not info or not info.get("is_live"):
                 self.disconnect_reason = "stream not live at connect"

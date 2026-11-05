@@ -21,10 +21,24 @@ class _Resp:
     content = b'"videoId": "ZvW6Id7tmHs"'
 
 
+class _FakeHttp:
+    """The module's page fetch goes through `_LIVE_HTTP.get` (a Session), not
+    `requests.get`. Patching the module function left the real network in the
+    test: measured 2026-11-01, `youtube_live_info("@somechannel")` returned a
+    REAL videoId scraped from youtube.com (PsnBmeNoB4g) instead of the fixture,
+    which is why the memo handed back an id no `note_started` could match."""
+
+    def get(self, *a, **k):
+        return _Resp()
+
+
 @pytest.fixture(autouse=True)
-def _clean():
+def _clean(monkeypatch):
+    monkeypatch.setattr(live_capture, "_LIVE_HTTP", _FakeHttp())
+    live_capture.clear_youtube_live_memo()
     live_upcoming_backoff.reset()
     yield
+    live_capture.clear_youtube_live_memo()
     live_upcoming_backoff.reset()
 
 
@@ -47,7 +61,6 @@ def test_a_not_started_live_costs_exactly_one_egress(monkeypatch) -> None:
                 "ERROR: [youtube] ZvW6Id7tmHs: Este evento ao vivo começará em breve."
             )
 
-    monkeypatch.setattr("services.live_capture.requests.get", lambda *a, **k: _Resp())
     monkeypatch.setattr("yt_dlp.YoutubeDL", _YDL)
     # Innertube is the first leg; make it report "not a live stream" so the
     # yt-dlp fallback (the leg that produces the phrase) is the one exercised.
@@ -77,11 +90,12 @@ def test_a_not_started_live_costs_exactly_one_egress(monkeypatch) -> None:
 
 
 def test_a_live_that_starts_is_polled_again_immediately(monkeypatch) -> None:
-    """The polarity: a backoff must not strand a live that goes up.
+    """The polarity: a cached negative must not strand a live that goes up.
 
-    If the stream is live, the very next badge poll must do real work — a
-    backoff that kept suppressing the probe would hide a broadcast that
-    finally started, which is a worse defect than the one being fixed.
+    Two ways out of the negative answer are pinned here, because both are used
+    in production: the extractor seeing the id live (`_yt_live_note_started`,
+    called from the chain itself) and the window expiring. Whichever comes
+    first, the very next badge poll must do real work.
     """
     built: list[int] = []
 
@@ -96,7 +110,7 @@ def test_a_live_that_starts_is_polled_again_immediately(monkeypatch) -> None:
             return False
 
         def extract_info(self, url, download=False):
-            if len(built) == 1:
+            if len(built) == 1:  # only the FIRST construction refuses
                 raise RuntimeError(
                     "ERROR: [youtube] ZvW6Id7tmHs: Este evento ao vivo começará "
                     "em breve."
@@ -109,23 +123,61 @@ def test_a_live_that_starts_is_polled_again_immediately(monkeypatch) -> None:
                 ],
             }
 
-    monkeypatch.setattr("services.live_capture.requests.get", lambda *a, **k: _Resp())
     monkeypatch.setattr("yt_dlp.YoutubeDL", _YDL)
     monkeypatch.setattr(
         "services.youtube_innertube.innertube_extract_info", lambda *a, **k: None
     )
+    live_capture.clear_youtube_live_memo()
 
     first = live_capture.youtube_live_info("@somechannel")
     assert first is not None and first.get("not_started") is True
     assert len(built) == 1
 
-    # Simulate the live having started: clear the backoff the way a successful
-    # live extract would, then poll again.
-    live_upcoming_backoff.note_started("ZvW6Id7tmHs")
+    # Inside the window: answered from the memo, no egress at all.
+    again = live_capture.youtube_live_info("@somechannel")
+    assert again is not None and again.get("not_started") is True
+    assert len(built) == 1
+
+    # The live goes up: the chain sees the id live and clears the negative.
+    live_capture._yt_live_note_started("ZvW6Id7tmHs")
     second = live_capture.youtube_live_info("@somechannel")
 
     assert len(built) == 2, (
-        "a live that started was not polled again; the backoff stranded it"
+        "a live that started was not polled again; the negative window stranded it"
     )
     assert second is not None and second.get("url"), f"expected a stream url: {second!r}"
     assert second.get("is_live") is not False
+
+
+def test_a_negative_expires_on_its_own_window(monkeypatch) -> None:
+    """The other exit: no note_started ever arrives, the window ends, probe."""
+    built: list[int] = []
+
+    class _YDL:
+        def __init__(self, opts):
+            built.append(1)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            raise RuntimeError(
+                "ERROR: [youtube] ZvW6Id7tmHs: Este evento ao vivo começará em breve."
+            )
+
+    monkeypatch.setattr("yt_dlp.YoutubeDL", _YDL)
+    monkeypatch.setattr(
+        "services.youtube_innertube.innertube_extract_info", lambda *a, **k: None
+    )
+    live_capture.clear_youtube_live_memo()
+
+    clock = {"now": 5_000.0}
+    monkeypatch.setattr(live_capture.time, "monotonic", lambda: clock["now"])
+    live_capture.youtube_live_info("@somechannel")
+    assert len(built) == 1
+    clock["now"] += live_capture._YT_LIVE_UPCOMING_TTL_SEC + 1.0
+    live_capture.youtube_live_info("@somechannel")
+    assert len(built) == 2

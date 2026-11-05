@@ -78,6 +78,9 @@ class _Recorder:
     def info(self, msg: str, *args: object) -> None:
         self.records.append(("info", msg % args if args else msg))
 
+    def debug(self, msg: str, *args: object) -> None:
+        self.records.append(("debug", msg % args if args else msg))
+
     def exception(self, msg: str, *args: object) -> None:
         self.records.append(("exception", msg % args if args else msg))
 
@@ -136,7 +139,12 @@ def test_red_job_survives_without_the_guard():
 
 
 def test_green_guard_kills_the_job_within_5s():
-    """GREEN: the same kind of job is dead inside 5 s, with ONE metric line."""
+    """GREEN: the same kind of job is dead inside 5 s, with ONE metric line.
+
+    Driven by the free-VRAM floor: it is the machine-evidenced metric the guard
+    still acts on. A stutter reading alone never kills a job any more (see
+    `test_a_stutter_reading_never_stops_the_worker`).
+    """
     rec = _Recorder()
     proc = _spawn_sleeper()
     died = threading.Event()
@@ -152,8 +160,8 @@ def test_green_guard_kills_the_job_within_5s():
         clear_seconds=60.0,
         interval_s=0.05,
         breach_samples=2,
-        sampler=_FakeSampler(500.0),  # a 500 ms stall: 30 dropped frames at 60 fps
-        sample_fn=lambda s: PressureReading(stutter_ms=s.peek(), free_vram_mb=8000.0),
+        sampler=_FakeSampler(500.0),  # our own GIL noise, must be ignored
+        sample_fn=lambda s: PressureReading(stutter_ms=s.peek(), free_vram_mb=400.0),
         log=rec,
     )
     started = time.monotonic()
@@ -168,9 +176,10 @@ def test_green_guard_kills_the_job_within_5s():
         # Exactly ONE line names the metric that fired.
         metric_lines = rec.metric_lines()
         assert len(metric_lines) == 1, metric_lines
-        assert "stutter_ms" in metric_lines[0]
-        assert "500" in metric_lines[0]
-        assert "120" in metric_lines[0]
+        assert "free_vram_mb" in metric_lines[0]
+        assert "400" in metric_lines[0]
+        assert "900" in metric_lines[0]
+        assert "stutter_ms" not in metric_lines[0]
 
         # And it does not resume on its own.
         assert guard.blocked is True
@@ -184,25 +193,75 @@ def test_green_guard_kills_the_job_within_5s():
 # ── the state machine the two halves rest on ─────────────────────────────────
 
 
-def test_one_bad_sample_is_not_a_stutter():
-    """One GC pause must never kill a job."""
+def test_a_stutter_reading_never_stops_the_worker():
+    """The regression this file exists for now.
+
+    Measured on the live backend 2026-11-01: 9 x "stopped by system pressure"
+    while it was working, every one of them a GIL-starved process reporting its
+    own scheduling delay. A stutter reading is alerted (counted), nothing else.
+    """
     rec = _Recorder()
     fired: list[tuple[str, float]] = []
     guard = _guard(rec, breach_samples=2)
     guard._on_breach = lambda m, v: fired.append((m, v))
 
     guard.step(PressureReading(stutter_ms=900.0, free_vram_mb=8000.0))
+    guard.step(PressureReading(stutter_ms=900.0, free_vram_mb=8000.0))
+    guard.step(PressureReading(stutter_ms=900.0, free_vram_mb=8000.0))
     assert fired == []
     assert guard.blocked is False
     assert rec.metric_lines() == []
-
-    guard.step(PressureReading(stutter_ms=900.0, free_vram_mb=8000.0))
-    assert len(fired) == 1
-    assert guard.blocked is True
-    assert len(rec.metric_lines()) == 1
+    assert guard.stutter_alerts == 3
 
 
-def test_free_vram_floor_is_a_second_independent_metric():
+def test_a_probe_filled_by_our_own_interpreter_is_not_a_machine_stall():
+    """`timeBeginPeriod` gone, 100 Hz gone: what is left must be attributable.
+
+    own_load >= 0.5 of a core inside the window means our own threads were
+    running Python while the probe waited, so the delay it measured includes the
+    GIL round trip and says nothing about the machine.
+    """
+    from services.system_pressure import attribute_probe
+
+    # 250 ms sleep, 2.6 s span, 0.9 s of OUR cpu -> ours, discarded.
+    assert attribute_probe(2.6, 0.9, 0.25) is None
+    # Same span, interpreter idle (0.03 core) -> attributable, 2350 ms over.
+    assert attribute_probe(2.6, 0.03, 0.25) == pytest.approx(2350.0)
+    # No overshoot at all -> nothing to report either way.
+    assert attribute_probe(0.2, 0.02, 0.25) is None
+
+
+def test_the_sampler_discards_a_window_our_own_threads_filled():
+    """Real threads, real GIL: the sampler must report stutter we can trust only
+    when our own CPU does not explain it, and must COUNT the ones it dropped."""
+    from services.system_pressure import StutterSampler
+
+    stop = threading.Event()
+
+    def burn() -> None:
+        x = 0
+        while not stop.is_set():
+            x = (x * 2654435761 + 1) & 0xFFFFFFFF
+
+    burners = [threading.Thread(target=burn, daemon=True) for _ in range(8)]
+    for t in burners:
+        t.start()
+    sampler = StutterSampler()
+    try:
+        sampler.start()
+        time.sleep(6.0)
+        sampler.stop()
+    finally:
+        stop.set()
+        for t in burners:
+            t.join(timeout=2.0)
+
+    # Either the probe windows were ours (discarded) or the box was quiet enough
+    # that nothing overshot — in NEITHER case may our own burn be a breach.
+    assert sampler.gil_bound_samples > 0, "the filter never saw our own burn"
+
+
+def test_free_vram_floor_is_the_machine_evidenced_metric():
     """Low VRAM fires even on a perfectly smooth machine."""
     rec = _Recorder()
     fired: list[tuple[str, float]] = []
@@ -230,7 +289,7 @@ def test_no_resume_until_clear_for_m_seconds():
     rec = _Recorder()
     guard = _guard(rec, breach_samples=1, clear_seconds=0.4)
 
-    guard.step(PressureReading(stutter_ms=500.0, free_vram_mb=8000.0))
+    guard.step(PressureReading(stutter_ms=1.0, free_vram_mb=400.0))
     assert guard.blocked is True
 
     good = PressureReading(stutter_ms=1.0, free_vram_mb=8000.0)
@@ -249,18 +308,18 @@ def test_no_resume_until_clear_for_m_seconds():
     assert any("may resume" in m for _, m in rec.records)
 
 
-def test_a_new_stall_restarts_the_clear_clock():
+def test_a_new_squeeze_restarts_the_clear_clock():
     rec = _Recorder()
     guard = _guard(rec, breach_samples=1, clear_seconds=0.4)
-    guard.step(PressureReading(stutter_ms=500.0, free_vram_mb=8000.0))
+    guard.step(PressureReading(stutter_ms=1.0, free_vram_mb=400.0))
 
     good = PressureReading(stutter_ms=1.0, free_vram_mb=8000.0)
     guard.step(good)
     time.sleep(0.25)
-    guard.step(PressureReading(stutter_ms=700.0, free_vram_mb=8000.0))  # new stall
+    guard.step(PressureReading(stutter_ms=1.0, free_vram_mb=300.0))  # newer squeeze
     time.sleep(0.25)
     guard.step(good)
-    assert guard.blocked is True, "an intervening stall was ignored by the clear clock"
+    assert guard.blocked is True, "an intervening squeeze was ignored by the clear clock"
 
 
 # ── the production seams, exercised for real ─────────────────────────────────
@@ -272,7 +331,7 @@ def test_supervisor_holds_the_respawn_until_clear():
 
     rec = _Recorder()
     guard = _guard(rec, breach_samples=1, clear_seconds=0.3)
-    guard.step(PressureReading(stutter_ms=500.0, free_vram_mb=8000.0))
+    guard.step(PressureReading(stutter_ms=1.0, free_vram_mb=400.0))
     assert guard.blocked is True
 
     logf = _LogStub()

@@ -236,7 +236,7 @@ def _write_batch(batch: "list[dict]") -> None:
             _rotate_error_file()
             _ERROR_FILE_LINES = _ERROR_RING_MAX
         except OSError:
-            pass
+            logger.debug("error_log: swallowed in a best-effort path", exc_info=True)
 
 
 def _writer_loop() -> None:
@@ -335,7 +335,7 @@ def record_error(kind: str, message: str) -> None:
                 try:
                     _PENDING.pop(next(iter(_PENDING)))
                 except (StopIteration, KeyError):
-                    pass
+                    logger.debug("error_log: swallowed in a best-effort path", exc_info=True)
                 _PENDING[key] = {
                     "ts": ts,
                     "first_ts": ts,
@@ -347,7 +347,7 @@ def record_error(kind: str, message: str) -> None:
                 _DROPPED += 1
     except Exception:
         # The logging path must never itself raise into the request.
-        pass
+        logger.debug("error_log: swallowed in a best-effort path", exc_info=True)
     finally:
         ms = (time.perf_counter() - t0) * 1000.0
         with _STATS_LOCK:
@@ -443,7 +443,7 @@ def get_error_ring(limit: int = 50) -> list[dict]:
         if rows:
             return rows[-cap:]
     except OSError:
-        pass
+        logger.debug("error_log: swallowed in a best-effort path", exc_info=True)
     return []
 
 
@@ -477,7 +477,7 @@ class _ErrorFileHandler(logging.Handler):
                 message = f"{message}: {record.exc_info[1]}"
             record_error(record.levelname.lower(), message)
         except Exception:
-            pass
+            logger.debug("error_log: swallowed in a best-effort path", exc_info=True)
 
 
 _INSTALLED = False

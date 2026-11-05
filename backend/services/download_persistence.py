@@ -127,7 +127,7 @@ class DownloadPersistence:
                             os.unlink(tmp_path)
                         # cleanup survival — os.unlink
                         except OSError:
-                            pass
+                            logger.debug("download_persistence: swallowed in a best-effort path", exc_info=True)
                     raise
             # I/O + serialization errors only
             except (OSError, TypeError, ValueError):
@@ -215,7 +215,7 @@ class DownloadPersistence:
                             os.unlink(tmp_path)
                         # cleanup survival — os.unlink
                         except OSError:
-                            pass
+                            logger.debug("download_persistence: swallowed in a best-effort path", exc_info=True)
                     raise
             # I/O + serialization errors only
             except (OSError, TypeError, ValueError):

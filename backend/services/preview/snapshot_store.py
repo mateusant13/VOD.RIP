@@ -258,7 +258,7 @@ def prune(keep_vids: set[str], ttl_sec: float) -> int:
                 path.unlink()
                 removed += 1
             except OSError:
-                pass
+                logger.debug("snapshot_store: swallowed in a best-effort path", exc_info=True)
     # A crashed save leaves `<name>.json.tmp` next to the shell: os.replace is
     # atomic, so a .tmp that survived its write is abandoned by definition. The
     # glob above is `*.json`, which never matched them — measured leftover shape
@@ -271,7 +271,7 @@ def prune(keep_vids: set[str], ttl_sec: float) -> int:
                     path.unlink()
                     removed += 1
             except OSError:
-                pass
+                logger.debug("snapshot_store: swallowed in a best-effort path", exc_info=True)
     except Exception:  # noqa: BLE001
-        pass
+        logger.debug("snapshot_store: swallowed in a best-effort path", exc_info=True)
     return removed

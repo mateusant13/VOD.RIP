@@ -339,7 +339,7 @@ def _clear_reload_directive() -> None:
         with _RELOAD_DIRECTIVE_LOCK:
             _reload_directive_path().unlink(missing_ok=True)
     except OSError:
-        pass
+        logger.debug("cookie_bridge: swallowed in a best-effort path", exc_info=True)
 
 
 # Signpost the user drops alongside the extension folder in the parent dir —
@@ -410,7 +410,7 @@ def _materialize_ext_src() -> Path:
                     if target.read_bytes() == payload:
                         continue
                 except OSError:
-                    pass
+                    logger.debug("cookie_bridge: swallowed in a best-effort path", exc_info=True)
                 tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
                 tmp.write_bytes(payload)
                 os.replace(tmp, target)
@@ -463,7 +463,7 @@ def _write_atomic(path: Path, data: bytes) -> None:
         if path.read_bytes() == data:
             return
     except OSError:
-        pass
+        logger.debug("cookie_bridge: swallowed in a best-effort path", exc_info=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_bytes(data)
     os.replace(tmp, path)
@@ -1135,7 +1135,7 @@ async def session_cookies_auto_install(body: Optional[dict] = None):
                 _mark_auto_install_done()
                 return {"ok": True, "installed": True, "alreadyInstalled": True, "state": "done"}
     except Exception:
-        pass
+        logger.debug("cookie_bridge: swallowed in a best-effort path", exc_info=True)
     with _AUTO_INSTALL_LOCK:
         if _AUTO_INSTALL_STATE["state"] == "running":
             return {"ok": True, "started": False, "alreadyRunning": True, "state": "running"}

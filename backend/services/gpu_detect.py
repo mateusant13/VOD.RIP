@@ -139,7 +139,7 @@ def _encoder_usable(encoder: str, ffmpeg_bin: str) -> bool:
             os.unlink(tmp_path)
         except Exception:
         # best-effort — I/O errors only
-            pass
+            logger.debug("gpu_detect: swallowed in a best-effort path", exc_info=True)
 
 
 def recommend_encoder(
@@ -313,7 +313,7 @@ def get_gpu_memory_usage() -> dict:
                 if pid not in my_pids and mem_mib > 0:
                     result["other_process_mb"] += mem_mib
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
+        logger.debug("gpu_detect: swallowed in a best-effort path", exc_info=True)
     return result
 
 

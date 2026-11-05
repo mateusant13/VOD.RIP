@@ -181,7 +181,7 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
                 entry.unlink()
                 removed += 1
             except OSError:
-                pass
+                logger.debug("disk_hygiene: swallowed in a best-effort path", exc_info=True)
     stats["cookie_selfcheck"] = removed
 
     # 4) settings_*.tmp left by an interrupted atomic settings write.
@@ -194,7 +194,7 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
                     entry.unlink()
                     removed += 1
                 except OSError:
-                    pass
+                    logger.debug("disk_hygiene: swallowed in a best-effort path", exc_info=True)
     stats["settings_tmp"] = removed
 
     return stats

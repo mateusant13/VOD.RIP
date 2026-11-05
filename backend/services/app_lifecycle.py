@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+
 import logging
 import os
 import sys
 import threading
 import time
 from typing import Any, Callable, Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 _logger = logging.getLogger(__name__)
 
@@ -40,7 +43,7 @@ def _sync_window_policy_from_settings() -> None:
         if saved:
             _WINDOW_POLICY.update(saved)
     except (ImportError, AttributeError, Exception):
-        pass
+        logger.debug("app_lifecycle: swallowed in a best-effort path", exc_info=True)
 
 
 def is_window_active() -> bool:
@@ -96,7 +99,7 @@ def get_window_policy() -> str:
         if user32.IsIconic(hwnd):
             return _WINDOW_POLICY["when_minimized"]
     except OSError:
-        pass
+        logger.debug("app_lifecycle: swallowed in a best-effort path", exc_info=True)
     return "normal"
 
 
@@ -211,7 +214,7 @@ def _raise_window_foreground(window: Any) -> None:
         try:
             user32.AllowSetForegroundWindow(ASFW_ANY)
         except OSError:
-            pass
+            logger.debug("app_lifecycle: swallowed in a best-effort path", exc_info=True)
 
         hwnd = 0
         native = getattr(window, "native", None)

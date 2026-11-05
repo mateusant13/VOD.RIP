@@ -105,7 +105,7 @@ def default_threads() -> int:
             if int(raw) > 0:
                 return int(raw)
         except ValueError:
-            pass
+            logger.debug("parakeet_onnx: swallowed in a best-effort path", exc_info=True)
     if os.name != "nt":
         return max(1, min(os.cpu_count() or 1, 8))
     try:

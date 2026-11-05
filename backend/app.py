@@ -57,6 +57,7 @@ from routers import (
 
 logger = logging.getLogger(__name__)
 
+
 # At-most-once-per-boot guard for the startup chat dedupe (see lifespan).
 _chat_dedupe_done = False
 # Defer the chat dedupe past the startup click burst: a pass over the live
@@ -895,7 +896,7 @@ async def _app_lifespan(_app: FastAPI):
                     prefer_height=360,
                 )
             except Exception:
-                pass
+                logger.debug("app: swallowed in a best-effort path", exc_info=True)
 
     _lifespan_ready = threading.Event()
     _warm_shutdown = threading.Event()

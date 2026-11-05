@@ -70,7 +70,7 @@ class TrayService:
                     return path
         except Exception:
         # best-effort — return path
-            pass
+            logger.debug("tray_service: swallowed in a best-effort path", exc_info=True)
         return str(Path.home() / "Downloads")
 
     def _get_icon_image(self):

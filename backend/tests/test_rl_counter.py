@@ -674,7 +674,7 @@ def test_counter_module_is_a_stdlib_leaf():
     assert not (imported & {"services"}), (
         "rl_counter must not import services.* at module scope: %r" % (imported,)
     )
-    assert imported <= {"__future__", "threading", "time", "typing"}, imported
+    assert imported <= {"__future__", "logging", "threading", "time", "typing"}, imported
 
 
 def test_reset_and_clock_injection_are_test_only():

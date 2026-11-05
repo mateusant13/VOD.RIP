@@ -9,6 +9,9 @@ blocking scandir/rmtree work runs in FastAPI's threadpool.
 
 from __future__ import annotations
 
+
+import logging
+
 import os
 import shutil
 import tempfile
@@ -28,6 +31,8 @@ from services.disk_hygiene import (
     whisper_cache_dir,
 )
 from services.settings import _get_appdata_dir
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["disk"])
 
@@ -119,7 +124,7 @@ def _dir_size(root: Path) -> int:
                 except OSError:
                     continue
     except OSError:
-        pass
+        logger.debug("disk: swallowed in a best-effort path", exc_info=True)
     return total
 
 
@@ -130,7 +135,7 @@ def _path_size(path: Path) -> int:
         if path.is_dir():
             return _dir_size(path)
     except OSError:
-        pass
+        logger.debug("disk: swallowed in a best-effort path", exc_info=True)
     return 0
 
 
@@ -148,7 +153,7 @@ def _delete_entry(path: Path) -> int:
             path.unlink()
             return size
     except OSError:
-        pass
+        logger.debug("disk: swallowed in a best-effort path", exc_info=True)
     return 0
 
 

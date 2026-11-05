@@ -314,7 +314,7 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
                             "youtube", vid, original_title or None, meta["language"],
                         )
                     except Exception:
-                        pass
+                        logger.debug("ytdlp_download: swallowed in a best-effort path", exc_info=True)
             if original_title:
                 info["title"] = original_title
         except Exception as exc:
@@ -337,7 +337,7 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
                 str(created_at), "%Y%m%d",
             ).replace(tzinfo=timezone.utc).isoformat()
         except ValueError:
-            pass
+            logger.debug("ytdlp_download: swallowed in a best-effort path", exc_info=True)
 
     from services.size_estimate import enrich_info_dict
 
@@ -395,7 +395,7 @@ def kill_pp_state_procs(pp_state: Optional[dict]) -> None:
                 proc.kill()
                 proc.wait(timeout=5)
         except (OSError, subprocess.TimeoutExpired):
-            pass
+            logger.debug("ytdlp_download: swallowed in a best-effort path", exc_info=True)
     pp_state["active_procs"] = []
 
 _ORIGINAL_REAL_RUN_FFMPEG = FFmpegPostProcessor.real_run_ffmpeg
@@ -509,7 +509,7 @@ def _run_tracked_stock_ffmpeg(
                 proc.kill()
                 proc.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
-                pass
+                logger.debug("ytdlp_download: swallowed in a best-effort path", exc_info=True)
 
     _track_ffmpeg_proc(proc)
     state.setdefault("active_procs", []).append(proc)
@@ -529,7 +529,7 @@ def _run_tracked_stock_ffmpeg(
                     last_progress_us = int(line.split("=", 1)[1])
                     _emit_progress_us(last_progress_us)
                 except ValueError:
-                    pass
+                    logger.debug("ytdlp_download: swallowed in a best-effort path", exc_info=True)
             elif line.startswith("progress=") and line.endswith("end"):
                 if duration_us > 0:
                     _emit_progress_us(duration_us)
@@ -685,7 +685,7 @@ def _instrumented_real_run_ffmpeg(
                 proc.kill()
                 proc.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
-                pass
+                logger.debug("ytdlp_download: swallowed in a best-effort path", exc_info=True)
 
     _track_ffmpeg_proc(proc)
     state.setdefault("active_procs", []).append(proc)
@@ -702,7 +702,7 @@ def _instrumented_real_run_ffmpeg(
                 try:
                     last_progress_us = int(line.split("=", 1)[1])
                 except ValueError:
-                    pass
+                    logger.debug("ytdlp_download: swallowed in a best-effort path", exc_info=True)
             elif line.startswith("speed="):
                 raw = line.split("=", 1)[1].strip()
                 if raw and raw != "N/A":
@@ -1443,7 +1443,7 @@ def download_video_sync(
         # survival guarantee for register_pp_state callback — arbitrary callback
         except Exception:
         # best-effort — register_pp_state(pp_state)
-            pass
+            logger.debug("ytdlp_download: swallowed in a best-effort path", exc_info=True)
 
     if is_hls:
         crop = _normalize_crop_range(crop_start, crop_end)

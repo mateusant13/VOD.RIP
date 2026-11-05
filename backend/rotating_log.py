@@ -7,10 +7,13 @@ tee loops use (_log writes lines, close flushes). Content is byte-identical
 to the old raw writes — rotation only renames when a line crosses 5 MB.
 """
 from __future__ import annotations
+import logging
+
 
 import logging.handlers
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
 MAX_BYTES = 5 * 1024 * 1024
 BACKUP_COUNT = 3
 
@@ -39,13 +42,13 @@ class RotatingLogFile:
             self._handler.stream.write(msg)
             self._handler.stream.flush()
         except OSError:
-            pass
+            logger.debug("rotating_log: swallowed in a best-effort path", exc_info=True)
 
     def flush(self) -> None:
         try:
             self._handler.stream.flush()
         except OSError:
-            pass
+            logger.debug("rotating_log: swallowed in a best-effort path", exc_info=True)
 
     def close(self) -> None:
         try:

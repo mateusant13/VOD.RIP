@@ -1,5 +1,6 @@
 """Launch script for the Python Kick & Twitch Downloader"""
 import atexit
+import errno
 import faulthandler
 import logging
 import socket
@@ -10,13 +11,16 @@ import threading
 import time
 import traceback
 
-# ponytail: YTDLP_NO_PLUGINS=1 set in services/ytdlp_env.py — silences the
+
+# YTDLP_NO_PLUGINS=1 set in services/ytdlp_env.py — silences the
 # bundled bgutil duplicate-register warning (PoTokenProvider BgUtilHTTP already
 # registered) that fires when yt-dlp 2026.07.04 plugin discovery runs twice.
 # getpot_wpc is still blocked by ytdlp_guard.assert_ytdlp_safe().
 from services import loop_beat as _loop_beat
 from services import ytdlp_env  # noqa: F401
 from services.ytdlp_guard import assert_ytdlp_safe
+
+logger = logging.getLogger(__name__)
 
 
 def _install_fatal_hooks() -> None:
@@ -156,7 +160,196 @@ def _probe_listener(
     return head.startswith(b"HTTP/")
 
 
-def _start_listener_watchdog(host: str, port: int) -> None:
+# ---------------------------------------------------------------------------
+# Boot station: the listening socket is taken BEFORE the app is imported
+# ---------------------------------------------------------------------------
+#
+# MEASURED 2026-11-01 in tmp/vodrip-devall-api.log: "Daemon warm:" 16 times in
+# 70 minutes, "detached supervisor spawned" 34 times, "API won :7897" once.
+# Every one of those boots ran the ENTIRE startup first - boot maintenance, the
+# 45-channel live warm (135 platform fetches), two YouTube sync-warps, the ONNX
+# model load, up to 20 000 embed-backfill segments - and only THEN reached
+# uvicorn.run(), which imports `main:app` and binds. A process that loses that
+# bind has already burned ~18 s of CPU and a warm storm on the machine the
+# winner is trying to serve, ~14 times an hour.
+#
+# So the order is inverted: bind + listen here, hand the socket to uvicorn. A
+# lost port now costs one syscall and exits before `app` is ever imported.
+# The two BOOT_STATION counters make that provable from the log afterwards:
+#   ok=1  this process owns the port and the warm work below is legitimately ours
+#   ok=0  it exited without the port; `cpu_s` (process_time) is the proof that
+#         the warm work was skipped rather than merely not logged
+#
+# uvicorn.Config("main:app", ...) does NOT import the app - that happens in
+# Config.load(), inside Server.run(). Verified against uvicorn 0.34.2 here.
+
+_BOOT_STATION = "BOOT_STATION"
+
+
+def _boot_station(ok: bool, reason: str = "") -> None:
+    """One line per boot attempt: did this process get a socket to serve?"""
+    logger = logging.getLogger("VOD.RIP")
+    cpu_s = time.process_time()
+    if ok:
+        logger.warning("%s ok=1 pid=%d cpu_s=%.1f", _BOOT_STATION, os.getpid(), cpu_s)
+    else:
+        logger.warning(
+            "%s ok=0 pid=%d cpu_s=%.1f reason=%s",
+            _BOOT_STATION,
+            os.getpid(),
+            cpu_s,
+            reason or "unspecified",
+        )
+
+
+def _bind_listener(host: str, port: int) -> socket.socket:
+    """Bind + listen exactly as uvicorn's own ``Config.bind_socket`` would.
+
+    Same address family rule, same SO_REUSEADDR (Windows TIME_WAIT after a
+    restart), same inheritable flag, same default backlog (2048). The socket
+    handed to ``Server.run(sockets=...)`` is therefore indistinguishable from
+    one uvicorn made itself, which is what keeps this a pure ordering change.
+
+    SO_REUSEADDR stays on and SO_EXCLUSIVEADDRUSE stays off on purpose: first-
+    wins (never steal a live sibling's port) is enforced by the guard in
+    ``main`` before this point, while a hard-exclusive bind would turn the
+    documented TIME_WAIT restart into a crash loop.
+    """
+    family = socket.AF_INET6 if host and ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((host, port))
+    except OSError:
+        sock.close()
+        raise
+    sock.set_inheritable(True)
+    sock.listen(2048)
+    return sock
+
+
+def _bind_retryable(exc: OSError) -> bool:
+    """Is this OSError "the port is not ours to take" (and worth re-asking)?
+
+    Two Windows errnos mean that: WSAEADDRINUSE (10048) when the address is
+    held, and WSAEACCES (10013) when Windows refuses the bind over an address
+    that is already bound without reuse rights - measured here on 2026-11-01:
+    ``PYTHON/BASH> python run.py PORT=7899`` against a foreign listener ended
+    with ``OSError: [WinError 10013]``, not 10048. Anything else (bad host,
+    unsupported family) is a real error and must fail at once.
+    """
+    return getattr(exc, "winerror", None) in (10048, 10013) or exc.errno in (
+        10048,  # WSAEADDRINUSE, also what CPython sets for errno on Windows
+        10013,  # WSAEACCES
+        errno.EADDRINUSE,
+        errno.EACCES,
+    )
+
+
+def _listener_present(host: str, port: int) -> bool:
+    """Does ANYTHING accept a TCP connection on this port right now?
+
+    The bind alone cannot answer this on Windows. With SO_REUSEADDR - which
+    uvicorn sets and this bind mirrors, because a restart has to rebind over
+    TIME_WAIT - ``bind()`` SUCCEEDS over a live listener and silently steals the
+    port from it. That is the murder `guard_api_port` documents ("on Windows,
+    SO_REUSEADDR lets a second bind steal the port and silently kills the first
+    instance"). So the port is ASKED first: a live listener means "taken", and
+    whether it is this VOD.RIP API decides exit-0 vs keep-waiting. TIME_WAIT
+    sockets are not listening, so a port we may legitimately rebind still reads
+    as free here.
+    """
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    try:
+        with socket.create_connection((probe_host, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _boot_station_bind(host: str, port: int, attempts: int = 3) -> socket.socket:
+    """Take the listening socket, or exit/raise WITHOUT importing the app.
+
+    Retries because Windows holds the port in TIME_WAIT for ~30 s after the old
+    process exits. Every failed attempt re-asks who holds the port:
+    a HEALTHY VOD.RIP API means this process lost the supervisor race - log
+    BOOT_STATION ok=0 and exit 0 (first-wins). Any OTHER live listener is never
+    hijacked; it is waited out and then reported as an error.
+    """
+    for attempt in range(1, attempts + 1):
+        if _listener_present(host, port):
+            from services.server_lifecycle import vodrip_api_healthy
+
+            if vodrip_api_healthy(port):
+                _boot_station(False, "sibling-healthy")
+                print(f"VOD.RIP API already serving :{port} — exiting")
+                sys.exit(0)
+            if attempt < attempts:
+                wait_s = attempt * 2
+                print(
+                    f"Port {port} is held by a listener that is not a healthy VOD.RIP "
+                    f"API (attempt {attempt}/{attempts}) — not stealing it, retrying in {wait_s}s",
+                    file=sys.stderr,
+                )
+                time.sleep(wait_s)
+                continue
+            _boot_station(False, "port-busy")
+            raise SystemExit(
+                f"Port {port} is held by a listener that is not a healthy VOD.RIP API"
+            )
+        try:
+            sock = _bind_listener(host, port)
+        except OSError as exc:
+            if not _bind_retryable(exc):
+                _boot_station(False, f"bind-error:{exc}")
+                raise
+            if attempt < attempts:
+                wait_s = attempt * 2
+                print(
+                    f"Port {port} busy (attempt {attempt}/{attempts}) — retrying in {wait_s}s",
+                    file=sys.stderr,
+                )
+                time.sleep(wait_s)
+                continue
+            _boot_station(False, "port-busy")
+            raise
+        _boot_station(True)
+        return sock
+    raise AssertionError("unreachable: _boot_station_bind exhausted its loop")
+
+
+def _serve_bound_socket(config, sock: socket.socket, owned: threading.Event) -> None:
+    """Run uvicorn on an ALREADY-BOUND socket and mark it owned once serving.
+
+    ``Server.startup`` is where uvicorn turns that socket into an accept loop
+    (``loop.create_server(sock=...)``) and sets ``started`` after the lifespan
+    has finished. That instant - not "a listener answered on the port" - is the
+    only honest moment for this process to say the listener is ITS OWN, which is
+    what the watchdog requires before it may arm.
+    """
+    import uvicorn
+
+    class _OwnedServer(uvicorn.Server):
+        async def startup(self, sockets=None) -> None:
+            await super().startup(sockets=sockets)
+            if self.started:
+                # Stock uvicorn logs "Uvicorn running on ..." from `startup()`,
+                # but SKIPS it when it is handed sockets ("we're most likely
+                # running multiple workers") - so it is reproduced here, at the
+                # same point in the sequence (after the lifespan, after the
+                # accept loop exists), to keep the log shape byte-comparable
+                # with a pre-change boot.
+                logging.getLogger("uvicorn.error").info(
+                    "Uvicorn running on http://%s:%d (Press CTRL+C to quit)",
+                    self.config.host,
+                    self.config.port,
+                )
+                owned.set()
+
+    _OwnedServer(config).run(sockets=[sock])
+
+
+def _start_listener_watchdog(host: str, port: int, owned: threading.Event) -> None:
     """Exit this process once it stops owning its listening socket.
 
     Uvicorn's accept loop can die on Windows without stopping the process. The
@@ -195,14 +388,25 @@ def _start_listener_watchdog(host: str, port: int) -> None:
     def _watch() -> None:
         started = time.monotonic()
         strikes = 0
-        # Arm only after the listener has answered once. A cold boot on this box
-        # takes longer than the grace period (archive open + WAL checkpoint), and
-        # a watchdog that counts boot seconds as strikes would kill a perfectly
-        # healthy process mid-startup - a restart loop that looks exactly like
-        # the bug it is meant to prevent.
+        # Arm only after BOTH facts hold: OUR server is serving on the socket we
+        # bound (`owned`), and that listener answered a probe. The second half
+        # is the old cold-boot protection (this box's boot outlives any fixed
+        # grace period, and counting boot seconds as strikes is a restart loop
+        # that looks exactly like the bug this guard prevents).
+        #
+        # The FIRST half is the 2026-11-01 defect, measured in
+        # tmp/vodrip-devall-api.log: "listener watchdog: strike 1/3
+        # verdict=refused loop_beat=0->0" fired 80 ms after "Waiting for
+        # application startup" in a process that had no listener yet - the probe
+        # was answered (or refused) by the sibling that still held :7897, and
+        # this process counted the sibling's refusals against itself. `owned` is
+        # set by `_serve_bound_socket` only once uvicorn's accept loop exists, so
+        # nothing that answers the port before then can arm or strike us.
         armed = False
         while True:
             time.sleep(_WATCHDOG_INTERVAL_SEC)
+            if not owned.is_set():
+                continue
             if not armed:
                 if _probe():
                     armed = True
@@ -262,7 +466,7 @@ def _install_logging() -> None:
 
         install_error_handler()
     except Exception:
-        pass
+        logger.debug("run: swallowed in a best-effort path", exc_info=True)
 
 
 def _install_shutdown_hook() -> None:
@@ -272,7 +476,7 @@ def _install_shutdown_hook() -> None:
 
             shutdown_downloads_and_children()
         except Exception:
-            pass
+            logger.debug("run: swallowed in a best-effort path", exc_info=True)
 
     atexit.register(_atexit_shutdown)
 
@@ -290,9 +494,9 @@ def main():
         try:
             _stream.reconfigure(line_buffering=True)
         except Exception:
-            pass
+            logger.debug("run: swallowed in a best-effort path", exc_info=True)
     # Debug mode removed — the `--debug` flag pointed to a missing `debug_cli.py`.
-    # ponytail: Restore when a real debug CLI is built. For now, ignore --debug.
+    # Restore when a real debug CLI is built. For now, ignore --debug.
     if "--debug" in sys.argv:
         print("Debug mode is not available in this build.", file=sys.stderr)
         sys.argv = [a for a in sys.argv if a != "--debug"]
@@ -322,6 +526,7 @@ def main():
     # reported ("api exited: code=1"). The guard must outlast our own worst case,
     # or every restart murders the instance it is meant to replace.
     if guard_api_port(port, timeout=12.0):
+        _boot_station(False, "sibling-healthy")
         sys.exit(0)
     if os.environ.get("VODRIP_SKIP_PORT_RELEASE", "").strip() != "1":
         from services.server_lifecycle import release_api_port
@@ -360,42 +565,31 @@ def main():
     # with KICK_RELOAD=1 when you need auto-reload.
     use_reload = os.environ.get("KICK_RELOAD", "").strip() == "1"
 
-    # ponytail: Windows TIME_WAIT holds the socket for ~30s after the old
-    # process exits. dev-all kills the old API, but the socket lingers.
-    # Retry bind with backoff instead of crashing. uvicorn reports bind
-    # failure as SystemExit (not OSError), so catch both. If the port was
-    # taken by a healthy VOD.RIP API meanwhile (lost supervisor race),
-    # first-wins: exit 0 instead of retrying a doomed bind.
-    import time as _time
-
     bind_host = (os.environ.get("VODRIP_BIND") or "127.0.0.1").strip() or "127.0.0.1"
 
-    # One watchdog for the process, started before the first bind attempt so a
-    # process that loses its listener later cannot outlive it (see the docstring).
-    _start_listener_watchdog(bind_host, port)
+    # RELOAD CANNOT TAKE A PRE-BOUND SOCKET: --reload spawns a supervising
+    # parent plus a fresh worker, and the worker does its own bind. That path is
+    # a deliberate dev opt-in (see above), so it keeps the old ordering and
+    # says so in the log instead of pretending it got the socket.
+    if use_reload:
+        _boot_station(False, "reload-mode")
+        uvicorn.run("main:app", host=bind_host, port=port, reload=True)
+        return
 
-    max_bind_attempts = 3
-    for attempt in range(1, max_bind_attempts + 1):
-        try:
-            uvicorn.run("main:app", host=bind_host, port=port, reload=use_reload)
-            break
-        except (OSError, SystemExit) as exc:
-            if isinstance(exc, OSError) and exc.errno != 10048:  # WSAEADDRINUSE
-                raise
-            from services.server_lifecycle import vodrip_api_healthy
+    # THE BOOT STATION. Everything below this line is warm work: `main:app` is
+    # imported by uvicorn's Config.load() inside Server.run, which is where the
+    # 45-channel live warm, the YouTube sync-warps, the ONNX load and the embed
+    # backfill all begin. It runs only for the process that already OWNS the
+    # listener, so a lost supervisor race costs a bind, not a boot.
+    config = uvicorn.Config("main:app", host=bind_host, port=port)
+    sock = _boot_station_bind(bind_host, port)
 
-            if vodrip_api_healthy(port):
-                print(f"VOD.RIP API won :{port} — exiting")
-                sys.exit(0)
-            if attempt < max_bind_attempts:
-                wait_s = attempt * 2
-                print(
-                    f"Port {port} still in TIME_WAIT (attempt {attempt}/{max_bind_attempts}) — retrying in {wait_s}s",
-                    file=sys.stderr,
-                )
-                _time.sleep(wait_s)
-                continue
-            raise
+    # One watchdog for the process, armed only once OUR server serves this
+    # socket (see the docstring) - never on a listener a sibling answers.
+    owned = threading.Event()
+    _start_listener_watchdog(bind_host, port, owned)
+    _serve_bound_socket(config, sock, owned)
+
 
 if __name__ == "__main__":
     main()

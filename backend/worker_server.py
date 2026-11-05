@@ -25,6 +25,7 @@ Stdlib only.
 """
 from __future__ import annotations
 
+
 import locale
 import logging
 import os
@@ -47,6 +48,8 @@ EMPTY_PASS_PAUSE_S = 30.0
 
 from rotating_log import open_rotating  # noqa: E402  (DISK-06: 5 MB x 3 rotation)
 
+logger = logging.getLogger(__name__)
+
 
 def _log(logf, msg: str) -> None:
     """Log a line to the console and the rotating file. MUST NOT RAISE.
@@ -62,11 +65,11 @@ def _log(logf, msg: str) -> None:
     try:
         print(line, flush=True)
     except Exception:  # noqa: BLE001 - a dead console must not kill a watchdog
-        pass
+        logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
     try:
         logf.write(line + "\n")
     except (OSError, ValueError):
-        pass
+        logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
 
 
 def _pump(stream, logf) -> None:
@@ -140,7 +143,7 @@ def _rss_cap_bytes() -> int:
         try:
             return int(float(env_val)) * 1024 * 1024
         except (ValueError, OverflowError):
-            pass
+            logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
     try:
         if os.name == "nt":
             import ctypes
@@ -167,7 +170,7 @@ def _rss_cap_bytes() -> int:
             total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
             return int(total * 0.4)
     except Exception:
-        pass
+        logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
     return 0
 
 
@@ -241,7 +244,7 @@ def _process_rss_bytes(pid: int) -> int:
                 pages = int(f.read().split()[1])
                 return pages * os.sysconf("SC_PAGE_SIZE")
     except Exception:
-        pass
+        logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
     return 0
 
 def _resource_watchdog(
@@ -370,7 +373,7 @@ def _stall_bound_s() -> float:
             if val > 0:
                 return val
         except (ValueError, OverflowError):
-            pass
+            logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
     return STALL_BOUND_S
 
 
@@ -764,7 +767,7 @@ def _job_liveness_bound_s() -> float:
             if val > 0:
                 return val
         except (ValueError, OverflowError):
-            pass
+            logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
     return JOB_LIVENESS_BOUND_S
 
 
@@ -1044,7 +1047,7 @@ class _LogfHandler(logging.Handler):
         try:
             _log(self.logf, record.getMessage())
         except Exception:  # noqa: BLE001
-            pass
+            logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
 
 
 def _logf_logger(logf) -> logging.Logger:
@@ -1306,7 +1309,7 @@ def main() -> int:
                     # back at 33% CPU' treadmill).
                     archive_db.worker_heartbeat("worker-gave-up")
                 except Exception:
-                    pass
+                    logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
                 return 1
             wait = BACKOFF_SECONDS[crashes - 1]
             _log(logf, f"restarting in {wait}s...")

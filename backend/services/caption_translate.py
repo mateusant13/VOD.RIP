@@ -286,11 +286,11 @@ class _CaptionTranslator:
         try:
             self._ensure_slid()
         except Exception:
-            pass
+            logger.debug("caption_translate: swallowed in a best-effort path", exc_info=True)
         try:
             self._ensure_nllb()
         except Exception:
-            pass
+            logger.debug("caption_translate: swallowed in a best-effort path", exc_info=True)
 
     def detect_language(self, audio: "Any") -> Optional[str]:
         """Spoken-language family of one 16 kHz float32 window (SLID, CPU).
@@ -343,7 +343,7 @@ class _CaptionTranslator:
             try:
                 importlib.import_module("torch")
             except Exception:
-                pass  # torch unavailable — SLID still works on CPU
+                logger.debug("caption_translate: swallowed in a best-effort path", exc_info=True)  # torch unavailable — SLID still works on CPU
             sherpa_onnx = importlib.import_module("sherpa_onnx")
             _ensure_cuda_libs = importlib.import_module(
                 "services.archive_transcribe"

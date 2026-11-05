@@ -159,7 +159,7 @@ def _legacy_checkpoint_homes() -> list[Path]:
         if root is not None:
             roots.append(root / "panns_data")
     except Exception:
-        pass
+        logger.debug("archive_events: swallowed in a best-effort path", exc_info=True)
     return roots
 
 
@@ -215,7 +215,7 @@ def _ensure_checkpoint() -> str:
         try:
             Path(part).unlink(missing_ok=True)
         except Exception:
-            pass
+            logger.debug("archive_events: swallowed in a best-effort path", exc_info=True)
         raise FileNotFoundError(
             f"PANNs checkpoint download failed: {exc} — place "
             f"Cnn14_DecisionLevelMax_mAP=0.385.pth at {ckpt} "
@@ -259,7 +259,7 @@ def _sed_model_unlocked() -> Any:
             import torch
             torch.set_num_threads(threads)
         except Exception:
-            pass
+            logger.debug("archive_events: swallowed in a best-effort path", exc_info=True)
         t0 = time.monotonic()
         with transcription_cpu_limiter(threads):
             _sed = SoundEventDetection(checkpoint_path=ckpt, device=want)
@@ -282,7 +282,7 @@ def _release_sed_on_idle() -> None:
                 _sed_device = None
                 logger.info("PANNs SED released on idle (CPU lane)")
         except Exception:
-            pass
+            logger.debug("archive_events: swallowed in a best-effort path", exc_info=True)
 
 
 # --- pure detection core (no model — unit-testable) ----------------------

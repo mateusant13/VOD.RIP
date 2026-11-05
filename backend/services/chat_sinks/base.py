@@ -86,11 +86,11 @@ class ChatSink(threading.Thread):
         try:
             self.join(timeout=timeout)
         except Exception:
-            pass
+            logger.debug("base: swallowed in a best-effort path", exc_info=True)
         try:
             self.flush()
         except Exception:
-            pass
+            logger.debug("base: swallowed in a best-effort path", exc_info=True)
 
     def stop_requested(self) -> bool:
         return self._stop_evt.is_set()

@@ -34,6 +34,7 @@ to in-memory only. Never raises.
 """
 from __future__ import annotations
 
+
 import json
 import logging
 import os
@@ -41,6 +42,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 _log = logging.getLogger(__name__)
 
@@ -236,4 +239,4 @@ def reset() -> None:
         try:
             _state_path().unlink(missing_ok=True)
         except Exception:  # noqa: BLE001 — best-effort
-            pass
+            logger.debug("probe_gate: swallowed in a best-effort path", exc_info=True)

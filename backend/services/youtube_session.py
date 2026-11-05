@@ -87,7 +87,7 @@ def _cookie_header_from_jar(jar) -> str:
         if as_dict:
             return "; ".join(f"{k}={v}" for k, v in as_dict.items())
     except (TypeError, ValueError):
-        pass
+        logger.debug("youtube_session: swallowed in a best-effort path", exc_info=True)
     parts: list[str] = []
     for cookie in jar:
         if isinstance(cookie, str):
@@ -129,7 +129,7 @@ def _write_netscape_cookiefile(jar) -> Optional[str]:
         try:
             os.unlink(path)
         except OSError:
-            pass
+            logger.debug("youtube_session: swallowed in a best-effort path", exc_info=True)
         return None
 
 
@@ -148,12 +148,12 @@ def invalidate_anonymous_session() -> None:
         try:
             os.unlink(old_file)
         except OSError:
-            pass
+            logger.debug("youtube_session: swallowed in a best-effort path", exc_info=True)
     if isinstance(old_http, requests.Session):
         try:
             old_http.close()
         except OSError:
-            pass
+            logger.debug("youtube_session: swallowed in a best-effort path", exc_info=True)
 
 
 def _new_youtube_http_session():
@@ -271,12 +271,12 @@ def bootstrap_anonymous_session(
                 try:
                     os.unlink(old_file)
                 except OSError:
-                    pass
+                    logger.debug("youtube_session: swallowed in a best-effort path", exc_info=True)
             if isinstance(old_http, requests.Session) and old_http is not http_session:
                 try:
                     old_http.close()
                 except OSError:
-                    pass
+                    logger.debug("youtube_session: swallowed in a best-effort path", exc_info=True)
             if cookie_header:
                 _ANON_CACHE["ts"] = time.time()
                 _ANON_CACHE["visitor_data"] = visitor_data

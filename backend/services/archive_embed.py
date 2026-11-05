@@ -21,7 +21,7 @@ blocker. Model dirs live under the AI-models folder (same disk as the
 whisper/parakeet weights — the heavy cache disk is ephemeral data only):
 <AI-models>/embed-models/e5-small-int8/ (holds model.onnx + tokenizer.json).
 
-ponytail: full cosine scan over embedded segments is fine well past the
+full cosine scan over embedded segments is fine well past the
 "thousands of hours" target on this hardware with the mmap'd-matrix matmul
 (~0.8s at 1.79M rows warm) + RAM matrix cache in archive_db; an ANN index
 (sqlite-vec / Qdrant local) is the upgrade path beyond tens of millions of
@@ -32,11 +32,14 @@ it may replace cosine order — both previous attempts lost to it.
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import threading
 import time
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 # Env override selects the embed-model DIRECTORY under the model cache
 # (was an HF repo id when this module ran transformers — same env name).
@@ -143,6 +146,35 @@ def cache_dir_changed() -> None:
 _lock = threading.Lock()
 _loaded: Optional[tuple] = None  # (session, tokenizer) for the embedder
 
+# ORT's default intra-op pool is ONE THREAD PER LOGICAL CPU (20 here), so the
+# embedder alone asked for the whole box: the backfill ran ONNX batches inside
+# a process that already holds the GIL for the API's own work, and every other
+# ONNX site in this repo caps its threads for the same reason
+# (services/asr_onnx.py, services/vad_onnx.py). 2 intra-op / 1 inter-op / ORT_SEQUENTIAL
+# is the shape those sites use: e5-small is 118 MB int8 and ~8 ms/query, so the
+# extra lanes bought latency for the QUERY at the price of the owner's desktop.
+# The backfill is paced (~150 ms hop per 128 segments) and no query needs more
+# than two lanes to land inside a click.
+_ORT_INTRA_OP_THREADS = 2
+_ORT_INTER_OP_THREADS = 1
+# MEASURED 2026-11-01 on this box: the model dir was ABSENT
+# (G:\VOD.RIP-models\embed-models\e5-small-int8) and `_load()` returned None
+# with no log line at all — semantic search had degraded to lexical on every
+# request since the feature shipped, and nothing said so. A failure that
+# changes what the search CAN do must not be silent (the watcher's own rule,
+# docs/DIAGNOSTICS.md: a sensor that fails never stays in log.debug). Warn
+# once per process: `_load()` is not pinned on failure, so it re-attempts and
+# would otherwise repeat the warning on every request.
+_warned_load_failure = False
+
+
+def _session_options(ort) -> "object":
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = _ORT_INTRA_OP_THREADS
+    opts.inter_op_num_threads = _ORT_INTER_OP_THREADS
+    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    return opts
+
 
 def _load():
     """Lazy singleton (onnx session, tokenizer). Returns None on any
@@ -153,18 +185,40 @@ def _load():
     with _lock:
         if _loaded is not None:
             return _loaded
+        global _warned_load_failure
         try:
             import onnxruntime as ort
             from tokenizers import Tokenizer
 
             d = _cache_dir() / MODEL_ID
             sess = ort.InferenceSession(
-                str(d / "model.onnx"), providers=["CPUExecutionProvider"]
+                str(d / "model.onnx"),
+                sess_options=_session_options(ort),
+                providers=["CPUExecutionProvider"],
             )
             tok = Tokenizer.from_file(str(d / "tokenizer.json"))
             _loaded = (sess, tok)
-        except Exception:  # missing model, corrupt file — semantic is optional
+            logger.info(
+                "embed_backfill ONNX session built threads=%d "
+                "(intra_op=%d inter_op=%d sequential) model=%s",
+                _ORT_INTRA_OP_THREADS,
+                _ORT_INTRA_OP_THREADS,
+                _ORT_INTER_OP_THREADS,
+                MODEL_ID,
+            )
+        except Exception as exc:  # missing model, corrupt file — semantic is optional
             _loaded = None
+            if not _warned_load_failure:
+                _warned_load_failure = True
+                logger.warning(
+                    "semantic search DEGRADED to lexical: embedder %s could not "
+                    "load (%s: %s) from %s — install model.onnx + tokenizer.json "
+                    "in that directory to enable it",
+                    MODEL_ID,
+                    type(exc).__name__,
+                    exc,
+                    _cache_dir() / MODEL_ID,
+                )
         return _loaded
 
 
@@ -274,7 +328,7 @@ def warmup_if_indexed() -> None:
         try:
             archive_db._embed_matrix()  # RAM + mmap matrix
         except Exception:
-            pass  # scan stays lazy; first search pays the build
+            logger.debug("archive_embed: swallowed in a best-effort path", exc_info=True)  # scan stays lazy; first search pays the build
 
     threading.Thread(target=_warm, name="embed-warmup", daemon=True).start()
 
@@ -345,7 +399,7 @@ def _release_backfill_lock(path: Optional[Path]) -> None:
     try:
         path.unlink(missing_ok=True)
     except OSError:
-        pass
+        logger.debug("archive_embed: swallowed in a best-effort path", exc_info=True)
 
 
 def _backfill_locked(

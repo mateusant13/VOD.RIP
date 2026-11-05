@@ -735,7 +735,7 @@ def _refresh_channel_live_cache(
             time.sleep(_LIVE_REFRESH_YIELD_STEP_SEC)
             waited += _LIVE_REFRESH_YIELD_STEP_SEC
     except Exception:  # noqa: BLE001 - the yield must never fail a refresh
-        pass
+        logger.debug("live: swallowed in a best-effort path", exc_info=True)
     try:
         if platform_pool is not None:
             payload = _fetch_channel_live_payload(channel, platform_pool)
@@ -1362,9 +1362,9 @@ def fast_live_clip(req: FastClipRequest) -> dict:
                         if _now - _f.stat().st_mtime > 86400:
                             _f.unlink(missing_ok=True)
                     except Exception:
-                        pass
+                        logger.debug("live: swallowed in a best-effort path", exc_info=True)
         except Exception:
-            pass
+            logger.debug("live: swallowed in a best-effort path", exc_info=True)
         info = (kick_live_info if plat == "kick" else youtube_live_info)(slug)
         if not info or not info.get("url"):
             reason = (info or {}).get("reason") or f"{plat} channel offline or no live master"

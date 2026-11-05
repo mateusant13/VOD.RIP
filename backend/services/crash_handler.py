@@ -1,3 +1,5 @@
+
+import logging
 """
 VOD.RIP — Crash handler.
 
@@ -12,6 +14,8 @@ import sys
 import traceback
 from datetime import datetime
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 def install_crash_handler(app_data_dir: Path):
@@ -32,7 +36,7 @@ def install_crash_handler(app_data_dir: Path):
         for stale in reports[10:]:
             stale.unlink(missing_ok=True)
     except OSError:
-        pass
+        logger.debug("crash_handler: swallowed in a best-effort path", exc_info=True)
 
     # Native crash handler (C extensions, segfaults).
     # Windowed builds have sys.stderr=None — write to a file instead.
@@ -45,7 +49,7 @@ def install_crash_handler(app_data_dir: Path):
                 faulthandler.enable(file=fh_file, all_threads=True)
         except Exception:
         # traceback/type errors only — best-effort crash info extraction
-            pass
+            logger.debug("crash_handler: swallowed in a best-effort path", exc_info=True)
 
     # Python-level crash handler
     def _handle_uncaught(exc_type, exc_value, exc_tb):
@@ -74,7 +78,7 @@ def install_crash_handler(app_data_dir: Path):
 
         except Exception:
         # best-effort — traceback.print_stack(frame, file=f)
-            pass
+            logger.debug("crash_handler: swallowed in a best-effort path", exc_info=True)
 
     sys.excepthook = _handle_uncaught
 

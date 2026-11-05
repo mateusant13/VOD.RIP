@@ -42,9 +42,14 @@ need a shared file and buy nothing until two workers run at once.
 """
 from __future__ import annotations
 
+
+import logging
+
 import threading
 import time
 from typing import Callable, Optional
+
+logger = logging.getLogger(__name__)
 
 # Platforms we bucket by. Fixed set — it is also the memory bound (see
 # _counters). 'hls' is the bucket for HLS segment traffic whose platform
@@ -241,7 +246,7 @@ def count_request(platform: str, n: int = 1) -> None:
     try:
         _counters_for(platform).count(n)
     except Exception:  # noqa: BLE001 — instrumentation must never break egress
-        pass
+        logger.debug("rl_counter: swallowed in a best-effort path", exc_info=True)
 
 
 def recent_requests(platform: str, window_sec: float = WINDOW_SEC) -> Optional[int]:
@@ -280,14 +285,14 @@ def begin_request(platform: str) -> None:
     try:
         _counters_for(platform).begin()
     except Exception:  # noqa: BLE001
-        pass
+        logger.debug("rl_counter: swallowed in a best-effort path", exc_info=True)
 
 
 def end_request(platform: str) -> None:
     try:
         _counters_for(platform).end()
     except Exception:  # noqa: BLE001
-        pass
+        logger.debug("rl_counter: swallowed in a best-effort path", exc_info=True)
 
 
 class request_scope:

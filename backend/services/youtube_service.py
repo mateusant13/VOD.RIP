@@ -239,7 +239,7 @@ def _created_at_from_entry(e: dict) -> Optional[str]:
                 str(upload_date), "%Y%m%d",
             ).replace(tzinfo=timezone.utc).isoformat()
         except ValueError:
-            pass
+            logger.debug("youtube_service: swallowed in a best-effort path", exc_info=True)
     for key in ("timestamp", "release_timestamp"):
         ts = e.get(key)
         if ts is None:
@@ -360,7 +360,7 @@ def _install_localized_count_parser() -> None:
 
             _yt_base.parse_count = _parse_count_localized
         except Exception:  # noqa: BLE001 — module layout drift must not break listings
-            pass
+            logger.debug("youtube_service: swallowed in a best-effort path", exc_info=True)
     except Exception as exc:  # noqa: BLE001 — parser install is best-effort
         logger.debug("localized count parser install failed: %s", exc)
     _LOCALIZED_PARSE_INSTALLED = True
@@ -573,7 +573,7 @@ def _fetch_youtube_rss_rows(
                 dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
                 created_at = dt.astimezone(timezone.utc).isoformat()
             except (ValueError, TypeError):
-                pass
+                logger.debug("youtube_service: swallowed in a best-effort path", exc_info=True)
             # RSS exposes a reliable view count (no auth needed).
             views = None
             stat = e.find("media:group/media:community/media:statistics", ns)
@@ -583,7 +583,7 @@ def _fetch_youtube_rss_rows(
                     try:
                         views = int(vc)
                     except (TypeError, ValueError):
-                        pass
+                        logger.debug("youtube_service: swallowed in a best-effort path", exc_info=True)
             rows.append({
                 "id": vid_el.text,
                 "platform": "YouTube",
@@ -835,7 +835,7 @@ def list_channel_videos_sync(
                 duration_sec = int(float(dur))
                 dur_str = _duration_string_from_sec(duration_sec)
             except (TypeError, ValueError):
-                pass
+                logger.debug("youtube_service: swallowed in a best-effort path", exc_info=True)
 
         content_kind = _classify_youtube_video(
             vid=vid,
@@ -985,7 +985,7 @@ def search_channel_videos_sync(handle: str, query: str, limit: int = 20) -> list
             try:
                 duration_sec = int(float(dur))
             except (TypeError, ValueError):
-                pass
+                logger.debug("youtube_service: swallowed in a best-effort path", exc_info=True)
         title = str(e.get("title") or "").strip()
         out.append({
             "id": vid,

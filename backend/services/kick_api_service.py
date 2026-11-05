@@ -747,5 +747,5 @@ def download_vod_sync(
             try:
                 os.remove(temp_video)
             except OSError:
-                pass
+                logger.debug("kick_api_service: swallowed in a best-effort path", exc_info=True)
     return output_path

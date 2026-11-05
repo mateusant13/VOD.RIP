@@ -92,7 +92,7 @@ def acquire_process_lock() -> object | None:
             try:
                 fh.close()
             except OSError:
-                pass
+                logger.debug("single_instance: swallowed in a best-effort path", exc_info=True)
             return None
 
     try:
@@ -105,7 +105,7 @@ def acquire_process_lock() -> object | None:
         try:
             fh.close()
         except OSError:
-            pass
+            logger.debug("single_instance: swallowed in a best-effort path", exc_info=True)
         return None
 
 
@@ -125,19 +125,19 @@ class _FileLock:
                 try:
                     msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
                 except OSError:
-                    pass
+                    logger.debug("single_instance: swallowed in a best-effort path", exc_info=True)
             else:
                 import fcntl
 
                 try:
                     fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
                 except OSError:
-                    pass
+                    logger.debug("single_instance: swallowed in a best-effort path", exc_info=True)
         finally:
             try:
                 self._fh.close()
             except OSError:
-                pass
+                logger.debug("single_instance: swallowed in a best-effort path", exc_info=True)
 
 
 class _NoOpLock:

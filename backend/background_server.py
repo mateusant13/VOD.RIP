@@ -8,7 +8,6 @@ by VODRIP_BACKGROUND=1 (6-min passes, budget-1 enqueues, 2.5x chat
 gaps) so the machine stays quiet no matter how long the app stays
 closed. The transcribe queue keeps its own detached consumer, spawned
 from the optional ASR runtime when jobs exist.
-
 Ownership handoff is heartbeat-based, mirroring worker_server.py:
   - The app stamps 'app-activity' every 30s while it lives. As long as
     that heartbeat is fresh the app owns the background work and this
@@ -26,6 +25,8 @@ app spawns this at every boot; only the first instance survives).
 Stdlib only.
 """
 from __future__ import annotations
+import logging
+
 
 import logging
 import logging.handlers
@@ -35,6 +36,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 BACKEND_DIR = Path(__file__).resolve().parent
 LOG_PATH = BACKEND_DIR / "logs" / "background.log"
@@ -276,7 +279,7 @@ def main() -> int:
                 last_hygiene = time.monotonic()
             time.sleep(TICK_S)
     except KeyboardInterrupt:
-        pass
+        logger.debug("background_server: swallowed in a best-effort path", exc_info=True)
     finally:
         stop.set()
         _stop_services()

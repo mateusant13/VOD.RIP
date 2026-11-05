@@ -85,6 +85,9 @@ CHANNEL_404_SHORTS = (
 )
 LIVE_UPCOMING = "ERROR: [youtube] VzuPKrGl0z8: This live event will begin in a few moments."
 LIVE_OFFLINE = "ERROR: [youtube] VzuPKrGl0z8: Offline."
+# The tab-extractor spelling of the same state, and by far the most
+# frequent one in the live log (558 lines in 10.2 h, 2026-11-01).
+CHANNEL_NOT_LIVE = "ERROR: [youtube:tab] @gaveta: The channel is not currently live"
 MEMBERS_ONLY_PT = (
     "ERROR: [youtube] VzuPKrGl0z8: Seja membro do canal para ter acesso a "
     "conteúdo exclusivo, como este vídeo, e a outros benefícios especiais."
@@ -113,6 +116,7 @@ REAL_DEFECT = "ERROR: [youtube] VzuPKrGl0z8: Unable to write client (deadline ex
         (BOT_WALL, ytdlp_outcomes.BOT_WALL_UNAUTHENTICATED),
         (LIVE_UPCOMING, ytdlp_outcomes.LIVE_UPCOMING),
         (LIVE_OFFLINE, ytdlp_outcomes.LIVE_OFFLINE),
+        (CHANNEL_NOT_LIVE, ytdlp_outcomes.LIVE_OFFLINE),
         (MEMBERS_ONLY_PT, ytdlp_outcomes.VIDEO_RESTRICTED),
         (REMOVED_PT, ytdlp_outcomes.VIDEO_RESTRICTED),
         (SME_CLAIM_PT, ytdlp_outcomes.VIDEO_RESTRICTED),
@@ -120,7 +124,7 @@ REAL_DEFECT = "ERROR: [youtube] VzuPKrGl0z8: Unable to write client (deadline ex
     ids=[
         "tab_absent-streams", "tab_absent-shorts",
         "channel_gone-streams", "channel_gone-shorts",
-        "bot_wall-pt-br", "live_upcoming", "live_offline",
+        "bot_wall-pt-br", "live_upcoming", "live_offline", "live_offline-tab",
         "video_restricted-members-pt", "video_restricted-removed-pt",
         "video_restricted-sme-pt",
     ],

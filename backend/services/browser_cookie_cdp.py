@@ -149,7 +149,7 @@ def _raw_cookies(url: str) -> list[dict]:
         try:
             ws.close()
         except Exception:  # noqa: BLE001
-            pass
+            logger.debug("browser_cookie_cdp: swallowed in a best-effort path", exc_info=True)
     return list(result.get("cookies") or [])
 
 

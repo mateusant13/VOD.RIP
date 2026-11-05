@@ -25,7 +25,7 @@ def _safe_stdout_write(line: str) -> None:
             buf.flush()
             return
     except Exception:
-        pass
+        logger.debug("preview_timing: swallowed in a best-effort path", exc_info=True)
     try:
         print(line, flush=True)
     except Exception:
@@ -33,7 +33,7 @@ def _safe_stdout_write(line: str) -> None:
         try:
             print(line.encode("ascii", "replace").decode("ascii"), flush=True)
         except Exception:
-            pass
+            logger.debug("preview_timing: swallowed in a best-effort path", exc_info=True)
 
 
 def _platform_label(platform: str) -> str:

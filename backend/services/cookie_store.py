@@ -138,7 +138,7 @@ def _tables(path: Path) -> set:
         try:
             con.close()
         except Exception:  # noqa: BLE001
-            pass
+            logger.debug("cookie_store: swallowed in a best-effort path", exc_info=True)
 
 
 # A cookie store is ~24 KB (measured 2026-10-28: 24 576 B, one table). The live
@@ -308,7 +308,7 @@ def close_connections() -> int:
             conn.close()
             closed += 1
         except sqlite3.Error:
-            pass
+            logger.debug("cookie_store: swallowed in a best-effort path", exc_info=True)
     return closed
 
 
@@ -706,7 +706,7 @@ if os.environ.get("VODRIP_COOKIE_SELFCHECK", "0") == "1":
         try:
             os.unlink(_tmp_db)
         except OSError:
-            pass
+            logger.debug("cookie_store: swallowed in a best-effort path", exc_info=True)
         if _selfcheck_env is None:
             os.environ.pop("VODRIP_COOKIE_DB", None)
         else:
@@ -716,4 +716,4 @@ if os.environ.get("VODRIP_COOKIE_SELFCHECK", "0") == "1":
         try:
             _selfcheck_dir.cleanup()
         except OSError:
-            pass
+            logger.debug("cookie_store: swallowed in a best-effort path", exc_info=True)

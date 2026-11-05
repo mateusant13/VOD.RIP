@@ -88,6 +88,18 @@ class _MiniHttpServer:
             pass
 
 
+def _owned() -> threading.Event:
+    """The event run.py sets once ITS OWN uvicorn is serving the socket.
+
+    Required since 2026-11-01: the watchdog refuses to arm (and refuses to
+    strike) before this is set, so a probe answered by a sibling on the port can
+    never make a fresh boot count someone else's refusals.
+    """
+    event = threading.Event()
+    event.set()
+    return event
+
+
 def _live_port() -> tuple[int, _MiniHttpServer]:
     server = _MiniHttpServer()
     return server.port, server
@@ -117,7 +129,7 @@ def test_it_exits_when_the_listener_disappears(monkeypatch):
     exited = _fast_watchdog(monkeypatch)
     port, sock = _live_port()
 
-    run._start_listener_watchdog("127.0.0.1", port)
+    run._start_listener_watchdog("127.0.0.1", port, _owned())
     # Give it a few 20 ms intervals to arm against the live listener.
     time.sleep(0.2)
     assert not exited.is_set(), "a healthy listener must never trigger an exit"
@@ -139,16 +151,44 @@ def test_it_never_fires_before_the_listener_has_ever_answered(monkeypatch):
     """
     exited = _fast_watchdog(monkeypatch)
 
-    run._start_listener_watchdog("127.0.0.1", _dead_port())
+    run._start_listener_watchdog("127.0.0.1", _dead_port(), _owned())
 
     assert not exited.wait(0.5)
+
+
+def test_an_unowned_listener_never_arms_the_watchdog(monkeypatch):
+    """The 2026-11-01 defect: a sibling's listener must arm, and strike, nobody.
+
+    Measured in tmp/vodrip-devall-api.log: a fresh boot logged
+    "listener watchdog: strike 1/3 verdict=refused loop_beat=0->0" 80 ms after
+    "Waiting for application startup" - the probe was talking to the sibling
+    that still held :7897, and this process counted those refusals as its own.
+    `owned` is the fix: it is set only when OUR uvicorn is serving the socket
+    run.py bound, so before that the watchdog must neither arm on a listener
+    that answers nor strike when one disappears.
+    """
+    exited = _fast_watchdog(monkeypatch)
+    port, sock = _live_port()
+    not_owned = threading.Event()
+    try:
+        run._start_listener_watchdog("127.0.0.1", port, not_owned)
+        assert not exited.wait(0.3), (
+            "a listener this process does not own must never arm the watchdog"
+        )
+        # And once it disappears, the miss is still not ours to count.
+        sock.close()
+        assert not exited.wait(0.5), (
+            "an unowned listener's disappearance must never strike this process"
+        )
+    finally:
+        sock.close()
 
 
 def test_it_stays_alive_while_the_listener_answers(monkeypatch):
     exited = _fast_watchdog(monkeypatch)
     port, sock = _live_port()
     try:
-        run._start_listener_watchdog("127.0.0.1", port)
+        run._start_listener_watchdog("127.0.0.1", port, _owned())
         assert not exited.wait(0.5), "a healthy listener must never trigger an exit"
     finally:
         sock.close()
@@ -158,7 +198,7 @@ def test_the_kill_switch_is_honoured(monkeypatch):
     exited = _fast_watchdog(monkeypatch)
     monkeypatch.setenv("VODRIP_NO_LISTENER_WATCHDOG", "1")
 
-    run._start_listener_watchdog("127.0.0.1", _dead_port())
+    run._start_listener_watchdog("127.0.0.1", _dead_port(), _owned())
 
     assert not exited.wait(0.5)
 

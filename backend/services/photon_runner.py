@@ -52,12 +52,17 @@ no VOD.RIP dependencies. Keep it that way.
 """
 from __future__ import annotations
 
+
+import logging
+
 import json
 import os
 import sys
 import traceback
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 # A response line larger than this is a runaway transcript, not a result.
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
@@ -270,7 +275,7 @@ def main(argv: list[str]) -> int:
     try:
         client.close()
     except Exception:
-        pass
+        logger.debug("photon_runner: swallowed in a best-effort path", exc_info=True)
     return 0
 
 

@@ -102,7 +102,7 @@ def _await_pot_readiness_once(timeout_sec: float = 2.0) -> None:
             if pot_service_ping():
                 return
     except Exception:
-        pass
+        logger.debug("warm: swallowed in a best-effort path", exc_info=True)
 
 
 def _maybe_reset_circuit_breaker() -> None:
@@ -122,7 +122,7 @@ def _maybe_reset_circuit_breaker() -> None:
                     _YOUTUBE_WARM_CONSECUTIVE_FAILURES = 0
                     logger.info("YouTube warm circuit breaker reset -- POT ready")
     except Exception:
-        pass
+        logger.debug("warm: swallowed in a best-effort path", exc_info=True)
 
 
 def _record_warm_failure() -> None:
@@ -986,7 +986,7 @@ def set_active_youtube_preview(url: Optional[str]) -> None:
         with _pv_state._ACTIVE_YOUTUBE_PREVIEW_LOCK:
             _pv_state._ACTIVE_YOUTUBE_PREVIEW_KEY = key
     except Exception:
-        pass
+        logger.debug("warm: swallowed in a best-effort path", exc_info=True)
 def youtube_warm_is_pending(url: str) -> bool:
     """True while a warm for this video is ACTUALLY running.
 
@@ -1241,7 +1241,7 @@ def _enqueue_full_warm(
                     reraise=True,
                 )
         except Exception:
-            pass
+            logger.debug("warm: swallowed in a best-effort path", exc_info=True)
         finally:
             _full_warm_queued.discard(url)
 

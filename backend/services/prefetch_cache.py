@@ -187,7 +187,7 @@ def _persist_hit(platform: str, video_id: str, ts: float) -> None:
             _video_dir(platform, video_id).mkdir(parents=True, exist_ok=True)
             _manifest_path(platform, video_id).write_text(json.dumps(man, indent=1))
         except OSError:
-            pass
+            logger.debug("prefetch_cache: swallowed in a best-effort path", exc_info=True)
 
 
 def _note_demand(platform: str, video_id: str) -> None:
@@ -617,7 +617,7 @@ def _write_segment(platform: str, video_id: str, channel: dict, url: str, data: 
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
-            pass
+            logger.debug("prefetch_cache: swallowed in a best-effort path", exc_info=True)
         return
     with _manifest_lock:
         man = _load_manifest(platform, video_id)
@@ -625,7 +625,7 @@ def _write_segment(platform: str, video_id: str, channel: dict, url: str, data: 
         try:
             _manifest_path(platform, video_id).write_text(json.dumps(man, indent=1))
         except OSError:
-            pass
+            logger.debug("prefetch_cache: swallowed in a best-effort path", exc_info=True)
 
 
 def _write_playlist(platform: str, video_id: str, url: str, text: str) -> None:
@@ -639,7 +639,7 @@ def _write_playlist(platform: str, video_id: str, url: str, text: str) -> None:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
-            pass
+            logger.debug("prefetch_cache: swallowed in a best-effort path", exc_info=True)
 
 
 def _touch_manifest(platform: str, video_id: str, channel: dict, *, fetched: bool) -> None:
@@ -655,7 +655,7 @@ def _touch_manifest(platform: str, video_id: str, channel: dict, *, fetched: boo
             _video_dir(platform, video_id).mkdir(parents=True, exist_ok=True)
             _manifest_path(platform, video_id).write_text(json.dumps(man, indent=1))
         except OSError:
-            pass
+            logger.debug("prefetch_cache: swallowed in a best-effort path", exc_info=True)
 
 
 def _video_due(platform: str, video_id: str) -> bool:
@@ -752,7 +752,7 @@ def _evict_platform(platform: str, keep_ids: set) -> int:
                 if not entry.exists():
                     removed += 1
     except OSError:
-        pass
+        logger.debug("prefetch_cache: swallowed in a best-effort path", exc_info=True)
     return removed
 
 

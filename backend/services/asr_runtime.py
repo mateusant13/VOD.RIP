@@ -338,7 +338,7 @@ def ensure_server() -> int:
             try:
                 _server_process.terminate()
             except OSError:
-                pass
+                logger.debug("asr_runtime: swallowed in a best-effort path", exc_info=True)
         port = _free_loopback_port()
         flags = 0
         if os.name == "nt":
@@ -425,7 +425,7 @@ def stop_server() -> None:
             try:
                 process.terminate()
             except OSError:
-                pass
+                logger.debug("asr_runtime: swallowed in a best-effort path", exc_info=True)
 
 
 # --- install-state helpers -------------------------------------------------
@@ -611,7 +611,7 @@ def _atomic_swap(staging: Path, dest: Path, parent: Path) -> None:
             try:
                 os.replace(backup, dest)
             except OSError:
-                pass
+                logger.debug("asr_runtime: swallowed in a best-effort path", exc_info=True)
         raise
     if had_old and backup.exists():
         _rmtree_quiet(backup)
@@ -624,7 +624,7 @@ def _rmtree_quiet(path: Path) -> None:
         try:
             path.unlink()
         except OSError:
-            pass
+            logger.debug("asr_runtime: swallowed in a best-effort path", exc_info=True)
 
 
 # --- module self-check (env-guarded; creates scratch temp dirs at import) ---
@@ -657,7 +657,7 @@ def _selfcheck() -> None:
             try:
                 _safe_member(bad)
             except ValueError:
-                pass
+                logger.debug("asr_runtime: swallowed in a best-effort path", exc_info=True)
             else:
                 raise AssertionError(f"traversal not rejected: {bad!r}")
 
@@ -688,7 +688,7 @@ def _selfcheck() -> None:
         try:
             _verify_shas(bad_zip, "0" * 64)
         except ValueError:
-            pass
+            logger.debug("asr_runtime: swallowed in a best-effort path", exc_info=True)
         else:
             raise AssertionError("_verify_shas should reject a wrong archive hash")
 
@@ -701,7 +701,7 @@ def _selfcheck() -> None:
         try:
             _extract_zip_safe(tampered_zip, tmp, files, None)
         except ValueError:
-            pass
+            logger.debug("asr_runtime: swallowed in a best-effort path", exc_info=True)
         else:
             raise AssertionError("_extract_zip_safe should reject a tampered payload")
 

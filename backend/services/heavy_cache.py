@@ -117,7 +117,7 @@ def _write(entries: dict[str, dict[str, Any]]) -> None:
         try:
             tmp.unlink(missing_ok=True)  # type: ignore[possibly-undefined]
         except Exception:  # noqa: BLE001 - best effort
-            pass
+            logger.debug("heavy_cache: swallowed in a best-effort path", exc_info=True)
 
 
 def _saved_channel_ids() -> set[str]:

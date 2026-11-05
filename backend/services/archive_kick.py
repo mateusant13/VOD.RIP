@@ -130,7 +130,7 @@ def _ensure_job(job_id: str, video_id: str) -> None:
     try:
         archive_db.enqueue_job(job_id, "ingest", PLATFORM, video_id, priority=0)
     except sqlite3.IntegrityError:
-        pass  # already queued by a previous run
+        logger.debug("archive_kick: swallowed in a best-effort path", exc_info=True)  # already queued by a previous run
 
 
 def _download_with_budget(
@@ -213,7 +213,7 @@ def _ingest_one(
                 try:
                     ready["content_sha256"] = archive_content_dedup.sha256_file(path)
                 except OSError:
-                    pass
+                    logger.debug("archive_kick: swallowed in a best-effort path", exc_info=True)
             archive_db.upsert_video(ready)
             _enforce_retention()
             return {**base, "action": "already_ready", "status": "ready",
@@ -283,7 +283,7 @@ def _ingest_one(
     try:
         out_path.unlink(missing_ok=True)  # drop partial file
     except OSError:
-        pass
+        logger.debug("archive_kick: swallowed in a best-effort path", exc_info=True)
     if kick_gate.classify_transient_kick_error(err):
         # Transient even after the retry (Cloudflare/rate-limit/timeout):
         # requeue, never fail — the next ingest pass retries once the gate

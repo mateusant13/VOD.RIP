@@ -1,7 +1,6 @@
 """Fast YouTube preview/info via InnerTube multi-client fallback (~400ms vs ~3s yt-dlp)."""
 from __future__ import annotations
 
-import contextlib
 import logging
 import re
 import threading
@@ -821,7 +820,7 @@ def _streaming_url_formats(streaming: dict[str, Any]) -> list[dict[str, Any]]:
 # "all clients exhausted" into the real reason ("Video unavailable").
 # Aggregated deterministically across the parallel probe race: any
 # definitive-fatal probe wins; else any soft probe wins (see
-# _record_playability). ponytail: bounded FIFO; only the last ~256 videos
+# _record_playability). bounded FIFO; only the last ~256 videos
 # tracked. Upgrade path: per-attempt return value plumbing through
 # _race_profiles.
 _LAST_PLAYABILITY: dict[str, tuple[str, str, str]] = {}
@@ -998,7 +997,7 @@ def _merge_headers(profile: _ClientProfile, session: Optional["YouTubeSession"])
 
 def _enrich_client_context(client: dict[str, Any], profile_name: str) -> dict[str, Any]:
     out = dict(client)
-    # ponytail: omit hl/gl — forced en/US triggers translated titles and auto-dubbed audio
+    # omit hl/gl — forced en/US triggers translated titles and auto-dubbed audio
     out.pop("hl", None)
     out.pop("gl", None)
     # WEB_EMBEDDED_PLAYER only plays with the embed screen; every other client
@@ -1140,7 +1139,7 @@ def _created_at_from_player_data(data: dict) -> Optional[str]:
                         dt = dt.replace(tzinfo=timezone.utc)
                     return dt.astimezone(timezone.utc).isoformat()
                 except ValueError:
-                    pass
+                    logger.debug("youtube_innertube: swallowed in a best-effort path", exc_info=True)
             return f"{s}T00:00:00+00:00"
     return None
 
@@ -1334,6 +1333,31 @@ def _resolve_profile(
     return None
 
 
+# Reused pools. Building one per CALL was the measured thread churn: every
+# `_race_profiles` built an executor sized to the profile table, so one live
+# resolve created and destroyed 9 OS threads and the live API showed 150
+# DISTINCT thread ids in 6.3 s (`watcher profile <pid>`, 76 alive at once)
+# while it burned 11 s of CPU in an 18 s window. The work per slot is short
+# (a player request is 250-2000 ms) but it is not rare, so the threads live for
+# the process lifetime instead of the call.
+#
+# Sizing: one race needs len(_CLIENT_ORDER) slots, and the caller side already
+# bounds how many races are in flight (routers/live.py runs at most 3 channel
+# fetches at once, plus a preview arm). A pool of exactly the profile count
+# would make a second concurrent race queue behind the first race's reads and
+# then miss its own wall_timeout — a denial of an answer the old per-call pool
+# could always give — so the pool carries that caller-side ceiling.
+_RACE_CONCURRENCY = 4
+_RACE_POOL = ThreadPoolExecutor(
+    max_workers=len(_CLIENT_ORDER) * _RACE_CONCURRENCY,
+    thread_name_prefix="innertube",
+)
+# Publish-date backfill: a metadata request that a preview abandons after
+# `wall_timeout`. Same reasoning, and 4 slots because an abandoned call keeps
+# running to its own read_timeout (2.5 s) after the click has moved on.
+_META_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="yt-created")
+
+
 def _race_profiles(
     profiles: tuple[_ClientProfile, ...],
     video_id: str,
@@ -1348,28 +1372,29 @@ def _race_profiles(
         return _resolve_profile(video_id, profiles[0], session, read_timeout, source)
 
     winner: Optional[dict[str, Any]] = None
-    pool = ThreadPoolExecutor(max_workers=len(profiles), thread_name_prefix="innertube")
+    futures = {
+        _RACE_POOL.submit(_resolve_profile, video_id, profile, session, read_timeout, source): profile
+        for profile in profiles
+    }
     try:
-        futures = {
-            pool.submit(_resolve_profile, video_id, profile, session, read_timeout, source): profile
-            for profile in profiles
-        }
-        try:
-            for fut in as_completed(futures, timeout=wall_timeout):
-                try:
-                    result = fut.result()
-                except Exception as exc:
-                    profile = futures[fut]
-                    logger.debug("InnerTube race %s error %s: %s", profile.name, video_id, exc)
-                    continue
-                if result:
-                    winner = result
-                    break
-        except TimeoutError:
-            logger.debug("InnerTube race timeout %s after %.1fs", video_id, wall_timeout)
+        for fut in as_completed(futures, timeout=wall_timeout):
+            try:
+                result = fut.result()
+            except Exception as exc:
+                profile = futures[fut]
+                logger.debug("InnerTube race %s error %s: %s", profile.name, video_id, exc)
+                continue
+            if result:
+                winner = result
+                break
+    except TimeoutError:
+        logger.debug("InnerTube race timeout %s after %.1fs", video_id, wall_timeout)
     finally:
-        with contextlib.suppress(Exception):
-            pool.shutdown(wait=False, cancel_futures=True)
+        # The losers are worthless once a winner is in hand: drop the ones that
+        # never started so they cannot hold a pool slot the next race needs. A
+        # running one ends on its own read_timeout.
+        for fut in futures:
+            fut.cancel()
     return winner
 
 
@@ -1470,7 +1495,7 @@ def _collect_merged_innertube_info(
 
                         note_youtube_gate("innertube LOGIN_REQUIRED bot gate")
                     except Exception:
-                        pass
+                        logger.debug("youtube_innertube: swallowed in a best-effort path", exc_info=True)
                     # A bot wall is a rate limit with a different name: teach
                     # the governor from it too, so the ceiling drops before we
                     # spend another request finding the same wall.
@@ -1594,14 +1619,14 @@ def innertube_video_row_metadata(
                 if views is not None:
                     out["views"] = int(views)
             except (TypeError, ValueError):
-                pass
+                logger.debug("youtube_innertube: swallowed in a best-effort path", exc_info=True)
         if not out.get("duration"):
             length = details.get("lengthSeconds")
             try:
                 if length is not None:
                     out["duration"] = int(length)
             except (TypeError, ValueError):
-                pass
+                logger.debug("youtube_innertube: swallowed in a best-effort path", exc_info=True)
         # Detect member-only from playabilityStatus — do this early so it's always populated
         if "availability" not in out:
             _set_youtube_availability_from_playability(out, data)
@@ -1714,7 +1739,7 @@ def innertube_original_meta(
     client request failed. The title is the player's serving-language copy:
     it equals the ORIGINAL title only when the serving language matches the
     video's original language — backfill_original_titles enforces that with
-    the language field. ponytail: a viewer whose IP language differs from the
+    the language field. a viewer whose IP language differs from the
     video's original gets a translated title here; upgrade path = per-video
     watch-page fetch with hl=<language> (the only endpoint that localizes
     per video, at the cost of a ~1.4 MB page)."""
@@ -1793,34 +1818,34 @@ def _ensure_info_created_at(
     if wall_timeout is None:
         meta = innertube_video_row_metadata(video_id, session=session, read_timeout=2.5)
     else:
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="yt-created")
+        fut = _META_POOL.submit(
+            innertube_video_row_metadata,
+            video_id,
+            session=session,
+            read_timeout=2.5,
+        )
         try:
-            fut = pool.submit(
-                innertube_video_row_metadata,
+            meta = fut.result(timeout=wall_timeout)
+        except FuturesTimeoutError:
+            logger.debug(
+                "created_at backfill exceeded %.1fs for %s — leaving it unset",
+                wall_timeout,
                 video_id,
-                session=session,
-                read_timeout=2.5,
             )
-            try:
-                meta = fut.result(timeout=wall_timeout)
-            except FuturesTimeoutError:
-                logger.debug(
-                    "created_at backfill exceeded %.1fs for %s — leaving it unset",
-                    wall_timeout,
-                    video_id,
-                )
-                meta = None
-            except Exception:
-                logger.debug(
-                    "created_at backfill failed for %s — leaving it unset",
-                    video_id,
-                    exc_info=True,
-                )
-                meta = None
+            meta = None
+        except Exception:
+            logger.debug(
+                "created_at backfill failed for %s — leaving it unset",
+                video_id,
+                exc_info=True,
+            )
+            meta = None
         finally:
             # Abandon a still-running metadata call: it cannot be cancelled, but
-            # it must not hold the click. Its own read_timeout ends it.
-            pool.shutdown(wait=False, cancel_futures=True)
+            # it must not hold the click — and a QUEUED one is dropped from the
+            # shared pool so it cannot hold a slot either. Its own read_timeout
+            # ends the running case.
+            fut.cancel()
     if not meta or not meta.get("created_at"):
         return
     info["created_at"] = meta["created_at"]
@@ -1943,7 +1968,7 @@ def innertube_extract_info(
         log_extract_ok(video_id, "innertube", info, session)
         return info
 
-    # ponytail: outer cached_extract_info retry already re-bootstraps — avoid double hammer
+    # outer cached_extract_info retry already re-bootstraps — avoid double hammer
     if allow_session_refresh and session and getattr(session, "anonymous", True):
         from services.youtube_session import invalidate_anonymous_session, youtube_session_from_settings
 
@@ -2088,7 +2113,7 @@ def innertube_extract_anon_preview(
 def innertube_extract_360p_anonymous(url: str, *, read_timeout: float = 3.0) -> Optional[dict[str, Any]]:
     """Anonymous InnerTube extract for 360p preview — no cookies, no POT.
 
-    ponytail: bypasses the auth-tower (cookies/POT/visitor_data) for previews.
+    bypasses the auth-tower (cookies/POT/visitor_data) for previews.
     Walks _ANON_360P_ORDER — the clients that return a muxed progressive 360p
     tier without a token — and takes the first that also yields an adaptive
     ladder, falling back to the first muxed-only answer. The URL it returns is

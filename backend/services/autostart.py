@@ -10,9 +10,12 @@ has no autostart story there yet).
 
 from __future__ import annotations
 
+
 import logging
 import os
 import sys
+
+logger = logging.getLogger(__name__)
 
 _logger = logging.getLogger(__name__)
 
@@ -57,7 +60,7 @@ def set_windows_autostart(enabled: bool) -> bool:
                 try:
                     winreg.DeleteValue(key, _VALUE_NAME)
                 except FileNotFoundError:
-                    pass  # not registered — nothing to remove
+                    logger.debug("autostart: swallowed in a best-effort path", exc_info=True)  # not registered — nothing to remove
         return True
     except OSError as exc:
         _logger.warning("autostart registry update failed: %s", exc)
