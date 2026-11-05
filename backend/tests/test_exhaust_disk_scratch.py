@@ -588,3 +588,59 @@ def test_a_long_lived_session_is_not_swept_while_it_writes(tmp_path, monkeypatch
     assert live.exists() and segment.exists(), "a session still writing was swept"
     assert not dead.exists(), "a genuinely dead session dir must still go"
     assert stats["kd_preview"] == 1, stats
+
+
+def test_periodic_hygiene_keeps_sweeping_after_boot(monkeypatch):
+    """The boot sweep was the ONLY sweep, so a long-running server never reaped.
+
+    Measured 2026-11-05: 164 dead session dirs / 16.8 MB accumulated in 85 min
+    (~280 MB/day) after a boot that had swept 5 174. This proves the thread body
+    actually calls the sweep more than once and stops when told to.
+    """
+    import threading as _threading
+
+    from services import disk_hygiene as H
+
+    calls = []
+
+    def fake_sweep():
+        calls.append(1)
+        return {}
+
+    monkeypatch.setattr(H, "run_startup_hygiene", fake_sweep)
+    stop = _threading.Event()
+    t = _threading.Thread(target=H.run_periodic_hygiene, kwargs={"stop": stop, "interval": 0.02})
+    t.start()
+    deadline = time.time() + 5.0
+    while len(calls) < 3 and time.time() < deadline:
+        time.sleep(0.02)
+    stop.set()
+    t.join(5.0)
+
+    assert len(calls) >= 3, f"the periodic sweep ran {len(calls)} time(s)"
+    assert not t.is_alive()
+
+
+def test_a_failing_sweep_does_not_kill_the_periodic_thread(monkeypatch):
+    import threading as _threading
+
+    from services import disk_hygiene as H
+
+    calls = []
+
+    def boom():
+        calls.append(1)
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(H, "run_startup_hygiene", boom)
+    stop = _threading.Event()
+    t = _threading.Thread(target=H.run_periodic_hygiene, kwargs={"stop": stop, "interval": 0.02})
+    t.start()
+    deadline = time.time() + 5.0
+    while len(calls) < 3 and time.time() < deadline:
+        time.sleep(0.02)
+    stop.set()
+    t.join(5.0)
+
+    assert len(calls) >= 3, "one exception stopped every later sweep"
+    assert not t.is_alive()

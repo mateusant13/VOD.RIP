@@ -407,6 +407,25 @@ async def _app_lifespan(_app: FastAPI):
 
     threading.Thread(target=_boot_maintenance, daemon=True, name="boot-maintenance").start()
 
+    # ...and KEEP sweeping. The boot sweep was the only one, so a process that
+    # stays up never reaps what it orphans (measured: ~280 MB/day of dead preview
+    # session dirs, 2026-11-05). Every family it touches is age-guarded at a day
+    # or more, so this costs one directory scan per six hours.
+    try:
+        from services.disk_hygiene import run_periodic_hygiene
+
+        _hygiene_interval = float(os.environ.get("VODRIP_HYGIENE_INTERVAL_SEC") or 0.0)
+        if _hygiene_interval <= 0.0:
+            from services.disk_hygiene import HYGIENE_INTERVAL_SEC as _hygiene_interval
+        threading.Thread(
+            target=run_periodic_hygiene,
+            kwargs={"interval": _hygiene_interval},
+            daemon=True,
+            name="disk-hygiene-periodic",
+        ).start()
+    except Exception:
+        logger.debug("periodic disk hygiene not started", exc_info=True)
+
     # Start the resource governor on the BOOT path, not on the first
     # `/api/presence` poll: it owns the process priority class (NORMAL at rest,
     # ABOVE_NORMAL while a person waits — see resource_governor), and until its

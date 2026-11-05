@@ -215,6 +215,33 @@ def run_startup_hygiene() -> dict:
         return {}
 
 
+# PS02's second half: the sweep above ran ONCE per process, so a server that keeps
+# running never reaps what it orphans. Measured 2026-11-05: after a boot sweep that
+# removed 5 174 dirs, the root accumulated 164 dead session dirs / 16.8 MB in 85
+# minutes (~280 MB/day). Six hours is deliberately unambitious: every family the
+# sweep touches is age-guarded at a day or more, so the only thing a shorter
+# interval buys is more scans of the same directories.
+HYGIENE_INTERVAL_SEC = 6 * 3600.0
+
+
+def run_periodic_hygiene(stop=None, interval: float = HYGIENE_INTERVAL_SEC) -> None:
+    """Re-run the boot sweep forever, `interval` seconds apart.
+
+    `stop` is for tests and for a caller that owns the thread's lifetime; the app
+    starts this as a daemon and never stops it.
+    """
+    while True:
+        if stop is not None:
+            if stop.wait(interval):
+                return
+        else:
+            time.sleep(interval)
+        try:
+            run_startup_hygiene()
+        except Exception:  # housekeeping must never kill its own thread
+            logger.debug("periodic disk hygiene skipped", exc_info=True)
+
+
 def _get_appdata_dir() -> Path:
     from services.settings import _get_appdata_dir as _real
 
