@@ -22,6 +22,63 @@ Without intervention, the codebase will cross into "Significant Structural Conce
 
 ---
 
+
+---
+
+## STATUS — 2026-11-05 (re-verified against the tree, not the audit date)
+
+Every finding below was re-opened against today's code. Counts: **CLOSED 17 / OPEN 7 / PARTIAL 10 / WRONG 0**,
+table and evidence at `runs/CENSUS-20261105-report-findings.md`. Two claims in the Executive Summary above are
+now wrong and are corrected here rather than deleted: **there IS automated testing** (vitest on the frontend,
+361 pytest files under `backend/tests/`, both wired into CI at `release.yml`) and **the release pipeline DOES
+run tests**; what remained fragile was the packaging toolchain and the untested tag↔version pair, both now
+guarded.
+
+Status of every numbered finding (# = section above):
+
+| # | status | evidence |
+|---|---|---|
+| 1 | **CLOSED** | `package.json:17` `test:unit` → vitest; ran `npx vitest run src/channelUtils.test.ts` = 103 passed in 4.8s; `backend/tests/` = 361 files; CI steps `release.yml:53` (frontend), `:65` (backend pytest) |
+| 2 | **CLOSED** | `backend/services/shutdown_util.py:5` imports `services._app_state.cancel_all_downloads`; `:13` calls it — no `from main import download_mgr` anywhere (`grep` over `backend/**/*.py` = 0 hits) |
+| 3 | **CLOSED** | `preview/hls.py:184` upstream read timeout 8 s (was 60); `preview/hls.py:1501` serves stale rung on upstream stall; `preview/hls.py:1678-1707` TTFB timeout → fast retry instead of full deadline; `preview/session.py:809` `_MAX_SESSIONS = 20`; `:820` 60 s cleanup interval, `:962-967` `_maybe_cleanup` on get/delete |
+| 4 | **PARTIAL** | fixed half: `channel_cache.py:18` `max_entries=200` + `:49-53` expiry/LRU evict; `preview/session.py:809` session cap. Survives: process-wide singletons still unencapsulated — `channel_cache.py:58` `_cache = ChannelCache()`, `os_services.py:406-407` `_CHILD_PIDS` set + lock |
+| 5 | **PARTIAL** | cancel path is now handle-based, not PID-based: `ytdlp_ffmpeg.py:54-62` `_terminate_ffmpeg_proc` uses `proc.kill()`; `:450`/`:599` register/unregister paired in try/finally. But the claimed mitigation is bypassed where it matters: `os_services.py:487` `_kill_pid(pid, trusted=True)` skips `_pid_looks_like_ffmpeg` (`:422-431`) on the shutdown path |
+| 6 | **CLOSED** | no `postprocessors.value` / `_InstrumentedFFmpegPP` assignment remains (`grep` = 0 hits outside a comment `ytdlp_download.py:959`); progress now injected per-command: `ytdlp_ffmpeg.py:363-364` `["-nostats","-progress","pipe:2"]` |
+| 7 | **PARTIAL** | split into a package: `services/preview/{session,hls,warm,_state,snapshot_store}.py` (5 files, 12,801 lines total); `preview_service.py:6-14` is now a re-export shim. Responsibility concentration worsened: `preview/session.py` alone is 8,898 lines. The named `hasattr(session,"playlist_cache")` back-compat is gone (`grep` = 0) |
+| 8 | **OPEN** | `src/App.tsx` is 9,456 lines by `wc -l` (grew ~3,400 since the audit); still a single component holding HLS wiring at `App.tsx:3108` |
+| 9 | **OPEN** | shared hook exists (`hooks/usePreviewPlayer.ts:255-267`) and is used (`App.tsx:845`, `ChannelExplorePopup.tsx:546`), but both still construct their own Hls and re-wire events: `App.tsx:3108`, `App.tsx:3277` (MANIFEST_PARSED), `App.tsx:3296` (LEVELS_UPDATED) vs `src/ChannelExplorePopup.tsx:1679` + its own `syncPreviewLevels` at `src/ChannelExplorePopup.tsx:1655-1678` |
+| 10 | **CLOSED** | single client `src/hooks/useApiClient.ts:5-8` (`API_TIMEOUT_MS = 60_000`, `API_RETRY_ATTEMPTS = 2`, 400 ms backoff); both callers import it: `App.tsx:142`, `ChannelExplorePopup.tsx:8` |
+| 11 | **CLOSED** | `resolvePreviewLevels`, `_gpu_names_freebsd`, `_gpu_names_cygwin`, `_mkv_to_premiere_mp4`, `@deprecated` → 0 hits across `src/` and `backend/` |
+| 12 | **CLOSED** | locks are one-directional and never inverted: `download_manager.py:819` `record_history` is called under `self._lock`; the history lock lives in a separate class, `download_persistence.py:50` + `:98`, and that module never calls back into the manager (no manager import in the file) |
+| 13 | **CLOSED** | `routers/downloads.py:447-449` `finally: download_mgr.unregister_sse(...)`; terminal purge also happens in the manager: `download_manager.py:792`, `:1159`, `:1273-1280` |
+| 14 | **CLOSED** | `channel_cache.py:18` cap 200; `:49-53` purge-then-oldest eviction inside the lock; `:58` single instance |
+| 15 | **CLOSED** | read→merge→replace now holds a per-file OS lock spanning manager instances and processes (`services/settings.py:79-145`) plus a bounded replace retry; measured 5/5 same-process and 5/5 cross-process writes kept after the fix, and the interleave test goes RED with the lock disabled — `backend/tests/test_settings_save_interleave.py` |
+| 16 | **PARTIAL** | history is write-through now: `download_persistence.py:124-137` `record_history` → `_save_history` (`:97`) on every entry. Queue progress is still batched: `download_utils.py:16` `_QUEUE_PERSIST_INTERVAL = 15.0`, throttled at `download_persistence.py:266-270`; reconcile at `:272-284` |
+| 17 | **PARTIAL** | bare `except:` eliminated: `grep -E "^\s*except\s*:"` = 0 hits. Silent swallow survives 81×, e.g. `backend/app.py:922-923`, `routers/archive.py:1749`; logged/HTTP/RuntimeError patterns also unchanged |
+| 18 | **CLOSED** | explicit spec in all option sets: `ytdlp_download.py:184`, `:1024`, `:1300`; HLS path `ytdlp_hls.py:4709` `bv*+ba/b` |
+| 19 | **CLOSED** | single source `services/_version.py:3` `__version__ = "1.0.61"`, consumed by `app.py:1399` FastAPI and by `/api/app/version` `routers/system.py:798-804` |
+| 20 | **CLOSED** | import removed; flag now handled with a message: `backend/run.py:495-500`; `backend/debug_cli.py` does not exist (expected) |
+| 21 | **CLOSED** | one definition `os_services.py:350`, imported e.g. `gpu_detect.py:17`, `photon_asr.py:1057`; only test fixtures define their own literal (`tests/impact_plugin.py:31`) |
+| 22 | **PARTIAL** | still three `__main__` blocks: `run.py:591`, `__main_launcher__.py:918`, `app.py:1823`. Binding divergence fixed: `run.py:565` and `app.py:1841` both use `VODRIP_BIND` defaulting to `127.0.0.1`; launcher `__main_launcher__.py:338` |
+| 23 | **CLOSED** | `package-lock.json` (130 KB) and `requirements.lock` are both git-tracked (`git ls-files --error-unmatch` returns both); no `lock` entry in `.gitignore` |
+| 24 | **OPEN** | `scripts/sign-release.ps1:30-33` exits 0 with "no signing cert — skipping"; no `signing/` dir exists; `release.yml` has no signtool/codesign step (only `build-dist` in `package.json:19` calls the script) |
+| 25 | **PARTIAL** | the ffmpeg `|| true` step is gone; packaging toolchain now reads its pins from `requirements.lock` (`release.yml:118-125`, verified: 4/4 pins extracted); `choco install innosetup` stays UNPINNED with the reason recorded at `release.yml:236-239` — the feed's versions could not be verified from the build box |
+| 26 | **CLOSED** | the bootstrapper must now be a validly signed Microsoft binary (`release.yml:210-222`); verified from this box: real payload ACCEPT, unsigned file REJECT, validly-signed non-Microsoft binary (python.exe) REJECT |
+| 27 | **OPEN** | unsigned bundle path still defined `vod-rip.spec:179-195` (`BUNDLE`, `com.vodrip.app`); no `codesign`/`notarytool` in repo (`grep` over `scripts`, `.github` = 0). Note: no macOS CI job exists, so no `.app` currently ships from CI |
+| 28 | **CLOSED** | the lint job fails a tag push whose version disagrees with `backend/services/_version.py` (`release.yml:42-57`); extraction verified against 1.0.61 (match) and 9.9.9 (mismatch) |
+| 29 | **PARTIAL** | private-IP rejection exists (`preview/_state.py:132-176`) and now judges EVERY resolved address in both families, with `is_global` as the predicate — the IPv4-only and second-answer bypasses are closed (`backend/tests/test_ssrf_guard.py`, 8/15 RED against the old guard). The tier-2 suffix allowlist survives: `preview/session.py:2529` over `_ALLOWED_HOST_SUFFIXES` (`:759`) |
+| 30 | **CLOSED** | cookies encrypted at rest (`token_crypto.py:26-35`); `ai_api_key`, `cookie_bridge_token` and `youtube_po_token` are all blanked on every settings response (`routers/settings.py:32-48`); proven on the live server — a sentinel token persisted to disk, never appeared in GET, and survived the read (`backend/tests/test_settings_secret_redaction.py`) |
+| 31 | **OPEN** | still on in the spec CI builds: `vod-rip.spec:131` `noarchive=True`, built at `release.yml:138`. The "closed" note cites an `index.html` robots meta tag, which does not change build artifacts. Caveat: noarchive emits per-module `.pyc` bytecode, not `.py` source as the audit claimed |
+| 32 | **CLOSED** | gated: `run.py:544-548` — installs only when `VODRIP_ALLOW_PIP_INSTALL=1`, otherwise prints a warning |
+| 33 | **CLOSED** | documented with remediation: `README.md:69` (VC++ redist + `pip install curl-cffi==0.7.4`); dep still declared `backend/requirements.txt:17` |
+| 34 | **CLOSED** | degraded import with explicit fallback: `kick_models.py:9-14` (`except ImportError` → `BaseModel = object` + stderr notice) |
+
+Closed since this audit, with the control that proves each: report.md #29 second half (SSRF: every resolved
+address is now judged, both families — `backend/tests/test_ssrf_guard.py`), #30 (`youtube_po_token` no longer
+echoed — `backend/tests/test_settings_secret_redaction.py`), #15 (settings writes serialised across managers
+and processes — `backend/tests/test_settings_save_interleave.py`), #25/#26/#28 (release guards in
+`.github/workflows/release.yml`).
+
 ## Critical Findings
 
 ### 1. ZERO Tests — No Test Infrastructure Anywhere (Severity: Critical)
