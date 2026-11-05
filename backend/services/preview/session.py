@@ -6985,26 +6985,6 @@ def _playlist_total_duration(text: str) -> float:
     return total
 
 
-def _media_playlist_is_ll(session: PreviewSession) -> bool:
-    """True when the session's resolved media playlist is Twitch LL-HLS.
-
-    LL masters advertise #EXT-X-PART-INF on their media playlists; a plain
-    master's media playlists never carry it. #EXT-X-TWITCH-PREFETCH lines are
-    not checked — they pass through _rewrite_playlist_line unrewritten and are
-    inert for hls.js (if Twitch ever makes PART tags optional, probe
-    for #EXT-X-PART instead).
-    """
-    if not session.entry_url or session.entry_url == session.master_url:
-        return False
-    try:
-        from services.preview.hls import _http_get_bytes
-
-        data, _, _, _ = _http_get_bytes(session, session.entry_url)
-    except Exception:
-        return False
-    return b"#EXT-X-PART-INF" in data
-
-
 def _strip_low_latency_param(url: str) -> Optional[str]:
     """Rebuild a usher URL without low_latency — the non-LL fallback master.
 
