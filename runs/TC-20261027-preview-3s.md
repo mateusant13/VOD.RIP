@@ -10988,3 +10988,95 @@ mux orchestration; #8 sits at 8 114 holding the tab shell, all App state and the
 remaining tab bodies. Closing either means splitting the lifecycle/state owner,
 not another leaf extraction - a design decision with a bigger blast radius than the
 six cuts above. Everything else in `report.md` is CLOSED: 32 of 34.
+
+
+## §167 - the proxy layer leaves session.py, the live-status poll leaves App.tsx
+
+**#7 backend, `preview/session.py` 8 029 -> 7 069.** The whole upstream HTTP
+proxy/serving layer moved to `backend/services/preview/proxy.py` (1 262 lines):
+`_request_headers`, the range machinery (`_clamp_range_header`,
+`_range_satisfiable`, `_bytes_response_for_range`, `_total_from_content_range`),
+`_open_upstream_stream` + the cffi/keepalive upstream session, the local-file and
+in-memory proxy openers, `open_progressive_proxy`, `open_segment_proxy`,
+`open_youtube_window_hls_proxy`, `open_replay_hls_proxy`,
+`open_window_hls_segment_proxy`, `_legacy_proxy_window_hls_playlist`,
+`_fetch_and_rewrite_playlist_streaming`, `resolve_upstream`, `get_master_playlist`,
+`_playlist_url_fp`, plus the header/limit/exception constants and the
+Twitch-usher regex. What stayed: `PreviewManager`/`PreviewSession` lifecycle,
+resolve + variant pickers, every mux job and window-HLS orchestration, the
+playlist/segment byte cache, the host allowlist.
+
+The coupling is 21 callables carried as one frozen `ProxyDeps` bundle built by
+`session._proxy_deps()` per call - which is what keeps the suite's seams alive:
+`session._open_upstream_stream` (patched in `test_prog_head_splice` 3x and
+`test_playlist_ttfb_bound`), `session.get_session` (`test_preview_status_kind`),
+`session.get_master_playlist` (`test_live_click_path_no_upstream_wait`) - all read
+at call time, verified by patching and re-reading `deps.open_upstream`. Import
+direction one-way (proxy imports session only under TYPE_CHECKING). Sizes: 1 042
+moved lines / 1 006 non-blank; proxy's own non-blank 1 151 = 1 006 moved + 145
+(docstring, imports, `ProxyDeps`, constants); session gained 111 non-blank (the
+import block + the adapter and its 10 ports). Per-function diff against a backup:
+123 changed lines, every one a deps/coupling line.
+
+**#8 frontend, `src/App.tsx` 8 114 -> 7 929.** The channel live-status cluster
+moved to `src/hooks/useChannelLiveStatus.ts` (242 lines):
+`useChannelLiveStatus({selectedChannelId, savedChannelsLength, previewOpen})` ->
+`{channelLiveStatuses, selectedChannelFirstLiveEntry, selectedChannelLiveEntries,
+kickChannelLiveStatus}`, owning the stored-status seed, the two refs, two memos,
+three callbacks and the batch poll effect - 1 s x10 then 30 s, `visibilitychange`
+fast-resume, hls.js chunk preload. The effect's dependency array moved verbatim
+except `savedChannels.length` -> the hook's `savedChannelsLength` input (same
+value): dropping it stops the poll re-arming on each startup sync wave, adding a
+tab restarts the cadence (the measured 1.39 s request burst), dropping
+`previewOpen` brings back the 8.13 s vs 0.80 s preview-start regression the guard
+exists for. The hook call sits in the exact slot the inline effect occupied, so no
+sibling effect's registration order changed. `livePollGuard.test.ts` greps the
+string this move relocated; the path was repointed, the assertions were not.
+
+**Verified.**
+- backend: `compileall` exit 0; `import services.preview.session` OK; `runpy`
+  self-check `SELF-CHECK OK`; **114 passed** across the 14 named suites (protection,
+  segment retry, sid audit, host allowlist, ssrf guard, cold resolve, rewrite speed,
+  residual fixes, status kind, seek-reuses-resolve, prog-head splice, live replay,
+  prefetch cache, upstream stall).
+- frontend: `tsc --noEmit` 0; `vitest` 93 files / 1 371 passed.
+- Full stack, fresh processes: API restarted (pid 14 792 at 05:22Z, after
+  session.py 05:16Z) and UI rebuilt 08:22. Falsifier **rc=0**: `startup 171 ms`,
+  `live#1 343 ms`, `live#1:hold 20 s` PLAYED THROUGH, `live:hover 320 ms`,
+  `vod 1 756 ms`, `attempted 5 | failed 0 | invalid 0`, all arms `valid=true`,
+  `supervisor_restarts=0`, host gate GREEN.
+
+
+## §168 - the settings round-trip leaves App.tsx, and the final full-stack run
+
+**#8 frontend, `src/App.tsx` 7 929 -> 7 763.** The settings/update backend
+contract moved to `src/hooks/useSettingsSync.ts` (310 lines, 20 inputs, 9 outputs):
+the settings state and its ref, `loadSettings`, the idle-deferred initial load
+(`requestIdleCallback` with a `setTimeout(0)` fallback and the hls.js chunk warm
+queued AHEAD of the load - `src/startupPaintBeforeSettings.test.tsx` pins that
+ordering), `loadUpdateStatus` + the tab-change effect, `handleCheckUpdate`,
+`handleApplyUpdate` and `handleSaveSettings`. The hook call sits on the exact line
+`loadSettings` occupied, so both moved effects register at the same hook-order
+position and no remaining inline effect shifted. The 20 inputs are the honest
+measure of how welded this cluster is to App's state: it is a relocation that
+removes a 166-line block, not a new abstraction, and the row stays OPEN for that
+reason.
+
+**#7 stands at 7 069** with five one-way modules out of it this session
+(`playlist.py` 322, `window_hls.py` 541, `prog_head.py` 559, `proxy.py` 1 262, plus
+the earlier `hls/warm/_state/snapshot_store`); what remains is the
+`PreviewSession`/`PreviewManager` lifecycle itself.
+
+**Final run, all of this session's cuts in one process.** API restarted (service
+`vodrip-api-l`, ready on :7897 after every edit) and UI rebuilt 08:36. Falsifier
+**rc=0**: `startup 480 ms` (DOM 1 063 ms), `live#1 1 003 ms`,
+`live#1:hold 20 s` PLAYED THROUGH, `live:hover 330 ms`, `vod 2 009 ms`,
+`attempted 5 | failed 0 | skipped 0 | invalid 0`, all arms `valid=true`,
+`supervisor_restarts=0`, host gate GREEN (disk 5.8 ms), cpu 52% of 20 (10 busy).
+`tsc --noEmit` 0; `vitest` 93 files / 1 371 passed.
+
+**Ledger after this session: 32 of 34 findings CLOSED.** #7 (7 069) and #8 (7 763)
+remain, and both are now the same shape: the file that is left holds the state or
+lifecycle owner itself, so the next step is a design decision (extract the owner,
+with its ports) rather than another leaf cut - a bigger blast radius than every cut
+landed above, and not something to sneak in behind a green leaf extraction.

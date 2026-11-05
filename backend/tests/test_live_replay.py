@@ -19,9 +19,8 @@ import pytest
 from services import preview
 from services.preview import session as session_mod
 from services.preview.hls import proxy_playlist
+from services.preview.proxy import REPLAY_PLAYLIST_RESOURCE, StalePreviewUrls
 from services.preview.session import (
-    REPLAY_PLAYLIST_RESOURCE,
-    StalePreviewUrls,
     _apply_growing_vod_duration,
     _manager,
     _playlist_cache,

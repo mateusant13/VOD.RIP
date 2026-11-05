@@ -10,7 +10,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from pathlib import Path
 import services.preview.session as _session_mod
-from services.preview.session import PreviewSession, StalePreviewUrls
+from services.preview.proxy import StalePreviewUrls
+from services.preview.session import PreviewSession
 
 _MASTER = "https://usher.ttvnw.net/api/channel/hls/gaules.m3u8?token=EXPIRED"
 _NEW_MASTER = "https://usher.ttvnw.net/api/channel/hls/gaules.m3u8?token=FRESH"

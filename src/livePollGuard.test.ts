@@ -36,7 +36,9 @@ import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const APP = resolve(HERE, "App.tsx");
+// The poll moved out of App.tsx into this hook (state-owner cut, report.md #8);
+// the guard follows the code it protects.
+const APP = resolve(HERE, "hooks/useChannelLiveStatus.ts");
 
 function livePollEffect(src: string): string {
   const start = src.indexOf("// Poll live status for every saved channel");

@@ -53,10 +53,10 @@ from urllib.parse import urlparse
 from services import archive_db
 from services.disk_hygiene import data_dir
 from services.preview.hls import _http_get_bytes
+from services.preview.proxy import _is_playlist_url
 from services.preview.session import (
     PreviewSession,
     _hosts_for_url,
-    _is_playlist_url,
     _parse_playlist_assets,
     _resolve_preview_entry,
     _rewrite_playlist,

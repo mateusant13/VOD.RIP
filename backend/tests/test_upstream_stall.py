@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pytest
 
 import services.preview.hls as hls_mod
+from services.preview import proxy as proxy_mod
 from services.preview import session as session_mod
 
 # Public IP literal: _validate_proxy_url() resolves the host and must see a
@@ -123,7 +124,7 @@ def test_stalled_read_aborts_at_budget(monkeypatch) -> None:
     assert pool.calls == 1, "the pooled session must be the fetch seam"
     assert elapsed < 5.0, f"stall aborted too slowly: {elapsed:.1f}s"
     assert pool.kwargs["timeout"] == (
-        session_mod._UPSTREAM_CONNECT_TIMEOUT_SEC,
+        proxy_mod._UPSTREAM_CONNECT_TIMEOUT_SEC,
         hls_mod._UPSTREAM_READ_TIMEOUT_SEC,
     ), "per-read timeout must be the module constant (was hardcoded 90/60)"
     connect, read = pool.kwargs["timeout"]
@@ -196,7 +197,7 @@ def test_requests_fallback_stalled_aborts_at_budget(monkeypatch) -> None:
 
     assert elapsed < 5.0, f"fallback stall aborted too slowly: {elapsed:.1f}s"
     assert captured["timeout"] == (
-        session_mod._UPSTREAM_CONNECT_TIMEOUT_SEC,
+        proxy_mod._UPSTREAM_CONNECT_TIMEOUT_SEC,
         hls_mod._UPSTREAM_READ_TIMEOUT_SEC,
     )
     _wait_closed(resp)

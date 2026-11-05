@@ -17,7 +17,7 @@ import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef, typ
 import { createPortal } from 'react-dom';
 import Hls from 'hls.js';
 import { createTwitchAdRotationHandler, twitchAdBlockHlsConfig } from './twitchAdBlock';
-import { detectSystemLanguage, langFamily, setLanguage, useI18n, type Lang } from './i18n';
+import { useI18n } from './i18n';
 import {
   Download, Play, Link2, X,
   Users, Settings2, Loader2, Search,
@@ -98,8 +98,8 @@ import { formatHmsFull } from './utils';
 import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGate';
 import { actionBtnHover, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, type PlatformStyleKey } from './platformStyles';
 import { fmtDuration, formatClipDurationHuman, parseVideoTs, basename } from './formatters';
-import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, UpdateInfo, DownloadState, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
-import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, mapApiChannelItem, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
+import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, DownloadState, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
+import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, mapApiChannelItem, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft } from './channelUtils';
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
   backendContentForFilter,
@@ -109,7 +109,6 @@ import {
   selectChannelContent,
   type ChannelContentFilter,
 } from './channelContentFilter';
-import { channelFilterFromSettings } from './applyPersistedChannelFilter';
 import { newWindowId } from './windowId';
 import { platformAccentColor, platformStyleKey } from './platformColors';
 import { clampTrimEndpoints, trimButtonDeltaForEndpoint, adjustTrimEndpointByDelta, zoomWindowFromView, fracToSec, zoomTrimViewAround, resolveTimestampSeek, TRIM_ZOOM_STEP, type TrimRangeOpts, type TrimViewWindow } from './trimUtils';
@@ -132,6 +131,8 @@ import { PanelResizeHandles, type ResizeEdge } from './explorePopupUtils';
 import { shouldIgnorePlayerKeyEvent } from './keyboardUtils';
 import { apiGet, apiGetShared, apiPost, apiDelete } from './hooks/useApiClient';
 import { useDownloadQueue } from './hooks/useDownloadQueue';
+import { useChannelLiveStatus } from './hooks/useChannelLiveStatus';
+import { useSettingsSync } from './hooks/useSettingsSync';
 import { useViewportTier } from './useViewportTier';
 import { usePreviewPlayer } from './hooks/usePreviewPlayer';
 import { createPreviewHlsPlayer, type PreviewHlsErrorData, type PreviewHlsPlayer } from './hooks/previewHls';
@@ -370,11 +371,6 @@ export default function App() {
   const previewYoutubeIframeRef = useRef<HTMLIFrameElement>(null);
   const previewVideoLoadingRef = useRef(false);
   const previewVideoReadyRef = useRef(false);
-  // Live-status poll cadence, shared across effect re-creations: `savedChannels`
-  // lands in waves, and a per-effect counter restarted the fast window (and fired
-  // an immediate request) on every wave. See the poll effect's note.
-  const livePollCountRef = useRef(0);
-  const lastLivePollAtRef = useRef(0);
   /** Hard bound for the 'Starting…' phase — see PreviewStartTimeout. */
   const previewStartTimeoutRef = useRef<PreviewStartTimeout | null>(null);
   // Bounded re-attach budget for a progressive source that failed while the
@@ -990,7 +986,6 @@ export default function App() {
   const [editingSlug, setEditingSlug] = useState<{ channelId: string; platform: 'Kick' | 'Twitch' | 'YouTube' } | null>(null);
   const [editingSlugValue, setEditingSlugValue] = useState('');
   const [addChannelNotice, setAddChannelNotice] = useState<string | null>(null);
-  const [channelLiveStatuses, setChannelLiveStatuses] = useState<Record<string, ChannelLiveStatus>>(() => loadStoredChannelLiveStatuses() as unknown as Record<string, ChannelLiveStatus>);
   const [channelDragId, setChannelDragId] = useState<string | null>(null);
   const [channelDropInsertIndex, setChannelDropInsertIndex] = useState<number | null>(null);
   const [isLive, setIsLive] = useState(false);
@@ -1006,8 +1001,6 @@ export default function App() {
   /** True after saved channels were hydrated once (localStorage wins over API). */
   const channelsHydratedRef = useRef(false);
   const channelUiPersistReadyRef = useRef(false);
-  /** One-shot guard so a failed initial /api/settings schedules exactly one retry. */
-  const settingsRetryScheduledRef = useRef(false);
   const [pickingFolder, setPickingFolder] = useState(false);
   const initialChannelUi = useMemo(() => loadStoredChannelUi(), []);
   // Platform filter for channel browsing — persisted in settings + localStorage.
@@ -1054,22 +1047,6 @@ export default function App() {
   const effectiveTwitchEnabled = effectiveFlags.twitch;
   const effectiveYoutubeEnabled = effectiveFlags.youtube;
   const youtubePlatformOnly = effectiveYoutubeEnabled && !effectiveKickEnabled && !effectiveTwitchEnabled;
-
-  const selectedChannelFirstLiveEntry = useMemo(() => {
-    if (!selectedChannelId) return null;
-    const liveStatus = channelLiveStatuses[selectedChannelId];
-    if (!liveStatus) return null;
-    const live = liveStatus.live.filter((e) => e.is_live === true);
-    return live[0] ?? null;
-  }, [channelLiveStatuses, selectedChannelId]);
-
-  /** Full live-entry list for the selected channel (fallback chain source). */
-  const selectedChannelLiveEntries = useMemo(() => {
-    if (!selectedChannelId) return [];
-    const liveStatus = channelLiveStatuses[selectedChannelId];
-    if (!liveStatus) return [];
-    return liveStatus.live.filter((e) => e.is_live === true && e.url);
-  }, [channelLiveStatuses, selectedChannelId]);
 
   const allChannelVideos = useMemo(() => {
     if (!selectedChannel) return [];
@@ -1333,14 +1310,8 @@ export default function App() {
   }, [savedChannels, selectedChannelId]);
 
   // Settings — initialized with defaults so the Settings tab renders immediately;
-  // the mount loadSettings() below replaces them with the server values.
+  // useSettingsSync (below) replaces them with the server values on mount.
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [settingsSaved, setSettingsSaved] = useState(false);
-  const [appVersion, setAppVersion] = useState<string | null>(null);
-  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
-  const [updateChecking, setUpdateChecking] = useState(false);
-  const [updateApplying, setUpdateApplying] = useState(false);
-  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
 
   // First-run cookie-extension install offer: probed once on mount. The modal
   // opens only while cookies are NOT paired and the 'cookieInstall' tutorial
@@ -2329,183 +2300,19 @@ export default function App() {
     for (const u of urls) warmTwitchVodPreview(u, 120);
   }, [tab, selectedChannelId, visibleChannelVideos, channelContentFilter]);
 
-  // Shared success path for live-status fetches (poll tick + add-channel
-  // kick): writes state AND localStorage in one place so the two paths can
-  // never diverge.
-  const applyLiveStatus = useCallback((channelId: string, status: ChannelLiveStatus) => {
-    setChannelLiveStatuses((prev) => {
-      const next = { ...prev, [channelId]: status };
-      // write last-known live status to localStorage so the next
-      // app open paints the LIVE badge immediately (before the first poll
-      // round-trip). Server-side warm already keeps the API hot, but
-      // local cache means we never paint an empty list.
-      persistChannelLiveStatuses(
-        Object.fromEntries(
-          Object.entries(next).map(([cid, s]) => [cid, { ...s, fetched_at: Date.now() }]),
-        ) as unknown as Record<string, StoredChannelLiveStatus>,
-      );
-      return next;
-    });
-  }, []);
-
-  // Batch variant of applyLiveStatus: ONE state update and ONE localStorage
-  // write for the whole grid. The per-channel path rewrote the full map once
-  // per channel, i.e. 39 synchronous localStorage serialisations on the frame
-  // the grid paints.
-  const applyLiveStatuses = useCallback((statuses: Record<string, ChannelLiveStatus>) => {
-    const ids = Object.keys(statuses);
-    if (!ids.length) return;
-    setChannelLiveStatuses((prev) => {
-      const next = { ...prev };
-      for (const cid of ids) next[cid] = statuses[cid];
-      persistChannelLiveStatuses(
-        Object.fromEntries(
-          Object.entries(next).map(([cid, s]) => [cid, { ...s, fetched_at: Date.now() }]),
-        ) as unknown as Record<string, StoredChannelLiveStatus>,
-      );
-      return next;
-    });
-  }, []);
-
-  // Kick an immediate live-status fetch for a freshly added channel. The
-  // backend doesn't know the channel until the 2s-debounced settings POST
-  // lands, so the first attempt 404s by design; retry once ~2.5s later,
-  // which lands after the POST. Covers the case where the poll effect is
-  // paused (preview open / other tab). Non-404 errors give up immediately —
-  // the poll effect (or the next add) will retry.
-  const kickChannelLiveStatus = useCallback((channelId: string) => {
-    void (async () => {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const status = await apiGet<ChannelLiveStatus>(`/api/channels/${channelId}/live`);
-          applyLiveStatus(channelId, status);
-          return;
-        } catch (err) {
-          const notFound = err instanceof Error && /not found/i.test(err.message);
-          if (!notFound || attempt === 1) return;
-          // executor form — tsconfig lib predates ES2024 Promise.withResolvers
-          await new Promise<void>((resolve) => { window.setTimeout(resolve, 2500); });
-        }
-      }
-    })();
-  }, [applyLiveStatus]);
-
-  // Poll live status for every saved channel while the Channels tab is open —
-  // ONE batch request for the whole grid.
-  //
-  // The first poll fires immediately (no setTimeout) so the LIVE badge paints
-  // on the same render the Channels tab opens. The backend answers from its
-  // disk-persisted live-status cache and never waits on a platform fetch, so
-  // this is a single in-memory read: the grid paints all badges at once instead
-  // of filling at one badge per ~2.5s (the old per-channel wave).
-  useEffect(() => {
-    // WARM, not lazy. This used to be gated on `tab === 'channels'`, so the
-    // first request only left the browser after the owner clicked Canais - and
-    // on a cold `npm run dev` that request hit a backend which was still
-    // booting, so the grid waited out the boot AND the fetch. Warming here means
-    // the badges are already in state before the click. There is no `tab` in the
-    // dependency list on purpose: switching tabs must not restart the cadence.
-    //
-    // It is ALSO no longer gated on `savedChannels.length` (removed 2026-10-26).
-    // The endpoint is a batch read for EVERY saved channel on the server, so this
-    // client needs no channel list to call it, and waiting for one serialized the
-    // start view behind /api/settings: measured, `savedChannels` lands only after
-    // the 3.2 MB settings payload (4-12 s), and the live strip appeared at 13.2 s
-    // after the DOM was already ready at 0.98 s. The first tick now fires on
-    // mount and the strip paints from this 20 KB response alone.
-    if (previewOpen) return;
-    let cancelled = false;
-    let timeout: number | null = null;
-    // Shared ACROSS effect re-creations. `savedChannels` arrives in waves during
-    // the startup sync, and every wave changes this effect's dependency list -
-    // and the old body called tick() immediately on each re-creation. Measured
-    // 2026-10-26: /api/channels/live-status was leaving the browser every
-    // ~1.39 s during startup, i.e. one batch request per sync wave, each one
-    // competing with the live-probe and preview-resolve traffic that the 3 s
-    // preview budget depends on. The counter and the last-poll stamp now live
-    // OUTSIDE the effect, so a re-creation resumes the cadence instead of
-    // restarting the fast window, and the immediate-start rule only applies
-    // when we are genuinely due.
-    const FAST_POLL_MS = 1_000;
-    const SLOW_POLL_MS = 30_000;
-    // Detection must be FINER than the budget it certifies. The preview objective
-    // is 3 s, and "this channel is live" is only as fresh as this batch: at the
-    // old 3 s fast cadence a stream that went live right after a tick was painted
-    // up to 3 s late, i.e. the instrument was as coarse as the claim it proves.
-    // 1 s for the first 10 ticks keeps the whole startup window under the budget
-    // and still leaves exactly ONE request per grid per second (the burst defect
-    // fixed above was several chains firing at once, not a steady cadence).
-    const FAST_POLLS = 10;
-    // Preload the hls.js chunk while the Channels tab renders - the popup's
-    // dynamic import then resolves from the module cache instead of pulling
-    // the ~900KB chunk on the live-click critical path.
-    void import('hls.js').catch(() => {});
-    const tick = async () => {
-      // A hidden tab still pays for the badge paint it cannot show, so the
-      // steady-state cadence stays quiet (audit 2026-11-01, P3) — but the BOOT
-      // fetch is the one tick the skip is wrong. Measured 2026-11-01: a page
-      // loaded in a background tab never sent /api/channels/live-status at all,
-      // so the live strip rendered from whatever the previous session had
-      // persisted and a fresh profile rendered NOTHING. Headless Chromium is
-      // always `document.hidden` (`scripts/verify-live-preview-3s.mjs`), which
-      // is exactly how the startup arm got "no live surface at all" while the
-      // server was answering three live channels in 13 ms.
-      if (document.hidden && livePollCountRef.current > 0) {
-        lastLivePollAtRef.current = Date.now();
-        timeout = window.setTimeout(tick, SLOW_POLL_MS);
-        return;
-      }
-      livePollCountRef.current++;
-      const pollCount = livePollCountRef.current;
-      lastLivePollAtRef.current = Date.now();
-      let failed = false;
-      try {
-        const res = await apiGet<{ statuses: Record<string, ChannelLiveStatus> }>(
-          '/api/channels/live-status',
-          // A poll nobody is waiting on: the click must be able to free it.
-          { signal: backgroundSignal() },
-        );
-        if (!cancelled) applyLiveStatuses(res.statuses ?? {});
-      } catch {
-        // A failed batch must never blank the badges - keep the last known
-        // state and let the next tick retry.
-        failed = true;
-      }
-      if (cancelled) return;
-      // Retry FAST after a failure: on a cold boot the first attempts hit a
-      // proxy/API that is not listening yet, and backing off to 30 s exactly
-      // when the server comes up is the "no badges for ages" case this whole
-      // effect exists to remove. Scheduling after the await (instead of before
-      // it) also stops a slow boot-time tick from stacking requests.
-      timeout = window.setTimeout(
-        tick,
-        failed || pollCount <= FAST_POLLS ? FAST_POLL_MS : SLOW_POLL_MS,
-      );
-    };
-    // ONE request for the whole grid, and never two chains' worth at once: a
-    // re-creation inside the cadence waits out the remainder instead of firing.
-    const sinceLast = Date.now() - lastLivePollAtRef.current;
-    if (sinceLast >= FAST_POLL_MS) {
-      void tick();
-    } else {
-      timeout = window.setTimeout(tick, FAST_POLL_MS - sinceLast);
-    }
-    // Coming back to the tab must not wait out the 30 s slow cadence: a window
-    // that was hidden at boot has an EMPTY strip until the first visible tick,
-    // and the owner's default view is the surface the objective is about.
-    const onVisible = () => {
-      if (cancelled || document.hidden) return;
-      if (Date.now() - lastLivePollAtRef.current < FAST_POLL_MS) return;
-      if (timeout) window.clearTimeout(timeout);
-      void tick();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      cancelled = true;
-      document.removeEventListener('visibilitychange', onVisible);
-      if (timeout) window.clearTimeout(timeout);
-    };
-  }, [savedChannels.length, previewOpen, applyLiveStatuses]);
+  // Live status: state, batch poll, derived live entries and the add-channel
+  // kick all live in the hook. The poll effect is registered HERE — same place
+  // it was inline — so its ordering against every sibling effect is unchanged.
+  const {
+    channelLiveStatuses,
+    selectedChannelFirstLiveEntry,
+    selectedChannelLiveEntries,
+    kickChannelLiveStatus,
+  } = useChannelLiveStatus({
+    selectedChannelId,
+    savedChannelsLength: savedChannels.length,
+    previewOpen,
+  });
 
   useEffect(() => {
     if (!previewOpen || !previewPlayback?.url) return;
@@ -6398,201 +6205,43 @@ export default function App() {
     }
     channelsPersistReadyRef.current = true;
   }, []);
-  const loadSettings = useCallback(async () => {
-    try {
-      const s = await apiGetShared<AppSettings>('/api/settings');
-      setSettings(s);
-      if (typeof s.channel_kick_enabled === 'boolean') {
-        setKickEnabled(s.channel_kick_enabled);
-      }
-      if (typeof s.channel_twitch_enabled === 'boolean') {
-        setTwitchEnabled(s.channel_twitch_enabled);
-      }
-      if (typeof s.channel_youtube_enabled === 'boolean') {
-        setYoutubeEnabled(s.channel_youtube_enabled);
-      }
-      // Must accept EVERY ChannelContentFilter value, including `shorts`. This
-      // used to enumerate clips|vods|streams inline, so a persisted `shorts`
-      // was dropped here and the UI silently fell back to `vods` on reload —
-      // the filter set fine and then reverted with no visible cause.
-      // Extracted so this path is testable: it used to be an inline
-      // `isChannelContentFilter(...)` guard buried in this effect, so no test
-      // could reach the reload behaviour it exists to protect.
-      const persisted = channelFilterFromSettings(s);
-      if (persisted) setChannelContentFilter(persisted);
-      // ── i18n: honor a saved UI language; on first run (no saved value)
-      // seed it from the system language and persist, and seed the caption
-      // language (asr_language) from the same family ONLY while it is still
-      // the default 'auto' — an explicit user choice is never overridden. ──
-      const savedLang = s.ui_language as Lang | '' | undefined;
-      if (savedLang === 'en' || savedLang === 'pt-BR' || savedLang === 'es') {
-        setLanguage(savedLang);
-      } else {
-        const detected = detectSystemLanguage();
-        setLanguage(detected);
-        const seed: Partial<AppSettings> = { ui_language: detected };
-        if (!s.asr_language || s.asr_language === 'auto') {
-          seed.asr_language = langFamily(detected);
-        }
-        setSettings((prev) => ({ ...prev, ...seed }));
-        void apiPost('/api/settings', seed).catch(() => {});
-      }
-      hydrateSavedChannelsOnce(
-        Array.isArray(s.saved_channels)
-          ? s.saved_channels.map((ch) => normalizeSavedChannel(ch as SavedChannel))
-          : null,
-      );
-      if (s.panel_layout) {
-        const pl = s.panel_layout as PersistedPanelLayout;
-        if (pl.previewPanelWidth && pl.urlAside && pl.main) {
-          restorePanelLayout(pl);
-        }
-      }
-    } catch (err: unknown) {
-      console.warn('[settings] initial load failed', err);
-      if (!settingsRetryScheduledRef.current) {
-        // The backend may still be booting when the UI mounts — retry once
-        // shortly instead of silently stranding the app on stale settings.
-        settingsRetryScheduledRef.current = true;
-        window.setTimeout(() => { void loadSettings(); }, 2500);
-      } else {
-        hydrateSavedChannelsOnce(null);
-      }
-    } finally {
-      channelUiPersistReadyRef.current = true;
-      panelLayoutPersistReadyRef.current = true;
-    }
-  }, [restorePanelLayout, hydrateSavedChannelsOnce]);
 
-  useEffect(() => {
-    // THE 3.3 MB PARSE MUST NOT BLOCK THE FIRST PAINT.
-    //
-    // `/api/settings` is 3 385 559 bytes on this box (measured 2026-10-27 17:4x:
-    // 3 518 KB of it is `saved_channels` carrying each channel's clip/VOD catalog),
-    // and `res.json()` parses that on the main thread. The live strip does not read
-    // a byte of it — it paints from `/api/channels/live-status` alone, by design —
-    // yet it was being held behind the parse: the falsifier's startup arm reported
-    // `strip at 1 205 ms` while its own page-side stamp put the strip's render in
-    // the 200-300 ms range on an idle API, and the arm's resource marks put
-    // `settings` at 270→746 ms in the same window (TC-20261027 §33.2).
-    //
-    // So the initial load waits for the browser to be idle instead of racing the
-    // first paint. Nothing on the start view consumes settings synchronously, and
-    // every consumer already renders after the fetch resolves — this only moves the
-    // work off the paint the owner actually sees.
-    // THE PLAYER MODULE IS ON THE CLICK PATH; THE START VIEW MUST WARM IT TOO.
-    //
-    // `LivePlayerPopup` starts `import('hls.js')` when it opens, and the Channels
-    // grid preloads the ~900 KB chunk while its tab renders — so a click from the
-    // GRID resolves from the module cache, but a click on a start-view tile paid
-    // the chunk inside its own budget. Measured 2026-10-30 with the falsifier's
-    // per-arm FRESH browser context (i.e. what a boot looks like): the same build
-    // produced 1 308-1 934 ms in a reused context (tmp/probe_chain.mjs) and
-    // 3 026-4 572 ms in a fresh one, and the difference is the chunk.
-    //
-    // Queued BEFORE the settings load on purpose: 900 KB of player is on the
-    // owner's click, 3.2 MB of settings is not on any path they wait for.
-    const idle = (
-      globalThis as {
-        requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
-      }
-    ).requestIdleCallback;
-    if (typeof idle === 'function') {
-      idle(() => { void import('hls.js').catch(() => {}); }, { timeout: 600 });
-      idle(() => { void loadSettings(); }, { timeout: 1200 });
-    } else {
-      window.setTimeout(() => { void import('hls.js').catch(() => {}); }, 0);
-      window.setTimeout(() => { void loadSettings(); }, 0);
-    }
-  }, [loadSettings]);
-
-  const loadUpdateStatus = useCallback(async (force = false) => {
-    try {
-      const [ver, check] = await Promise.all([
-        apiGet<{ version: string }>('/api/app/version'),
-        apiGet<{ current: string; update: UpdateInfo | null }>(
-          `/api/update/check${force ? '?force=true' : ''}`,
-        ),
-      ]);
-      setAppVersion(ver.version);
-      setUpdateInfo(check.update);
-      if (!check.update && force) {
-        setUpdateMessage(t("You're on the latest version (v{version}).", { version: ver.version }));
-      }
-    } catch {
-      /* packaged-only endpoints may be unavailable in dev */
-    }
-  }, []);
-
-  useEffect(() => {
-    if (tab === 'settings') void loadUpdateStatus();
-  }, [tab, loadUpdateStatus]);
-
-  const handleCheckUpdate = useCallback(async () => {
-    setUpdateChecking(true);
-    setUpdateMessage(null);
-    try {
-      await loadUpdateStatus(true);
-    } catch (err: any) {
-      setUpdateMessage(err.message || t('Update check failed'));
-    } finally {
-      setUpdateChecking(false);
-    }
-  }, [loadUpdateStatus]);
-
-  const handleApplyUpdate = useCallback(async () => {
-    if (!updateInfo) return;
-    const isSetup = (updateInfo.asset_name || '').toLowerCase().includes('setup');
-    const prompt = isSetup
-      ? t('Install VOD.RIP v{version}? The installer will open and this app will close.', { version: updateInfo.version })
-      : t('Download VOD.RIP v{version}? The verified zip will open in Explorer — extract it over your install folder, or use Setup.exe from GitHub.', { version: updateInfo.version });
-    if (!window.confirm(prompt)) return;
-    setUpdateApplying(true);
-    setUpdateMessage(null);
-    try {
-      const res = await apiPost<{ ok: boolean; message?: string }>('/api/update/apply', {});
-      setUpdateMessage(res.message || t('Update started'));
-      if (!isSetup) setUpdateApplying(false);
-    } catch (err: any) {
-      setUpdateMessage(err.message || t('Update failed'));
-      setUpdateApplying(false);
-    }
-  }, [updateInfo]);
-
-  const handleSaveSettings = useCallback(async () => {
-    if (!settings) return;
-    try {
-      const payload: AppSettings = {
-        ...settings,
-        panel_layout: {
-          previewPanelWidth,
-          urlAside: urlAsidePanelSize,
-          main: mainPanelSize,
-        },
-        saved_channels: savedChannels.map(({ loading: _loading, ...ch }) => ch),
-        channel_kick_enabled: kickEnabled,
-        channel_twitch_enabled: twitchEnabled,
-        channel_youtube_enabled: youtubeEnabled,
-        channel_content_filter: channelContentFilter,
-      };
-      await apiPost('/api/settings', payload);
-      setSettingsSaved(true);
-      setError(null);
-      setTimeout(() => setSettingsSaved(false), 2000);
-    } catch (err: any) {
-      setError(err.message || t('Failed to save settings'));
-    }
-  }, [
+  // The settings/update backend contract (initial load, idle-deferred; save
+  // round-trip; version + update probe) lives in the hook. It is called HERE —
+  // where `loadSettings` used to be declared — so its two effects register at
+  // the same point in the hook order they always had.
+  const {
+    settingsSaved,
+    appVersion,
+    updateInfo,
+    updateChecking,
+    updateApplying,
+    updateMessage,
+    handleCheckUpdate,
+    handleApplyUpdate,
+    handleSaveSettings,
+  } = useSettingsSync({
     settings,
-    previewPanelWidth,
-    urlAsidePanelSize,
-    mainPanelSize,
-    savedChannels,
+    setSettings,
     kickEnabled,
     twitchEnabled,
     youtubeEnabled,
     channelContentFilter,
-  ]);
+    setKickEnabled,
+    setTwitchEnabled,
+    setYoutubeEnabled,
+    setChannelContentFilter,
+    previewPanelWidth,
+    urlAsidePanelSize,
+    mainPanelSize,
+    savedChannels,
+    restorePanelLayout,
+    hydrateSavedChannelsOnce,
+    channelUiPersistReadyRef,
+    panelLayoutPersistReadyRef,
+    activeTab: tab,
+    setError,
+  });
 
   // ── Fill VOD from channel ──
   const selectVod = useCallback((
@@ -6801,9 +6450,9 @@ export default function App() {
   // cold budget the first three need.
   //
   // THE CHAIN SURVIVES THE POLL, and that is not a detail. The live-status poll
-  // runs every second and `applyLiveStatuses` returns a fresh object, so
-  // `liveNowChannels` changes IDENTITY once a second even when the tile list is
-  // identical. Restarting (or cleaning up) this effect on every identity change
+  // runs every second and its batch apply (`useChannelLiveStatus`) returns a
+  // fresh object, so `liveNowChannels` changes IDENTITY once a second even when
+  // the tile list is identical. Restarting (or cleaning up) this effect on every
   // killed the chain before it reached its first rest tile: the 800 ms timer was
   // cleared at the next second's tick, every tick, through the whole cold window
   // - so entries 4-6 were never warmed and each tick also leaked a promise that
