@@ -1283,26 +1283,36 @@ def _start_live_keepwarm() -> None:
         _LIVE_KEEPER_STARTED.set()
 
 
-def _served_playlist_motion(session, upstream_url: str) -> str:
-    """The `seq=… segs=…` half of a playlist_serve line, read from the cached body.
+def _served_playlist_motion(session, upstream_url: str, body: Optional[bytes] = None) -> str:
+    """`seq=… segs=…` for the body that was ACTUALLY served, plus the freeze flag.
 
-    Same reason as `preview.session._playlist_motion`: path=cache_hit/stale_rung plus
-    an unchanged URL fingerprint reads like progress, and a frozen live playlist
-    looks exactly like that. MEDIA-SEQUENCE per serve makes the difference visible.
+    Two reasons this takes the served bytes instead of re-reading the cache: the
+    entry can be replaced by `_refresh_playlist_async` between the serve decision
+    and the log (printing a MEDIA-SEQUENCE the player never received - the exact
+    race the line exists to adjudicate), and `session.note_live_edge_motion`
+    needs those same bytes to decide that the live edge has stood still, which is
+    the observation nothing in this codebase used to make.
     """
     try:
-        from services.preview.session import _playlist_motion
+        from services.preview.session import note_live_edge_motion
 
-        entry = _playlist_cache(session).get(upstream_url)
-        if not entry:
-            return ""
-        return " " + _playlist_motion(entry[0].decode("utf-8", "replace"))
+        if body is None:
+            entry = _playlist_cache(session).get(upstream_url)
+            if not entry:
+                return ""
+            body = entry[0]
+        target = float(getattr(session, "target_duration_sec", 0.0) or 0.0)
+        return " " + note_live_edge_motion(session, body, target)
     except Exception:  # noqa: BLE001 - timing must never fail a serve
         return ""
 
 
 def _note_live_playlist_serve(
-    session, path: str, started: float, upstream_url: str = ""
+    session,
+    path: str,
+    started: float,
+    upstream_url: str = "",
+    body: Optional[bytes] = None,
 ) -> None:
     """One line per live playlist request, with the TOTAL time the caller waited.
 
@@ -1325,7 +1335,7 @@ def _note_live_playlist_serve(
             session_id=getattr(session, "session_id", "") or "",
             detail=(
                 f"path={path} fp={_url_fp(upstream_url)}"
-                + _served_playlist_motion(session, upstream_url)
+                + _served_playlist_motion(session, upstream_url, body)
             ),
         )
     except Exception:
@@ -1414,7 +1424,7 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
 
     hit = _playlist_cached(session, upstream_url)
     if hit is not None:
-        _note_live_playlist_serve(session, "cache_hit", _started, upstream_url)
+        _note_live_playlist_serve(session, "cache_hit", _started, upstream_url, hit)
         return (
             hit,
             "application/vnd.apple.mpegurl",
@@ -1426,7 +1436,7 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
     # the fastest correct answer, and the refresh runs behind this request.
     stale = _live_stale_rung(session, upstream_url)
     if stale is not None:
-        _note_live_playlist_serve(session, "stale_rung", _started, upstream_url)
+        _note_live_playlist_serve(session, "stale_rung", _started, upstream_url, None)
         return (
             stale,
             "application/vnd.apple.mpegurl",
@@ -1446,7 +1456,7 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
         )
         hit = _playlist_cached(session, upstream_url)
         if hit is not None:
-            _note_live_playlist_serve(session, "join_hit", _started, upstream_url)
+            _note_live_playlist_serve(session, "join_hit", _started, upstream_url, None)
             return (
                 hit,
                 "application/vnd.apple.mpegurl",
@@ -1460,7 +1470,7 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
 
     try:
         out = _proxy_playlist_fetch(session, upstream_url)
-        _note_live_playlist_serve(session, "fetched", _started, upstream_url)
+        _note_live_playlist_serve(session, "fetched", _started, upstream_url, out[0])
         return out
     except UpstreamTtfbTimeout as exc:
         # The upstream stalled before sending any headers. A live rung a few
@@ -1469,7 +1479,7 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
         # while this request waited — try both before failing.
         hit = _playlist_cached(session, upstream_url)
         if hit is not None:
-            _note_live_playlist_serve(session, "cache_hit_after_ttfb", _started, upstream_url)
+            _note_live_playlist_serve(session, "cache_hit_after_ttfb", _started, upstream_url, hit)
             return (
                 hit,
                 "application/vnd.apple.mpegurl",
@@ -1478,7 +1488,7 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
             )
         stale = _live_stale_rung(session, upstream_url)
         if stale is not None:
-            _note_live_playlist_serve(session, "stale_rung_after_ttfb", _started, upstream_url)
+            _note_live_playlist_serve(session, "stale_rung_after_ttfb", _started, upstream_url, stale)
             return (
                 stale,
                 "application/vnd.apple.mpegurl",

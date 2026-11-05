@@ -1,0 +1,176 @@
+"""A live playlist whose BODY stops moving must say so, once.
+
+Measured 2026-11-05: the 20 s live hold arm froze in 4 of 6 gate runs. The server
+was refreshing playlists on schedule, the page made 12 media requests in a whole
+run, and every log line read as success - because freshness was the cache's WRITE
+time, and a frozen upstream re-stamps the same bytes on every fetch. Nothing
+compared bodies, so `path=cache_hit age_ms=0` was printed for a playlist that had
+not moved in a minute.
+
+These tests pin the observation that was missing (`note_live_edge_motion`):
+  - a moving edge never flags and never writes an error;
+  - an edge that stands still for the window is flagged ONCE, sets the
+    `live_upstream_error` the player's `/status` already exposes, and does not
+    re-log on every subsequent serve;
+  - when the edge moves again the flag clears, so a recovered stream is not
+    reported as broken;
+  - a VOD/non-live session is never flagged even if its body is static.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import time
+from types import SimpleNamespace
+
+BACKEND = pathlib.Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from services.preview.session import (  # noqa: E402
+    LIVE_EDGE_FROZEN_MIN_SEC,
+    _live_edge_frozen_sec,
+    note_live_edge_motion,
+)
+
+
+def _session(is_live: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(
+        session_id="aabbccdd",
+        platform="YouTube",
+        is_live=is_live,
+        live_edge_frozen=False,
+        live_upstream_error=None,
+    )
+
+
+def _playlist(seq: int, segs: int = 3) -> bytes:
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:4",
+             f"#EXT-X-MEDIA-SEQUENCE:{seq}"]
+    for i in range(segs):
+        lines += ["#EXTINF:4.000,", f"seg{seq + i}.ts"]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _rewind(session: SimpleNamespace, seconds: float) -> None:
+    """Move the detector's clock back so a window can be crossed without sleeping."""
+    motion, since = session._live_edge_state
+    session._live_edge_state = (motion, since - seconds)
+
+
+def test_a_moving_edge_is_never_flagged():
+    s = _session()
+    for seq in range(10):
+        motion = note_live_edge_motion(s, _playlist(seq), 4.0)
+        assert motion == f"seq={seq} segs=3"
+        assert s.live_edge_frozen is False
+        assert s.live_upstream_error is None
+
+
+def test_a_frozen_edge_is_flagged_once_and_exposed_on_the_session():
+    s = _session()
+    body = _playlist(100)
+    note_live_edge_motion(s, body, 4.0)
+    assert s.live_edge_frozen is False
+    # Below the window: still nothing.
+    _rewind(s, LIVE_EDGE_FROZEN_MIN_SEC / 2)
+    note_live_edge_motion(s, body, 4.0)
+    assert s.live_edge_frozen is False
+    # Past max(12 s, 4 x target) with the SAME seq/segs. The window is the MAX of
+    # the two terms (4 x 4 s = 16 s here), which is why the rewind is computed
+    # from the window and not from the floor.
+    _rewind(s, max(LIVE_EDGE_FROZEN_MIN_SEC, 4 * 4.0))
+    note_live_edge_motion(s, body, 4.0)
+    assert s.live_edge_frozen is True
+    assert "frozen" in (s.live_upstream_error or "")
+    assert "seq=100" in s.live_upstream_error
+    # A second serve of the same frozen body must not change the story.
+    frozen_error = s.live_upstream_error
+    _rewind(s, 30)
+    note_live_edge_motion(s, body, 4.0)
+    assert s.live_upstream_error == frozen_error
+
+
+def test_a_recovered_edge_clears_the_flag():
+    s = _session()
+    body = _playlist(7)
+    note_live_edge_motion(s, body, 4.0)
+    _rewind(s, max(LIVE_EDGE_FROZEN_MIN_SEC, 4 * 4.0) + 1)
+    note_live_edge_motion(s, body, 4.0)
+    assert s.live_edge_frozen is True
+    # The edge moves: seq advances.
+    note_live_edge_motion(s, _playlist(8), 4.0)
+    assert s.live_edge_frozen is False
+    assert s.live_upstream_error is None
+    assert _live_edge_frozen_sec(s, "seq=8 segs=3", 4.0) == 0.0
+
+
+def test_a_vod_session_is_never_flagged():
+    s = _session(is_live=False)
+    body = _playlist(3)
+    note_live_edge_motion(s, body, 4.0)
+    _rewind(s, max(LIVE_EDGE_FROZEN_MIN_SEC, 4 * 4.0) + 5)
+    motion = note_live_edge_motion(s, body, 4.0)
+    assert motion == "seq=3 segs=3"
+    assert s.live_edge_frozen is False
+    assert s.live_upstream_error is None
+
+
+def test_motion_of_a_body_without_a_sequence_still_parses():
+    s = _session()
+    motion = note_live_edge_motion(s, b"#EXTM3U\n#EXTINF:4.0,\na.ts\n", 4.0)
+    assert motion == "seq=- segs=1"
+
+
+def test_a_slow_wall_clock_is_not_required():
+    """The window must be crossed by TIME, not by number of serves."""
+    s = _session()
+    body = _playlist(1)
+    for _ in range(20):
+        note_live_edge_motion(s, body, 4.0)
+    assert s.live_edge_frozen is False, "20 serves inside one instant are not a freeze"
+
+
+if __name__ == "__main__":  # pragma: no cover - manual run
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
+    print(time.strftime("%H:%M:%S"), "all passed")
+
+def test_the_hls_serve_line_is_what_flags_a_frozen_live_playlist():
+    """WIRING, not just the helper: `hls._note_live_playlist_serve` is the only
+    caller on the request path, and the flag has to come out of IT."""
+    from services.preview import hls as H
+
+    seen: list[dict] = []
+
+    class _Timing:
+        @staticmethod
+        def log_preview_timing(**kw):
+            seen.append(kw)
+
+    import services.preview_timing as timing_mod
+
+    original = timing_mod.log_preview_timing
+    timing_mod.log_preview_timing = _Timing.log_preview_timing
+    try:
+        s = _session()
+        body = _playlist(100)
+        started = time.monotonic()
+        H._note_live_playlist_serve(s, "cache_hit", started, "/api/preview/hls/x/master?id=1", body)
+        assert s.live_edge_frozen is False
+        _rewind(s, max(LIVE_EDGE_FROZEN_MIN_SEC, 4 * 4.0) + 1)
+        H._note_live_playlist_serve(s, "cache_hit", started, "/api/preview/hls/x/master?id=1", body)
+    finally:
+        timing_mod.log_preview_timing = original
+
+    assert s.live_edge_frozen is True
+    assert "seq=100" in (s.live_upstream_error or "")
+    events = [row.get("event") for row in seen]
+    assert "playlist_serve" in events, events
+    assert "playlist_frozen" in events, events
+    frozen_line = next(row for row in seen if row.get("event") == "playlist_frozen")
+    assert "seq=100 segs=3" in frozen_line["detail"]
+

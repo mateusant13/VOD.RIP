@@ -4014,6 +4014,7 @@ def open_segment_proxy(
         buf = bytearray()
         ttfb: Optional[float] = None
         sent = 0
+        completed = False
         try:
             # Wall-clock watchdog: 0 B/s upstream (stalled usher/CDN) aborts
             # after 15s instead of pinning a PREVIEW_EXECUTOR worker for the
@@ -4029,6 +4030,7 @@ def open_segment_proxy(
                 if range_header is None and len(buf) + len(chunk) <= MAX_SEGMENT_BYTES:
                     buf.extend(chunk)
                 yield chunk
+            completed = True
         finally:
             _close_upstream()
             # One line per streamed segment, written even when the client hung up
@@ -4042,7 +4044,13 @@ def open_segment_proxy(
                 started=_seg_t0,
                 ttfb=ttfb,
                 total_bytes=sent,
-                extra=f"status={status}" + ("" if ttfb is not None else " no_first_byte=1"),
+                extra=f"status={status}"
+                + ("" if ttfb is not None else " no_first_byte=1")
+                # A body that stopped early (upstream deadline, reset, client
+                # hangup) used to log exactly like a complete one: `status=200
+                # bytes=102400` for a 1 MB segment. The line exists to catch a
+                # stalled body, so the truncated case must name itself.
+                + ("" if completed else " aborted=1"),
             )
             if range_header is None and buf and not _is_playlist_url(upstream_url):
                 _write_cache(session, upstream_url, bytes(buf))
@@ -7347,6 +7355,81 @@ def _dvr_has_stopped(
         return False
     window = max(10.0, LIVE_DVR_STOPPED_FACTOR * (target_duration or 2.0))
     return (now - state[1]) > window
+
+
+LIVE_EDGE_FROZEN_FACTOR = 4.0
+LIVE_EDGE_FROZEN_MIN_SEC = 12.0
+
+
+def _live_edge_frozen_sec(session, motion: str, target_duration: float) -> float:
+    """Seconds the live edge has stood still, or 0.0 when it moved.
+
+    `motion` is `_playlist_motion`'s `seq=N segs=M`. Nothing in this codebase used
+    to compare playlist bodies: freshness was the cache's WRITE time, which a
+    frozen upstream re-stamps on every fetch, so a pinned live edge was served
+    forever with `path=cache_hit age_ms=0` and every log line reading as success.
+    Measured 2026-11-05: the 20 s hold arm froze in 4 of 6 gate runs, the page
+    made 12 media requests in a whole run, and the server reported a healthy
+    stream throughout. This is the observation that was missing; the window is
+    `LIVE_EDGE_FROZEN_FACTOR` target durations (minimum 12 s) because two
+    reloads legitimately land on the same segment.
+    """
+    now = time.time()
+    state = getattr(session, "_live_edge_state", None)
+    if not state or state[0] != motion:
+        try:
+            session._live_edge_state = (motion, now)
+        except Exception:  # noqa: BLE001 - a frozen session simply reports nothing
+            return 0.0
+        if getattr(session, "live_edge_frozen", False):
+            # The edge moved again: the condition the client may be recovering
+            # from is over, and `/status` must stop advertising it.
+            try:
+                session.live_edge_frozen = False
+                session.live_upstream_error = None
+            except Exception:  # noqa: BLE001
+                pass
+        return 0.0
+    return now - state[1]
+
+
+def note_live_edge_motion(
+    session, body: bytes, target_duration: float = 0.0
+) -> str:
+    """Log-and-flag one served live playlist: returns the `seq=/segs=` motion.
+
+    Sets `session.live_edge_frozen` and `session.live_upstream_error` (the field
+    `/api/preview/session/{id}/status` already exposes to the player) once the
+    edge has not moved for the window, and emits ONE `playlist_frozen` line per
+    crossing - not one per serve, which would be the same noise the cache made.
+    """
+    text = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body or "")
+    motion = _playlist_motion(text)
+    frozen_for = _live_edge_frozen_sec(session, motion, target_duration)
+    window = max(LIVE_EDGE_FROZEN_MIN_SEC, LIVE_EDGE_FROZEN_FACTOR * (target_duration or 2.0))
+    if frozen_for >= window and getattr(session, "is_live", False):
+        if not getattr(session, "live_edge_frozen", False):
+            try:
+                session.live_edge_frozen = True
+                session.live_upstream_error = (
+                    f"live playlist frozen: {motion} for {frozen_for:.0f}s"
+                )[:240]
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from services.preview_timing import log_preview_timing
+
+                log_preview_timing(
+                    platform=getattr(session, "platform", "") or "",
+                    surface="server",
+                    event="playlist_frozen",
+                    server_ms=frozen_for * 1000.0,
+                    session_id=getattr(session, "session_id", "") or "",
+                    detail=f"{motion} window_s={window:.0f}",
+                )
+            except Exception:  # noqa: BLE001 - timing never fails a serve
+                pass
+    return motion
 
 
 def _fetch_and_rewrite_playlist_streaming(

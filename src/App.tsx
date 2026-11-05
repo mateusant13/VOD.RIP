@@ -98,6 +98,7 @@ import {
   type PreviewLevelOption,
 } from './previewPlayerUtils';
 import { PreviewTiming, waitVideoPlayable, notePreviewGesture } from './previewTiming';
+import { createPlaybackStallWatchdog } from './playbackStallWatchdog';
 import { pauseOtherPreviews, autoPauseOtherPreviews, noteUserUnpause, registerPreviewPlayback } from './previewPlaybackBus';
 import DownloadConfirmDialog from './components/DownloadConfirmDialog';
 import EditableHmsTime from './components/EditableHmsTime';
@@ -2775,6 +2776,7 @@ export default function App() {
     let cancelled = false;
     let cleanup: (() => void) | undefined;
     let detachBuffering: (() => void) | undefined;
+    let stallTimer: number | undefined;
 
     const setup = () => {
       if (cancelled) return;
@@ -2870,6 +2872,54 @@ export default function App() {
       setPreviewBuffering(false);
     };
     video.addEventListener('playing', clearStallUi);
+    // A PREVIEW THAT OPENS FAST AND THEN HANGS IS A FAILED PREVIEW.
+    //
+    // Measured 2026-11-05 (see src/playbackStallWatchdog.ts): the hold arm froze
+    // in 4 of 6 runs and nothing in the app ever ended the wait — hls.js fires
+    // no fatal error for "the clock stopped", so the fatal path above never ran
+    // and the spinner stayed. One reload of the source, then the retry UI.
+    const stallWatchdog = createPlaybackStallWatchdog({
+      now: () => performance.now(),
+      getCurrentTime: () => previewVideoRef.current?.currentTime ?? 0,
+      isPaused: () => previewVideoRef.current?.paused ?? true,
+    });
+    stallTimer = window.setInterval(() => {
+      if (cancelled) return;
+      const v = previewVideoRef.current;
+      // Only after a first frame: before that the start guard already owns the
+      // click, and a seek is a legitimate silence.
+      if (!v || !previewFirstFrameSeenRef.current || v.paused || v.seeking) {
+        stallWatchdog.reset();
+        return;
+      }
+      const action = stallWatchdog.sample();
+      if (action === 'reload') {
+        const hls = previewHlsRef.current;
+        previewTimingRef.current?.mark(
+          'playback_stall_reload',
+          `ct=${v.currentTime.toFixed(1)} buffered=${v.buffered.length ? v.buffered.end(v.buffered.length - 1).toFixed(1) : 'n/a'}`,
+        );
+        if (hls) {
+          try {
+            hls.stopLoad();
+            hls.loadSource(playbackUrl);
+            hls.startLoad();
+          } catch {
+            /* a dead instance is the fatal path's business */
+          }
+        }
+      } else if (action === 'give_up') {
+        previewTimingRef.current?.mark('playback_stall_giveup', `ct=${v.currentTime.toFixed(1)}`);
+        window.clearInterval(stallTimer);
+        stallTimer = undefined;
+        setError(t('Preview stalled — try again'));
+        setPreviewVideoLoading(false);
+        setPreviewBuffering(false);
+        previewStartedRef.current = false;
+        markPreviewError(previewPageUrl, 'playback');
+        previewStartTimeoutRef.current?.settle();
+      }
+    }, 1000);
     // Native (non-hls.js) playback error — no Hls.Events.ERROR pipeline exists,
     // so a dead source must surface here or the spinner never terminates.
     const onNativeError = () => {
@@ -3232,6 +3282,12 @@ export default function App() {
       // `hls_fatal` / `hls_recovered_after_fatal` bracket it, per fatal, with the
       // count so a retry storm is visible instead of averaging away.
       let fatalCount = 0;
+      // The recovery mark is attached per fatal; without a handle it outlives the
+      // effect (`cleanup()` cannot remove an anonymous listener) and the NEXT
+      // preview's `playing` would report a recovery for a session that never
+      // recovered. Keep the handle, drop it in `cleanup`, and capture `n` at
+      // attach time so two listeners cannot both print the latest count.
+      let fatalPlaying: (() => void) | null = null;
       hls.on(Hls.Events.ERROR, (_event, data) => {
         const status = data?.response?.code;
         // The request that failed may belong to ANOTHER session: a playlist body
@@ -3251,30 +3307,29 @@ export default function App() {
           // Not ours: ignore it here so a foreign body cannot kill this preview.
           return;
         }
+        if (!data.fatal) return;
+        // Bracketed BEFORE the own-session 404 branch, which returns early: a
+        // manifest 404 that tears the session down is a fatal too, and it used to
+        // be the one class of fatal with no `hls_fatal` mark at all.
+        fatalCount += 1;
+        const fatalN = fatalCount;
+        const fatalAt = performance.now();
+        previewTimingRef.current?.mark(
+          'hls_fatal',
+          `n=${fatalN} type=${String(data.type)} details=${String(data.details)}`,
+        );
+        if (fatalPlaying) video.removeEventListener('playing', fatalPlaying);
+        fatalPlaying = () => {
+          previewTimingRef.current?.mark(
+            'hls_recovered_after_fatal',
+            `fatal→playing=${(performance.now() - fatalAt).toFixed(0)}ms n=${fatalN}`,
+          );
+        };
+        video.addEventListener('playing', fatalPlaying, { once: true });
         if ((status === 404 || status === 410) && sid === previewSessionIdRef.current) {
           markSessionGone(`hls ${status}`);
           return;
         }
-        if (!data.fatal) return;
-        fatalCount += 1;
-        const fatalAt = performance.now();
-        previewTimingRef.current?.mark(
-          'hls_fatal',
-          `n=${fatalCount} type=${String(data.type)} details=${String(data.details)}`,
-        );
-        // One `playing` after this fatal closes the interval. Attached per fatal
-        // because only the first recovery matters for the empty-buffer window;
-        // a second fatal attaches its own listener.
-        video.addEventListener(
-          'playing',
-          () => {
-            previewTimingRef.current?.mark(
-              'hls_recovered_after_fatal',
-              `fatal→playing=${(performance.now() - fatalAt).toFixed(0)}ms n=${fatalCount}`,
-            );
-          },
-          { once: true },
-        );
         switch (data.type) {
           case Hls.ErrorTypes.NETWORK_ERROR:
             if (networkRetries < 2) {
@@ -3333,6 +3388,7 @@ export default function App() {
         }
       });
       cleanup = () => {
+        if (fatalPlaying) video.removeEventListener('playing', fatalPlaying);
         video.removeEventListener('canplay', onCanPlay);
         video.removeEventListener('playing', clearStallUi);
         try {
@@ -3413,6 +3469,7 @@ export default function App() {
     setup();
     return () => {
       cancelled = true;
+      if (stallTimer !== undefined) window.clearInterval(stallTimer);
       previewBufferingClearRef.current = null;
       detachBuffering?.();
       cleanup?.();

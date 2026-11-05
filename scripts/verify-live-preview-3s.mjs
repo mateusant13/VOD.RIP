@@ -554,6 +554,7 @@ async function livePlaybackSoak(page, windowMs) {
   let blackSince = null;
   let overlayAt = null;
   let lastBuffered = -1;
+  let maxBuffered = -1;
   let lastNetState = -1;
   let maxReqs = -1;
   while (Date.now() - t0 < windowMs) {
@@ -570,8 +571,15 @@ async function livePlaybackSoak(page, windowMs) {
       if (v) {
         netState = v.networkState;
         buffered = v.buffered && v.buffered.length ? v.buffered.end(v.buffered.length - 1) : -1;
+        // This app proxies EVERY media byte through `/api/preview/hls/<sid>/resource?id=<rid>`
+        // (session._proxy_url), which carries no file extension - so an extension
+        // regex counts nothing but the master and reports a flat `media requests=1`
+        // for a window that fetched twelve segments. Measured and corrected
+        // 2026-11-05 by review: the counter has to match the proxy shape.
         const names = performance.getEntriesByType('resource').map((e) => e.name);
-        reqs = names.filter((n) => /\.(ts|m4s|mp4|m4a|aac|m3u8|mpd)(\?|$)/.test(n)).length;
+        reqs = names.filter((n) =>
+          /\/api\/preview\/hls\/[^/]+\/(resource|stream\.mp4|master\.m3u8)/.test(n),
+        ).length;
       }
       return {
         rs: v ? v.readyState : -1,
@@ -584,7 +592,11 @@ async function livePlaybackSoak(page, windowMs) {
         reqs,
       };
     });
-    lastBuffered = Math.max(lastBuffered, s.buffered ?? -1);
+    // LAST sample decides STARVED (a buffer that reached 8 s and then drained is
+    // starved NOW); the running maximum is printed beside it so the two cannot be
+    // confused.
+    lastBuffered = s.buffered ?? -1;
+    maxBuffered = Math.max(maxBuffered, lastBuffered);
     lastNetState = s.netState ?? -1;
     maxReqs = Math.max(maxReqs, s.reqs ?? -1);
     const at = Date.now() - t0;
@@ -638,7 +650,8 @@ async function livePlaybackSoak(page, windowMs) {
       ok: false,
       why:
         `frozen: clock still for ${Math.round(stalledFor / 1000)} s` +
-        ` (buffer to ${lastBuffered < 0 ? 'n/a' : lastBuffered.toFixed(1) + 's'} at ct ` +
+        ` (buffer to ${lastBuffered < 0 ? 'n/a' : lastBuffered.toFixed(1) + 's'}` +
+        ` max ${maxBuffered < 0 ? 'n/a' : maxBuffered.toFixed(1) + 's'} at ct ` +
         `${lastCt < 0 ? 'n/a' : lastCt.toFixed(1) + 's'}, ns=${lastNetState}, ` +
         `media requests=${maxReqs}, ${starved ? 'STARVED' : 'data in hand'})`,
       notes,
@@ -1894,6 +1907,11 @@ console.log(
     ' (diagnostic, not a gate)',
 );
 console.log(`ui at measurement: ${uiIdentity()}`);
+// The governor's verdicts are WINDOWED. Sampling only at the end lets a stall that
+// hit an arm scroll out of the window before the summary reads it, and then the run
+// reads green while the arm it broke is still the number on the page. Sampling at
+// the start as well brackets the window from both sides.
+console.log(`governor at start: ${governorSnapshot()} (diagnostic, not a gate)`);
 // The MACHINE's own verdict, from the 24/7 governor (I:\!watcher). Diagnostic
 // only, like the host line above: it never changes the exit code. It exists
 // because 2026-11-05 measured the same commit's live#1 at 594 ms and 5 684 ms
