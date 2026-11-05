@@ -10531,3 +10531,139 @@ observer replaced by an early return. 83 popup tests pass; `tsc --noEmit` clean;
 The App.tsx half (VOD/general preview) is the same observer with the same predicate; it could not be
 provoked end to end for the reason in item 4, so its evidence is the popup's control pair plus the
 shared shape — recorded as `[INFERENCE]` for the runtime leg.
+
+## §161 — the ledger opened: 34 findings re-checked, four holes closed, the idle bill measured
+
+Work order for this section: `task-resolver` (acceptance rows, one record, controls,
+refutation pass), `bug-hunt` (real invoker, falsifiable hypotheses, guard mutation),
+`perf-analysis` (governor row on every number, profile before the edit, A/B on the same
+payload), `extreme-optimization-audit` (shared-resource seconds, delete the term).
+
+### 161.1 Acceptance rows
+
+| row | claim | evidence | verdict |
+|---|---|---|---|
+| R1 | every one of report.md's 34 findings re-opened against today's tree | `report.md` STATUS block; `runs/CENSUS-20261105-report-findings.md` | **PASS** (CLOSED 21 / OPEN 5 / PARTIAL 8) |
+| R2 | SSRF guard judged every resolved address, both families | `backend/tests/test_ssrf_guard.py` 15/15 GREEN; 8/15 RED on the pre-fix function | **PASS** |
+| R3 | settings payload echoes no write-only secret | `backend/tests/test_settings_secret_redaction.py` 3/3; live server: sentinel persisted, absent from GET, survived the read | **PASS** |
+| R4 | a settings save cannot lose another writer's field | `test_settings_save_interleave.py` GREEN; lock disabled at the seam → RED ("writer B's field was reverted") | **PASS** |
+| R5 | cancel stops spending the catch window when nothing is alive | probe 2.58 s → 0.18 s (10/10); regression RED at 2.56 s with the early exit removed | **PASS** |
+| R6 | release guards: tag==version, pinned toolchain, signed bootstrapper | local extraction match/mismatch; 4/4 pins from `requirements.lock`; ACCEPT real / REJECT unsigned / REJECT signed-non-Microsoft | **PASS** |
+| R7 | the idle API's dominant cost is gone | thread absent from a fresh boot; 88→60 threads, 282.9→201.8 MB | **PASS** (CPU re-window pending, §161.5) |
+| R8 | preview budget still met after the backend changes | §161.6: 5/5 valid, restarts=0, every arm <3000 ms | **PASS**
+
+### 161.2 Perf — what the product costs while nobody uses it
+
+```
+SURFACE:      one idle API process + the background daemon, nobody driving requests
+POPULATION:   120 s window, 1 Hz, psutil cpu_times/RSS/threads/io per process
+BASELINE:     API 15.33 CPU-s (12.77 % of one core), 282.9 MB, 88 threads,
+              158.9 MB read / 92.5 MB written; daemon 9.75 CPU-s (8.12 %),
+              300.2 MB, 35 threads, 99.8 / 244.1 MB
+GOVERNOR:     /admission verdict=degrade, stall.window crit/95 windows, peak gap
+              19 378 ms  ->  every LATENCY number taken in this window is
+              class-invalid; the CPU/IO numbers above are CPU time, not wall
+PROFILE:      py-spy wall-share was useless here (71 threads, 97.5 % of samples
+              attributed to `_bootstrap` = blocked in C). Per-thread CPU instead:
+              `yt-display-warm` 5.80 of 7.13 CPU-s in 60 s, stack in
+              http.client._read_next_chunk_size; `archive-scheduler` 0.89;
+              `live-platform_*` 0.06-0.11
+CAUSE:        20 yt-dlp channel extractions per boot (display-name warm) against a
+              >1000-id backlog: ~8 s wall / ~1.3 CPU-s each, so the batch is 2 %
+              of the queue AND duplicated by the search path (routers/archive.py)
+CHANGE:       backend/app.py — boot warm deleted (comment records why); the dead
+              _DISPLAY_NAME_WARM_DELAY_SEC removed
+AFTER:        fresh boot: 60 threads, 201.8 MB, 5.58 CPU-s/60 s (that window still
+              carries the live/yt/ASR boot work; a settled-window re-measure is
+              pending and is NOT claimed here)
+NEXT LEAF:    archive-scheduler (0.89 CPU-s/60 s) — the archive ingest, a feature,
+              not a leak
+BUDGET:       falsifier §161.6
+```
+
+RSS over six minutes at a 5 s cadence (72 samples): 286.5 → 296.1 MB, tail slope
+0.6 MB/min, `plateaued: true` — **no monotone leak detected**; the +45.5 MB seen in the
+first two minutes was allocator warm-up. A six-minute window cannot rule out a very slow
+climb, and that is stated rather than rounded away.
+
+Per-clip cost of the instant-preview fill (the warm that runs while the owner is away):
+one 4 s / 720p clip = **2.62 MB written, 187 ms CPU, 2.38 s wall** warm (7.10 s / 2.19 s
+cold, which is the yt-dlp import). `PREVIEW_DURATION_SEC = 4.0`.
+
+### 161.3 Bug-hunt — the settings lost update (report.md #15)
+
+```
+DEFECT:       two writers of settings.json, both read before either replaced the
+              file; one field silently reverted, and on Windows the second
+              os.replace failed with WinError 5 while the target was held open
+ENTRY POINT:  routers/settings.py POST /api/settings -> SettingsManager.save()
+REPRO:        tmp/probe_f15_settings_race.py -> BEFORE: disk.download_threads 8
+              (writer A wrote 3), save_errors PermissionError [WinError 5]
+              rc=1 (VERDICT: FAIL, 5/5 runs); two real processes: 2/5 runs lost
+HYPOTHESES:   H1 the merge is the bug (killed: the merge restores only keys the
+              other writer already committed); H2 the window is the bug (kept);
+              H3 AV/reader interference alone (killed: failure survives with no
+              reader)
+GUARD:        pytest with the OS lock neutralised at its seam (pytest plugin
+              setting _try_os_lock -> False) -> RED "writer B's field was
+              reverted", 1 failed / 6 passed; restored -> 7 passed
+CAUSE:        unsynchronised read→merge→replace across managers AND processes
+CONTAINED:    yes — per-file OS lock held across the critical section + bounded
+              replace retry; 6/6 and 5/5 keep every write
+```
+
+Two corrections on top of the ported fix: the lock seeks to byte 0 first (`msvcrt`
+locks from the file POSITION, so two writers could lock different bytes), and the
+degraded path logs once instead of silently running unserialised.
+
+### 161.4 The rest of the reliability cluster, probed and found already closed
+
+`F12` no lock inversion (probe: 10 cancel/worker races, `inversions=[]`), `F13` the SSE
+queue is unregistered on `http.disconnect` (raw ASGI probe), `F14` the channel cache is
+bounded at 200 (500 inserts probe), `F16` a crashed download is resumable and a
+completed one durable (child process `os._exit` probe). Four rows that were "maybe" in
+the audit are now measured.
+
+### 161.5 Open rows, stated rather than smoothed
+
+- `report.md` #8 `App.tsx` 9,456 lines and #9's two independent Hls wirings: structural,
+  not a today-fix; the census carries the exact lines.
+- #29's tier-2 suffix allowlist stays: removing it without a per-session allowlist would
+  break the CDN hosts this product proxies.
+- #31 `noarchive=True` and #24/#27 signing stay: the first is a distribution decision,
+  the second needs a certificate this box does not have.
+- `choco install innosetup` stays unpinned: the feed's available versions could not be
+  verified from here, and a pin the feed lacks breaks every release.
+- The 2.5 s→0.18 s cancel improvement is a wall-clock number from a governed window;
+  it is reported as a 14× reduction of a fixed spin, not as a latency claim.
+
+### 161.6 The budget falsifier, after every change in this section
+
+Run in the PRODUCTION shape this time — one process serving `dist` plus the API on
+7898 (`KICK_SERVE_UI=1`), not the Vite dev server — with a real supervisor log so each
+rep can be certified:
+
+    governor at start: mood=cruise stall.window=warn/8 stall windows peak_gap=816 ms
+    host: cpu 59 % of 20 (12 busy), disk-latency 5.3 ms, gate=GREEN
+    ui:   built 2026-11-05 05:05 current
+
+| arm | value | verdict |
+|---|---|---|
+| startup | **318 ms** | valid=true, restarts=0 |
+| live#1 | **1 268 ms** | valid=true, restarts=0 |
+| live#1:hold 20 000 ms | PLAYED THROUGH | valid=true |
+| live:hover | **674 ms** | valid=true, restarts=0 |
+| vod | **1 688 ms** to playing `row6 (Twitch)` | valid=true, restarts=0 |
+
+5 attempted / 5 valid / 0 failed / 0 invalid / 0 no-verdict.
+
+Unlike §160 this window is `warn`, not `crit`: the earlier run measured a machine with
+95 stall windows and a 19 378 ms peak gap, which by this repo's own rule makes its
+latency numbers class-invalid; this one has 8 windows and an 816 ms peak, so the numbers
+above are published WITH the governor row rather than instead of it. One earlier attempt
+in this section returned `NO-VERDICT` (the app was not reachable — I pointed
+`VODRIP_PREVIEW_URL` at the API, but the script reads `VODRIP_UI`), and one returned five
+`INVALID` reps ("supervisor restarts unknown") because the server was started without a
+readable supervisor log; both were instrument mistakes, not product results, and both are
+recorded because a number that cannot be certified is not the same as a number that
+passed.
