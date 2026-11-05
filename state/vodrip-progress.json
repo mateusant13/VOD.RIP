@@ -294,7 +294,7 @@
     "ponytail rule pack removed",
     "§149 snapshot tier cap enforced + tmp reaped",
     "§150 POT ping memoised (3 s boot tax)",
-    "dead  deleted"
+    "dead _media_playlist_is_ll deleted"
   ],
   "warm_cache_live_state": "2026-11-05: H:\\VOD.RIP-data\\kd_preview has 4 entries, full_mux_cache ABSENT, prog_head empty, sessions.json empty - zero warm cache on the box"
 }
