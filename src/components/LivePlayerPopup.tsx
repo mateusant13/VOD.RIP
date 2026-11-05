@@ -1260,6 +1260,41 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     setRetryTick((t) => t + 1);
   }, []);
 
+  /**
+   * THE SESSION CAN VANISH MID-PLAYBACK, AND hls.js RAISES NO FATAL FOR IT.
+   *
+   * Measured 2026-11-05 with a real fault injection (tmp/fatal-recover-probe.mjs):
+   * `DELETE /api/preview/session/<sid>` while `currentTime` was advancing at
+   * 41.5 s - the popup asked for nothing for the next 30 s. hls.js keeps
+   * re-requesting the dead playlist silently, so the FATAL handler (the only
+   * caller of `recreateSessionInvisible`) never ran and the picture just froze;
+   * `/status` was only ever read until the session was READY.
+   *
+   * One cheap GET every 5 s (`/status` is 56 ms median server-side) supplies the
+   * observation the recovery was missing. The recreate is the SAME one-per-popup
+   * budget the fatal path uses, so a flapping backend cannot turn this into a loop.
+   */
+  useEffect(() => {
+    const iv = window.setInterval(() => {
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      void fetch(`/api/preview/session/${sid}/status`, { cache: 'no-store' })
+        .then((r) => {
+          if (r.status === 404 || r.status === 410) {
+            if (silentRecreateDoneRef.current) {
+              console.warn('[live-player] session gone but the recreate was already spent', r.status);
+              return;
+            }
+            console.warn('[live-player] session vanished mid-playback', r.status, '- recreating');
+            silentRecreateDoneRef.current = true;
+            recreateSessionInvisible();
+          }
+        })
+        .catch(() => { /* a network blip is not a dead session */ });
+    }, 5000);
+    return () => window.clearInterval(iv);
+  }, [recreateSessionInvisible]);
+
   /** Create an hls.js instance for *src*; live mode applies the quality policy after parse. */
   const createHlsPlayer = useCallback(async (src: string, startPos: number): Promise<any | null> => {
     const video = videoRef.current;

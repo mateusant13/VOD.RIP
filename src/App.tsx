@@ -752,6 +752,8 @@ export default function App() {
   const previewApplyDefaultLevelRef = useRef<(() => void) | null>(null);
   const previewExtractSourceRef = useRef('');
   const previewSessionIdRef = useRef<string | null>(null);
+  /** Published by the playback effect: what to do when the SESSION itself is gone. */
+  const sessionGoneRef = useRef<((reason: string) => void) | null>(null);
   /** YouTube Extract Info — session created in parallel so Watch Preview attaches instantly. */
   const previewSessionPrefetchRef = useRef<{
     url: string;
@@ -3065,6 +3067,7 @@ export default function App() {
         video.removeEventListener('playing', clearStallUi);
         cleanupRecovery();
         detachProgressivePreview(video);
+        sessionGoneRef.current = null;
       };
       return;
     }
@@ -3088,6 +3091,20 @@ export default function App() {
         previewHlsRef.current = null;
         setHlsRef(null);
       };
+      sessionGoneRef.current = markSessionGone;
+      // NOTHING WATCHED THE SESSION AFTER PLAYBACK STARTED. Measured 2026-11-05
+      // (tmp/fatal-recover-probe.mjs): DELETE the session while `currentTime` was
+      // advancing at 40.7 s and the page made no request for a new session in the
+      // next 30 s - hls.js keeps retrying a dead playlist WITHOUT a fatal, so the
+      // 404 branch above (the only caller of `markSessionGone`) never ran, and the
+      // `/status` poll only ever ran until READY. The owner's player therefore
+      // showed a frozen picture with no error and no recovery.
+      //
+      // This is the missing observer: one cheap GET every 5 s while a session is
+      // attached (56 ms median server-side, measured in previewPlayerUtils). A
+      // 404/410 is the app's OWN resource disappearing - capacity eviction or the
+      // reaper - so it takes exactly the path a 404 fatal takes, which already
+      // re-creates the session through the retry ladder.
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
@@ -3395,6 +3412,7 @@ export default function App() {
         }
       });
       cleanup = () => {
+        sessionGoneRef.current = null;
         if (fatalPlaying) video.removeEventListener('playing', fatalPlaying);
         video.removeEventListener('canplay', onCanPlay);
         video.removeEventListener('playing', clearStallUi);
@@ -3482,6 +3500,32 @@ export default function App() {
       cleanup?.();
     };
   }, [previewOpen, previewPlayback, previewSessionId, previewRetryTick]);
+
+  /**
+   * The app's own session can disappear MID-PLAYBACK - capacity eviction or the
+   * disk reaper - and nothing noticed. Measured 2026-11-05 with a real fault
+   * injection (tmp/fatal-recover-probe.mjs): `DELETE /api/preview/session/<sid>`
+   * while `currentTime` was advancing at 40.7 s, and the page asked for nothing
+   * for the next 30 s. `hls.js` keeps re-requesting the dead playlist WITHOUT a
+   * fatal, so the only 404 handler (`markSessionGone`) never ran, and the
+   * `/status` poll only ever ran until the session was READY.
+   *
+   * 5 s is the cheapest rate that still turns an eviction into a re-open inside
+   * one or two live segments; `/status` measured 56 ms median server-side. The
+   * handler already existed - this only supplies the missing observation.
+   */
+  useEffect(() => {
+    const sid = previewSessionId;
+    if (!sid) return;
+    const iv = window.setInterval(() => {
+      void fetch(`/api/preview/session/${sid}/status`, { cache: 'no-store' })
+        .then((r) => {
+          if (r.status === 404 || r.status === 410) sessionGoneRef.current?.(`liveness ${r.status}`);
+        })
+        .catch(() => { /* a network blip is not a dead session */ });
+    }, 5000);
+    return () => window.clearInterval(iv);
+  }, [previewSessionId]);
 
   useEffect(() => {
     if (!previewYoutubeEmbedUrl) return;

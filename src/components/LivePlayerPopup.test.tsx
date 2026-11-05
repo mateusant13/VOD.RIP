@@ -1188,6 +1188,52 @@ describe('LivePlayerPopup live captions', () => {
     expect(document.querySelector('[data-live-captions-overlay]')).toBeNull();
   });
 
+  it('re-creates the session itself when /status reports it gone mid-playback', async () => {
+    /**
+     * MEASURED 2026-11-05 with a real fault injection (tmp/fatal-recover-probe.mjs):
+     * a session that disappears mid-playback produced NO hls.js fatal, so
+     * `recreateSessionInvisible` - the only recovery - never ran and the picture
+     * just froze. This pins the observer that supplies the missing signal: the
+     * first `/status` answers normally, the next one 404s, and the popup must
+     * POST a NEW session without surfacing an error to the owner.
+     */
+    let statusCalls = 0;
+    const created: string[] = [];
+    const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/preview/live')) {
+        created.push(String((init?.method ?? 'GET')));
+        return new Response(JSON.stringify({
+          session_id: `s${created.length}`,
+          kind: 'hls',
+          master_url: 'https://edge/live/master.m3u8',
+          playback_url: 'https://edge/live/master.m3u8',
+          archive_duration: 0,
+        }), { status: 200 });
+      }
+      if (/\/api\/preview\/session\/[^/]+\/status$/.test(url)) {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return new Response(JSON.stringify({ kind: 'hls', playlist_ready: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ detail: 'Preview session not found or expired' }), { status: 404 });
+      }
+      if (url.includes('/api/preview/hls/') || url.includes('/api/live/captions/available')) {
+        return new Response('', { status: 404 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fn);
+    renderPopup();
+    await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
+
+    // The observer ticks every 5 s; give it two ticks so the 404 is seen.
+    await waitFor(() => expect(created.length).toBeGreaterThanOrEqual(2), { timeout: 15000 });
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+    // The recreate is INVISIBLE: no owner-facing error for a resource the app owns.
+    expect(screen.queryByText(/expired|interrupted|failed/i)).toBeNull();
+  }, 25000);
+
   it('calibrates a fallback origin from the first block on a no-PDT timeline (arrival-due, then video-gated)', async () => {
     mockFetch();
     renderPopup();
