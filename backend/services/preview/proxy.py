@@ -652,6 +652,7 @@ def open_progressive_proxy(
 
     def _generate():
         from services.preview.hls import (
+            _UPSTREAM_FIRST_SEGMENT_BYTE_SEC,
             _UPSTREAM_SEGMENT_DEADLINE_SEC,
             _iter_upstream_bounded,
         )
@@ -790,8 +791,19 @@ def open_segment_proxy(
             # Wall-clock watchdog: 0 B/s upstream (stalled usher/CDN) aborts
             # after 15s instead of pinning a PREVIEW_EXECUTOR worker for the
             # whole 3600s libcurl low-speed window (see hls._iter_upstream_bounded).
+            # A live first byte that has not arrived in ~2.5 s is a stalled
+            # connection; the player retries a missing fragment but cannot
+            # recover from one it is still waiting for at the 12 s ceiling.
+            first_byte_budget = (
+                _UPSTREAM_FIRST_SEGMENT_BYTE_SEC
+                if getattr(session, "is_live", False)
+                else None
+            )
             for chunk in _iter_upstream_bounded(
-                resp, _UPSTREAM_SEGMENT_DEADLINE_SEC, upstream_url[:80]
+                resp,
+                _UPSTREAM_SEGMENT_DEADLINE_SEC,
+                upstream_url[:80],
+                first_byte_budget,
             ):
                 if not chunk:
                     continue

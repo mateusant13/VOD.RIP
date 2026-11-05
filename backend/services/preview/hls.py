@@ -188,6 +188,12 @@ def _get_upstream_session():
 _UPSTREAM_READ_TIMEOUT_SEC = 8
 _UPSTREAM_PLAYLIST_DEADLINE_SEC = 12.0  # master/media playlists, LL-HLS probes, archive
 _UPSTREAM_SEGMENT_DEADLINE_SEC = 12.0  # segment/key/init fetches (proxy_segment)
+# First byte of a LIVE segment. The 12 s bound above is the ceiling for a
+# flowing transfer that stalls mid-body; it is the wrong budget for the first
+# frame of a live preview, because that frame is what the 3 s goal is spent on.
+# Measured 2026-11-05: a Twitch CDN segment returned 0 B for the entire 12 s
+# budget and the gate recorded the bound (10 433 ms) as the product.
+_UPSTREAM_FIRST_SEGMENT_BYTE_SEC = 2.5
 
 # Wall-clock budget for the upstream to send RESPONSE HEADERS (time to first
 # byte) on a playlist fetch. The 12 s deadline above bounds the BODY only —
@@ -564,6 +570,7 @@ def _iter_upstream_bounded(
     resp: object,
     deadline_sec: float,
     url_label: str,
+    first_chunk_deadline_sec: Optional[float] = None,
 ) -> Iterator[bytes]:
     """Yield ``resp.iter_content`` chunks under a wall-clock IDLE watchdog.
 
@@ -574,6 +581,16 @@ def _iter_upstream_bounded(
     RuntimeError propagates to the caller, so the proxy responds fast instead
     of pinning a PREVIEW_EXECUTOR worker up to libcurl's 3600s low-speed
     window.
+
+    ``first_chunk_deadline_sec`` is the budget for the FIRST chunk only, and it
+    exists because the first segment of a live preview is the one the 3 s budget
+    is spent on. Measured 2026-11-05: a Twitch CDN segment
+    (`889f5150103c.j.cloudfront.hls.ttvnw.net/v1/segment/...`) returned 0 B for
+    the whole 12 s idle budget, and the gate's `live#1` arm recorded **10 433 ms**
+    - the bound, not the product. A first byte that has not arrived after ~2.5 s
+    is a stalled connection, and a player retries a missing fragment; it cannot
+    recover from a fragment it is still waiting for at 12 s.
+
     one short-lived drain thread per fetch; move to a shared
     executor if profiling ever shows the spawn cost.
     """
@@ -606,14 +623,18 @@ def _iter_upstream_bounded(
             daemon=True,
         ).start()
 
+    first_budget = deadline_sec
+    if first_chunk_deadline_sec is not None:
+        first_budget = min(first_chunk_deadline_sec, deadline_sec)
     try:
-        deadline = time.monotonic() + deadline_sec
+        budget = first_budget
+        deadline = time.monotonic() + budget
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 _abort()
                 raise RuntimeError(
-                    f"Upstream read stalled/timed out after {deadline_sec:.0f}s for {url_label}"
+                    f"Upstream read stalled/timed out after {budget:.1f}s for {url_label}"
                 )
             try:
                 chunk = q.get(timeout=remaining)
@@ -624,6 +645,7 @@ def _iter_upstream_bounded(
                     raise drained[0]
                 return
             if chunk:
+                budget = deadline_sec
                 deadline = time.monotonic() + deadline_sec
             yield chunk
     finally:
