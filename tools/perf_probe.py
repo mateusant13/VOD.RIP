@@ -152,7 +152,9 @@ def cmd_spy(args) -> int:
     out = ROOT / "tmp" / f"perfspy-{int(time.time())}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [exe, "record", "--pid", str(args.pid), "--duration", str(args.seconds),
-           "--rate", "200", "--format", "speedscope", "--nonblocking", "-o", str(out)]
+           "--rate", "200", "--format", "speedscope", "-o", str(out)]
+    if getattr(args, "nonblocking", False):
+        cmd.insert(-2, "--nonblocking")
     try:
         subprocess.run(cmd, check=False, timeout=args.seconds + 90)
     except subprocess.TimeoutExpired:
@@ -256,6 +258,13 @@ def main(argv: list[str]) -> int:
     s.add_argument("--pid", type=int, default=0, help="default: this repo's API")
     s.add_argument("--seconds", type=int, default=20)
     s.add_argument("--top", type=int, default=15)
+    # Default is BLOCKING sampling. Measured 2026-11-05 on the live API: with
+    # py-spy's --nonblocking the same 25 s window lost 259 of 1 052 samples
+    # (24.6 %) to failed stack walks, and those are exactly the samples taken
+    # while memory churns - a silent bias in every percentage this command
+    # prints. Blocking lost 0 of 2 024. Opt back in only when the pause is
+    # what you are measuring.
+    s.add_argument("--nonblocking", action="store_true")
     s.set_defaults(fn=cmd_spy)
 
     s = sub.add_parser("ab", help="A,B,B,A comparison of two commands")

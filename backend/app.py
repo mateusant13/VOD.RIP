@@ -68,9 +68,6 @@ _chat_dedupe_done = False
 _LOOP_BEAT_INTERVAL_SEC = 1.0
 
 _CHAT_DEDUPE_DELAY_SEC = 300.0
-# Same idea for the display-name warm: it runs yt-dlp extractions and nothing
-# reads its cache until a search, so keep it out of the startup click window.
-_DISPLAY_NAME_WARM_DELAY_SEC = 120.0
 
 # Heavy boot work (live warm, yt warm, embed backfill, ASR worker boot)
 # waits this long after lifespan start so the API serves in ~2-3s and the
@@ -485,50 +482,28 @@ async def _app_lifespan(_app: FastAPI):
         target=_warm_live_transport, daemon=True, name="live-transport-warm",
     ).start()
 
-    # Warm the YouTube chat display-name cache: resolve a bounded batch of
-    # UC channel ids (the @handle-only rows) to the names viewers see, so
-    # the USER search filter matches displayed names from the first search.
-    # Fire-and-forget; bot-walled ids stay NULL and retry on later searches.
-    #
-    # Deferred on purpose: resolving 20 names runs 20 yt-dlp extractions, and
-    # firing them the instant the server binds puts a CPU/GIL storm in front of
-    # the first preview clicks (py-spy, 2026-10-20: yt_dlp/_video.py dictcomp
-    # holding the GIL while a cold Twitch click was in flight). Nothing reads
-    # this cache until a search happens, so 2 minutes of patience costs nothing.
-    def _warm_display_names() -> None:
-        try:
-            import time as _time
-
-            _time.sleep(_DISPLAY_NAME_WARM_DELAY_SEC)
-            from services.user_activity import wait_until_idle
-
-            idle = wait_until_idle(max_wait_s=60.0)
-            if not idle:
-                # THE OWNER IS USING THE APP - LEAVE THE CACHE COLD.
-                # `wait_until_idle` "proceeds anyway" by design, because the
-                # archive must still advance when someone leaves the app open.
-                # This warm is not that kind of work: nothing reads it until a
-                # search happens, and a search resolves the names on demand.
-                # SAMPLED WEDGE, 2026-11-01 09:07: three py-spy dumps of an API
-                # that answered NO /api/health for 300 s (dev-all killed it for
-                # it) all showed this thread - `yt-display-warm` - active+gil in
-                # yt_dlp/utils/_jsruntime._find_exe, while the event loop thread
-                # sat idle in select. The boot warm of 20 yt-dlp extractions is
-                # the one thing in the process that can hold the GIL that long.
-                logger.info(
-                    "display-name warm deferred: the owner is active "
-                    "(names resolve on the next search)"
-                )
-                return
-            from services.archive_ytdlp import resolve_youtube_display_names
-
-            n = resolve_youtube_display_names(20)
-            if n:
-                logger.info("resolved %d youtube chat display name(s) at boot", n)
-        except Exception:
-            logger.debug("startup display-name warm skipped", exc_info=True)
-
-    threading.Thread(target=_warm_display_names, daemon=True, name="yt-display-warm").start()
+    # The boot display-name warm USED TO run here: a thread that slept 2 min,
+    # asked user_activity for idle, then ran 20 yt-dlp channel extractions to
+    # pre-fill the chat display-name cache. Deleted 2026-11-05 on measurements,
+    # not on taste:
+    #   * it was the dominant cost of an idle API — 5.80 of 7.13 thread CPU-s
+    #     in a 60 s window, with the stack inside an HTTP chunked read
+    #     (psutil per-thread cpu_times + py-spy dump, API up ~12 min);
+    #   * it could not finish the job it exists for: the unresolved backlog is
+    #     >1000 chat users and each attempt costs ~8 s wall / ~1.3 CPU-s, so a
+    #     20-per-boot batch is ~2 % of the queue and never catches up (measured
+    #     with resolve_youtube_display_names(2) on this install: 0 resolved);
+    #   * it had already frozen the app once — three py-spy dumps of an API that
+    #     answered no /api/health for 300 s were all parked in this thread
+    #     holding the GIL (2026-11-01, recorded below);
+    #   * and it duplicated live work: the search path runs the SAME batch
+    #     (routers/archive.py `_maybe_resolve_display_names`, cooldown-throttled,
+    #     capped at _DISPLAY_NAME_BATCH), so the first search still fills it.
+    # What was lost is bounded and calm: the very first search shows an @handle
+    # for a user whose name has not resolved yet, exactly as it does for the
+    # other 98 % of the queue. Do not re-add a boot-time batch here; if the
+    # cache ever needs warming at scale, it must run OUT of process so it cannot
+    # hold this one's GIL.
 
     # Clamp dangerous settings from older builds (WPC spawns headless Chrome).
     try:
