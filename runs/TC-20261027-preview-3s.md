@@ -10040,3 +10040,27 @@ inside `cmd_ab`, so **every** `perf_probe ab` run died with `ModuleNotFoundError
 Kept on purpose: `runs/`, `state/`, `.agent-work/`, `backend/logs` (38.5 MB of diagnostics), every
 `*.py`/`*.mjs` probe source (the receipts cite them as evidence paths), `tmp/nowin.py` and
 `tmp/procscan.py` (used by live diagnostics), `dist/`, `node_modules/`. No owner data touched.
+
+### The actor, named by the app's own log (the audit lane could not attribute it)
+
+The static lane wrote "no process listing and no app.log line after 2026-10-16" for who deleted
+`kd_preview`. The line exists in `backend/logs/server-7897.log.1`, and the boot time of the process
+that wrote it matches to the second:
+
+    23:53:55  pid 37836  python backend\run.py --port 7897   (create_time, psutil)
+    23:54:02  app: Heavy cache sweeper started
+    23:54:07  services.disk_hygiene: Disk hygiene: removed 5174 stale items
+              {'kd_preview': 5174, 'transcribe': 0, 'transcribe_scratch': 0,
+               'cookie_selfcheck': 0, 'settings_tmp': 0}
+
+5 174 of the 5 175 dirs, deleted by the startup sweep, seven seconds after boot. The same line has
+been firing for months at smaller counts (178 on 2026-09-06, 47 and 23 on 2026-08-07) — this was
+never a one-off.
+
+### What it cost the goal
+
+The live root `H:\VOD.RIP-data\kd_preview` today holds **4 entries**, `full_mux_cache` does not exist,
+`prog_head` is empty, `sessions.json` is `{"version":1,"sessions":[]}`. Zero warm cache on the box, so
+the "warm" half of the <3000 ms budget — the half that makes the *first* click fast — was being
+deleted by the app every time it started. It is the only finding so far whose mechanism is also the
+mechanism of the product goal itself.
