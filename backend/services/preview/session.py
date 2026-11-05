@@ -7383,10 +7383,19 @@ def _live_edge_frozen_sec(session, motion: str, target_duration: float) -> float
             return 0.0
         if getattr(session, "live_edge_frozen", False):
             # The edge moved again: the condition the client may be recovering
-            # from is over, and `/status` must stop advertising it.
+            # from is over, and `/status` must stop advertising it. Only OUR
+            # message may be cleared - `live_upstream_error` also carries the
+            # background prewarm's real failures (a 403 from a one-shot usher
+            # URL, a dead googlevideo master), and erasing one of those because a
+            # playlist moved would report a broken stream as healthy. Measured
+            # 2026-11-05: a live session held `upstream HTTP 403 for
+            # usher.ttvnw.net` while its rung advanced normally.
             try:
                 session.live_edge_frozen = False
-                session.live_upstream_error = None
+                if str(getattr(session, "live_upstream_error", "") or "").startswith(
+                    "live playlist frozen"
+                ):
+                    session.live_upstream_error = None
             except Exception:  # noqa: BLE001
                 pass
         return 0.0
@@ -7405,6 +7414,20 @@ def note_live_edge_motion(
     """
     text = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body or "")
     motion = _playlist_motion(text)
+    # A MASTER (rung list) has no MEDIA-SEQUENCE and must never be judged: it is
+    # stable by design, and a Twitch live session serves exactly that on
+    # `/master.m3u8`. Measured 2026-11-05 by smoke test: the first version of this
+    # detector flagged a healthy Twitch master after 13 s with
+    # `live playlist frozen: seq=- segs=0` - a false positive on the status field
+    # the player reads. Only a body that actually carries a segment list moves.
+    if "#EXT-X-STREAM-INF" in text or (
+        "#EXT-X-MEDIA-SEQUENCE" not in text and "#EXTINF" not in text
+    ):
+        try:
+            session._live_edge_state = None
+        except Exception:  # noqa: BLE001
+            pass
+        return motion
     frozen_for = _live_edge_frozen_sec(session, motion, target_duration)
     window = max(LIVE_EDGE_FROZEN_MIN_SEC, LIVE_EDGE_FROZEN_FACTOR * (target_duration or 2.0))
     if frozen_for >= window and getattr(session, "is_live", False):

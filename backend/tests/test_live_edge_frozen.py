@@ -174,3 +174,65 @@ def test_the_hls_serve_line_is_what_flags_a_frozen_live_playlist():
     frozen_line = next(row for row in seen if row.get("event") == "playlist_frozen")
     assert "seq=100 segs=3" in frozen_line["detail"]
 
+def test_a_master_playlist_is_never_judged():
+    """Regression for a FALSE POSITIVE measured on a real Twitch session.
+
+    `/master.m3u8` for a live Twitch session serves the rung list
+    (`#EXT-X-STREAM-INF`), which has no MEDIA-SEQUENCE. The first version of this
+    detector read that as `seq=- segs=0`, unchanged, and flagged a healthy stream
+    after 13 s - writing `live playlist frozen` into the field the player polls.
+    """
+    s = _session()
+    master = (
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480\n"
+        b"rung480.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n"
+        b"rung720.m3u8\n"
+    )
+    note_live_edge_motion(s, master, 2.0)
+    _rewind(s, max(LIVE_EDGE_FROZEN_MIN_SEC, 4 * 2.0) + 1) if hasattr(s, "_live_edge_state") and s._live_edge_state else None
+    for _ in range(3):
+        note_live_edge_motion(s, master, 2.0)
+    assert s.live_edge_frozen is False
+    assert s.live_upstream_error is None
+
+
+def test_a_master_does_not_poison_a_media_playlist_that_follows():
+    s = _session()
+    master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nrung.m3u8\n"
+    note_live_edge_motion(s, master, 4.0)
+    # The media playlist right after the master must start its own clock.
+    note_live_edge_motion(s, _playlist(50), 4.0)
+    _rewind(s, max(LIVE_EDGE_FROZEN_MIN_SEC, 4 * 4.0) + 1)
+    note_live_edge_motion(s, _playlist(50), 4.0)
+    assert s.live_edge_frozen is True
+
+def test_a_real_upstream_error_survives_a_recovered_edge():
+    """`live_upstream_error` is shared with the prewarm path's REAL failures.
+
+    Measured 2026-11-05 on a live Twitch session: the field held
+    `upstream HTTP 403 for usher.ttvnw.net` while the rung advanced every 3 s.
+    Clearing it on edge movement would have reported a broken stream as healthy.
+    """
+    s = _session()
+    session_error = "upstream HTTP 403 for https://usher.ttvnw.net/api/channel/hls/x.m3u8"
+    body = _playlist(5)
+    note_live_edge_motion(s, body, 4.0)
+    _rewind(s, max(LIVE_EDGE_FROZEN_MIN_SEC, 4 * 4.0) + 1)
+    note_live_edge_motion(s, body, 4.0)
+    assert s.live_edge_frozen is True
+    s.live_upstream_error = session_error          # the prewarm writes its own
+    note_live_edge_motion(s, _playlist(6), 4.0)    # the edge moves
+    assert s.live_edge_frozen is False
+    assert s.live_upstream_error == session_error, "a real upstream error was erased"
+
+
+def test_the_freeze_message_itself_is_cleared_on_recovery():
+    s = _session()
+    body = _playlist(9)
+    note_live_edge_motion(s, body, 4.0)
+    _rewind(s, max(LIVE_EDGE_FROZEN_MIN_SEC, 4 * 4.0) + 1)
+    note_live_edge_motion(s, body, 4.0)
+    assert (s.live_upstream_error or "").startswith("live playlist frozen")
+    note_live_edge_motion(s, _playlist(10), 4.0)
+    assert s.live_upstream_error is None
+
