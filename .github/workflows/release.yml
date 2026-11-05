@@ -37,6 +37,25 @@ jobs:
       # needs auth to read, so the failure has been opaque; --json prints the
       # exact missing package, the .bin state and the file count, which is what
       # makes the next red run diagnosable instead of mysterious.
+      # report.md #28: nothing tied the git tag to the shipped version, so a
+      # release could publish _version.py's old number under a new tag. This
+      # is the guard: it runs only for tag pushes and fails the build before
+      # anything is packaged.
+      - name: Tag matches _version.py
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver="$(sed -nE 's/^__version__[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' backend/services/_version.py | head -1 | tr -d '\r')"
+          if [ -z "$ver" ]; then
+            echo "::error::could not read __version__ from backend/services/_version.py"
+            exit 1
+          fi
+          echo "tag=$tag version=$ver"
+          if [ "$tag" != "$ver" ]; then
+            echo "::error::tag v$tag does not match backend/services/_version.py ($ver)"
+            exit 1
+          fi
+
       - name: Verify node_modules is complete
         run: |
           npm run verify:install || {
@@ -117,7 +136,15 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install -r backend/requirements.txt
-          python -m pip install pyinstaller pywebview pystray Pillow
+          # report.md #25: the packaging toolchain used to float, so the
+          # binary shipped from a toolchain no dev could reproduce. The pins
+          # are READ from requirements.lock — one source, no second list to
+          # drift — and a missing pin fails the install instead of silently
+          # building with whatever PyPI served that hour.
+          $pins = Select-String -Path requirements.lock -Pattern '^(pyinstaller|pywebview|pystray|pillow)==' | ForEach-Object { $_.Line }
+          if ($pins.Count -lt 4) { Write-Error "requirements.lock lost a packaging pin (found $($pins.Count)/4)"; exit 1 }
+          Write-Host "pinned build deps: $($pins -join ', ')"
+          python -m pip install $pins
           npm ci
 
       - name: Install GPU ASR runtime deps (best-effort)
@@ -180,6 +207,19 @@ jobs:
             # this file, so a missing or truncated one must not reach ISCC.
             throw "WebView2 bootstrapper unavailable after 3 attempts"
           }
+          # report.md #26: the only check used to be "bigger than 1 MB", so any
+          # replacement payload of that size shipped inside the installer. The
+          # URL is an evergreen fwlink that Microsoft re-points, so a byte pin
+          # would go red on every Microsoft update; the signature does not
+          # rotate with the payload and is the property that actually matters:
+          # the bytes must be a validly signed Microsoft executable. Measured
+          # 2026-11-05 from this box: Status=Valid, CN=Microsoft Corporation,
+          # 1,897,688 bytes.
+          $sig = Get-AuthenticodeSignature $out
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') {
+            throw "WebView2 bootstrapper is not a validly signed Microsoft binary: status=$($sig.Status) subject=$($sig.SignerCertificate.Subject)"
+          }
+          Write-Host "WebView2 bootstrapper signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
           Write-Host ("WebView2 bootstrapper: {0:N0} bytes" -f (Get-Item $out).Length)
 
       - name: Package Windows zip
@@ -226,6 +266,10 @@ jobs:
           Remove-Item -Recurse -Force installer\staging -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path installer\staging | Out-Null
           Copy-Item -Path dist\VOD-RIP\* -Destination installer\staging -Recurse -Force
+          # NOT pinned on purpose: the choco community feed's available
+          # versions could not be verified from the build box, and a pin to a
+          # version the feed lacks breaks every release. The path below pins
+          # the MAJOR (Inno Setup 6), so a major bump still fails loudly.
           choco install innosetup -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
             /DAppVersion=$ver installer\installer.iss
