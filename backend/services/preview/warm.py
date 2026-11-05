@@ -79,7 +79,7 @@ def _await_pot_readiness_once(timeout_sec: float = 2.0) -> None:
     lands before it is ready, so WEB_SAFARI/WEB probes fail with
     gated-looking responses. A short one-time wait gives the first click
     POT-backed WEB probes; later clicks never pay it.
-    ponytail: 2s cap — a slow node cold start just falls through to the
+    2s cap — a slow node cold start just falls through to the
     mobile-client ladder (which needs no POT), so the wait never blocks a
     preview past its SLA.
     """
@@ -288,7 +288,7 @@ def kickoff_youtube_batch_warm(
             # Rate-limit circuit breaker: skip if YouTube is rate-limiting us
             if _warm_rate_limit_check():
                 return
-            # ponytail: warm_youtube_resolve_only itself builds + stashes the
+            # warm_youtube_resolve_only itself builds + stashes the
             # session snapshot. Calling it twice would re-extract + re-build.
             with WARM_WORK_SEMAPHORE:
                 warm_youtube_resolve_only(
@@ -316,7 +316,7 @@ def _youtube_preflight_mux(
     prefer_height: int = 360,
 ) -> bool:
     """Mux [0, INITIAL_CHUNK) to preflight cache — no session required."""
-    # ponytail: preflight/hover warm mux runs WITHOUT a per-session download
+    # preflight/hover warm mux runs WITHOUT a per-session download
     # context, so its ffmpeg children land in the process-global set and are
     # only killed at shutdown or on natural exit (never on session cleanup).
     # These warm jobs are keyed by video_id, not session_id — migrate to
@@ -399,7 +399,7 @@ def _build_youtube_session_snapshot(
     prefer_height: int,
     resolve_result: Tuple,
 ) -> Optional[Tuple[str, int, dict]]:
-    """ponytail: prebuild a session snapshot during the warm.
+    """prebuild a session snapshot during the warm.
 
     Runs the same YouTube session-construction work that ``create_session``
     performs after ``resolve_stream_info``, but writes the result into a
@@ -749,7 +749,7 @@ def _resolve_and_cache_youtube_snapshot(
             url, prefer_height=prefer_height, **resolve_kwargs,
         )
     except Exception as exc:
-        # ponytail: this failure used to vanish — a cold click then burned ~27s
+        # this failure used to vanish — a cold click then burned ~27s
         # in silence before the fallthrough re-raised. One line keeps the
         # console honest without leaking per-retry noise (those stay debug).
         logger.warning(
@@ -843,7 +843,7 @@ def kickoff_youtube_warm(
                     logger.debug("YouTube warm bailing — active preview is %s", active[:80])
                     return
             logger.info("YouTube gesture warm start: %s", key[:24])
-            # ponytail: warm_youtube_extract -> warm_youtube_preview_resolve
+            # warm_youtube_extract -> warm_youtube_preview_resolve
             # now builds + stashes the session snapshot itself.
             from services.ytdlp_hls import warm_youtube_extract
 
@@ -852,7 +852,7 @@ def kickoff_youtube_warm(
                     url, cookies_file=cookies_file, prefer_height=prefer_height
                 )
         finally:
-            # ponytail: failed warm on slow VOD must not nuke session before create_session runs
+            # failed warm on slow VOD must not nuke session before create_session runs
             with _YOUTUBE_WARM_LOCK:
                 ev = _YOUTUBE_WARM_INFLIGHT.pop(key, None)
             if ev is not None:
@@ -866,7 +866,7 @@ def kickoff_youtube_full_mux_warm(
     cookies_file: Optional[str] = None,
     prefer_height: int = 720,
 ) -> None:
-    """ponytail: hover-triggered full-VOD mux. Resolves the URL's variants and
+    """hover-triggered full-VOD mux. Resolves the URL's variants and
     muxes the full VOD to the persistent cache in a daemon thread. If the user
     opens the preview before the mux finishes, the session falls back to
     window-HLS and the cache lands for next time.
@@ -896,7 +896,7 @@ def kickoff_youtube_full_mux_warm(
         logger.info("YouTube full-mux warm start: %s h=%d", vid, prefer_height)
         with _ACTIVE_YOUTUBE_PREVIEW_LOCK:
             active = _ACTIVE_YOUTUBE_PREVIEW_KEY
-        # ponytail: full-mux is a background task — let it run even when the user
+        # full-mux is a background task — let it run even when the user
         # has another preview open. It must not race the click's session create for
         # the same URL (they'd both download the same upstream) so we still bail
         # when the active marker equals this key. Different URLs don't compete.
@@ -1357,7 +1357,7 @@ def warm_youtube_resolve_only(
             url, prefer_height=prefer_height, warm_light=True, priority="background"
         )
     except Exception as exc:
-        # ponytail: light pass failed — usually anon-bot-gated videos the full
+        # light pass failed — usually anon-bot-gated videos the full
         # chain resolves in ~3s. Falling back inline here saturated
         # WARM_EXECUTOR + the yt-dlp lock and starved real clicks (measured:
         # 90s+ create timeouts during a warm storm), so the full-chain retry
@@ -1385,14 +1385,14 @@ def warm_youtube_resolve_only(
             _enqueue_full_warm(url, cookies_file, prefer_height)
         logger.debug("YouTube batch warm resolve skipped for %s: %s", url[:80], exc)
         return False
-    # ponytail: preflight the head + mux so the first 5s of playable bytes are
+    # preflight the head + mux so the first 5s of playable bytes are
     # on disk before the user clicks. 360p muxed progressive is unauthenticated
     # and survives without cookies/POT/visitor_data.
     try:
         kickoff_youtube_prog_head_warm(url, prefer_height=prefer_height)
     except Exception as exc:
         logger.debug("YouTube batch warm head skipped for %s: %s", url[:80], exc)
-    # ponytail: build the session shell through the shared _build_and_cache
+    # build the session shell through the shared _build_and_cache
     # helper so warm and create_session produce identical keys + payloads.
     snap = _build_and_cache_youtube_snapshot(
         url, prefer_height, resolve_result,

@@ -11,7 +11,7 @@ Relocation moves a cache tree across volumes with a verify step before the
 source is removed; same-volume moves are skipped (a rename/copy within one
 volume gains nothing and risks double disk usage during the copy).
 
-ponytail: GetLogicalDriveStringsA is ANSI — fine for drive letters (always
+GetLogicalDriveStringsA is ANSI — fine for drive letters (always
 ASCII). If a future build targets UNC-only volumes, switch to the W API.
 """
 
@@ -334,7 +334,7 @@ def _speed_rank(media_type: str, bus_type: str) -> int:
 
     Classification is bus/media-table based, not benchmarked — a SATA SSD
     ranks below an NVMe drive even if it wins in practice.
-    ponytail: upgrade path is a measured rank (e.g. CrystalDiskMark-style
+    upgrade path is a measured rank (e.g. CrystalDiskMark-style
     sequential read via a small local benchmark cached like _storage_layout);
     ship that only if bus classification ever misleads real users.
     """

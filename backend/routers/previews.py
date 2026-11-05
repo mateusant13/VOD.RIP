@@ -49,7 +49,7 @@ def previews_heavy_cache() -> dict:
 
 @router.get("/{clip_id}/media")
 def preview_media(clip_id: str, request: Request):
-    # ponytail: path traversal guard — clip_id is URL-decoded by FastAPI;
+    # path traversal guard — clip_id is URL-decoded by FastAPI;
     # reject any value that could escape the previews dir. Ranked stems carry
     # "__" separators, so letters/digits/_/- are the only legal characters.
     cid = (clip_id or "").strip()

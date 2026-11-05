@@ -325,7 +325,7 @@ function ChannelExplorePopupInner({
   const hlsRef = useRef<Hls | null>(null);
   // Reset on VOD change — hook manages the runtime copies, but the
   // setup effect needs to clear these before initialising a new preview.
-  // ponytail: keep in sync with hook's internal requestedHeightRef + appliedHeightRef
+  // keep in sync with hook's internal requestedHeightRef + appliedHeightRef
   const requestedHeightRef = useRef(0);
   const appliedHeightRef = useRef(0);
   const sessionIdRef = useRef<string | null>(null);
@@ -698,7 +698,7 @@ function ChannelExplorePopupInner({
             `/api/info/clip?id=${encodeURIComponent(vod.url)}`,
           ).catch(() => null)
           : Promise.resolve(null);
-        // ponytail: start the session create immediately with crop_end=0
+        // start the session create immediately with crop_end=0
         // (backend falls back to extract duration) — don't block the click on
         // /api/info/video which can take 30-60s on a cold YouTube URL. Fire
         // the info fetch in parallel; if it returns a real duration, send a
@@ -712,7 +712,7 @@ function ChannelExplorePopupInner({
         }, guard.signal ?? undefined);
         const [clipInfo, res] = await Promise.all([clipInfoPromise, sessionPromise]);
         if (cancelled) {
-          // ponytail: StrictMode runs this effect twice. The in-flight dedup
+          // StrictMode runs this effect twice. The in-flight dedup
           // in createPreviewSessionWithRetry ensures both runs share the SAME
           // underlying POST and receive the same session_id. The guard below
           // still correctly identifies orphans: the ref is the session_id
@@ -726,7 +726,7 @@ function ChannelExplorePopupInner({
           }, 5000);
           return;
         }
-        // ponytail: res.duration_sec comes from the extract — prefer it over
+        // res.duration_sec comes from the extract — prefer it over
         // the channel-list hint (which is 0 for YouTube RSS rows).
         guard.markCreateResolved();
         if (res.duration_sec && res.duration_sec > 0) {
@@ -2571,7 +2571,7 @@ function ChannelExplorePopupInner({
           vodTitle={vod.title}
           // Ladder-derived: parent's shared-ladder rank + 50 headroom — at
           // spawn this is above every other window (search panel included).
-          // ponytail: 50+ new ranks while this popup is open could overtake
+          // 50+ new ranks while this popup is open could overtake
           // it; upgrade path is a ladder rank of its own via App.
           zIndex={zIndex + 50}
           initialVolume={PREVIEW_DEFAULT_VOLUME}

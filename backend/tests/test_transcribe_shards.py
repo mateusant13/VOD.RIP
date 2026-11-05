@@ -42,7 +42,7 @@ import tempfile
 # SHARED with any live archive worker (real VOD sharding) — a foreign
 # vodrip-shards-* dir made the leak-check flaky. Pointing TMP/TEMP (inherited
 # by the subprocesses) + tempfile.tempdir at a private dir makes all four
-# leak checks hermetic. (ponytail: pytest's tmp_* land here too — harmless.)
+# leak checks hermetic. (pytest's tmp_* land here too — harmless.)
 os.environ["TMP"] = os.environ["TEMP"] = str(
     pathlib.Path(tempfile.mkdtemp(prefix="vodrip-shardtest-scope-"))
 )

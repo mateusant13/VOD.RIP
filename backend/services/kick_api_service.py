@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 # list at the REQUESTED depth, so show-more grows the index by re-asking with
 # a deeper depth. 500 is the safety bound — a channel whose full list exceeds
 # it is served up to the bound, then has_more goes false instead of looping
-# forever. ponytail: the v2 list endpoints have no documented node cap; if a
+# forever. the v2 list endpoints have no documented node cap; if a
 # channel genuinely exceeds 500 rows the upgrade path is cursor paging on the
 # channel's own API.
 KICK_VIDEOS_CEILING = 500

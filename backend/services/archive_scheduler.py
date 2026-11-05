@@ -58,7 +58,7 @@ KICK_INGEST_LIMIT = 50
 YOUTUBE_INGEST_PER_PASS = 3          # yt-dlp extracts are slow + bot-gated
 TRANSCRIBE_QUEUE_PER_PASS = 2
 BACKFILL_MAX_MESSAGES = 100_000      # chat-backfill ceiling (worker + search kick)
-# ponytail: 100k rows is the platform ceiling for one sweep (a 12 h dense
+# 100k rows is the platform ceiling for one sweep (a 12 h dense
 # VOD ~= 60-100k rows). The sweep is incremental (seeds from MAX(offset_sec)),
 # so a capped run self-heals on the next resume instead of losing chat;
 # upgrade path: persist a per-video cursor (offset_sec) with the job row if

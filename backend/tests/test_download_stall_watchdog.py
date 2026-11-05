@@ -125,7 +125,7 @@ def test_stall_tick_abort_fns_cannot_break_the_watchdog():
     def exploding():
         raise RuntimeError("abort fn failed")
 
-    # ponytail: survival guarantee — one bad abort fn must not stop the loop
+    # survival guarantee — one bad abort fn must not stop the loop
     assert _stall_tick(
         stall, now=100.0 + STALL_WATCHDOG_SEC, active=True,
         cancel_event=cancel_event, abort_fns=[exploding],

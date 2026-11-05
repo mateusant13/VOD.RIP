@@ -63,7 +63,7 @@ _ERROR_RING_MAX = 500
 _ERROR_RING: "collections.deque[dict]" = collections.deque(maxlen=_ERROR_RING_MAX)
 _ERROR_RING_LOCK = threading.Lock()
 
-# ponytail: a fixed pattern set chosen deliberately small. Upgrade path if a
+# a fixed pattern set chosen deliberately small. Upgrade path if a
 # new secret field appears: add its key here. Never log full request bodies.
 _SECRET_KEYS = (
     "cookie",

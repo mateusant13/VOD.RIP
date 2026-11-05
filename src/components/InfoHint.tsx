@@ -12,7 +12,7 @@
  *  is no room below, re-measures with the real box size once mounted, and
  *  re-positions on scroll/resize while pinned, so it never overflows or gets
  *  cut off.
- *  ponytail: no tooltip lib — a positioned span; if anchored popovers are
+ *  no tooltip lib — a positioned span; if anchored popovers are
  *  ever needed elsewhere, extract a shared useAnchoredPopover hook. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Info } from 'lucide-react';

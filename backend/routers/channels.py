@@ -288,7 +288,7 @@ async def _gather_channel_clips(
             per_platform_errors["Twitch"] = "Clip fetch timed out — try again"
             return
         except Exception as e:
-        # ponytail: best-effort — return
+        # best-effort — return
             per_platform_errors["Twitch"] = format_platform_error(e)
             return
         # Saturation only counts for the non-era crawl (days<=0): it stops at
@@ -335,7 +335,7 @@ async def _gather_channel_clips(
             per_platform_errors["Kick"] = "Clip fetch timed out — try again"
             return
         except Exception as e:
-        # ponytail: best-effort — return
+        # best-effort — return
             per_platform_errors["Kick"] = format_platform_error(e)
             return
         # Kick's clips API is single-shot (no cursor): the service returns
@@ -690,7 +690,7 @@ async def channel_videos(
                     errors["Twitch"] = "VOD fetch timed out — try again"
                     return [], None, False
                 except Exception as e:
-                # ponytail: best-effort — return []
+                # best-effort — return []
                     errors["Twitch"] = format_platform_error(e)
                     return [], None, False
                 # Twitch clue: the broadcaster language at stream time,
@@ -1100,7 +1100,7 @@ async def channel_videos(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-    # ponytail: best-effort — network errors only
+    # best-effort — network errors only
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -1192,7 +1192,7 @@ async def channel_clips(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-    # ponytail: best-effort — network errors only
+    # best-effort — network errors only
         raise HTTPException(status_code=400, detail=str(e))
 
 async def _warm_youtube_previews(videos: list[dict]) -> None:

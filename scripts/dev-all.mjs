@@ -696,7 +696,7 @@ async function attachToDevAll(lock) {
  * while Vite/API boot warms the OS cache AND the AV scanner's per-file cache,
  * so the browser's first module requests hit warm files (measured 1-24ms
  * transforms). The reads are throwaway — Vite's transform pass is unchanged.
- * ponytail: parallelism is capped implicitly by Defender's scan queue; if a
+ * parallelism is capped implicitly by Defender's scan queue; if a
  * future machine still shows cold first-touches, pre-transform via Vite's
  * `server.warmup` instead (already configured in vite.config.ts).
  */
@@ -1159,7 +1159,7 @@ try {
 // deterministic. A ~1s scan of the backend tree (only *.py, tests/tmp/
 // __pycache__/venvs excluded) is negligible. Bursts collapse to ONE reload
 // via the debounce; a minimum 1s gap between reloads rate-limits edit loops.
-// ponytail: if sub-second reload latency is ever needed, upgrade to fs.watch
+// if sub-second reload latency is ever needed, upgrade to fs.watch
 // recursive with a hash fallback — polling keeps this bomb-proof instead.
 const reloadPollMs = Number(process.env.VODRIP_DEVALL_RELOAD_POLL_MS || "1000");
 const reloadDebounceMs = Number(process.env.VODRIP_DEVALL_RELOAD_DEBOUNCE_MS || "400");

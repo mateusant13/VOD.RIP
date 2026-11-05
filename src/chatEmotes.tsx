@@ -94,7 +94,7 @@ async function loadEmotes(platform: string, slug: string): Promise<EmoteMap> {
  * in-flight request). YouTube / unknown platform / missing login → empty map
  * WITHOUT fetching (the API requires a slug and has no global-only mode).
  * Never throws: errors/offline yield the empty map so chat never breaks.
- * ponytail: no TTL — one fetch per pair per app run; upgrade path: a
+ * no TTL — one fetch per pair per app run; upgrade path: a
  * short-lived cache or re-fetch on panel open if emote sets ever rotate
  * mid-session.
  */
@@ -157,7 +157,7 @@ export const ChatEmoteText = memo(function ChatEmoteText({
   emotes: EmoteMap;
 }) {
   if (emotes.size === 0) {
-    // ponytail: single span when there are no emotes — keeps rows cheap and
+    // single span when there are no emotes — keeps rows cheap and
     // the DOM text contiguous (tests/copy see the whole message).
     return <span>{text}</span>;
   }

@@ -1,4 +1,4 @@
-/** ponytail: extracted from App.tsx inline helper. Settings/section captions — not <label> so clicks never focus nearby inputs.
+/** extracted from App.tsx inline helper. Settings/section captions — not <label> so clicks never focus nearby inputs.
  *  `info` renders a compact (i) hover affordance so rows stay label + control. */
 import type { ReactNode } from 'react';
 import InfoHint from './InfoHint';

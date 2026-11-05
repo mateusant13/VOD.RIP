@@ -101,7 +101,7 @@ function mockPanelFetch(
     }
     if (url.includes('/api/subtitles')) {
       if (failFor(url)) return new Response(JSON.stringify({ detail: 'boom' }), { status: 500 });
-      // ponytail: executor form — tsconfig lib predates ES2024 Promise.withResolvers
+      // executor form — tsconfig lib predates ES2024 Promise.withResolvers
       if (subtitlesDelayMs > 0)
         await new Promise<void>((resolve) => { setTimeout(resolve, subtitlesDelayMs); });
       return new Response(JSON.stringify(subtitlesPayload), {

@@ -151,7 +151,7 @@ def _twitch_refresh_and_remap(session, expired_url: str):
 
 # Connection pool for upstream HTTP requests — reuses TCP connections across
 # segment/playlist fetches to avoid TCP+TLS handshake overhead per request.
-# ponytail: one session per module; move to per-(host,impersonate) if
+# one session per module; move to per-(host,impersonate) if
 # profiling shows connection contention under high concurrency.
 _upstream_session = None
 _upstream_session_lock = threading.Lock()
@@ -335,7 +335,7 @@ def _read_upstream_body(
     per-socket-recv. On expiry we raise RuntimeError and close the response
     from a cleanup thread so the connection is released without waiting on
     the abort.
-    ponytail: one short-lived thread per fetch; move to a shared executor if
+    one short-lived thread per fetch; move to a shared executor if
     profiling ever shows the spawn cost.
     """
     deadline = time.monotonic() + deadline_sec
@@ -408,7 +408,7 @@ def _iter_upstream_bounded(
     RuntimeError propagates to the caller, so the proxy responds fast instead
     of pinning a PREVIEW_EXECUTOR worker up to libcurl's 3600s low-speed
     window.
-    ponytail: one short-lived drain thread per fetch; move to a shared
+    one short-lived drain thread per fetch; move to a shared
     executor if profiling ever shows the spawn cost.
     """
     q: "queue.Queue[object]" = queue.Queue(maxsize=64)
@@ -497,7 +497,7 @@ def _http_get_bytes(
 
     headers = _request_headers(session, range_header, host=host)
     is_playlist = _is_playlist_url(url)
-    # ponytail: 512KB was meant for key/init fetches; YouTube master playlists
+    # 512KB was meant for key/init fetches; YouTube master playlists
     # for long VODs can be several MB. Use the rewritten-playlist cap (32MB)
     # for playlist fetches instead of the small key-fetch cap.
     max_bytes = (
@@ -676,7 +676,7 @@ def proxy_master(
         and not session.custom_master
         and session.variant_entries
     ):
-        # ponytail: warm-snapshot reuse can lose custom_master — rebuild the
+        # warm-snapshot reuse can lose custom_master — rebuild the
         # window-HLS master from memory (variant entries + local resource URL)
         # instead of fetching upstream, which stalls the manifest request past
         # hls.js's manifestLoadingTimeOut and aborts it.

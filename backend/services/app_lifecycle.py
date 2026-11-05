@@ -20,7 +20,7 @@ _flush_geometry_cb: Optional[Callable[[], None]] = None
 
 # Window-active runtime policy: controls how VOD.RIP behaves when the window
 # is minimized or closed (hidden to tray).
-# ponytail: could be a dataclass/enum, but a dict is enough for three keys
+# could be a dataclass/enum, but a dict is enough for three keys
 _WINDOW_POLICY: Dict[str, str] = {
     "when_minimized": "normal",   # 'normal' | 'reduced' | 'off'
     "when_closed": "normal",      # 'normal' | 'reduced' | 'off'
@@ -315,9 +315,9 @@ def request_app_exit() -> None:
             port = int(_os.environ.get("PORT", 7897))
             # Process is exiting — signal uvicorn but do not wait up to 4s for the port.
             stop_api_server(port, wait_for_port=False)
-        # ponytail: survival guarantee during shutdown — catch all to prevent blocking exit
+        # survival guarantee during shutdown — catch all to prevent blocking exit
         except Exception as exc:
-        # ponytail: best-effort — stop_api_server(port, wait_for_port=False)
+        # best-effort — stop_api_server(port, wait_for_port=False)
             _logger.debug("stop api server: %s", exc)
 
         if _window is not None:

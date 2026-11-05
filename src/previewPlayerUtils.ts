@@ -130,7 +130,7 @@ export async function createPreviewSessionWithRetry(
         if (err instanceof DOMException && err.name === 'AbortError') throw err;
         if (_isPermanentPreviewFailure(err)) throw err;
         if (attempt < _PREVIEW_CREATE_RETRIES) {
-          // ponytail: same executor form as useApiClient — tsconfig lib predates ES2024 Promise.withResolvers
+          // same executor form as useApiClient — tsconfig lib predates ES2024 Promise.withResolvers
           await new Promise<void>((resolve) => { window.setTimeout(resolve, 1200 * (attempt + 1)); });
         }
       }
@@ -418,7 +418,7 @@ export function cancelWarmYoutubePreviewFull(url: string): void {
 }
 
 /** Stagger warm for first N YouTube URLs (channel list load / filter change).
- *  ponytail: cap at 3 to avoid stampeding INFO_EXECUTOR when many YouTube rows
+ *  cap at 3 to avoid stampeding INFO_EXECUTOR when many YouTube rows
  *  are visible — the actual preview create needs the executor for its own
  *  yt-dlp probe and would otherwise queue behind the warm jobs. */
 export function warmYoutubePreviewBatch(urls: string[], max = 6, staggerMs = 0): void {
@@ -451,7 +451,7 @@ export function warmYoutubePreviewBatch(urls: string[], max = 6, staggerMs = 0):
   } else {
     doFetch();
   }
-  // ponytail: if cache exceeds 1000 entries, clear entirely (worst case: a few redundant POSTs)
+  // if cache exceeds 1000 entries, clear entirely (worst case: a few redundant POSTs)
   if (_warmCache.size > 1000) { _warmCache.clear(); _persistWarmCache(); }
 }
 
@@ -782,7 +782,7 @@ export async function seekYoutubeWindowHls(
   throw new Error('Window HLS seek timed out');
 }
 
-/** ponytail: legacy dash-segment mux poll cap — backend no longer muxes per segment. */
+/** legacy dash-segment mux poll cap — backend no longer muxes per segment. */
 export function previewDashMuxPollMaxMs(): number {
   return 0;
 }
@@ -1406,7 +1406,7 @@ export function clampPreviewTimeToVodTrim(
 export type ProgressivePreviewRecoveryOpts = {
   video: HTMLVideoElement;
   playbackUrl: string;
-  /** ponytail: ref getter — React state is stale when the preview effect first runs. */
+  /** ref getter — React state is stale when the preview effect first runs. */
   getSessionId: () => string | null;
   youtube: boolean;
   extractSource?: string;
@@ -1628,7 +1628,7 @@ export async function awaitPlayerBox(
   // a hidden or fully occluded document, so a frame-only loop never returns and
   // the whole preview POST waits for a window the user cannot even see.
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // ponytail: executor form — tsconfig lib predates ES2024 Promise.withResolvers
+  // executor form — tsconfig lib predates ES2024 Promise.withResolvers
   const deadline = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, timeoutMs);
   });

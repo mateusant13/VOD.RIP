@@ -1,7 +1,7 @@
 /**
  * Shared utility functions extracted from App.tsx and other components.
  *
- * ponytail: these were duplicated across App.tsx, EditableHmsTime.tsx,
+ * these were duplicated across App.tsx, EditableHmsTime.tsx,
  * NeedleGlancePopup.tsx, and ChannelExplorePopup.tsx. Centralised here
  * to prevent divergence. If a function doesn't exist here but should,
  * add it instead of redefining inline.

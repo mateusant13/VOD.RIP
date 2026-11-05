@@ -1,7 +1,7 @@
 /**
  * EditableHmsTime — extracted from App.tsx
  *
- * ponytail: inline helper extracted during App.tsx decomposition.
+ * inline helper extracted during App.tsx decomposition.
  * Renders an HH:MM:SS time that becomes editable on click.
  */
 

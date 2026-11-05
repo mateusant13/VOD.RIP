@@ -7,7 +7,7 @@ import { useRef, useCallback, useEffect } from 'react';
  * - Persists to localStorage vodrip.layout.* and restores on reload
  * - Responsive stack below 900px via CSS (frame.css)
  * - No layout thrash: rAF coalescing + willChange + direct DOM writes, React state only on pointerup
- * ponytail: keyboard alternative via arrow keys (16px/32px with Shift); upgrade = full roving-tabindex + per-edge resize handles
+ * keyboard alternative via arrow keys (16px/32px with Shift); upgrade = full roving-tabindex + per-edge resize handles
  */
 
 const MINIMA: Record<string, number> = {

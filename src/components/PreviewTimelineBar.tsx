@@ -13,7 +13,7 @@ import { secToFrac, fracToSec, type TrimViewWindow } from '../trimUtils';
  * owned by App and arrive as props — only the JSX that reads the live playhead
  * lives here.
  *
- * ponytail: both this bar and the preview transport re-render on App-level
+ * both this bar and the preview transport re-render on App-level
  * changes today; the upgrade path is to lift the whole preview
  * transport/player controls into a single child later.
  */

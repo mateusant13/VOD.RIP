@@ -1,4 +1,4 @@
-"""YouTube channel listings via yt-dlp flat playlists (ponytail: no YouTube Data API key)."""
+"""YouTube channel listings via yt-dlp flat playlists (no YouTube Data API key)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ PlaylistKind = Literal["videos", "shorts", "streams"]
 # and member-only entries, so the caller's requested count needs headroom
 # (playlistend = limit * 3). 1000 flat entries ≈ 20 pages of token paging —
 # the bot-wall / request-volume ceiling; deeper requests keep has_more=false
-# at this bound instead of looping forever. ponytail: the filter ratio inside
+# at this bound instead of looping forever. the filter ratio inside
 # the flat list is a heuristic (a stream-heavy channel yields fewer "video"
 # rows per entry); the upgrade path is a pageToken-aware extractor or the
 # Data API with real pagination.
@@ -439,7 +439,7 @@ def _make_rss_probe():
             elif duration_sec is not None and duration_sec < 180:
                 # Shorts window: YouTube accepts up to 3-minute shorts. The tab
                 # fetch classifies by /shorts/ URL, which flat probes lack.
-                # ponytail: yt-dlp exposes no isShort flag here; upgrade path =
+                # yt-dlp exposes no isShort flag here; upgrade path =
                 # probe the /shorts/<id> URL and detect the reel marker.
                 kind = "short"
             else:
@@ -758,7 +758,7 @@ def list_channel_videos_sync(
 
     # Fetch ONLY the requested tab — the router always passes an explicit
     # playlist kind, and 3 sequential extracts (~8s each) triple both latency
-    # and YouTube request volume (bot-wall risk). ponytail: a was_live entry
+    # and YouTube request volume (bot-wall risk). a was_live entry
     # that YouTube lists only under /videos (not /streams) no longer appears in
     # the streams response; upgrade path = fetch both tabs when playlist=streams.
     pl = playlist if playlist in ("videos", "shorts", "streams") else "videos"

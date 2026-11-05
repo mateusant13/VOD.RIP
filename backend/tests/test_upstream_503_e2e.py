@@ -6,7 +6,7 @@ Run from anywhere: `python backend/tests/test_upstream_503_e2e.py`
 import os
 import sys
 
-# ponytail: anchor to backend/ so `from app import app` and `from services.X`
+# anchor to backend/ so `from app import app` and `from services.X`
 # resolve identically to `run.py`'s import surface.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 

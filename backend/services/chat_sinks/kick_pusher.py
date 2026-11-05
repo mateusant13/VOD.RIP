@@ -26,7 +26,7 @@ from services.chat_sinks.base import ChatSink
 logger = logging.getLogger(__name__)
 
 PUSHER_HOST = "ws-us2.pusher.com"
-# ponytail: kick.com ships a first-party gateway (wss://websockets.kick.com/viewer/v1/connect,
+# kick.com ships a first-party gateway (wss://websockets.kick.com/viewer/v1/connect,
 # client token in its env config) as the long-term replacement for Pusher; this sink keeps
 # the public Pusher endpoint (still served, key below) and the stdlib WS client swaps hosts
 # when Kick kills it. Upstream: replace PUSHER_HOST/DEFAULT_APP_KEY and the subscribe event.

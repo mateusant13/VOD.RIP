@@ -346,7 +346,7 @@ def platform_label() -> str:
 
 # Prevents a console window from popping up around subprocesses on Windows.
 # Previously duplicated in 7 files — centralised here.
-# ponytail: If Windows ever removes CREATE_NO_WINDOW, this becomes a no-op.
+# If Windows ever removes CREATE_NO_WINDOW, this becomes a no-op.
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 # ===================================================================
@@ -510,9 +510,9 @@ def pick_folder() -> tuple[Optional[str], Optional[str]]:
         try:
             path = _tk_pick_folder()
             result_q.put(("ok", path))
-        # ponytail: survival guarantee for daemon thread worker — catch all to report on result queue
+        # survival guarantee for daemon thread worker — catch all to report on result queue
         except Exception as exc:
-        # ponytail: best-effort — result_q.put(("ok", path))
+        # best-effort — result_q.put(("ok", path))
             result_q.put(("err", str(exc)))
 
     t = threading.Thread(target=_tk_worker, daemon=True)

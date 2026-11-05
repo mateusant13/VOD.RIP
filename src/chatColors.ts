@@ -13,7 +13,7 @@
  *
  * The fallback hash is deterministic per (username, platform): the same
  * nickname always renders the same color across tabs and sessions.
- * ponytail: palette is a static list (Twitch's 16-color set + a
+ * palette is a static list (Twitch's 16-color set + a
  * YouTube-style set); upgrade path = server-assigned per-user colors from
  * platform APIs that provide them (already wired via messages.color).
  */

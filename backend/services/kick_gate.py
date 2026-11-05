@@ -13,7 +13,7 @@ Separate module so ``kick_api_service`` (signal source: every Kick request)
 and ``archive_kick`` (consumer: retry/requeue decisions) share one state
 without importing each other.
 
-ponytail: state is per-process. The app + one detached worker can each see
+state is per-process. The app + one detached worker can each see
 the gate independently (correct for single-IP boxes — each process's own
 requests trip it). Cross-process coordination would need a shared lock
 file; not worth it while at most one worker runs.

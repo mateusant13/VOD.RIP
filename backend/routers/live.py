@@ -191,7 +191,7 @@ async def live_captions_available(
 def live_captions_errors(limit: int = Query(20, ge=1, le=50)) -> dict:
     """Recent live-caption errors (HLS/ASR/translate)."""
     from services.live_captions import get_error_ring
-    # ponytail: unauthenticated but bounded (50 entries, no secrets); gate behind auth when app auth lands.
+    # unauthenticated but bounded (50 entries, no secrets); gate behind auth when app auth lands.
     return {"errors": get_error_ring(limit)}
 
 async def _captions_sse_gen(request: Request, captioner, queue: asyncio.Queue) -> "AsyncGenerator[str, None]":
@@ -812,6 +812,16 @@ def trigger_live_detection(channel_id: str) -> None:
     """
     with _LIVE_STATUS_LOCK:
         _LIVE_RECENTLY_ADDED[channel_id] = time.monotonic()
+    # A channel the user just added/re-checked must not inherit the 300 s
+    # "not live" answer the YouTube memo now keeps (live_capture
+    # _YT_LIVE_NEGATIVE_TTL_SEC), or the fresh detection below would be served
+    # the old negative and the badge would wait out the window.
+    try:
+        from services.live_capture import clear_negative_live_memo
+
+        clear_negative_live_memo()
+    except Exception:
+        logger.debug("negative live memo clear failed", exc_info=True)
     warm_channel_live_status(channel_id)
     # Verify the background refresh lands in cache within 10s; logs a warning
     # on delay instead of asserting (runs on a production daemon thread).
@@ -1048,7 +1058,7 @@ def channel_live_status(channel_id: str) -> dict:
 def _build_live_output_path(title: str, platform: str, channel: str) -> str:
     """Build output filename for a live recording.
 
-    ponytail: reuses UserSettings output dir. Upgrade to a dedicated output dir
+    reuses UserSettings output dir. Upgrade to a dedicated output dir
     for DVR recordings when the settings schema supports it.
     """
     from pathlib import Path
@@ -1370,7 +1380,7 @@ def fast_live_clip(req: FastClipRequest) -> dict:
             hdr_str = "\r\n".join(f"{k}: {v}" for k, v in hdrs.items()) + "\r\n"
             idx = cmd.index("-i")
             cmd[idx:idx] = ["-headers", hdr_str]
-        # ponytail: runs synchronously on the worker thread; upgrade to BackgroundTasks or capped threadpool when clipping rate grows.
+        # runs synchronously on the worker thread; upgrade to BackgroundTasks or capped threadpool when clipping rate grows.
         proc = subprocess.run(cmd, capture_output=True, timeout=30 + req.duration_sec)
         if proc.returncode == 0 and out.exists() and out.stat().st_size > 1024:
             return {"available": True, "path": str(out), "reason": "local HLS segment"}

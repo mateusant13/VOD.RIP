@@ -276,7 +276,7 @@ describe('twitchAdBlockHlsConfig + loader', () => {
 });
 
 describe('TwitchAdBlockLoader with rewritten/proxied playlists', () => {
-  // ponytail: Promise.withResolvers is ES2024 but tsconfig targets ES2020.
+  // Promise.withResolvers is ES2024 but tsconfig targets ES2020.
   const loadOnce = (loader: TwitchAdBlockLoader, url = '/api/preview/hls/sid/master.m3u8'): Promise<string> =>
     new Promise((resolve, reject) => {
       loader.load({ url, type: 'manifest' }, {}, {

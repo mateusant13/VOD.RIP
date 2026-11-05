@@ -190,7 +190,7 @@ def _http_get(url: str, *, timeout: float) -> Optional[bytes]:
     try:
         with http_opener.open_url(url, timeout=timeout) as resp:
             return resp.read()
-    # ponytail: best-effort HTTP — any I/O / HTTP / URL failure returns None
+    # best-effort HTTP — any I/O / HTTP / URL failure returns None
     except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError) as exc:
         logger.debug("POT http GET %s failed: %s", url, exc)
         return None
@@ -210,7 +210,7 @@ def _http_post_json(url: str, payload: dict, *, timeout: float) -> Optional[dict
     try:
         with http_opener.open_url(req, timeout=timeout) as resp:
             raw = resp.read()
-    # ponytail: best-effort HTTP — any I/O / HTTP / URL failure returns None
+    # best-effort HTTP — any I/O / HTTP / URL failure returns None
     except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError) as exc:
         logger.debug("POT http POST %s failed: %s", url, exc)
         return None
@@ -244,7 +244,7 @@ def pot_service_ping(
     return bool(data.strip())
 
 
-# ponytail: the tag below MUST be the same major as the installed
+# the tag below MUST be the same major as the installed
 # bgutil-ytdlp-pot-provider PYTHON PLUGIN (backend/requirements.txt). A major
 # mismatch is not cosmetic: measured 2026-10-31 with plugin 2.0.2 against the
 # 1.3.1 server, yt-dlp logged "[pot:bgutil:http] Plugin and HTTP server major
@@ -475,7 +475,7 @@ def _spawn_pot_server() -> Optional[subprocess.Popen]:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         _maybe_rotate_pot_log(log_path)
         log_file = open(log_path, "ab", buffering=0)
-    # ponytail: best-effort log open — fall through to DEVNULL
+    # best-effort log open — fall through to DEVNULL
     except OSError as exc:
         logger.debug("POT server log open failed: %s", exc)
 
@@ -498,7 +498,7 @@ def _spawn_pot_server() -> Optional[subprocess.Popen]:
             stderr=log_file if log_file is not None else subprocess.DEVNULL,
             creationflags=_detached,
         )
-    # ponytail: subprocess spawn must never raise into callers — fall back to None
+    # subprocess spawn must never raise into callers — fall back to None
     except (OSError, ValueError) as exc:
         logger.debug("POT server spawn failed: %s", exc)
         if log_file is not None:
@@ -571,7 +571,7 @@ def schedule_pot_service_warm() -> Optional[threading.Thread]:
             try:
                 ok = ensure_pot_server_started()
                 logger.info("POT warm complete ready=%s", ok)
-            # ponytail: best-effort — daemon must never crash the app
+            # best-effort — daemon must never crash the app
             except Exception as exc:
                 logger.debug("POT warm failed: %s", exc)
 
@@ -587,7 +587,7 @@ def pot_service_is_ready() -> bool:
         return _last_ready
 
 
-# ponytail: auto-download + npm build of bgutil server runs on first warm when Node is present.
+# auto-download + npm build of bgutil server runs on first warm when Node is present.
 
 
 # ===================================================================

@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-# ponytail: tests run from various cwds; anchor to backend/ so
+# tests run from various cwds; anchor to backend/ so
 # `from services.X` resolves identically to how run.py loads it.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from services.preview_service import PreviewManager, PreviewSession, LRU_SIZE_HARD_LIMIT

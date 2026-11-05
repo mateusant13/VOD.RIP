@@ -463,7 +463,7 @@ def write_thumbnail_sidecar(thumbnail: Optional[str], output_file: str) -> Optio
 
     Prefers a yt-dlp-written sidecar (<stem>.jpg/.webp from writethumbnail);
     else downloads the remote thumbnail URL to <stem>.thumb.jpg. Returns the
-    local path or None. ponytail: best-effort — a thumb failure must never
+    local path or None. best-effort — a thumb failure must never
     fail the download; the queue UI falls back to the Play placeholder."""
     try:
         if not output_file:
@@ -501,7 +501,7 @@ def resolve_remote_thumbnail(url: str, platform: Optional[str]) -> Optional[str]
 
     YouTube is derived locally (i.ytimg.com pattern, same as the frontend);
     Twitch/Kick ask their APIs (GQL/Kick) once per download, short timeout.
-    ponytail: failure returns None — the sidecar is best-effort by design."""
+    failure returns None — the sidecar is best-effort by design."""
     plat = (platform or "").lower()
     try:
         if plat == "youtube":

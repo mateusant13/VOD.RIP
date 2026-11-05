@@ -1,6 +1,6 @@
 /**
  * Shared preview-player hook — extracted from App.tsx & ChannelExplorePopup.tsx
- * (ponytail: duplicates merged, ~100 lines saved per consumer).
+ * (duplicates merged, ~100 lines saved per consumer).
  *
  * Manages:
  *  - Quality level resolution & switching (HLS + progressive)
@@ -324,7 +324,7 @@ export function usePreviewPlayer({
     cancelViewportSync();
     const level = previewLevelsRef.current[levelIndex];
     if (!level) return;
-    // ponytail: skip if the same level is already applied (or in flight).
+    // skip if the same level is already applied (or in flight).
     if (levelIndex === qualityLevel && level.height === appliedHeightRef.current) return;
     requestedHeightRef.current = level.height;
     qualityPinnedRef.current = true;
@@ -347,7 +347,7 @@ export function usePreviewPlayer({
    * HLS variant of syncProgressiveLevels.
    * Sets both requestedHeightRef and appliedHeightRef so the first
    * quality switch doesn't re-apply the same height.
-   * ponytail: extracted to fix the ref sync gap — was previously
+   * extracted to fix the ref sync gap — was previously
    * handled inline with local refs that never synced back to the hook.
    */
   const syncHlsLevels = useCallback((

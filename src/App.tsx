@@ -705,12 +705,12 @@ export default function App() {
   const fetchVideoInfoGenRef = useRef(0);
   /** URL that current videoInfo / trim sliders belong to — gates Watch Preview. */
   const [videoInfoUrl, setVideoInfoUrl] = useState<string | null>(null);
-  /** ponytail: in-memory VideoInfo cache. Avoids re-fetching the same URL when
+  /** in-memory VideoInfo cache. Avoids re-fetching the same URL when
    *  the user pastes/types it again. Bounded to 32 entries (LRU-ish). */
   const videoInfoCacheRef = useRef<Map<string, VideoInfo>>(new Map());
   /** Cancels debounced YouTube metadata prefetch when URL changes. */
   const youtubePrefetchGenRef = useRef(0);
-  /** ponytail: debounce URL warm so every keystroke doesn't fire a network call. */
+  /** debounce URL warm so every keystroke doesn't fire a network call. */
   const urlWarmTimerRef = useRef<number | null>(null);
   const channelsScrollRef = useRef<HTMLDivElement>(null);
   /** True while a preview is active (loaded or loading) — blocks re-clicks. */
@@ -1057,7 +1057,7 @@ export default function App() {
   const previewPanelWidthRef = useRef(initialPanelLayout.previewPanelWidth);
   const previewVideoAspectRef = useRef(PREVIEW_VIDEO_ASPECT_DEFAULT);
   const previewChromeHRef = useRef(PREVIEW_PANEL_CHROME_H_EST);
-  // ponytail: lock the preview container height across refetch/aspect changes.
+  // lock the preview container height across refetch/aspect changes.
   // The CSS `aspect-ratio` would re-derive the height from the new video aspect
   // on every metadata load, collapsing a 16:9 panel to a square when the next
   // video is 1:1. Storing the picked height in a ref and using it as explicit
@@ -1764,7 +1764,7 @@ export default function App() {
     const end = previewTrimEndRef.current;
     const target = Math.max(start, Math.min(sec, end));
     if (previewYoutubeEmbedUrl) {
-      // ponytail: if the iframe API hasn'target bound yet, the seekTo command is
+      // if the iframe API hasn'target bound yet, the seekTo command is
       // dropped silently and the user thinks the seek is broken. Queue the
       // target — the effect below replays it the moment previewVideoReady
       // flips, and the slider stays in sync (optimistic UI was already set).
@@ -2531,7 +2531,7 @@ export default function App() {
   // Channel list: warm first YouTube rows + IntersectionObserver on scroll.
   useEffect(() => {
     if (tab !== 'channels' || !selectedChannelId || !youtubeEnabled) return;
-    // ponytail: defer batch warm while user is on a Twitch URL — frees INFO_EXECUTOR for Twitch info/preview.
+    // defer batch warm while user is on a Twitch URL — frees INFO_EXECUTOR for Twitch info/preview.
     if (detectUrlPlatform(url.trim()) === 'twitch') return;
     const root = channelsScrollRef.current;
     if (!root) return;
@@ -2590,7 +2590,7 @@ export default function App() {
   const applyLiveStatus = useCallback((channelId: string, status: ChannelLiveStatus) => {
     setChannelLiveStatuses((prev) => {
       const next = { ...prev, [channelId]: status };
-      // ponytail: write last-known live status to localStorage so the next
+      // write last-known live status to localStorage so the next
       // app open paints the LIVE badge immediately (before the first poll
       // round-trip). Server-side warm already keeps the API hot, but
       // local cache means we never paint an empty list.
@@ -2638,7 +2638,7 @@ export default function App() {
         } catch (err) {
           const notFound = err instanceof Error && /not found/i.test(err.message);
           if (!notFound || attempt === 1) return;
-          // ponytail: executor form — tsconfig lib predates ES2024 Promise.withResolvers
+          // executor form — tsconfig lib predates ES2024 Promise.withResolvers
           await new Promise<void>((resolve) => { window.setTimeout(resolve, 2500); });
         }
       }
@@ -3094,7 +3094,7 @@ export default function App() {
         startPosition: previewIsLiveRef.current
           ? -1
           : (previewPendingSeekSecRef.current ?? previewTrimStartRef.current),
-        // ponytail: peel stale-session 404s out of the HLS retry loop. Without
+        // peel stale-session 404s out of the HLS retry loop. Without
         // this, a player that comes back after a backend restart retries the
         // same dead manifest URLs forever and the user sees only INFO 404 lines.
         xhrSetup: (xhr) => {
@@ -4741,7 +4741,7 @@ export default function App() {
     setError(null);
     setPendingAddChannel(null);
 
-    // ponytail: cache hit — user has pasted/typed this URL before. Apply it
+    // cache hit — user has pasted/typed this URL before. Apply it
     // immediately so the UI populates while we skip the network call.
     const cached = videoInfoCacheRef.current.get(trimmed);
     if (cached && gen === fetchVideoInfoGenRef.current) {
@@ -4757,7 +4757,7 @@ export default function App() {
     }
     const hintDuration = hint?.durationSec;
     const hintTitle = hint?.title;
-    // ponytail: when the caller passes channel-list metadata (skipNetwork), render it
+    // when the caller passes channel-list metadata (skipNetwork), render it
     // immediately WITHOUT hitting /api/info/video. We do this even when duration is
     // unknown (e.g. YouTube RSS rows have no duration) so the user sees the
     // title/date/views they already fetched from the channel list instead of a
@@ -4840,7 +4840,7 @@ export default function App() {
           const info = await apiGet<VideoInfo>(`${infoPath}?id=${encoded}`);
           if (gen !== fetchVideoInfoGenRef.current) return;
           setUrl(trimmed);
-          // ponytail: store in cache so re-pasting the same URL is instant.
+          // store in cache so re-pasting the same URL is instant.
           const cache = videoInfoCacheRef.current;
           cache.set(trimmed, info);
           if (cache.size > 32) {
@@ -6013,7 +6013,7 @@ export default function App() {
     });
   }, [clipRangeDays, clipRangeMinDays, clipSort, channelContentFilter, selectedChannelId]);
 
-  // ponytail: prefetch YouTube stream-tab VODs while user is on Videos/Shorts
+  // prefetch YouTube stream-tab VODs while user is on Videos/Shorts
   useEffect(() => {
     if (!selectedChannelId) return;
     const ch = savedChannelsRef.current.find((c) => c.id === selectedChannelId);
@@ -6059,7 +6059,7 @@ export default function App() {
         tasks.push(() => refreshChannelRef.current(c.id, c, 'streams', { silent: true, incremental: true }));
       }
     });
-    // ponytail: cap the sync's concurrency (browser limits ~6 connections per
+    // cap the sync's concurrency (browser limits ~6 connections per
     // host) - firing the whole grid at once saturates the pool and starves
     // the preview player's manifest fetch past hls.js's 10s timeout. The grid
     // fills in the background; the preview must never wait on it.
@@ -6531,7 +6531,7 @@ export default function App() {
       return next;
     });
   }, [selectedChannelId]);
-  // ponytail: live preview opens the same player as a VOD but registers the
+  // live preview opens the same player as a VOD but registers the
   // already-resolved HLS playlist directly. No InnerTube/yt-dlp extraction —
   // live CDNs (usher.ttvnw.net, googlevideo manifests, etc.) are token-bound
   // and those extractors can't resolve them. Trim/download still work because
@@ -7328,7 +7328,7 @@ export default function App() {
               setUrl(v);
               setPreviewChannelBadge(null);
               const trimmed = v.trim();
-              // ponytail: debounce warm calls so a paste/typing doesn't fire on every keystroke.
+              // debounce warm calls so a paste/typing doesn't fire on every keystroke.
               if (urlWarmTimerRef.current != null) {
                 window.clearTimeout(urlWarmTimerRef.current);
                 urlWarmTimerRef.current = null;
@@ -7337,7 +7337,7 @@ export default function App() {
                 urlWarmTimerRef.current = window.setTimeout(() => {
                   urlWarmTimerRef.current = null;
                   warmYoutubePreview(trimmed);
-                  // ponytail: also queue a full-VOD mux so first preview open is instant.
+                  // also queue a full-VOD mux so first preview open is instant.
                   warmYoutubePreviewFull(trimmed, 1500);
                 }, 300);
               } else if (trimmed.length >= 12) {
@@ -8874,7 +8874,7 @@ export default function App() {
                                   });
                                   if (warmKind === 'youtube') {
                                     warmYoutubePreview(fullUrl);
-                                    // ponytail: longer-delay full-VOD mux on hover.
+                                    // longer-delay full-VOD mux on hover.
                                     // Fires after ~1s of mouse rest so it only runs
                                     // when the user is genuinely browsing rather than
                                     // sweeping the list. Cache hit makes the next

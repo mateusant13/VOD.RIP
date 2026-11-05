@@ -4,7 +4,7 @@ Autostart is per-user (HKCU, no admin). The Run value points at the frozen
 exe with --autostart so the launcher can distinguish a boot launch from a
 user launch and set VODRIP_BACKGROUND=1 (quiet pacing). Dev builds (not
 frozen) are never registered — sys.executable is the Python interpreter,
-not the app exe. ponytail: Windows only; other OSes are no-ops (the app
+not the app exe. Windows only; other OSes are no-ops (the app
 has no autostart story there yet).
 """
 

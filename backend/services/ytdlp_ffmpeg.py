@@ -232,9 +232,9 @@ def resolve_video_encoder(value: Optional[str]) -> str:
         from services.gpu_detect import get_encoder_detection
 
         detected = str(get_encoder_detection().get("detected_encoder") or "libx264")
-    # ponytail: survival guarantee for encoder detection — yt-dlp probe may raise from various internal states
+    # survival guarantee for encoder detection — yt-dlp probe may raise from various internal states
     except Exception:
-    # ponytail: best-effort — detected = str(get_encoder_detection().get("detect
+    # best-effort — detected = str(get_encoder_detection().get("detect
         detected = "libx264"
     enc = detected.strip().lower()
     if enc in VIDEO_ENCODER_OPTIONS and enc != "auto":
@@ -683,7 +683,7 @@ def probe_segment_codec(
             timeout=30,
             creationflags=_NO_WINDOW,
         )
-    # ponytail: subprocess errors only — OSError, timeout, CalledProcessError
+    # subprocess errors only — OSError, timeout, CalledProcessError
     except (OSError, sp.TimeoutExpired, sp.CalledProcessError):
         return {}
     if out.returncode != 0:

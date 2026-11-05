@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 
 from app import app
 
-# ponytail: candidates chosen for DASH-only or separate-audio tiers (not Shorts HLS)
+# candidates chosen for DASH-only or separate-audio tiers (not Shorts HLS)
 CANDIDATES = [
     "https://www.youtube.com/watch?v=r6rh6Wh2WjI",
     "https://www.youtube.com/watch?v=jNQXAC9IVRw",

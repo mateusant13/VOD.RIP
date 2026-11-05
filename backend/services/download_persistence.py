@@ -89,7 +89,7 @@ class DownloadPersistence:
                     len(valid) - len(filtered),
                 )
             return filtered[:_HISTORY_MAX_ENTRIES], dirty
-        # ponytail: I/O + JSON decode errors only
+        # I/O + JSON decode errors only
         except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
             logger.exception("Failed to load download history; starting empty")
             return [], False
@@ -108,16 +108,16 @@ class DownloadPersistence:
                     with os.fdopen(fd, "w", encoding="utf-8") as f:
                         json.dump(snapshot, f, ensure_ascii=False, indent=2)
                     os.replace(tmp_path, str(self._history_file))
-                # ponytail: I/O errors only — re-raises to outer handler
+                # I/O errors only — re-raises to outer handler
                 except (OSError, TypeError, ValueError):
                     if os.path.exists(tmp_path):
                         try:
                             os.unlink(tmp_path)
-                        # ponytail: cleanup survival — os.unlink
+                        # cleanup survival — os.unlink
                         except OSError:
                             pass
                     raise
-            # ponytail: I/O + serialization errors only
+            # I/O + serialization errors only
             except (OSError, TypeError, ValueError):
                 logger.exception("Failed to persist download history")
 
@@ -125,7 +125,7 @@ class DownloadPersistence:
         """Insert/replace `state` in the in-memory history and flush to disk."""
         if state.status not in _DONE_STATUSES:
             return
-        # ponytail: skip junk URLs that slipped into downloads (test VODs, single-digit ids)
+        # skip junk URLs that slipped into downloads (test VODs, single-digit ids)
         if not is_sensible_vod_url(state.url):
             logger.info("Skipping history entry for non-sensible URL: %s", state.url[:80])
             return
@@ -177,7 +177,7 @@ class DownloadPersistence:
                     len(valid) - len(filtered),
                 )
             return filtered[:_HISTORY_MAX_ENTRIES], dirty
-        # ponytail: I/O + JSON decode errors only
+        # I/O + JSON decode errors only
         except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
             logger.exception("Failed to load download queue; starting empty")
             return [], False
@@ -196,16 +196,16 @@ class DownloadPersistence:
                     with os.fdopen(fd, "w", encoding="utf-8") as f:
                         json.dump(snapshot, f, ensure_ascii=False, indent=2)
                     os.replace(tmp_path, str(self._queue_file))
-                # ponytail: I/O errors only — re-raises to outer handler
+                # I/O errors only — re-raises to outer handler
                 except (OSError, TypeError, ValueError):
                     if os.path.exists(tmp_path):
                         try:
                             os.unlink(tmp_path)
-                        # ponytail: cleanup survival — os.unlink
+                        # cleanup survival — os.unlink
                         except OSError:
                             pass
                     raise
-            # ponytail: I/O + serialization errors only
+            # I/O + serialization errors only
             except (OSError, TypeError, ValueError):
                 logger.exception("Failed to persist download queue")
 
@@ -227,7 +227,7 @@ class DownloadPersistence:
     ) -> None:
         if state.status == "Completed":
             return
-        # ponytail: skip junk URLs that slipped into the queue
+        # skip junk URLs that slipped into the queue
         if not is_sensible_vod_url(state.url):
             logger.info("Skipping queue entry for non-sensible URL: %s", state.url[:80])
             return
@@ -286,7 +286,7 @@ class DownloadPersistence:
         try:
             data = {k: v for k, v in entry.items() if k != "_params"}
             return DownloadState(**data)
-        # ponytail: Pydantic validation errors only
+        # Pydantic validation errors only
         except (ValueError, TypeError, RuntimeError):
             logger.debug("Skipping malformed queue entry", exc_info=True)
             return None

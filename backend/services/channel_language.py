@@ -21,7 +21,7 @@ Staleness rule: a stored decision is "fresh" while channel_snapshots says
 the channel was fetched within CLUE_STALE_DAYS; after that it decays below a
 strong tally, so a channel whose transcript evidence contradicts its old
 platform clue converges to the measured language on the next aggregation.
-ponytail: per-segment whisper probabilities are not persisted (transcripts
+per-segment whisper probabilities are not persisted (transcripts
 has only the normalized lang tag), so the tally weights segments equally;
 upgrade path is a lang_probability column + weighted tally.
 """
@@ -234,7 +234,7 @@ def on_transcribe_done(
     lang tags are re-stamped to the channel family: whisper misdetected
     because the channel language was unknown at claim time, and search
     filters must agree with the channel decision. Cheap correctness only —
-    the rows are never re-transcribed (ponytail: a real fix is a
+    the rows are never re-transcribed (a real fix is a
     re-transcribe queue keyed by channel-language flips)."""
     channel = archive_db.video_channel(platform, video_id)
     if not channel:

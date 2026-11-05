@@ -9,7 +9,7 @@ import { usePreviewTime } from '../hooks/usePreviewTime';
  * drifts its internal ref — App no longer rebuilds the whole preview overlay
  * per tick.
  *
- * ponytail: if the wrapper's own per-tick re-render (and the forwarded props
+ * if the wrapper's own per-tick re-render (and the forwarded props
  * re-render of the panel) ever shows up in profiling, the panel could read
  * the store directly; this seam keeps the (unowned) panel untouched.
  */

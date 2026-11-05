@@ -50,7 +50,7 @@ router = APIRouter(tags=["archive"])
 # 211 GQL pages across 6 VODs, zero 429s). Re-runs are incremental and
 # idempotent (seed = MAX(messages.offset_sec)), so a big cap only ever
 # fetches what is still missing.
-_BACKFILL_MAX_MESSAGES = 100_000  # ponytail: platform ceiling — see BACKFILL_MAX_MESSAGES
+_BACKFILL_MAX_MESSAGES = 100_000  # platform ceiling — see BACKFILL_MAX_MESSAGES
 
 _backfill_inflight: set[str] = set()  # video_ids currently backfilling
 _backfill_lock = threading.Lock()     # guards the set + throttle clock

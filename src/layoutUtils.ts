@@ -165,7 +165,7 @@ export function resizeLayoutGivingWidthTo(
 
   const budget = layoutRowWidthBudget(layout);
 
-  // ponytail: `preferred` = sibling widths captured at drag start. Makes the
+  // `preferred` = sibling widths captured at drag start. Makes the
   // drag reversible — shrinking the target back grows siblings toward their
   // pre-drag widths instead of leaving the one-way ratchet in place.
   if (preferred) {
@@ -363,7 +363,7 @@ export function effectiveLayoutFromPreferred(
       h: clamped.preview.h,
     };
   }
-  // ponytail: assert-based self-check — preferred must never be read or written here.
+  // assert-based self-check — preferred must never be read or written here.
   console.assert(
     preferredSnapshot.previewPanelWidth === preferred.previewPanelWidth,
     'effectiveLayoutFromPreferred must not mutate preferred.previewPanelWidth',
@@ -873,7 +873,7 @@ export function userOwnedWidthsFrom(layout: PersistedPanelLayout): {
  * shape (so a reverse drag grows it back) and grow the visual width now while
  * the row has slack. Layouts WITH `owned` are untouched: owned is the user's
  * restore target, and a deliberate drag to the minimum writes owned == min.
- * ponytail: a stronger heuristic (e.g. resetting any sub-default width from
+ * a stronger heuristic (e.g. resetting any sub-default width from
  * legacy data) could restore legacy proportional leftovers, but would also
  * fight deliberate small sizes; exact-min only, and only for owned-less data.
  */
@@ -1044,7 +1044,7 @@ export function clampStoredPanelSize(value: unknown, fallback: PanelSize): Panel
  * Viewport-INDEPENDENT prefer-preserving sanitize for stored panel sizes.
  * Clamps to hard caps that survive small viewports; the runtime layer
  * (`effectiveLayoutFromPreferred`) handles per-render viewport clamping.
- * ponytail: a UI-driven "max panel size" upgrade could replace PANEL_MAX_H_HARD
+ * a UI-driven "max panel size" upgrade could replace PANEL_MAX_H_HARD
  * with a scaled max without changing the public contract.
  */
 export function sanitizeStoredPanelSize(value: unknown, fallback: PanelSize): PanelSize {
@@ -1106,7 +1106,7 @@ export const MAX_EXPLORE_POPUPS = 5;
  *  shared ladder (EXPLORE_POPUP_Z + popupZOrder rank): the needle glance is
  *  the active trim-drag feedback and must stay visible even with a search
  *  popup brought to front (batch-1 contract: preview popups float above the
- *  archive search while active). ponytail: the monotonic rank counter can
+ *  archive search while active). the monotonic rank counter can
  *  grow past this constant in theory; in practice ranks are assigned only to
  *  the handful of concurrently-open popups, and the glance is transient —
  *  the upgrade path is a rank-aware glance z derived from the active player's
@@ -1115,7 +1115,7 @@ export const LIVE_POPUP_ACTIVE_Z = EXPLORE_POPUP_Z + MAX_EXPLORE_POPUPS + 1;
 /** Z for app-level modal overlays (download confirm, cookie-wait). Sits above
  *  the whole shared ladder (EXPLORE_POPUP_Z + popupZOrder rank) and the needle
  *  glance, so a modal spawned while popups are open always covers them.
- *  ponytail: same unbounded-counter ceiling as LIVE_POPUP_ACTIVE_Z — the
+ *  same unbounded-counter ceiling as LIVE_POPUP_ACTIVE_Z — the
  *  upgrade path is a rank-aware modal z derived from the active max rank. */
 export const MODAL_Z = EXPLORE_POPUP_Z + MAX_EXPLORE_POPUPS + 2;
 export const LAYOUT_ROW_GAP_TRIPLE = 12;
@@ -1173,7 +1173,7 @@ export function aspectHeightForWidth(key: 'urlAside' | 'main', w: number): numbe
  * Owned-height seed for a center panel: the stored height, capped at the
  * aspect-consistent height so heights ratcheted by the old one-way preview
  * sync heal back toward the default shape on load. Deliberate in-session
- * S-edge drags overwrite the seed; ponytail: this means a deliberately tall
+ * S-edge drags overwrite the seed; this means a deliberately tall
  * panel loses its tallness across a reload (indistinguishable from ratchet
  * pollution from the stored value alone).
  */

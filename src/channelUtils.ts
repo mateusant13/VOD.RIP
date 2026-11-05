@@ -195,7 +195,7 @@ export function mergeVodLists(
   // Watchdog synthetic rows have no real video — never let them into the cache.
   const mappedIncoming = filterSyntheticRows(incoming).map(mapApiChannelItem);
   const incomingKeys = new Set(mappedIncoming.map(channelVideoKey));
-  // ponytail: a platform with zero incoming videos almost always means a soft
+  // a platform with zero incoming videos almost always means a soft
   // failed/partial fetch (bot-gate, network). Pruning then wipes the cached list.
   const platformsWithIncoming = new Set(mappedIncoming.map((v) => v.platform));
 
@@ -217,7 +217,7 @@ export function mergeVodLists(
 }
 
 /** Merge clip feeds; incoming wins on duplicate ids. Sorted by created_at desc (newest first).
- * ponytail: previously 'by views' was an artifact; all channel surfaces want newest-first
+ * previously 'by views' was an artifact; all channel surfaces want newest-first
  * consistently with mergeVodLists (8dd6481). */
 
 export function mergeClipLists(
@@ -879,7 +879,7 @@ export function isHiddenChannelPlatformError(_msg: string): boolean {
   return true;
 }
 
-/** ponytail: re-enable selective banners when we have actionable user fixes */
+/** re-enable selective banners when we have actionable user fixes */
 export function formatChannelErrorMessage(
   _ch: SavedChannel,
   _mode: 'vods' | 'clips' | 'streams',
@@ -1137,7 +1137,7 @@ export function estimateDownloadBytes(
     raw = Math.round((clipSec / 60) * mbPerMin * 1024 * 1024);
   }
   if (audioOnly) {
-    // ponytail: ~128kbps MP3 vs typical 1080p video — rough 8% of video estimate
+    // ~128kbps MP3 vs typical 1080p video — rough 8% of video estimate
     raw = Math.round(raw * 0.08);
   }
   return raw > 0 ? Math.round(raw * 0.97) : 0;

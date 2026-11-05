@@ -71,7 +71,7 @@ def _db_path() -> Path:
 
 
 def _bgutil_dir() -> Path:
-    # ponytail: mirrors youtube_pot_service._pot_server_dir (LOCALAPPDATA on
+    # mirrors youtube_pot_service._pot_server_dir (LOCALAPPDATA on
     # Windows, TEMP elsewhere); importing that module drags in yt-dlp deps.
     base = os.environ.get("LOCALAPPDATA")
     if base:
@@ -104,7 +104,7 @@ def _preview_root() -> Path:
 def _dir_size(root: Path) -> int:
     """Recursive scandir sum; no symlink following, errors treated as 0.
 
-    ponytail: O(n) single pass per request is fine at these sizes; if the
+    O(n) single pass per request is fine at these sizes; if the
     archive ever grows past ~100k files, cache sizes with an mtime index.
     """
     total = 0

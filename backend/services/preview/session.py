@@ -759,7 +759,7 @@ _DEFAULT_TWITCH_HEADERS: dict = twitch_http_headers()
 _ALLOWED_HOST_SUFFIXES = (
     "kick.com",
     "clips.kick.com",
-    "live-video.net",  # ponytail: covers playback.live-video.net + any other Kick CDN subdomain — missing = live preview 403s on every resource
+    "live-video.net",  # covers playback.live-video.net + any other Kick CDN subdomain — missing = live preview 403s on every resource
     "twitch.tv",
     "ttvnw.net",
     "jtvnw.net",
@@ -812,7 +812,7 @@ class PreviewManager:
 
     """Manages preview session lifecycle — create, get, delete, cleanup."""
 
-    # ponytail: _sessions dict + _lock moved from module-level into a class.
+    # _sessions dict + _lock moved from module-level into a class.
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._sessions: Dict[str, "PreviewSession"] = {}
@@ -970,7 +970,7 @@ class PreviewManager:
         self,
     ) -> None:
         now = time.time()
-        # ponytail: closed sessions get a grace window before cache wipe; open
+        # closed sessions get a grace window before cache wipe; open
         # sessions follow the normal SESSION_TTL_SEC.
         # The grace is measured from the LAST READ, not from the DELETE: a
         # closed session that is still answering segment requests is a stream
@@ -1128,7 +1128,7 @@ class PreviewManager:
 
     def delete_session(self, session_id: str) -> bool:
         self._maybe_cleanup()
-        # ponytail: mark closed + schedule the actual wipe after the grace
+        # mark closed + schedule the actual wipe after the grace
         # window so in-flight byte requests from the browser still hit the
         # proxy and don't 404.
         with self._lock:
@@ -1183,7 +1183,7 @@ class PreviewManager:
         snapshot: dict,
         anonymous: bool = False,
     ) -> PreviewSession:
-        """ponytail: rebuild a PreviewSession from the warm's prebuilt snapshot.
+        """rebuild a PreviewSession from the warm's prebuilt snapshot.
 
         All post-resolve work (variant build, custom-master, audio URL, host
         set, window-HLS bounds, format stash, duration clamp) is done once
@@ -1282,7 +1282,7 @@ class PreviewManager:
         origin: str = "user",
     ) -> PreviewSession:
         self._cleanup_stale_sessions()
-        # ponytail: _resolve_and_cache_youtube_snapshot stores at key (vid, int(height or 0)).
+        # _resolve_and_cache_youtube_snapshot stores at key (vid, int(height or 0)).
         # The batch warm defaults to prefer_height=360 too, so normalizing None/0 here ensures
         # the snapshot lookup key matches the warm's stored key — primary divergence fix.
         prefer_height = prefer_height or 360
@@ -1295,7 +1295,7 @@ class PreviewManager:
             youtube_anonymous = _youtube_preview_is_anonymous()
             # Wait briefly for a genuinely in-flight hover/paste warm so
             # create_session reuses the resolved-stream cache (avoids a second
-            # ~3s extract). ponytail: capped low — during a startup/channel warm
+            # ~3s extract). capped low — during a startup/channel warm
             # storm the warm for this URL may be *queued* (not running); waiting
             # 8s for it burns the whole preview SLA. A running warm is still
             # joined via the extract dedup inside cached_extract_info.
@@ -1331,7 +1331,7 @@ class PreviewManager:
             # of the four budgets measured (0.5 / 3.05 / 4.5 / 5.8 s), and the
             # snapshot read below catches a warm that already finished for free.
             await_youtube_warm_if_pending(url, timeout_sec=0.35)
-            # ponytail: the warm prebuilt a full session shell — reuse it to
+            # the warm prebuilt a full session shell — reuse it to
             # skip the ~5s extract + variant-build + custom-master work.
             from services.youtube_innertube import extract_video_id
 
@@ -1357,7 +1357,7 @@ class PreviewManager:
                     session.session_id[:8], vid[:11], prefer_height,
                 )
                 return _finalize_youtube_session(session, crop_start)
-            # ponytail: the initial warm wait may have timed out while the
+            # the initial warm wait may have timed out while the
             # extract was still running. Give it a second chance before paying
             # the full ~5s resolve cost — a running warm is ~any-ms from done.
             if vid:
@@ -1392,7 +1392,7 @@ class PreviewManager:
                         session.session_id[:8], vid[:11], prefer_height,
                     )
                     return _finalize_youtube_session(session, crop_start)
-            # ponytail: neither snapshot nor catchup hit — resolve and cache now
+            # neither snapshot nor catchup hit — resolve and cache now
             # through the same helper warm uses, so the NEXT click is fast AND
             # the key shape matches what create_session will look up.
             # NOTE: helper returns (vid, height, snapshot_dict) — the reuse path
@@ -1558,7 +1558,7 @@ class PreviewManager:
         self._persist_sessions()
         return _finalize_youtube_session(session, crop_start)
 
-    # ponytail: live HLS (Kick/Twitch/YouTube live) — bypass InnerTube/yt-dlp.
+    # live HLS (Kick/Twitch/YouTube live) — bypass InnerTube/yt-dlp.
     # The frontend already has the master.m3u8 + headers (live_capture service),
     # so we just register a session and proxy the playlist like any HLS source.
     # Live has no fixed duration — cap crop_end at 4h so the trim UI has a
@@ -1617,7 +1617,7 @@ class PreviewManager:
         # reused — duplicate popups / rapid re-clicks must not spawn parallel
         # backend sessions (each pins a LIVE_EXECUTOR worker and a 30min-TTL
         # session). Closed or TTL-expired sessions still create fresh.
-        # ponytail: the scan isn't atomic against a concurrent create for the
+        # the scan isn't atomic against a concurrent create for the
         # same URL; the frontend popup dedup (App.openLivePreview) makes that
         # a non-issue — a session-id-keyed pending map would close it if it
         # ever shows up in metrics.
@@ -1733,7 +1733,7 @@ class PreviewManager:
             self._sessions[session_id] = session
             session.timing_created_mono = time.monotonic()  # dynamic attr
             self._enforce_session_lru_locked()
-        # ponytail: warm the master playlist through the proxy so the first
+        # warm the master playlist through the proxy so the first
         # browser <video src> request gets an instant 200 instead of cold fetch.
         # The master fetch (proxy_playlist) and the media-entry resolution
         # (_resolve_preview_entry) are INDEPENDENT CDN fetches of the same
@@ -1926,7 +1926,7 @@ class PreviewSession:
     rewritten_playlists: Dict[str, Tuple[bytes, float]] = field(default_factory=dict)
     custom_master: Optional[str] = None
     kind: str = "hls"
-    # ponytail: when set, the proxy serves this local MP4 directly instead of
+    # when set, the proxy serves this local MP4 directly instead of
     # the upstream stream. Original session state (variant_entries, audio_url,
     # etc.) is preserved for diagnostics so we don't have to mutate multiple
     # fields to flip a session to progressive.
@@ -1954,7 +1954,7 @@ class PreviewSession:
     archive_url: Optional[str] = None
     archive_entry_url: Optional[str] = None
     archive_duration: float = 0.0
-    # ponytail: when True, DELETE has been called but the session is kept in
+    # when True, DELETE has been called but the session is kept in
     # the dict for _SESSION_DELETE_GRACE_SEC so in-flight byte requests from
     # the browser don't 404. Late GETs still hit the proxy, just won't be
     # touched/extended. cleanup_stale_sessions sweeps expired sessions later.
@@ -2189,14 +2189,14 @@ def _clamp_session_crop_to_vod_duration(
     info: Optional[dict],
 ) -> None:
     """Never let placeholder crop_end (3600/7200) exceed real VOD length.
-    ponytail: crop_end=0 means "unknown" (frontend couldn't fetch /api/info/video
+    crop_end=0 means "unknown" (frontend couldn't fetch /api/info/video
     in time) — fall back to the extract's duration or a large placeholder so the
     session is usable.
     """
     client_end = float(session.crop_end or 0)
     dur = _vod_duration_from_info(info)
     if client_end <= 0:
-        # ponytail: client sent 0 (placeholder) — use extract dur or a generous
+        # client sent 0 (placeholder) — use extract dur or a generous
         # fallback. The next mux/playlist pass clamps to real bytes anyway.
         session.crop_end = dur if dur > 0 else 7200.0
         client_end = session.crop_end
@@ -2538,7 +2538,7 @@ def _request_headers(
 ) -> dict:
     headers = dict(session.http_headers)
     if host and (host == "ttvnw.net" or host.endswith(".ttvnw.net")):
-        # ponytail: Twitch edge CDNs (playlist/video-edge *.ttvnw.net) return
+        # Twitch edge CDNs (playlist/video-edge *.ttvnw.net) return
         # 403 empty body for ANY request carrying an Origin header (observed
         # 2026-07). Browser media fetches are same-origin and omit Origin —
         # strip it to match. Referer is tolerated.
@@ -2557,7 +2557,7 @@ class PreviewMuxPending(RuntimeError):
     """YouTube DASH mux in progress — poll /status then retry stream.mp4."""
 def _clear_preview_url_caches(session: PreviewSession) -> None:
     session.rewritten_playlists.clear()
-    # ponytail: custom_master playlist lines reference resource_map IDs — never wipe alone.
+    # custom_master playlist lines reference resource_map IDs — never wipe alone.
     if not session.custom_master:
         session.resource_map.clear()
 def _remap_youtube_url_after_refresh(
@@ -2816,7 +2816,7 @@ def _refresh_youtube_preview_urls(
         prefer_height=prefer_height,
         force_fresh=True,
     )
-    # ponytail: a progressive session that is being refreshed (e.g. far seek in
+    # a progressive session that is being refreshed (e.g. far seek in
     # explore popup) must stay progressive so byte-range seek stays instant.
     # DASH-only resolves now return window-HLS; force a muxed progressive fallback
     # instead of making the user wait for a fresh seg0 mux on every seek.
@@ -2856,7 +2856,7 @@ def _refresh_youtube_preview_urls(
                 prefer_height,
             )
             return
-        # ponytail: never make a progressive session switch to window-HLS on a
+        # never make a progressive session switch to window-HLS on a
         # far seek. If YouTube returns only DASH formats, keep the existing
         # progressive URL and fresh cookies rather than forcing a multi-second
         # seg0 remux. The URL is usually still valid for the duration of a
@@ -3034,7 +3034,7 @@ def refresh_youtube_preview_session(
     if session.platform != "YouTube":
         return session
     if getattr(session, "dash_window_hls", False):
-        # ponytail: window-HLS must refresh upstream googlevideo URLs without
+        # window-HLS must refresh upstream googlevideo URLs without
         # touching the local window cache or session kind — the kind-flipping
         # path below would wipe the adopted seg0 and strand the player in an
         # empty-playlist retry loop.
@@ -3488,7 +3488,7 @@ def _youtube_entry_needs_mux(session: PreviewSession) -> bool:
         return True
     return False
 def _finalize_youtube_session(session: PreviewSession, crop_start: float) -> PreviewSession:
-    """ponytail: post-register work that both the inline and snapshot-reuse
+    """post-register work that both the inline and snapshot-reuse
     create_session paths share. Runs the mux cache check, schedules the
     background full mux / window-HLS mux, prewarms the first segment,
     and emits the diagnostic log line."""
@@ -3784,7 +3784,7 @@ def open_progressive_proxy(
         spliced = _try_prog_head_proxy(session, range_header)
         if spliced is not None:
             return spliced
-    # ponytail: cached full-VOD mux shortcut. The session was originally HLS
+    # cached full-VOD mux shortcut. The session was originally HLS
     # (window-HLS) but a full mux finished in the background; flipping kind
     # to progressive + setting cached_progressive_path is the bridge. Serve
     # the local MP4 directly so the browser can do native byte-range seeks.
@@ -3999,7 +3999,7 @@ def _youtube_preview_is_anonymous() -> bool:
     Mirrors youtube_session_from_values / apply_ytdlp_cookie_opts: user auth
     = manual cookies file, browser cookies (settings or cached auto-auth
     export), POT/tokens file, or bridge cookies. Anonymous = the
-    bootstrap-only jar. ponytail: conservative direction — if in doubt we
+    bootstrap-only jar. conservative direction — if in doubt we
     call it anonymous, so an authenticated session can only be *under*
     -allowed (360p), never over-allowed past policy.
     """
@@ -4340,7 +4340,7 @@ def _extract_youtube_preview_info(
     ``warm_light=True`` (bulk warm) runs the InnerTube fast pass only — the
     yt-dlp lock and retry chain are reserved for real user clicks.
 
-    ponytail: prefer_height <= 360 first tries the anonymous InnerTube ladder
+    prefer_height <= 360 first tries the anonymous InnerTube ladder
     (_ANON_360P_ORDER: ANDROID, then legacy ANDROID_VR — no cookies/POT/visitor_data).
     The muxed progressive 360p
     URL it returns is publicly fetchable and survives YouTube bot-gate better
@@ -4913,7 +4913,7 @@ def _youtube_needs_dash_window_hls(
 ) -> bool:
     """DASH-only — local ffmpeg HLS mux (short trim or long explore when synthetic MP4 fails).
 
-    ponytail: crop_span gate removed for long VOD — synthetic DASH master is not hls.js-playable.
+    crop_span gate removed for long VOD — synthetic DASH master is not hls.js-playable.
     Window HLS initial chunk is 8s; frontend must not block session open on seg0 poll.
     """
     if not _youtube_is_dash_separate_audio(formats, yt_info):
@@ -4986,7 +4986,7 @@ def _apply_youtube_custom_master(
         session.custom_master = _build_youtube_window_hls_master(session)
         return
     session.dash_window_hls = False
-    # ponytail: synthetic master points hls.js at raw googlevideo MP4 — not playable.
+    # synthetic master points hls.js at raw googlevideo MP4 — not playable.
     if len(session.variant_entries) >= 2 and not _youtube_is_dash_separate_audio(
         variant_formats,
         yt_info,
@@ -5233,7 +5233,7 @@ def _window_hls_mux_bounds(
     )
     if around_sec is not None:
         pos = max(crop_lo, min(float(around_sec), crop_hi - 0.1))
-        # ponytail: put the target near the start of the chunk (one segment in)
+        # put the target near the start of the chunk (one segment in)
         # instead of in the middle. This makes the first buffered segment start
         # close to the seek target, so the explicit currentTime seek lands on a
         # keyframe and the user does not see pre-target content while the decoder
@@ -5257,7 +5257,7 @@ def _position_in_window_hls_mux(session: PreviewSession, position_sec: float) ->
     if getattr(session, "window_hls_mux_end", 0.0) <= getattr(session, "window_hls_mux_start", 0.0):
         return False
     span = getattr(session, "window_hls_mux_end", 0.0) - getattr(session, "window_hls_mux_start", 0.0)
-    # ponytail: keep a one-segment safety margin, but never eat the whole short
+    # keep a one-segment safety margin, but never eat the whole short
     # initial chunk (e.g. 3 s) — cap margin at 25 % of the current window.
     margin = min(WINDOW_HLS_SEGMENT_SEC, max(0.5, span * 0.25))
     return (
@@ -6082,7 +6082,7 @@ def open_window_hls_segment_proxy(
     segment_name: str,
     range_header: Optional[str] = None,
 ) -> Tuple[Callable[[], object], str, dict, int, Callable[[], None]]:
-    """ponytail: legacy alias — prefer ``open_youtube_window_hls_proxy`` via /resource."""
+    """legacy alias — prefer ``open_youtube_window_hls_proxy`` via /resource."""
     session = get_session(session_id)
     if not session:
         raise ValueError("Preview session not found or expired")
@@ -6102,7 +6102,7 @@ proxy_window_hls_playlist = None  # set by shim below for backward compatibility
 proxy_window_hls_playlist = _legacy_proxy_window_hls_playlist
 
 def _is_playlist_url(url: str) -> bool:
-    # ponytail: endswith only � YouTube videoplayback segments embed index.m3u8 in path
+    # endswith only � YouTube videoplayback segments embed index.m3u8 in path
     path = urlparse(url).path.lower().rstrip("/")
     return path.endswith(".m3u8")
 
@@ -6434,7 +6434,7 @@ def resolve_stream_info(
         muxed_hls = [f for f in hls_variants if _is_muxed_format(f)]
         muxed_with_height = [f for f in muxed_hls if int(f.get("height") or 0) > 0]
         muxed_progressive = _deduped_progressive_variants({"formats": merged})
-        # ponytail: use any available muxed progressive tier for instant preview.
+        # use any available muxed progressive tier for instant preview.
         # For DASH-only VODs the lone 360p muxed tier is fast but leaves the quality
         # menu with only one option; fall through to window-HLS so all adaptive
         # video heights are exposed. Higher tiers are still reachable later via
@@ -6446,7 +6446,7 @@ def resolve_stream_info(
             (info or {}).get("extract_source"),
             len(merged),
         )
-        # ponytail: PROMPT-FIRST. Measured 2026-10-31 by real Chromium clicks on
+        # PROMPT-FIRST. Measured 2026-10-31 by real Chromium clicks on
         # the URL card, same box, same video (dQw4w9WgXcQ):
         #   window-HLS path      -> session_ready 1.17 s, mux_ready 3.80 s,
         #                           first_playable 5.73 s (card arm 4.9-5.8 s)
@@ -6716,7 +6716,7 @@ def resolve_stream_info(
                                     )
                         except Exception as exc:
                             logger.debug("youtube dash audio re-extract: %s", exc)
-                    # ponytail: never return DASH video-only as progressive — window HLS only path
+                    # never return DASH video-only as progressive — window HLS only path
                     if _youtube_needs_dash_window_hls(merged, info):
                         return _yt_resolve(
                             "hls", chosen_url, video_heights, custom_master=True
@@ -6991,7 +6991,7 @@ def _media_playlist_is_ll(session: PreviewSession) -> bool:
     LL masters advertise #EXT-X-PART-INF on their media playlists; a plain
     master's media playlists never carry it. #EXT-X-TWITCH-PREFETCH lines are
     not checked — they pass through _rewrite_playlist_line unrewritten and are
-    inert for hls.js (ponytail: if Twitch ever makes PART tags optional, probe
+    inert for hls.js (if Twitch ever makes PART tags optional, probe
     for #EXT-X-PART instead).
     """
     if not session.entry_url or session.entry_url == session.master_url:
@@ -7594,9 +7594,9 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
         for upstream in targets:
             try:
                 body, _ctype, _headers, _status = proxy_segment(session_id, upstream)
-            # ponytail: survival guarantee for prewarm segment — best-effort; skip failed segments silently
+            # survival guarantee for prewarm segment — best-effort; skip failed segments silently
             except Exception as exc:
-                # ponytail: best-effort — proxy_segment(session_id, upstream)
+                # best-effort — proxy_segment(session_id, upstream)
                 logger.debug("Prewarm segment skipped %s: %s", upstream[:80], exc)
                 continue
             if upstream in seg_targets:
@@ -7669,9 +7669,9 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
             len(inits),
             crop_start,
         )
-    # ponytail: survival guarantee for prewarm — best-effort; warn on failure but don't abort session creation
+    # survival guarantee for prewarm — best-effort; warn on failure but don't abort session creation
     except Exception as exc:
-        # ponytail: best-effort — )
+        # best-effort — )
         logger.warning("Prewarm failed session=%s: %s", session_id[:8], exc)
 def _live_prewarm_targets(
     text: str,
@@ -7893,9 +7893,9 @@ def session_variant_heights(session: PreviewSession) -> List[int]:
             heights = _heights_from_master_text(text)
             if heights:
                 return heights
-        # ponytail: survival guarantee for height detection — best-effort; returns empty list on failure
+        # survival guarantee for height detection — best-effort; returns empty list on failure
         except Exception:
-            # ponytail: best-effort — return heights
+            # best-effort — return heights
             pass
     if session.kind == "progressive" and session.entry_url:
         m = re.search(r"/(\d{3,4})/", session.entry_url)
@@ -8458,7 +8458,7 @@ if __name__ == "__main__":
     assert not _formats_are_dash_https(
         [{"protocol": "m3u8_native", "url": "https://x/m.m3u8"}]
     )
-    # ponytail: self-check — YouTube segments must not be classified as playlists
+    # self-check — YouTube segments must not be classified as playlists
     assert not _is_playlist_url(
         "https://rr1---sn.example.googlevideo.com/videoplayback/id/x/itag/231"
         "/source/youtube/playlist/index.m3u8/seg.ts"

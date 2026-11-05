@@ -144,7 +144,7 @@ def _append_clip_event(src: str, event: str, data: Dict[str, Any]) -> None:
         )
         with path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
-        # ponytail: rotation = truncate to the tail once the file passes the
+        # rotation = truncate to the tail once the file passes the
         # cap; upgrade path: proper log rotation if this ever ships to users.
         if path.stat().st_size > CLIP_EVENTS_MAX_BYTES:
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -180,7 +180,7 @@ def _load_history() -> List[Dict[str, Any]]:
         ]
     except FileNotFoundError:
         return []
-    except Exception as exc:  # ponytail: corrupt/missing history must never fail the endpoint
+    except Exception as exc:  # corrupt/missing history must never fail the endpoint
         logger.warning("twitch clip history unreadable: %s", exc)
         return []
 
@@ -191,7 +191,7 @@ def _save_history(entries: List[Dict[str, Any]]) -> None:
         _history_path().write_text(
             json.dumps(entries, indent=2, ensure_ascii=False), "utf-8"
         )
-    except Exception as exc:  # ponytail: history is best-effort, never blocks the response
+    except Exception as exc:  # history is best-effort, never blocks the response
         logger.warning("twitch clip history write failed: %s", exc)
 
 

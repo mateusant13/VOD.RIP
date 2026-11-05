@@ -47,7 +47,7 @@ _ALL_IDS = set(_DEFAULTS)
 # Memoized merged view (P2-x audit: get_enabled_map() is called on every
 # download/list request; each call re-reads settings.json from disk).
 # Invalidated by invalidate_enabled_cache() from SettingsManager.save() and
-# from set_feature/set_features_bulk. ponytail: module global, not a
+# from set_feature/set_features_bulk. module global, not a
 # threading lock — worst case under a race is one extra recompute.
 _ENABLED_CACHE: Optional[Dict[str, bool]] = None
 
@@ -56,7 +56,7 @@ def invalidate_enabled_cache() -> None:
     global _ENABLED_CACHE
     _ENABLED_CACHE = None
 
-# ponytail: future optimization could lazy-load manifest from a shared JSON;
+# future optimization could lazy-load manifest from a shared JSON;
 # upgrade path: generate src/lib/featureManifest.ts from this file at build.
 
 

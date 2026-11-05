@@ -1,4 +1,4 @@
-/** ponytail: extracted from App.tsx inline helper. Needle glance popup for trim start/end preview. */
+/** extracted from App.tsx inline helper. Needle glance popup for trim start/end preview. */
 
 import { createPortal } from 'react-dom';
 import { formatHmsFull } from '../utils';

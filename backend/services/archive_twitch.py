@@ -276,7 +276,7 @@ def _post_comments_page(
     rl_counter: no DB write, no archive_db import, no lock beyond that
     counter's own.
 
-    ponytail: no `origin` parameter here on purpose. Nothing on this path
+    no `origin` parameter here on purpose. Nothing on this path
     records a rate_limit_events row today, so an origin argument would
     label nothing while every test double of this function in four test
     modules had to grow a parameter. The lane flag that decides it
@@ -617,7 +617,7 @@ def _backfill_locked(
     # limiter and collapsed throughput (measured: 2 parallel = max safe).
     # The scheduler used to cap this externally (TWITCH_BACKFILL_MAX_INFLIGHT);
     # the archive worker pool can now run several backfills at once, so the
-    # cap lives with the fetch itself. ponytail: a token-bucket per IP would
+    # cap lives with the fetch itself. a token-bucket per IP would
     # be the real fix, but every VOD.RIP box is a single-IP desktop app.
     if seed_offset_sec is not None:
         # Preview kick: seed at the client's playhead (Chatterino-style) so

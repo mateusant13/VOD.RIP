@@ -1,4 +1,4 @@
-/** ponytail: extracted from App.tsx inline helper. Platform icon for Kick/Twitch/YouTube VOD rows. */
+/** extracted from App.tsx inline helper. Platform icon for Kick/Twitch/YouTube VOD rows. */
 
 import { TWITCH_GLYPH_PATH } from './TwitchLogoIcon';
 

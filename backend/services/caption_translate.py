@@ -94,7 +94,7 @@ def _resolve_translate_dir(override: str) -> Path:
         return Path(override)
     from services.disk_hygiene import whisper_cache_dir  # lazy: keeps import light
 
-    # ponytail: mkdir on resolve is benign (download_models()/hf local_dir
+    # mkdir on resolve is benign (download_models()/hf local_dir
     # create it anyway) but keeps translate_dir() an existing-dir contract;
     # upgrade path: defer creation to download_models() and make
     # translate_dir() a pure resolver.
@@ -364,7 +364,7 @@ class _CaptionTranslator:
                     return self._slid
                 except Exception as exc:
                     if provider == "cuda":
-                        # ponytail: CUDA EP failure (missing DLLs, driver)
+                        # CUDA EP failure (missing DLLs, driver)
                         # degrades to CPU — SLID is 0.08s/window either way
                         logger.warning("SLID CUDA load failed (%s) — CPU provider", exc)
             return None
@@ -397,7 +397,7 @@ class _CaptionTranslator:
             devices = (
                 ("cuda", "cpu") if ctranslate2.get_cuda_device_count() > 0 else ("cpu",)
             )
-            # ponytail: the checkpoint is ct2-int8 (622 MB) — compute_type must
+            # the checkpoint is ct2-int8 (622 MB) — compute_type must
             # stay int8, matching the quantized weights; float16 would re-quantize
             # and is not available for this conversion.
             t0 = time.monotonic()

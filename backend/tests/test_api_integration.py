@@ -323,7 +323,7 @@ class TestDownloadManagerRaceConditions:
         """Test that cancelling one download doesn't affect others."""
         from services.ytdlp_service import CancelledError
 
-        # ponytail: the fake twitch URLs fail on the real network (~8s), racing
+        # the fake twitch URLs fail on the real network (~8s), racing
         # the cancel — both workers would be gone by the time we assert. Block
         # until the cancel event so the test is deterministic and offline.
         def _blocking_dl(url, output_path, cancel_event=None, **kwargs):

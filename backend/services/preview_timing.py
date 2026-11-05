@@ -148,7 +148,7 @@ def log_preview_timing(
         note_vod_warm_miss(detail)
     line = " ".join(parts)
     logger.info(line)
-    # ponytail: uvicorn dev config swallows child loggers — mirror to inherited stdout.
+    # uvicorn dev config swallows child loggers — mirror to inherited stdout.
     # Use a console-safe writer so non-UTF-8 consoles (e.g. Windows cp1252) don't
     # raise UnicodeEncodeError on characters like the U+2192 arrow.
     _safe_stdout_write(line)

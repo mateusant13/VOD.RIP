@@ -267,7 +267,7 @@ def _clean_caption_text(raw: str) -> str:
     first, then drop every '>>' marker (the ASR emits it to flag speaker
     changes, often mid-segment) so transcripts read as plain speech. Words
     are cleaned through the same pass.
-    ponytail: a '>>' that is genuinely part of the spoken text (possible in
+    a '>>' that is genuinely part of the spoken text (possible in
     manual tracks) is dropped too — the marker cannot be told apart from
     it, and it has no search value.
     """
@@ -406,7 +406,7 @@ def _parse_srv3(text: str) -> list[dict]:
     on real tracks: t is absolute milliseconds on the same timeline as
     json3's tStartMs (verified against a live pt auto-caption track), and
     the a="1" attribute marks karaoke continuation paragraphs (empty filler)
-    rather than a different clock. ponytail: if a track ever carries true
+    rather than a different clock. if a track ever carries true
     relative offsets, the upgrade is cumulative accumulation — none of the
     formats we see today need it.
     """
@@ -709,7 +709,7 @@ def _is_gate_error(exc: BaseException) -> bool:
     yt_gate/warm cooldowns were armed. The 'try again later' family is
     transient by wording (a dead video says "unavailable" with no retry
     hint), so classifying it as gate is safe: worst case one short freeze.
-    ponytail: per-locale marker list; upgrade path is a shared classifier in
+    per-locale marker list; upgrade path is a shared classifier in
     yt_gate that maps localized playability reasons once they stabilize."""
     from services.yt_gate import classify_youtube_gate_error
 
@@ -815,7 +815,7 @@ def _fetch_caption(ydl: Any, info: dict) -> tuple[Optional[str], Optional[str], 
     Each format gets up to _CAPTION_RETRIES attempts with a 1s backoff on
     HTTP 429 (rate limiting); any failure falls through to the next format.
     Returns (lang, fmt, payload) or (None, None, None) when nothing served.
-    ponytail: a real retry policy (exponential backoff + jitter, per-format)
+    a real retry policy (exponential backoff + jitter, per-format)
     belongs in a shared HTTP client, not in this adapter.
     """
     for fmt in _CAPTION_FMTS:

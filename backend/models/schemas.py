@@ -29,7 +29,7 @@ class DownloadRequest(BaseModel):
     crop_start: Optional[float] = None
     crop_end: Optional[float] = None
     audio_only: bool = False
-    # ponytail: client already fetched info — skip slow re-extract before queue insert
+    # client already fetched info — skip slow re-extract before queue insert
     title: Optional[str] = None
     channel: Optional[str] = None
     thumbnail: Optional[str] = None
@@ -315,7 +315,7 @@ class AiAskResponse(BaseModel):
 
 class PreviewWarmRequest(BaseModel):
     url: str
-    # ponytail: hint that the user is likely to open preview soon (hover/pre-mux).
+    # hint that the user is likely to open preview soon (hover/pre-mux).
     # Triggers a background full-VOD mux so first open is instant from cache.
     full_mux: bool = False
     prefer_height: int = 720
@@ -361,7 +361,7 @@ class PreviewSessionResponse(BaseModel):
     duration_sec: float = 0.0  # real VOD length from extract (crop_end clamped to this)
     window_hls_mux_start: float = 0.0
     window_hls_mux_end: float = 0.0
-    # ponytail: when the backend is serving a local cached MP4, the browser can
+    # when the backend is serving a local cached MP4, the browser can
     # do native byte-range seeks without a refresh/mux round-trip.
     cached_progressive: bool = False
     # Live/DVR session fields: is_live marks a create_live_session session,

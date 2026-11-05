@@ -1,4 +1,4 @@
-/** ponytail: extracted from App.tsx inline helper. Trim duration adjustment button group (‑5s, ‑1s, +1s, +5s). */
+/** extracted from App.tsx inline helper. Trim duration adjustment button group (‑5s, ‑1s, +1s, +5s). */
 
 import type { ReactNode } from 'react';
 

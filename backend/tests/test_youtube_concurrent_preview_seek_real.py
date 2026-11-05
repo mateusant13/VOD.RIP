@@ -20,7 +20,7 @@ YOUTUBE_URLS = [
 ]
 
 API_BASE = os.environ.get("VODRIP_API_BASE", "http://localhost:7897")
-CREATE_BUDGET_MS = 65000  # ponytail: concurrent cold resolve on long VODs
+CREATE_BUDGET_MS = 65000  # concurrent cold resolve on long VODs
 SEEK_STREAM_BUDGET_MS = 5000
 
 
@@ -66,7 +66,7 @@ def _vod_duration_sec(c: httpx.Client, url: str) -> float:
         dur = float(ir.json().get("duration") or 0)
         if dur > 0:
             return dur
-    return 600.0  # ponytail: fallback window when info is slow/blocked
+    return 600.0  # fallback window when info is slow/blocked
 
 
 def _run_one_preview(label: str, url: str) -> dict:

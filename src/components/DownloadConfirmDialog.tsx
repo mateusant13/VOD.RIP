@@ -1,7 +1,7 @@
 /**
  * DownloadConfirmDialog — extracted from App.tsx
  *
- * ponytail: extracted during App.tsx decomposition. All props-driven,
+ * extracted during App.tsx decomposition. All props-driven,
  * no direct dependency on App state. Accepts filename placeholder for
  * custom download naming.
  */

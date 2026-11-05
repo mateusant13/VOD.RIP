@@ -74,7 +74,7 @@ def _hostname_from_url(url_str: str) -> str:
         from urllib.parse import urlparse
         parsed = urlparse(url_str)
         return parsed.hostname or ""
-    # ponytail: urlparse errors only — ValueError, AttributeError
+    # urlparse errors only — ValueError, AttributeError
     except (ValueError, AttributeError):
         return ""
 
@@ -643,7 +643,7 @@ def _instrumented_real_run_ffmpeg(
     pause_event = state.get("pause_event")
     register_abort = state.get("register_abort")
 
-    # ponytail: yt-dlp merge — stock argv (not progress cmd); tracked Popen so delete can kill ffmpeg
+    # yt-dlp merge — stock argv (not progress cmd); tracked Popen so delete can kill ffmpeg
     input_count = sum(1 for path, _ in input_path_opts if path)
     if input_count > 1:
         try:
@@ -783,7 +783,7 @@ assert _youtube_remux_by_default("copy") and not _youtube_remux_by_default("h264
 # (inner HttpFD ``retries`` × outer ``fragment_retries``) plus a trickling
 # upstream can sit at 0 B/s for minutes before yt-dlp gives up; the guard
 # aborts at the next hook event with a clear message instead.
-# ponytail: heuristic — the clock resets on every byte growth, so
+# heuristic — the clock resets on every byte growth, so
 # slow-but-moving links never trip it; a steady multi-KB/s crawl is bounded
 # by DownloadManager's wall-clock deadline, not by this guard.
 STALL_GUARD_NO_PROGRESS_SEC = 60.0
@@ -1440,9 +1440,9 @@ def download_video_sync(
         pp_state["register_abort"] = register_abort
         try:
             register_pp_state(pp_state)
-        # ponytail: survival guarantee for register_pp_state callback — arbitrary callback
+        # survival guarantee for register_pp_state callback — arbitrary callback
         except Exception:
-        # ponytail: best-effort — register_pp_state(pp_state)
+        # best-effort — register_pp_state(pp_state)
             pass
 
     if is_hls:

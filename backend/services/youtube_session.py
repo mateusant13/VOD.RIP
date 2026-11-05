@@ -544,7 +544,7 @@ def ytdlp_youtube_extractor_args(session: YouTubeSession, *, auto_auth: bool = T
     # "Gaveta" to "Drawer". Request the app UI language family instead so
     # channel walks and remote searches return the original-language titles.
     # The player endpoint ignores hl (verified in youtube_innertube), so this
-    # is inert for previews/downloads. ponytail: per-channel override (hl =
+    # is inert for previews/downloads. per-channel override (hl =
     # videos.channel_language when known) is the upgrade path for archives
     # that mix languages.
     try:

@@ -45,7 +45,7 @@ from services.settings import SettingsManager, _get_appdata_dir
 # ``yt_dlp/utils/_utils.py``. Replacing the class with a function
 # breaks that subclassing with
 # ``TypeError: function() argument 'code' must be code, not str``.
-# ponytail: revert if any child process needs an attached console.
+# revert if any child process needs an attached console.
 
 if os.name == "nt":
     _orig_popen = subprocess.Popen
@@ -125,7 +125,7 @@ def _materialize_cookie_extension() -> None:
             "Materialized cookie extension next to exe: %s", dest
         )
     except Exception as exc:
-        # ponytail: best-effort — a failed copy must never block startup
+        # best-effort — a failed copy must never block startup
         logging.getLogger("VOD.RIP").warning(
             "Cookie extension materialize failed: %s", exc
         )
@@ -146,7 +146,7 @@ def _materialize_kick_overlay() -> None:
         shutil.copytree(src, dest)
         logging.getLogger("VOD.RIP").info("Materialized Kick Overlay next to exe: %s", dest)
     except Exception as exc:
-        # ponytail: best-effort — a failed copy must never block startup
+        # best-effort — a failed copy must never block startup
         logging.getLogger("VOD.RIP").warning("Kick Overlay materialize failed: %s", exc)
 
 
@@ -212,13 +212,13 @@ def _enable_windows_dpi_awareness() -> None:
     except (AttributeError, OSError):
         try:
             ctypes.windll.user32.SetProcessDPIAware()
-        # ponytail: ctypes/Win32 API errors only — best-effort DPI fallback
+        # ctypes/Win32 API errors only — best-effort DPI fallback
         except Exception:
-        # ponytail: ctypes/Win32 API errors only — best-effort DPI fallback
+        # ctypes/Win32 API errors only — best-effort DPI fallback
             pass
-    # ponytail: ctypes/Win32 API errors only — best-effort DPI awareness
+    # ctypes/Win32 API errors only — best-effort DPI awareness
     except Exception:
-    # ponytail: best-effort — pass
+    # best-effort — pass
         pass
 
 
@@ -251,7 +251,7 @@ def _check_linux_webkit() -> None:
                 "or sudo dnf install python3-gobject webkit2gtk4.1 (Fedora)"
             )
     except Exception:
-    # ponytail: PyGObject/WebKitGTK import errors only — best-effort detection
+    # PyGObject/WebKitGTK import errors only — best-effort detection
         pass
 
 
@@ -267,7 +267,7 @@ def _set_windows_app_identity() -> None:
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(_WINDOWS_APP_ID)
     except Exception as exc:
-    # ponytail: ctypes/Win32 API errors only — best-effort app identity
+    # ctypes/Win32 API errors only — best-effort app identity
         logging.getLogger("VOD.RIP").debug("AppUserModelID: %s", exc)
 
 
@@ -329,7 +329,7 @@ def _start_server(port: int):
         from app import app
         import uvicorn
     except Exception:
-    # ponytail: import errors only — re-raised so supervisor restarts server
+    # import errors only — re-raised so supervisor restarts server
         logger.exception("Server thread failed to import app")
         raise
 
@@ -347,7 +347,7 @@ def _start_server(port: int):
     try:
         server.run()
     except Exception:
-    # ponytail: uvicorn runtime errors only — re-raised so supervisor restarts server
+    # uvicorn runtime errors only — re-raised so supervisor restarts server
         logger.exception("Uvicorn server stopped with an error")
         raise
 
@@ -364,7 +364,7 @@ def _server_supervisor(port: int):
                 break
             logger.error("Uvicorn exited unexpectedly — restarting in 2s")
         except Exception:
-        # ponytail: survival guarantee — supervisor catches server crashes and restarts
+        # survival guarantee — supervisor catches server crashes and restarts
             if should_stop_supervisor():
                 break
             logger.exception("Server thread crashed — restarting in 2s")
@@ -449,7 +449,7 @@ def _wait_for_server(port: int, timeout_sec: int = 45) -> bool:
             if r.status_code == 200:
                 return True
         except Exception:
-        # ponytail: network errors only — best-effort polling
+        # network errors only — best-effort polling
             pass
         time.sleep(0.05)
     return False
@@ -478,7 +478,7 @@ def _sanitized_window_geometry(wg: dict) -> dict:
                 out.pop("x", None)
                 out.pop("y", None)
     except Exception:
-    # ponytail: type/value errors only — malformed geometry returns empty dict
+    # type/value errors only — malformed geometry returns empty dict
         return {}
     return out
 
@@ -499,7 +499,7 @@ def _make_geometry_saver(settings_mgr: SettingsManager):
             current.window_geometry = geom
             settings_mgr.save(current)
         except Exception as exc:
-        # ponytail: settings persistence errors only — best-effort geometry save
+        # settings persistence errors only — best-effort geometry save
             logging.getLogger("VOD.RIP").debug("save window geometry: %s", exc)
 
     def save():
@@ -640,17 +640,17 @@ def _launch_pywebview(port: int, *, start_hidden: bool = False, url: str | None 
             logger.info("PyWebView closed normally")
             return True
         except Exception as exc:
-        # ponytail: PyWebView backend errors only — each failure tries the next backend
+        # PyWebView backend errors only — each failure tries the next backend
             logger.warning("PyWebView backend %s failed: %s", backend or "auto", exc)
             try:
                 webview._state = type(webview._state)() if hasattr(webview, "_state") else None
             except Exception:
-            # ponytail: survival guarantee — best-effort PyWebView state reset
+            # survival guarantee — best-effort PyWebView state reset
                 pass
             try:
                 webview.windows = []
             except Exception:
-            # ponytail: survival guarantee — best-effort PyWebView windows reset
+            # survival guarantee — best-effort PyWebView windows reset
                 pass
             continue
 
@@ -691,7 +691,7 @@ def _launch_browser_and_tray(
             )
             root.destroy()
         except Exception:
-        # ponytail: tkinter GUI errors only — best-effort WebView2 warning dialog
+        # tkinter GUI errors only — best-effort WebView2 warning dialog
             pass
 
     if open_browser:
@@ -814,7 +814,7 @@ def main():
             # Keep the lock alive for the process lifetime.
             globals()["_SINGLETON_LOCK"] = lock_token
         except Exception:
-        # ponytail: single-instance errors only — best-effort; continues if it fails
+        # single-instance errors only — best-effort; continues if it fails
             pass
 
     log_path = _setup_logging()
@@ -829,7 +829,7 @@ def main():
         from services.crash_handler import install_crash_handler
         install_crash_handler(app_data)
     except Exception as exc:
-    # ponytail: crash handler install errors only — non-fatal; continues without crash handler
+    # crash handler install errors only — non-fatal; continues without crash handler
         logging.getLogger("VOD.RIP").warning("Crash handler install failed: %s", exc)
 
     logger = logging.getLogger("VOD.RIP")
@@ -887,7 +887,7 @@ def main():
                 logger.info("WebView2 still missing — setup guide (portable zip path)")
                 webview2_ok = ensure_webview2()
         except Exception as exc:
-        # ponytail: WebView2 setup errors only — falls back to browser+tray
+        # WebView2 setup errors only — falls back to browser+tray
             logger.warning("WebView2 setup failed: %s", exc)
             webview2_ok = False
 
@@ -904,7 +904,7 @@ def main():
                 _shutdown(port, stop_api=dev_ui_url is None)
                 sys.exit(0)
         except Exception as exc:
-        # ponytail: best-effort — sys.exit(0)
+        # best-effort — sys.exit(0)
             logger.warning("WebView2 retry failed: %s", exc)
             webview2_ok = False
 

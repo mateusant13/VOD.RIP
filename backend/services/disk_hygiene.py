@@ -188,7 +188,7 @@ def run_startup_hygiene() -> dict:
         if total:
             logger.info("Disk hygiene: removed %d stale items %s", total, stats)
         return stats
-    except Exception as exc:  # ponytail: startup must never die on housekeeping
+    except Exception as exc:  # startup must never die on housekeeping
         logger.debug("Disk hygiene sweep skipped: %s", exc)
         return {}
 
@@ -339,7 +339,7 @@ _MODEL_CACHE_MIN_FREE_BYTES = 8 * 1024**3  # room for a model + growth
 # pure bus-classification rank from _speed_rank (1=NVMe, 2=SSD, 3=HDD,
 # 4=Unknown), a floor of _MODEL_CACHE_MIN_FREE_BYTES (8 GB) free below which a
 # drive does not compete at all, the lowest rank wins, and ties WITHIN one rank
-# break by most free space. ponytail: the upgrade path is a measured rank
+# break by most free space. the upgrade path is a measured rank
 # (CrystalDiskMark-style small benchmark, cached like _storage_layout) — and
 # it was measured and REJECTED on this box (2026-10-13): a 16-32 MB probe
 # measures device cache, not disk, and INVERTS the ranking (a SATA SSD read

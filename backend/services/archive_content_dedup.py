@@ -59,7 +59,7 @@ def register_archive_file(path: str, *, platform: str, video_id: str) -> dict:
         try:
             os.unlink(path)
         except OSError:
-            # ponytail: Windows can hold a lock on a just-written file;
+            # Windows can hold a lock on a just-written file;
             # keep the fresh copy (still hashed) rather than losing data —
             # content_duplicates() then surfaces the byte-identical pair.
             logger.warning(

@@ -59,7 +59,7 @@ _MARKER = ".runtime.json"
 _CHUNK = 1024 * 1024
 _HTTP_TIMEOUT = 30.0  # socket timeout — a stuck download fails instead of hanging
 # Safety cap on total uncompressed bytes from one archive (guards a zip bomb).
-# ponytail: a runtime is < a few GB; the cap just needs to be generous, upgrade
+# a runtime is < a few GB; the cap just needs to be generous, upgrade
 # path is manifest-declared per-file sizes enforced before extracting.
 _MAX_EXTRACTED_BYTES = 16 * 1024 ** 3
 _install_lock = threading.Lock()

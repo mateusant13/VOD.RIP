@@ -21,7 +21,7 @@ class ChannelCache:
         self._default_ttl_sec = default_ttl_sec
         self._max_entries = max_entries
 
-    # ponytail: bounded cache — prevents unbounded growth under abuse
+    # bounded cache — prevents unbounded growth under abuse
     # self._max_entries caps the cache at construction time
 
     def _purge_expired(self, now: float, ttl: float) -> None:
@@ -54,7 +54,7 @@ class ChannelCache:
 
 
 # Module-level singleton so existing importers keep working.
-# ponytail: module-level singleton — one cache per process; safe because the app runs a single backend server.
+# module-level singleton — one cache per process; safe because the app runs a single backend server.
 _cache = ChannelCache()
 get_cached = _cache.get_cached
 set_cached = _cache.set_cached

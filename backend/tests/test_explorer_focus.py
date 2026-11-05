@@ -38,7 +38,7 @@ def test_hwnd_lookup_matches_path_not_title():
         return
     folder = os.path.abspath(os.path.expanduser("~\\Downloads"))
     hwnds = _explorer_hwnds_for_folder(folder)
-    # ponytail: integration — requires an open Downloads window; skip if none
+    # integration — requires an open Downloads window; skip if none
     if not hwnds:
         return
     import ctypes

@@ -353,7 +353,7 @@ export default function QueueTab({
                   thumbnail={dl.thumbnail}
                   url={dl.url}
                   platform={dl.platform}
-                  // ponytail: thumbnail 2x for readability (w-12 h-9 → w-20 h-12); revert = drop className + this comment
+                  // thumbnail 2x for readability (w-12 h-9 → w-20 h-12); revert = drop className + this comment
                   className="w-20 h-12"
                   watchable={canWatch}
                   onWatch={canWatch ? () => onWatchLocal!(dl) : undefined}

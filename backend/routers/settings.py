@@ -19,7 +19,7 @@ from utils import (
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["settings"])
 
-# ponytail: reject obviously dangerous system-critical paths as download folder.
+# reject obviously dangerous system-critical paths as download folder.
 _DANGEROUS_DOWNLOAD_FOLDERS: set[str] = {
     "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/lost+found",
     "/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys",
@@ -189,7 +189,7 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
         current.ffmpeg_path = update.ffmpeg_path
     if update.download_folder is not None:
         folder = update.download_folder.strip()
-        # ponytail: reject obviously dangerous system-critical paths.
+        # reject obviously dangerous system-critical paths.
         if folder and folder.lower() in _DANGEROUS_DOWNLOAD_FOLDERS:
             raise HTTPException(status_code=400, detail=f"Refusing to use system-critical path as download folder: {folder}")
         current.download_folder = folder

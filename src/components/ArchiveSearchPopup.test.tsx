@@ -2382,7 +2382,7 @@ describe('ArchiveSearchPopup deep transcript search', () => {
   it('in-flight pause POST latches the button (disabled + aria-busy) and a double-click sends exactly one POST', async () => {
     // A Response whose json() never settles keeps apiPost pending forever,
     // so the deepPausing window is deterministic under fake timers.
-    // ponytail: executor form — tsconfig lib predates ES2024 Promise.withResolvers
+    // executor form — tsconfig lib predates ES2024 Promise.withResolvers
     const hang = new Promise<unknown>(() => {
       /* never settles on purpose */
     });
@@ -2417,7 +2417,7 @@ describe('ArchiveSearchPopup deep transcript search', () => {
   });
 
   it('a slow job-1 pause POST resolving after cancel+relaunch cannot stamp job-2 (identity guard)', async () => {
-    // ponytail: executor form — tsconfig lib predates ES2024 Promise.withResolvers
+    // executor form — tsconfig lib predates ES2024 Promise.withResolvers
     let settlePause!: (body: unknown) => void;
     const pauseJson = new Promise<unknown>((resolve) => {
       settlePause = resolve;

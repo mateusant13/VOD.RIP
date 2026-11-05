@@ -100,7 +100,7 @@ def _stall_tick(
     for fn in abort_fns:
         try:
             fn()
-        # ponytail: survival guarantee for arbitrary abort callbacks
+        # survival guarantee for arbitrary abort callbacks
         except Exception:
             pass
     return True
@@ -274,7 +274,7 @@ class DownloadManager:
             for fn in list(abort_fns):
                 try:
                     fn()
-                # ponytail: survival guarantee — deadline enforcement errors must not block cleanup
+                # survival guarantee — deadline enforcement errors must not block cleanup
                 except Exception:
                     pass
             elapsed_min = max(1, int((time.monotonic() - job_started) // 60))
@@ -423,7 +423,7 @@ class DownloadManager:
                     if d is not None:
                         try:
                             _progress_hook(d)
-                        # ponytail: survival guarantee for PP poller
+                        # survival guarantee for PP poller
                         except Exception:
                             pp_stop.set()
                             return
@@ -442,7 +442,7 @@ class DownloadManager:
                         }
                         try:
                             _progress_hook(d)
-                        # ponytail: survival guarantee for PP poller
+                        # survival guarantee for PP poller
                         except Exception:
                             pp_stop.set()
                             return
@@ -649,7 +649,7 @@ class DownloadManager:
                             state.status = "Cancelled"
                             self._notify_sse(download_id, "status", "Cancelled")
                     _cleanup_output()
-            # ponytail: survival guarantee for download worker
+            # survival guarantee for download worker
             except Exception as e:
                 stall_msg = stall_holder.get("error")
                 if stall_msg and not pause_event.is_set():
@@ -687,7 +687,7 @@ class DownloadManager:
                     state.error = sanitize_download_error(e)
                 self._notify_sse(download_id, "error", state.error)
                 _cleanup_output()
-            # ponytail: bare except for catastrophic shutdown
+            # bare except for catastrophic shutdown
             except Exception:
                 import sys
                 _exc_type, _exc_val, _exc_tb = sys.exc_info()
@@ -745,7 +745,7 @@ class DownloadManager:
                 try:
                     if final_state.status != "Completed" and temp_dirs:
                         remove_temp_dirs(temp_dirs)
-                # ponytail: cleanup survival — remove_temp_dirs can raise OSError
+                # cleanup survival — remove_temp_dirs can raise OSError
                 except OSError:
                     pass
                 _stop_poller()
@@ -793,7 +793,7 @@ class DownloadManager:
         for fn in abort_fns:
             try:
                 fn()
-            # ponytail: survival guarantee for arbitrary abort callbacks
+            # survival guarantee for arbitrary abort callbacks
             except Exception:
                 pass
         with self._lock:
@@ -944,7 +944,7 @@ class DownloadManager:
                 continue
             try:
                 merged_history[did] = DownloadState(**entry)
-            # ponytail: Pydantic validation errors only
+            # Pydantic validation errors only
             except (ValueError, TypeError, RuntimeError):
                 logger.debug("Skipping malformed history entry %s", did, exc_info=True)
 
@@ -1068,7 +1068,7 @@ class DownloadManager:
             for fn in abort_fns:
                 try:
                     fn()
-                # ponytail: survival guarantee for arbitrary abort callbacks
+                # survival guarantee for arbitrary abort callbacks
                 except Exception:
                     pass
             kill_pp_state_procs(pp_state)
@@ -1163,7 +1163,7 @@ class DownloadManager:
         status: Optional[str],
         cleanup: Optional[dict],
     ) -> None:
-        """ponytail: drop DB first, delete files on executor so /remove returns fast."""
+        """drop DB first, delete files on executor so /remove returns fast."""
 
         def _run() -> None:
             try:
@@ -1218,7 +1218,7 @@ class DownloadManager:
         for event_type, data in snapshot:
             try:
                 queue.put_nowait({"type": event_type, "data": data})
-            # ponytail: survival guarantee for SSE notification
+            # survival guarantee for SSE notification
             except Exception:
                 pass
         return True
@@ -1259,6 +1259,6 @@ class DownloadManager:
         for q in queues:
             try:
                 q.put_nowait({"type": event_type, "data": data})
-            # ponytail: survival guarantee for SSE notification
+            # survival guarantee for SSE notification
             except Exception:
                 pass

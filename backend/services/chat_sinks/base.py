@@ -131,7 +131,7 @@ class ChatSink(threading.Thread):
             self.rows_flushed += n
             return n
         except Exception as exc:
-            # ponytail: drop-with-log instead of retrying forever; live chat is
+            # drop-with-log instead of retrying forever; live chat is
             # lossy-tolerant and a wedged flush must not stall the sink.
             self._log.warning("chat sink %s flush failed (%d rows dropped): %s",
                               self.name, len(rows), exc)

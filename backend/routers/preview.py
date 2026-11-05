@@ -725,7 +725,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
     from services.user_activity import mark_user_activity
 
     mark_user_activity()
-    # ponytail: crop_end=0 means "unknown" - let create_session fall back to
+    # crop_end=0 means "unknown" - let create_session fall back to
     # the extract's vod_duration so the click isn't blocked on /api/info/video
     # (which costs 30-60s on a cold YouTube URL). crop_end > 0 must still be
     # strictly greater than crop_start to avoid degenerate sessions.
@@ -760,7 +760,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         raise
     except Exception:
         pass
-    # ponytail: mark the URL the user is actively previewing in a context var so
+    # mark the URL the user is actively previewing in a context var so
     # stale warm jobs (channel-list scroll-over, hover) yield INFO_EXECUTOR
     # workers instead of stampeding the backend.
     from services.preview_service import set_active_youtube_preview
@@ -1248,7 +1248,7 @@ async def preview_set_quality(session_id: str, req: PreviewQualityUpdateRequest)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-    # ponytail: best-effort — network errors only
+    # best-effort — network errors only
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1332,7 +1332,7 @@ async def _preview_master_response(
     *,
     force_streaming: bool = False,
 ) -> Response:
-    # ponytail: tier changes via POST /quality only — master?prefer_height raced POST /quality
+    # tier changes via POST /quality only — master?prefer_height raced POST /quality
     # and cleared ytseg cache while HLS.js fetched segments (black screen / 404).
     _ = prefer_height
     loop = asyncio.get_running_loop()
@@ -1628,7 +1628,7 @@ async def preview_hls_resource(session_id: str, request: Request, id: Optional[s
     except RuntimeError as e:
         raise _hls_proxy_http_error(str(e))
     except Exception as e:
-    # ponytail: best-effort — network errors only
+    # best-effort — network errors only
         raise HTTPException(status_code=502, detail=str(e))
 
 

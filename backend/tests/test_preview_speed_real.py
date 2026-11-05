@@ -21,9 +21,9 @@ from starlette.testclient import TestClient
 from app import app
 
 POST_WARM_BUDGET_MS = 3000
-TWITCH_KICK_BUDGET_MS = 4000  # ponytail: cold HLS/progressive resolve variance on long VODs
-TWITCH_KICK_POST_WARM_RETRIES = 1  # ponytail: one retry absorbs rare Twitch GQL/CDN spikes
-PASTE_WARM_BUDGET_MS = 5000  # ponytail: paste warm is async — cold extract can land ~5s
+TWITCH_KICK_BUDGET_MS = 4000  # cold HLS/progressive resolve variance on long VODs
+TWITCH_KICK_POST_WARM_RETRIES = 1  # one retry absorbs rare Twitch GQL/CDN spikes
+PASTE_WARM_BUDGET_MS = 5000  # paste warm is async — cold extract can land ~5s
 SEEK_BUDGET_MS = 2000
 
 PLATFORMS: list[tuple[str, str, float, bool]] = [

@@ -16,7 +16,7 @@ still works for YouTube/Twitch/Kick.
 """
 import os
 
-# ponytail: must be set BEFORE the first `import yt_dlp` in any module.
+# must be set BEFORE the first `import yt_dlp` in any module.
 # ytdlp_guard, ytdlp_download, ytdlp_hls all import this file first via `from services
 # import ytdlp_env  # noqa: F401` at module top.
 os.environ.setdefault("YTDLP_NO_PLUGINS", "1")
@@ -33,7 +33,7 @@ os.environ.setdefault("YTDLP_NO_PLUGINS", "1")
 #
 # The context is immutable once built and SSLContext is safe to share across
 # threads for creating connections, so one per argument tuple is exact.
-# ponytail: this patches a yt-dlp private module. If yt-dlp ever caches
+# this patches a yt-dlp private module. If yt-dlp ever caches
 # `make_ssl_context` itself, delete this block; if the signature changes, the
 # isinstance check below makes the patch a no-op instead of a crash.
 def _install_ssl_context_cache() -> bool:

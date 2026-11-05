@@ -2,7 +2,7 @@
  * Shared API client — extracted from App.tsx, now reusable by ChannelExplorePopup.tsx
  * and any future component that needs backend access.
  *
- * ponytail: App.tsx and ChannelExplorePopup.tsx had separate apiPost/apiGet/apiDelete
+ * App.tsx and ChannelExplorePopup.tsx had separate apiPost/apiGet/apiDelete
  * with different retry/timeout behaviour. One client, imported everywhere.
  */
 

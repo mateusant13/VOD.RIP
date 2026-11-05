@@ -34,7 +34,7 @@ EXIT CODES
 ----------
   0  measured        1  usage/measurement error        3  tool missing
 
-ponytail: the box-level numbers come from psutil already in requirements; the
+the box-level numbers come from psutil already in requirements; the
 TLS/CPU attribution comes from py-spy (optional, already installed globally).
 Upgrade path if a third consumer appears: fold ``spy`` into an MCP tool.
 """

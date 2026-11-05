@@ -16,7 +16,7 @@
  * openPreview passes the trim range. Sessions created here are cached by VOD
  * URL (_clipSessionCache) and reused on re-open — the popup probes the cached
  * session's master and adopts it instead of POSTing a fresh session (no
- * re-resolve). ponytail: no quality menu here — the session starts at the
+ * re-resolve). no quality menu here — the session starts at the
  * fast-start tier (360p) and plays the default level; the main/explore
  * previews remain the full quality experience.
  */
@@ -331,7 +331,7 @@ function TwitchClipPopupBody({
           prefer_height: PREVIEW_SCRUB_HEIGHT,
         });
         if (cancelled) {
-          // ponytail: StrictMode double-invoke — both runs share the SAME
+          // StrictMode double-invoke — both runs share the SAME
           // session (inflight dedup in createPreviewSessionWithRetry). Only
           // delete when the applied run used a different session.
           const orphanSid = res.session_id;

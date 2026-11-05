@@ -785,7 +785,7 @@ export function PreviewChatPanel({
         const cache = payloadCacheRef.current;
         cache.set(payloadKey, p);
         if (cache.size > 8) {
-          // ponytail: bounded in-memory panel cache (LRU-ish by insertion
+          // bounded in-memory panel cache (LRU-ish by insertion
           // order); upgrade path: move the payloads to IndexedDB if preview
           // sessions ever reopen >8 distinct videos per app run.
           const oldest = cache.keys().next().value;
@@ -932,7 +932,7 @@ export function PreviewChatPanel({
         const cache = subsCacheRef.current;
         cache.set(cacheKey, p);
         if (cache.size > 8) {
-          // ponytail: bounded subtitles cache — same LRU-ish prune as the
+          // bounded subtitles cache — same LRU-ish prune as the
           // payload cache; upgrade path: shared cache helper if a third
           // bounded map ever appears.
           const oldest = cache.keys().next().value;

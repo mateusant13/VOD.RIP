@@ -284,7 +284,7 @@ _EXTRACT_FATAL_TTL_SEC = 300
 # Soft negative cache for bot-gate exhaustion ("Sign in to confirm you're not a
 # bot" / race exhausted). During an IP-level challenge every fresh extract
 # grinds ~33s and the extra traffic prolongs the gate — fail fast instead.
-# ponytail: keyed like the fatal cache; TTL deliberately short so a lifted gate
+# keyed like the fatal cache; TTL deliberately short so a lifted gate
 # recovers within 2 min without a process restart.
 _YT_SOFT_NEG_MARKERS = (
     "sign in to confirm",
@@ -321,7 +321,7 @@ def _youtube_fatal_extract_error(exc: BaseException) -> bool:
     msg = (str(exc) or "").lower()
     return any(m in msg for m in _YT_FATAL_MARKERS)
 _PREVIEW_MUX_FAST_SEC = (
-    10.0  # ponytail: unused teaser cap ÔÇö mux uses session trim window
+    10.0  # unused teaser cap ÔÇö mux uses session trim window
 )
 _PREVIEW_MUX_FAST_HEIGHT = 480
 
@@ -454,7 +454,7 @@ def _try_innertube_info(
 # (visionos is deliberately absent: it is yt-dlp's new anonymous default, but
 # an unsupported name in extractor_args is a hard ExtractorError, and
 # requirements.txt only floors yt-dlp at 2025.5.22.)
-# ponytail: yt-dlp queries every listed client sequentially and merges, so a
+# yt-dlp queries every listed client sequentially and merges, so a
 # hard-walled video pays per-client time before failing (3 clients ~= 14s).
 YOUTUBE_LEAST_GATED_PLAYER_CLIENTS = ["android", "web_safari", "android_vr"]
 
@@ -819,7 +819,7 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
                     break
             if winner or fatal:
                 break
-        # ponytail: long VOD yt-dlp often lands just after race deadline — brief grace
+        # long VOD yt-dlp often lands just after race deadline — brief grace
         if not winner and not fatal and pending:
             grace_deadline = time.monotonic() + min(
                 6.0,
@@ -1013,7 +1013,7 @@ def _youtube_extract_pass(url: str, opts: dict) -> Optional[dict]:
     if info and _youtube_info_playable(info):
         log_extract_ok(vid, "innertube_pass", info, yt_session)
         return info
-    # ponytail: stale youtube_cookies_file blocks all clients — retry anon fast path once
+    # stale youtube_cookies_file blocks all clients — retry anon fast path once
     if has_auth and _youtube_manual_auth_configured():
         from services.youtube_diag import log_extract_fail
 
@@ -1117,7 +1117,7 @@ def _youtube_extract_preview_with_retries(url: str, opts: dict) -> dict:
             if remaining < 1.0:
                 break
 
-    # ponytail: long VODs miss the 8s fast race — fall back to full InnerTube merge + yt-dlp
+    # long VODs miss the 8s fast race — fall back to full InnerTube merge + yt-dlp
     if not preview_fast_only_mode():
         deadline = t0 + _PREVIEW_EXTRACT_FALLBACK_SEC
         if time.monotonic() < deadline:
@@ -2473,9 +2473,9 @@ def _progressive_hls_copy_to_mp4(
                 platform=platform,
                 origin=origin,
             )
-        # ponytail: survival guarantee for per-segment download ÔÇö segment I/O may fail in many ways; skip to next segment
+        # survival guarantee for per-segment download ÔÇö segment I/O may fail in many ways; skip to next segment
         except Exception as exc:
-            # ponytail: subprocess/codec errors only ÔÇö best-effort encoder detection
+            # subprocess/codec errors only ÔÇö best-effort encoder detection
             with err_lock:
                 errors.append(exc)
         finally:
@@ -2550,7 +2550,7 @@ def _progressive_hls_copy_to_mp4(
                     proc.stdin.close()
                 except OSError:
                     pass
-            # ponytail: segment cleanup I/O errors only
+            # segment cleanup I/O errors only
             except (OSError, AttributeError) as exc:
                 try:
                     proc.stdin.close()
@@ -2851,9 +2851,9 @@ def download_hls_media_clip(
     if register_temp_dir:
         try:
             register_temp_dir(tmpdir)
-        # ponytail: survival guarantee for register_pp_state callback ÔÇö arbitrary callback
+        # survival guarantee for register_pp_state callback ÔÇö arbitrary callback
         except Exception:
-            # ponytail: best-effort ÔÇö register_temp_dir(tmpdir)
+            # best-effort ÔÇö register_temp_dir(tmpdir)
             pass
     try:
         first_path: Optional[str] = None
@@ -3198,7 +3198,7 @@ def _googlevideo_byte_range(
     clip = max(0.1, end_sec - start_sec)
     lead = min(start_sec, 3.0)
     t0 = max(0.0, start_sec - lead)
-    # ponytail: 8s covers googlevideo's 2-4s fragments so the window ends on a
+    # 8s covers googlevideo's 2-4s fragments so the window ends on a
     # complete moof (the trailing truncated fragment is trimmed downstream);
     # if a stream ever uses >8s fragments, the crop comes up short — upgrade path
     # is re-fetching with a doubled margin when the mux output is shorter than clip.
@@ -3230,14 +3230,14 @@ def _googlevideo_byte_range(
 _INIT_HEAD_BYTES = 350_000
 _INIT_PREFIX_BYTES = 5_000_000
 _INIT_BOX_BYTES = 2_097_152
-# ponytail: googlevideo CDN rejects some large mid-file Range spans — split fetches
+# googlevideo CDN rejects some large mid-file Range spans — split fetches
 _GOOGLEVIDEO_RANGE_CHUNK_BYTES = 1 * 1024 * 1024
-# ponytail: ~16MB cap on contiguous Range from byte 0 — use init+media concat beyond this
+# ~16MB cap on contiguous Range from byte 0 — use init+media concat beyond this
 _GOOGLEVIDEO_MAX_FROM_ZERO_BYTES = 16 * 1024 * 1024
 # Multi-connection fetch for large background jobs (full-VOD warm) — bounded to avoid CDN 403s.
 _GOOGLEVIDEO_PARALLEL_MIN_BYTES = 4 * 1024 * 1024
 _GOOGLEVIDEO_PARALLEL_MAX_WORKERS = 4
-# ponytail: stale-URL detection probes a 16KB span — any per-stream range cap
+# stale-URL detection probes a 16KB span — any per-stream range cap
 # (audio ~32-160KB) clears it, while a genuinely expired URL 403s on ANY span.
 # Upgrade path: carry the per-format cap from the itag parse and probe with it.
 _GOOGLEVIDEO_STALE_PROBE_BYTES = 16 * 1024
@@ -3396,7 +3396,7 @@ def _fetch_googlevideo_span_resilient(
     except Exception as exc:
         stale = _is_stale_googlevideo_error(exc)
         if stale:
-            # ponytail: googlevideo 403s ranges above a per-stream size cap
+            # googlevideo 403s ranges above a per-stream size cap
             # (audio often rejects >32-160KB) — that is NOT a stale URL. Only
             # spans small enough to clear any cap count as genuinely expired.
             if b1 - b0 <= 64 * 1024:
@@ -3475,7 +3475,7 @@ def _fetch_googlevideo_range(
         max(1, total // _GOOGLEVIDEO_RANGE_CHUNK_BYTES),
     )
     if workers > 1 and total >= _GOOGLEVIDEO_PARALLEL_MIN_BYTES:
-        # ponytail: parallel chunk fetch uses more of the user's bandwidth/CPU for
+        # parallel chunk fetch uses more of the user's bandwidth/CPU for
         # large background jobs (full-VOD warm). Each worker still does resilient
         # 1MB sub-chunks so transient CDN errors are handled inside the slice.
         try:
@@ -3511,7 +3511,7 @@ def _fetch_googlevideo_range(
                 shutil.rmtree(tmpdir, ignore_errors=True)
             return
         except StaleGooglevideoUrl:
-            # ponytail: some googlevideo hosts reject concurrent ranges from one
+            # some googlevideo hosts reject concurrent ranges from one
             # IP (403) while serial 1MB spans succeed — retry the whole span
             # sequentially before declaring the URL stale.
             logger.debug("googlevideo parallel fetch 403, retrying sequentially")
@@ -3881,7 +3881,7 @@ def _download_muxed_dash_clip(
             + ["-map", "0:v:0", "-map", "1:a:0"]
         )
         if is_ts:
-            # ponytail: m4a→mpegts needs AAC ADTS for browser MSE — plain -c copy is silent
+            # m4a→mpegts needs AAC ADTS for browser MSE — plain -c copy is silent
             # initial_discontinuity: each on-demand segment resets PTS; pairs with #EXT-X-DISCONTINUITY
             p1 += [
                 "-c:v",
@@ -3952,7 +3952,7 @@ def _download_muxed_dash_clip(
                 "copy",
             ]
         elif is_ts:
-            # ponytail: m4a→mpegts needs AAC ADTS for browser MSE — plain -c copy is silent
+            # m4a→mpegts needs AAC ADTS for browser MSE — plain -c copy is silent
             # initial_discontinuity: each on-demand segment resets PTS; pairs with #EXT-X-DISCONTINUITY
             cmd += [
                 "-c:v",
@@ -4153,7 +4153,7 @@ def _run_window_fmp4_mux(
     (1,2) and one moov that matches the moofs it writes in the same run, so the
     split init always agrees with the segments.
 
-    ponytail: replaces the hlsenc fmp4 path entirely; no synthesis needed.
+    replaces the hlsenc fmp4 path entirely; no synthesis needed.
     """
     frag_path = os.path.join(output_dir, "_window_frag.mp4")
     cmd = [
@@ -4283,7 +4283,7 @@ def _mux_dash_window_to_hls(
                 # session layer re-extracts fresh googlevideo URLs and retries.
                 raise
             if isinstance(exc, StaleGooglevideoUrl) or "403" in err or "byte range" in err:
-                # ponytail: mid-VOD googlevideo range fetch often 403 — ffmpeg remote -ss
+                # mid-VOD googlevideo range fetch often 403 — ffmpeg remote -ss
                 # with bounded ranges (googlevideo 403s open-ended Range on
                 # throttled URLs; audio caps tighter than video). A truncated
                 # body (GooglevideoTruncatedBody) can also recover here — ffmpeg
@@ -4320,7 +4320,7 @@ def _mux_dash_window_to_hls(
                     "-f", "hls",
                     "-hls_time", "4",
                     "-hls_playlist_type", "vod",
-                    # ponytail: ffmpeg >= 7 removed the omit_endlist hls flag
+                    # ffmpeg >= 7 removed the omit_endlist hls flag
                     # (deprecated 6.1); the served playlist is built on-the-fly
                     # from disk state and controls EXT-X-ENDLIST visibility, so
                     # the flag is unnecessary — independent_segments only.
@@ -4369,7 +4369,7 @@ def _mux_dash_window_to_hls(
             "-f", "hls",
             "-hls_time", "4",
             "-hls_playlist_type", "vod",
-            # ponytail: ffmpeg >= 7 removed the omit_endlist hls flag
+            # ffmpeg >= 7 removed the omit_endlist hls flag
             # (deprecated 6.1); the served playlist is built on-the-fly
             # from disk state and controls EXT-X-ENDLIST visibility, so
             # the flag is unnecessary — independent_segments only.
@@ -4423,7 +4423,7 @@ def _ytdlp_audio_section_download(
     pause_event: Optional[threading.Event] = None,
     register_abort: Optional[Callable[[Callable[[], None]], None]] = None,
 ) -> None:
-    """ponytail: yt-dlp section + extract when DASH audio URL unavailable."""
+    """yt-dlp section + extract when DASH audio URL unavailable."""
     from yt_dlp.utils import download_range_func
 
     tmpdir = _tmpdir(prefix="ytdlp_aud_")
@@ -4691,7 +4691,7 @@ def ytdlp_section_mux_to_ts(
     end_sec: float,
     cookies_file: Optional[str] = None,
 ) -> None:
-    """ponytail: yt-dlp section download when googlevideo Range seek fails (deep scrub)."""
+    """yt-dlp section download when googlevideo Range seek fails (deep scrub)."""
     from yt_dlp import YoutubeDL
     from yt_dlp.utils import download_range_func
 

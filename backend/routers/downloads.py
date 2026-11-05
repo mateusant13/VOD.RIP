@@ -86,7 +86,7 @@ def _sidecar_kwargs(req: DownloadRequest, opts) -> dict:
 
 
 
-# Ponytail: validate URL is a supported Kick/Twitch URL before starting download
+# validate URL is a supported Kick/Twitch URL before starting download
 # This prevents "not-a-url" entries from polluting the queue/history
 def _cap_estimated_bytes(
     estimated_bytes: int | None,
@@ -290,7 +290,7 @@ class LiveDownloadRequest(BaseModel):
 def _build_live_output_path(channel: str, title: str, platform: str) -> str:
     """Build output filename for a live recording.
 
-    ponytail: reuses UserSettings output dir. Upgrade to a dedicated output dir
+    reuses UserSettings output dir. Upgrade to a dedicated output dir
     for DVR recordings when the settings schema supports it.
     """
     settings = settings_mgr.get()

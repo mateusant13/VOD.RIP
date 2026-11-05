@@ -49,7 +49,7 @@ _RESOLUTION_CANDIDATES = [
 '''Pre-defined Twitch quality tiers from highest to lowest.  Source-quality
 "chunked" is tried first; only resolutions that respond 200 are included.
 Bandwidth values are sensible estimates; the variant playlist itself carries
-actual BANDWIDTH when fetched.  (ponytail: no realtime m3u8 parse for
+actual BANDWIDTH when fetched.  (no realtime m3u8 parse for
 bandwidth — probes are cheap enough.)
 '''
 TWITCH_GQL_URL = "https://gql.twitch.tv/gql"
@@ -132,7 +132,7 @@ VOD_PLAYBACK_TOKEN_HASH = "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be0
 #    goes false instead of looping forever.
 #  - Clips connection: documented to cap around ~1100 nodes; the crawler's
 #    max_pages already bounds it (5 pages recent, 10 era, 3 ALL_TIME).
-# ponytail: the anonymous GQL path is the fast no-auth route; if a channel
+# the anonymous GQL path is the fast no-auth route; if a channel
 # needs deeper lists than these ceilings, the upgrade path is the official
 # Helix API (cursor + 100/page, no documented node cap).
 TWITCH_VIDEOS_CEILING = 1000
@@ -559,7 +559,7 @@ def _resolve_cloudfront_variants(vod_id: str, video_data: dict) -> List[Dict[str
         except (urllib.error.HTTPError, urllib.error.URLError, OSError):
             return False
 
-    # ponytail: the old loop probed up to 14 URLs SEQUENTIALLY with 10s
+    # the old loop probed up to 14 URLs SEQUENTIALLY with 10s
     # timeouts — a sub-only VOD drained 70-140s behind the play button.
     # Parallel probe caps the drain at ~10s while every responsive tier is
     # still returned (quality selection preserved).
@@ -1209,7 +1209,7 @@ def list_channel_clips_sync(
         """Fetch clips from Twitch GQL with the given filter, paginating."""
         out: List[Dict[str, Any]] = []
         cursor: Optional[str] = None
-        # ponytail: page ceilings for deep era windows. ALL_TIME is NOT
+        # page ceilings for deep era windows. ALL_TIME is NOT
         # date-ordered (popularity order) so early date-stop is unreliable
         # there — cap it lower and rely on the in-window count instead.
         # Upgrade path: raise caps or binary-search the cursor by date.
@@ -1352,7 +1352,7 @@ def _twitch_vod_playback_for_estimate(video_id: str) -> tuple[Optional[str], dic
                     best_headers = {**empty_headers, **fmt_headers}
         return best_url, best_headers, formats
     except Exception as exc:
-    # ponytail: best-effort — return best_url, best_headers, formats
+    # best-effort — return best_url, best_headers, formats
         logger.debug("Twitch VOD playback probe failed %s: %s", video_id, exc)
         return None, empty_headers, []
 
@@ -1422,7 +1422,7 @@ query ChannelStream($login: String!) {
       id
       title
       viewersCount
-      # ponytail 2026-09-04: Twitch removed Stream.startedAt from the public
+      #  2026-09-04: Twitch removed Stream.startedAt from the public
       # schema ("Cannot query field startedAt") — createdAt carries the same
       # ISO-8601 start instant and keeps live detection working.
       createdAt

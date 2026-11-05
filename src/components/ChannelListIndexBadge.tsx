@@ -1,4 +1,4 @@
-/** ponytail: extracted from App.tsx inline helper. Channel list row badge shown on main preview when opened from Channels. */
+/** extracted from App.tsx inline helper. Channel list row badge shown on main preview when opened from Channels. */
 
 import { KICK_COLOR, TWITCH_COLOR, YOUTUBE_COLOR } from '../platformColors';
 

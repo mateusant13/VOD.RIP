@@ -318,7 +318,7 @@ def ingest_channel(
     """List the channel's recent VODs, upsert metadata, apply the dedupe
     rule, then best-effort download kick-exclusive ones.
 
-    ponytail: quality defaults to 720p so a budget-capped run archives
+    quality defaults to 720p so a budget-capped run archives
     useful footage without pulling a multi-GB 1080p60 stream; pass
     quality=None for the top variant when the budget allows.
     """

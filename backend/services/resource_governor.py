@@ -15,7 +15,7 @@ P2:
  - disk I/O background priority
  - battery/thermal 40% cap
 
-ponytail: sampler is per-process only; cross-process fairness needs shared shm/lock file.
+sampler is per-process only; cross-process fairness needs shared shm/lock file.
 Upgrade path: replace ctypes probes with psutil where available and add cgroup limits.
 """
 from __future__ import annotations
@@ -189,7 +189,7 @@ def _probe_vram_without_torch() -> Tuple[int,int]:
         # we try minimal: if dll has nvmlInit, call it
         # This is best-effort: many hosts won't have it, fallback to nvidia-smi
         # Use getattr to avoid AttributeError
-        # ponytail: NVML probe is best-effort ctypes; full error handling would need nvml.h bindings
+        # NVML probe is best-effort ctypes; full error handling would need nvml.h bindings
         # Upgrade path: use pynvml package if installed
         try:
             dll.nvmlInit.restype = ctypes.c_int
@@ -451,7 +451,7 @@ def _set_background_io_priority() -> None:
             try:
                 # THREAD_MODE_BACKGROUND_BEGIN 0x00010000 via SetThreadInformation? Try SetThreadPriority
                 # Use BelowNormal priority class for process already lowered elsewhere; thread background is best-effort
-                # ponytail: full I/O prio needs NtSetInformationThread; upgrade path is win32 API via pywin32
+                # full I/O prio needs NtSetInformationThread; upgrade path is win32 API via pywin32
                 THREAD_MODE_BACKGROUND_BEGIN = 0x00010000
                 kernel32 = ctypes.windll.kernel32
                 # NO PROCESS-WIDE DEMOTION. This used to call
@@ -547,7 +547,7 @@ class ResourceGovernor:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         # Presence: foreground (window open) => 80% ceiling, background => 40%
-        # ponytail: presence is last-writer-wins in-process only; upgrade path is shared shm/lock file for cross-process fairness.
+        # presence is last-writer-wins in-process only; upgrade path is shared shm/lock file for cross-process fairness.
         self._foreground = True
         # publish initial state
         self._publish_state()
@@ -754,7 +754,7 @@ class ResourceGovernor:
 
     def record_download_success(self, throughput: Optional[float] = None) -> None:
         # Vegas/AIMD: +1 if throughput scales, capped 8. Simplified: +1 on success if not at max
-        # ponytail: real Vegas would compare RTT/throughput EMA; upgrade path adds throughput EWMA
+        # real Vegas would compare RTT/throughput EMA; upgrade path adds throughput EWMA
         with self._net_lock:
             if self._net_limit < _NET_MAX:
                 # only ramp if system not under backoff

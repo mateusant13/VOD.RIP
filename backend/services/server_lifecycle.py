@@ -86,7 +86,7 @@ def _pids_via_netstat_windows(port: int) -> list[int]:
             pid = cols[-1]
             if pid.isdigit():
                 pids.append(int(pid))
-    # ponytail: subprocess errors only — OSError, timeout, CalledProcessError
+    # subprocess errors only — OSError, timeout, CalledProcessError
     except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
         _logger.debug("netstat for port %s: %s", port, exc)
     return list(dict.fromkeys(pids))
@@ -113,7 +113,7 @@ def _pids_listening_on_port_windows(port: int) -> list[int]:
             line = line.strip()
             if line.isdigit():
                 pids.append(int(line))
-    # ponytail: subprocess errors only — OSError, timeout, CalledProcessError
+    # subprocess errors only — OSError, timeout, CalledProcessError
     except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
         _logger.debug("Get-NetTCPConnection for port %s: %s", port, exc)
     return list(dict.fromkeys(pids))
@@ -134,7 +134,7 @@ def _pids_listening_on_port(port: int) -> list[int]:
             for part in result.stdout.split():
                 if part.strip().isdigit():
                     pids.append(int(part.strip()))
-        # ponytail: subprocess errors only — OSError, timeout, CalledProcessError
+        # subprocess errors only — OSError, timeout, CalledProcessError
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
             _logger.debug("lsof for port %s: %s", port, exc)
     return list(dict.fromkeys(pids))
@@ -151,7 +151,7 @@ def _process_image_name(pid: int) -> Optional[str]:
             )
             name = result.stdout.strip()
             return name or None
-        # ponytail: subprocess errors only — OSError, timeout, CalledProcessError
+        # subprocess errors only — OSError, timeout, CalledProcessError
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
             return None
     try:
@@ -166,7 +166,7 @@ def _process_image_name(pid: int) -> Optional[str]:
         if not line or line.upper().startswith("INFO:"):
             return None
         return line.split(",")[0].strip().strip('"') or None
-    # ponytail: subprocess errors only — OSError, timeout, CalledProcessError
+    # subprocess errors only — OSError, timeout, CalledProcessError
     except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
         return None
 
@@ -195,7 +195,7 @@ def _request_graceful_shutdown(port: int, *, allowed_pids: Optional[set[int]] = 
                 return False
         response = requests.post(f"http://127.0.0.1:{port}/api/exit", timeout=2)
         return response.status_code == 200
-    # ponytail: best-effort graceful shutdown — import/requests/json errors handled gracefully
+    # best-effort graceful shutdown — import/requests/json errors handled gracefully
     except (ImportError, OSError, requests.RequestException, json.JSONDecodeError) as exc:
         _logger.debug("graceful shutdown on port %s: %s", port, exc)
         return False
@@ -227,7 +227,7 @@ def _process_alive(pid: int) -> bool:
             ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
             ctypes.windll.kernel32.CloseHandle(handle)
             return exit_code.value == STILL_ACTIVE
-        # ponytail: ctypes/Win32 API errors only
+        # ctypes/Win32 API errors only
         except (ImportError, OSError, AttributeError, ValueError):
             return False
     try:
@@ -253,7 +253,7 @@ def _terminate_process_windows(pid: int) -> bool:
             return not _process_alive(pid)
         finally:
             ctypes.windll.kernel32.CloseHandle(handle)
-    # ponytail: ctypes/Win32 API errors only
+    # ctypes/Win32 API errors only
     except (ImportError, OSError, AttributeError, ValueError) as exc:
         _logger.debug("TerminateProcess pid %s: %s", pid, exc)
         return False
@@ -312,7 +312,7 @@ def _kill_pid(port: int, pid: int) -> bool:
                 os.kill(pid, 9)
             except OSError:
                 pass
-    # ponytail: os.kill/os errors only — OSError, AttributeError
+    # os.kill/os errors only — OSError, AttributeError
     except (OSError, AttributeError) as exc:
         _logger.debug("kill pid %s: %s", pid, exc)
     time.sleep(0.2)
@@ -332,7 +332,7 @@ def _pid_is_vodrip_api(port: int, pid: int) -> bool:
 
         if info.status_code == 200 and is_vodrip_api_name(info.json().get("name", "")):
             return True
-    # ponytail: best-effort API identity check — any error means not-our-API
+    # best-effort API identity check — any error means not-our-API
     except (ImportError, OSError, requests.RequestException, json.JSONDecodeError, KeyError):
         pass
     return False
@@ -360,7 +360,7 @@ def vodrip_api_healthy(port: int, *, timeout: float = 12.0) -> bool:
             info = requests.get(f"http://127.0.0.1:{port}/api/info", timeout=1.5)
             if info.status_code == 200 and is_vodrip_api_name(info.json().get("name", "")):
                 return True
-        # ponytail: best-effort health probe — any error means not-healthy-yet
+        # best-effort health probe — any error means not-healthy-yet
         except (OSError, requests.RequestException, json.JSONDecodeError, KeyError):
             pass
         if time.monotonic() >= deadline:
@@ -508,7 +508,7 @@ def stop_api_server(
     if server is not None:
         try:
             server.should_exit = True
-        # ponytail: uvicorn attribute/set error only
+        # uvicorn attribute/set error only
         except (AttributeError, RuntimeError) as exc:
             _logger.debug("uvicorn should_exit: %s", exc)
 

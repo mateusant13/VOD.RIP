@@ -273,7 +273,7 @@ CREATE TABLE IF NOT EXISTS archive_jobs (
   updated_at TEXT NOT NULL,
   heartbeat  TEXT
 );
--- ponytail: the (status, priority, created_at) index is created by
+-- the (status, priority, created_at) index is created by
 -- _ensure_jobs_priority AFTER the column migration — SCHEMA's executescript
 -- runs before the rebuilds, so an index on a not-yet-migrated column would
 -- fail on any legacy DB (CREATE INDEX resolves columns at definition time).
@@ -413,6 +413,101 @@ def _migrate_db_to_data_dir(target: Path) -> None:
 # check. RLock (not Lock) because query()/execute() call get_conn() from inside
 # locked regions, which re-enters the lock. Reads do NOT hold this lock across
 # a query — each thread owns a private READ connection (see _get_read_conn).
+# --- WAL space hygiene -------------------------------------------------------
+#
+# MEASURED 2026-11-01 on this box: H:\VOD.RIP-data\archive.db-wal was 3.64 GB
+# while its live frame count was 766 (PRAGMA wal_checkpoint(PASSIVE) answered
+# busy=0 log=766, i.e. nothing was pinning it). A WAL that size is not lost
+# data — it is the file's HIGH-WATER MARK: SQLite resets the header after a
+# checkpoint but never shrinks the file, so one heavy insert burst leaves
+# gigabytes allocated until a TRUNCATE checkpoint runs, and that only happens
+# in _init_schema when the freelist ALSO outgrew 10% (a VACUUM). Measured
+# `PRAGMA wal_checkpoint(TRUNCATE)` on the growth file: instant, plain
+# connection, reclaimed 3.64 GB — H: free went 35.0 -> 38.7 GB. On a volume
+# that also holds the owner's games (H:\Riot Games, H:\SteamLibrary) that is
+# space the owner cannot get back any other way.
+#
+# The pass below is the missing half: check the FILE, not the freelist. It
+# truncates only when no reader is pinning the WAL (a TRUNCATE that has to
+# wait for readers was measured at 10,914 ms on this same file — see the
+# boot comment in _init_schema), and it is rate-limited so a burst that
+# regrows the WAL is truncated once, not per write.
+_WAL_TRUNCATE_THRESHOLD_BYTES = int(
+    float(os.environ.get("VODRIP_WAL_TRUNCATE_MB", "256") or 256) * 1024 * 1024
+)
+_WAL_HYGIENE_PERIOD_S = float(os.environ.get("VODRIP_WAL_HYGIENE_PERIOD_S", "60") or 60.0)
+_wal_hygiene_started = False
+
+
+def wal_hygiene_once(
+    path: Optional[Path] = None, threshold: Optional[int] = None
+) -> int:
+    """Truncate a WAL file that outgrew its high-water mark; return bytes freed.
+
+    Returns 0 when the file is under the threshold, absent, or when a reader
+    still pins the WAL (the next pass retries). Never raises: this is disk
+    hygiene, not correctness — the data is already in the main database after
+    the PASSIVE checkpoint.
+    """
+    target = Path(path) if path is not None else _db_path()
+    wal = Path(str(target) + "-wal")
+    try:
+        before = wal.stat().st_size
+    except OSError:
+        return 0
+    limit = int(threshold if threshold is not None else _WAL_TRUNCATE_THRESHOLD_BYTES)
+    if before < limit:
+        return 0
+    try:
+        conn = sqlite3.connect(str(target), timeout=5.0)
+    except sqlite3.Error:
+        return 0
+    try:
+        busy, _log, _moved = conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        if busy:
+            return 0
+        busy, _log, _moved = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            return 0
+    except sqlite3.Error:
+        return 0
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+    try:
+        after = wal.stat().st_size
+    except OSError:
+        return before
+    return max(0, before - after)
+
+
+def _ensure_wal_hygiene() -> None:
+    """Start the one WAL-space watcher this process will ever have."""
+    global _wal_hygiene_started
+    if _wal_hygiene_started:
+        return
+    _wal_hygiene_started = True
+
+    def _loop() -> None:
+        while True:
+            time.sleep(_WAL_HYGIENE_PERIOD_S)
+            try:
+                freed = wal_hygiene_once()
+                if freed:
+                    logger.info(
+                        "WAL truncated: reclaimed %.1f MB of archive.db-wal "
+                        "(threshold %.0f MB)",
+                        freed / (1024 * 1024),
+                        _WAL_TRUNCATE_THRESHOLD_BYTES / (1024 * 1024),
+                    )
+            except Exception:  # disk hygiene never breaks the app
+                pass
+
+    threading.Thread(target=_loop, daemon=True, name="wal-hygiene").start()
+
+
 _lock = threading.RLock()
 # INIT-ONLY lock: serializes the one-time executescript(SCHEMA),
 # _migrate_fts_contentless, _migrate_db_to_data_dir so concurrent reader and
@@ -586,6 +681,10 @@ def _init_schema() -> None:
                 )
         except sqlite3.Error:
             pass
+        # The file-size half of the same problem: a WAL that grew during a
+        # burst stays gigabytes large forever without this watcher (measured
+        # 3.64 GB at 766 live frames, 2026-11-01).
+        _ensure_wal_hygiene()
         # Then VACUUM when the freelist outgrows 10% of the file (heavy
         # insert/delete churn). VACUUM needs exclusivity, so it fails fast on a
         # live DB and is retried next start - unlike the checkpoint above, it is
@@ -1791,7 +1890,7 @@ def _migrate_fts_contentless(conn: sqlite3.Connection) -> bool:
     return changed
 
 
-# ponytail: reads use per-thread connections (threading.local); the WRITE path
+# reads use per-thread connections (threading.local); the WRITE path
 # still uses a single global lock + shared write connection. Upgrade path for
 # writes is per-thread write connections, or aiosqlite if the app goes async.
 def _bind(params: Any) -> Any:
@@ -2413,7 +2512,7 @@ def insert_messages(platform: str, video_id: str, rows: Iterable[dict]) -> int:
     sink flushes are far below the chunk size, so their per-call atomicity
     is unchanged.
 
-    ponytail: only the batch's FIRST run merges cross-flush (per contract,
+    only the batch's FIRST run merges cross-flush (per contract,
     the last stored row). A burst whose text differs from the last row but
     matches an earlier one starts a new row; upgrade path is merging against
     the last row per username+text, or per-message ids."""
@@ -2696,7 +2795,7 @@ def chat_window(
     A truncated tail is paginated by re-calling with offset_sec = the last
     delivered row's offset_sec: the inclusive >= boundary re-returns rows
     sharing that offset (so a page cut inside a same-offset run never skips
-    the run's tail), and the client dedupes by row identity. ponytail: if
+    the run's tail), and the client dedupes by row identity. if
     archive data ever produces a run of identical offset_sec longer than the
     page cap, this would stall (the page never advances past the run) —
     upgrade path: keyset pagination on (offset_sec, id)."""
@@ -2936,7 +3035,7 @@ def _dedupe_transcript_rows(rows: list[dict]) -> list[dict]:
     Single order-preserving pass over a time-ordered window; comparing to
     the previous kept row collapses whole duplicate chains (0.0, 0.01, 0.02)
     down to the first row.
-    ponytail: dedupe lives at read, not ingest — a UNIQUE(platform,
+    dedupe lives at read, not ingest — a UNIQUE(platform,
     video_id, seg_idx) is structural but overlapping CUE text is a source
     artifact; a real fix is deduping in _parse_vtt before insert."""
     out: list[dict] = []
@@ -4102,7 +4201,7 @@ def rate_limit_summary(
     ALREADY requests-per-minute, which is why the observed rate is the
     mean of the measured window counts.
 
-    ponytail: the first cut computed this as
+    the first cut computed this as
     `recent_requests / (gap_between_events / 60)`, i.e. it treated the
     column as a cumulative counter and divided by the gap. That is wrong
     the moment a real count lands: the column is a per-window total, not
@@ -5787,7 +5886,7 @@ def _titles_search(
     "cara"/"car" inside a "caralho" query must not pull titles like "Pé na
     porta, I.A. na cara!" — that surfaced partial=False noise at rank 1.0
     above real fuzzy chat hits. Score = fraction of query tokens matched.
-    ponytail: when videos grows past ~10k rows, move to an FTS5
+    when videos grows past ~10k rows, move to an FTS5
     external-content titles table with a unicode61 tokenizer and reuse the
     tier/merge machinery of the content tables."""
     q_folded = _fold_tokens(q)
@@ -6392,7 +6491,7 @@ def _phrase_span_rows(
 
     Returns hit dicts shaped like _table_search rows; score is a placeholder
     (1.0) that the caller re-bases to the table batch max, so span hits
-    normalize like within-row phrase hits. ponytail: O(archive rows that
+    normalize like within-row phrase hits. O(archive rows that
     contain a long query token) per phrase search — the prefilter keeps it
     fast for typical phrases; a trigram index would make it O(log n)."""
     if len(q_tokens) < 2 or len(q_tokens) > _SPAN_MAX_TOKENS:
@@ -6451,7 +6550,7 @@ def _phrase_span_rows(
     # No ORDER BY in SQL (a filesort of every matched row costs ~200ms): the
     # per-video seg_idx sort below plus the sorted() iteration replicate the
     # old (video_id, seg_idx) order exactly — all real video ids are ASCII,
-    # so BINARY collation == Python str order. ponytail: if non-ASCII video
+    # so BINARY collation == Python str order. if non-ASCII video
     # ids ever appear, switch back to the SQL ORDER BY.
     by_video: dict[str, list[dict]] = {}
     for r in query(sql, params):
@@ -6705,7 +6804,7 @@ _EMBED_QUERY_CACHE_MAX = 64
 # entirely — the vector cache above only skips the embed piece. TTL ~60s
 # so fresh ingest stays visible; keys carry the embed callable as an
 # identity stamp (same convention as the cache above), so a model reload
-# can never serve stale vectors. ponytail: a write-heavy session could
+# can never serve stale vectors. a write-heavy session could
 # keep re-serving pre-write vectors for the TTL window — upgrade path:
 # stamp the key with the transcript_embeddings MAX(id) when the corpus
 # churns faster than 60s.

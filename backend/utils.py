@@ -302,7 +302,7 @@ def allow_foreground() -> None:
         import ctypes
         ctypes.windll.user32.AllowSetForegroundWindow(0xFFFFFFFF)
     except Exception:
-    # ponytail: ctypes/Win32 API errors only — best-effort foreground unlock
+    # ctypes/Win32 API errors only — best-effort foreground unlock
         pass
 
 
@@ -490,7 +490,7 @@ def _raise_hwnd_foreground(root: int, user32, kernel32, ctypes, wintypes) -> Non
         if explorer_pid.value:
             user32.AllowSetForegroundWindow(explorer_pid.value)
     except Exception:
-        pass  # ponytail: best-effort foreground unlock
+        pass  # best-effort foreground unlock
     try:
         fg = user32.GetForegroundWindow()
         fg_thread = user32.GetWindowThreadProcessId(fg, 0)
@@ -637,7 +637,7 @@ def ensure_shell_com() -> bool:
             _shell_com_local.ready = True
             return True
     except Exception:
-    # ponytail: ctypes/COM errors only — best-effort COM init per thread
+    # ctypes/COM errors only — best-effort COM init per thread
         logger.debug("CoInitializeEx failed", exc_info=True)
     return False
 
@@ -672,7 +672,7 @@ def shell_reveal_via_pidl(path: str) -> bool:
         finally:
             shell32.ILFree(pidl)
     except Exception:
-    # ponytail: ctypes/Win32 API errors only — best-effort shell reveal
+    # ctypes/Win32 API errors only — best-effort shell reveal
         logger.debug("SHOpenFolderAndSelectItems failed", exc_info=True)
         return False
 
@@ -914,7 +914,7 @@ def filter_videos_recent_or_all(videos: List[dict], days: int) -> tuple[List[dic
             recent.append(v)
     if recent:
         return recent, days
-    # ponytail: 14-day window empty — show older uploads from the same fetch
+    # 14-day window empty — show older uploads from the same fetch
     return videos, 0
 
 
@@ -1040,7 +1040,7 @@ async def fetch_queue_meta(url: str, platform: str) -> dict:
             "size_by_quality": info.get("size_by_quality"),
         }
     except Exception:
-    # ponytail: network/metadata errors only — returns empty dict on failure
+    # network/metadata errors only — returns empty dict on failure
         return {}
 
 

@@ -1,4 +1,4 @@
-/** ponytail: extracted from App.tsx inline helper. Clip thumbnail with load-failed fallback. */
+/** extracted from App.tsx inline helper. Clip thumbnail with load-failed fallback. */
 
 import { useState, type ReactNode } from 'react';
 import { Play } from 'lucide-react';

@@ -147,7 +147,7 @@ def closure_info(path: Path, backend: Path) -> tuple[str, str, list[str]]:
     module_sha  = SHA-256 of the test module file bytes;
     closure_sha = SHA-256 of the sorted repo-relative path list. Structure
     changes bust it; content changes are caught by the changed-set check
-    (ponytail: env overrides must list EVERY changed file — git-driven runs
+    (env overrides must list EVERY changed file — git-driven runs
     always do, which is the primary path).
     """
     files = sorted(_closure(path, backend))

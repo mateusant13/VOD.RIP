@@ -35,7 +35,7 @@ Time is read through `_clock()` (monotonic) and injected with
 `set_clock()`, so tests are deterministic and no wall-clock or
 sleep-and-hope is involved.
 
-ponytail: counts are per PROCESS. The app and the detached worker each
+counts are per PROCESS. The app and the detached worker each
 count their own traffic, same as the gates' per-process deadlines. That
 is the right granularity for single-IP boxes; cross-process totals would
 need a shared file and buy nothing until two workers run at once.

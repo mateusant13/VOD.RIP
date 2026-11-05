@@ -4,7 +4,7 @@ Run from anywhere: `python backend/tests/test_youtube_preview_botgate_e2e.py`
 """
 from __future__ import annotations
 
-# ponytail: anchor to backend/ so `from app import app` resolves.
+# anchor to backend/ so `from app import app` resolves.
 import os
 import sys
 _backend_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

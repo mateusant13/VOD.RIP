@@ -63,7 +63,7 @@ def _is_apple_silicon() -> bool:
     try:
         return _platform.processor() == "arm"
     except Exception:
-    # ponytail: subprocess errors only — best-effort GPU encoder detection
+    # subprocess errors only — best-effort GPU encoder detection
         return False
 
 
@@ -132,13 +132,13 @@ def _encoder_usable(encoder: str, ffmpeg_bin: str) -> bool:
         )
         return result.returncode == 0
     except Exception:
-    # ponytail: best-effort — return result.returncode == 0
+    # best-effort — return result.returncode == 0
         return False
     finally:
         try:
             os.unlink(tmp_path)
         except Exception:
-        # ponytail: best-effort — I/O errors only
+        # best-effort — I/O errors only
             pass
 
 
@@ -252,7 +252,7 @@ def get_encoder_detection(ffmpeg_bin: Optional[str] = None, *, fresh: bool = Fal
 
             ffmpeg_bin = _resolve_ffmpeg_exe()
         except Exception:
-        # ponytail: best-effort — ffmpeg_bin = _resolve_ffmpeg_exe()
+        # best-effort — ffmpeg_bin = _resolve_ffmpeg_exe()
             ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
     if fresh:
         clear_encoder_detection_cache()
@@ -336,7 +336,7 @@ def get_dynamic_gpu_cap() -> float:
     return min(_DYNAMIC_CAP_MAX, cap)
 
 
-# ponytail: import-time self-check — validates cap bounds on every import.
+# import-time self-check — validates cap bounds on every import.
 # Upgrade path: pytest parametrized test when the test suite grows.
 _cap = get_dynamic_gpu_cap()
 assert _DYNAMIC_CAP_MIN <= _cap <= _DYNAMIC_CAP_MAX, (

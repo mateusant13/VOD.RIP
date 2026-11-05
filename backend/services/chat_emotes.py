@@ -33,7 +33,7 @@ remaining providers; a total failure returns [] (never raises), so chat
 rendering never breaks because emotes fail. Results are cached in memory
 (globals 1h, per-channel 15min) behind a lock.
 
-ponytail: Chatterino persists a 14-day disk cache; the upgrade path is a
+Chatterino persists a 14-day disk cache; the upgrade path is a
 disk JSON cache (keyed by provider+login, with an etag/max-age refresh)
 backed by this same merge logic. The id resolver's upgrade path is a Twitch
 Helix users lookup (needs OAuth client creds this app does not hold) or BTTV
@@ -193,7 +193,7 @@ def _resolve_twitch_id(login: str) -> Optional[str]:
     "Route not found" and the by-id route exposes only BTTV's internal user
     id), so the id comes from ivr.fi — a public, no-auth Twitch mirror. Its
     response is a list whose first element carries the real twitch id.
-    ponytail: upgrade path is a Twitch Helix users lookup, which needs OAuth
+    upgrade path is a Twitch Helix users lookup, which needs OAuth
     client credentials this app does not hold.
     """
     data = _get_json(_IVR_USER_URL.format(login=login))

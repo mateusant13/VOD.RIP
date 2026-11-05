@@ -626,7 +626,7 @@ async def _app_lifespan(_app: FastAPI):
         if not sorted_channels:
             return
 
-        # ponytail: warm the 4 most recent saved channels only
+        # warm the 4 most recent saved channels only
         #
         # 4 -> 2 and KINDS -> ("vods",) on 2026-10-20. The old selection was 4
         # channels x 3 kinds = up to 12 URLs, and the per-URL cap (15s) only
@@ -640,7 +640,7 @@ async def _app_lifespan(_app: FastAPI):
         # the newest VOD of the two newest channels warm for the cost of two.
         sorted_channels = sorted_channels[:2]
 
-        # ponytail: warm first-per-kind-per-channel so every tab's top row is
+        # warm first-per-kind-per-channel so every tab's top row is
         # instant on click — not just the newest 2 of each channel. Matches the
         # frontend's KINDS = ['vods', 'clips', 'streams'] grouping; 'shorts'
         # live in clipVideos under YouTube-only filter (handled by clips kind).
@@ -780,7 +780,7 @@ async def _app_lifespan(_app: FastAPI):
 
         The sync wave (first-of-kind per channel) already ran in parallel, so
         this queues the next 5 per channel onto WARM_EXECUTOR the moment the
-        server starts. ponytail: 5/channel covers the first screen; the long
+        server starts. 5/channel covers the first screen; the long
         tail is handled by the frontend per-scroll warm.
         """
         s = settings_mgr.get()
@@ -829,7 +829,7 @@ async def _app_lifespan(_app: FastAPI):
         if not sorted_channels:
             return
 
-        # ponytail: warm the 4 most recent saved channels only
+        # warm the 4 most recent saved channels only
         #
         # 4 channels x 5 = 20 URLs at boot. Measured 2026-10-20: a YouTube warm
         # on this box takes ~250s, so the wave cannot beat the owner to the
@@ -839,7 +839,7 @@ async def _app_lifespan(_app: FastAPI):
         # by the frontend when the owner actually scrolls to it.
         sorted_channels = sorted_channels[:2]
 
-        # ponytail: 5/channel matches YOUTUBE_WARM_VOD_LIMIT; deeper scroll
+        # 5/channel matches YOUTUBE_WARM_VOD_LIMIT; deeper scroll
         # triggers the frontend per-scroll batch warm. 5 -> 1 on 2026-10-20,
         # see above: the bound belongs on how much the app does behind the
         # owner's back at boot, and 250s-per-URL means more coverage is not
@@ -1775,7 +1775,7 @@ Run <code>npm run dev</code> for API + UI, or set <code>KICK_SERVE_UI=1</code> a
     if index_file.exists():
         # Stat-keyed memo (audit: re-reading + SHA1 of the ~1MB bundle per
         # request is wasted work; the bundle is immutable between builds).
-        # ponytail: unlocked module dict — worst case under a race is two
+        # unlocked module dict — worst case under a race is two
         # threads computing the same value; upgrade path: threading.Lock.
         global _INDEX_CACHE
         st = index_file.stat()

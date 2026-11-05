@@ -156,7 +156,7 @@ if (!bg.includes('cookie_bridge')) {
 // until a manual reload (Chrome gives up after ~3 backoff retries).
 // cpSync(force) overwrites each file; files removed from src linger but
 // are never referenced by the manifest, so they are inert.
-// ponytail: if the folder ever needs pruning, stage into out.tmp and
+// if the folder ever needs pruning, stage into out.tmp and
 // swap directories instead of deleting in place.
 let lastErr;
 for (let attempt = 0; attempt < 3; attempt += 1) {
