@@ -10876,3 +10876,67 @@ when it is present; it also pins that playlist registration survives eviction.
   the test/build load of this session), and both governor lines are labelled
   diagnostic-not-a-gate by the instrument itself, so those numbers are REPORTED,
   not certified; §162.4 remains the certified row.
+
+
+## §165 - a blanket allowlist that stops at the first fetch, and a lifespan owner for the singletons
+
+Closes report.md rows #29 and #4. Both were PARTIAL because the remaining hazard
+had no owner; both now have one.
+
+**#29 - the SSRF surface.** `is_host_allowed` carried two tiers: the session's own
+learned hosts, and a blanket `_ALLOWED_HOST_SUFFIXES` list (`*.akamaized.net`,
+`*.cloudfront.net`, ...) that accepted ANY host under it, forever, for every
+session. Measured before changing anything: a session learns its entry-URL host at
+construction (session.py:1496, and the warm/archive paths at :1725/:1917), and each
+rewritten playlist line adds the host it is about to proxy in the SAME pass that
+mints the resource id (`playlist.py:127-147`), while `resolve_upstream` only serves
+ids present in `resource_map`. So membership is always populated before the first
+segment request, and the strict rule cannot refuse a URL the player legitimately
+holds. The rule now: **tier 2 applies only while the learned set is empty**. The
+learned set is bounded (`_LearnedHosts`, cap 256, oldest-insertion eviction, every
+bulk set op overridden or fail-closed, plus `__setattr__` coercion so the three
+`allowed_hosts = <plain set>` sites cannot drop the bound).
+`test_host_allowlist_session_scoped.py` - 5 arms, RED with the strict branch
+commented out (`a session that learned {hostA.example} must NOT be able to proxy
+d1234.cloudfront.net just because cloudfront.net is suffix-listed`) and green with
+it. Adjacent suite: 42 passed (ssrf_guard, read_protection, sid_audit,
+segment_retry, the new file) and 81 passed across the eight other
+allowlist-touching files, all unmodified.
+
+**#4 - the singleton lifetime.** Nine process-lifetime singletons now have an
+owner: the app's existing `@asynccontextmanager _app_lifespan` shutdown walks a
+literal tuple of (label, module name, public dispose) pairs - `channel_cache.clear`,
+`rate_budget.reset`, `yt_gate.clear_youtube_gate`, `kick_gate.clear_kick_gate`,
+`live_capture.clear_youtube_live_memo`, `live_upcoming_backoff.reset`,
+`gpu_detect.clear_encoder_detection_cache`, `archive_db.close_connections`,
+`cookie_store.close_connections` - resolved through `sys.modules` (an unloaded
+module is never imported just to be cleared), each in its own try, logged at debug.
+Excluded WITH reasons: `os_services._CHILD_PIDS` (its clear IS the kill, already
+reached by the same shutdown path), `archive_journal.reset`/`rl_counter.reset`
+(tests-only; `rl_counter` would drop live rate-limit counters), `probe_gate.reset`
+(deletes the persisted operator state file), and `preview/*` (executors must
+survive lifespan re-entry; no public dispose).
+`test_app_lifespan_dispose.py` seeds every singleton inside `TestClient(app)`,
+asserts them emptied after lifespan exit and idempotent on a second exit; with the
+dispose loop neutered both arms fail (`assert {'n': 1} is None`). Side effect worth
+naming: the sqlite handles in `archive_db`/`cookie_store` are now released at app
+shutdown, not only by pytest teardown, which is the Windows "open file cannot be
+unlinked" leak those modules document.
+
+**Frontend, fifth extraction.** `src/App.tsx` 8 515 -> **8 310** with the URL tab
+card moved to `src/panels/UrlTabPanel.tsx` (349 lines, 37 props, rendered at both
+former call sites). The trim-slider drag protocol crosses the boundary as ONE
+data-shaped callback `onTrimPointer(kind, which, detail)` - DOM events never cross -
+and the three App-side handlers that own refs (URL warming, quality-touched marker,
+trim pins) stayed in App.
+
+**Verification, and the one run that matters.** tsc 0; vitest 93 files / 1 371
+passed. The API on :7898 was still running the pre-change code, so its green run
+proved nothing about the new host rule - it was retired and a fresh
+`py -3 backend/run.py` (KICK_SERVE_UI=1, pid 42572, started 04:41Z, after every
+edit of this section) serves :7897. Against THAT process the falsifier returns
+rc=0 with real network: `startup 218 ms`, `live#1 1230 ms` (gaulesTwitch),
+`live#1:hold 20 s` PLAYED THROUGH, `live:hover 280 ms`, `vod 1311 ms`, 5/5 valid,
+`supervisor_restarts=0`, host gate GREEN (disk 9.7 ms), governor `warn`
+(`peak_gap 363 ms`). So the strict host rule is proven against a real live stream
+end to end, not just in unit arms.

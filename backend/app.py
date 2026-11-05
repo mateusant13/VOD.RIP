@@ -1364,6 +1364,50 @@ async def _app_lifespan(_app: FastAPI):
         shutdown_downloads_and_children()
     except Exception:
         logger.exception("shutdown during API lifespan")
+
+    # Process-lifetime singletons (report.md #4): every module-level cache in
+    # services/ is built at import, so its lifetime WAS the process — "fine for
+    # a single-process server", which also meant nothing owned it and no test
+    # could prove it was ever released. This loop is the owner.
+    #
+    # Each entry is (label, module, public dispose). Modules are resolved
+    # through sys.modules so a module this boot never loaded is not imported
+    # just to be cleared (the rule backend/conftest.py's
+    # _close_scratch_db_handles already follows). Every dispose is idempotent,
+    # which is what lets the TestClient re-enter the lifespan once per test
+    # without poisoning the next one.
+    #
+    # NOT in this list, on purpose:
+    #   os_services._CHILD_PIDS — its clear IS the kill: kill_child_processes()
+    #     (already called above through shutdown_downloads_and_children) takes
+    #     the pid list and then clears it, so the lifetime is owned there.
+    #     Clearing the set WITHOUT killing would orphan live ffmpeg children,
+    #     and clearing it again after the kill is a no-op.
+    #   archive_journal.reset / rl_counter.reset — documented "tests only"; the
+    #     latter would drop live rate-limit counters under a running worker.
+    #   probe_gate.reset — DELETES the persisted state file, i.e. it would wipe
+    #     operator rate-limit memory on every restart. Not a teardown.
+    #   preview/* singletons — no public dispose, and the executors there must
+    #     survive lifespan re-entry (see the LIVENESS_EXECUTOR note below).
+    for _label, _mod_name, _dispose_fn in (
+        ("channel_cache", "services.channel_cache", "clear"),
+        ("rate_budget", "services.rate_budget", "reset"),
+        ("youtube_gate", "services.yt_gate", "clear_youtube_gate"),
+        ("kick_gate", "services.kick_gate", "clear_kick_gate"),
+        ("youtube_live_memo", "services.live_capture", "clear_youtube_live_memo"),
+        ("live_upcoming_backoff", "services.live_upcoming_backoff", "reset"),
+        ("encoder_detection_cache", "services.gpu_detect", "clear_encoder_detection_cache"),
+        ("archive_db_connections", "services.archive_db", "close_connections"),
+        ("cookie_store_connections", "services.cookie_store", "close_connections"),
+    ):
+        _mod = sys.modules.get(_mod_name)
+        if _mod is None:
+            logger.debug("shutdown: %s never loaded — nothing to dispose", _label)
+            continue
+        try:
+            logger.debug("shutdown: disposed %s (%s)", _label, getattr(_mod, _dispose_fn)())
+        except Exception:
+            logger.debug("shutdown: disposing %s failed", _label, exc_info=True)
     # NOTE: LIVENESS_EXECUTOR (import-time module global like every other
     # deps.py pool) is intentionally NEVER shut down here: the TestClient
     # re-enters the lifespan per test and a shutdown would irreversibly

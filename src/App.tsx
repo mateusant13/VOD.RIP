@@ -19,10 +19,10 @@ import Hls from 'hls.js';
 import { createTwitchAdRotationHandler, twitchAdBlockHlsConfig } from './twitchAdBlock';
 import { detectSystemLanguage, langFamily, setLanguage, useI18n, type Lang } from './i18n';
 import {
-  Download, Info, Play, Pause, Link2, X, Clock,
-  Users, Database, Settings2, Loader2, Search,
+  Download, Play, Pause, Link2, X,
+  Users, Settings2, Loader2, Search,
   AlertCircle, RefreshCw, Plus,
-  ExternalLink, Eye, Volume2, VolumeX, Maximize2, Minimize2,
+  ExternalLink, Volume2, VolumeX, Maximize2, Minimize2,
   MessageSquare,
 } from 'lucide-react';
 import { twitchClipDownloadRequest, clipSlugFromUrl, type TwitchClipRecord } from './twitchClip';
@@ -53,7 +53,6 @@ import {
   initialPreviewPreferHeight,
   resolveInitialHlsPreviewHeight,
 
-  maxQualityLabelFromList,
   measurePlayerHeightCap,
 
   mergeVariantHeights,
@@ -97,13 +96,12 @@ import { PreviewTiming, waitVideoPlayable, notePreviewGesture } from './previewT
 import { createPlaybackStallWatchdog } from './playbackStallWatchdog';
 import { pauseOtherPreviews, autoPauseOtherPreviews, noteUserUnpause, registerPreviewPlayback } from './previewPlaybackBus';
 import DownloadConfirmDialog from './components/DownloadConfirmDialog';
-import EditableHmsTime from './components/EditableHmsTime';
 import { formatHmsFull } from './utils';
 import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGate';
 import { actionBtnHover, platformPreviewCtrlBtn, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, type PlatformStyleKey } from './platformStyles';
-import { fmtDuration, formatClipDurationHuman, fmtDateAndAgo, fmtViews, parseVideoTs, formatBytes, basename, sourceQualityOptionLabel } from './formatters';
+import { fmtDuration, formatClipDurationHuman, parseVideoTs, basename } from './formatters';
 import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, UpdateInfo, DownloadState, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
-import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, mapApiChannelItem, estimateDownloadBytes, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
+import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, mergeVodLists, mergeClipLists, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, mergeClipPlatformsFetched, mergeVodPlatformsFetched, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, normalizeSavedChannel, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, isHiddenChannelPlatformError, mapApiChannelItem, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_FETCH_LIMIT, CHANNEL_INCREMENTAL_LIMIT, CHANNEL_CLIP_FETCH_LIMIT, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, stalePageResponse, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft, loadStoredChannelLiveStatuses, persistChannelLiveStatuses, type StoredChannelLiveStatus } from './channelUtils';
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
   backendContentForFilter,
@@ -115,7 +113,7 @@ import {
 } from './channelContentFilter';
 import { channelFilterFromSettings } from './applyPersistedChannelFilter';
 import { newWindowId } from './windowId';
-import { platformAccentColor, platformStyleKey, vodCheckboxStyle } from './platformColors';
+import { platformAccentColor, platformStyleKey } from './platformColors';
 import { clampTrimEndpoints, trimButtonDeltaForEndpoint, adjustTrimEndpointByDelta, zoomWindowFromView, fracToSec, zoomTrimViewAround, resolveTimestampSeek, TRIM_ZOOM_STEP, type TrimRangeOpts, type TrimViewWindow } from './trimUtils';
 import { setPreviewTime, resetPreviewTime, getPreviewTime } from './hooks/usePreviewTime';
 import PreviewTimelineBar from './components/PreviewTimelineBar';
@@ -123,11 +121,11 @@ import PreviewChatPanelTime from './components/PreviewChatPanelTime';
 import { panelMaxW, layoutMaxPanelHeight, layoutMaxPanelWidthAtSiblingMins, clampPanelSizeForLayout, clampAllLayoutPanels, clampPreviewPanelWidth, previewContainerHeight, previewPlayerColumnWidth, resizeLayoutGivingWidthTo, layoutRowEdgeInsets, layoutRowHasMultiplePanels as layoutHasMultiplePanels, applyPanelSize, startPanelResizeDrag, applyPanelWidth, startPanelWidthResize, defaultPanelLayout, loadPanelLayout, persistPanelLayout, clampLayoutNumber, sanitizeStoredPanelSize, effectiveLayoutFromPreferred, userOwnedWidthsFrom, healSqueezedPanelLayout, repairInconsistentPanelLayout, rowPanelHeightFromPreview, ownedPanelHeightSeed, type EffectivePanelLayout, PREVIEW_KEY_SKIP_SEC, PREVIEW_FS_CONTROLS_HIDE_MS, PREVIEW_DEFAULT_VOLUME, PREVIEW_PANEL_MIN_W, PREVIEW_PANEL_CHROME_H_EST, PREVIEW_VIDEO_ASPECT_DEFAULT, PANEL_MIN, EXPLORE_POPUP_Z, SEARCH_POPUP_Z, MAX_EXPLORE_POPUPS } from './layoutUtils';
 import ChannelListIndexBadge from './components/ChannelListIndexBadge';
 import ChannelParkedOutcomes from './components/ChannelParkedOutcomes';
-import ClipDurationAdjustButtons from './components/ClipDurationAdjustButtons';
 import NeedleGlancePopup, { type NeedleGlanceState } from './components/NeedleGlancePopup';
 import QueueTab from './components/QueueTab';
 import ChannelList, { type ChannelLiveStatus } from './panels/ChannelList';
 import SelectedChannelPanel from './panels/SelectedChannelPanel';
+import UrlTabPanel, { type TrimEndpoint, type TrimPointerDetail, type TrimPointerKind } from './panels/UrlTabPanel';
 import SettingsTab from './components/SettingsTab';
 import BotGateBanner from './components/BotGateBanner';
 import CookieInstallOffer from './components/CookieInstallOffer';
@@ -6753,19 +6751,6 @@ export default function App() {
     [previewArchiveVideoId, videoInfo?.title],
   );
 
-  const estBytes = estimateDownloadBytes(
-    videoInfo,
-    quality,
-    clipSec,
-    fullDur || clipSec,
-    downloadAsAudio && Boolean(activePlatform),
-  );
-
-  const sourceQualityLabel = useMemo(
-    () => sourceQualityOptionLabel(maxQualityLabelFromList(videoInfo?.qualities ?? [])),
-    [videoInfo?.qualities],
-  );
-
   // Live content on the start view, BEFORE the Channels tab is opened.
   //
   // Owner requirement: live streams must already be visible when the app comes
@@ -6968,9 +6953,6 @@ export default function App() {
   const extractBtnHoverClass = urlPanelAside && !previewOpen
     ? actionBtnHover(null)
     : actionBtnHover(urlActionPlatform);
-  const urlInputClass = urlFetched
-    ? 'w-full bg-zinc-950 border border-zinc-800 text-zinc-400 font-mono placeholder:text-zinc-600 pl-7 pr-7 py-1 focus:outline-none focus:border-zinc-500 transition-colors text-[10px] truncate'
-    : 'w-full bg-zinc-900 border-2 border-zinc-800 text-white font-mono placeholder:text-zinc-600 pl-10 pr-10 py-3 focus:outline-none focus:border-white transition-colors uppercase text-sm';
 
   const videoInfoThumbSrc = useMemo(() => {
     const fromInfo = resolveVideoThumbnail(videoInfo?.thumbnail, 48, 36);
@@ -6990,302 +6972,115 @@ export default function App() {
     setVideoInfoThumbFailed(false);
   }, [videoInfoThumbSrc]);
 
-  const urlTabContent = (
-    <div className="flex flex-col gap-2 min-h-0 h-full">
-      <div className="flex flex-col gap-1 shrink-0">
-        <div className="relative group">
-          <div className={`absolute inset-y-0 left-0 flex items-center pointer-events-none text-white/40 ${urlFetched ? 'pl-2' : 'pl-3'}`}>
-            <Link2 size={urlFetched ? 12 : 18} strokeWidth={urlFetched ? 2 : 3} />
-          </div>
-          <input
-            type="text"
-            value={url}
-            onChange={(e) => {
-              const v = e.target.value;
-              setUrl(v);
-              setPreviewChannelBadge(null);
-              const trimmed = v.trim();
-              // debounce warm calls so a paste/typing doesn't fire on every keystroke.
-              if (urlWarmTimerRef.current != null) {
-                window.clearTimeout(urlWarmTimerRef.current);
-                urlWarmTimerRef.current = null;
-              }
-              if (detectUrlPlatform(trimmed) === 'youtube' && !isClipUrl(trimmed) && trimmed.length >= 12) {
-                urlWarmTimerRef.current = window.setTimeout(() => {
-                  urlWarmTimerRef.current = null;
-                  warmYoutubePreview(trimmed);
-                  // also queue a full-VOD mux so first preview open is instant.
-                  warmYoutubePreviewFull(trimmed, 1500);
-                }, 300);
-              } else if (trimmed.length >= 12) {
-                // Twitch/Kick VOD: the click used to pay the whole serial
-                // GQL -> Usher chain (measured 2026-10-31: gql_ms=3203 on a
-                // pasted VOD at 98% CPU) because nothing warmed it - the row
-                // warm only fires for channel rows. Start it at the PASTE with
-                // no delay; the click then joins the same resolve (single
-                // flight on the server) instead of paying a second one.
-                warmTwitchVodPreview(trimmed, 0);
-              }
-            }}
-            placeholder={urlFetched ? t('VOD or clip link') : t('PASTE VOD OR CLIP LINK...')}
-            onKeyDown={(e) => e.key === 'Enter' && handleGetInfo(e.currentTarget.value)}
-            className={urlInputClass}
-          />
-          {url && (
-            <button type="button" onClick={() => setUrl('')}
-              className={`absolute inset-y-0 right-0 flex items-center text-zinc-500 hover:text-white ${urlFetched ? 'pr-2' : 'pr-3'}`}>
-              <X size={urlFetched ? 12 : 18} strokeWidth={urlFetched ? 2 : 3} />
-            </button>
-          )}
-        </div>
+  /** URL-box input: drop the stale preview badge and warm the resolve so the
+   *  click does not pay the whole serial extract. */
+  const handleUrlInputChange = useCallback((v: string) => {
+    setUrl(v);
+    setPreviewChannelBadge(null);
+    const trimmed = v.trim();
+    // debounce warm calls so a paste/typing doesn't fire on every keystroke.
+    if (urlWarmTimerRef.current != null) {
+      window.clearTimeout(urlWarmTimerRef.current);
+      urlWarmTimerRef.current = null;
+    }
+    if (detectUrlPlatform(trimmed) === 'youtube' && !isClipUrl(trimmed) && trimmed.length >= 12) {
+      urlWarmTimerRef.current = window.setTimeout(() => {
+        urlWarmTimerRef.current = null;
+        warmYoutubePreview(trimmed);
+        // also queue a full-VOD mux so first preview open is instant.
+        warmYoutubePreviewFull(trimmed, 1500);
+      }, 300);
+    } else if (trimmed.length >= 12) {
+      // Twitch/Kick VOD: the click used to pay the whole serial
+      // GQL -> Usher chain (measured 2026-10-31: gql_ms=3203 on a
+      // pasted VOD at 98% CPU) because nothing warmed it - the row
+      // warm only fires for channel rows. Start it at the PASTE with
+      // no delay; the click then joins the same resolve (single
+      // flight on the server) instead of paying a second one.
+      warmTwitchVodPreview(trimmed, 0);
+    }
+  }, []);
 
-        {!videoInfo && (
-          <button
-            onClick={() => handleGetInfo()}
-            disabled={!url || loading}
-            className={`w-full bg-zinc-800 text-white font-black uppercase py-3 flex items-center justify-center gap-2 transition-all duration-300 disabled:opacity-50 disabled:cursor-default border-2 border-zinc-700 ${extractBtnHoverClass}`}
-          >
-            {loading ? (
-              <><Loader2 size={16} className="animate-spin" /> {t('Loading...')}</>
-            ) : (
-              <><Info size={16} strokeWidth={3} /> {t('Extract Info')}</>
-            )}
-          </button>
-        )}
-        {/* §86: a cold Twitch VOD extract is 3 349-5 625 ms on this box
-            (measured 2026-10-30) and the metadata panel - with its WATCH
-            PREVIEW button - does not exist until it lands. A preview needs
-            neither the duration nor the trim bounds, so past the same deadline
-            the card offers one on its own, in the same place the extract
-            button sits. */}
-        {!videoInfo && urlInfoDeadlinePassed && url.trim() !== '' && (
-          <button
-            onClick={() => void openPreview()}
-            disabled={previewVideoLoading}
-            className={`w-full bg-zinc-800 text-white font-black uppercase py-3 flex items-center justify-center gap-2 transition-all duration-300 disabled:opacity-50 disabled:cursor-default border-2 border-zinc-700 ${extractBtnHoverClass}`}
-          >
-            {previewVideoLoading ? (
-              <Loader2 size={16} className="animate-spin" />
-            ) : (
-              <Play size={16} strokeWidth={3} fill="currentColor" />
-            )}
-            {previewOpen ? t('Close preview') : t('Watch preview')}
-          </button>
-        )}
+  /** Quality pick: the touched marker parks the auto-chosen ladder value. */
+  const handleUrlQualityChange = useCallback((next: string) => {
+    setQuality(next);
+    qualityUserTouchedUrlRef.current = url.trim();
+  }, [url]);
 
-        {videoInfo && loading && (
-          <div className="flex items-center justify-center gap-2 py-1 text-[10px] font-mono text-zinc-500">
-            <Loader2 size={12} className="animate-spin" />
-            {t('Updating…')}
-          </div>
-        )}
-      </div>
+  /** Trim-slider drag protocol shared by the URL tab's two range inputs:
+   *  `down` arms the pin refs, `move` tracks the cursor, `input` commits the
+   *  slider value and `up` finishes. Pointer capture stays with the element. */
+  const handleUrlTrimPointer = useCallback((
+    kind: TrimPointerKind,
+    which: TrimEndpoint,
+    detail: TrimPointerDetail,
+  ) => {
+    if (kind === 'down') {
+      markUrlTrimEndpoint(which);
+      trimDragActiveRef.current = true;
+      urlTrimDragPinRef.current = {
+        which,
+        fixedStart: trimStartSecRef.current,
+        fixedEnd: trimEndSecRef.current,
+      };
+      trimDragOriginRef.current = (which === 'in' ? trimStartSecRef : trimEndSecRef).current;
+      if (detail.client) urlTrimPointerRef.current = { ...detail.client };
+      if (previewFsHideTimerRef.current) window.clearTimeout(previewFsHideTimerRef.current);
+      setPreviewFsControlsVisible(true);
+      return;
+    }
+    if (kind === 'move') {
+      if (detail.client) urlTrimPointerRef.current = { ...detail.client };
+      return;
+    }
+    if (kind === 'input') {
+      handleUrlTrimSlider(which, detail.value ?? 0, urlTrimPointerRef.current);
+      return;
+    }
+    finishUrlTrimDrag();
+  }, [markUrlTrimEndpoint, handleUrlTrimSlider, finishUrlTrimDrag]);
 
-      {videoInfo && (
-        <div className="flex flex-col gap-2 shrink-0">
-          <div className="border border-zinc-800 p-2 flex gap-2 bg-zinc-900/80 relative overflow-hidden shrink-0">
-            <div className={`absolute top-0 right-0 w-10 h-10 opacity-15 blur-xl ${
-              videoInfo.platform?.toLowerCase() === 'kick'
-                ? 'bg-[#53fc18]'
-                : videoInfo.platform?.toLowerCase() === 'youtube'
-                  ? 'bg-[#F03030]'
-                  : 'bg-[#9146FF]'
-            }`} />
-            <div className="w-12 h-9 bg-zinc-800 border border-zinc-700 flex items-center justify-center shrink-0 overflow-hidden">
-              {videoInfoThumbSrc && !videoInfoThumbFailed ? (
-                <img
-                  src={videoInfoThumbSrc}
-                  alt=""
-                  className="w-full h-full object-cover"
-                  onError={() => setVideoInfoThumbFailed(true)}
-                />
-              ) : (
-                <Play size={12} className="text-zinc-500" />
-              )}
-            </div>
-            <div className="flex flex-col justify-center overflow-hidden w-full min-w-0 gap-0.5">
-              <h3 className="font-bold truncate uppercase text-[10px] leading-tight">
-                {videoInfo.title || t('Untitled')}
-              </h3>
-              <p className="text-[9px] text-zinc-500 font-mono truncate">
-                {videoInfo.uploader || t('Unknown')}
-                {videoInfo.created_at ? ` · ${fmtDateAndAgo(videoInfo.created_at)}` : ''}
-              </p>
-              <div className="flex justify-between items-center gap-1 text-[9px] font-mono text-zinc-500">
-                <span className="flex items-center gap-1 truncate">
-                  <Clock size={9} /> {videoInfo.duration_string || fmtDuration(videoInfo.duration || 0)}
-                  {videoInfo.views != null && Number(videoInfo.views) > 0 ? (
-                    <span className="flex items-center gap-0.5 text-zinc-400">
-                      <Eye size={9} /> {fmtViews(Number(videoInfo.views))}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="flex items-center gap-0.5 shrink-0 text-zinc-300">
-                  <Database size={9} className={
-                    videoInfo.platform?.toLowerCase() === 'kick'
-                      ? 'text-[#53fc18]'
-                      : videoInfo.platform?.toLowerCase() === 'youtube'
-                        ? 'text-[#F03030]'
-                        : 'text-[#9146FF]'
-                  } /> {formatBytes(estBytes)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {pendingAddChannel && (
-            <ChannelLinkCard
-              draft={pendingAddChannel}
-              onChange={setPendingAddChannel}
-              onConfirm={() => void commitChannelLink()}
-              onCancel={() => setPendingAddChannel(null)}
-              duplicateMessage={channelLinkDuplicate}
-              className="shrink-0"
-            />
-          )}
-
-          <div className="grid grid-cols-2 gap-2 shrink-0">
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[8px] font-mono uppercase tracking-wider text-zinc-600">{t('Quality')}</span>
-                <select value={quality} onChange={(e) => {
-                  setQuality(e.target.value);
-                  qualityUserTouchedUrlRef.current = url.trim();
-                }}
-                className="w-full bg-zinc-950 border border-zinc-800 text-white font-mono py-1 px-1.5 focus:outline-none focus:border-white text-[10px] cursor-pointer">
-                {/* Always offer quality tiers so users can pick higher resolutions.
-                    Backend fetches the requested height on demand (yt-dlp format filter).
-                    When the API returned specific tiers we list those; otherwise the
-                    standard ladder is shown as a fallback. */}
-                <option value="source">{sourceQualityLabel}</option>
-                {['1080p', '720p', '480p', '360p'].map((q) => {
-                  const lower = q.toLowerCase();
-                  const haveIt = (videoInfo.qualities || []).some((x) => x.toLowerCase() === lower);
-                  if (haveIt) return null; // already listed below from API
-                  return <option key={q} value={lower}>{q}</option>;
-                })}
-                {(videoInfo.qualities || []).map((q) => (
-                  <option key={q} value={q.toLowerCase()}>{q}</option>
-                ))}
-              </select>
-            </div>
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[8px] font-mono uppercase tracking-wider text-zinc-600">{t('Est. size')}</span>
-              <div className="w-full bg-zinc-950 border border-zinc-800 text-white font-mono py-1 px-1.5 text-[10px] flex items-center justify-center">
-                {formatBytes(estBytes)}
-              </div>
-            </div>
-          </div>
-
-          {!currentIsClip && activePlatform && (
-            <label className="flex items-center gap-2 text-[10px] font-mono text-zinc-400 shrink-0 cursor-pointer hover:text-zinc-200">
-              <input
-                type="checkbox"
-                checked={downloadAsAudio}
-                onChange={(e) => setDownloadAsAudio(e.target.checked)}
-                className="shrink-0"
-                style={vodCheckboxStyle(platformAccentColor(activePlatform))}
-              />
-              {t('Audio only (MP3)')}
-            </label>
-          )}
-
-          <div className="flex flex-col gap-2.5 shrink-0 py-0.5">
-            <div className="flex justify-between items-center gap-2">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 shrink-0">{t('Trim')}</span>
-              <ClipDurationAdjustButtons
-                onAdjust={adjustUrlClipDuration}
-                activeEndpoint={lastUrlTrimEndpoint}
-                disabled={vodDurationSec <= 0 || trimEndSec <= trimStartSec}
-              />
-              <span className="text-xs font-mono text-zinc-400 shrink-0">{formatHmsFull(trimEndSec - trimStartSec)}</span>
-            </div>
-            <div className="flex justify-between text-xs font-mono text-white px-0.5">
-              <EditableHmsTime
-                valueSec={trimStartSec}
-                minSec={0}
-                maxSec={Math.max(0, Math.min(urlTrimStartMax, vodDurationSec - 1))}
-                onChange={(sec) => handleUrlTrimSlider('in', sec)}
-              />
-              <EditableHmsTime
-                valueSec={trimEndSec}
-                minSec={urlTrimEndMin}
-                maxSec={vodDurationSec}
-                onChange={(sec) => handleUrlTrimSlider('out', sec)}
-                className="text-zinc-500"
-              />
-            </div>
-            <input type="range" min={0} max={vodDurationSec} step={1} value={trimStartSec}
-              onPointerDown={(e) => {
-                markUrlTrimEndpoint('in');
-                e.currentTarget.setPointerCapture(e.pointerId);
-                trimDragActiveRef.current = true;
-                urlTrimDragPinRef.current = {
-                  which: 'in',
-                  fixedStart: trimStartSecRef.current,
-                  fixedEnd: trimEndSecRef.current,
-                };
-                trimDragOriginRef.current = trimStartSecRef.current;
-                urlTrimPointerRef.current = { x: e.clientX, y: e.clientY };
-                if (previewFsHideTimerRef.current) window.clearTimeout(previewFsHideTimerRef.current);
-                setPreviewFsControlsVisible(true);
-              }}
-              onPointerMove={(e) => {
-                urlTrimPointerRef.current = { x: e.clientX, y: e.clientY };
-              }}
-              onInput={(e) => {
-                handleUrlTrimSlider(
-                  'in',
-                  Number((e.target as HTMLInputElement).value),
-                  urlTrimPointerRef.current,
-                );
-              }}
-              onPointerUp={(e) => {
-                try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-                finishUrlTrimDrag();
-              }}
-              onPointerCancel={(e) => {
-                try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-                finishUrlTrimDrag();
-              }}
-              className="url-trim-range w-full accent-zinc-400" />
-            <input type="range" min={0} max={vodDurationSec} step={1} value={trimEndSec}
-              onPointerDown={(e) => {
-                markUrlTrimEndpoint('out');
-                e.currentTarget.setPointerCapture(e.pointerId);
-                trimDragActiveRef.current = true;
-                urlTrimDragPinRef.current = {
-                  which: 'out',
-                  fixedStart: trimStartSecRef.current,
-                  fixedEnd: trimEndSecRef.current,
-                };
-                trimDragOriginRef.current = trimEndSecRef.current;
-                urlTrimPointerRef.current = { x: e.clientX, y: e.clientY };
-                if (previewFsHideTimerRef.current) window.clearTimeout(previewFsHideTimerRef.current);
-                setPreviewFsControlsVisible(true);
-              }}
-              onPointerMove={(e) => {
-                urlTrimPointerRef.current = { x: e.clientX, y: e.clientY };
-              }}
-              onInput={(e) => {
-                handleUrlTrimSlider(
-                  'out',
-                  Number((e.target as HTMLInputElement).value),
-                  urlTrimPointerRef.current,
-                );
-              }}
-              onPointerUp={(e) => {
-                try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-                finishUrlTrimDrag();
-              }}
-              onPointerCancel={(e) => {
-                try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-                finishUrlTrimDrag();
-              }}
-              className="url-trim-range w-full accent-zinc-400" />
-          </div>
-        </div>
-      )}
-    </div>
+  // Rendered twice: the URL tab in the main card and the URL aside panel.
+  const urlTabPanel = (
+    <UrlTabPanel
+      url={url}
+      urlFetched={urlFetched}
+      extractBtnHoverClass={extractBtnHoverClass}
+      loading={loading}
+      urlInfoDeadlinePassed={urlInfoDeadlinePassed}
+      previewOpen={previewOpen}
+      previewVideoLoading={previewVideoLoading}
+      videoInfo={videoInfo}
+      videoInfoThumbSrc={videoInfoThumbFailed ? null : videoInfoThumbSrc}
+      quality={quality}
+      downloadAsAudio={downloadAsAudio}
+      currentIsClip={currentIsClip}
+      activePlatform={activePlatform}
+      clipSec={clipSec}
+      fullDur={fullDur}
+      pendingAddChannel={pendingAddChannel}
+      channelLinkDuplicate={channelLinkDuplicate}
+      trimStartSec={trimStartSec}
+      trimEndSec={trimEndSec}
+      vodDurationSec={vodDurationSec}
+      urlTrimStartMax={urlTrimStartMax}
+      urlTrimEndMin={urlTrimEndMin}
+      lastUrlTrimEndpoint={lastUrlTrimEndpoint}
+      onUrlChange={handleUrlInputChange}
+      onClearUrl={() => setUrl('')}
+      onExtract={handleGetInfo}
+      onOpenPreview={() => void openPreview()}
+      onThumbError={() => setVideoInfoThumbFailed(true)}
+      onQualityChange={handleUrlQualityChange}
+      onDownloadAsAudioChange={setDownloadAsAudio}
+      onPendingAddChannelChange={setPendingAddChannel}
+      onConfirmChannelLink={() => void commitChannelLink()}
+      onCancelChannelLink={() => setPendingAddChannel(null)}
+      onAdjustClipDuration={adjustUrlClipDuration}
+      onTrimStartChange={(sec) => handleUrlTrimSlider('in', sec)}
+      onTrimEndChange={(sec) => handleUrlTrimSlider('out', sec)}
+      onTrimPointer={handleUrlTrimPointer}
+    />
   );
 
   const urlAsideActionBar = videoInfo ? (
@@ -8008,7 +7803,7 @@ export default function App() {
             </div>
           )}
           <div className="flex-[2] min-h-0 overflow-hidden flex flex-col">
-            {urlTabContent}
+            {urlTabPanel}
           </div>
           {urlAsideActionBar}
           {/* urlAside uses overflow-clip + overflow-clip-margin so the
@@ -8129,7 +7924,7 @@ export default function App() {
         {/* ════════════════════════════ URL TAB ════════════════════════════ */}
         {showUrlInMainCard && (
           <>
-            {urlTabContent}
+            {urlTabPanel}
             {urlAsideActionBar}
           </>
         )}

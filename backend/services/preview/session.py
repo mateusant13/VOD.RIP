@@ -1920,6 +1920,65 @@ class PreviewManager:
             session.resource_map[REPLAY_PLAYLIST_RESOURCE] = f"{REPLAY_HLS_MARKER}playlist"
             return True
 
+# Cap on the per-session learned host set. A healthy session learns a handful of
+# names: the entry (and variant) hosts, then one per distinct CDN host its own
+# playlists name — a master plus a media playlist name a few, not a few hundred.
+# 256 is ~2 orders of magnitude above that and still bounds the only unbounded
+# growth this set has: a playlist that rotates its segment host per line. Each
+# entry is a short hostname, so the worst case is a few tens of KB per session.
+_MAX_LEARNED_HOSTS = 256
+
+
+class _LearnedHosts(set):
+    """Session host allowlist: insertion-ordered, hard-capped at 256.
+
+    Every host in here was learned by THIS session (entry/variant URLs, playlist
+    bodies, auth-URL refreshes) — see the ``session.allowed_hosts`` call sites.
+    The cap evicts the OLDEST insertion: the newest host is the one the player
+    is about to request, the oldest is the one least likely to still be in
+    flight. ``clear``/``discard``/``remove``/``pop`` keep the order map in sync;
+    the bulk operators this file never uses (``|=`` and friends) would desync it
+    and fail CLOSED (host present in the set but untracked is still allowed;
+    tracked but evicted is refused).
+    """
+
+    def __init__(self, hosts=()) -> None:
+        super().__init__()
+        self._order: dict = {}
+        self.update(hosts)
+
+    def add(self, host: str) -> None:
+        if host in self._order:
+            return
+        self._order[host] = None
+        super().add(host)
+        while len(self._order) > _MAX_LEARNED_HOSTS:
+            oldest = next(iter(self._order))
+            del self._order[oldest]
+            super().discard(oldest)
+
+    def update(self, hosts=()) -> None:  # type: ignore[override]
+        for host in hosts:
+            self.add(host)
+
+    def clear(self) -> None:
+        super().clear()
+        self._order.clear()
+
+    def discard(self, host: str) -> None:
+        super().discard(host)
+        self._order.pop(host, None)
+
+    def remove(self, host: str) -> None:
+        super().remove(host)
+        self._order.pop(host, None)
+
+    def pop(self):  # type: ignore[override]
+        host = super().pop()
+        self._order.pop(host, None)
+        return host
+
+
 @dataclass
 class PreviewSession:
     session_id: str
@@ -1928,7 +1987,7 @@ class PreviewSession:
     entry_url: str
     platform: str
     http_headers: Dict[str, str] = field(default_factory=dict)
-    allowed_hosts: Set[str] = field(default_factory=set)
+    allowed_hosts: Set[str] = field(default_factory=_LearnedHosts)
     resource_map: Dict[str, str] = field(default_factory=dict)
     rewritten_playlists: Dict[str, Tuple[bytes, float]] = field(default_factory=dict)
     custom_master: Optional[str] = None
@@ -2011,6 +2070,14 @@ class PreviewSession:
     resolve_exc: Optional[BaseException] = field(
         default=None, repr=False, compare=False
     )
+
+    def __setattr__(self, name: str, value) -> None:
+        # Three call sites REPLACE the allowlist with a plain set built from
+        # _hosts_for_url / a snapshot (`session.allowed_hosts = ...`); without
+        # this the bound would be lost on every re-master and on restore.
+        if name == "allowed_hosts" and not isinstance(value, _LearnedHosts):
+            value = _LearnedHosts(value or ())
+        object.__setattr__(self, name, value)
 
     def touch(self) -> None:
         self.last_access = time.time()
@@ -2532,13 +2599,29 @@ def _hosts_for_url(url: str) -> Set[str]:
 def is_host_allowed(host: str, session: Optional[PreviewSession] = None) -> bool:
     """Check if host is allowed for upstream proxying.
 
-    Tier 1: session-scoped whitelist (hosts discovered in playlists).
-    Tier 2: fallback suffix allowlist (for cold fetches / no-session use).
+    Tier 1: session-scoped whitelist — the hosts THIS session learned from its
+    own entry/variant URLs, playlist bodies and auth refreshes.
+    Tier 2: the CDN suffix allowlist, applied ONLY when the session has not
+    learned anything yet, or when there is no session at all (the cold path the
+    server itself opens from a user-supplied URL, SSRF-guarded separately by
+    ``preview._state._validate_proxy_url``).
+
+    Tier 2 used to apply to every session, which made it a blanket permission:
+    ANY host under ``*.cloudfront.net`` / ``*.akamaized.net`` / ... was proxyable
+    for the whole life of the session, whatever the session's own playlists
+    named (report §29). Once a session has learned its hosts, membership in that
+    set is the only way in — and it is populated before the first segment
+    request: the entry URL's host at construction, every playlist/segment host
+    in ``playlist._rewrite_playlist_line`` in the same pass that mints the
+    resource id the player will request.
     """
     if not host:
         return False
-    if session is not None and host in session.allowed_hosts:
-        return True
+    if session is not None:
+        if host in session.allowed_hosts:
+            return True
+        if session.allowed_hosts:
+            return False
     return any(
         host == suffix or host.endswith(f".{suffix}")
         for suffix in _ALLOWED_HOST_SUFFIXES

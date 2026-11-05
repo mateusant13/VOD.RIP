@@ -2,7 +2,7 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 164,
+  "section": 165,
   "commit": "ee9570bc",
   "verdict": "\u00a7144. The recreate that cost 3.4 s of empty buffer was triggered by hls.js's own recoverable errors: a temporary diagnostic on the ERROR handler showed every event reaching the retry switch carried fatal=false (networkError/aborted on level switch or live re-sync, mediaError/bufferStalledError), so the popup walked startLoad -> startLoad -> recreateSessionInvisible over housekeeping. `if (data?.fatal === false) return;` before the switch. Soak 32 s live tile: STALL3S (rs=2, buf=[]) 1 per run in 4 of 4 before, 0 in 3 runs after; popup suite 82/82 with the new test RED under the guard removed ('expected 2 to be 1'). Standing gate exit 0 under 83% CPU: startup 1707, live#1 842, live#1:hold PLAYED THROUGH, live#2 864, hover 958, vod 2684. Goal checks re-run: bend gate green, ledger green, preview_selection_law 5 passed, previewRetryLaw 12 passed.",
   "claimed_at": "2026-11-01T15:20:00+00:00",
@@ -91,7 +91,10 @@
     "tests_after_\u00a7137_138": "725 passed / 1 skipped (-k 'preview or live or hls or playlist or segment or keeper or watchdog')",
     "frontend_full_after_164": "1371/1371 (93 files, 60.8 s)",
     "backend_preview_164": "81 passed / 1 deselected (13 files)",
-    "falsifier_after_164": "5/5 arms valid, startup 142 ms, live#1 854 ms, hover 334 ms, vod 1735 ms; governor window still crit (diagnostic), so reported not certified"
+    "falsifier_after_164": "5/5 arms valid, startup 142 ms, live#1 854 ms, hover 334 ms, vod 1735 ms; governor window still crit (diagnostic), so reported not certified",
+    "frontend_after_165": "1371/1371 (93 files)",
+    "backend_after_165": "42 passed allowlist batch (incl. new 5-arm file), 61 passed lifespan batch",
+    "falsifier_after_165_new_api_7897": "rc=0 fresh API: startup 218, live#1 1230, hold PLAYED THROUGH, hover 280, vod 1311; governor warn peak_gap 363ms; host gate GREEN"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
@@ -261,7 +264,7 @@
       }
     ]
   },
-  "updated": "2026-11-05T07:31Z",
+  "updated": "2026-11-05T07:55Z",
   "bend": {
     "laws": 14,
     "controls": 2,
@@ -299,7 +302,8 @@
     "\u00a7150 POT ping memoised (3 s boot tax)",
     "dead _media_playlist_is_ll deleted",
     "\u00a7163 zero silent swallows in production + App.tsx pane extraction",
-    "\u00a7164 session.py 8898->8403 (playlist.py, window_hls.py) + App.tsx 8933->8515 (useDownloadQueue, ChannelList.tsx); cache-budget guard wired"
+    "\u00a7164 session.py 8898->8403 (playlist.py, window_hls.py) + App.tsx 8933->8515 (useDownloadQueue, ChannelList.tsx); cache-budget guard wired",
+    "\u00a7165 host allowlist strict (tier2 only while unlearned) + lifespan dispose of 9 singletons + App.tsx 8515->8310 (UrlTabPanel)"
   ],
   "warm_cache_live_state": "2026-11-05: H:\\VOD.RIP-data\\kd_preview has 4 entries, full_mux_cache ABSENT, prog_head empty, sessions.json empty - zero warm cache on the box",
   "notes": {
