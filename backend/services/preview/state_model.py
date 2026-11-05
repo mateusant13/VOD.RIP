@@ -197,6 +197,13 @@ class PreviewSession:
     # that refreshes every few seconds logs the tripwire once, not once per body.
     resource_map_ceiling_warned: bool = False
     rewritten_playlists: Dict[str, Tuple[bytes, float]] = field(default_factory=dict)
+    # RAW upstream bodies beside the rewritten ones, same URL key, stamped at
+    # fetch time. The warm-time readers (`_resolve_preview_entry`,
+    # `_apply_growing_vod_duration`, `_prewarm_session`) parse the UPSTREAM
+    # variant/segment list, which the rewritten body no longer carries — this is
+    # what lets the second reader inside the TTL read instead of re-fetching.
+    # Bounded by session._MAX_RAW_PLAYLIST_*; dies with the session.
+    raw_playlists: Dict[str, Tuple[bytes, float]] = field(default_factory=dict)
     custom_master: Optional[str] = None
     kind: str = "hls"
     # when set, the proxy serves this local MP4 directly instead of

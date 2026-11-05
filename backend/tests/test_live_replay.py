@@ -253,8 +253,16 @@ def test_live_session_archive_fields() -> None:
 
         assert sess.playlist_ttl_sec == LIVE_MEDIA_PLAYLIST_TTL_SEC
         # create_live_session returns immediately with the master URL; bg prewarm
-        # resolves the media variant off the POST critical path.
-        assert sess.entry_url == "http://cdn.example.com/master.m3u8"
+        # resolves the media variant off the POST critical path. What the POST
+        # itself sets is the master — `entry_url` is written by the bg thread, so
+        # asserting it here only ever tested whether the bg path was slow enough
+        # to lose a race (it no longer is: the master is fetched once, by the
+        # resolve, instead of twice).
+        assert sess.master_url == "http://cdn.example.com/master.m3u8"
+        assert sess.entry_url in (
+            "http://cdn.example.com/master.m3u8",
+            "http://cdn.example.com/media.m3u8",
+        )
         deadline = time.monotonic() + 2.0
         while (
             sess.entry_url == "http://cdn.example.com/master.m3u8"

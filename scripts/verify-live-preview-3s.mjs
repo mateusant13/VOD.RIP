@@ -1911,14 +1911,68 @@ console.log(`ui at measurement: ${uiIdentity()}`);
 // hit an arm scroll out of the window before the summary reads it, and then the run
 // reads green while the arm it broke is still the number on the page. Sampling at
 // the start as well brackets the window from both sides.
-console.log(`governor at start: ${governorSnapshot()} (diagnostic, not a gate)`);
+const governorStart = governorSnapshot();
+const governorAtMeasurement = governorSnapshot();
+console.log(`governor at start: ${governorStart} (diagnostic, not a gate)`);
 // The MACHINE's own verdict, from the 24/7 governor (I:\!watcher). Diagnostic
 // only, like the host line above: it never changes the exit code. It exists
 // because 2026-11-05 measured the same commit's live#1 at 594 ms and 5 684 ms
 // on one box, and the governor's own /status carried the reason -
 // `stall.window crit, measured 224, total_ms 162 535, peak_gap_ms 10 035` - a
 // ten-second scheduler gap the gate cannot see from inside a browser.
-console.log(`governor at measurement: ${governorSnapshot()} (diagnostic, not a gate)`);
+console.log(`governor at measurement: ${governorAtMeasurement} (diagnostic, not a gate)`);
+
+/* MEASUREMENT CLASS - the line that says whether this run is allowed to certify.
+ *
+ * `perf-analysis` (skill) makes the rule explicit: a latency claim measured inside a
+ * window where the machine stopped is a claim about the MACHINE. Two instruments
+ * answer that question here, and BOTH count:
+ *
+ *   1. the page's own renderer clock (`renderer_stall`): a freeze that overlaps an
+ *      arm by construction, but blind to anything the browser never asked for;
+ *   2. the 24/7 governor (`I:\!watcher`) sampled at start and at measurement: it
+ *      reports the MACHINE's window, including gaps a renderer never sees.
+ *
+ * Measured 2026-11-05, which is why both are needed: `live#1` read 5 666 ms with a
+ * 172 ms renderer stall (under any in-page threshold) while the governor carried
+ * `stall.window=crit/9 ... peak_gap=740 268 ms` and `stutter.machine=crit`. Judging
+ * by the renderer alone called that a FIRM-FAIL against the product - the one claim
+ * the skill forbids. A `=crit` anywhere in either snapshot is class-invalid.
+ *
+ * The class never changes the exit code - a red arm is already exit 1 - it only
+ * decides what the run is allowed to be CALLED:
+ *   certified                 green, no stall evidence from either instrument
+ *   passed-in-stalled-window   green, but the machine stopped inside an arm: the
+ *                              budget held anyway, product latency here is unproven
+ *   CLASS-INVALID             red, and a stall explains it: attribute before fixing
+ *   FIRM-FAIL                 red, and no instrument saw the machine stop
+ */
+const STALL_CLASS_MS = 250;
+const governorCrit = /=crit\b/.test(`${governorStart} ${governorAtMeasurement}`);
+const pageStalled = worstStall !== null && worstStall >= STALL_CLASS_MS;
+const stalledWindow = governorCrit || pageStalled;
+const stallWhy = governorCrit
+  ? `the governor reports a crit window (${governorStart})`
+  : `a ${worstStall} ms renderer stall overlaps an arm`;
+const overBudget = failed.length > 0;
+// A run that measured nothing has no class. Measured 2026-11-05: an arm whose app
+// was down printed `passed-in-stalled-window (...) the budget held` - a claim about a
+// budget that was never exercised. The stall context still prints above; the verdict
+// does not.
+const measuredArms = attempted.filter((r) => r.unobservable !== true && r.value !== null).length;
+console.log(
+  `measurement class: ${
+    measuredArms === 0
+      ? 'NO-MEASUREMENT (no arm produced a number: the stall lines above are context, not a verdict)'
+      : !stalledWindow
+        ? overBudget
+          ? `FIRM-FAIL (no stall evidence from the page or the governor: the arms blame the product)`
+          : 'certified'
+        : overBudget
+          ? `CLASS-INVALID (${stallWhy}: attribute before fixing)`
+          : `passed-in-stalled-window (${stallWhy}; the budget held, product latency at this load unproven)`
+  }`,
+);
 
 // Could-not-observe exits 2, not 1. Measured 2026-10-26: two runs died as a raw
 // `page.goto: Timeout 60000ms exceeded` trace while the UI was refusing every

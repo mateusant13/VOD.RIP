@@ -47,7 +47,7 @@ def _stub_youtube_entry(monkeypatch):
         session_mod, "_await_youtube_warm_catchup", lambda *a, **k: None
     )
     monkeypatch.setattr(
-        session_mod, "_finalize_youtube_session", lambda s, _c: s
+        session_mod, "_finalize_youtube_session", lambda s, _c, **_kw: s
     )
     monkeypatch.setattr(warm_mod, "_await_pot_readiness_once", lambda *a, **k: None)
 

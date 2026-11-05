@@ -970,6 +970,7 @@ class PreviewManager:
         crop_end: float = 0.0,
         prefer_height: int = 360,
         origin: str = "user",
+        defer_warm: bool = False,
     ) -> PreviewSession:
         self._cleanup_stale_sessions()
         # _resolve_and_cache_youtube_snapshot stores at key (vid, int(height or 0)).
@@ -1046,7 +1047,9 @@ class PreviewManager:
                     "preview session reused from snapshot sid=%s vid=%s h=%d",
                     session.session_id[:8], vid[:11], prefer_height,
                 )
-                return _finalize_youtube_session(session, crop_start)
+                return _finalize_youtube_session(
+                    session, crop_start, defer_warm=defer_warm
+                )
             # the initial warm wait may have timed out while the
             # extract was still running. Give it a second chance before paying
             # the full ~5s resolve cost — a running warm is ~any-ms from done.
@@ -1081,7 +1084,9 @@ class PreviewManager:
                         "preview session reused from warm catchup sid=%s vid=%s h=%d",
                         session.session_id[:8], vid[:11], prefer_height,
                     )
-                    return _finalize_youtube_session(session, crop_start)
+                    return _finalize_youtube_session(
+                        session, crop_start, defer_warm=defer_warm
+                    )
             # neither snapshot nor catchup hit — resolve and cache now
             # through the same helper warm uses, so the NEXT click is fast AND
             # the key shape matches what create_session will look up.
@@ -1134,7 +1139,9 @@ class PreviewManager:
                     "preview session from inline resolve+cache sid=%s vid=%s h=%d",
                     session.session_id[:8], resolved[0][:11], prefer_height,
                 )
-                return _finalize_youtube_session(session, crop_start)
+                return _finalize_youtube_session(
+                    session, crop_start, defer_warm=defer_warm
+                )
         # Gap 1: no in-request retry. A soft-negative (bot-gate) failure used
         # to sleep 5-15s and re-grind the whole chain inside the click — the
         # dominant cost behind 45s 504s. The first failure now raises and the
@@ -1246,7 +1253,9 @@ class PreviewManager:
             self._enforce_session_lru_locked()
 
         self._persist_sessions()
-        return _finalize_youtube_session(session, crop_start)
+        return _finalize_youtube_session(
+            session, crop_start, defer_warm=defer_warm
+        )
 
     # live HLS (Kick/Twitch/YouTube live) — bypass InnerTube/yt-dlp.
     # The frontend already has the master.m3u8 + headers (live_capture service),
@@ -1425,23 +1434,35 @@ class PreviewManager:
             self._enforce_session_lru_locked()
         # warm the master playlist through the proxy so the first
         # browser <video src> request gets an instant 200 instead of cold fetch.
-        # The master fetch (proxy_playlist) and the media-entry resolution
-        # (_resolve_preview_entry) are INDEPENDENT CDN fetches of the same
-        # upstream — run them concurrently so the POST's serial fetch chain
-        # (master -> entry -> LL probe) collapses to max() instead of sum().
+        #
+        # ONE upstream GET, not two. These two calls used to run concurrently
+        # against the SAME URL, so a single live click fetched the master twice
+        # — measured 2026-11-05 (PS08 probe, real Twitch live master):
+        # `+16 ms proxy  usher.ttvnw.net/api/channel/hls/stableronaldo.m3u8` and
+        # `+16 ms direct usher.ttvnw.net/api/channel/hls/stableronaldo.m3u8`.
+        # The resolve parses that body and seeds the rewritten cache itself
+        # (`_playlist_cache[url] = _rewrite_playlist(...)`), so the proxy warm
+        # that follows it is a cache HIT: same bytes for the player (the same
+        # rewrite function, from the body that was fetched), one GET instead of
+        # two. Serialising costs nothing here because the two calls were never
+        # independent work — they were one fetch counted twice.
         def _resolve_and_warm_master(pool, upstream_url: str) -> str:
-            mf = pool.submit(proxy_playlist, session_id, upstream_url)
+            from services.preview.hls import _playlist_cached
+
             try:
                 return _resolve_preview_entry(session, upstream_url)
             finally:
-                # CEILING, not a wall clock. This used to be a bare
-                # `mf.result()`: an unbounded wait inside a `finally`, on a
-                # pool task that is an upstream CDN fetch. The fetch is still
-                # allowed to finish and fill the playlist cache - we only stop
-                # waiting on it, and the silence is named with its stage.
-                _bounded_future(
-                    mf, "proxy_playlist", _PREVIEW_RESOLVE_FIRST_OUTPUT_SEC, session
-                )
+                # Nothing seeded (the variant-table short-circuit, a custom
+                # master, or a resolve that failed): warm the proxy copy as
+                # before. CEILING, not a wall clock — an unbounded `mf.result()`
+                # inside a `finally` sat on an upstream CDN fetch. The fetch is
+                # still allowed to finish and fill the playlist cache - we only
+                # stop waiting on it, and the silence is named with its stage.
+                if _playlist_cached(session, upstream_url) is None:
+                    mf = pool.submit(proxy_playlist, session_id, upstream_url)
+                    _bounded_future(
+                        mf, "proxy_playlist", _PREVIEW_RESOLVE_FIRST_OUTPUT_SEC, session
+                    )
 
         # Prewarm off the POST critical path - return session_id immediately so
         # the popup can attach hls.js while the master/variant resolve runs.
@@ -1984,6 +2005,69 @@ def _cache_playlist(
         cache[url] = (body, now)
         _playlist_cache_evict_locked(session)
     return True
+
+
+# The rewritten cache above cannot answer the WARM's own questions: its bodies
+# carry local `/api/preview/hls/<sid>/resource?id=…` URIs, while every warm path
+# here parses the UPSTREAM variant/segment list (`session.master_text`, EXTINF
+# sums, `urljoin` of segment URIs). That is why those readers used to call
+# `_http_get_bytes` directly, around the cache — and paid for the same playlist
+# twice inside one warm. Measured 2026-11-05 (Twitch VOD 2918807240, one click):
+# `_apply_growing_vod_duration` fetched `720p60/index-dvr.m3u8` at create
+# (+609 ms) and the warm's climb leg fetched that exact URL again at +5 953 ms;
+# `_resolve_preview_entry` fetched the live master at +16 ms while the proxy
+# warm fetched it too.
+#
+# So the raw body is kept beside the rewritten one, stamped when it was fetched,
+# under the same TTL rule (`hls._playlist_ttl_for`) the rewritten entry is read
+# with. A reader inside that window reads instead of fetching, and the bytes it
+# gets ARE the bytes the direct fetch returned — no re-encoding, no rewrite.
+# Bounds are deliberately smaller than the rewritten cache: these bodies exist
+# for one warm, not for the life of the session.
+_MAX_RAW_PLAYLIST_ENTRIES = 4
+_MAX_RAW_PLAYLIST_BYTES = 4_000_000
+
+
+def _raw_playlist_cache(session: PreviewSession) -> Dict[str, Tuple[bytes, float]]:
+    cache = getattr(session, "raw_playlists", None)
+    if cache is None:
+        cache = {}
+        session.raw_playlists = cache
+    return cache
+
+
+def _cache_raw_playlist(
+    session: PreviewSession, url: str, body: bytes, now: Optional[float] = None
+) -> None:
+    """Store one RAW upstream playlist body, oldest-first eviction."""
+    if not body:
+        return
+    with _PLAYLIST_CACHE_LOCK:
+        cache = _raw_playlist_cache(session)
+        cache.pop(url, None)
+        cache[url] = (body, now if now is not None else time.time())
+        while len(cache) > _MAX_RAW_PLAYLIST_ENTRIES:
+            cache.pop(next(iter(cache)), None)
+        total = sum(len(entry[0]) for entry in cache.values())
+        while total > _MAX_RAW_PLAYLIST_BYTES and len(cache) > 1:
+            dropped = cache.pop(next(iter(cache)), None)
+            if dropped is None:
+                break
+            total -= len(dropped[0])
+
+
+def _read_raw_playlist(
+    session: PreviewSession, url: str, max_age: float
+) -> Optional[bytes]:
+    """This session's own raw body for `url`, while it is younger than `max_age`."""
+    entry = _raw_playlist_cache(session).get(url)
+    if entry is None:
+        return None
+    if time.time() - entry[1] >= max_age:
+        return None
+    return entry[0]
+
+
 # Query parameters that are re-issued on every resolve of the SAME live stream.
 # Both live platforms sign their master URL with short-lived material, so a
 # whole-URL comparison makes every re-resolve look like a different stream.
@@ -2879,7 +2963,9 @@ def _youtube_entry_needs_mux(session: PreviewSession) -> bool:
     return False
 
 
-def _finalize_youtube_session(session: PreviewSession, crop_start: float) -> PreviewSession:
+def _finalize_youtube_session(
+    session: PreviewSession, crop_start: float, *, defer_warm: bool = False
+) -> PreviewSession:
     """post-register work that both the inline and snapshot-reuse
     create_session paths share. Runs the mux cache check, schedules the
     background full mux / window-HLS mux, prewarms the first segment,
@@ -2959,12 +3045,20 @@ def _finalize_youtube_session(session: PreviewSession, crop_start: float) -> Pre
 
     _enforce_full_mux_cache_budget()
     _schedule_background_full_mux(session_id)
-    threading.Thread(
-        target=_warm_and_prewarm_session,
-        args=(session_id, crop_start),
-        daemon=True,
-        name=f"kd-prewarm-{session_id[:8]}",
-    ).start()
+    if not defer_warm:
+        # `defer_warm` is the pending-shell path: that resolve's id is adopted
+        # away microseconds later (`_adopt_resolved_session`), and the warm is
+        # re-armed there under the id the client actually holds. Starting one
+        # here too meant the SAME playlist was fetched twice for one click —
+        # measured 2026-11-05 (PS08, Twitch VOD 2917872953): `160p30/index-
+        # muted-….m3u8` at +1 781 ms under the resolved id and at +1 797 ms
+        # under the shell id.
+        threading.Thread(
+            target=_warm_and_prewarm_session,
+            args=(session_id, crop_start),
+            daemon=True,
+            name=f"kd-prewarm-{session_id[:8]}",
+        ).start()
     from services.youtube_diag import log_preview_session
 
     heights = [h for h, _u in session.variant_entries]
@@ -5352,13 +5446,18 @@ def _resolve_preview_entry(
     session: PreviewSession, entry_url: str, prefer_height: int = 720
 ) -> str:
     """Follow master playlist to a single media playlist for prewarm."""
-    from services.preview.hls import _http_get_bytes
+    from services.preview.hls import _playlist_raw_bytes
+
     if session.variant_entries:
         picked = _pick_variant_by_height(session.variant_entries, prefer_height)
         if picked:
             return picked
 
-    data, _, _, _ = _http_get_bytes(session, entry_url)
+    # Cache-first: the live create runs this concurrently with a proxy warm of
+    # the SAME master, and the warm's climb leg re-reads the media playlist the
+    # create-time probe already fetched (PS08). `_playlist_raw_bytes` returns the
+    # raw body, which is what the variant pick needs.
+    data = _playlist_raw_bytes(session, entry_url)
     if not data or not data.lstrip().startswith(b"#EXTM3U"):
         raise RuntimeError("Upstream returned an empty or invalid HLS playlist")
 
@@ -5446,9 +5545,9 @@ def _apply_growing_vod_duration(session: PreviewSession) -> None:
     if getattr(session, "dash_window_hls", False) or not session.entry_url:
         return
     try:
-        from services.preview.hls import _http_get_bytes
+        from services.preview.hls import _playlist_raw_bytes
 
-        data, _, _, _ = _http_get_bytes(session, session.entry_url)
+        data = _playlist_raw_bytes(session, session.entry_url)
     except Exception:
         return
     text = data.decode("utf-8", errors="replace")
@@ -5698,7 +5797,7 @@ def _warm_and_prewarm_session(session_id: str, crop_start: float) -> None:
 
 def _prewarm_session(session_id: str, crop_start: float) -> None:
     """Background: cache rewritten playlist + segments near trim start."""
-    from services.preview.hls import _http_get_bytes, proxy_segment
+    from services.preview.hls import _playlist_raw_bytes, proxy_segment
     try:
         session = get_session(session_id)
         if not session:
@@ -5754,7 +5853,7 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
                 _playlist_url_fp(session.entry_url or ""),
             )
 
-        raw, _, _, _ = _http_get_bytes(session, warm_url)
+        raw = _playlist_raw_bytes(session, warm_url)
         if not raw:
             return
 
@@ -5883,7 +5982,12 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
                 from services.preview.hls import _playlist_cached
 
                 if _playlist_cached(session, entry_rung) is None:
-                    entry_raw, _, _, _ = _http_get_bytes(session, entry_rung)
+                    # Read-through: on a Twitch VOD the create-time
+                    # `_apply_growing_vod_duration` probe already fetched this
+                    # exact media playlist (and seeded the rewritten body here),
+                    # so re-fetching it is the second GET of the same URL in one
+                    # warm — measured +5 953 ms after the +609 ms probe.
+                    entry_raw = _playlist_raw_bytes(session, entry_rung)
                     if entry_raw and entry_raw.lstrip().startswith(b"#EXTM3U"):
                         entry_text = entry_raw.decode("utf-8", errors="replace")
                         if "#EXT-X-STREAM-INF" not in entry_text:
@@ -6464,11 +6568,15 @@ def _resolve_pending_session(
     # POST can be attributed to the resolve instead of guessed at.
     _resolve_started = time.monotonic()
     try:
+        # defer_warm: this id is about to be adopted away, and
+        # `_adopt_resolved_session` re-arms the SAME warm under the shell's id.
+        # Warming here as well fetched every playlist of the click twice.
         resolved = _manager.create_session(
             url,
             crop_start,
             crop_end,
             prefer_height=prefer_height,
+            defer_warm=True,
         )
     except Exception as exc:  # noqa: BLE001 - surfaced through /status
         logger.warning(

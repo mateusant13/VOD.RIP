@@ -44,6 +44,8 @@ from services.preview.session import (
     _MAX_PLAYLIST_CACHE_BYTES,
     _playlist_cache,
     _playlist_cache_touch,
+    _cache_raw_playlist,
+    _read_raw_playlist,
     _read_cache,
     _write_cache,
     _youtube_refresh_and_remap,
@@ -181,16 +183,16 @@ def _get_upstream_session():
 # (connect+read) — a sub-1B/s transfer aborts only after the whole window, and
 # a blocked iter_content() (bare queue.get()) holds the caller past it. The
 # per-read value keeps that libcurl window tight; the wall-clock budgets below
-# are enforced by _read_upstream_body's watchdog thread, so a 0 B/s CDN stall
-# can never hang session creation or playback past the budget.
+# are enforced by _BufferedFetch's fetch thread, so a 0 B/s CDN stall can never
+# hang session creation or playback past the budget.
 _UPSTREAM_READ_TIMEOUT_SEC = 8
 _UPSTREAM_PLAYLIST_DEADLINE_SEC = 12.0  # master/media playlists, LL-HLS probes, archive
 _UPSTREAM_SEGMENT_DEADLINE_SEC = 12.0  # segment/key/init fetches (proxy_segment)
 
 # Wall-clock budget for the upstream to send RESPONSE HEADERS (time to first
 # byte) on a playlist fetch. The 12 s deadline above bounds the BODY only —
-# `_read_upstream_body`/`_iter_upstream_bounded` start counting once the
-# response object exists, so header-level stalls were unbounded.
+# `_BufferedFetch`/`_iter_upstream_bounded` start counting once the response
+# object exists, so header-level stalls were unbounded.
 #
 # Measured 2026-10-28 (§49.3 of runs/TC-20261027-preview-3s.md), Twitch playlist
 # host, one afternoon:
@@ -322,64 +324,226 @@ def _open_with_ttfb(open_fn, ttfb_sec: float, url_label: str, hedge_sec: Optiona
     return box.get("resp")
 
 
-def _read_upstream_body(
+def _drain_upstream(
     resp: object,
     max_bytes: int,
     deadline_sec: float,
     url_label: str,
 ) -> list[bytes]:
-    """Drain ``resp.iter_content`` under a hard wall-clock budget.
+    """Read ``resp.iter_content`` to the end under a hard wall-clock budget.
 
-    The iteration runs in a daemon thread because a single chunk read can
-    block far past any Python-side deadline: curl_cffi's streaming
-    iter_content() is a bare queue.get() (bounded only by libcurl's low-speed
-    abort, ceil(connect+read) seconds), and requests' read timeout is
-    per-socket-recv. On expiry we raise RuntimeError and close the response
-    from a cleanup thread so the connection is released without waiting on
-    the abort.
-    one short-lived thread per fetch; move to a shared executor if
-    profiling ever shows the spawn cost.
+    Runs on the caller's fetch thread (``_BufferedFetch``), never on the caller
+    itself: one chunk read can block far past any Python-side deadline —
+    curl_cffi's streaming iter_content() is a bare queue.get() (bounded only by
+    libcurl's low-speed abort, ceil(connect+read) seconds) and requests' read
+    timeout is per-socket-recv — which is why the read cannot happen on the
+    thread that owes the browser a response.
     """
     deadline = time.monotonic() + deadline_sec
     result: list[bytes] = []
-    error: Optional[Exception] = None
-
-    def _drain() -> None:
-        nonlocal result, error
-        try:
-            total = 0
-            for chunk in resp.iter_content(chunk_size=_UPSTREAM_CHUNK_BYTES):
-                if not chunk:
-                    continue
-                if time.monotonic() > deadline:
-                    raise RuntimeError(
-                        f"Upstream read stalled/timed out after {deadline_sec:.0f}s for {url_label}"
-                    )
-                result.append(chunk)
-                total += len(chunk)
-                if total > max_bytes:
-                    raise RuntimeError(
-                        f"Upstream response exceeds {max_bytes} byte cap for preview fetch"
-                    )
-        except Exception as exc:
-            error = exc
-
-    worker = threading.Thread(target=_drain, name="upstream-read", daemon=True)
-    worker.start()
-    worker.join(timeout=deadline_sec)
-    if worker.is_alive():
-        threading.Thread(
-            target=_abort_upstream_read,
-            args=(resp, worker),
-            name="upstream-abort",
-            daemon=True,
-        ).start()
-        raise RuntimeError(
-            f"Upstream read stalled/timed out after {deadline_sec:.0f}s for {url_label}"
-        )
-    if error is not None:
-        raise error
+    total = 0
+    for chunk in resp.iter_content(chunk_size=_UPSTREAM_CHUNK_BYTES):
+        if not chunk:
+            continue
+        if time.monotonic() > deadline:
+            raise RuntimeError(
+                f"Upstream read stalled/timed out after {deadline_sec:.0f}s for {url_label}"
+            )
+        result.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            raise RuntimeError(
+                f"Upstream response exceeds {max_bytes} byte cap for preview fetch"
+            )
     return result
+
+
+# How long a fetch thread waits, once it has the response object, for the caller
+# to say "drain this" or "forget it". The caller always says one of the two
+# (`drain`/`abandon` in `_http_get_bytes`); the bound only exists so a future
+# caller bug cannot park a thread and its socket forever.
+_BUFFERED_FETCH_PERMIT_WAIT_SEC = _UPSTREAM_READ_TIMEOUT_SEC * 2
+
+
+class _BufferedFetch:
+    """A buffered upstream fetch: ONE daemon thread that opens and then drains.
+
+    Both stages block on the socket, and neither can be bounded from the thread
+    that owes the browser a response: the request call blocks until headers
+    arrive (libcurl's low-speed abort fires only after ceil(connect+read) = 18 s
+    with this client's timeout), and every body read blocks inside the same
+    window. So the buffered path used to pay TWO threads per fetch —
+    `upstream-ttfb` for the headers and `upstream-read` for the body — where the
+    streamed sibling `_iter_upstream_bounded` pays one. Measured 2026-11-05 on
+    this box against the live Twitch CDN with a temporary thread counter (five
+    samples per shape, two paired before/after rounds): the old
+    `_http_get_bytes` created 2 threads per fetch on every sample — an
+    `upstream-ttfb` alive for the header wait (78-547 ms) plus an
+    `upstream-read` alive for the body (0-547 ms) — for the master playlist, a
+    media playlist AND a 732 KB segment. A live preview asks for a master, a
+    media playlist and then a segment every few seconds, so the second thread
+    was charged to every one of them; each spawn cost 0.25-1.1 ms in situ when
+    the box was calm and p50 9.8-56 ms when peer lanes saturated it (200-spawn
+    loop, max 0.9 s), i.e. the extra spawn itself became a contended step.
+    This version's census reports 1 thread per fetch (except a master, where
+    the hedge below is a second, by design) and first-byte times inside the
+    old arm's band — master 78-438 ms before vs 94-609 ms after, media
+    78-359 vs 94-672, segment 110-203 vs 219-328 — and that spread tracks the
+    box's peer load, not the arm: the calm arm's spawn loop measured p50
+    0.25 ms where the loaded arm's measured 56 ms.
+
+    One thread does both stages here, and the caller keeps both properties that
+    made the pair look necessary:
+
+    * FIRST BYTES AT THE SAME MOMENT. The `ready` event is set by this thread
+      the instant ``open_fn`` returns, so the caller learns about the response
+      exactly when it did before — that moment is where the 3000 ms budget
+      lives. Each event wait is bounded by the caller's budget instead of by a
+      join on a second thread.
+    * THE SAME ABANDONABILITY. A header stall raises UpstreamTtfbTimeout after
+      ``ttfb_sec``; a body stall raises RuntimeError after ``deadline_sec``; and
+      a response that lands AFTER the caller gave up is closed by the thread
+      that opened it, because that thread owns it until it hands it over. (The
+      old design needed a third `upstream-ttfb-reap` thread for exactly that
+      late response; it is gone too.)
+
+    The handshake is one event each way: `_ready` (this thread → caller) and
+    `_permit` (caller → this thread: drain or forget). A hedged attempt races
+    for the same claim; a loser closes the response it opened and never drains
+    it.
+    """
+
+    def __init__(
+        self,
+        open_fn: Callable[[], object],
+        max_bytes: int,
+        url_label: str,
+    ) -> None:
+        self._open_fn = open_fn
+        self._max_bytes = max_bytes
+        self._label = url_label
+        self._lock = threading.Lock()
+        self._ready = threading.Event()
+        self._permit = threading.Event()
+        self._drained = threading.Event()
+        self._resp: Optional[object] = None
+        self._abandoned = False
+        self._deadline_sec = 0.0
+        self._worker: Optional[threading.Thread] = None
+        self.error: Optional[BaseException] = None
+        self.body_error: Optional[BaseException] = None
+        self.chunks: list[bytes] = []
+
+    def start(self, name: str = "upstream-fetch") -> None:
+        self._spawn(name)
+
+    def _spawn(self, name: str) -> None:
+        threading.Thread(target=self._attempt, name=name, daemon=True).start()
+
+    def _attempt(self) -> None:
+        """Open the response, claim it, wait for the caller, then drain it."""
+        try:
+            resp = self._open_fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller side
+            with self._lock:
+                if self._resp is not None or self._abandoned:
+                    return  # a sibling attempt's answer (or the caller) stands
+                self.error = exc
+                self._ready.set()
+            self._drained.set()
+            return
+        with self._lock:
+            won = self._resp is None and not self._abandoned
+            if won:
+                self._resp = resp
+                self._worker = threading.current_thread()
+                self._ready.set()
+        if not won:
+            # A sibling attempt answered first, or the caller gave up while this
+            # one was still opening. This response is OURS: close it here and
+            # never drain it, so a late CDN answer cannot leak a socket. It must
+            # also leave `_drained` alone: the winner still owes the caller a
+            # body, and a loser ending the drain would hand back a short one.
+            self._close(resp)
+            return
+        if not self._permit.wait(_BUFFERED_FETCH_PERMIT_WAIT_SEC) or self._abandoned:
+            self._close(resp)
+            self._drained.set()
+            return
+        try:
+            self.chunks = _drain_upstream(
+                resp, self._max_bytes, self._deadline_sec, self._label
+            )
+        except BaseException as exc:  # noqa: BLE001 - re-raised by drain()
+            self.body_error = exc
+        finally:
+            self._drained.set()
+
+    def wait_headers(self, ttfb_sec: float, hedge_sec: Optional[float] = None):
+        """Wait for the response object, or raise UpstreamTtfbTimeout.
+
+        ``hedge_sec`` starts a second identical attempt on a fresh connection
+        once this one has produced nothing for that long; the first answer wins
+        (see `_open_with_ttfb`, whose race this is).
+        """
+        started = time.monotonic()
+        if hedge_sec is not None and not self._ready.wait(hedge_sec):
+            self._spawn("upstream-fetch-hedge")
+        remaining = ttfb_sec - (time.monotonic() - started)
+        if not self._ready.wait(max(0.0, remaining)):
+            self.abandon()
+            raise UpstreamTtfbTimeout(
+                f"Upstream sent no response headers within {ttfb_sec:.1f}s for {self._label}"
+            )
+        if self._resp is None:
+            # A hedge may still be in flight: abandon so that it closes its own
+            # response when it lands instead of parking on the permit.
+            self.abandon()
+            if self.error is not None:
+                raise self.error
+            raise RuntimeError(f"Upstream fetch produced no response for {self._label}")
+        return self._resp
+
+    def drain(self, deadline_sec: float) -> list[bytes]:
+        """Let the fetch thread read the body, bounded by ``deadline_sec``."""
+        self._deadline_sec = deadline_sec
+        self._permit.set()
+        stalled = (
+            f"Upstream read stalled/timed out after {deadline_sec:.0f}s for {self._label}"
+        )
+        if not self._drained.wait(deadline_sec) or self._abandoned:
+            if not self._drained.is_set():
+                self.abandon()
+            raise RuntimeError(stalled)
+        if self.body_error is not None:
+            raise self.body_error
+        return self.chunks
+
+    def abandon(self) -> None:
+        """Give up: never drain this body, release the response if it exists.
+
+        A response that is still opening is closed by its own thread the moment
+        it lands, so the caller can walk away at any point without a reaper.
+        """
+        with self._lock:
+            self._abandoned = True
+            resp = self._resp
+            worker = self._worker
+        self._permit.set()
+        if resp is not None and worker is not None:
+            threading.Thread(
+                target=_abort_upstream_read,
+                args=(resp, worker),
+                name="upstream-abort",
+                daemon=True,
+            ).start()
+
+    @staticmethod
+    def _close(resp: object) -> None:
+        try:
+            resp.close()
+        except Exception:  # noqa: BLE001 - closing a stalled stream
+            logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
 
 def _abort_upstream_read(resp: object, worker: threading.Thread) -> None:
@@ -403,10 +567,10 @@ def _iter_upstream_bounded(
 ) -> Iterator[bytes]:
     """Yield ``resp.iter_content`` chunks under a wall-clock IDLE watchdog.
 
-    Streaming sibling of _read_upstream_body: each chunk resets the budget,
+    Streaming sibling of _BufferedFetch: each chunk resets the budget,
     so a slow-but-flowing transfer completes while a 0 B/s stall (blocked
     iter_content queue.get) aborts after deadline_sec. On expiry the response
-    is closed from a daemon thread (same reasoning as _read_upstream_body) and
+    is closed from a daemon thread (same reasoning as _BufferedFetch) and
     RuntimeError propagates to the caller, so the proxy responds fast instead
     of pinning a PREVIEW_EXECUTOR worker up to libcurl's 3600s low-speed
     window.
@@ -554,70 +718,73 @@ def _http_get_bytes(
     )
     _open_t0 = time.monotonic()
     # A playlist is a few KB and is on EVERY click's critical path, so it is the
-    # one fetch worth hedging (see _open_with_ttfb). Segments are megabytes:
-    # duplicating one would trade bandwidth for a tail that the TTFB bound
-    # already caps.
-    resp = _open_with_ttfb(
-        _do_get,
+    # one fetch worth hedging (see _BufferedFetch.wait_headers; the streamed
+    # playlist path runs the same race in _open_with_ttfb). Segments are
+    # megabytes: duplicating one would trade bandwidth for a tail that the TTFB
+    # bound already caps.
+    fetch = _BufferedFetch(_do_get, max_bytes, url[:80])
+    fetch.start()
+    resp = fetch.wait_headers(
         _ttfb_budget,
-        url[:80],
         hedge_sec=_PLAYLIST_HEDGE_SEC if is_playlist else None,
     )
     if timing is not None:
         timing["ttfb_ms"] = (time.monotonic() - _open_t0) * 1000.0
 
     if resp.status_code in _AUTH_ERROR_CODES:
+        new_url = None
         if not _retried and session.platform == "YouTube":
             new_url = _youtube_refresh_and_remap(session, url)
-            if new_url:
-                try:
-                    resp.close()
-                except OSError:
-                    logger.debug("hls: swallowed in a best-effort path", exc_info=True)
-                return _http_get_bytes(
-                    session,
-                    new_url,
-                    range_header,
-                    _retried=True,
-                )
         elif not _retried and session.platform == "Twitch":
             key = getattr(session, "session_id", "")
             with _transplant_lock:
                 if key in _transplant_inflight:
+                    fetch.abandon()
                     raise StalePreviewUrls(
                         f"upstream HTTP {resp.status_code} for {url[:80]}"
                     )
                 _transplant_inflight.add(key)
             try:
                 new_url = _twitch_refresh_and_remap(session, url)
-                if new_url:
-                    try:
-                        resp.close()
-                    except OSError:
-                        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
-                    return _http_get_bytes(
-                        session,
-                        new_url,
-                        range_header,
-                        _retried=True,
-                    )
             finally:
                 with _transplant_lock:
                     _transplant_inflight.discard(key)
+        if new_url:
+            fetch.abandon()
+            return _http_get_bytes(
+                session,
+                new_url,
+                range_header,
+                _retried=True,
+            )
+        fetch.abandon()
         raise StalePreviewUrls(f"upstream HTTP {resp.status_code} for {url[:80]}")
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except BaseException:
+        # The body is never wanted: let the fetch thread drop the response
+        # instead of parking it for the permit.
+        fetch.abandon()
+        raise
     deadline_sec = (
         _UPSTREAM_SEGMENT_DEADLINE_SEC
         if not is_playlist
         else _UPSTREAM_PLAYLIST_DEADLINE_SEC
     )
-    chunks = _read_upstream_body(resp, max_bytes, deadline_sec, url[:80])
-    if timing is not None:
-        timing["body_ms"] = (time.monotonic() - _open_t0) * 1000.0 - timing.get("ttfb_ms", 0.0)
     try:
-        resp.close()
-    except OSError:
-        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
+        chunks = fetch.drain(deadline_sec)
+    finally:
+        # Released on EVERY path, including a body that raised: the caller owns
+        # the response once it has its bytes, and a raised exception is not a
+        # reason to leak the connection (the old two-thread version did).
+        if timing is not None:
+            timing["body_ms"] = (time.monotonic() - _open_t0) * 1000.0 - timing.get(
+                "ttfb_ms", 0.0
+            )
+        try:
+            resp.close()
+        except OSError:
+            logger.debug("hls: swallowed in a best-effort path", exc_info=True)
     data = b"".join(chunks)
     ctype = _guess_content_type(url, resp.headers.get("Content-Type", ""))
     if session.platform == "YouTube":
@@ -850,6 +1017,33 @@ def _playlist_cached(session, upstream_url: str, max_age: Optional[float] = None
         _playlist_cache_touch(session, upstream_url)
         return cached[0]
     return None
+
+
+def _playlist_raw_bytes(session, upstream_url: str) -> bytes:
+    """RAW upstream playlist body: this warm's own fetch, else one fetch.
+
+    The three warm-time readers (`_resolve_preview_entry`,
+    `_apply_growing_vod_duration`, `_prewarm_session`) need the upstream text:
+    they parse `#EXT-X-STREAM-INF`, sum EXTINF, and `urljoin` segment URIs. They
+    used to call `_http_get_bytes` around the cache, so a playlist fetched
+    earlier in the SAME warm was fetched again — measured 2026-11-05 (PS08) on
+    Twitch VOD 2918807240: `720p60/index-dvr.m3u8` at +609 ms (create probe) and
+    again at +5 953 ms (warm climb leg).
+
+    Read-through here means: within the playlist's own TTL, return the body that
+    fetch already returned (byte-identical by construction — it is the stored
+    bytes, not a rewrite), and only go upstream when there is nothing fresh to
+    read. The 2 s TTL on a growing VOD's playlist therefore still re-probes.
+    """
+    hit = _read_raw_playlist(
+        session, upstream_url, _playlist_ttl_for(session, upstream_url)
+    )
+    if hit is not None:
+        return hit
+    data, _, _, _ = _http_get_bytes(session, upstream_url)
+    if data.lstrip().startswith(b"#EXTM3U"):
+        _cache_raw_playlist(session, upstream_url, data)
+    return data
 
 
 # Refreshing a stale rung playlist must never happen on the request thread (that

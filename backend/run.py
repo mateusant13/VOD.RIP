@@ -203,21 +203,42 @@ def _boot_station(ok: bool, reason: str = "") -> None:
 
 
 def _bind_listener(host: str, port: int) -> socket.socket:
-    """Bind + listen exactly as uvicorn's own ``Config.bind_socket`` would.
+    """Bind + listen, exclusively on Windows.
 
-    Same address family rule, same SO_REUSEADDR (Windows TIME_WAIT after a
-    restart), same inheritable flag, same default backlog (2048). The socket
-    handed to ``Server.run(sockets=...)`` is therefore indistinguishable from
-    one uvicorn made itself, which is what keeps this a pure ordering change.
+    Same address family rule, same inheritable flag, same default backlog (2048)
+    as uvicorn's own ``Config.bind_socket``, with ONE deliberate difference on
+    Windows: ``SO_EXCLUSIVEADDRUSE`` instead of ``SO_REUSEADDR``.
 
-    SO_REUSEADDR stays on and SO_EXCLUSIVEADDRUSE stays off on purpose: first-
-    wins (never steal a live sibling's port) is enforced by the guard in
-    ``main`` before this point, while a hard-exclusive bind would turn the
-    documented TIME_WAIT restart into a crash loop.
+    measured 2026-11-05 on this box: THREE ``run.py`` processes held
+    ``LISTEN 127.0.0.1:7897`` at once (pids 37780 up 751 s and wedged, 27484 up
+    137 s, 31460 up 12 s) after the dev supervisor reloaded the API, and a plain
+    probe then took three shapes:
+      * ``curl 127.0.0.1:7897/api/health`` -> 200 in 5 ms (a healthy sibling)
+      * the same URL -> no answer for 60 s at 0.0 % CPU (the wedged sibling)
+      * ``urllib`` -> WinError 10061 refused (the kernel routed to a dead one)
+    On Windows ``SO_REUSEADDR`` does not mean "reuse a TIME_WAIT port" as it does
+    on POSIX - it means "another socket may bind this port too", and which socket
+    receives a connection is unspecified. The pre-bind guard cannot save this:
+    it asks whether the port ANSWERS, and a wedged process refuses or ignores, so
+    the guard says "free" and the second bind SUCCEEDS. Two listeners on one port
+    is unobservable from outside except as random silence, which is exactly what
+    the owner experienced as previews that never load and what the falsifier kept
+    recording as NO-VERDICT.
+
+    ``SO_EXCLUSIVEADDRUSE`` turns that silent split into a loud, retryable
+    ``WSAEADDRINUSE`` (10048), which ``_bind_retryable``/``_boot_station_bind``
+    already handle with three attempts, and which the supervisor already reports
+    as ``port-busy``. A restart that races the previous listener now waits or
+    fails visibly instead of quietly sharing the port.
+
+    POSIX keeps ``SO_REUSEADDR`` (that is what it is for: TIME_WAIT restart).
     """
     family = socket.AF_INET6 if host and ":" in host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind((host, port))
     except OSError:

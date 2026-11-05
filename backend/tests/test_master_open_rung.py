@@ -67,6 +67,11 @@ class _Session:
     allowed_hosts = set()
     resource_map: dict = {}
     variant_entries: list = []
+    # Mirrors the dataclass defaults. `_playlist_ttl_for` (the raw-playlist
+    # read-through's freshness rule) reads both, so a double without them made
+    # the warm raise into its own try/except and seed nothing.
+    playlist_ttl_sec = 0.0
+    master_text = ""
 
     def __init__(self):
         self.allowed_hosts = set()

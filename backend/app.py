@@ -1686,13 +1686,43 @@ def _stamp_app_activity() -> None:
         logger.debug("app-activity stamp failed", exc_info=True)
 
 
-# Reused single-worker pool for the throttled app-activity stamp. The stamp is
-# claimed at most once per _ACTIVITY_STAMP_EVERY_S and the write is a tiny
-# idempotent upsert, so ONE worker is plenty — and reusing it means the hot
-# request path no longer spawns a fresh thread per claim (which also
-# contended the global archive write lock every 20s). Never shut down: module
-# global like every other deps.py pool; interpreter exit reclaims the thread.
-_ACTIVITY_STAMP_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="app-activity")
+# The stamp runs on ONE dedicated daemon thread, never on a ThreadPoolExecutor.
+#
+# measured 2026-11-05 11:5xZ on this box: the API on :7897 accepted a TCP connect
+# in 2 ms and then answered NOTHING for 60 s - /api/health, /api/registry,
+# /static/index.html and / all hung - at 0.0 % CPU and 73 threads. `py-spy dump`
+# put the event loop (MainThread) inside
+# `_ActivityRateLimitASGI.__call__ -> ThreadPoolExecutor.submit -> with
+# self._shutdown_lock, _global_shutdown_lock`, i.e. the REQUEST PATH was blocked
+# acquiring a futures lock, and `_global_shutdown_lock` is process-global in
+# `concurrent.futures.thread` (shared by every pool in the process). One wedged
+# executor therefore silences the whole app: no health, no preview, no UI.
+#
+# A fire-and-forget heartbeat must not be able to do that. This transport shares
+# no lock with `concurrent.futures`: a coalescing `threading.Event` plus one
+# daemon thread, so a stuck stamp write can delay the stamp and nothing else.
+_ACTIVITY_STAMP_EVENT = threading.Event()
+
+
+def _request_activity_stamp() -> None:
+    """Ask the stamp thread to write a heartbeat; never blocks, never raises."""
+    _ACTIVITY_STAMP_EVENT.set()
+
+
+def _activity_stamp_loop() -> None:
+    while True:
+        _ACTIVITY_STAMP_EVENT.wait()
+        _ACTIVITY_STAMP_EVENT.clear()
+        try:
+            _stamp_app_activity()
+        except Exception:  # the loop must outlive any one stamp
+            logger.debug("app-activity stamp loop iteration failed", exc_info=True)
+
+
+threading.Thread(
+    target=_activity_stamp_loop, name="app-activity-stamp", daemon=True
+).start()
+
 
 
 class _ActivityRateLimitASGI:
@@ -1730,7 +1760,7 @@ class _ActivityRateLimitASGI:
                 return
         # Throttled activity stamp: never on the event loop, never blocking.
         if _activity_stamp_due():
-            _ACTIVITY_STAMP_POOL.submit(_stamp_app_activity)
+            _request_activity_stamp()
         await self.app(scope, receive, send)
 
 

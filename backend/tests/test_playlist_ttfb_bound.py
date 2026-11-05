@@ -327,7 +327,7 @@ def test_ttfb_and_body_are_timed_apart(monkeypatch):
         H, "_get_upstream_session",
         lambda: type("P", (), {"get": staticmethod(lambda url, **k: _Resp())})(),
     )
-    monkeypatch.setattr(H, "_read_upstream_body", lambda resp, mb, dl, lbl: [b"abc"])
+    monkeypatch.setattr(H, "_drain_upstream", lambda resp, mb, dl, lbl: [b"abc"])
     monkeypatch.setattr(H, "_guess_content_type", lambda url, ct="": "video/mp2t")
 
     timing: dict = {}
