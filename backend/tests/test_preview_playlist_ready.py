@@ -8,6 +8,7 @@ from services.preview_service import (
     PreviewSession,
     _build_youtube_window_hls_master,
     _bytes_response_for_range,
+    _pick_mux_height,
     preview_mux_ready,
     preview_playlist_ready,
     preview_segment_buffer_ready,
@@ -26,7 +27,9 @@ def _window_sess() -> PreviewSession:
         crop_end=30,
     )
     s.dash_window_hls = True  # dynamic attr
-    s.custom_master = _build_youtube_window_hls_master(s)
+    s.custom_master = _build_youtube_window_hls_master(
+        s, _pick_mux_height(s, fast=True)
+    )
     return s
 
 

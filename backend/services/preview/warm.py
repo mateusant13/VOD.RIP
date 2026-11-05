@@ -156,7 +156,7 @@ def _preflight_mux_dir(video_id: str, prefer_height: int) -> Path:
     return preview_root() / "preflight" / f"{video_id}_{prefer_height}"
 def _preflight_seg0_ready(out_dir: Path) -> bool:
     """seg_000 exists — .m4s when USE_FMP4 (default), else .ts."""
-    from services.preview.session import USE_FMP4
+    from services.preview.window_hls import USE_FMP4
 
     exts = ("m4s", "ts") if USE_FMP4 else ("ts", "m4s")
     return any(
@@ -166,7 +166,7 @@ def _preflight_seg0_ready(out_dir: Path) -> bool:
     )
 def _try_adopt_preflight_mux(session: PreviewSession) -> bool:
     """Reuse paste-warm mux when crop starts at 0 and tier matches."""
-    from services.preview.session import _window_hls_dir, _window_hls_seg0_ready
+    from services.preview.window_hls import _window_hls_dir, _window_hls_seg0_ready
     from services.youtube_innertube import extract_video_id
 
     if float(getattr(session, "window_hls_mux_start", 0.0)) > 0.01:
@@ -217,7 +217,7 @@ def kickoff_youtube_preflight_mux(
     prefer_height: int = 360,
 ) -> None:
     """Background mux of the initial window chunk — adopted on create_session."""
-    from services.preview.session import _window_hls_dir, _window_hls_seg0_ready
+    from services.preview.window_hls import _window_hls_dir, _window_hls_seg0_ready
     from services.youtube_innertube import extract_video_id
 
     vid = extract_video_id((url or "").strip())
@@ -324,7 +324,8 @@ def _youtube_preflight_mux(
     # cancellation.
     from services.youtube_innertube import extract_video_id
     from services.ytdlp_hls import _mux_dash_window_to_hls
-    from services.preview.session import _youtube_needs_dash_window_hls, _pick_variant_by_height, _merge_youtube_session_cookies, WINDOW_HLS_INITIAL_CHUNK_SEC
+    from services.preview.session import _youtube_needs_dash_window_hls, _pick_variant_by_height, _merge_youtube_session_cookies
+    from services.preview.window_hls import WINDOW_HLS_INITIAL_CHUNK_SEC
 
     vid = extract_video_id((url or "").strip())
     if not vid:
@@ -409,9 +410,11 @@ def _build_youtube_session_snapshot(
     Returns ``None`` when the resolve result is unusable (e.g. Twitch clip
     that took a different code path — caller's job to detect via platform).
     """
-    from services.preview.session import WINDOW_HLS_INITIAL_CHUNK_SEC, _merge_youtube_session_cookies
+    from services.preview.session import _merge_youtube_session_cookies
+    from services.preview.window_hls import WINDOW_HLS_INITIAL_CHUNK_SEC
     from services.preview.session import _apply_youtube_custom_master, _build_synthetic_master_playlist, _clamp_session_crop_to_vod_duration, _hosts_for_url, _pick_variant_by_height, create_session
-    from services.preview.session import _init_window_hls_mux_bounds, _resolve_preview_entry, _stash_youtube_preview_formats
+    from services.preview.session import _resolve_preview_entry, _stash_youtube_preview_formats
+    from services.preview.window_hls import _init_window_hls_mux_bounds
     from services.preview.session import _youtube_needs_dash_window_hls
     from services.preview.session import _resolve_youtube_preview_audio
     raw_entry, headers, platform, variant_formats, kind, yt_info = resolve_result

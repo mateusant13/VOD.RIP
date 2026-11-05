@@ -680,9 +680,12 @@ def proxy_master(
         # window-HLS master from memory (variant entries + local resource URL)
         # instead of fetching upstream, which stalls the manifest request past
         # hls.js's manifestLoadingTimeOut and aborts it.
-        from services.preview.session import _build_youtube_window_hls_master
+        from services.preview.session import _pick_mux_height
+        from services.preview.window_hls import _build_youtube_window_hls_master
 
-        session.custom_master = _build_youtube_window_hls_master(session)
+        session.custom_master = _build_youtube_window_hls_master(
+            session, _pick_mux_height(session, fast=True)
+        )
     if session.custom_master:
         data = session.custom_master.encode("utf-8")
         from services.youtube_diag import log_preview_upstream

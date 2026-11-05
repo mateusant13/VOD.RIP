@@ -49,6 +49,44 @@ from services.preview.warm import (
     _preflight_mux_dir, _try_adopt_preflight_mux,
 )
 
+from services.preview.window_hls import (  # window-HLS mechanics (report.md #7)
+    USE_FMP4,
+    WINDOW_HLS_HD_PLAYLIST_RESOURCE,
+    WINDOW_HLS_HD_SEGMENT_RESOURCE_PREFIX,
+    WINDOW_HLS_INITIAL_CHUNK_SEC,
+    WINDOW_HLS_INIT_RESOURCE,
+    WINDOW_HLS_LONG_VOD_MIN_SEC,
+    WINDOW_HLS_MARKER,
+    WINDOW_HLS_MUX_CHUNK_LONG_SEC,
+    WINDOW_HLS_MUX_CHUNK_SEC,
+    WINDOW_HLS_MUX_TIMEOUT_SEC,
+    WINDOW_HLS_PLAYLIST_RESOURCE,
+    WINDOW_HLS_SEGMENT_RESOURCE_PREFIX,
+    WINDOW_HLS_SHORT_VOD_MAX_SEC,
+    _build_youtube_window_hls_master,
+    _build_youtube_window_hls_media_playlist,
+    _clear_youtube_window_hls_cache,
+    _init_window_hls_mux_bounds,
+    _is_youtube_window_hls_resource,
+    _position_in_window_hls_mux,
+    _register_youtube_window_hls_hd_resources,
+    _register_youtube_window_hls_resources,
+    _stamp_window_hls_mux_start,
+    _window_hls_all_segments_done,
+    _window_hls_bytes_cached,
+    _window_hls_dir,
+    _window_hls_hd_dir,
+    _window_hls_hd_height,
+    _window_hls_hd_ready,
+    _window_hls_mux_bounds,
+    _window_hls_playlist_complete,
+    _window_hls_playlist_path,
+    _window_hls_seek_chunk_sec,
+    _window_hls_seg0_matches_bounds,
+    _window_hls_seg0_ready,
+    _window_hls_segment_path,
+)
+
 SESSION_TTL_SEC = 1800  # 30 min — long browsing rarely exceeds 30 min; channels page keeps last-touched in localStorage so re-opening is cheap.
 LRU_SIZE_HARD_LIMIT = 12
 _SESSION_DELETE_GRACE_SEC = 3.0
@@ -69,6 +107,8 @@ _SESSION_CLOSED_MAX_LINGER_SEC = 300.0
 _PERSISTED_SESSION_VERSION = 1
 _PERSISTED_SESSION_MAX_AGE_SEC = SESSION_TTL_SEC
 PLAYLIST_REWRITE_TTL_SEC = 2
+
+
 def _run_ffmpeg_in_session_ctx(session_id: str, fn: Callable[[], None]) -> None:
     """Run *fn* with the ffmpeg child-pid download context scoped to *session_id*.
 
@@ -171,38 +211,6 @@ PREWARM_PARALLELISM = 5
 # Kept beside PREWARM_SEGMENT_COUNT because the two are read together by
 # _live_prewarm_targets; LivePlayerPopup.tsx is the other half of this contract.
 LIVE_PREWARM_SYNC_COUNT = 3
-WINDOW_HLS_SEGMENT_SEC = (
-    4.0  # HLS segment target duration — short for fast first segment·
-)
-WINDOW_HLS_MUX_TIMEOUT_SEC = 300.0  # 5 min — generous for long remux
-WINDOW_HLS_MUX_CHUNK_SEC = 20.0  # seek remux byte-window cap (VODs under 30 min)
-WINDOW_HLS_MUX_CHUNK_LONG_SEC = 40.0  # seek remux for long VODs — fewer remuxes
-WINDOW_HLS_LONG_VOD_MIN_SEC = 1800.0  # 30 min — use long seek window above this
-WINDOW_HLS_INITIAL_CHUNK_SEC = 2.0  # first-play chunk — smaller = faster seg0
-WINDOW_HLS_SHORT_VOD_MAX_SEC = 60.0  # mux entire crop on first play when trim ≤ this
-WINDOW_HLS_CACHE_MB = 500  # total disk budget for window-HLS segment cache
-WINDOW_HLS_MARKER = (
-    "youtube-window-hls:"  # resource_map marker for window HLS resources
-)
-YOUTUBE_WINDOW_HLS_MARKER = WINDOW_HLS_MARKER
-WINDOW_HLS_PLAYLIST_RESOURCE = "window-playlist"
-WINDOW_HLS_SEGMENT_RESOURCE_PREFIX = "window-seg-"
-# --- second tier (the "engaged" quality) -------------------------------------
-# Owner requirement: the preview opens at the small tier (fast, 480p) and must
-# reach 1080p the moment the user enlarges it or goes fullscreen, WITHOUT a
-# stall. A single-tier session is why that used to re-mux and freeze: the only
-# way to change quality was to throw the muxed window away.
-#
-# The HD tier is a SECOND mux of the SAME window bounds (`window_hls_mux_start/
-# end`), so every segment boundary is identical and hls.js can switch level
-# mid-playback without a discontinuity. It lives in its own directory because
-# segment numbering is shared by construction: seg_000 of the HD tier covers
-# exactly the same [start, start+SEG] interval as seg_000 of the small tier.
-WINDOW_HLS_HD_PLAYLIST_RESOURCE = "window-playlist-hd"
-WINDOW_HLS_HD_SEGMENT_RESOURCE_PREFIX = "window-hd-seg-"
-WINDOW_HLS_HD_TARGET_HEIGHT = 1080  # ceiling for the engaged tier
-WINDOW_HLS_INIT_RESOURCE = "window-init"  # fMP4 init segment (init.mp4)
-USE_FMP4 = os.getenv("VODRIP_PREVIEW_FMP4", "1") == "1"
 # REPLAY (DVR) — the live popup plays the channel's in-progress VOD via an
 # ENDLIST snapshot of the archive media playlist. Same resource pattern as
 # window-playlist: a marker URL in resource_map + a dedicated open_*_proxy.
@@ -296,6 +304,8 @@ def youtube_create_inflight(url: str) -> bool:
         return vid in _CREATE_INFLIGHT
 
 FULL_MUX_CACHE_TTL_SEC = 86400 * 7  # 7 days
+
+
 def _prog_head_dir() -> Path:
     return preview_root() / "prog_head"
 # A 2 MiB head is ~20-35 s of 360p: enough for instant start + early playback.
@@ -385,6 +395,8 @@ def _prog_head_target(buf: bytes) -> Tuple[Optional[int], bool]:
 def _prog_head_paths(video_id: str, height: int) -> Tuple[Path, Path]:
     base = _prog_head_dir() / f"{video_id}_{height}"
     return base.with_suffix(".bin"), base.with_suffix(".json")
+
+
 def _prog_head_index_complete(video_id: str, height: int) -> bool:
     """True when the cached head carries the verdict on where the index ends.
 
@@ -416,6 +428,8 @@ def _prog_head_lookup(video_id: str, height: int) -> Optional[Tuple[Path, int]]:
         return bin_path, total
     except Exception:
         return None
+
+
 def _prog_head_enforce_budget() -> None:
     try:
         cutoff = time.time() - _PROG_HEAD_MIN_EVICT_AGE_SEC
@@ -439,6 +453,8 @@ def _prog_head_enforce_budget() -> None:
             total -= size
     except Exception:
         logger.debug("session: swallowed in a best-effort path", exc_info=True)
+
+
 def kickoff_youtube_prog_head_warm(
     url: str,
     prefer_height: int = 360,
@@ -477,6 +493,8 @@ def kickoff_youtube_prog_head_warm(
     from deps import GESTURE_WARM_EXECUTOR
 
     GESTURE_WARM_EXECUTOR.submit(_run)
+
+
 def _youtube_prog_head_warm(
     url: str, vid: str, prefer_height: int
 ) -> bool:
@@ -608,6 +626,8 @@ def _youtube_prog_head_warm(
         logger.info("prog head warm failed %s: %s", vid, exc)
         tmp.unlink(missing_ok=True)
         return False
+
+
 def _prog_head_range(
     range_header: Optional[str], head_len: int, total: int
 ) -> Optional[Tuple[int, int]]:
@@ -632,6 +652,8 @@ assert _prog_head_range("bytes=50-5000", 100, 1000) == (50, 999)  # clamp to EOF
 assert _prog_head_range("bytes=100-", 100, 1000) is None  # beyond head → upstream
 assert _prog_head_range("bytes=500-100", 100, 1000) is None  # empty range
 assert _prog_head_range("nonsense", 100, 1000) is None
+
+
 def _try_prog_head_proxy(
     session: PreviewSession,
     range_header: Optional[str],
@@ -2138,6 +2160,8 @@ def _resolve_youtube_preview_audio(yt_info: Optional[dict]) -> Optional[str]:
     if url:
         yt_info["_preview_audio_format"] = audio
     return url or None
+
+
 def _boost_youtube_duration_if_underreported(
     session: PreviewSession,
     info: Optional[dict],
@@ -2169,6 +2193,8 @@ def _boost_youtube_duration_if_underreported(
             info["duration"] = int(fallback)
         return fallback
     return dur
+
+
 def _clamp_session_crop_to_vod_duration(
     session: PreviewSession,
     info: Optional[dict],
@@ -2202,6 +2228,8 @@ def _clamp_session_crop_to_vod_duration(
         session.crop_end = dur
     if session.crop_start >= session.crop_end:
         session.crop_start = max(0.0, session.crop_end - 0.5)
+
+
 def _playlist_cache(session: PreviewSession) -> Dict[str, Tuple[bytes, float]]:
     cache = getattr(session, "rewritten_playlists", None)
     if cache is None:
@@ -2499,6 +2527,8 @@ def _live_dedupe_key(url: str) -> str:
 def _hosts_for_url(url: str) -> Set[str]:
     host = urlparse(url).hostname
     return {host} if host else set()
+
+
 def is_host_allowed(host: str, session: Optional[PreviewSession] = None) -> bool:
     """Check if host is allowed for upstream proxying.
 
@@ -2513,9 +2543,13 @@ def is_host_allowed(host: str, session: Optional[PreviewSession] = None) -> bool
         host == suffix or host.endswith(f".{suffix}")
         for suffix in _ALLOWED_HOST_SUFFIXES
     )
+
+
 def _host_allowed(host: str, session: PreviewSession) -> bool:
     """Internal wrapper; prefer the public is_host_allowed for external callers."""
     return is_host_allowed(host, session)
+
+
 def _request_headers(
     session: PreviewSession,
     range_header: Optional[str] = None,
@@ -2540,11 +2574,15 @@ class StalePreviewUrls(RuntimeError):
     """YouTube googlevideo URLs expired — client must reload the preview manifest."""
 class PreviewMuxPending(RuntimeError):
     """YouTube DASH mux in progress — poll /status then retry stream.mp4."""
+
+
 def _clear_preview_url_caches(session: PreviewSession) -> None:
     session.rewritten_playlists.clear()
     # custom_master playlist lines reference resource_map IDs — never wipe alone.
     if not session.custom_master:
         session.resource_map.clear()
+
+
 def _remap_youtube_url_after_refresh(
     old_url: str,
     old_entry: str,
@@ -2564,6 +2602,8 @@ def _remap_youtube_url_after_refresh(
                     return u2
             return session.entry_url or None
     return None
+
+
 def _youtube_refresh_and_remap(
     session: PreviewSession,
     failed_url: str,
@@ -2585,11 +2625,15 @@ def _youtube_refresh_and_remap(
         session,
         old_audio_url=old_audio,
     )
+
+
 def _total_from_content_range(header: str) -> Optional[int]:
     if not header:
         return None
     m = re.search(r"/(\d+)\s*$", header.strip())
     return int(m.group(1)) if m else None
+
+
 def _clamp_range_header(range_header: str, total: int) -> Optional[str]:
     m = re.match(r"bytes=(\d+)-(\d*)", (range_header or "").strip())
     if not m or total <= 0:
@@ -2767,6 +2811,8 @@ def _open_upstream_stream(
         resp.raise_for_status()
     session.touch()
     return resp
+
+
 def _upstream_response_meta(
     resp,
     url: str,
@@ -2784,9 +2830,13 @@ def _upstream_response_meta(
     if range_header and status == 200 and out_headers.get("Accept-Ranges"):
         status = 206
     return ctype, out_headers, status
+
+
 def preview_session_kind(session_id: str) -> Optional[str]:
     session = get_session(session_id)
     return session.kind if session else None
+
+
 def _refresh_youtube_preview_urls(
     session: PreviewSession, prefer_height: int = 720
 ) -> None:
@@ -2918,6 +2968,8 @@ def _refresh_youtube_preview_urls(
     )
     _clear_preview_url_caches(session)
     session.touch()
+
+
 def _pick_format_for_url(
     formats: List[dict], url: str, prefer_height: int
 ) -> Optional[dict]:
@@ -2931,6 +2983,8 @@ def _pick_format_for_url(
         if int(fmt.get("height") or 0) > 0:
             return fmt
     return None
+
+
 def _stash_youtube_preview_formats(
     session: PreviewSession,
     variant_formats: List[dict],
@@ -2948,6 +3002,8 @@ def _stash_youtube_preview_formats(
         entry_url,
         prefer_height,
     )
+
+
 def _refresh_youtube_window_hls_urls(
     session: PreviewSession, prefer_height: int = 720
 ) -> None:
@@ -3008,6 +3064,8 @@ def _refresh_youtube_window_hls_urls(
         session.entry_url,
     )
     session.touch()
+
+
 def refresh_youtube_preview_session(
     session_id: str,
     prefer_height: int = 720,
@@ -3030,6 +3088,8 @@ def refresh_youtube_preview_session(
 _PREVIEW_MUX_LOCKS: Dict[str, threading.Lock] = {}
 _WINDOW_HLS_RUNNING: Set[str] = set()
 _WINDOW_HLS_LOCK = threading.Lock()
+
+
 def _pick_mux_height(session: PreviewSession, *, fast: bool = True) -> int:
     from services.ytdlp_hls import _PREVIEW_MUX_FAST_HEIGHT
 
@@ -3050,13 +3110,19 @@ def _pick_mux_height(session: PreviewSession, *, fast: bool = True) -> int:
     if at_or_below_cap:
         return at_or_below_cap[-1]
     return heights[0]
+
+
 def _variant_url_for_height(session: PreviewSession, height: int) -> Optional[str]:
     for h, url in session.variant_entries:
         if h == height and url:
             return url
     return None
+
+
 def _mux_output_path(session: PreviewSession, height: int) -> Path:
     return session.cache_dir / f"mux_{height}.mp4"
+
+
 def _youtube_mux_file_if_ready(session: PreviewSession) -> Optional[Path]:
     for height in sorted(
         {h for h, _ in session.variant_entries if h > 0}, reverse=True
@@ -3068,6 +3134,8 @@ def _youtube_mux_file_if_ready(session: PreviewSession) -> Optional[Path]:
     if path.is_file() and path.stat().st_size >= MIN_VALID_OUTPUT_BYTES:
         return path
     return None
+
+
 def _session_not_playable(session: PreviewSession) -> bool:
     """True while an instant-create session has no upstream state to serve.
 
@@ -3094,6 +3162,8 @@ def preview_playlist_ready(session: PreviewSession) -> bool:
             return True
         return False
     return True
+
+
 def preview_segment_buffer_ready(session: PreviewSession) -> bool:
     """True when the first playback segment is on disk (window HLS seg0 ready)."""
     if _session_not_playable(session):
@@ -3101,6 +3171,8 @@ def preview_segment_buffer_ready(session: PreviewSession) -> bool:
     if getattr(session, "dash_window_hls", False):
         return _window_hls_seg0_matches_bounds(session)
     return preview_playlist_ready(session)
+
+
 def preview_mux_ready(session: PreviewSession) -> bool:
     """True when mux is complete enough for playback.
 
@@ -3134,6 +3206,8 @@ def preview_mux_ready(session: PreviewSession) -> bool:
     if session.mux_status == "ready" or _youtube_mux_file_if_ready(session):
         return True
     return False
+
+
 def preview_session_mux_status(session_id: str) -> Dict[str, object]:
     # get_session() touches the session (extends the TTL) — snapshot the idle
     # age first so expires_in reports the real pre-poll countdown instead of
@@ -3199,6 +3273,8 @@ def preview_session_mux_status(session_id: str) -> Dict[str, object]:
         # kept reporting all-green. Expose the recorded prewarm failure.
         status["live_upstream_error"] = session.live_upstream_error or ""
     return status
+
+
 def _run_youtube_mux_job(session_id: str) -> None:
     _run_ffmpeg_in_session_ctx(session_id, lambda: _run_youtube_mux_job_body(session_id))
 
@@ -3217,6 +3293,8 @@ def _run_youtube_mux_job_body(session_id: str) -> None:
         logger.warning(
             "background youtube mux failed session=%s: %s", session_id[:8], exc
         )
+
+
 def schedule_youtube_preview_mux(session_id: str) -> None:
     """Start DASH mux off the HTTP critical path (preview SLA)."""
     session = get_session(session_id)
@@ -3235,12 +3313,16 @@ def schedule_youtube_preview_mux(session_id: str) -> None:
         daemon=True,
         name=f"yt-mux-{session_id[:8]}",
     ).start()
+
+
 def _clear_youtube_mux_cache(session: PreviewSession) -> None:
     try:
         for path in session.cache_dir.glob("mux_*.mp4"):
             path.unlink(missing_ok=True)
     except OSError:
         logger.debug("session: swallowed in a best-effort path", exc_info=True)
+
+
 def _full_mux_cache_path(
     video_id: str, height: int, crop_start: float, crop_end: float
 ) -> Path:
@@ -3262,6 +3344,8 @@ def _full_mux_cache_path(
     else:
         cache_key = f"{video_id}_{height}_c{int(start * 1000)}-{int(end * 1000)}"
     return _full_mux_cache_dir() / f"{cache_key}.mp4"
+
+
 def _try_use_full_mux_cache(session: PreviewSession) -> Optional[Path]:
     """Return cached full mux path if it exists and is within TTL."""
     from services.youtube_innertube import extract_video_id
@@ -3283,6 +3367,8 @@ def _try_use_full_mux_cache(session: PreviewSession) -> Optional[Path]:
         except OSError:
             logger.debug("session: swallowed in a best-effort path", exc_info=True)
     return None
+
+
 def _enforce_full_mux_cache_budget(max_mb: int = 2000) -> None:
     """LRU eviction for full-mux persistent cache — removes oldest files when budget exceeded."""
     cache_dir = _full_mux_cache_dir()
@@ -3311,6 +3397,8 @@ def _enforce_full_mux_cache_budget(max_mb: int = 2000) -> None:
             )
         except OSError:
             continue
+
+
 def _schedule_background_full_mux(session_id: str) -> None:
     """Kick off background job to mux full VOD at current quality to cache."""
     session = get_session(session_id)
@@ -3394,6 +3482,8 @@ class MuxJob:
         except Exception as exc:
             logger.debug("mux job failed kind=%s: %s", self.job_kind, exc)
             return False
+
+
 def _mux_job_from_session(session: PreviewSession) -> Optional[MuxJob]:
     """Build a clip-window MuxJob from an active preview session."""
     from services.youtube_innertube import extract_video_id
@@ -3415,6 +3505,8 @@ def _mux_job_from_session(session: PreviewSession) -> Optional[MuxJob]:
         vod_url=session.vod_url,
         job_kind="clip",
     )
+
+
 def _run_background_full_mux(session_id: str) -> None:
     """Background: mux the session's crop window to MP4 and persist to cache."""
     _run_ffmpeg_in_session_ctx(session_id, lambda: _run_background_full_mux_body(session_id))
@@ -3434,6 +3526,8 @@ def _run_background_full_mux_body(session_id: str) -> None:
     ):
         return
     job.run()
+
+
 def _youtube_entry_needs_mux(session: PreviewSession) -> bool:
     if session.platform != "YouTube":
         return False
@@ -3472,6 +3566,8 @@ def _youtube_entry_needs_mux(session: PreviewSession) -> bool:
     if height and not session.variant_muxed.get(height):
         return True
     return False
+
+
 def _finalize_youtube_session(session: PreviewSession, crop_start: float) -> PreviewSession:
     """post-register work that both the inline and snapshot-reuse
     create_session paths share. Runs the mux cache check, schedules the
@@ -3570,6 +3666,8 @@ def _finalize_youtube_session(session: PreviewSession, crop_start: float) -> Pre
         entry_url=session.entry_url,
     )
     return session
+
+
 def _best_muxed_variant_url(session: PreviewSession) -> Optional[str]:
     candidates = [
         (h, u) for h, u in session.variant_entries if session.variant_muxed.get(h) and u
@@ -3578,6 +3676,8 @@ def _best_muxed_variant_url(session: PreviewSession) -> Optional[str]:
         return None
     candidates.sort(key=lambda t: t[0], reverse=True)
     return candidates[0][1]
+
+
 def _ensure_youtube_preview_mux(session: PreviewSession, *, fast: bool = True) -> Path:
     """Mux DASH video+audio for the trim window into a local MP4 (preview only)."""
     from services.ytdlp_hls import _download_muxed_dash_clip
@@ -3616,6 +3716,8 @@ def _ensure_youtube_preview_mux(session: PreviewSession, *, fast: bool = True) -
     if not out.is_file() or out.stat().st_size < MIN_VALID_OUTPUT_BYTES:
         raise RuntimeError("YouTube preview mux produced no output")
     return out
+
+
 def _local_file_content_type(path: Path) -> str:
     suf = path.suffix.lower()
     if suf == ".ts":
@@ -3623,6 +3725,8 @@ def _local_file_content_type(path: Path) -> str:
     if suf == ".mp4":
         return "video/mp4"
     return _guess_content_type(str(path))
+
+
 def _open_local_file_proxy(
     path: Path,
     range_header: Optional[str] = None,
@@ -3664,6 +3768,8 @@ def _open_local_file_proxy(
                 yield chunk
 
     return _generate, _local_file_content_type(path), hdrs, status, lambda: None
+
+
 def _open_memory_bytes_proxy(
     data: bytes,
     content_type: str,
@@ -3753,6 +3859,8 @@ def _bytes_response_for_range(
         },
         206,
     )
+
+
 def open_progressive_proxy(
     session_id: str,
     range_header: Optional[str] = None,
@@ -3885,6 +3993,8 @@ def open_progressive_proxy(
             _close_upstream()
 
     return _generate, ctype, hdrs, status, _close_upstream
+
+
 def _note_proxied_segment(
     session: "PreviewSession",
     session_id: str,
@@ -4041,6 +4151,8 @@ def open_segment_proxy(
                 _write_cache(session, upstream_url, bytes(buf))
 
     return _generate, ctype, hdrs, status, _close_upstream
+
+
 def _merge_youtube_session_cookies(headers: dict, vod_url: str) -> dict:
     """googlevideo needs the same Cookie/visitor session as InnerTube used to sign URLs."""
     out = dict(headers)
@@ -4057,6 +4169,8 @@ def _merge_youtube_session_cookies(headers: dict, vod_url: str) -> dict:
     except Exception:
         logger.debug("session: swallowed in a best-effort path", exc_info=True)
     return out
+
+
 def _youtube_preview_is_anonymous() -> bool:
     """True when this preview's YouTube resolve runs with NO user auth.
 
@@ -4095,6 +4209,8 @@ def _youtube_info_is_dash_only_progressive(info: dict) -> bool:
     if _deduped_progressive_variants({"formats": merged}):
         return False
     return True
+
+
 def _reextract_youtube_for_preview(full_url: str) -> dict:
     """Bust cache and re-extract — merged InnerTube (HLS-first) then full yt-dlp."""
     from services.ytdlp_hls import (
@@ -4189,6 +4305,8 @@ def _reextract_youtube_for_preview(full_url: str) -> dict:
     working.pop("_preview_fast", None)
     working["socket_timeout"] = 15
     return cached_extract_info(full_url, working)
+
+
 def _recover_youtube_progressive_session(session: PreviewSession) -> bool:
     """Re-resolve after DASH mux failure — may switch to HLS or muxed tiers."""
     if session.platform != "YouTube":
@@ -4212,6 +4330,8 @@ def _recover_youtube_progressive_session(session: PreviewSession) -> bool:
         or _best_muxed_variant_url(session) is not None
         or (old_needs_mux and not _youtube_entry_needs_mux(session))
     )
+
+
 def _youtube_has_cookies() -> bool:
     """True when the cookie store holds a youtube session.
 
@@ -4579,6 +4699,8 @@ def _extract_youtube_preview_info(
             logger.debug("post-failure warm kickoff skipped for %s", vid, exc_info=True)
         raise
     return _prefer_anon_hls_over_the_mux(info, anon_fut, vid, full_url)
+
+
 def _deduped_hls_variants(info: dict) -> List[dict]:
     formats = info.get("formats") or []
     hls = [
@@ -4597,6 +4719,8 @@ def _deduped_hls_variants(info: dict) -> List[dict]:
             seen_heights.add(height)
         out.append(fmt)
     return out
+
+
 def _is_muxed_format(fmt: dict) -> bool:
     """True when format carries both audio and video (not DASH video-only or SABR)."""
     url = (fmt.get("url") or "").strip()
@@ -4615,6 +4739,8 @@ def _is_muxed_format(fmt: dict) -> bool:
     if ac in ("none", None) or vc in ("none", None):
         return False
     return True
+
+
 def _looks_like_direct_mp4_file(fmt: dict) -> bool:
     """True for plain https/http MP4/MOV files even when codec metadata is missing.
 
@@ -4636,6 +4762,8 @@ def _looks_like_direct_mp4_file(fmt: dict) -> bool:
     if "twitch.tv" not in url and "cloudfront.net" not in url:
         return False
     return True
+
+
 def _deduped_progressive_variants(info: dict) -> List[dict]:
     """Pick distinct heights from yt-dlp's progressive (direct MP4) formats.
 
@@ -4705,6 +4833,8 @@ def _deduped_progressive_variants(info: dict) -> List[dict]:
         seen_urls.add(url)
         out.append(fmt)
     return out
+
+
 def _youtube_muxed_progressive_for_long_explore(
     vod_url: str,
     prefer_height: int,
@@ -4745,6 +4875,8 @@ def _youtube_muxed_progressive_for_long_explore(
         logger.debug("long explore muxed re-extract: %s", exc)
         return None
     return _pick_from_info(info)
+
+
 def _warm_upstream_connection(session: PreviewSession) -> None:
     """Open and discard a 1 KB range against the session's entry URL.
 
@@ -4839,9 +4971,13 @@ def _apply_muxed_progressive_session(
     session.mux_status = "ready"
     session.mux_error = None
     _kick_upstream_connection_warm(session)
+
+
 def _url_looks_like_master(url: str) -> bool:
     lower = url.lower()
     return "master" in lower or "multivariant" in lower
+
+
 def _pick_variant_by_height(
     entries: List[Tuple[int, str]], prefer_height: int
 ) -> Optional[str]:
@@ -4857,6 +4993,8 @@ def _pick_variant_by_height(
     if at_or_below:
         return at_or_below[-1][1]
     return by_height[0][1]
+
+
 def _build_synthetic_master_playlist(
     session: PreviewSession, variants: List[dict]
 ) -> str:
@@ -4909,6 +5047,8 @@ def _build_synthetic_master_playlist(
         )
         lines.append(_proxy_url(session, upstream))
     return "\n".join(lines) + "\n"
+
+
 def _build_youtube_synthetic_hls_master(
     session: PreviewSession,
     variants: List[dict],
@@ -4946,14 +5086,20 @@ def _build_youtube_synthetic_hls_master(
         )
         lines.append(_proxy_url(session, upstream))
     return "\n".join(lines) + "\n"
+
+
 def _session_crop_span_sec(session: PreviewSession) -> float:
     return max(0.0, float(session.crop_end) - float(session.crop_start))
+
+
 def session_trim_timeline(session: PreviewSession) -> bool:
     """Clip-relative 0-based timeline — only short trim window-HLS, not full-VOD explore."""
     return bool(
         getattr(session, "dash_window_hls", False)
         and _session_crop_span_sec(session) <= WINDOW_HLS_SHORT_VOD_MAX_SEC
     )
+
+
 def _youtube_is_dash_separate_audio(
     formats: List[dict],
     yt_info: Optional[dict],
@@ -4969,6 +5115,8 @@ def _youtube_is_dash_separate_audio(
     if not video_fmts or not _formats_are_dash_https(video_fmts):
         return False
     return any(f.get("acodec") in ("none", None) for f in video_fmts)
+
+
 def _youtube_needs_dash_window_hls(
     formats: List[dict],
     yt_info: Optional[dict],
@@ -4983,6 +5131,8 @@ def _youtube_needs_dash_window_hls(
     if not _youtube_is_dash_separate_audio(formats, yt_info):
         return False
     return True
+
+
 def _apply_live_preview_master(
     session: PreviewSession,
     video_url: str,
@@ -5047,7 +5197,9 @@ def _apply_youtube_custom_master(
             for k, v in session.resource_map.items()
             if not k.startswith(WINDOW_HLS_MARKER)
         }
-        session.custom_master = _build_youtube_window_hls_master(session)
+        session.custom_master = _build_youtube_window_hls_master(
+            session, _pick_mux_height(session, fast=True)
+        )
         return
     session.dash_window_hls = False
     # synthetic master points hls.js at raw googlevideo MP4 — not playable.
@@ -5060,292 +5212,8 @@ def _apply_youtube_custom_master(
         )
     else:
         session.custom_master = None
-def _build_youtube_window_hls_master(session: PreviewSession) -> str:
-    """Two-variant master: the small (instant) tier first, the engaged tier second.
-
-    HLS.js picks index 0 on attach - that is the whole point of listing the
-    small tier first (measured 2026-10-14: loading 1080p first cost 5.04s to
-    loadedmetadata because the first segment *is* the whole 2s chunk at that
-    bitrate). The engaged tier is listed second and is only selected when the
-    player asks for it (see LivePlayerPopup: fullscreen / enlarged).
-    """
-    low = _pick_mux_height(session, fast=True) or 720
-    lines = [
-        "#EXTM3U",
-        "#EXT-X-VERSION:6",
-        "#EXT-X-INDEPENDENT-SEGMENTS",
-        _window_hls_variant_line(session.session_id, low, WINDOW_HLS_PLAYLIST_RESOURCE),
-    ]
-    hd = _window_hls_hd_height(session)
-    if hd > low:
-        lines.append(
-            _window_hls_variant_line(
-                session.session_id, hd, WINDOW_HLS_HD_PLAYLIST_RESOURCE
-            )
-        )
-    return "\n".join(lines) + "\n"
 
 
-# Measured on real YouTube VODs (2026-10-20): 480p ~1.47 Mbps, 1080p ~6.4 Mbps.
-# BANDWIDTH is what hls.js uses to rank levels; a too-low value makes ABR think
-# the HD tier is nearly free and pick it on a small panel.
-_VARIANT_BANDWIDTH = {360: 745_000, 480: 1_465_000, 720: 3_419_000, 1080: 6_396_000}
-
-
-def _window_hls_variant_line(session_id: str, height: int, resource_id: str) -> str:
-    width = int(height * 16 / 9)
-    bandwidth = _VARIANT_BANDWIDTH.get(height, max(height * 3000, 500_000))
-    return (
-        f"#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},RESOLUTION={width}x{height}\n"
-        f"/api/preview/hls/{session_id}/resource?id={resource_id}"
-    )
-
-
-def _window_hls_dir(session: PreviewSession) -> Path:
-    return session.cache_dir / "window_hls"
-
-
-def _window_hls_hd_dir(session: PreviewSession) -> Path:
-    """Engaged (high) tier - same window bounds, different height."""
-    return session.cache_dir / "window_hls_hd"
-
-
-def _window_hls_hd_height(session: PreviewSession) -> int:
-    """Highest available height at or below the engaged ceiling (0 = none)."""
-    heights = sorted({h for h, url in session.variant_entries if h > 0 and url})
-    if not heights:
-        return 0
-    at_or_below = [h for h in heights if h <= WINDOW_HLS_HD_TARGET_HEIGHT]
-    return at_or_below[-1] if at_or_below else heights[-1]
-
-
-def _window_hls_hd_ready(session: PreviewSession) -> bool:
-    """True once the engaged tier has segments on disk to serve."""
-    out_dir = _window_hls_hd_dir(session)
-    if not out_dir.is_dir():
-        return False
-    if USE_FMP4 and any(out_dir.glob("seg_[0-9][0-9][0-9].m4s")):
-        return True
-    return any(out_dir.glob("seg_[0-9][0-9][0-9].ts"))
-
-
-def _window_hls_hd_segments(session: PreviewSession) -> List[Path]:
-    out_dir = _window_hls_hd_dir(session)
-    if not out_dir.is_dir():
-        return []
-    if USE_FMP4:
-        m4s = sorted(out_dir.glob("seg_[0-9][0-9][0-9].m4s"))
-        if m4s:
-            return m4s
-    return sorted(out_dir.glob("seg_[0-9][0-9][0-9].ts"))
-def _window_hls_playlist_path(session: PreviewSession) -> Path:
-    """Path to the locally muxed window HLS playlist (window.m3u8)."""
-    return _window_hls_dir(session) / "window.m3u8"
-def _window_hls_segment_path(session: PreviewSession, index: int) -> Path:
-    """Path to a single muxed segment index (seg_NNN.ts or seg_NNN.m4s when fMP4)."""
-    out_dir = _window_hls_dir(session)
-    if USE_FMP4 and (out_dir / f"seg_{index:03d}.m4s").is_file():
-        return out_dir / f"seg_{index:03d}.m4s"
-    return out_dir / f"seg_{index:03d}.ts"
-def _window_hls_existing_segments(session: PreviewSession) -> List[Path]:
-    """Return sorted seg_NNN.ts (or .m4s when fMP4) files on disk (empty until mux starts)."""
-    out_dir = _window_hls_dir(session)
-    if not out_dir.is_dir():
-        return []
-    if USE_FMP4:
-        m4s = sorted(out_dir.glob("seg_[0-9][0-9][0-9].m4s"))
-        if m4s:
-            return m4s
-    return sorted(out_dir.glob("seg_[0-9][0-9][0-9].ts"))
-def _window_hls_seg0_ready(session: PreviewSession) -> bool:
-    """True when at least one muxed segment is on disk — first-playback ready."""
-    seg0 = _window_hls_segment_path(session, 0)
-    if seg0.is_file() and seg0.stat().st_size >= MIN_VALID_OUTPUT_BYTES:
-        return True
-    return False
-def _window_hls_mux_start_marker(session: PreviewSession) -> Path:
-    return _window_hls_dir(session) / ".mux_start"
-def _window_hls_seg0_matches_bounds(session: PreviewSession) -> bool:
-    """Seg0 on disk belongs to the session's current window_hls_mux_start (not a stale seek)."""
-    if not _window_hls_seg0_ready(session):
-        return False
-    marker = _window_hls_mux_start_marker(session)
-    if not marker.is_file():
-        return float(getattr(session, "window_hls_mux_start", 0.0) or 0) < 0.01
-    try:
-        stamped = float(marker.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return False
-    return abs(stamped - float(getattr(session, "window_hls_mux_start", 0.0) or 0)) < 0.01
-def _stamp_window_hls_mux_start(session: PreviewSession, start_sec: float) -> None:
-    try:
-        _window_hls_mux_start_marker(session).write_text(
-            f"{float(start_sec):.3f}",
-            encoding="utf-8",
-        )
-    except OSError:
-        logger.debug("session: swallowed in a best-effort path", exc_info=True)
-def _window_hls_playlist_complete(session: PreviewSession) -> bool:
-    """True when window.m3u8 contains the EXT-X-ENDLIST tag (mux finished)."""
-    playlist = _window_hls_playlist_path(session)
-    if not playlist.is_file():
-        return False
-    try:
-        text = playlist.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    return "#EXT-X-ENDLIST" in text
-def _window_hls_all_segments_done(
-    session: PreviewSession,
-    expected: Optional[int] = None,
-) -> bool:
-    """True when the muxed window has produced every contiguous segment up to *expected*.
-
-    If *expected* is None we accept "all on-disk segments are non-empty" as done
-    (handles the case where crop_end clamps the segment count below the playlist's
-    declared target duration).
-    """
-    segs = _window_hls_existing_segments(session)
-    if not segs:
-        return False
-    if expected is not None:
-        if len(segs) < expected:
-            return False
-        # ensure final gap from playlist to disk is full and contiguous
-        try:
-            last_index = int(segs[-1].stem.split("_", 1)[1])
-        except (IndexError, ValueError):
-            return False
-        if last_index + 1 < expected:
-            return False
-    return all(seg.stat().st_size >= MIN_VALID_OUTPUT_BYTES for seg in segs)
-def _clear_youtube_window_hls_cache(session: PreviewSession) -> None:
-    try:
-        for out_dir in (_window_hls_dir(session), _window_hls_hd_dir(session)):
-            if not out_dir.is_dir():
-                continue
-            for child in out_dir.iterdir():
-                try:
-                    if child.is_file():
-                        child.unlink()
-                    elif child.is_dir():
-                        import shutil
-
-                        shutil.rmtree(child, ignore_errors=True)
-                except OSError:
-                    continue
-    except OSError:
-        logger.debug("session: swallowed in a best-effort path", exc_info=True)
-def _enforce_window_hls_cache_budget(
-    session: PreviewSession,
-) -> None:
-    """Evict LRU window-HLS segments when total cache exceeds budget (default 500 MB)."""
-    out_dir = _window_hls_dir(session)
-    if not out_dir.is_dir():
-        return
-    # The glob must match the extension the WRITER emits. USE_FMP4 is on by
-    # default and _window_hls_segment_path emits .m4s, so a .ts-only glob
-    # matched nothing, the early return below fired on its second line, and
-    # this 500 MB budget never evicted a single byte on a default box -
-    # unbounded growth behind a guard that could not fail. Both extensions
-    # are matched because USE_FMP4 is an env knob a box can flip mid-life.
-    segs = [
-        p
-        for p in out_dir.glob("seg_[0-9][0-9][0-9].*")
-        if p.suffix in (".ts", ".m4s") and p.is_file()
-    ]
-    if not segs:
-        return
-    total = sum(s.stat().st_size for s in segs if s.is_file())
-    max_bytes = WINDOW_HLS_CACHE_MB * 1024 * 1024
-    if total <= max_bytes:
-        return
-    segs.sort(key=lambda s: s.stat().st_mtime)
-    for s in segs:
-        if total <= max_bytes:
-            break
-        try:
-            sz = s.stat().st_size
-            s.unlink()
-            total -= sz
-            logger.debug(
-                "window-HLS evicted %s (%d bytes), cache now %d MB",
-                s.name,
-                sz,
-                total // (1024 * 1024),
-            )
-        except OSError:
-            continue
-def _window_hls_seek_chunk_sec(session: PreviewSession) -> float:
-    """Seek remux window — wider on long VODs to cut remux frequency."""
-    dur = float(session.vod_duration or 0)
-    if dur >= WINDOW_HLS_LONG_VOD_MIN_SEC:
-        return WINDOW_HLS_MUX_CHUNK_LONG_SEC
-    return WINDOW_HLS_MUX_CHUNK_SEC
-def _window_hls_mux_bounds(
-    session: PreviewSession,
-    *,
-    around_sec: Optional[float] = None,
-) -> Tuple[float, float]:
-    """Return [start, end) seconds to mux — capped chunk inside crop trim."""
-    crop_lo = max(0.0, float(session.crop_start))
-    crop_hi = max(crop_lo + 0.5, float(session.crop_end))
-    chunk = (
-        _window_hls_seek_chunk_sec(session)
-        if around_sec is not None
-        else WINDOW_HLS_INITIAL_CHUNK_SEC
-    )
-    if around_sec is not None:
-        pos = max(crop_lo, min(float(around_sec), crop_hi - 0.1))
-        # put the target near the start of the chunk (one segment in)
-        # instead of in the middle. This makes the first buffered segment start
-        # close to the seek target, so the explicit currentTime seek lands on a
-        # keyframe and the user does not see pre-target content while the decoder
-        # catches up. The rest of the chunk still provides enough runway for
-        # playback.
-        start = max(crop_lo, pos - WINDOW_HLS_SEGMENT_SEC)
-        end = min(crop_hi, start + chunk)
-        if end - start < min(chunk, crop_hi - crop_lo):
-            start = max(crop_lo, end - chunk)
-        return start, end
-    span = crop_hi - crop_lo
-    if span <= WINDOW_HLS_SHORT_VOD_MAX_SEC:
-        return crop_lo, crop_hi
-    end = min(crop_hi, crop_lo + chunk)
-    return crop_lo, end
-def _init_window_hls_mux_bounds(session: PreviewSession) -> None:
-    start, end = _window_hls_mux_bounds(session)
-    session.window_hls_mux_start = start
-    session.window_hls_mux_end = end
-def _position_in_window_hls_mux(session: PreviewSession, position_sec: float) -> bool:
-    if getattr(session, "window_hls_mux_end", 0.0) <= getattr(session, "window_hls_mux_start", 0.0):
-        return False
-    span = getattr(session, "window_hls_mux_end", 0.0) - getattr(session, "window_hls_mux_start", 0.0)
-    # keep a one-segment safety margin, but never eat the whole short
-    # initial chunk (e.g. 3 s) — cap margin at 25 % of the current window.
-    margin = min(WINDOW_HLS_SEGMENT_SEC, max(0.5, span * 0.25))
-    return (
-        getattr(session, "window_hls_mux_start", 0.0) - margin
-        <= float(position_sec)
-        < getattr(session, "window_hls_mux_end", 0.0) - margin
-    )
-def _window_hls_bytes_cached(session: PreviewSession, position_sec: float) -> int:
-    """Bytes already on disk for a given position — used for seek detection.
-
-    Returns the total bytes cached around *position_sec* within the active mux window.
-    A non-zero return means the browser can range-seek without a new remux.
-    """
-    if not _window_hls_seg0_ready(session):
-        return 0
-    if not _position_in_window_hls_mux(session, position_sec):
-        return 0
-    total = 0
-    for seg in _window_hls_existing_segments(session):
-        try:
-            total += seg.stat().st_size
-        except OSError:
-            continue
-    return total
 def youtube_window_hls_seek_remux(session_id: str, position_sec: float) -> bool:
     """Remux a fresh chunk around *position_sec* when outside the active window."""
     session = get_session(session_id)
@@ -5369,6 +5237,8 @@ def youtube_window_hls_seek_remux(session_id: str, position_sec: float) -> bool:
         _WINDOW_HLS_RUNNING.discard(session_id)
     schedule_youtube_window_hls_mux(session_id)
     return True
+
+
 def _try_fallback_from_window_hls(
     session: PreviewSession, prefer_height: int = 720
 ) -> bool:
@@ -5485,6 +5355,8 @@ def _try_fallback_from_window_hls(
         session.session_id[:8],
     )
     return True
+
+
 def _ensure_youtube_window_hls_mux(session: PreviewSession) -> bool:
     """Background job — mux a capped chunk of the crop window to local HLS.
 
@@ -5687,6 +5559,8 @@ def _ensure_youtube_window_hls_mux(session: PreviewSession) -> bool:
     # against the same bounds. That is what makes the level switch instant.
     schedule_youtube_window_hls_hd_mux(session.session_id)
     return _window_hls_seg0_matches_bounds(session)
+
+
 def schedule_youtube_window_hls_mux(session_id: str) -> None:
     """Idempotent — start (or join) the background window HLS mux thread."""
     with _WINDOW_HLS_LOCK:
@@ -5762,9 +5636,6 @@ def schedule_youtube_window_hls_mux(session_id: str) -> None:
         daemon=True,
         name=f"yt-window-hls-{session_id[:8]}",
     ).start()
-def _is_youtube_window_hls_resource(upstream: str) -> bool:
-    """True when *upstream* is a window HLS marker URL (resource_map entry)."""
-    return bool(upstream) and upstream.startswith(WINDOW_HLS_MARKER)
 
 
 def _ensure_youtube_window_hls_hd_mux(session: PreviewSession) -> bool:
@@ -5854,135 +5725,6 @@ def schedule_youtube_window_hls_hd_mux(session_id: str) -> None:
     ).start()
 
 
-def _register_youtube_window_hls_resources(session: PreviewSession) -> None:
-    """Register the window-playlist and window-seg-NNN resource IDs in session.resource_map.
-
-    Called after the mux job finishes; safe to call repeatedly (overwrites are
-    idempotent). Re-registration after a mux reset lets old segment URLs fall
-    off the resource_map so stale client fetches 404.
-    """
-    # drop any previous window-HLS entries — prevents stale segments from
-    # resolving after a mux refresh / height change.
-    session.resource_map = {
-        k: v
-        for k, v in session.resource_map.items()
-        if not k.startswith(WINDOW_HLS_MARKER)
-        and k != WINDOW_HLS_PLAYLIST_RESOURCE
-        and not k.startswith(WINDOW_HLS_SEGMENT_RESOURCE_PREFIX)
-    }
-    session.resource_map[WINDOW_HLS_PLAYLIST_RESOURCE] = f"{WINDOW_HLS_MARKER}playlist"
-    if USE_FMP4:
-        # fMP4 init segment — served via ?id=window-init AND the literal
-        # "init.mp4" URI the rebuilt media playlist's EXT-X-MAP references.
-        session.resource_map[WINDOW_HLS_INIT_RESOURCE] = f"{WINDOW_HLS_MARKER}init.mp4"
-        session.resource_map["init.mp4"] = f"{WINDOW_HLS_MARKER}init.mp4"
-    for seg in _window_hls_existing_segments(session):
-        try:
-            idx = int(seg.stem.split("_", 1)[1])
-        except (IndexError, ValueError):
-            continue
-        rid = f"{WINDOW_HLS_SEGMENT_RESOURCE_PREFIX}{idx:03d}"
-        ext = ".m4s" if USE_FMP4 else ".ts"
-        session.resource_map[rid] = f"{WINDOW_HLS_MARKER}seg_{idx:03d}{ext}"
-def _register_youtube_window_hls_hd_resources(session: PreviewSession) -> None:
-    """Register the engaged-tier playlist / init / segment resource ids.
-
-    Mirrors `_register_youtube_window_hls_resources` for the second tier. Kept
-    separate on purpose: re-registering the small tier must not be able to
-    invalidate an HD that is already muxed (and vice versa).
-    """
-    session.resource_map = {
-        k: v
-        for k, v in session.resource_map.items()
-        if not k.startswith(WINDOW_HLS_HD_SEGMENT_RESOURCE_PREFIX)
-        and k not in (WINDOW_HLS_HD_PLAYLIST_RESOURCE, "window-hd-init")
-    }
-    session.resource_map[WINDOW_HLS_HD_PLAYLIST_RESOURCE] = f"{WINDOW_HLS_MARKER}hd/playlist"
-    if USE_FMP4:
-        session.resource_map["window-hd-init"] = f"{WINDOW_HLS_MARKER}hd/init.mp4"
-    for seg in _window_hls_hd_segments(session):
-        try:
-            idx = int(seg.stem.split("_", 1)[1])
-        except (IndexError, ValueError):
-            continue
-        ext = ".m4s" if USE_FMP4 else ".ts"
-        rid = f"{WINDOW_HLS_HD_SEGMENT_RESOURCE_PREFIX}{idx:03d}"
-        session.resource_map[rid] = f"{WINDOW_HLS_MARKER}hd/seg_{idx:03d}{ext}"
-
-
-def _build_youtube_window_hls_media_playlist(
-    session: PreviewSession, hd: bool = False
-) -> bytes:
-    """Build the window HLS media playlist on-the-fly from disk-state.
-
-    Scans ``seg_*.ts`` (or ``seg_*.m4s`` when fMP4) files in the window_hls dir,
-    registers each segment resource ID on the session, and emits an HLS playlist
-    whose segment URLs point to
-    ``/api/preview/hls/{sid}/resource?id=window-seg-NNN``.
-
-    When ``USE_FMP4`` is enabled, the playlist is emitted as an HLS v7
-    fMP4 playlist: an ``#EXT-X-MAP`` init reference plus whole-segment
-    ``#EXTINF`` entries pointing at ``seg_NNN.m4s`` files. No LL-HLS
-    ``#EXT-X-PART`` / ``#EXT-X-PRELOAD-HINT`` / ``SERVER-CONTROL`` tags are
-    emitted — the muxer produces whole segments, not partials (removed in
-    a6728b6: those tags advertised files and endpoints that don't exist).
-    """
-    base = f"/api/preview/hls/{session.session_id}/resource?id="
-    segs = _window_hls_hd_segments(session) if hd else _window_hls_existing_segments(session)
-    rid_prefix = (
-        WINDOW_HLS_HD_SEGMENT_RESOURCE_PREFIX if hd else WINDOW_HLS_SEGMENT_RESOURCE_PREFIX
-    )
-    init_rid = "window-hd-init" if hd else WINDOW_HLS_INIT_RESOURCE
-    target_duration = max(int(WINDOW_HLS_SEGMENT_SEC) + 1, 5)
-    if not segs:
-        # mux not started — return a minimal valid playlist pointing at
-        # the playlist resource itself so HLS.js polls without 404s.
-        lines = [
-            "#EXTM3U",
-            "#EXT-X-VERSION:9" if USE_FMP4 else "#EXT-X-VERSION:6",
-            f"#EXT-X-TARGETDURATION:{target_duration}",
-            "#EXT-X-MEDIA-SEQUENCE:0",
-            "#EXT-X-PLAYLIST-TYPE:VOD",
-        ]
-        return "\n".join(lines).encode("utf-8") + b"\n"
-    duration = max(1, int(WINDOW_HLS_SEGMENT_SEC))
-    if USE_FMP4:
-        lines = [
-            "#EXTM3U",
-            "#EXT-X-VERSION:7",
-            "#EXT-X-INDEPENDENT-SEGMENTS",
-            f"#EXT-X-TARGETDURATION:{target_duration}",
-            "#EXT-X-MEDIA-SEQUENCE:0",
-            "#EXT-X-PLAYLIST-TYPE:VOD",
-            # The small tier keeps the literal "init.mp4" id it has always
-            # advertised (registered as an alias); the HD tier needs its own,
-            # or it would be handed the 480 init segment.
-            f"#EXT-X-MAP:URI=\"{base}window-hd-init\"" if hd else f"#EXT-X-MAP:URI=\"{base}init.mp4\"",
-        ]
-    else:
-        lines = [
-            "#EXTM3U",
-            "#EXT-X-VERSION:6",
-            "#EXT-X-INDEPENDENT-SEGMENTS",
-            f"#EXT-X-TARGETDURATION:{target_duration}",
-            "#EXT-X-MEDIA-SEQUENCE:0",
-            "#EXT-X-PLAYLIST-TYPE:VOD",
-        ]
-    for seg in segs:
-        try:
-            idx = int(seg.stem.split("_", 1)[1])
-        except (IndexError, ValueError):
-            continue
-        rid = f"{rid_prefix}{idx:03d}"
-        if USE_FMP4:
-            session.resource_map[rid] = f"{WINDOW_HLS_MARKER}seg_{idx:03d}.m4s"
-        else:
-            session.resource_map[rid] = f"{WINDOW_HLS_MARKER}seg_{idx:03d}.ts"
-        lines.append(f"#EXTINF:{duration:.3f},")
-        lines.append(f"{base}{rid}")
-    if _window_hls_playlist_complete(session):
-        lines.append("#EXT-X-ENDLIST")
-    return ("\n".join(lines) + "\n").encode("utf-8")
 def open_youtube_window_hls_proxy(
     session_id: str,
     resource_id: str,
@@ -6078,6 +5820,8 @@ def open_youtube_window_hls_proxy(
             f"window HLS segment seg_{idx:03d}{'.m4s' if USE_FMP4 else '.ts'} not ready"
         )
     return _open_local_file_proxy(path, range_header)
+
+
 def open_replay_hls_proxy(
     session_id: str,
     resource_id: str,
@@ -6141,6 +5885,8 @@ def _legacy_proxy_window_hls_playlist(session_id: str) -> Tuple[bytes, str, dict
         {"Cache-Control": "no-cache"},
         200,
     )
+
+
 def open_window_hls_segment_proxy(
     session_id: str,
     segment_name: str,
@@ -6221,6 +5967,8 @@ def _formats_are_dash_https(formats: List[dict]) -> bool:
     return True
 from concurrent.futures import ThreadPoolExecutor as _TPE
 from concurrent.futures import TimeoutError as FuturesTimeoutError
+
+
 def _youtube_signed_muxed_tiers(
     full_url: str, *, allow_extract: bool = True
 ) -> List[Tuple[int, str]]:
@@ -6905,6 +6653,8 @@ def resolve_stream_info(
         raise RuntimeError("Twitch VOD has no HLS stream URL")
     headers = fmt.get("http_headers") or hls_info.get("http_headers") or {}
     return stream_url, headers, platform, [], "hls", None
+
+
 def _pick_preview_variant(
     master_text: str, master_url: str, prefer_height: int = 720
 ) -> Optional[str]:
@@ -6946,6 +6696,8 @@ def _pick_preview_variant(
 
     variants.sort(key=lambda t: t[1])
     return urljoin(master_url, variants[0][2])
+
+
 def _resolve_preview_entry(
     session: PreviewSession, entry_url: str, prefer_height: int = 720
 ) -> str:
@@ -6994,6 +6746,8 @@ def _rebuild_synthetic_resource_map(session: PreviewSession) -> None:
     audio = session.preview_audio_url or ""
     if audio:
         _resource_id(session, audio)
+
+
 def _strip_low_latency_param(url: str) -> Optional[str]:
     """Rebuild a usher URL without low_latency — the non-LL fallback master.
 
@@ -7302,6 +7056,8 @@ def _fetch_and_rewrite_playlist_streaming(
         # Timing must never fail a fetch that already succeeded.
         logger.debug("session: swallowed in a best-effort path", exc_info=True)
     return bytes(out), status
+
+
 def _cache_path(session: PreviewSession, url: str) -> Path:
     digest = hashlib.sha256(url.encode()).hexdigest()[:32]
     path = urlparse(url).path.lower()
@@ -7314,6 +7070,8 @@ def _cache_path(session: PreviewSession, url: str) -> Path:
     else:
         ext = ".ts"
     return session.cache_dir / f"{digest}{ext}"
+
+
 def _evict_cache_if_needed(session: PreviewSession) -> None:
     if session.cache_bytes <= SESSION_CACHE_MAX_BYTES:
         return
@@ -7335,6 +7093,8 @@ def _evict_cache_if_needed(session: PreviewSession) -> None:
             session.cache_bytes = max(0, session.cache_bytes - size)
         except OSError:
             logger.debug("session: swallowed in a best-effort path", exc_info=True)
+
+
 def _read_cache(session: PreviewSession, url: str) -> Optional[bytes]:
     path = _cache_path(session, url)
     if path.is_file():
@@ -7343,6 +7103,8 @@ def _read_cache(session: PreviewSession, url: str) -> Optional[bytes]:
         except OSError:
             return None
     return None
+
+
 def _write_cache(session: PreviewSession, url: str, data: bytes) -> None:
     if len(data) > MAX_SEGMENT_BYTES or _is_playlist_url(url):
         return
@@ -7353,6 +7115,8 @@ def _write_cache(session: PreviewSession, url: str, data: bytes) -> None:
         _evict_cache_if_needed(session)
     except OSError:
         logger.debug("session: swallowed in a best-effort path", exc_info=True)
+
+
 def _warm_and_prewarm_session(session_id: str, crop_start: float) -> None:
     """Background: cache playlists + segments near trim start (off session-create hot path)."""
     try:
@@ -7376,6 +7140,8 @@ def _warm_and_prewarm_session(session_id: str, crop_start: float) -> None:
         _prewarm_session(session_id, crop_start)
     except Exception as exc:
         logger.warning("Warm/prewarm failed session=%s: %s", session_id[:8], exc)
+
+
 def _prewarm_session(session_id: str, crop_start: float) -> None:
     """Background: cache rewritten playlist + segments near trim start."""
     from services.preview.hls import _http_get_bytes, proxy_segment
@@ -7583,6 +7349,8 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
     except Exception as exc:
         # best-effort — )
         logger.warning("Prewarm failed session=%s: %s", session_id[:8], exc)
+
+
 def _live_prewarm_targets(
     text: str,
     base_url: str,
@@ -7619,6 +7387,8 @@ def _live_prewarm_targets(
     # dict.fromkeys keeps first-seen order and drops duplicates (a live window
     # can repeat a URL right after a discontinuity).
     return list(dict.fromkeys(inits)), list(dict.fromkeys(ordered))
+
+
 def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT) -> None:
     """Background: cache the playlist + segments a live click blocks on.
 
@@ -7750,6 +7520,8 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
         )
     except Exception as exc:  # noqa: BLE001 - background warm never raises
         logger.debug("live edge prewarm failed session=%s: %s", session_id[:8], exc)
+
+
 def _heights_from_master_text(text: str) -> List[int]:
     heights: List[int] = []
     for line in text.splitlines():
@@ -7761,6 +7533,8 @@ def _heights_from_master_text(text: str) -> List[int]:
             if height > 0:
                 heights.append(height)
     return sorted(set(heights))
+
+
 def session_quality_labels(session: PreviewSession) -> List[str]:
     """Human-readable quality tiers for the preview quality menu."""
     heights = session_variant_heights(session)
@@ -7772,6 +7546,8 @@ def session_quality_labels(session: PreviewSession) -> List[str]:
         if label not in labels:
             labels.append(label)
     return labels
+
+
 def session_variant_heights(session: PreviewSession) -> List[int]:
     if _session_not_playable(session):
         # Pending create: no upstream master exists yet. Without this guard the
@@ -7812,6 +7588,8 @@ def session_variant_heights(session: PreviewSession) -> List[int]:
         if m:
             return [int(m.group(1))]
     return []
+
+
 def session_active_height(session: PreviewSession) -> int:
     if session.variant_entries and session.entry_url:
         for height, url in session.variant_entries:
@@ -7821,6 +7599,8 @@ def session_active_height(session: PreviewSession) -> int:
     if m:
         return int(m.group(1))
     return 0
+
+
 def set_session_prefer_height(session_id: str, prefer_height: int) -> PreviewSession:
     session = get_session(session_id)
     if not session:
@@ -7838,7 +7618,9 @@ def set_session_prefer_height(session_id: str, prefer_height: int) -> PreviewSes
                 for k, v in session.resource_map.items()
                 if not k.startswith(WINDOW_HLS_MARKER)
             }
-            session.custom_master = _build_youtube_window_hls_master(session)
+            session.custom_master = _build_youtube_window_hls_master(
+                session, _pick_mux_height(session, fast=True)
+            )
             schedule_youtube_window_hls_mux(session_id)
         else:
             _refresh_youtube_preview_urls(session, prefer_height=prefer_height)
@@ -7860,6 +7642,8 @@ def set_session_prefer_height(session_id: str, prefer_height: int) -> PreviewSes
     if session.kind != "progressive":
         raise ValueError("Preview session has no quality variants")
     raise ValueError("No preview variant for requested height")
+
+
 def resolve_upstream(session_id: str, resource_id: Optional[str]) -> str:
     """Resolve a preview resource URL — only IDs registered in session.resource_map.
 
@@ -7997,6 +7781,8 @@ def _current_variant_for_session(
     if prefer:
         return min(entries, key=lambda hu: abs(hu[0] - prefer))[1]
     return max(entries, key=lambda hu: hu[0])[1]
+
+
 def get_master_playlist(session_id: str) -> str:
     session = get_session(session_id)
     if not session:
@@ -8450,7 +8236,9 @@ if __name__ == "__main__":
         crop_end=25,
     )
     _window_sess.dash_window_hls = True  # dynamic attr
-    _pl = _build_youtube_window_hls_master(_window_sess)
+    _pl = _build_youtube_window_hls_master(
+        _window_sess, _pick_mux_height(_window_sess, fast=True)
+    )
     assert _pl.startswith("#EXTM3U") and "window-playlist" in _pl
     assert _pl.splitlines()[3].startswith("#EXT-X-STREAM-INF:")
     assert "resource?id=window-playlist" in _pl
@@ -8522,12 +8310,8 @@ if __name__ == "__main__":
     assert _mp_sess.resource_map["window-seg-001"] == f"{WINDOW_HLS_MARKER}seg_001{_mp_seg_ext}"
     if USE_FMP4:
         assert _mp_sess.resource_map[WINDOW_HLS_INIT_RESOURCE] == f"{WINDOW_HLS_MARKER}init.mp4"
-        assert b"#EXT-X-PART-INF" in _mp_body
-        assert b"#EXT-X-SERVER-CONTROL" in _mp_body
         assert b"#EXT-X-MAP:URI=\"" in _mp_body
-        assert b"#EXT-X-PART:DURATION=0.5" in _mp_body
-        assert b"#EXT-X-PRELOAD-HINT" in _mp_body
-        assert _mp_body.splitlines()[1].startswith(b"#EXT-X-VERSION:9")
+        assert _mp_body.splitlines()[1].startswith(b"#EXT-X-VERSION:7")
     assert _is_youtube_window_hls_resource(
         _mp_sess.resource_map[WINDOW_HLS_PLAYLIST_RESOURCE]
     )

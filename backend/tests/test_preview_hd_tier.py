@@ -52,7 +52,7 @@ def _extinf(playlist: str):
 def test_master_lists_both_tiers_small_first(tmp_path):
     sess = _session(tmp_path)
 
-    master = S._build_youtube_window_hls_master(sess)
+    master = S._build_youtube_window_hls_master(sess, S._pick_mux_height(sess, fast=True))
 
     assert master.count("#EXT-X-STREAM-INF") == 2
     small_at = master.index(f"RESOLUTION={int(480 * 16 / 9)}x480")
@@ -66,7 +66,7 @@ def test_master_keeps_bandwidth_ordering_sane(tmp_path):
     """HD must not advertise less bandwidth than the small tier, or ABR will
     treat it as nearly free and pick it on a small panel."""
     sess = _session(tmp_path)
-    master = S._build_youtube_window_hls_master(sess)
+    master = S._build_youtube_window_hls_master(sess, S._pick_mux_height(sess, fast=True))
 
     bands = [int(b) for b in re.findall(r"BANDWIDTH=(\d+)", master)]
 
@@ -77,7 +77,7 @@ def test_master_keeps_bandwidth_ordering_sane(tmp_path):
 def test_no_engaged_tier_when_the_ladder_has_nothing_above_small(tmp_path):
     sess = _session(tmp_path, heights=(360, 480))
 
-    master = S._build_youtube_window_hls_master(sess)
+    master = S._build_youtube_window_hls_master(sess, S._pick_mux_height(sess, fast=True))
 
     assert master.count("#EXT-X-STREAM-INF") == 1
     assert S.WINDOW_HLS_HD_PLAYLIST_RESOURCE not in master

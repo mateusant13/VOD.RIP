@@ -19,6 +19,7 @@ from services.preview_service import (
     _build_youtube_window_hls_master,
     _build_youtube_window_hls_media_playlist,
     _init_window_hls_mux_bounds,
+    _pick_mux_height,
     _position_in_window_hls_mux,
     _register_youtube_window_hls_resources,
     _window_hls_dir,
@@ -88,7 +89,7 @@ def test_window_hls_position_in_active_mux_window():
 
 def test_window_hls_master_points_at_playlist_resource():
     s = _sess()
-    master = _build_youtube_window_hls_master(s)
+    master = _build_youtube_window_hls_master(s, _pick_mux_height(s, fast=True))
     assert master.startswith("#EXTM3U")
     assert WINDOW_HLS_PLAYLIST_RESOURCE in master
     assert f"resource?id={WINDOW_HLS_PLAYLIST_RESOURCE}" in master

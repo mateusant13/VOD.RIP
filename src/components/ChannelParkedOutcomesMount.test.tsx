@@ -50,9 +50,14 @@ describe('App mounts the parked-channels panel in the CHANNELS surface', () => {
     // The channels tab opens here and the channel list is the first thing after
     // it, so "between the two" is the channels tab and nothing else.
     const tabAt = src.indexOf("{tab === 'channels' && (");
-    const firstRowAt = src.indexOf('<ChannelRow', tabAt);
+    // The rows themselves live in ./panels/ChannelList.tsx (report.md #8); the
+    // list element in App.tsx is the landmark for "the channel list". Matched
+    // with a name boundary so a sibling such as <ChannelListIndexBadge> cannot
+    // stand in for the list and quietly satisfy the ordering check.
+    const listMatch = /<ChannelList(?![A-Za-z0-9])/.exec(src.slice(tabAt));
+    const firstRowAt = listMatch ? tabAt + listMatch.index : -1;
     expect(tabAt, "App.tsx no longer has a {tab === 'channels' && ( block").toBeGreaterThan(-1);
-    expect(firstRowAt, 'App.tsx no longer renders <ChannelRow>').toBeGreaterThan(tabAt);
+    expect(firstRowAt, 'App.tsx no longer renders <ChannelList>').toBeGreaterThan(tabAt);
 
     const mountAt = src.indexOf('<ChannelParkedOutcomes', tabAt);
     expect(

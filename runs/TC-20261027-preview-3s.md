@@ -10811,3 +10811,68 @@ latencies are reported and NOT certified; the certified row remains §162.4's 06
 candidates named in the row). Partial: #4 (module-level cache instances stay process-scoped
 by design; the private-lock backdoor is gone), #7 (`preview/session.py` 8 898 lines),
 #29 (the CDN suffix allowlist is a product decision, not a defect).
+
+
+## §164 - round two on both monoliths, and the cache guard that nobody called
+
+Two extractions, each a single concern, bodies moved verbatim (proven by
+concatenation compare, 426/426 non-blank lines identical on the backend side).
+
+**#7 backend, `session.py` 8 898 -> 8 403 in two steps.** After §163's
+`playlist.py` (322 lines), window-HLS mechanics moved to
+`backend/services/preview/window_hls.py` (541 lines, 27 functions + 18 constant
+bindings): dirs/paths/segments, seg0 readiness and bound matching, the mux-start
+stamp, playlist completion/all-segments-done, the cache budget, chunk sizing,
+mux bounds and positioning, resource registration (both tiers), and the media
+playlist builder. One-way dependency: session -> window_hls, no runtime edge
+back. `preview/__init__.py` re-exports the 35 window-HLS names from the new owner
+(session's block keeps 168 names, so every route import still resolves).
+The one real coupling inside the moved set - `_build_youtube_window_hls_master`
+used `_pick_mux_height` (session lifecycle) - became an explicit `low_height`
+parameter; six call sites updated (2 production, 1 self-check, 3 tests).
+The remaining ~630 contiguous lines of the window-HLS *job*
+(`youtube_window_hls_seek_remux`, `_ensure_*_mux`, `schedule_*`, `open_*_proxy`,
+`_legacy_proxy_window_hls_playlist`) stayed, because an AST free-name scan shows
+they call 21 session-resident helpers and the suite monkeypatches those seams by
+name; moving them would trade the coupling for a ~20-callable ports object.
+
+**#8 frontend, `App.tsx` 8 933 -> 8 515 in two steps.** After §163's
+`useDownloadQueue` (264 lines), the CHANNELS-tab list moved to
+`src/panels/ChannelList.tsx` (346 lines): the reorder-drag helper, the memo'd
+`ChannelRow`, the list wrapper and the live-status export; the detail pane
+arrives as a `ReactNode` prop, so the panel stays a plain function (a fresh
+element each render is not something `memo` can win). 21 props, mirroring App's
+own locals. `src/components/ChannelParkedOutcomesMount.test.tsx` asserted
+`<ChannelRow` in App.tsx; re-pointed to `<ChannelList` WITH the invariant proven
+still live - inverting the order fails it (`expected 381023 to be less than
+379858`), restoring it passes.
+
+**The defect the extraction surfaced.** `_enforce_window_hls_cache_budget` had
+exactly one caller in the repo: its own test. The 500 MB cap was a guard nobody
+called, so window-HLS segments grew until the OS cleaner noticed - the same
+class as the `.ts`-only glob the file's own docstring records. Now called at the
+end of both registration paths (small tier and engaged tier), which run after
+every mux finish, i.e. exactly where the cache grows. New test
+`test_registration_enforces_the_budget_so_a_production_caller_exists` is RED
+when the call is removed (`left ['seg_000.m4s' ... 'seg_003.m4s']`) and green
+when it is present; it also pins that playlist registration survives eviction.
+
+**Verification.**
+- `wc -l`: session 8403, window_hls 541, App 8515, ChannelList 346.
+- `compileall` + `import services.preview.session` OK; an import sweep over all
+  nine importers prints `all importers ok`; AST undefined-name scan clean on
+  both modules.
+- pytest, 13 preview files: **81 passed, 1 deselected** (includes
+  `test_no_undefined_module_names.py`, `test_playlist_body_sid_audit.py`).
+- The session `__main__` self-check, RED before this change (it asserted five
+  LL-HLS tags removed in a6728b6), now runs green and exercises the moved
+  surface: `SELF-CHECK OK`.
+- `npx tsc --noEmit` exit 0; `npx vitest run` **93 files / 1 371 tests passed**.
+- UI rebuilt (`ui=built 2026-11-05 07:25 current`) and the falsifier run:
+  `live#1 854 ms`, `live#1:hold 20 s` played through, `live:hover 334 ms`,
+  `vod 1 735 ms`, 5/5 reps valid, `supervisor_restarts=0` everywhere,
+  host gate GREEN (disk 15.5 ms), worst renderer stall 129 ms.
+  The governor's own window still reads `crit` (`peak_gap 58 s`, accumulated by
+  the test/build load of this session), and both governor lines are labelled
+  diagnostic-not-a-gate by the instrument itself, so those numbers are REPORTED,
+  not certified; §162.4 remains the certified row.
