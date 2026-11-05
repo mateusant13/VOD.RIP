@@ -29,16 +29,22 @@ _DANGEROUS_DOWNLOAD_FOLDERS: set[str] = {
 }
 
 
-def _redact_ai_key(settings: AppSettings) -> AppSettings:
-    """Never serialize write-only AI or bridge secrets in settings responses.
+def _redact_secrets(settings: AppSettings) -> AppSettings:
+    """Never serialize write-only secrets in settings responses.
 
-    The UI obtains bridge authentication only through its authenticated
-    diagnostics endpoint; the broad settings payload must not echo it.
+    Three fields reach the server once and are never read back by the UI: the
+    AI key, the cookie-bridge token, and the YouTube PO token. The broad
+    settings payload used to echo the PO token in plaintext (report.md #30);
+    it is a bearer credential for YouTube and the frontend never reads it
+    (`src/types.ts` is the only mention in the tree). Both POST paths treat
+    ``None`` as "leave unchanged", so a client that never sends the field
+    cannot wipe it.
     """
     return settings.model_copy(update={
         "ai_api_key": "",
         "ai_api_key_set": bool(settings.ai_api_key),
         "cookie_bridge_token": "",
+        "youtube_po_token": "",
     })
 
 
@@ -84,7 +90,7 @@ async def get_settings():
     # settings. The reconcile's live-detection kicks are thread-safe by
     # construction (lock + executor.submit + daemon thread; no loop affinity
     # in routers/live._submit_refresh).
-    return _redact_ai_key(await asyncio.to_thread(_load_settings_with_reconcile))
+    return _redact_secrets(await asyncio.to_thread(_load_settings_with_reconcile))
 
 
 def _load_settings_with_reconcile() -> AppSettings:
@@ -170,7 +176,7 @@ async def update_settings(update: SettingsUpdate):
     # in-process, and on the event loop that freezes every endpoint at once.
     # HTTPException raised by the body (the 400 guards) propagates through
     # the await unchanged, so error shapes stay identical.
-    return _redact_ai_key(await asyncio.to_thread(_apply_settings_update, update))
+    return _redact_secrets(await asyncio.to_thread(_apply_settings_update, update))
 
 
 def _apply_settings_update(update: SettingsUpdate) -> AppSettings:

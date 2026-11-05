@@ -8,6 +8,7 @@ they import the names directly from the preview package.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import socket
 import threading
@@ -129,42 +130,48 @@ _WARM_DEAD_VIDS_LOCK = threading.Lock()
 _full_warm_queued: set = set()
 
 
+def _address_is_public(raw: str) -> bool:
+    """True only for a globally routable address (both families).
+
+    ``is_global`` is the whole predicate: it already excludes RFC 1918, CGNAT
+    (100.64/10), loopback, link-local, unspecified, multicast, documentation
+    and reserved space, for IPv4 and IPv6 alike. An IPv4-mapped IPv6 address
+    is judged as the IPv4 it carries, so ``::ffff:10.0.0.1`` is refused.
+    """
+    try:
+        ip = ipaddress.ip_address(raw.split("%", 1)[0])  # drop a %zone suffix
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return bool(ip.is_global)
+
+
 def _validate_proxy_url(url: str) -> bool:
-    """Return True if the URL is safe to proxy (public host, not internal)."""
+    """Return True if the URL is safe to proxy: EVERY address the host resolves
+    to must be globally routable.
+
+    The old check asked ``getaddrinfo(host, AF_INET)[0]`` — the FIRST IPv4
+    address only. Two holes followed from that: a dual-stack name whose AAAA
+    record points inside the LAN passed (the IPv4 answer was public, and the
+    client may connect over IPv6), and a round-robin name whose second IPv4
+    answer was private passed because only the first was read. Both are SSRF
+    bypasses of the guard this function exists to be; measured 2026-11-05 by
+    patching getaddrinfo in tests/test_ssrf_guard.py (the AAAA case returned
+    True before the fix, False after).
+
+    Fail closed: no resolvable address means no proxy.
+    """
     parsed = urlparse(url)
     host = parsed.hostname
     if not host or host in ("localhost", "127.0.0.1", "::1"):
         return False
-    # Check if private IP (fast fail)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
-        ip = socket.getaddrinfo(host, 80, socket.AF_INET)[0][4][0]
-        # RFC 1918, RFC 6598, RFC 6890
-        if ip.startswith(
-            (
-                "10.",
-                "172.16.",
-                "172.17.",
-                "172.18.",
-                "172.19.",
-                "172.20.",
-                "172.21.",
-                "172.22.",
-                "172.23.",
-                "172.24.",
-                "172.25.",
-                "172.26.",
-                "172.27.",
-                "172.28.",
-                "172.29.",
-                "172.30.",
-                "172.31.",
-                "192.168.",
-                "127.",
-                "169.254.",
-                "0.",
-            )
-        ):
-            return False
-    except (socket.gaierror, IndexError):
+        infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except (socket.gaierror, IndexError, UnicodeError):
         return False
-    return True
+    if not infos:
+        return False
+    return all(_address_is_public(info[4][0]) for info in infos)
