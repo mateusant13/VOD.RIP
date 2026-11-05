@@ -11424,3 +11424,274 @@ the built bundle on the API port (`KICK_SERVE_UI=1`, which `dev-all` already
 prints as the "fast UI") removes the vite+esbuild half whenever a page reload
 loop is not needed. That is a dev-loop choice, not a product defect, and it is
 left as a named option rather than silently changed under the owner.
+
+## §172 - the app that accepts and never answers: three listeners on one port, and a stamp that took the event loop hostage
+
+Two defects found while re-running the gate after §171. Both were measured
+on this box, both have a gate that was watched failing, and both are about the
+same user-visible thing: previews that never load while the API "looks alive".
+
+### §172.1 The symptom, measured
+
+`node scripts/verify-live-preview-3s.mjs live:#1:hold` (2026-11-05 11:3xZ):
+
+```
+live#1    5666 ms  titilteiTwitch
+live#2    NO-VERDICT - API down before arm 'live#2' (http://localhost:5173/api/health: 3 attempts - timeout 5002 ms | 5002 ms | 5026 ms)
+host at measurement: cpu=75% of 20 (15 busy) gate=unreadable worst-renderer-stall=172ms
+governor at start: mood=steady tick.stall=warn/222mslate stall.window=crit/9stallwindows peak_gap=740268ms stutter.machine=crit/2independentsignalsoverline
+```
+
+Probes of the API at that moment, one variable at a time:
+
+| probe | result |
+|---|---|
+| TCP connect 127.0.0.1:7897 | **2 ms** (accepted) |
+| GET /api/health on that connection | **no byte for 60 006 ms** |
+| GET /api/health, /api/registry, /static/index.html, / | **all hang** |
+| process 37780 | cpu **0.0 %**, 73 threads, 60 MB RSS, status `running` |
+| `py -3 -m watcher why 37780 --json` | `target: "NO"`, `why: "below hot thresholds"` - **not governor-suspended** |
+| listeners on 7897 | **three** pids: 37780 (up 751 s), 27484 (137 s), 31460 (12 s) |
+| three probes of the same URL, seconds apart | `200 in 5 ms` / `hang` / `WinError 10061 refused` |
+
+So the app was not dead and not computing: connections were being delivered to
+different sockets, one of which never read them.
+
+### §172.2 Defect A - a request-path dependency on `concurrent.futures`
+
+`py-spy dump --pid 37780` (full dump: `tmp/spy-20261105.txt`):
+
+```
+Thread 8292 (idle): "MainThread"
+    submit (concurrent\futures\thread.py:162)
+    __call__ (backend\app.py:1733)
+    ... run_asgi (uvicorn\protocols\http\httptools_impl.py:409)
+```
+
+`backend/app.py:1733` was `_ACTIVITY_STAMP_POOL.submit(_stamp_app_activity)` inside
+`_ActivityRateLimitASGI.__call__` - i.e. the **event loop** took a lock in
+`concurrent.futures.thread` on every request that claimed a stamp.
+`thread.py:162` is `with self._shutdown_lock, _global_shutdown_lock:` and
+`_global_shutdown_lock` is **process-global**, shared by every
+`ThreadPoolExecutor` in the process. One wedged executor silences `/api/health`,
+`/api/registry`, the static bundle and every route at once: exactly the shape
+above, with the pool's own worker idle and the process at 0 % CPU.
+
+Fix (`backend/app.py`): the stamp is fire-and-forget, so it now travels on a
+coalescing `threading.Event` plus one daemon thread (`app-activity-stamp`).
+Nothing on the request path shares a lock with `concurrent.futures` any more.
+
+Gate: `backend/tests/test_activity_stamp_event_loop.py`
+- `test_a_wedged_executor_cannot_silence_the_request_path` - every
+  `ThreadPoolExecutor.submit` is made to block for 30 s and one request through
+  the real middleware must still finish in under 2 s. **PASS** on the fix.
+- `test_the_gate_turns_red_when_submit_comes_back_to_the_request_path` - the
+  control: `_request_activity_stamp` is re-pointed at `pool.submit(...)` and the
+  same wedged lock must stop the request. **PASS** (it does stop it), so the
+  first test measures the defect class rather than nothing.
+
+```
+cd backend && py -3 -m pytest tests/test_activity_stamp_event_loop.py -q
+2 passed, 3 warnings in 11.92s
+```
+
+### §172.3 Defect B - `SO_REUSEADDR` on Windows lets a second process serve the port
+
+`backend/run.py::_bind_listener` set `SO_REUSEADDR` "for a Windows TIME_WAIT
+restart". On Windows that option does not mean that: it means **another socket
+may bind the same address+port**, and which socket receives a connection is
+unspecified. The pre-bind guard (`_listener_present` -> `vodrip_api_healthy`)
+cannot prevent it, because it asks whether the port ANSWERS - and the wedged
+process refuses or ignores, so the guard says "free" and the second bind
+succeeds. The result is the three-listener table above and the 200/hang/refused
+lottery.
+
+Fix (`backend/run.py`): on Windows the listener takes `SO_EXCLUSIVEADDRUSE`;
+POSIX keeps `SO_REUSEADDR` (that is what it is for). A racing restart now gets a
+loud, retryable `WSAEADDRINUSE` that `_bind_retryable`/`_boot_station_bind`
+already handle, instead of a silent second listener.
+
+Gate: `backend/tests/test_listener_bind_exclusive.py`
+- `test_a_second_socket_cannot_join_the_listener_port` - **PASS** (10048/10013).
+- `test_the_old_reuseaddr_bind_would_have_let_it_in` - the control, and it is the
+  important one: with `SO_REUSEADDR` held first, a second `SO_REUSEADDR` bind
+  **succeeds on this host**. The defect is real here, not theoretical.
+- `test_close_and_rebind_is_immediate` - **PASS**; the exclusive bind does not
+  turn a restart into a TIME_WAIT crash loop.
+
+```
+cd backend && py -3 -m pytest tests/test_listener_bind_exclusive.py -q
+3 passed, 3 warnings in 3.53s
+```
+
+### §172.4 The gate now says what it measured
+
+`scripts/verify-live-preview-3s.mjs` prints one new line, `measurement class:`,
+because the skill rule ("a latency claim measured inside a window where the
+machine stopped is a claim about the MACHINE") had no expression in the gate:
+
+- `certified` - green, and no stall evidence from the page **or** the governor;
+- `passed-in-stalled-window` - green, but the machine stopped inside an arm;
+- `CLASS-INVALID` - red, and a stall explains it: attribute before fixing;
+- `FIRM-FAIL` - red, and no instrument saw the machine stop;
+- `NO-MEASUREMENT` - nothing produced a number (the case that matters: the gate
+  used to print "the budget held" for a run that measured nothing at all).
+
+Both stall sources count: the page's own `renderer_stall`, and `=crit` from the
+governor snapshot at start and at measurement. Control of the predicate, 4/4:
+
+```
+cases: crit window -> true; mood=steady -> false; unreachable -> false; warn window -> false
+class-rule control: PASS (4/4)
+```
+
+### §172.5 Cleanup and the state it left
+
+The dev supervisor was crash-looping (`API crashed (code 1) - restarting in 9s
+(attempt 3, never giving up)`) and spawning a new API into the same port each
+time. The whole stack was stopped, and every `run.py`/vite/esbuild child with it.
+The wedged pid 37780 survived `Process.kill()` **and** `taskkill /F`
+("ERRO: o processo com PID 37780 não pode ser finalizado. Razão: Não há
+ocorrência da tarefa em execução.") and still holds `:7897` with 1 thread - a
+Windows zombie that cannot be reclaimed, which is also why nothing could take
+the port back while it lived.
+
+The measurement therefore ran on a **single** API instance, built bundle, no
+Vite: `PORT=7899 KICK_SERVE_UI=1 py -3.11 run.py`, `VODRIP_UI=http://127.0.0.1:7899/`.
+That is also ~60 threads cheaper than `npm run dev` (vite 35 + esbuild 24).
+
+### §172.6 The gate, on one listener
+
+`PORT=7899 KICK_SERVE_UI=1 py -3.11 run.py` (single instance, built bundle, no
+Vite) and `VODRIP_UI=http://127.0.0.1:7899/ node scripts/verify-live-preview-3s.mjs`:
+
+```
+limit 3000 ms | attempted 6 | failed 0 | skipped 0 | invalid 0 | restarts-unknown 0 | no-verdict 0
+  startup   1038 ms  supervisor_restarts=0  valid=true  renderer_stall=52ms
+  live#1    1515 ms  supervisor_restarts=0  valid=true  renderer_stall=52ms
+  live#1:hold 20000 ms  supervisor_restarts=0  valid=true
+  live#2     758 ms  supervisor_restarts=0  valid=true  renderer_stall=191ms
+  live:hover 2926 ms  supervisor_restarts=0  valid=true  renderer_stall=138ms
+  vod       2180 ms  supervisor_restarts=0  valid=true  renderer_stall=98ms
+host at measurement: cpu=89% of 20 (18 busy) gate=unreadable worst-renderer-stall=191ms
+governor at start: unreachable  (governor at measurement: unreachable (TimeoutError))
+measurement class: certified
+```
+
+Six of six arms under budget, **certified** at 89 % of 20 cores - the class line
+is what makes that word mean something (no crit window and no arm saw a stall
+>= 250 ms). For comparison, the same tree on the three-listener host read
+`live#1 5 666 ms` and `NO-VERDICT` on two arms.
+
+Two follow-ups this run names, neither of them a claim it makes:
+
+- **`live:hover 2926 ms` has 74 ms of margin.** It is inside the budget and it is
+  the next arm to break on a busier box. The hover path is the one that has no
+  warm entry to join, so it pays the extract.
+- **`gate=unreadable`**: `performance-gate.py status` timed out at 20 s during
+  both runs, so the q4 disk-latency line was absent from the host report. Not a
+  product claim, but the diagnostic was blind exactly when it was needed.
+- The governor daemon on `:47891` was down for the whole measurement
+  (`unreachable`), while `py -3 -m watcher status|why` in `I:\!watcher` answered
+  normally. The gate's governor line is therefore HTTP-only and reports blind
+  whenever the daemon is not running; the CLI fallback exists and is not wired.
+
+## §173 - what the live arm is actually waiting for: a 12 s CDN segment stall, not our code
+
+Full gate on the same single instance, two hours after §172.6:
+
+```
+  startup   1618 ms   renderer_stall=51ms
+  live#1    10433 ms  renderer_stall=52ms   FAIL
+  live#2     3886 ms  renderer_stall=54ms   FAIL
+  live:hover  403 ms  renderer_stall=193ms
+  vod       2361 ms   renderer_stall=52ms
+host at measurement: cpu=67% of 20 (13 busy)  governor: unreachable
+measurement class: FIRM-FAIL (no stall evidence from the page or the governor: the arms blame the product)
+```
+
+The class line says the product, so the product's own log was read (`proc://vodrip-api-7899`).
+The arm that failed did so here:
+
+```
+RuntimeError: Upstream read stalled/timed out after 12s for
+https://889f5150103c.j.cloudfront.hls.ttvnw.net/v1/segment/CvMCUb-7X4mvl0CGekUu2
+  ... proxy.py:793 -> hls.py:615 (_iter_upstream_bounded)
+```
+
+and the same window carries the keepwarm loop losing the same CDN:
+
+```
+event=playlist_refresh result=failed:UpstreamTtfbTimeout sid=07e26b8e fp=4deec67c
+event=upstream_playlist server_ms=8078 sid=bf0359f5 ttfb_ms=641 body_ms=7437 bytes=618   (YouTube)
+```
+
+So `live#1 = 10 433 ms` is **10 s of waiting on a stalled Twitch segment** plus the fetch
+that came before it - the app bounded the stall (`_iter_upstream_bounded`, 12 s) and the
+arm paid the bound. Nothing in the decision core chose badly: the first segment simply
+never arrived.
+
+### The next change this names (not yet made)
+
+The first segment of a live preview must not be allowed to spend 12 s. Two candidates, both
+already shaped by code in this tree:
+
+1. **Hedge the first segment** the way the playlist already hedges
+   (`_PLAYLIST_HEDGE_SEC = 0.55`): open a second request to the same segment (or the next
+   one) after ~1.2-1.5 s, take whichever answers, cancel the loser. A CDN tail that stalls
+   one connection then costs the hedge, not the budget.
+2. **Shorten the first-segment ceiling only** (e.g. 2.5 s with one retry) and let the
+   12 s bound stay for later segments, where the player already has frames on screen.
+
+Either one needs the same proof shape as §172: a RED-before test at the real seam and the
+gate re-run. It is not done here, and this run claims nothing about it.
+
+### What did improve, measured on this box
+
+`live:hover 403 ms` (was 2 926 ms when the arm included the extract). The hover path is the
+one that now joins warm state; the two failures are both **first-segment/CDN** arms, not
+hover.
+
+### PS08 closed as refuted (detail in `runs/optimization-static.md`)
+
+The audit's "2-3 fetches of the same playlist per create" is not what the code does now.
+`tmp/vodrip-devall-api.log` census: 184 `(sid, fp)` keys, 143 of them "duplicates" are the
+**same line written twice** by `preview_timing` (logger + stdout mirror), and only 8 have
+distinct timestamps - all exactly at the 2.0 s `LIVE_MEDIA_PLAYLIST_TTL_SEC` boundary with
+an advanced-or-equal `seq` (26690/26690, 26691/26691, ...). That double write was itself a
+defect and is fixed: `preview_timing.log_preview_timing` now mirrors to stdout **only when
+the logger will not emit**, so one timing event costs one line. Control (records, stdout
+mirror): logger enabled `(1, 0)`, logger silent `(0, 1)` - `timing sink control: PASS`.
+
+## §174 - the first byte of a live segment now has its own budget (2.5 s)
+
+Change, commit `a234f680`:
+
+- `backend/services/preview/hls.py`: `_iter_upstream_bounded` takes
+  `first_chunk_deadline_sec`. It applies to the FIRST chunk only; from the second chunk on
+  the full `deadline_sec` applies, because a mid-body stall of a transfer that is working is
+  a different fault and keeps its 12 s.
+- `backend/services/preview/proxy.py`: `proxy_segment` passes
+  `_UPSTREAM_FIRST_SEGMENT_BYTE_SEC = 2.5` when `session.is_live`.
+- `backend/tests/test_preview_first_segment_budget.py` (new, 5 arms, all green):
+
+```
+test_first_byte_of_a_live_segment_aborts_on_the_short_budget      -> raises in <3.5 s, names 2.5s
+test_a_chunk_after_the_first_gets_the_full_budget                 -> first@0s + stall 1.5s survives
+test_a_full_stall_with_no_first_budget_still_uses_the_ceiling     -> control, raises at its own deadline
+test_without_the_short_budget_the_same_stall_waits_the_ceiling    -> BEFORE arm: 5 s stall delivers at >=5 s
+test_the_short_budget_is_inside_the_product_objective             -> 0.5 < 2.5 < 12
+```
+
+```
+pytest tests/test_preview_first_segment_budget.py tests/test_preview_timing.py \
+       tests/test_preview_timing_contract.py        -> 11 passed in 27.88s
+```
+
+### Why 2.5 s and not a hedge
+
+A hedge (second request at 1.2 s, take whichever answers) spends a second connection on every
+live fragment to save one stalled one; the short budget spends nothing on the healthy path and
+turns the pathological case into a fragment the player retries. If the gate still shows live
+arms above the budget **with no 2.5 s abort in the log**, the stall is not a first-byte stall
+and the hedge becomes the next candidate - that is the measurement that decides.
