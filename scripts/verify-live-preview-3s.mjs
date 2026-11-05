@@ -553,19 +553,40 @@ async function livePlaybackSoak(page, windowMs) {
   let maxBlackMs = 0;
   let blackSince = null;
   let overlayAt = null;
+  let lastBuffered = -1;
+  let lastNetState = -1;
+  let maxReqs = -1;
   while (Date.now() - t0 < windowMs) {
     const s = await page.evaluate(() => {
       const popup = document.querySelector('[data-live-popup]');
       const v = popup ? popup.querySelector('video') : null;
       const err = popup ? popup.querySelector('[data-preview-error]') : null;
+      // buffered/net/requests are the forensic half of a freeze: three runs of one
+      // build read "clock still for 7-13 s" and nothing said whether the player was
+      // starved (no segments arriving) or stuck with data in hand (player bug).
+      let buffered = -1;
+      let netState = -1;
+      let reqs = -1;
+      if (v) {
+        netState = v.networkState;
+        buffered = v.buffered && v.buffered.length ? v.buffered.end(v.buffered.length - 1) : -1;
+        const names = performance.getEntriesByType('resource').map((e) => e.name);
+        reqs = names.filter((n) => /\.(ts|m4s|mp4|m4a|aac|m3u8|mpd)(\?|$)/.test(n)).length;
+      }
       return {
         rs: v ? v.readyState : -1,
         ct: v ? v.currentTime : -1,
         paused: v ? v.paused : null,
         audio: v ? Number(v.webkitAudioDecodedByteCount || 0) : 0,
         err: err ? (err.textContent || '').trim().slice(0, 60) : '',
+        buffered,
+        netState,
+        reqs,
       };
     });
+    lastBuffered = Math.max(lastBuffered, s.buffered ?? -1);
+    lastNetState = s.netState ?? -1;
+    maxReqs = Math.max(maxReqs, s.reqs ?? -1);
     const at = Date.now() - t0;
     if (s.rs >= 2 && s.ct > (lastCt ?? -1) + 0.05) lastAdvanceAt = Date.now();
     lastCt = s.ct;
@@ -607,7 +628,22 @@ async function livePlaybackSoak(page, windowMs) {
     return { ok: false, why: `black at the end: rs=${end.rs} for ${blackAtEnd} ms`, notes };
   }
   if (end.err) return { ok: false, why: `error overlay still painted: ${end.err}`, notes };
-  if (stalledFor > FREEZE_MS) return { ok: false, why: `frozen: clock still for ${Math.round(stalledFor / 1000)} s`, notes };
+  if (stalledFor > FREEZE_MS) {
+    // `buffered` is the highest buffered end the window saw, `reqs` the media
+    // requests the page made in total. buffered<=ct+1 with a flat reqs means
+    // STARVED (nothing arriving); a healthy buffer with a frozen clock means the
+    // player stopped consuming data it already had.
+    const starved = lastBuffered >= 0 && lastCt >= 0 && lastBuffered <= lastCt + 1;
+    return {
+      ok: false,
+      why:
+        `frozen: clock still for ${Math.round(stalledFor / 1000)} s` +
+        ` (buffer to ${lastBuffered < 0 ? 'n/a' : lastBuffered.toFixed(1) + 's'} at ct ` +
+        `${lastCt < 0 ? 'n/a' : lastCt.toFixed(1) + 's'}, ns=${lastNetState}, ` +
+        `media requests=${maxReqs}, ${starved ? 'STARVED' : 'data in hand'})`,
+      notes,
+    };
+  }
   if (end.audio === 0) return { ok: false, why: 'no audio decoding at the end', notes };
   return { ok: true, why: '', notes };
 }
