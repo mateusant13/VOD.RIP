@@ -10064,3 +10064,30 @@ The live root `H:\VOD.RIP-data\kd_preview` today holds **4 entries**, `full_mux_
 the "warm" half of the <3000 ms budget — the half that makes the *first* click fast — was being
 deleted by the app every time it started. It is the only finding so far whose mechanism is also the
 mechanism of the product goal itself.
+
+
+## §149 — the snapshot tier's cap was a claim with no instrument
+
+Source: `runs/optimization-static.md` PS13, verified against the code: `snapshot_store.prune` has
+**no production caller** (only its own tests) and globs `*.json`, which never matches the
+`<name>.json.tmp` a crashed atomic write leaves behind.
+
+| the claim in the file | what the code did |
+|---|---|
+| `_MAX_FILES = 800  # ~8 per (platform, channel)...` | nothing enforced it — the tier grew with every distinct video ever previewed and shrank only when an entry was read again after its TTL (i.e. never, for the long tail) |
+| `"""Called by the retention pass..."""` | there is no such retention pass; `grep` for `.prune(` outside tests finds no caller |
+| atomic save via `os.replace` | a save that dies between `write_text` and `replace` leaves a `.json.tmp` that no glob ever reaps, on the click path where the disk is hottest |
+
+### The fix
+
+`save` → `_prune_amortised()`: a glob every 32 successful writes (never on a single click), which
+calls `prune(set(), _SESSION_SNAPSHOT_TTL_SEC)` — the cap the constant always described. `prune` also
+reaps `*.json.tmp` older than a minute (a write takes milliseconds, so anything older is abandoned; a
+fresh tmp may be the write in flight and is left alone).
+
+| control | before the fix | after |
+|---|---|---|
+| `test_prune_reaps_an_abandoned_tmp_file` | **FAILED** — the tmp survived | passed |
+| `test_save_enforces_the_file_cap_that_nothing_used_to_enforce` | **FAILED** — `6 != 3`, all six shells kept | passed, and the 3 survivors are the newest |
+| `test_a_fresh_tmp_is_left_alone` | passed | passed (no race introduced) |
+| `pytest test_preview_snapshot_store.py` | 12 passed | **14 passed** |

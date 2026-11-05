@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 import pytest
 from services.preview import snapshot_store
@@ -177,3 +178,60 @@ def test_load_closest_serves_the_live_rung_when_the_closer_one_died(store):
     stored_height, snap = got
     assert stored_height == 360, f"the dead 720 rung must be skipped, got {stored_height}"
     assert snap["entry_url"] == alive["entry_url"]
+
+
+# --- the cap was a claim with no instrument (measured 2026-11-04) ----------
+
+def test_prune_reaps_an_abandoned_tmp_file(store):
+    """`os.replace` is atomic, so a surviving `.json.tmp` is a crashed write.
+
+    `prune` globbed `*.json`, which never matches `<name>.json.tmp`, so those
+    leftovers were immortal — on the click path, where the disk is hottest.
+    """
+    snapshot_store.save("keep1", 480, _snapshot())
+    abandoned = store / "gone_480.json.tmp"
+    abandoned.write_text('{"half": ', encoding="utf-8")
+    old = 0
+    os.utime(abandoned, (old, old))
+
+    removed = snapshot_store.prune({"keep1"}, ttl_sec=3600)
+
+    assert not abandoned.exists(), "an abandoned tmp must be reaped"
+    assert removed == 1
+    assert snapshot_store.load("keep1", 480, 3600) is not None, "the live shell stays"
+
+
+def test_a_fresh_tmp_is_left_alone(store):
+    """A tmp written right now may be the write in flight; prune must not race it."""
+    in_flight = store / "now_480.json.tmp"
+    in_flight.write_text("{}", encoding="utf-8")
+
+    snapshot_store.prune(set(), ttl_sec=3600)
+
+    assert in_flight.exists()
+
+
+def test_save_enforces_the_file_cap_that_nothing_used_to_enforce(store, monkeypatch):
+    """`_MAX_FILES` was the policy and `prune` had no production caller.
+
+    The tier therefore grew with every distinct video ever previewed, and only
+    shrank when an entry was read again after its TTL — i.e. never, for the
+    long-tail a warm never touches again.
+    """
+    monkeypatch.setattr(snapshot_store, "_MAX_FILES", 3)
+    monkeypatch.setattr(snapshot_store, "_PRUNE_EVERY_SAVES", 1)
+    monkeypatch.setattr(snapshot_store, "_saves_since_prune", 0)
+
+    # Recent mtimes (inside the TTL) so only the CAP decides what goes: the
+    # order is what matters, not the clock.
+    now = time.time()
+    for i in range(6):
+        snapshot_store.save(f"vid{i}", 480, _snapshot())
+        stamp = now - (6 - i)
+        os.utime(store / f"vid{i}_480.json", (stamp, stamp))
+
+    remaining = sorted(p.name for p in store.glob("*.json"))
+    assert len(remaining) == 3, f"cap not enforced: {remaining}"
+    assert remaining == ["vid3_480.json", "vid4_480.json", "vid5_480.json"], (
+        "the cap must keep the newest shells, not the oldest"
+    )

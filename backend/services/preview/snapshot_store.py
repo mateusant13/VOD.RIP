@@ -44,6 +44,13 @@ logger = logging.getLogger(__name__)
 _SUBDIR = "snapshots"
 _MAX_FILES = 800  # ~8 per (platform, channel) on this box, with headroom
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
+# `_MAX_FILES` was the policy and nothing enforced it: `prune` had no production
+# caller at all (only its own tests), so the tier grew with every distinct video
+# ever previewed and only shrank when an entry was read again after its TTL.
+# Enforced from `save`, amortised: a glob every N successful writes, never on a
+# single click.
+_PRUNE_EVERY_SAVES = 32
+_saves_since_prune = 0
 
 
 def _dir() -> Path:
@@ -129,6 +136,8 @@ def save(vid: str, height: int, snapshot: dict) -> None:
         os.replace(tmp, target)  # atomic on Windows and POSIX
     except Exception:  # noqa: BLE001 — a cache write must never fail a preview
         logger.debug("snapshot_store: save failed vid=%s h=%s", vid, height, exc_info=True)
+    else:
+        _prune_amortised()
 
 
 def load(vid: str, height: int, ttl_sec: float) -> Optional[dict]:
@@ -212,11 +221,26 @@ def delete(vid: str, height: Optional[int] = None) -> None:
         logger.debug("snapshot_store: delete failed vid=%s", vid, exc_info=True)
 
 
+def _prune_amortised() -> None:
+    """Keep the tier bounded without paying for a glob on every click."""
+    global _saves_since_prune
+    _saves_since_prune += 1
+    if _saves_since_prune % _PRUNE_EVERY_SAVES:
+        return
+    try:
+        from services.preview._state import _SESSION_SNAPSHOT_TTL_SEC as ttl
+
+        prune(set(), ttl)
+    except Exception:  # noqa: BLE001 — housekeeping never fails a preview
+        logger.debug("snapshot_store: amortised prune skipped", exc_info=True)
+
+
 def prune(keep_vids: set[str], ttl_sec: float) -> int:
     """Delete shells for videos outside *keep_vids* plus every expired file.
 
-    Called by the retention pass so the disk tier follows the same "last N per
-    (platform, channel)" rule as the media files. Returns the file count."""
+    Called by :func:`_prune_amortised` (and available to a retention pass) so the
+    disk tier follows the same "last N per (platform, channel)" rule as the media
+    files. Returns the file count."""
     removed = 0
     keep = {_SAFE_ID.sub("_", v) for v in keep_vids}
     try:
@@ -235,4 +259,19 @@ def prune(keep_vids: set[str], ttl_sec: float) -> int:
                 removed += 1
             except OSError:
                 pass
+    # A crashed save leaves `<name>.json.tmp` next to the shell: os.replace is
+    # atomic, so a .tmp that survived its write is abandoned by definition. The
+    # glob above is `*.json`, which never matched them — measured leftover shape
+    # on this box, and the write happens on the click path, so they accumulate
+    # exactly where the disk is hottest. One minute is far above a write.
+    try:
+        for path in _dir().glob("*.json.tmp"):
+            try:
+                if (time.time() - path.stat().st_mtime) >= 60:
+                    path.unlink()
+                    removed += 1
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001
+        pass
     return removed
