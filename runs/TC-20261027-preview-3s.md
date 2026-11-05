@@ -10213,3 +10213,40 @@ looks like from inside the browser.
 One build, four runs, one box. The governor's `stall.window crit … peak_gap_ms 10 035` is the
 explanation and the arms' spread is its fingerprint. **A rep is only worth citing when the governor
 line next to it is quiet** — that is now printed by the gate (69149297).
+
+## §154 — the box went to `mood=emergency`; the gate now says so instead of blaming the product
+
+Run E (cold API process, warm disk): startup 1 065 · live#1 1 843 · live#2 **4 403 FAIL** ·
+vod 1 704 · hold **frozen 13 s**. Only 12 `segment_serve` lines in the whole run — the browser fetched
+almost nothing, which is why the hold froze.
+
+Run F (same build, same command, minutes later):
+
+    startup  NO-VERDICT - API down before arm 'startup'
+             (/api/health: 3 attempts, 5 004/5 003/5 002 ms - all timeouts)
+    governor at measurement: mood=emergency stall.window=crit/170stallwindows
+                             peak_gap=24550ms stutter.machine=crit
+
+Read from the governor directly in that window:
+
+    mood emergency | presence present | gaming False | paused False
+    stall.window   crit measured 170, peak_gap_ms 24 550
+    stutter.machine crit cause creation+scheduler on I: via msedge.exe x2
+                        (pids 8960, 45328), creator droid.exe (6672)
+
+A **24.5-second** scheduler gap blocked even `/api/health`. The machine, not the app, was down.
+Run F exiting 2 (NO-VERDICT) instead of 1 is the gate doing its job: no preview-speed claim exists,
+and the governor line says why.
+
+Consequence for the goal: on this box, heavy gate runs are only meaningful when the governor is not
+reporting `emergency`/`crit`. The instrument to check that is now printed by every run.
+
+## §155 — the hold arm now names the shape of a freeze
+
+`livePlaybackSoak` samples buffered end / networkState / media-request count every 400 ms and the
+failure line carries them, e.g.
+
+    frozen: clock still for 13 s (buffer to 4.2s at ct 3.9s, ns=2, media requests=7, STARVED)
+
+STARVED (nothing arriving) and "data in hand" (player stopped consuming) are different defects that
+read identically in every previous run.
