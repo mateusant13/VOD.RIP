@@ -10179,3 +10179,37 @@ What R09 got right is narrower: the live create has no timing line **above 500 m
 conditional) and nothing at all on the player's own segment path (`open_segment_proxy`,
 `session.py:3903` still emits no `PREVIEW_TIMING`). Fixing that instrumentation is a real gap;
 "the create is uninstrumented" is not.
+
+## §153 — R10 was right, and the line it asked for is now the evidence
+
+`open_segment_proxy` (`backend/services/preview/session.py:3903`) is what
+`routers/preview.py:1591` hands the browser. It had three branches — prefetch hit, memory cache,
+upstream stream — and logged **none** of them; the 61 `event=segment_serve` lines a gate run already
+carried all came from `hls._note_seg`, a different caller. So the path the player actually uses had no
+timing, and that is why the hold arm's two freezes (§151) looked like "the server is fine".
+
+Instrumented (0ea7267f), one line per segment, never two:
+
+    path=<prefetch|memory|upstream> via=session_proxy [ttfb_ms=… body_ms=… bytes=…] [status=…] [no_first_byte=1]
+
+First instrumented run (`cpu=81%`, governor line `unreachable (TimeoutError)` — even the daemon was
+being throttled): **12** `via=session_proxy` lines, and this one is the mechanism:
+
+    PREVIEW_TIMING platform=YouTube surface=server event=segment_serve server_ms=4532 sid=303c9708       path=upstream via=session_proxy ttfb_ms=891 body_ms=3641 bytes=144760 status=200
+
+`ttfb_ms=891` (the CDN answered in under a second) and `body_ms=3641` (the body then crawled): a segment
+the player asked for took 4.5 s wall time, 80 % of it after the headers. That is a stall on the
+player's own path, measured, not inferred — and the hold arm's "clock still for 7-10 s" is what it
+looks like from inside the browser.
+
+### The same run also shows why single reps cannot be trusted on this box
+
+| arm | runs A / B / C (§151) | run D (§153) | spread |
+|---|---|---|---|
+| startup | 752 / 1 097 / 397 | **5 139** (DOM 948) | 13× |
+| live#1 | 594 / 5 684 / 528 | 1 123 | 11× |
+| vod | 2 787 / 537 / 658 | **7 512** | 14× |
+
+One build, four runs, one box. The governor's `stall.window crit … peak_gap_ms 10 035` is the
+explanation and the arms' spread is its fingerprint. **A rep is only worth citing when the governor
+line next to it is quiet** — that is now printed by the gate (69149297).

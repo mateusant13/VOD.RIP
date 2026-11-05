@@ -50,7 +50,7 @@ them, §150 below, §151/§152 the gate runs.
 
 | # | row | the cost | why it is first |
 |---|---|---|---|
-| 1 | **R10** | the player's own segment request (`open_segment_proxy`, `session.py:3903`) emits **no** `PREVIEW_TIMING` at all | the gate cannot see a server-side segment regression; today's hold freezes (§151) are invisible in the log |
+| 1 | ~~**R10**~~ **DONE 0ea7267f** | the player's own segment request (`open_segment_proxy`) emitted no `PREVIEW_TIMING` — every `segment_serve` came from `hls._note_seg`, a different caller | fixed and it paid immediately: first instrumented run carried `server_ms=4532 ttfb_ms=891 body_ms=3641` — a 3.6 s body stall on the player's own path (§153) |
 | 2 | **R15** | `/api/live/youtube?handle=…` exceeded 40 s with zero log lines; in-app 12 317 ms / `is_live=false` vs a clean process 6 006 ms / `is_live=true` | a live tile with no URL cannot be clicked, so no arm's 3 s matter |
 | 3 | **PS02** | 5 171 orphan `[0-9a-f]{16}` session dirs against an empty registry; the reaper iterates in-memory sessions only | it is the same mechanism as PS01 (deleting the wrong thing) pointed the other way (keeping the wrong thing) |
 | 4 | **PS18** | prefetch budget 1.2 GB on a volume 95 % full (27 GB free of 517) | warm tier + prefetch both fight for the same disk; §148 makes the tier actually persist, which makes this budget real |
