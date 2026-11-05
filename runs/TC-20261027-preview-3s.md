@@ -10322,3 +10322,57 @@ test.
   be terminated from this session (`TerminateProcess` -> `ERROR_ACCESS_DENIED`), and the app correctly
   refuses to steal a port from a non-VOD.RIP-opinion listener. All smoke tests ran on port 7898.
 - `C:` free 15.4 GB (5.0%). No video was written anywhere: the smoke used playlists only.
+
+## §157 — R15 closed: two silent costs behind the same audit row
+
+`/api/live/youtube?handle=…` was audited as ">40 s with zero log lines" and as an in-app/clean-process
+divergence (`is_live=false` at 12 317 ms vs true at 6 006 ms). cProfile of one resolve on this box
+found two independent mechanisms, neither of which is a mystery once it is measured.
+
+### (a) The browser-profile walk was on the click path — 5.5 s of a 10.6 s cold resolve
+
+```
+_youtube_live_info_uncached        10.578 s
+  _yt_live_probe                    9.966 s
+    innertube_extract_info          9.962 s
+      youtube_session_from_settings 5.544 s
+        load_best_browser_session   5.534 s
+          browser_cookie_session x4 5.534 s
+            extract_cookies_from_browser 5.533 s
+              19 _find_files, 31 190 os._walk entries
+```
+
+The 10-minute cookie cache meant every tenth minute of clicking paid a filesystem walk of every
+browser profile, four candidates deep, with no log line. It is now stale-while-revalidate: an expired
+entry is a valid cookie, so it is returned at once and ONE daemon thread re-extracts (deduplicated per
+browser), logging `browser cookies extracted browser=… in …ms cookies=…`.
+
+Measured, same box, same channel:
+
+| state | before | after |
+|---|---|---|
+| first resolve of a process | 5.39 s | 5.39 s (unchanged: the walk still happens once, and now says so) |
+| resolve with an EXPIRED cookie cache | **5.39 s** (walk re-paid) | **0.26 s** (stale served, refresh in background, cache fresh 20 s later) |
+| warm remembered-video-id resolve | 0.31 s | 0.25-0.34 s |
+
+### (b) A latch answered for a probe that never spoke
+
+`_yt_live_probe` returned `None` for BOTH "InnerTube answered: not live" and "InnerTube failed". The
+yt-dlp backoff latch below it is evidence of a `LIVE_UPCOMING` outcome, not of an offline channel, but
+it was consumed as a verdict: `{not_started: True, reason: "Live has not started yet"}` — the exact
+in-app divergence the function's own comments record. A failed probe now returns a sentinel with no
+verdict; the latch may still skip the yt-dlp spend, but the answer becomes
+`"Live status unknown (probe failed) - retrying"`, which `_yt_live_memo_ttl` refuses to cache, so the
+next poll asks again. Two tests pin both directions (failed probe must not claim `not_started`; an
+answered "not live" still honours the latch).
+
+### Ground truth on a real channel
+
+`@Mandiocaa`, resolved through the production functions: payload carries a `manifest.googlevideo.com`
+HLS URL, `videoId DRWvy_YTX78`, `_yt_live_probe` on that id returns `is_live True, live_status is_live`.
+Cold 4.1-5.4 s, warm 0.25-0.34 s. The earlier "live=False" readings in this session were my probe
+script reading `payload["is_live"]` — the payload key is `url`; there is no outer `is_live`. Recorded
+because a measurement instrument that lies to its operator is the same class of defect this section is
+about.
+
+Tests: 39 green (`test_live_capture`, `test_youtube_auth`, `test_youtube_innertube`).
