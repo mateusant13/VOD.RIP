@@ -27,8 +27,12 @@ Without intervention, the codebase will cross into "Significant Structural Conce
 
 ## STATUS — 2026-11-05 (re-verified against the tree, not the audit date)
 
-Every finding below was re-opened against today's code. Counts: **CLOSED 17 / OPEN 7 / PARTIAL 10 / WRONG 0**,
-table and evidence at `runs/CENSUS-20261105-report-findings.md`. Two claims in the Executive Summary above are
+Every finding below was re-opened against today's code. Counts: **CLOSED 21 / OPEN 5 / PARTIAL 8 / WRONG 0**
+table and evidence at `runs/CENSUS-20261105-report-findings.md`. The per-row table is the authority and the counts above were
+re-counted from it on 2026-11-05 after the last four rows were closed (SSRF dual-family check, settings
+secret redaction, the settings lost update with its mutation control, the release tag/toolchain/signature
+pins) — the paragraph that stands at 17/7/10 is the pre-fix count and is now corrected rather than kept
+beside a table that disagrees with it. Two claims in the Executive Summary above are
 now wrong and are corrected here rather than deleted: **there IS automated testing** (vitest on the frontend,
 361 pytest files under `backend/tests/`, both wired into CI at `release.yml`) and **the release pipeline DOES
 run tests**; what remained fragile was the packaging toolchain and the untested tag↔version pair, both now
