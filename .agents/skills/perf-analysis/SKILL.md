@@ -35,6 +35,38 @@ out of a profile or a paired A/B, not out of inspection.
 py-spy, pyinstrument, psutil and py-spy are all already installed on this box;
 a new profiling dependency needs a reason the four above cannot answer.
 
+## The governor is part of the ruler (`I:\!watcher`)
+
+Every number this skill publishes is taken on a box that is **already governed**: Steady Watcher
+(`I:\!watcher`, 24/7) applies CPU rate caps, EcoQoS, I/O priority, E-core affinity and a suspend
+duty-cycle per project, and its mood ladder (`steady|cruise|gaming|pause`) moves with your presence.
+VOD.RIP has its own profile (media: EcoQoS + duty-cycle, 5.0 GB commit cap while gaming). A latency
+number measured inside a governor stall, or on a duty-cycled pid, is a number about the governor.
+
+Ask it, in this order, before and after a measurement:
+
+| question | command |
+|---|---|
+| may I measure now, and will the number mean anything? | `GET http://127.0.0.1:47891/admission?project=vod-rip&kind=heavy` → `allow/degrade/refuse/unknown` + `reasons[]` + `stalls[]` + `measurement_valid` |
+| which class is MY pid in? | `GET http://127.0.0.1:47891/why?pid=<pid>[,<pid2>]` → `flags`, `target`, `protect`, `status` (live policy row), `measurement_class: {valid, reasons}` |
+| what is the machine doing right now? | `GET http://127.0.0.1:47891/status` → `mood`, `presence`, `gaming`, `paused`, `advice`, `projects[]`, `perf.verdicts[]` (the governor's own measured defects: stall windows, peak gaps, DPC time) |
+| which process owns which slice? | `GET http://127.0.0.1:47891/resource?top=all` → per-pid `class`, `project`, `flags`, `target`, `protected`, cpu-of-machine, commit, io |
+| my long probe needs to block without going cold | `GET http://127.0.0.1:47891/wait?max_ms=250000` (pulses at least every 4 min 10 s) |
+
+Fallbacks, when the 24/7 daemon predates a route (`/why` and `/admission` answer 404 until it is
+restarted): `python -m watcher why <pid> --json` prints the identical payload from the same
+generator, and `GET /status` + `GET /resource` answer admission's two inputs (mood, gaming, paused,
+`perf.verdicts`).
+
+**The rule this adds:** every row in a report carries `governor:` — the mood, the presence, and any
+`perf.verdicts` row whose window overlaps the measurement. A `stall` row with `severity: crit`
+inside the window makes a latency claim **class-invalid**: publish `CANNOT-MEASURE (governed window)`
+plus the numbers, never the average of a machine that stopped.
+
+Measured on this box, 2026-11-01: the same commit's gate arm read `startup 6436 ms` at `cpu 94 %`
+and `1707 ms` at `83 %`; `/status` carried `stall.window crit, measured 54, threshold 1,
+total 46 985.7 ms, peak_gap_ms 6 269`. The gate measured the stall, not the product.
+
 ## Protocol
 
 1. **Name the surface and the population.** "The click path", "one preview

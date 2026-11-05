@@ -267,7 +267,7 @@ function parsePdtEpochSec(raw: string | null | undefined, ms: number | null | un
 }
 
 // ---------------------------------------------------------------------------
-// Live quality policy registry (module-scope — ponytail: a plain counter +
+// Live quality policy registry (module-scope — a plain counter +
 // subscriber Set, no store dependency; the whole policy is one number).
 //
 // Every open live popup registers on mount and unregisters on unmount. The
@@ -392,6 +392,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const firstFrameTimerRef = useRef<number | null>(null);
   const firstFrameStartRef = useRef<number>(performance.now());
   const firstFrameLoggedRef = useRef(false);
+  // §145: the invisible recreate is the one recovery path with no timing
+  // surface — the fatal that triggers it also ends `first-frame`'s one-shot.
+  // Stamped here so the NEXT first frame after a recreate reports the swap's
+  // real cost (delete + re-POST + re-attach + decode) instead of a guess.
+  const recreateStartRef = useRef<number>(0);
   const sizeRef = useRef<PanelSize>({ w: POPUP_WIDTH, h: POPUP_HEIGHT });
   // Header height + video aspect, captured at drag start / media load so the
   // aspect-lock math uses real geometry (no re-layout mid-drag).
@@ -1243,6 +1248,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
    *  attach) with NO error UI: the frame stays up and the buffering overlay
    *  covers the swap. Subsequent fatals fall back to the startLoad retries. */
   const recreateSessionInvisible = useCallback(() => {
+    recreateStartRef.current = performance.now();
     invisibleRecreateRef.current = true;
     setError(null);
     const sid = sessionIdRef.current;
@@ -1653,7 +1659,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
     if (startPos >= 0 && modeRef.current !== 'replay') hls.startLoad(startPos);
     else if (modeRef.current !== 'replay') hls.startLoad();
-  }, [destroyHls, onAdRotation, clearRetry, clearFirstFrameWatchdog, markPreviewError, tryAdvanceEntry, recreateSessionInvisible, armQualityPin]); // ponytail: maybeTuneCaptionLiveSync removed — only called from a separate useEffect, never inside createHlsPlayer; including it caused CC toggle to cascade into HLS player destroy/recreate
+  }, [destroyHls, onAdRotation, clearRetry, clearFirstFrameWatchdog, markPreviewError, tryAdvanceEntry, recreateSessionInvisible, armQualityPin]); // maybeTuneCaptionLiveSync removed — only called from a separate useEffect, never inside createHlsPlayer; including it caused CC toggle to cascade into HLS player destroy/recreate
 
   // Cleanup player on unmount
   const cleanup = useCallback(() => {
@@ -1738,7 +1744,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       if (vodUrl) body.vod_url = vodUrl;
 
       // Consume a pre-warmed session (from channel hover) if the URL matches.
-      // ponytail: skip the entire retry loop — the session is ready.
+      // skip the entire retry loop — the session is ready.
       const prefetched =
         liveSessionPrefetchRef?.current?.url === activeEntry.url
           ? liveSessionPrefetchRef.current.session
@@ -1954,6 +1960,15 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     // `playing`/`timeupdate` pair covers both the initial start and resume
     // paths without polling.
     const onFirstFrame = () => {
+      // §145: report the recreate's own cost BEFORE the popup-wide one-shot
+      // below suppresses it — a recreate ends `firstFrameLoggedRef`'s session.
+      if (recreateStartRef.current > 0) {
+        const rv = videoRef.current;
+        if (rv && rv.readyState >= 3 && !rv.paused && rv.currentTime > 0) {
+          console.info('[live] recreate-first-frame', Math.round(performance.now() - recreateStartRef.current));
+          recreateStartRef.current = 0;
+        }
+      }
       if (firstFrameLoggedRef.current) return;
       const v = videoRef.current;
       if (!v || v.readyState < 3 || v.paused || !(v.currentTime > 0)) return;
@@ -2156,7 +2171,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
   // --- DVR mode switching ---
   const switchToReplay = useCallback((sec: number) => {
-    // ponytail: defensive guard — clear stale timer from a previous switchToReplay
+    // defensive guard — clear stale timer from a previous switchToReplay
     // call that didn't reach the interval setup (e.g. early return on !archiveReadyRef).
     if (replayTimerRef.current != null) {
       window.clearInterval(replayTimerRef.current);

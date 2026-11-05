@@ -9838,3 +9838,147 @@ black in the hold arm). Shortening it further means making the recreate itself c
 guard: not claimed here.
 
 Commits: see the state pin.
+
+
+## §145 — the disk audit: what VOD.RIP was holding, and what it holds now
+
+Owner order: "check all disk space that vodrip and its artefacts has and delete whats useless,
+delete also whats stale". Every row below is a measured census before and after; nothing was
+deleted without a classification first.
+
+### Before → after, by footprint
+
+| footprint | before | after | what it was |
+|---|---|---|---|
+| repo, top-level walk | **1 000.4 MB** / 32 701 files | **360.3 MB** | `tmp/` was 535.5 MB of the total |
+| `G:\Temp` vodrip scratch | **4.9 GB** / 17 dirs | **0.0 GB** (one 37 KB dump) | `vodrip-shards-*` 2 100 MB, `vodrip-transcribe-*` 2 471 MB, `vodrip-shardtest-scope-*` ~250 MB — all stale 3.3-9.0 h, newest file mtime |
+| registered worktrees | **73** / 6.67 GB | **32** (+ main) / **1.19 GB** | 40 merged+clean lane worktrees removed; 32 kept (dirty or unmerged) |
+| `%APPDATA%\VOD.RIP` | 127.4 MB | **57.0 MB** | 15 orphan `settings_*.tmp` × 4.7 MB |
+| `%LOCALAPPDATA%\VOD.RIP` | 349.3 MB | 349.3 MB | `bgutil-pot` — the live PO-token server, in use: kept |
+| `archive-transcribe-guard-*` | 58 stale dirs | 0 | empty shells left by the archive transcribe guard |
+
+### Deleted, itemised (489.7 MB inside the repo + 70.4 MB in APPDATA)
+
+| path | bytes | why it is regenerable |
+|---|---|---|
+| `tmp/bgutil2/` | 176.7 MB | a second CLONE of bgutil (`.github/`, `Dockerfile/`); the live server is `%LOCALAPPDATA%\VOD.RIP\bgutil-pot/server/build/main.js` (`youtube_pot_service.py:134-146`) |
+| `tmp/pwtemp/` | 60.6 MB | playwright profile temp |
+| `tmp/verify/` | 24.9 MB | a 20 MB `archive.db` copy from an Oct-31 verification; no code references the dir |
+| `tmp/*.log` (541) | 143.2 MB | devall/api/web/backend logs, newest 1.9 h old |
+| `tmp/*.txt` (725) | 12.8 MB | my own measurement outputs, already in this receipt |
+| `%SystemDrive%/` | 1.0 MB | an unexpanded-env-var junk tree (`%SystemDrive%/ProgramData`) |
+| `settings_*.tmp` (15) | 70.4 MB | orphaned by the leak below |
+
+### The defect the audit found: a failed settings write leaked its snapshot
+
+`SettingsManager.save()` writes `<APPDATA>/VOD.RIP/settings_<rand>.tmp` then `os.replace`s it over
+`settings.json`. On Windows that replace fails whenever a concurrent reader holds the target open
+(`PermissionError`, WinError 32) — and the `finally` only knew the temp path when the replace had
+**succeeded**, so every failed attempt of a write storm left a full 4.7 MB snapshot behind:
+
+    15 orphans, 70.4 MB, all written 2026-10-27 12:20-12:28 (one burst), measured 2026-11-01
+
+`tmp` is now bound before the replace. Regression `backend/tests/test_settings_tmp_leak.py`:
+
+| arm | result |
+|---|---|
+| fix present | **1 passed** |
+| fix reverted (`git stash` of `backend/services/settings.py`) | **1 failed** — `failed save leaked 1 settings snapshot(s): ['settings_6dga89a8.tmp']` |
+| restored | **1 passed**; `test_settings_save_interleave.py` 6/6, both files together 7/7 |
+
+### The mistake this section has to record: worktrees carry a `node_modules` junction
+
+Removing the 40 merged worktrees with `git worktree remove --force` also emptied the SHARED
+install: each lane worktree links its dependencies back into the main tree
+
+    I:/TEMP/wt-obsv/node_modules -> C:\...\TESTE\VOD.RIP\node_modules
+
+and the recursive delete followed the link. `node_modules` went from 10 781 files to a single
+`.vite-temp` dir; `vitest` then died with `Cannot find package '@tailwindcss/vite'`.
+
+| step | measurement |
+|---|---|
+| damage detected | `ls node_modules` → 1 entry; `npx vitest` → `ERR_MODULE_NOT_FOUND @tailwindcss/vite` |
+| recovery | `npm ci` → `added 244 packages in 59s` |
+| proof of full restore | `node scripts/check-node-install.mjs` → **10 781 files, 171/171 packages, .bin 63 entries, exit 0** |
+| proof the app still builds/tests | `vitest LivePlayerPopup.test.tsx` → **82/82** |
+| prevention | `scripts/wt-remove-safe.mjs` — unlinks a worktree's `node_modules` link (rmdir on a reparse point never follows) before `git worktree remove`; `--all-merged-clean` selects only merged *and* clean worktrees. Run on the remaining 32: exit 0, install untouched (10 782 files) |
+
+### Kept on purpose (owner data, never touched)
+
+`%APPDATA%\VOD.RIP\archive.db` and its `-wal`/`-shm`, `settings.json`, `cookie-extension/` (19.7 MB),
+`logs/` (8.7 MB, newest 2 h), `%LOCALAPPDATA%\VOD.RIP\bgutil-pot` (349 MB, in use),
+`Downloads`, `runs/` receipts, `state/`.
+
+## §146 — the invisible recreate finally reports its own cost
+
+§144 removed the recreate that hls.js was already handling, but the FATAL path still re-executes
+the mount (delete session → re-POST → re-attach) with no timing surface: `first-frame` is a
+popup-wide one-shot, so the recreate's own cost was invisible by construction.
+
+`recreateStartRef` is stamped when the recreate starts and the next first frame reports
+`[live] recreate-first-frame <ms>` before the one-shot suppresses it. Behaviour unchanged; the
+number is recorded here on the next genuine fatal rather than guessed now.
+
+Commits: see the state pin.
+
+
+## §147 — the machine governor became part of the ruler (and grew two routes)
+
+Owner direction: "check if the !watcher project inside disk i helps at all with any task. if yes,
+make it be usable from the skills … you have full permission to update/evolve watcher".
+
+### It helps, and here is the measurement that proves it
+
+The 94 %-CPU gate failure recorded in §145 had an explanation I did not have at the time. The
+governor's own `/status` carries it:
+
+    perf.verdicts[0] = rule "stall.window", severity "crit", measured 54 vs threshold 1
+                       unit "stall windows", total_ms 46 985.666
+                       peak_gap_ms 6 269, peak_floor_ms 250, peak_crit_ms 1 000
+
+Fifty-four stall windows totalling 47.0 s inside the measurement window, with the machine stopping
+for up to **6.3 s** at a time. That run's arms read `startup 6436 ms`; twenty minutes later, same
+commit, `cpu 83 %`, the same gate exited 0 with `startup 1707 ms`. The gate had been measuring the
+machine, not the product — and the instrument that says so is the watcher.
+
+| what an agent asks | before | now |
+|---|---|---|
+| "is the box stalling *now*?" | had to infer it from a failed gate | `GET /status` → `perf.verdicts[]` with measured/threshold/peak gaps |
+| "may I start a timing run?" | no answer existed | `GET /admission?project=vod-rip&kind=heavy` → `allow\|degrade\|refuse\|unknown` + `reasons[]` + `measurement_valid` |
+| "which class is MY measurement pid in?" | `/status` carried only the top-N by CPU, so a fresh pid was invisible; the answer needed a psutil + 8-hop ancestor walk or a CLI subprocess | `GET /why?pid=<n>[,<n2>]` → `flags`, `target`, `protect`, live policy row, and `measurement_class: {valid, reasons}` |
+
+### What changed in the governor (`I:\!watcher`)
+
+| file | change |
+|---|---|
+| `watcher/why.py` (new) | the decision trace as a pure payload generator: `trace_pid(pid, status_payload, status_problem)`; no printing, no extra HTTP, `cpu_percent(interval=None)` so an HTTP call cannot sleep 100 ms × 8 ancestors |
+| `watcher/admission.py` (new) | `admission(payload, project, kind)` — verdict + `reasons[]` (never empty) + `stalls[]` + `measurement_valid`; `unknown` is never `allow` |
+| `watcher/bus.py` | routes `GET /why`, `GET /admission`; `how_to_why` / `how_to_admission` advertised in the `/status` payload |
+| `watcher/cli.py` | `why` now renders the same `trace_pid` payload (the CLI and HTTP cannot drift); adds a `measure:` line |
+| `tests/test_why_admission_http.py` (new) | 10 tests: real socket for `/why` (live pid, dead pid, missing param) and unit arms for admission (allow / paused→refuse / crit-stall→degrade / gaming→degrade / absent→unknown / ungoverned project) |
+
+| verification | result |
+|---|---|
+| `py -3 -m pytest tests/test_why_admission_http.py -q` | **10 passed** |
+| `py -3 -m pytest tests/test_bus_http.py tests/test_bus_hardening.py tests/test_why_admission_http.py -q` | **51 passed** |
+| `py -3 -m watcher why <pid-of-this-session>` | live: `protect YES — tui_free_cmdline config` → `measure VALID — nothing applied by the governor would bend a number taken here` |
+| dead-pid arm | `exists: false` + `error`, never a fabricated trace |
+| admission on a clean payload | `allow`, `measurement_valid: true`, reasons non-empty |
+
+The first test run caught a real gap in my own code: the `unknown` branch of `admission()` omitted
+`measurement_valid`, so absence would have read as "no field" instead of "not valid". Fixed.
+
+**Activation note:** the 24/7 daemon (pid 3412, `pythonw -m watcher serve`) still runs the pre-patch
+code and answers 404 on both routes — restarting it is the launcher's call (`start-admin.bat`, or the
+next logon). Until then the skills prescribe the identical fallback: `python -m watcher why <pid>
+--json` for the trace, and `/status` + `/resource` for admission's inputs.
+
+### Skills updated (globally)
+
+| skill | what it now says |
+|---|---|
+| `extreme-optimization-audit` (`~/.factory/skills/…`, symlinked from `H:\pi-agent\skills` and `~/.omp/agent/skills`) | new §3.6 "the machine governor is the ruler of CLASS": the four instruments, the five mandatory rules, and the measured 6436-vs-1707 ms example |
+| `perf-analysis` (repo `.agents/skills/`) | new "The governor is part of the ruler" section: the question→command table, the 404 fallback, and the rule that every report row carries `governor:` (mood, presence, overlapping stall verdicts) |
+
+Commits: see the state pin.

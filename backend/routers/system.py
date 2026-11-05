@@ -558,7 +558,7 @@ async def latest_errors(limit: int = Query(20, ge=1, le=500)) -> dict:
     """
     from services.error_log import error_log_stats, get_error_ring
 
-    # ponytail: unauthenticated but bounded (500 entries, sanitized); gate
+    # unauthenticated but bounded (500 entries, sanitized); gate
     # behind auth when app auth lands (same caveat as live_captions_errors).
     #
     # On the liveness pool, never inline: reading the JSONL fallback is file
