@@ -367,7 +367,7 @@ def kick_archive_info(slug: str) -> Optional[dict]:
         vids = list_channel_videos_api(slug, limit=1, origin="user")
         if not vids:
             return None
-        # ponytail: Kick could apply the same previous-broadcast guard as the
+        # Kick could apply the same previous-broadcast guard as the
         # Twitch branch — list_channel_videos_api items carry created_at and
         # the channel API's livestream dict carries the stream start — but
         # KickChannel does not expose started_at yet, and that lives in
@@ -548,8 +548,31 @@ def _youtube_info_is_live(info: dict) -> bool:
 # a stream that starts is seen on the status cycle after the handle is
 # re-extracted (<= 75 s), where both were ~60 s before.
 _YT_LIVE_MEMO_TTL_SEC = 75.0
+# Negatives get their own, much shorter windows, because the cost they remove is
+# a WHOLE resolve (page scrape + player probe + yt-dlp tab extract: 3-6 s) and
+# the cost they add is detection lag.
+#
+# MEASURED 2026-11-01 (tmp/vodrip-devall-api.log, 481 lines): an offline channel
+# re-paid the entire chain on every badge cycle, printing
+# `[youtube:tab] @handle: The channel is not currently live` forever - 55 lines
+# for @gaveta alone. Refusing to memoise the negative was a deliberate rule (a
+# broadcast that just went up must not wait out a window), and the price was the
+# single largest source of egress in the log.
+#
+# The rule survives where it matters, at two prices:
+#   * a channel whose answer is a plain "not live" (scrape found nothing / the
+#     extract said not live) is memoised for _YT_LIVE_NEGATIVE_TTL_SEC, which is
+#     5x the status TTL and the source of the ~10x drop in probes;
+#   * a live that has not STARTED yet (`not_started`, a recorded scheduled
+#     stream) keeps the 60 s rung of live_upcoming_backoff: its re-probe is ONE
+#     player request, not the chain, so keeping it responsive is cheap.
+# Transport/auth failures ("Page fetch failed", "bot wall") are NOT memoised:
+# the next caller may succeed, and hiding a channel behind a network blip is
+# worse than the extract it re-pays.
+_YT_LIVE_NEGATIVE_TTL_SEC = 300.0
+_YT_LIVE_UPCOMING_TTL_SEC = 60.0
 _YT_LIVE_MEMO_MAX = 64
-_yt_live_memo: dict[str, tuple[float, dict]] = {}
+_yt_live_memo: dict[str, tuple[float, float, dict]] = {}  # key -> (ts, ttl, payload)
 _yt_live_memo_lock = threading.Lock()
 _yt_live_inflight: dict[str, threading.Lock] = {}
 
@@ -558,34 +581,46 @@ def _yt_live_memo_key(handle: str) -> str:
     return (handle or "").strip().lstrip("@").lower()
 
 
+def _yt_live_memo_ttl(payload: Optional[dict]) -> float:
+    """How long this answer may be served, 0.0 = do not store it."""
+    if not payload:
+        return 0.0
+    if payload.get("url"):
+        return _YT_LIVE_MEMO_TTL_SEC
+    if payload.get("not_started"):
+        return _YT_LIVE_UPCOMING_TTL_SEC
+    reason = str(payload.get("reason") or "")
+    outcome = str(payload.get("outcome") or "")
+    if (
+        outcome == ytdlp_outcomes.LIVE_OFFLINE
+        or reason in ("Stream is not live", "Channel is not currently live")
+        or reason.startswith("Could not find videoId")
+    ):
+        return _YT_LIVE_NEGATIVE_TTL_SEC
+    return 0.0
+
+
 def _yt_live_memo_get(key: str) -> Optional[dict]:
     with _yt_live_memo_lock:
         hit = _yt_live_memo.get(key)
     if not hit:
         return None
-    ts, payload = hit
-    if (time.monotonic() - ts) >= _YT_LIVE_MEMO_TTL_SEC:
+    ts, ttl, payload = hit
+    if (time.monotonic() - ts) >= ttl:
         return None
     return copy.deepcopy(payload)
 
 
 def _yt_live_memo_put(key: str, payload: Optional[dict]) -> None:
-    if not key or payload is None:
-        return  # a hard failure is never memoised: the next caller may succeed
-    # ONLY a confirmed-live answer is memoised. A "not started yet" or a
-    # "reason" payload is a NEGATIVE, and `live_upcoming_backoff` deliberately
-    # re-probes immediately once it is cleared - memoising the negative would
-    # delay a broadcast that just went up by a whole window, which is a worse
-    # defect than the extra extract this memo removes. Pinned by
-    # test_live_upcoming_no_egress::test_a_live_that_starts_is_polled_again_immediately.
-    if payload.get("not_started") or not payload.get("url"):
+    ttl = _yt_live_memo_ttl(payload)
+    if not key or ttl <= 0.0:
         return
     with _yt_live_memo_lock:
-        _yt_live_memo[key] = (time.monotonic(), copy.deepcopy(payload))
+        _yt_live_memo[key] = (time.monotonic(), ttl, copy.deepcopy(payload))
         if len(_yt_live_memo) > _YT_LIVE_MEMO_MAX:
             now = time.monotonic()
-            for k, (ts, _p) in list(_yt_live_memo.items()):
-                if (now - ts) >= _YT_LIVE_MEMO_TTL_SEC:
+            for k, (ts, entry_ttl, _p) in list(_yt_live_memo.items()):
+                if (now - ts) >= entry_ttl:
                     _yt_live_memo.pop(k, None)
             while len(_yt_live_memo) > _YT_LIVE_MEMO_MAX:
                 oldest = min(_yt_live_memo.items(), key=lambda kv: kv[1][0])[0]
@@ -624,6 +659,40 @@ def clear_youtube_live_memo() -> None:
     with _yt_live_memo_lock:
         _yt_live_memo.clear()
         _YT_LIVE_LAST_VID.clear()
+
+
+def clear_negative_live_memo() -> int:
+    """Drop every stored NEGATIVE answer (live answers stay). Returns how many.
+
+    For the cases where the caller knows the world changed and a cached "not
+    live" would be served wrongly: a channel the user just added / re-checked
+    (routers.live.trigger_live_detection), and the tests that pin the lag.
+    """
+    with _yt_live_memo_lock:
+        stale = [k for k, (_ts, _ttl, payload) in _yt_live_memo.items()
+                 if not payload.get("url")]
+        for k in stale:
+            _yt_live_memo.pop(k, None)
+    return len(stale)
+
+
+def _yt_live_note_started(vid: str) -> None:
+    """This id is live NOW: clear its backoff AND any negative answer naming it.
+
+    The memo's negative window is 300 s (see _YT_LIVE_NEGATIVE_TTL_SEC), so a
+    broadcast that comes up has to be able to erase the "not live" it was
+    carrying — otherwise the window would delay exactly the case the old
+    no-negative rule was protecting.
+    """
+    live_upcoming_backoff.note_started(vid)
+    if not vid:
+        return
+    with _yt_live_memo_lock:
+        for k, (_ts, _ttl, payload) in list(_yt_live_memo.items()):
+            if payload.get("url"):
+                continue
+            if payload.get("videoId") == vid:
+                _yt_live_memo.pop(k, None)
 
 
 def youtube_live_info(handle: str) -> Optional[dict]:
@@ -732,7 +801,15 @@ def _yt_live_probe(vid: str) -> Optional[dict]:
         )
     except Exception as exc:  # noqa: BLE001 — an extract miss is not a failure
         logger.debug("youtube_live_info: innertube failed for %s: %s", vid, exc)
-        return None
+        # NO VERDICT is not a verdict. Returning None here made a probe FAILURE
+        # indistinguishable from "InnerTube says this video is not live", and the
+        # caller below then let a yt-dlp backoff latch answer "Live has not
+        # started yet" for a channel that was ON AIR - the measured in-app vs
+        # clean-process divergence (R15: 12 317 ms, is_live=false, while three
+        # other arms on the same handle answered live with an HLS master). The
+        # sentinel is truthy but carries no is_live, so every
+        # `info and _youtube_info_is_live(info)` check still reads it as "not live".
+        return {"__probe_failed": True}
 
 
 def _yt_live_payload(info: dict, vid: str, handle: str) -> Optional[dict]:
@@ -799,12 +876,14 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     # before, plus one bounded probe.
     key = _yt_live_memo_key(handle)
     remembered = _yt_live_last_vid(key)
+    probe_failed = False
     if remembered:
         info = _yt_live_probe(remembered)
+        probe_failed = bool(info and info.get("__probe_failed"))
         if info and _youtube_info_is_live(info):
             payload = _yt_live_payload(info, remembered, handle)
             if payload:
-                live_upcoming_backoff.note_started(remembered)
+                _yt_live_note_started(remembered)
                 return payload
 
     # Fetch the /live redirect page to get the actual videoId
@@ -859,10 +938,13 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     # `is_live` False and falls through to yt-dlp exactly as before.
     # The scraped id is usually the one the hint above already asked about:
     # never pay for the same player request twice.
-    info = None if vid == remembered else _yt_live_probe(vid)
+    info = None
+    if vid != remembered:
+        info = _yt_live_probe(vid)
+        probe_failed = bool(info and info.get("__probe_failed"))
     if info and _youtube_info_is_live(info):
         # The stream is actually up: drop any backoff this id was carrying.
-        live_upcoming_backoff.note_started(vid)
+        _yt_live_note_started(vid)
         payload = _yt_live_payload(info, vid, handle)
         if payload:
             _yt_live_set_last_vid(key, vid)
@@ -893,6 +975,22 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     # yt-dlp egress on a scheduled stream — and can no longer declare a live
     # channel offline, because a stream that IS live is answered above and
     # clears the latch with note_started().
+    # A LATCH MAY SKIP THE YT-DLP LEG; IT MAY NEVER DECLARE A CHANNEL OFFLINE.
+    # The latch is evidence that yt-dlp said `LIVE_UPCOMING` before. If InnerTube
+    # produced no verdict THIS time, the honest answer is "unknown" and the next
+    # poll retries (an unknown payload is not memoised: `_yt_live_memo_ttl` returns
+    # 0.0 for it), instead of a `not_started` tile that hides a live broadcast.
+    if live_upcoming_backoff.is_backing_off(vid) and probe_failed:
+        logger.info(
+            "youtube_live_info(%r): live %s is latched as upcoming but InnerTube "
+            "gave no verdict this probe - retrying instead of claiming offline",
+            handle, vid,
+        )
+        return {
+            "reason": "Live status unknown (probe failed) - retrying",
+            "videoId": vid,
+            "probe_failed": True,
+        }
     if live_upcoming_backoff.is_backing_off(vid):
         retry_in = live_upcoming_backoff.retry_in(vid)
         exhausted = live_upcoming_backoff.is_exhausted(vid)
@@ -967,6 +1065,18 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
                 "outcome": code,
                 "not_started": True,
             }
+        if code == ytdlp_outcomes.LIVE_OFFLINE:
+            # "The channel is not currently live" - the answer yt-dlp's tab
+            # extractor gives for a channel with no live right now, and the
+            # line that repeated 558 times in 10.2 h of the 2026-11-01 log
+            # (tmp/vodrip-devall-api.log). Conclusive, so the memo holds it for
+            # the negative window: before this, every badge poll re-paid the
+            # whole chain (~3-5 s of extract) to be told the same thing.
+            return {
+                "reason": "Channel is not currently live",
+                "outcome": code,
+                "not_started": False,
+            }
         low = str(exc).lower()
         if "sign in" in low or "cookie" in low or "bot" in low or "unavailable" in low:
             return {"reason": f"Extraction unavailable (bot wall / auth needed): {exc}"}
@@ -977,7 +1087,7 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     # started is never held back by the ladder it climbed before it went live.
     # The extract's OWN id wins: a scrape can name a different video.
     vid = (info or {}).get("id") or vid
-    live_upcoming_backoff.note_started(vid)
+    _yt_live_note_started(vid)
 
     if not info or not info.get("is_live"):
         # Up but not a live stream (e.g. the /live redirect pointed at a VOD,

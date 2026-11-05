@@ -20,6 +20,9 @@ logger = logging.getLogger(__name__)
 _BROWSER_CACHE: dict[str, tuple[float, str, requests.Session]] = {}
 _BROWSER_CACHE_LOCK = threading.Lock()
 _BROWSER_CACHE_TTL_SEC = 10 * 60
+# One in-flight re-extraction per browser: two live tiles asking at the same
+# moment must not walk the profile directories twice.
+_BROWSER_REFRESHING: set = set()
 _BROWSER_FAIL_UNTIL: dict[str, float] = {}
 _BROWSER_FAIL_COOLDOWN_SEC = 5 * 60
 _COOKIE_CACHE_TTL_SEC = 12 * 3600
@@ -338,9 +341,17 @@ class _QuietCookieLogger:
 
 
 def browser_cookie_session(browser: str) -> tuple[Optional[str], requests.Session]:
-    """Load YouTube/Google cookies from a local browser into a requests.Session."""
-    from yt_dlp.cookies import extract_cookies_from_browser
+    """Load YouTube/Google cookies from a local browser into a requests.Session.
 
+    STALE-WHILE-REVALIDATE, because the extraction is not cheap and whoever
+    clicked preview used to pay for it. Profiled 2026-11-05 on this box: one
+    `extract_cookies_from_browser` walks every candidate profile directory
+    (19 `_find_files`, 31 190 `os._walk` entries) and `load_best_browser_session`
+    does that for up to 4 browsers in a row - 5.5 s of a 10.6 s cold live resolve,
+    with zero log lines, which is the shape R15 reported. A cached entry older
+    than the TTL is still a valid cookie: it is served immediately and ONE
+    background thread re-extracts.
+    """
     name = browser.strip().lower()
     now = time.time()
     with _BROWSER_CACHE_LOCK:
@@ -349,7 +360,29 @@ def browser_cookie_session(browser: str) -> tuple[Optional[str], requests.Sessio
             return hit[1], hit[2]
         if now < _BROWSER_FAIL_UNTIL.get(name, 0):
             raise RuntimeError(f"browser cookies cached failure ({name})")
+        if hit is not None:
+            if name not in _BROWSER_REFRESHING:
+                _BROWSER_REFRESHING.add(name)
+                threading.Thread(
+                    target=_refresh_browser_cookies_quietly,
+                    args=(name,),
+                    name=f"cookies-refresh-{name}",
+                    daemon=True,
+                ).start()
+            return hit[1], hit[2]
 
+    return _extract_browser_cookies(name)
+
+
+def _extract_browser_cookies(name: str) -> tuple[str, requests.Session]:
+    """Walk the browser's profile store, build the session, cache it.
+
+    Shared by the cold path and the background refresh so the two can never
+    disagree about what is cached.
+    """
+    from yt_dlp.cookies import extract_cookies_from_browser
+
+    t0 = time.monotonic()
     jar = extract_cookies_from_browser(name, logger=_QuietCookieLogger())
     http = requests.Session()
     from services.youtube_fingerprint import youtube_http_headers
@@ -365,9 +398,31 @@ def browser_cookie_session(browser: str) -> tuple[Optional[str], requests.Sessio
             path=cookie.path or "/",
         )
     header = _cookie_header_from_jar(http.cookies)
+    logger.info(
+        "browser cookies extracted browser=%s in %dms cookies=%d",
+        name,
+        int((time.monotonic() - t0) * 1000.0),
+        len(jar),
+    )
     with _BROWSER_CACHE_LOCK:
-        _BROWSER_CACHE[name] = (now, header or "", http)
+        _BROWSER_CACHE[name] = (time.time(), header or "", http)
     return header, http
+
+
+def _refresh_browser_cookies_quietly(name: str) -> None:
+    """Re-extract one browser's cookies off the critical path.
+
+    A failure here is not something the caller can act on: the stale entry is
+    still in the cache and the next cold call retries. It IS logged, because a
+    silent cookie refresh is what made R15 unreadable.
+    """
+    try:
+        _extract_browser_cookies(name)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("browser cookies refresh failed browser=%s: %s", name, exc)
+    finally:
+        with _BROWSER_CACHE_LOCK:
+            _BROWSER_REFRESHING.discard(name)
 
 
 def strengthen_youtube_session(

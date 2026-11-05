@@ -448,3 +448,47 @@ if __name__ == "__main__":
     test_progress_hook_shape()
     test_live_router_imports()
     print("live_capture self-check OK")
+
+
+def test_a_failed_probe_may_not_be_answered_by_the_upcoming_latch(monkeypatch):
+    """R15's in-app divergence: a live channel answered `is_live:false`.
+
+    The yt-dlp backoff latch is evidence that yt-dlp said LIVE_UPCOMING before.
+    When InnerTube fails to answer, that latch used to be consumed as a verdict
+    ("Live has not started yet" with `not_started: True`), which hides a tile for
+    a channel that is ON AIR. A failed probe must answer "unknown" and be retried.
+    """
+    from services import live_capture as L
+
+    monkeypatch.setattr(L, "_yt_live_last_vid", lambda key: "VID_LATCHED")
+    monkeypatch.setattr(L, "_yt_live_probe", lambda vid: {"__probe_failed": True})
+    monkeypatch.setattr(
+        L.live_upcoming_backoff, "is_backing_off", lambda vid: True
+    )
+    monkeypatch.setattr(
+        L, "_yt_live_memo_get", lambda key: None
+    )
+
+    payload = L.youtube_live_info("somechannel")
+
+    assert payload is not None
+    assert not payload.get("not_started"), "a failed probe claimed the channel is not live"
+    assert payload.get("probe_failed") is True
+    assert L._yt_live_memo_ttl(payload) == 0.0, "an unknown answer must not be memoised"
+
+
+def test_a_probe_that_answers_not_live_still_honours_the_latch(monkeypatch):
+    """The latch keeps its purpose: no repeat yt-dlp egress on an upcoming live."""
+    from services import live_capture as L
+
+    monkeypatch.setattr(L, "_yt_live_last_vid", lambda key: "VID_LATCHED")
+    monkeypatch.setattr(L, "_yt_live_probe", lambda vid: {"is_live": False})
+    monkeypatch.setattr(L.live_upcoming_backoff, "is_backing_off", lambda vid: True)
+    monkeypatch.setattr(L.live_upcoming_backoff, "retry_in", lambda vid: 60.0)
+    monkeypatch.setattr(L.live_upcoming_backoff, "is_exhausted", lambda vid: False)
+    monkeypatch.setattr(L.live_upcoming_backoff, "attempts", lambda vid: 1)
+    monkeypatch.setattr(L, "_yt_live_memo_get", lambda key: None)
+
+    payload = L.youtube_live_info("somechannel")
+
+    assert payload.get("not_started") is True
