@@ -10250,3 +10250,75 @@ failure line carries them, e.g.
 
 STARVED (nothing arriving) and "data in hand" (player stopped consuming) are different defects that
 read identically in every previous run.
+
+## §156 — the freeze has a mechanism, and it is now measured from both sides
+
+Two independent subagents were given the same defect from different angles. Their reports agree, and
+both are answers with file:line citations, not impressions.
+
+**Q4 (scout): nothing consumed playlist motion.** Freshness in this codebase is the cache's WRITE time
+(`_cache_playlist` stamps `time.time()`), so an upstream that keeps returning the same body re-stamps
+it forever. A frozen live edge therefore reads `path=cache_hit age_ms=0` on every serve, with
+`playlist_refresh result=refreshed` beside it. `_live_stale_rung` is bounded only by time (10 s open
+window, 2 s TTL + 8 s grace), never by content, and `_dvr_has_stopped` — the one stateful motion check
+— only runs for bodies that already carry `#EXT-X-ENDLIST`.
+
+**Q5 (scout): the client cannot see it either.** With an empty buffer and no new fragments, hls.js's
+`GapController.poll` returns early (no report at all); the one error it can raise is
+`MEDIA_ERROR / BUFFER_STALLED_ERROR` with `fatal: false`, and `src/App.tsx` dropped it at
+`if (!data.fatal) return`. There was no post-start stall watchdog: the start guard is settled on first
+canplay.
+
+**Q1:** the manifest URL is immutable for a session and nothing re-resolves it. Every path (client
+reload, keepwarm, stale rung, cache hit) re-fetches the same upstream URL.
+**Q2:** the mis-TTL branch (long master TTL on a media playlist) is reachable when `master_text` is
+still empty, but it only affects a lookup that has no body to return, so it cannot pin a body for 60 s.
+
+### What was built
+
+| piece | file | evidence |
+|---|---|---|
+| live-edge motion detector, flag + one `playlist_frozen` line per crossing | `session.note_live_edge_motion` | 12 unit tests, mutation control (flag disabled -> 3 EXPECTED-RED, restored -> green) |
+| served body threaded into the check (not a later cache read) | `hls._served_playlist_motion` | wiring test asserts `playlist_serve` + `playlist_frozen` come out of the serve call |
+| window from the stream's own `#EXT-X-TARGETDURATION` | `hls._served_playlist_motion` | test: a 6 s stream is NOT flagged at 13 s, IS flagged past 24 s |
+| master playlists never judged | `note_live_edge_motion` | regression test + real Twitch master (20 lines, STREAM-INF) not flagged |
+| a real upstream error is never erased by recovery | `note_live_edge_motion` | test with `upstream HTTP 403 ...` surviving an edge that moved |
+| serialised read-modify-write | `_LIVE_EDGE_LOCK` | review finding; flag can no longer flap |
+| client stall watchdog (8 s reload -> 8 s give-up) | `src/playbackStallWatchdog.ts` + `App.tsx` | 6 vitest cases (advance/no-strike, one reload, one give-up, paused, backwards seek, reset) |
+| first-frame ref re-armed on re-attach | `App.tsx setup()` | review finding: the retry path used to start armed |
+
+### Real end-to-end smoke (no browser)
+
+Real Twitch live session created through the production route (`POST /api/preview/live`, 0.5 s),
+polled exactly the URLs hls.js polls:
+
+    master: 20 lines, #EXT-X-STREAM-INF present  -> not judged, no flag
+    rung:   seq 15970 -> 15981 across 8 polls @3 s
+            PREVIEW_TIMING ... event=playlist_serve ... path=fetched seq=15981 segs=15
+    status: live_upstream_error = 'upstream HTTP 403 for usher.ttvnw.net/...' (a REAL error, kept)
+    no playlist_frozen line for a healthy edge
+
+The first version of the detector, run against this same session, wrote
+`live playlist frozen: seq=- segs=0 for 13s` into `live_upstream_error` for a perfectly healthy
+Twitch master — a false positive found only because the code was actually run. It is now a regression
+test.
+
+### Independent review, round 2 (five findings, all applied)
+
+1. `session.target_duration_sec` is assigned nowhere in the repo -> the `4 x target` margin collapsed
+   to the 12 s floor for every stream (fixed; test pins 13 s vs 24 s on a 6 s stream).
+2. The watchdog pre-empted the playback-stage retry because `previewFirstFrameSeenRef` was not reset on
+   re-attach (fixed in `setup()`).
+3. Race on `live_edge_frozen` -> `_LIVE_EDGE_LOCK`.
+4. `stale_rung` / `join_hit` re-read the cache instead of the served bytes -> they pass them now.
+5. One dead parameter removed from `_live_edge_frozen_ses`.
+
+### Environment facts recorded, not worked around
+
+- The governor daemon does not answer `GET /status` (connection refused); its CLI still prints
+  `CPU 85% RAM 34.6/47.7G`. With no admission route the gate's latency numbers stay
+  **CANNOT-MEASURE (governed window)** — the reason the browser falsifier was not run.
+- Port 7897 is held by `python run.py --port 7897` (pid 57212) started BEFORE these commits. It cannot
+  be terminated from this session (`TerminateProcess` -> `ERROR_ACCESS_DENIED`), and the app correctly
+  refuses to steal a port from a non-VOD.RIP-opinion listener. All smoke tests ran on port 7898.
+- `C:` free 15.4 GB (5.0%). No video was written anywhere: the smoke used playlists only.
