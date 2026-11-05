@@ -3900,6 +3900,52 @@ def open_progressive_proxy(
             _close_upstream()
 
     return _generate, ctype, hdrs, status, _close_upstream
+def _note_proxied_segment(
+    session: "PreviewSession",
+    session_id: str,
+    path: str,
+    *,
+    started: float,
+    ttfb: Optional[float] = None,
+    total_bytes: Optional[int] = None,
+    extra: str = "",
+) -> None:
+    """One PREVIEW_TIMING line per segment the BROWSER asked for.
+
+    Why this exists (measured 2026-11-05, gate rep): the player's segment requests come
+    through `open_segment_proxy`, and that function logged NOTHING - every one of the
+    61 `event=segment_serve` lines in a gate run came from `hls._note_seg`, a different
+    caller. So a server-side stall on the path the player actually uses was invisible:
+    a 20 s hold arm froze twice while the log showed playlists refreshing normally.
+
+    `path=` is one of the same buckets the hls path prints (prefetch / memory / upstream),
+    plus `via=session_proxy` so a rep can tell the two proxies apart. ttfb/body split is
+    only carried by the streamed branch - the memory branches have no body wait.
+    """
+    try:
+        from services.preview_timing import log_preview_timing
+
+        now = time.monotonic()
+        parts = [f"path={path} via=session_proxy"]
+        if ttfb is not None:
+            parts.append(f"ttfb_ms={int((ttfb - started) * 1000)}")
+            parts.append(f"body_ms={int((now - ttfb) * 1000)}")
+        if total_bytes is not None:
+            parts.append(f"bytes={total_bytes}")
+        if extra:
+            parts.append(extra)
+        log_preview_timing(
+            platform=getattr(session, "platform", "") or "",
+            surface="server",
+            event="segment_serve",
+            server_ms=(now - started) * 1000.0,
+            session_id=session_id or "",
+            detail=" ".join(parts),
+        )
+    except Exception:  # noqa: BLE001 - timing must never fail a request that succeeded
+        pass
+
+
 def open_segment_proxy(
     session_id: str,
     upstream_url: str,
@@ -3909,6 +3955,7 @@ def open_segment_proxy(
     session = get_session(session_id)
     if not session:
         raise ValueError("Preview session not found or expired")
+    _seg_t0 = time.monotonic()
 
     # Instant-preview prefetch: the first ~8s segments of the 5 newest VODs
     # per (channel, platform) are stored byte-identical to upstream in the
@@ -3929,6 +3976,9 @@ def open_segment_proxy(
             _log_prefetch_hit(session, "stream-segment")
         except Exception:  # noqa: BLE001 - logging must never break playback
             pass
+        _note_proxied_segment(
+            session, session_id, "prefetch", started=_seg_t0, total_bytes=len(prefetched)
+        )
         return _open_memory_bytes_proxy(
             prefetched,
             _guess_content_type(upstream_url),
@@ -3937,6 +3987,9 @@ def open_segment_proxy(
 
     cached = _read_cache(session, upstream_url)
     if cached is not None:
+        _note_proxied_segment(
+            session, session_id, "memory", started=_seg_t0, total_bytes=len(cached)
+        )
         return _open_memory_bytes_proxy(
             cached,
             _guess_content_type(upstream_url),
@@ -3959,6 +4012,8 @@ def open_segment_proxy(
         )
 
         buf = bytearray()
+        ttfb: Optional[float] = None
+        sent = 0
         try:
             # Wall-clock watchdog: 0 B/s upstream (stalled usher/CDN) aborts
             # after 15s instead of pinning a PREVIEW_EXECUTOR worker for the
@@ -3968,11 +4023,27 @@ def open_segment_proxy(
             ):
                 if not chunk:
                     continue
+                if ttfb is None:
+                    ttfb = time.monotonic()
+                sent += len(chunk)
                 if range_header is None and len(buf) + len(chunk) <= MAX_SEGMENT_BYTES:
                     buf.extend(chunk)
                 yield chunk
         finally:
             _close_upstream()
+            # One line per streamed segment, written even when the client hung up
+            # early: `body_ms` far above `ttfb_ms` is a stalled upstream, and a
+            # generator that never ran (ttfb is None) is a client that gave up
+            # before the first byte - both were invisible before this line.
+            _note_proxied_segment(
+                session,
+                session_id,
+                "upstream",
+                started=_seg_t0,
+                ttfb=ttfb,
+                total_bytes=sent,
+                extra=f"status={status}" + ("" if ttfb is not None else " no_first_byte=1"),
+            )
             if range_header is None and buf and not _is_playlist_url(upstream_url):
                 _write_cache(session, upstream_url, bytes(buf))
 
