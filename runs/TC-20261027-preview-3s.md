@@ -10122,3 +10122,60 @@ seen within seconds, and `reset_pot_auto_cache()` exists for tests and for that 
 | memo expiry (`_POT_PING_TTL_DOWN_S = 0`) | pings again, so the cache cannot hide a recovered server |
 | `test_a_recovered_pot_server_is_picked_up` | `fetch_pot` flips to `["auto"]` **and** the bgutil `base_url` the plugin reads is set |
 | `pytest backend/tests/test_ytdlp_guard.py` | **6 passed** |
+
+
+## §151 — the gate on the §148-§150 tree: five arms green, the hold arm is the open defect
+
+Instrument: `VODRIP_UI=http://127.0.0.1:7897/ node scripts/verify-live-preview-3s.mjs` against the API
+serving the built bundle (`KICK_SERVE_UI=1`, after `npm run build-copy`; `ui=built 2026-11-05 03:07`).
+Three runs, one build, no code change between them:
+
+| run | host | startup | live#1 | live#2 | hover | vod | hold (20 s) | exit |
+|---|---|---|---|---|---|---|---|---|
+| A | cpu 66 % | **752** | **594** | **894** | **122** | **2 787** | BROKEN — frozen, clock still 10 s | 1 (INVALID: no supervisor log) |
+| B | cpu 77 % | **1 097** | 5 684 | **2 654** | **178** | **537** | PLAYED THROUGH | 1 |
+| C | cpu 85 % | **397** | **528** | **1 667** | **202** | **658** | FAIL — frozen, clock still 10 s | 1 |
+
+Every timing arm is under the 3 000 ms limit in all three runs except run B's live#1.
+
+### Why run B's live#1 is 5 684 ms and the others are 528-594
+
+The governor's own `/status`, read in the same window:
+
+    stall.window   crit  measured 224 (threshold 1), total_ms 162 535.562,
+                         peak_gap_ms 10 035, peak_dpc_pct 5.8, peak_irq_pct 8.9,
+                         attributed "none" — gap too large to attribute (10 035 ms > 5 000 ms):
+                         the recorder itself was not being scheduled
+    stutter.machine crit 3 independent signals over line: scheduler, interrupt, creation
+                         cause creation+interrupt+scheduler on I: via msedge.exe x2
+                         (pids 8960, 45328), creation parent droid.exe (pid 6672)
+    tick.stall      warn measured 784 ms late (threshold 150)
+
+224 stall windows totalling 162.5 s, with single gaps of **10 s**. A browser arm that has to parse
+1.5 MB of JS and paint a frame inside a 10 s scheduler gap reads 5.7 s no matter what the product
+does. That is why the gate now prints `governor at measurement:` beside the host line (69149297) —
+diagnostic, exit code untouched, so no arm is excused and the reader is told what the machine was
+doing.
+
+### The real open defect: the 20 s hold arm freezes two runs in three
+
+`live#1:hold` is the only arm that asks "does it KEEP playing", and it answered frozen (A), played
+through (B), frozen (C). The server log across the freeze carries `playlist_refresh` and
+`live_keepwarm` for the session but only 6 `segment_serve` lines in the tail — i.e. the browser stopped
+requesting segments while the app was still refreshing playlists. Not attributable from the server
+side; needs the browser console during a hold (`VODRIP_DEBUG_LIVE=1`). **Open, not fixed.**
+
+## §152 — one audit-lane claim refuted on the way (R09)
+
+`runs/optimization-runtime.md` R09 says live creates emit **no** `session_created` line ("0 of 10").
+The line exists and fires; the lane's grep was `event=session_created.*platform=Twitch.*surface=server`
+while the emitted order is `platform=... surface=... event=...`, so that pattern can never match.
+Measured on this run's log: **7** `event=session_created` lines, e.g.
+
+    PREVIEW_TIMING platform=Twitch surface=server event=session_created server_ms=94 sid=9e0b508a kind=hls dash_window=False
+    PREVIEW_TIMING platform=Twitch surface=main   event=session_created open_ms=143
+
+What R09 got right is narrower: the live create has no timing line **above 500 ms** (`TIMED` is
+conditional) and nothing at all on the player's own segment path (`open_segment_proxy`,
+`session.py:3903` still emits no `PREVIEW_TIMING`). Fixing that instrumentation is a real gap;
+"the create is uninstrumented" is not.
