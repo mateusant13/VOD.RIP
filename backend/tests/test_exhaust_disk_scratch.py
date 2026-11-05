@@ -552,3 +552,39 @@ def test_hygiene_never_sweeps_the_warm_cache_tiers(tmp_path, monkeypatch):
     assert stats["kd_preview"] == 1, "only the orphan session dir is a sweep candidate"
     assert not orphan.exists(), "a 25 h old session dir is still an orphan"
     assert mux_entry.exists() and head_entry.exists(), "cache tiers own their TTL"
+
+
+def test_a_long_lived_session_is_not_swept_while_it_writes(tmp_path, monkeypatch):
+    """A directory's mtime does not move when a CHILD is written.
+
+    So a preview session that has been playing for more than a day keeps a 24 h
+    old parent mtime while its segments are written every few seconds - and the
+    boot sweep judged exactly that as an orphan and deleted the directory the
+    running player was reading. Same predicate as the job-scratch families now:
+    stale only if the dir AND everything inside it is older than the cutoff.
+
+    RED before the fix: the fresh-child dir was removed.
+    """
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    root = tmp_path / "kd_preview"
+    root.mkdir(parents=True)
+    old = time.time() - 25 * 3600
+
+    live = root / "0123456789abcdef"
+    live.mkdir()
+    segment = live / "seg-0042.ts"
+    segment.write_bytes(b"\x00" * 16)
+    # The parent is a day old; the child was written a second ago.
+    os.utime(live, (old, old))
+
+    dead = root / "fedcba9876543210"
+    dead.mkdir()
+    (dead / "init.mp4").write_bytes(b"\x00" * 8)
+    for p_ in (dead, dead / "init.mp4"):
+        os.utime(p_, (old, old))
+
+    stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
+
+    assert live.exists() and segment.exists(), "a session still writing was swept"
+    assert not dead.exists(), "a genuinely dead session dir must still go"
+    assert stats["kd_preview"] == 1, stats

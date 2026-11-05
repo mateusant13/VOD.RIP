@@ -122,7 +122,14 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
         for entry in root.iterdir():
             if entry.is_dir() and entry.name in _PREVIEW_CACHE_DIRS:
                 continue          # own TTL, own reaper - see _PREVIEW_CACHE_DIRS
-            if entry.is_dir() and _stale(entry, orphan_cutoff):
+            # A LIVE SESSION WRITES ITS DIRECTORIES FRESH; a killed one does not.
+            # `_stale` reads the directory's own mtime, which a child write never
+            # moves (see the note above `_job_scratch_is_stale`) - so a session
+            # that has been playing for a day keeps a 24 h-old parent mtime and
+            # the boot sweep would delete the directory the running player is
+            # reading. Same predicate as the job-scratch families: stale only if
+            # the dir AND everything inside it is older than the cutoff.
+            if entry.is_dir() and _job_scratch_is_stale(entry, orphan_cutoff):
                 shutil.rmtree(entry, ignore_errors=True)
                 if not entry.exists():
                     removed += 1
