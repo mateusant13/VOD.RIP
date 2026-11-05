@@ -36,6 +36,7 @@ from services.download_utils import (
 )
 from services.ytdlp_download import kill_pp_state_procs, sanitize_download_error
 from services.ytdlp_ffmpeg import (
+    download_ffmpeg_pid_count,
     kill_download_ffmpeg_pids,
     reset_download_context,
     set_download_context,
@@ -1143,6 +1144,14 @@ class DownloadManager:
             kill_pp_state_procs(pp_state)
             kill_download_ffmpeg_pids(download_id, remove=False)
             if time.monotonic() >= deadline:
+                break
+            # The spin exists to catch a child that respawns while the worker
+            # unwinds. Once the worker owns nothing AND no child is registered,
+            # there is nothing left to catch and the remaining wait is pure
+            # delay in front of the caller: measured 2026-11-05, cancel spent
+            # the full 2.5 s every time (2.58 s worst) even when the worker had
+            # already unwound.
+            if not self._has_active_runtime(download_id) and not download_ffmpeg_pid_count(download_id):
                 break
             time.sleep(0.15)
         kill_download_ffmpeg_pids(download_id, remove=True)

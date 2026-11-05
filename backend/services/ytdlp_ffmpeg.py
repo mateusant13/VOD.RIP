@@ -51,6 +51,16 @@ def kill_download_ffmpeg_pids(download_id: str, *, remove: bool = True) -> None:
         _kill_pid(pid, trusted=True)
 
 
+def download_ffmpeg_pid_count(download_id: str) -> int:
+    """How many ffmpeg children are still registered for one download.
+
+    Used by the cancel teardown: it spins only while a child could respawn, and
+    this is the condition that lets it stop the moment none is left.
+    """
+    with _download_pids_lock:
+        return len(_download_ffmpeg_pids.get(download_id) or ())
+
+
 def _terminate_ffmpeg_proc(proc: sp.Popen) -> None:
     """Best-effort kill + wait for a tracked ffmpeg ``Popen``."""
     if proc.poll() is not None:
