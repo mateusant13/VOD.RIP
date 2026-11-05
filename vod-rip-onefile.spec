@@ -116,11 +116,11 @@ a = Analysis(
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
-    # F15 (ANTIVIRUS_AUDIT): the onedir spec sets noarchive=True for AV
-    # posture (side-by-side layout was tripping YARA rules). The onefile
-    # build deliberately keeps the default here — a single self-extracting
-    # EXE is the well-known bootloader pattern AV vendors explicitly model,
-    # and it is the entire point of the download-and-run artifact.
+    # F15 (ANTIVIRUS_AUDIT) history: noarchive was once believed to buy AV
+    # posture on the onedir build. Measured false - it only explodes the layout
+    # (probe 2026-11-05: 16 files/0 .pyc vs 305 files/290 .pyc) - so neiher
+    # spec sets it. A onefile EXE is the well-known bootloader pattern AV
+    # vendors model, and it is the entire point of the download-and-run artifact.
     noarchive=False,
 )
 

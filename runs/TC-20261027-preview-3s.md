@@ -11080,3 +11080,40 @@ remain, and both are now the same shape: the file that is left holds the state o
 lifecycle owner itself, so the next step is a design decision (extract the owner,
 with its ports) rather than another leaf cut - a bigger blast radius than every cut
 landed above, and not something to sneak in behind a green leaf extraction.
+
+
+## §169 - the third spec carried the same refuted premise, and the daemon number re-measured
+
+**#31 completion.** Row #31 closed the main spec's `noarchive=True` after measuring
+it at product scale. Two sibling specs still carried the flag, one of them with the
+very premise that measurement refuted:
+- `vod-rip-asr.spec:106` set `noarchive=True` "to keep the runtime layout simple to
+  stage into a versioned directory and to ZIP up". That is backwards - the flag only
+  skips the PYZ and writes every module out as its own `.pyc`.
+- `vod-rip-onefile.spec` justified its own `noarchive=False` by claiming "the onedir
+  spec sets noarchive=True for AV posture", which stopped being true when #31 changed
+  the onedir spec, so the comment was asserting a fact about a file it no longer
+  described.
+
+Independent probe on this box, with the same PyInstaller, on a tiny script - no
+product build needed to see the semantics:
+
+```
+noarchive=False: files=16  pyc=0
+noarchive=True : files=305 pyc=290
+```
+
+Both specs now set `noarchive=False` with that measurement in the comment. AST check
+over all three spec files (comments are not arguments):
+`vod-rip.spec [False] | vod-rip-onefile.spec [False] | vod-rip-asr.spec [False]`.
+A full ASR artefact build was NOT run (it stages the ASR runtime and is minutes long);
+the claim made here is about the flag's layout semantics and its value, both proven
+above, not about the zipped artefact's size.
+
+**#33 (daemon CPU) re-measured with my own instrument.** §162.3 recorded a lane
+refuting my 9.75 CPU-s/120 s figure. Re-checked directly: the daemon
+(`backend/background_server.py`, pid 13 276) reads **238.23 CPU-s over 19 652 s of
+uptime = 1.21 %**, and a 3 s delta sample on the live process is **0.000 CPU-s**
+while the API is up. The premise is dead: the daemon sleeps while the API serves, and
+the cost I once measured was a takeover transient. No change landed - that is the
+verdict, not a gap.

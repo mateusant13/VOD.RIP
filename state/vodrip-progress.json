@@ -2,7 +2,7 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 168,
+  "section": 169,
   "commit": "ee9570bc",
   "verdict": "\u00a7144. The recreate that cost 3.4 s of empty buffer was triggered by hls.js's own recoverable errors: a temporary diagnostic on the ERROR handler showed every event reaching the retry switch carried fatal=false (networkError/aborted on level switch or live re-sync, mediaError/bufferStalledError), so the popup walked startLoad -> startLoad -> recreateSessionInvisible over housekeeping. `if (data?.fatal === false) return;` before the switch. Soak 32 s live tile: STALL3S (rs=2, buf=[]) 1 per run in 4 of 4 before, 0 in 3 runs after; popup suite 82/82 with the new test RED under the guard removed ('expected 2 to be 1'). Standing gate exit 0 under 83% CPU: startup 1707, live#1 842, live#1:hold PLAYED THROUGH, live#2 864, hover 958, vod 2684. Goal checks re-run: bend gate green, ledger green, preview_selection_law 5 passed, previewRetryLaw 12 passed.",
   "claimed_at": "2026-11-01T15:20:00+00:00",
@@ -272,7 +272,7 @@
       }
     ]
   },
-  "updated": "2026-11-05T08:40Z",
+  "updated": "2026-11-05T08:55Z",
   "bend": {
     "laws": 14,
     "controls": 2,
@@ -314,7 +314,8 @@
     "\u00a7165 host allowlist strict (tier2 only while unlearned) + lifespan dispose of 9 singletons + App.tsx 8515->8310 (UrlTabPanel)",
     "\u00a7166 prog_head.py out of session.py (8486->8029) + PreviewStage.tsx out of App.tsx (8310->8114) + final fresh-process falsifier",
     "\u00a7167 proxy.py out of session.py (8029->7069, ProxyDeps 21 fields) + useChannelLiveStatus.ts out of App.tsx (8114->7929) + fresh-process falsifier rc=0",
-    "\u00a7168 useSettingsSync.ts out of App.tsx (7929->7763) + final fresh-process falsifier rc=0; ledger 32/34 CLOSED"
+    "\u00a7168 useSettingsSync.ts out of App.tsx (7929->7763) + final fresh-process falsifier rc=0; ledger 32/34 CLOSED",
+    "\u00a7169 all three PyInstaller specs now noarchive=False with the measured probe (16/0 vs 305/290); ASR premiss corrected; daemon CPU re-measured at 1.21 % lifetime / 0.000 CPU-s per 3 s"
   ],
   "warm_cache_live_state": "2026-11-05: H:\\VOD.RIP-data\\kd_preview has 4 entries, full_mux_cache ABSENT, prog_head empty, sessions.json empty - zero warm cache on the box",
   "notes": {

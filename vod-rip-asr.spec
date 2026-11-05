@@ -101,9 +101,12 @@ a = Analysis(
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
-    # Onedir + noarchive keeps the runtime layout simple to stage into a
-    # versioned directory and to ZIP up as a standalone artifact.
-    noarchive=True,
+    # noarchive=False, measured 2026-11-05: it does NOT make staging simpler -
+    # it only skips the PYZ and writes every pure-Python module to disk as its
+    # own `.pyc`. Probe on this box with the same PyInstaller:
+    #   noarchive=False ->  16 files,   0 `.pyc`
+    #   noarchive=True  -> 305 files, 290 `.pyc`   (19x the layout, same code)
+    noarchive=False,
 )
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
