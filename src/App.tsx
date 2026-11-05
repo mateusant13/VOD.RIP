@@ -59,7 +59,6 @@ import {
 
   mergeVariantHeights,
   parseQualityHeights,
-  resolveHlsPreviewLevels,
   isClipPreviewUrl,
   resolvePreviewPlayback,
   previewSessionRefreshHandoff,
@@ -142,6 +141,7 @@ import { shouldIgnorePlayerKeyEvent } from './keyboardUtils';
 import { applyDownloadSseEvent, useDownloadStreams } from './hooks/useDownloadStreams';import { apiGet, apiGetShared, apiPost, apiDelete } from './hooks/useApiClient';
 import { useViewportTier } from './useViewportTier';
 import { usePreviewPlayer } from './hooks/usePreviewPlayer';
+import { createPreviewHlsPlayer, type PreviewHlsErrorData, type PreviewHlsPlayer } from './hooks/previewHls';
 import { useInstantPreview } from './hooks/useInstantPreview';
 import { refreshInstantPreviews } from './instantPreview';
 import { useDirectMSEPlayer } from './hooks/useDirectMSEPlayer';
@@ -3076,6 +3076,7 @@ export default function App() {
       const attachViaHls = () => {
         const dashSegTimeline = previewTrimTimelineRef.current;
       let staleSessionFired = false;
+      let player: PreviewHlsPlayer | null = null;
       const markSessionGone = (reason: string) => {
         if (staleSessionFired) return;
         staleSessionFired = true;
@@ -3087,7 +3088,7 @@ export default function App() {
         previewLoadedUrlRef.current = null;
         markPreviewError(previewPageUrl, 'session');
         previewStartTimeoutRef.current?.settle();
-        try { hls.stopLoad(); hls.destroy(); } catch { /* ignore */ }
+        player?.destroy();
         previewHlsRef.current = null;
         setHlsRef(null);
       };
@@ -3105,29 +3106,12 @@ export default function App() {
       // 404/410 is the app's OWN resource disappearing - capacity eviction or the
       // reaper - so it takes exactly the path a 404 fatal takes, which already
       // re-creates the session through the retry ladder.
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        backBufferLength: 12,
+      const hlsConfig: Partial<Hls['config']> = {
         // Play-first: start playback once ~3 s are buffered instead of waiting
         // for 20 s (6 s delayed first frame on slow Twitch CDN fetches).
         // Window-HLS keeps a larger buffer because the chunk is muxed.
         maxBufferLength: dashSegTimeline ? 60 : 3,
         maxMaxBufferLength: dashSegTimeline ? 180 : 6,
-        startFragPrefetch: true,
-        // Deliberately OFF, with our own ceiling in `autoLevelCapping` instead.
-        //
-        // hls.js caps by the player's CLIENT height, so a 353 px box forbids the
-        // 360p rung (360 > 353) and drops straight to 160p. Measured 2026-10-28
-        // (tmp/probe-vod.mjs, real Chrome, box 636x353 the whole time): reps
-        // reported `played=284x160` — the ENCODED size, not the layout, which is
-        // why it looked like a CSS bug and was not one. The panel's own height
-        // lands 4-8 px short of the rung it was snapped to, so the player paid a
-        // quarter of the resolution for a rounding difference.
-        // `measurePlayerHeightCap` already snaps with a 48 px tolerance (353 ->
-        // 360), so its answer is the honest ceiling; `syncPreviewLevels` pushes
-        // that to `autoLevelCapping`.
-        capLevelToPlayerSize: false,
         // FAST-FAIL LOADERS (2026-10-30). hls.js 1.6 deprecated
         // fragLoadingTimeOut/manifestLoadingTimeOut in favour of the policy
         // objects; the old pair left a STALLED master or media playlist holding
@@ -3146,7 +3130,6 @@ export default function App() {
         playlistLoadPolicy: dashSegTimeline
           ? { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 30000, timeoutRetry: { maxNumRetry: 1, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 2, retryDelayMs: 500, maxRetryDelayMs: 2000 } } }
           : { default: { maxTimeToFirstByteMs: 3000, maxLoadTimeMs: 6000, timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 300, maxRetryDelayMs: 2000 } } },
-        testBandwidth: false,
         ...twitchAdBlockHlsConfig({
           // vaft midroll rotation: on repeated ad-tainted refreshes the
           // backend swaps the live session's usher master in place (404 for
@@ -3191,24 +3174,10 @@ export default function App() {
             }
           });
         },
-      });
-      previewHlsRef.current = hls;
-      setHlsRef(hls);
-      hls.attachMedia(video);
+      };
       let networkRetries = 0;
       let urlRefreshTried = false;
       const sid = previewSessionId;
-      const loadPlayback = () => {
-        if (cancelled) return;
-        hls.loadSource(playbackUrl);
-      };
-      // Load the manifest in the same tick as attachMedia. hls.js accepts either
-      // order, and the two-frame wait cost a full frame (60-150 ms at 90 % CPU) on
-      // the click path. The live popup already loads immediately
-      // (LivePlayerPopup.tsx:1361).
-      loadPlayback();
-      let levelsInitialized = false;
-      let maxMenuHeight = 0;
       const playerCap = measurePlayerHeightCap(
         previewContainerRef.current ?? previewPanelRef.current,
         previewVideoAspectRef.current,
@@ -3235,47 +3204,22 @@ export default function App() {
           anonymous: meta?.anonymous ?? false,
         })
         : undefined;
-      const syncPreviewLevels = (levels = hls.levels, applyDefault = false) => {
-        const { mapped, defaultIndex } = resolveHlsPreviewLevels(levels, {
-          initialHeight: initialHlsHeight,
-          fallbackHeights,
-          allowHeights,
-        });
-        if (!mapped.length) return;
-        const maxH = Math.max(0, ...mapped.map((m) => m.height));
-        const grew = maxH > maxMenuHeight;
-        if (grew) maxMenuHeight = maxH;
-        setPreviewLevels(mapped);
-        // While the first frame has not been shown, the load target is the
-        // CHEAPEST rung the ladder offers (`mapped[0]` is sorted cheapest
-        // first); the default the box deserves is applied the moment playback
-        // starts. See `previewFirstFrameSeenRef`.
-        const targetIndex = previewFirstFrameSeenRef.current ? defaultIndex : 0;
-        if (!levelsInitialized || applyDefault || grew) {
-          levelsInitialized = true;
-          const hlsIndex = mapped[targetIndex]?.index ?? mapped[defaultIndex]?.index ?? defaultIndex;
-          if (hls.levels.length > 0 && hlsIndex >= 0 && hlsIndex < hls.levels.length) {
-            hls.loadLevel = hlsIndex;
-            // The ceiling hls.js's own ABR must respect. `loadLevel` alone is a
-            // one-shot pick: the next bandwidth sample can move below it, and with
-            // `capLevelToPlayerSize` off nothing else bounds the top.
-            hls.autoLevelCapping = hlsIndex;
-          }
-          syncPreviewHlsLevels(mapped, targetIndex);
-          const picked = mapped[targetIndex];
-          if (picked?.height) previewAppliedHeightRef.current = picked.height;
-        }
-      };
-
-      // Called once the first frame is on screen: apply the captured default
-      // rung (the one the player box and the session's own height ask for).
-      previewApplyDefaultLevelRef.current = () => {
-        previewFirstFrameSeenRef.current = true;
-        syncPreviewLevels(hls.levels, true);
-      };
-
-      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-        syncPreviewLevels(data.levels ?? hls.levels, true);
+      // HOW LONG DOES A FATAL COST? (§144 residual)
+      //
+      // The recovery path retries with `networkRetries * 500` backoff, then a URL
+      // refresh, then gives up. Nothing measured the gap in between, so "the
+      // recreate is fast" and "the recreate costs 6 s of black" both looked the
+      // same in a gate run - the soak only sees the clock freeze, never the cause.
+      // `hls_fatal` / `hls_recovered_after_fatal` bracket it, per fatal, with the
+      // count so a retry storm is visible instead of averaging away.
+      let fatalCount = 0;
+      // The recovery mark is attached per fatal; without a handle it outlives the
+      // effect (`cleanup()` cannot remove an anonymous listener) and the NEXT
+      // preview's `playing` would report a recovery for a session that never
+      // recovered. Keep the handle, drop it in `cleanup`, and capture `n` at
+      // attach time so two listeners cannot both print the latest count.
+      let fatalPlaying: (() => void) | null = null;
+      const onHlsManifestParsed = (hls: Hls) => {
         const pending = previewPendingSeekSecRef.current;
         if (pending != null && pending > 0 && !previewTrimTimelineRef.current) {
           previewPendingSeekSecRef.current = null;
@@ -3292,27 +3236,8 @@ export default function App() {
             end - start,
           );
         }
-      });
-      hls.on(Hls.Events.LEVELS_UPDATED, () => {
-        syncPreviewLevels(hls.levels);
-      });
-      video.addEventListener('canplay', onCanPlay, { once: true });
-      // HOW LONG DOES A FATAL COST? (§144 residual)
-      //
-      // The recovery path retries with `networkRetries * 500` backoff, then a URL
-      // refresh, then gives up. Nothing measured the gap in between, so "the
-      // recreate is fast" and "the recreate costs 6 s of black" both looked the
-      // same in a gate run - the soak only sees the clock freeze, never the cause.
-      // `hls_fatal` / `hls_recovered_after_fatal` bracket it, per fatal, with the
-      // count so a retry storm is visible instead of averaging away.
-      let fatalCount = 0;
-      // The recovery mark is attached per fatal; without a handle it outlives the
-      // effect (`cleanup()` cannot remove an anonymous listener) and the NEXT
-      // preview's `playing` would report a recovery for a session that never
-      // recovered. Keep the handle, drop it in `cleanup`, and capture `n` at
-      // attach time so two listeners cannot both print the latest count.
-      let fatalPlaying: (() => void) | null = null;
-      hls.on(Hls.Events.ERROR, (_event, data) => {
+      };
+      const onHlsError = (data: PreviewHlsErrorData, hlsPlayer: PreviewHlsPlayer) => {
         const status = data?.response?.code;
         // The request that failed may belong to ANOTHER session: a playlist body
         // carrying stale `/api/preview/hls/<old-sid>/…` URLs makes hls.js report
@@ -3363,8 +3288,8 @@ export default function App() {
                   // startLoad() alone is a no-op after a fatal manifest error
                   // (levels empty → StreamController returns immediately);
                   // re-loadSource forces a fresh manifest fetch.
-                  hls.loadSource(playbackUrl);
-                  hls.startLoad();
+                  hlsPlayer.hls.loadSource(playbackUrl);
+                  hlsPlayer.hls.startLoad();
                 }
               }, networkRetries * 500);
               break;
@@ -3375,8 +3300,8 @@ export default function App() {
               void apiPost(`/api/preview/session/${sid}/refresh`, {})
                 .then(() => {
                   if (cancelled) return;
-                  hls.loadSource(playbackUrl);
-                  hls.startLoad();
+                  hlsPlayer.hls.loadSource(playbackUrl);
+                  hlsPlayer.hls.startLoad();
                 })
                 .catch((err: unknown) => {
                   setError(err instanceof Error ? err.message : t('Preview playback failed — try again'));
@@ -3384,7 +3309,7 @@ export default function App() {
                   previewStartedRef.current = false;
                   markPreviewError(previewPageUrl, 'playback');
                   previewStartTimeoutRef.current?.settle();
-                  hls.destroy();
+                  hlsPlayer.destroy();
                   previewHlsRef.current = null;
                 });
               break;
@@ -3394,11 +3319,11 @@ export default function App() {
             previewStartedRef.current = false;
             markPreviewError(previewPageUrl, 'playback');
             previewStartTimeoutRef.current?.settle();
-            hls.destroy();
+            hlsPlayer.destroy();
             previewHlsRef.current = null;
             break;
           case Hls.ErrorTypes.MEDIA_ERROR:
-            hls.recoverMediaError();
+            hlsPlayer.hls.recoverMediaError();
             break;
           default:
             setError(t('Preview playback failed — try again'));
@@ -3406,23 +3331,50 @@ export default function App() {
             previewStartedRef.current = false;
             markPreviewError(previewPageUrl, 'playback');
             previewStartTimeoutRef.current?.settle();
-            hls.destroy();
+            hlsPlayer.destroy();
             previewHlsRef.current = null;
             break;
         }
+      };
+
+      player = createPreviewHlsPlayer({
+        video,
+        url: playbackUrl,
+        config: hlsConfig,
+        levels: {
+          initialHeight: initialHlsHeight,
+          fallbackHeights,
+          allowHeights,
+          cheapestUntilFirstFrame: true,
+          firstFrameSeen: () => previewFirstFrameSeenRef.current,
+          pinLoadLevel: true,
+          capAbrToPinnedLevel: true,
+          onLevels: setPreviewLevels,
+          onPinned: (mapped, targetIndex) => {
+            syncPreviewHlsLevels(mapped, targetIndex);
+            const picked = mapped[targetIndex];
+            if (picked?.height) previewAppliedHeightRef.current = picked.height;
+          },
+        },
+        onManifestParsed: onHlsManifestParsed,
+        onError: onHlsError,
       });
+      const hls = player.hls;
+      previewHlsRef.current = hls;
+      setHlsRef(hls);
+      // Called once the first frame is on screen: apply the captured default
+      // rung (the one the player box and the session's own height ask for).
+      previewApplyDefaultLevelRef.current = () => {
+        previewFirstFrameSeenRef.current = true;
+        player?.syncLevels(true);
+      };
+      video.addEventListener('canplay', onCanPlay, { once: true });
       cleanup = () => {
         sessionGoneRef.current = null;
         if (fatalPlaying) video.removeEventListener('playing', fatalPlaying);
         video.removeEventListener('canplay', onCanPlay);
         video.removeEventListener('playing', clearStallUi);
-        try {
-          hls.stopLoad();
-          hls.detachMedia();
-          hls.destroy();
-        } catch {
-          /* ignore */
-        }
+        player?.destroy();
         previewHlsRef.current = null;
       };
       return;

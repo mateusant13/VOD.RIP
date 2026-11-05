@@ -18,6 +18,7 @@ import PreviewMiniEditor from './components/PreviewMiniEditor';
 import type { ChatMarkers } from './components/ChatRangeMarkers';
 import PreviewQualityMenu from './PreviewQualityMenu';
 import { usePreviewPlayer } from './hooks/usePreviewPlayer';
+import { createPreviewHlsPlayer } from './hooks/previewHls';
 import { useInstantPreview } from './hooks/useInstantPreview';
 import {
   PREVIEW_CLIP_DEFAULT_HEIGHT,
@@ -26,12 +27,10 @@ import {
   detachProgressivePreview,
   isClipRelativePreviewDuration,
   resolvePreviewDurationSec,
-  inferLevelHeight,
   initialPreviewPreferHeight,
   resolveInitialHlsPreviewHeight,
   measurePlayerHeightCap,
   mergeVariantHeights,
-  resolveHlsPreviewLevels,
   isClipPreviewUrl,
   resolvePreviewPlayback,
   previewSessionRefreshHandoff,
@@ -1576,20 +1575,15 @@ function ChannelExplorePopupInner({
 
     if (Hls.isSupported()) {
       const dashSegTimeline = trimTimelineRef.current;
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        backBufferLength: 12,
+      const hlsConfig: Partial<Hls['config']> = {
         // Play-first: start playback once ~3 s are buffered instead of waiting
         // for 20 s (6 s delayed first frame on slow Twitch CDN fetches).
         // Window-HLS keeps a larger buffer because the chunk is muxed.
         maxBufferLength: dashSegTimeline ? 60 : 3,
         maxMaxBufferLength: dashSegTimeline ? 180 : 6,
-        startFragPrefetch: true,
         capLevelToPlayerSize: platform !== 'youtube',
         fragLoadingTimeOut: dashSegTimeline ? 90000 : 20000,
         manifestLoadingTimeOut: 10000,
-        testBandwidth: false,
         ...twitchAdBlockHlsConfig({ onAdRotation }),
         startPosition: trimTimelineRef.current ? 0 : (pendingSeekSecRef.current ?? 0),
         // START AT THE LOWEST LEVEL.
@@ -1620,21 +1614,7 @@ function ChannelExplorePopupInner({
         // TwitchClipPopup.tsx:441 and is harmless. Do NOT read it as the fix
         // for the latency - it is not.
         startLevel: 0,
-      });
-      hlsRef.current = hls;
-      setHlsRef(hls);
-      hls.attachMedia(video);
-      const loadPlayback = () => {
-        if (cancelled) return;
-        hls.loadSource(playbackUrl);
       };
-      // Load the manifest in the same tick as attachMedia. hls.js accepts either
-      // order, and the two-frame wait cost a full frame (60-150 ms at 90 % CPU) on
-      // the click path. The live popup already loads immediately
-      // (LivePlayerPopup.tsx:1361).
-      loadPlayback();
-      let levelsInitialized = false;
-      let maxMenuHeight = 0;
       const playerCap = measurePlayerHeightCap(videoWrapRef.current, videoAspectRef.current);
       const meta = sessionMetaRef.current;
       const fallbackHeights = mergeVariantHeights(playback.variantHeights);
@@ -1651,75 +1631,63 @@ function ChannelExplorePopupInner({
           anonymous: meta?.anonymous ?? false,
         })
         : undefined;
-      const syncPreviewLevels = (levels = hls.levels, applyDefault = false) => {
-        const { mapped, defaultIndex } = resolveHlsPreviewLevels(levels, {
+      const player = createPreviewHlsPlayer({
+        video,
+        url: playbackUrl,
+        config: hlsConfig,
+        levels: {
           initialHeight: initialHlsHeight,
           fallbackHeights,
           allowHeights,
-        });
-        if (!mapped.length) return;
-        const maxH = Math.max(0, ...mapped.map((m) => m.height));
-        const grew = maxH > maxMenuHeight;
-        if (grew) maxMenuHeight = maxH;
-        if (!levelsInitialized || applyDefault || grew) {
-          levelsInitialized = true;
-          const hlsIndex = mapped[defaultIndex]?.index ?? defaultIndex;
-          if (hls.levels.length > 0 && hlsIndex >= 0 && hlsIndex < hls.levels.length) {
-            const levelHeight = inferLevelHeight(hls.levels[hlsIndex]);
-            if (levelHeight > 0) {
-              hls.loadLevel = hlsIndex;
-            }
+          pinLoadLevel: true,
+          // The popup only pins a rung the manifest can measure.
+          pinOnlyKnownHeight: true,
+          onLevels: setPreviewLevels,
+          onPinned: syncHlsLevels,
+        },
+        onManifestParsed: (hls) => {
+          const pending = pendingSeekSecRef.current;
+          if (pending != null && pending > 0 && !trimTimelineRef.current) {
+            pendingSeekSecRef.current = null;
+            seekTargetRef.current = null;
+            setCurrentTime(pending);
+            hls.startLoad(pending);
+            const init = initialSeekRef.current;
+            if (init) init.consumed = true;
           }
-          syncHlsLevels(mapped, defaultIndex);
-        } else {
-          setPreviewLevels(mapped);
-        }
-      };
-
-      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-        syncPreviewLevels(data.levels ?? hls.levels, true);
-        const pending = pendingSeekSecRef.current;
-        if (pending != null && pending > 0 && !trimTimelineRef.current) {
-          pendingSeekSecRef.current = null;
-          seekTargetRef.current = null;
-          setCurrentTime(pending);
-          hls.startLoad(pending);
-          const init = initialSeekRef.current;
-          if (init) init.consumed = true;
-        }
-        if (!trimTimelineRef.current && Number.isFinite(video.duration) && video.duration > 0) {
-          setMediaDurationSec(Math.round(video.duration));
-        }
+          if (!trimTimelineRef.current && Number.isFinite(video.duration) && video.duration > 0) {
+            setMediaDurationSec(Math.round(video.duration));
+          }
+        },
+        onError: (data, hlsPlayer) => {
+          if (!data.fatal) return;
+          switch (data.type) {
+            case Hls.ErrorTypes.NETWORK_ERROR:
+              // startLoad() alone is a no-op after a fatal manifest error (levels
+              // empty) — re-loadSource forces a fresh manifest fetch.
+              hlsPlayer.hls.loadSource(playbackUrl);
+              hlsPlayer.hls.startLoad();
+              break;
+            case Hls.ErrorTypes.MEDIA_ERROR:
+              hlsPlayer.hls.recoverMediaError();
+              break;
+            default:
+              setError('Playback failed — try again');
+              setLoading(false);
+              markPreviewError('playback');
+              hlsPlayer.destroy();
+              hlsRef.current = null;
+              break;
+          }
+        },
       });
-      hls.on(Hls.Events.LEVELS_UPDATED, () => {
-        syncPreviewLevels(hls.levels);
-      });
+      hlsRef.current = player.hls;
+      setHlsRef(player.hls);
       video.addEventListener('canplay', onCanPlay, { once: true });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
-        switch (data.type) {
-          case Hls.ErrorTypes.NETWORK_ERROR:
-            // startLoad() alone is a no-op after a fatal manifest error (levels
-            // empty) — re-loadSource forces a fresh manifest fetch.
-            hls.loadSource(playbackUrl);
-            hls.startLoad();
-            break;
-          case Hls.ErrorTypes.MEDIA_ERROR:
-            hls.recoverMediaError();
-            break;
-          default:
-            setError('Playback failed — try again');
-            setLoading(false);
-            markPreviewError('playback');
-            hls.destroy();
-            hlsRef.current = null;
-            break;
-        }
-      });
       cleanup = () => {
         video.removeEventListener('canplay', onCanPlay);
         video.removeEventListener('playing', clearStallUi);
-        hls.destroy();
+        player.destroy();
         hlsRef.current = null;
         setHlsRef(null);
       };
