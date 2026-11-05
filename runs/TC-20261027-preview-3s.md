@@ -10376,3 +10376,30 @@ because a measurement instrument that lies to its operator is the same class of 
 about.
 
 Tests: 39 green (`test_live_capture`, `test_youtube_auth`, `test_youtube_innertube`).
+
+## §158 — PS02: the sweep that deletes live data, and the sweep that never ran
+
+Two halves of the same audit row, both closed, both with a control that watches them.
+
+**(a) A live session could be deleted by the boot sweep.** `_stale()` reads the DIRECTORY's own
+mtime, and a directory's mtime does not move when a child file is written. A preview session playing
+for more than 24 h therefore kept a 24 h-old parent mtime while writing segments every few seconds,
+and the boot sweep judged it an orphan and removed the directory under the running player — PS01's
+mechanism (deleting the wrong thing) pointed at live data. `kd_preview` now uses the predicate the
+job-scratch families already used (`_job_scratch_is_stale`: the dir AND everything inside it, bounded
+scan, unreadable = keep). Control pair on the same scratch dirs: the fresh-child dir was removed
+before the fix, kept after; the genuinely dead sibling still goes.
+
+**(b) The sweep ran once per process.** Measured after the 23:54 boot sweep removed 5 174 dirs: 164
+dead session dirs / 16.8 MB accumulated in 85 minutes (~280 MB/day), and nothing would ever look at
+them again while the server stayed up. `run_periodic_hygiene` now re-runs the same sweep every 6 h
+(`VODRIP_HYGIENE_INTERVAL_SEC` for measurement), and one exception cannot kill the thread.
+
+**The witness is a live server, not a mock.** Started with a 5 s interval, then planted two
+directories in the REAL preview root (`H:\VOD.RIP-data\kd_preview`) — after the boot sweep had
+already run, so the boot path could not be responsible:
+
+    01:2x  deadbeefdeadbeef   (dir + child, 25 h)          -> gone 1.0 s later, at the next tick
+          0badf00d0badf00d   (25 h parent, fresh child)    -> survived, child intact
+
+Both control dirs removed afterwards and the server stopped; one minute of process lifetime.
