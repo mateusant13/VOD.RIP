@@ -439,15 +439,17 @@ def _pid_looks_like_ffmpeg(pid: int) -> bool:
         return False
 
 
-def _kill_pid(pid: int, *, trusted: bool = False) -> None:
+def _kill_pid(pid: int) -> None:
     """Kill a single process by PID (cross-platform).
 
-    *trusted* skips the tasklist/cmdline guard — use only for PIDs registered via
-    ``register_child_pid`` at spawn time.
+    The identity guard always runs: a PID recorded at spawn time can be
+    recycled by the OS onto an unrelated process before shutdown/cancel, and
+    killing that process (``taskkill /F /T``) would take out someone else's
+    work. Tracking the PID is not proof that the PID is still ours.
     """
     if pid <= 0:
         return
-    if not trusted and not _pid_looks_like_ffmpeg(pid):
+    if not _pid_looks_like_ffmpeg(pid):
         logger.warning("Skipping kill pid=%d — process is not ffmpeg", pid)
         return
     try:
@@ -484,7 +486,7 @@ def kill_child_processes() -> None:
         _CHILD_PIDS.clear()
     for pid in pids:
         logger.info("Killing tracked ffmpeg child pid=%d", pid)
-        _kill_pid(pid, trusted=True)
+        _kill_pid(pid)
 
 
 # ===================================================================

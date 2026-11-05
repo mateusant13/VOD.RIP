@@ -475,7 +475,7 @@ def wal_hygiene_once(
         try:
             conn.close()
         except sqlite3.Error:
-            pass
+            logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
     try:
         after = wal.stat().st_size
     except OSError:
@@ -503,7 +503,7 @@ def _ensure_wal_hygiene() -> None:
                         _WAL_TRUNCATE_THRESHOLD_BYTES / (1024 * 1024),
                     )
             except Exception:  # disk hygiene never breaks the app
-                pass
+                logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
 
     threading.Thread(target=_loop, daemon=True, name="wal-hygiene").start()
 
@@ -680,7 +680,7 @@ def _init_schema() -> None:
                     "startup checkpoint moved %d/%d WAL frames", _moved, _log_frames
                 )
         except sqlite3.Error:
-            pass
+            logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
         # The file-size half of the same problem: a WAL that grew during a
         # burst stays gigabytes large forever without this watcher (measured
         # 3.64 GB at 766 live frames, 2026-11-01).
@@ -704,7 +704,7 @@ def _init_schema() -> None:
                 if not busy:
                     _conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except sqlite3.Error:
-            pass
+            logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
     if not _schema_ready:
         if not schema_applied:
             # Only reachable if _conn was already open but the schema was not
@@ -720,7 +720,7 @@ def _init_schema() -> None:
         try:
             _conn.execute("DROP TABLE IF EXISTS messages_fts_vocab")
         except sqlite3.Error:
-            pass
+            logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
         _ensure_kind_column(_conn)
         _ensure_kind_check_includes_stream(_conn)
         _ensure_channel_columns(_conn)
@@ -767,7 +767,7 @@ def _init_schema() -> None:
                 if not busy:
                     _conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.Error:
-                pass
+                logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
         _schema_ready = True
 
 
@@ -869,11 +869,11 @@ def _retire_conn(conn: sqlite3.Connection) -> None:
         try:
             _conns.remove(conn)
         except ValueError:
-            pass
+            logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
     try:
         conn.close()
     except sqlite3.Error:
-        pass
+        logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
 
 
 def close_connections() -> int:
@@ -908,7 +908,7 @@ def close_connections() -> int:
                 conn.close()
                 closed += 1
             except sqlite3.Error:
-                pass
+                logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
     return closed
 
 
@@ -3655,7 +3655,7 @@ def update_job(job_id: str, *, status: Optional[str] = None,
             if is_age_gate_job_error(err):
                 terminal = True
         except Exception:
-            pass
+            logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
         # Gate-aware retry: YouTube bot-gate failures surface as playability
         # RuntimeErrors, not HTTP 429s — the string markers alone miss them,
         # so also run the yt_gate classifier (string-safe) plus the explicit
@@ -5527,7 +5527,7 @@ def _search_uncached(
                         )
                     }
                 except sqlite3.Error:
-                    pass
+                    logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
     # The floor compares TOKENS, so both sides must live in the same spelling
     # space. The FTS5 index folds diacritics ('cesar' matches 'César', and
     # 'transcricao' matches 'transcrição' — unicode61 strips marks into the
@@ -6615,7 +6615,7 @@ def _stamp_embed_fingerprint() -> None:
                     (fp,),
                 )
     except Exception:
-        pass  # stamping is best-effort; a missing stamp just re-embeds once
+        logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)  # stamping is best-effort; a missing stamp just re-embeds once
 
 
 def set_transcript_embedding(transcript_id: int, vec: bytes) -> None:
@@ -6694,7 +6694,7 @@ def _reopen_embed_queue() -> None:
         _meta_set(_EMBED_CYCLE_MAX_KEY, "0")
         _meta_set(_EMBED_CURSOR_KEY, "0")
     except Exception:  # noqa: BLE001 - reopening must never fail a write path
-        pass
+        logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
 
 
 def missing_embedding_segments(limit: int = 0) -> list[sqlite3.Row]:
@@ -6889,7 +6889,7 @@ def _embed_matrix() -> tuple[object, object]:
                     if str(stale) not in (str(ids_p), str(mat_p)):
                         stale.unlink(missing_ok=True)
             except Exception:
-                pass  # disk cache is best-effort; RAM cache still serves
+                logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)  # disk cache is best-effort; RAM cache still serves
         _embed_matrix_cache = (key, ids, mat)
         return ids, mat
 
@@ -7104,7 +7104,7 @@ def _semantic_search(
             try:
                 p.unlink(missing_ok=True)
             except Exception:
-                pass
+                logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
         missing = query(
             "SELECT id AS transcript_id, text AS text FROM transcripts LIMIT ?",
             (_EMBED_BACKFILL_CAP,),
@@ -7377,7 +7377,7 @@ def _save_vocab_disk(
         with open(path, "wb") as fh:
             pickle.dump((time.time(), int(row_count), by_len), fh, protocol=pickle.HIGHEST_PROTOCOL)
     except Exception:
-        pass
+        logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
 
 
 def _load_vocab(table: str) -> Optional[dict[int, list[tuple[str, int]]]]:

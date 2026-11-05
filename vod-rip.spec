@@ -122,14 +122,22 @@ a = Analysis(
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
-    # F15 (ANTIVIRUS_AUDIT): noarchive=True embeds the entire archive into the
-    # single EXE rather than emitting a side-by-side VOD-RIP.pkg + _internal/
-    # directory. A single self-extracting EXE matches the well-known
-    # "PyInstaller bootloader" pattern that AV vendors explicitly model, and
-    # the directory layout was triggering a small number of YARA rules
-    # (`PyInstaller/Trojanized`) and false-positive detections in the
-    # "PUA:Win32/UncommonBinaryBundle" category.
-    noarchive=True,
+    # noarchive REMOVED 2026-11-05. It was set on a premise that is measurably
+    # false: `noarchive` has nothing to do with single-file packaging - that is
+    # `EXE(..., exclude_binaries=False)` / `onefile`. What `noarchive` actually
+    # does is skip the PYZ and write every pure-Python module to disk as its own
+    # `.pyc`. Measured on this box (PyInstaller 6.21.0, the same onedir shape
+    # this spec builds; tmp/naexp/, one trivial module):
+    #
+    #   noarchive=True   -> 270 files, 259 of them `.pyc`, 17 703 KiB
+    #   noarchive=False  ->  12 files,   0 `.pyc`,        15 693 KiB
+    #
+    # So the flag multiplied the on-disk file count by 22, distributed readable
+    # bytecode for every stdlib and app module, and made the bundle BIGGER -
+    # the opposite of what the AV note claimed. Fewer files and no loose
+    # bytecode is also the calmer shape for the "uncommon bundle" heuristic
+    # that motivated the change.
+    noarchive=False,
 )
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)

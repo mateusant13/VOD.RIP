@@ -21,11 +21,14 @@ Upgrade path: replace ctypes probes with psutil where available and add cgroup l
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 _GOVERNOR_TARGET = 0.80
 _GOVERNOR_RAMP_UP = 0.50
@@ -71,7 +74,7 @@ def _probe_system_cpu() -> float:
         pct = psutil.cpu_percent(interval=None)
         return max(0.0, min(1.0, pct / 100.0))
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     # fallback: incremental GetSystemTimes delta without sleep
     try:
         if os.name == "nt":
@@ -138,7 +141,7 @@ def _probe_ram() -> Tuple[int,int,float]:
         used = float(vm.percent)/100.0
         return total, avail, max(0.0, min(1.0, used))
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     try:
         if os.name == "nt":
             import ctypes
@@ -158,7 +161,7 @@ def _probe_ram() -> Tuple[int,int,float]:
             used = 1.0 - (avail/total if total else 0)
             return int(total), int(avail), used
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     return 0,0,0.0
 
 def _probe_vram_without_torch() -> Tuple[int,int]:
@@ -179,7 +182,7 @@ def _probe_vram_without_torch() -> Tuple[int,int]:
         if snap is not None and snap.get("vram") is not None:
             return snap["vram"]
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     # NVML ctypes, still no CUDA context of our own.
     try:
         # load nvml
@@ -209,9 +212,9 @@ def _probe_vram_without_torch() -> Tuple[int,int]:
             if dll.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(mem)) == 0:
                 return int(mem.total), int(mem.free)
         except Exception:
-            pass
+            logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     return 0, 0
 
 
@@ -338,7 +341,7 @@ def _probe_power_limited() -> bool:
         if b is not None and b.percent is not None and b.percent < 20:
             return True
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     try:
         if os.name=="nt":
             from ctypes import wintypes
@@ -352,7 +355,7 @@ def _probe_power_limited() -> bool:
                     pass
                 # BatteryFlag 1 or 2 low
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     # thermal >80C via NVML (best-effort)
     try:
         # try NVML temp
@@ -368,9 +371,9 @@ def _probe_power_limited() -> bool:
             if dll.nvmlDeviceGetTemperature(handle, 0, ctypes.byref(temp))==0 and temp.value>80:
                 return True
         except Exception:
-            pass
+            logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     return False
 
 # --- the owner's click outranks every other process on the box ------------
@@ -425,7 +428,7 @@ def _set_priority_class(cls: int) -> None:
             if set_prio(get_cur(), cls):
                 _priority_state = cls
         except Exception:
-            pass
+            logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
 
 
 def set_interactive_priority(active: bool) -> None:
@@ -441,7 +444,7 @@ def _settle_priority() -> None:
         if seconds_since_user_activity() > _PRIORITY_HOLD_SEC:
             set_interactive_priority(False)
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
 
 
 def _set_background_io_priority() -> None:
@@ -469,16 +472,16 @@ def _set_background_io_priority() -> None:
                 try:
                     kernel32.SetThreadPriority(kernel32.GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)
                 except Exception:
-                    pass
+                    logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
             except Exception:
-                pass
+                logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
         else:
             try:
                 os.nice(10)
             except Exception:
-                pass
+                logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
     except Exception:
-        pass
+        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
 
 def _ewma(prev: Optional[float], raw: float, alpha: float) -> float:
     if prev is None:
@@ -698,9 +701,9 @@ class ResourceGovernor:
         self._stop.clear()
         # warm psutil counters
         try: self._probe_system()
-        except Exception: pass
+        except Exception: logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
         try: self._probe_own()
-        except Exception: pass
+        except Exception: logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
         def _run():
             # Start from NORMAL, deterministically: the class this process
             # inherits at spawn is not ours to trust (measured 2026-10-30: a
@@ -793,5 +796,5 @@ def _reset_governor_for_test() -> None:
     with _gov_lock:
         if _governor is not None:
             try: _governor.stop()
-            except Exception: pass
+            except Exception: logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
         _governor = None

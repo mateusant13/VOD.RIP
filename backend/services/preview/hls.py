@@ -297,7 +297,7 @@ def _open_with_ttfb(open_fn, ttfb_sec: float, url_label: str, hedge_sec: Optiona
                 try:
                     r.close()
                 except Exception:  # noqa: BLE001 - closing a stalled stream
-                    pass
+                    logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
         threading.Thread(
             target=_reap, name="upstream-ttfb-reap", daemon=True,
@@ -312,7 +312,7 @@ def _open_with_ttfb(open_fn, ttfb_sec: float, url_label: str, hedge_sec: Optiona
                 try:
                     r.close()
                 except Exception:  # noqa: BLE001
-                    pass
+                    logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
         threading.Thread(target=_close_losers, name="upstream-hedge-close", daemon=True).start()
     if "error" in box and done.is_set() and box.get("resp") is None:
@@ -390,7 +390,7 @@ def _abort_upstream_read(resp: object, worker: threading.Thread) -> None:
     try:
         resp.close()
     except Exception:
-        pass
+        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
     worker.join(timeout=_UPSTREAM_READ_TIMEOUT_SEC * 2)
 
 
@@ -571,7 +571,7 @@ def _http_get_bytes(
                 try:
                     resp.close()
                 except OSError:
-                    pass
+                    logger.debug("hls: swallowed in a best-effort path", exc_info=True)
                 return _http_get_bytes(
                     session,
                     new_url,
@@ -592,7 +592,7 @@ def _http_get_bytes(
                     try:
                         resp.close()
                     except OSError:
-                        pass
+                        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
                     return _http_get_bytes(
                         session,
                         new_url,
@@ -615,7 +615,7 @@ def _http_get_bytes(
     try:
         resp.close()
     except OSError:
-        pass
+        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
     data = b"".join(chunks)
     ctype = _guess_content_type(url, resp.headers.get("Content-Type", ""))
     if session.platform == "YouTube":
@@ -704,7 +704,7 @@ def proxy_master(
         try:
             _audit_playlist_body_sids(session_id, data, session.entry_url or "")
         except Exception:  # noqa: BLE001 - never fail a master serve
-            pass
+            logger.debug("hls: swallowed in a best-effort path", exc_info=True)
         return data, "application/vnd.apple.mpegurl", {"Cache-Control": "no-cache"}, 200
     # Some create paths store the LOCAL proxy path in `master_url` (the YT
     # window-HLS and progressive builders do exactly that). Handing a relative
@@ -908,12 +908,12 @@ def _refresh_playlist_async(
                     detail=f"result={result} touch={int(touch)} fp={_url_fp(upstream_url)}",
                 )
             except Exception:
-                pass
+                logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
     try:
         _PLAYLIST_REFRESH_POOL.submit(_run)
     except Exception:  # pragma: no cover - pool shutdown at interpreter exit
-        pass
+        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
 
 def fetch_playlist_joining_inflight(session, upstream_url: str, wait_sec: float = 3.0):
@@ -1017,7 +1017,7 @@ def _live_stale_rung(session, upstream_url: str) -> Optional[bytes]:
             ),
         )
     except Exception:
-        pass
+        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
     _refresh_playlist_async(
         getattr(session, "session_id", "") or "", upstream_url
     )
@@ -1100,7 +1100,7 @@ def _note_keepwarm_refresh(session, role: str, age: float, url: str = "") -> Non
             detail=f"role={role} age_ms={int(age * 1000.0)} fp={_url_fp(url)}",
         )
     except Exception:
-        pass
+        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
 
 _MASTER_RUNG_ID_RE = re.compile(rb"id=([0-9a-f]{16})")
@@ -1349,7 +1349,7 @@ def _note_live_playlist_serve(
             ),
         )
     except Exception:
-        pass
+        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
 
 _PLAYLIST_BODY_SID_RE = re.compile(rb"/api/preview/hls/([0-9a-f]{8,})(?:/|\?|\"|$)", re.I)
@@ -1401,7 +1401,7 @@ def _audit_playlist_body_sids(served_for: str, body: bytes, upstream_url: str) -
                 population[1],
             )
         except Exception:  # noqa: BLE001
-            pass
+            logger.debug("hls: swallowed in a best-effort path", exc_info=True)
     try:
         if foreign:
             logger.info(
@@ -1413,7 +1413,7 @@ def _audit_playlist_body_sids(served_for: str, body: bytes, upstream_url: str) -
         else:
             logger.debug("preview playlist body %s", detail)
     except Exception:  # noqa: BLE001 - an audit line must never fail a serve
-        pass
+        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
 
 def proxy_playlist(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict, int]:
@@ -1421,7 +1421,7 @@ def proxy_playlist(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict
     try:
         _audit_playlist_body_sids(session_id, out[0], upstream_url)
     except Exception:  # noqa: BLE001
-        pass
+        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
     return out
 
 
@@ -1519,7 +1519,7 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
                 detail=f"fp={_url_fp(upstream_url)} no_stale_rung",
             )
         except Exception:
-            pass
+            logger.debug("hls: swallowed in a best-effort path", exc_info=True)
         raise RuntimeError(
             f"Upstream playlist stalled: {exc}"
         ) from exc
@@ -1628,7 +1628,7 @@ def proxy_segment(
             )
         except Exception:
             # Timing must never fail a request that already succeeded.
-            pass
+            logger.debug("hls: swallowed in a best-effort path", exc_info=True)
     # Instant-preview prefetch: the first ~8s segments of the 5 newest VODs
     # per (channel, platform) are served from the cross-session prefix cache
     # (raw bytes, byte-identical to upstream — see services/prefetch_cache.py).

@@ -35,6 +35,18 @@ def _get_appdata_dir():
     return _settings_mod._get_appdata_dir()
 
 
+def _status_phase(status: str) -> str:
+    """Transition identity of a status line.
+
+    ``"Downloading 42% • 5.1MiB/s • ETA 2m05s"`` and ``"Downloading 43% …"``
+    are the same phase — a percentage tick. ``"Encoding 91%"``, ``"Paused"``,
+    ``"Failed: …"`` are not: the leading word changes, so the state on disk
+    must change before the caller gets control back.
+    """
+    head = str(status or "").strip().split("%", 1)[0].split(" ", 1)[0]
+    return head.rstrip(".:…!").lower() or "unknown"
+
+
 class DownloadPersistence:
     """JSON-backed persistence for download history and resumable queue.
 
@@ -51,7 +63,7 @@ class DownloadPersistence:
         self._queue_lock = threading.Lock()
         self._history, history_dirty = self._load_history()
         self._queue, queue_dirty = self._load_queue()
-        self._queue_last_persist: Dict[str, float] = {}
+        self._queue_last_persist: Dict[str, tuple[str, float]] = {}
         if history_dirty:
             self._save_history()
         if queue_dirty:
@@ -257,16 +269,29 @@ class DownloadPersistence:
         self, download_id: str, state: DownloadState,
         worker_params: dict | None = None,
     ) -> None:
-        """Persist queue progress at most every ``_QUEUE_PERSIST_INTERVAL``.
+        """Persist queue progress: immediately on a transition, throttled on ticks.
+
+        A **transition** — a new phase of the status line (Queued, Starting,
+        Downloading, Encoding, Finalising, Paused, Completed, Failed,
+        Cancelled) — is written to disk before this returns, so a crash can
+        never lose a state the user already saw. Only percentage/ETA ticks
+        within the *same* phase are throttled to one write per
+        ``_QUEUE_PERSIST_INTERVAL``.
+
+        Every write is a whole-queue snapshot, so transitions that land in one
+        loop turn coalesce into a single file write; the newer state of a
+        given ``download_id`` always replaces the older one, so the last
+        transition in a burst is what survives a crash — never dropped.
 
         Pass *worker_params* to preserve the download config in the
         persisted entry so interrupted downloads remain resumable.
         """
+        phase = _status_phase(state.status)
         now = time.monotonic()
-        last = self._queue_last_persist.get(download_id, 0.0)
-        if now - last < _QUEUE_PERSIST_INTERVAL:
+        last_phase, last_at = self._queue_last_persist.get(download_id, ("", 0.0))
+        if phase == last_phase and now - last_at < _QUEUE_PERSIST_INTERVAL:
             return
-        self._queue_last_persist[download_id] = now
+        self._queue_last_persist[download_id] = (phase, now)
         self.upsert_queue_entry(state, worker_params)
 
     def _reconcile_queue_on_startup(self) -> None:

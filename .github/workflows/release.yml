@@ -266,11 +266,14 @@ jobs:
           Remove-Item -Recurse -Force installer\staging -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path installer\staging | Out-Null
           Copy-Item -Path dist\VOD-RIP\* -Destination installer\staging -Recurse -Force
-          # NOT pinned on purpose: the choco community feed's available
-          # versions could not be verified from the build box, and a pin to a
-          # version the feed lacks breaks every release. The path below pins
-          # the MAJOR (Inno Setup 6), so a major bump still fails loudly.
-          choco install innosetup -y --no-progress
+          # PINNED 2026-11-05: the earlier "cannot verify the feed" note was a
+          # limit of the audit, not of the feed. Queried the community feed
+          # directly - 32 published versions, latest 6.7.1 - so the pin can be
+          # exact instead of "whatever the runner happens to install":
+          #   FindPackagesById()?id='innosetup' -> 6.7.1 (6.7.0, 6.6.1, ...)
+          # Bump with that same one-line query; keep the MAJOR at 6 (the ISCC
+          # path below hard-codes it).
+          choco install innosetup --version=6.7.1 -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
             /DAppVersion=$ver installer\installer.iss
 

@@ -48,7 +48,7 @@ def kill_download_ffmpeg_pids(download_id: str, *, remove: bool = True) -> None:
         if remove:
             _download_ffmpeg_pids.pop(download_id, None)
     for pid in pids:
-        _kill_pid(pid, trusted=True)
+        _kill_pid(pid)
 
 
 def download_ffmpeg_pid_count(download_id: str) -> int:

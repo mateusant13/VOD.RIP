@@ -425,7 +425,7 @@ def _prog_head_enforce_budget() -> None:
             p.with_suffix(".json").unlink(missing_ok=True)
             total -= size
     except Exception:
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
 def kickoff_youtube_prog_head_warm(
     url: str,
     prefer_height: int = 360,
@@ -569,7 +569,7 @@ def _youtube_prog_head_warm(
             try:
                 resp.close()
             except OSError:
-                pass
+                logger.debug("session: swallowed in a best-effort path", exc_info=True)
         if written < _PROG_HEAD_MIN_BYTES or not total:
             tmp.unlink(missing_ok=True)
             return False
@@ -667,7 +667,7 @@ def _try_prog_head_proxy(
                         try:
                             resp.close()
                         except OSError:
-                            pass
+                            logger.debug("session: swallowed in a best-effort path", exc_info=True)
                         return
                     holder["resp"] = resp
                 except Exception as exc:  # noqa: BLE001 — surfaced at the splice
@@ -730,7 +730,7 @@ def _try_prog_head_proxy(
                 try:
                     resp.close()
                 except OSError:
-                    pass
+                    logger.debug("session: swallowed in a best-effort path", exc_info=True)
 
     status = 206 if (range_header or start or end < total - 1) else 200
     hdrs = {
@@ -860,7 +860,7 @@ class PreviewManager:
             try:
                 os.chmod(tmp, 0o600)
             except OSError:
-                pass
+                logger.debug("session: swallowed in a best-effort path", exc_info=True)
             os.replace(tmp, path)
         except OSError as exc:
             logger.warning("preview session registry write failed: %s", exc)
@@ -1034,7 +1034,7 @@ class PreviewManager:
             if session.cache_dir.is_dir():
                 shutil.rmtree(session.cache_dir, ignore_errors=True)
         except OSError:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
         self._persist_sessions()
 
     def _enforce_session_lru_locked(self) -> None:
@@ -1589,7 +1589,7 @@ class PreviewManager:
 
             _start_live_keepwarm()
         except Exception:  # noqa: BLE001 - a keeper must never fail a create
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
 
         url = (url or "").strip()
         if not url.lower().startswith(("http://", "https://")):
@@ -2718,7 +2718,7 @@ def _open_upstream_stream(
         try:
             resp.close()
         except OSError:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
         if not _retried and session.platform == "YouTube":
             new_url = _youtube_refresh_and_remap(session, url)
             if new_url:
@@ -2762,7 +2762,7 @@ def _open_upstream_stream(
         try:
             resp.close()
         except OSError:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
         if total is None:
             try:
                 probe = _open_upstream_stream(session, url, "bytes=0-0", _retried=True)
@@ -2772,7 +2772,7 @@ def _open_upstream_stream(
                 try:
                     probe.close()
                 except OSError:
-                    pass
+                    logger.debug("session: swallowed in a best-effort path", exc_info=True)
             except Exception:
                 total = None
         clamped = _clamp_range_header(range_header, total) if total else None
@@ -2897,7 +2897,7 @@ def _refresh_youtube_preview_urls(
                 session.preview_audio_url = audio_fmt["url"]
                 session.allowed_hosts.update(_hosts_for_url(audio_fmt["url"]))
         except Exception:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
     session.custom_master = None
     _clear_youtube_mux_cache(session)
     if was_window:
@@ -3255,7 +3255,7 @@ def _clear_youtube_mux_cache(session: PreviewSession) -> None:
         for path in session.cache_dir.glob("mux_*.mp4"):
             path.unlink(missing_ok=True)
     except OSError:
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
 def _full_mux_cache_path(
     video_id: str, height: int, crop_start: float, crop_end: float
 ) -> Path:
@@ -3296,7 +3296,7 @@ def _try_use_full_mux_cache(session: PreviewSession) -> Optional[Path]:
         try:
             cached.unlink()
         except OSError:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
     return None
 def _enforce_full_mux_cache_budget(max_mb: int = 2000) -> None:
     """LRU eviction for full-mux persistent cache — removes oldest files when budget exceeded."""
@@ -3881,7 +3881,7 @@ def open_progressive_proxy(
         try:
             resp.close()
         except OSError:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
 
     def _generate():
         from services.preview.hls import (
@@ -3943,7 +3943,7 @@ def _note_proxied_segment(
             detail=" ".join(parts),
         )
     except Exception:  # noqa: BLE001 - timing must never fail a request that succeeded
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
 
 
 def open_segment_proxy(
@@ -3975,7 +3975,7 @@ def open_segment_proxy(
 
             _log_prefetch_hit(session, "stream-segment")
         except Exception:  # noqa: BLE001 - logging must never break playback
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
         _note_proxied_segment(
             session, session_id, "prefetch", started=_seg_t0, total_bytes=len(prefetched)
         )
@@ -4003,7 +4003,7 @@ def open_segment_proxy(
         try:
             resp.close()
         except OSError:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
 
     def _generate() -> object:
         from services.preview.hls import (
@@ -4070,7 +4070,7 @@ def _merge_youtube_session_cookies(headers: dict, vod_url: str) -> dict:
         if sess.cookie_header:
             out["Cookie"] = sess.cookie_header
     except Exception:
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
     return out
 def _youtube_preview_is_anonymous() -> bool:
     """True when this preview's YouTube resolve runs with NO user auth.
@@ -4093,7 +4093,7 @@ def _youtube_preview_is_anonymous() -> bool:
         if path and not Path(path).name.startswith("yt_anon_"):
             return False
     except Exception:
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
     return True
 
 
@@ -5199,7 +5199,7 @@ def _stamp_window_hls_mux_start(session: PreviewSession, start_sec: float) -> No
             encoding="utf-8",
         )
     except OSError:
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
 def _window_hls_playlist_complete(session: PreviewSession) -> bool:
     """True when window.m3u8 contains the EXT-X-ENDLIST tag (mux finished)."""
     playlist = _window_hls_playlist_path(session)
@@ -5250,7 +5250,7 @@ def _clear_youtube_window_hls_cache(session: PreviewSession) -> None:
                 except OSError:
                     continue
     except OSError:
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
 def _enforce_window_hls_cache_budget(
     session: PreviewSession,
 ) -> None:
@@ -6987,7 +6987,7 @@ def _resolve_preview_entry(
         rewritten = _rewrite_playlist(text, session, entry_url)
         _playlist_cache(session)[entry_url] = (rewritten.encode("utf-8"), time.time())
     except Exception:
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
     if "#EXT-X-STREAM-INF" not in text:
         return entry_url
 
@@ -7135,7 +7135,7 @@ def _apply_growing_vod_duration(session: PreviewSession) -> None:
                 time.time(),
             )
         except Exception:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
     if total <= 0:
         return
     session.vod_duration = total
@@ -7397,7 +7397,7 @@ def _live_edge_frozen_sec(session, motion: str) -> float:
                 ):
                     session.live_upstream_error = None
             except Exception:  # noqa: BLE001
-                pass
+                logger.debug("session: swallowed in a best-effort path", exc_info=True)
         return 0.0
     return now - state[1]
 
@@ -7434,7 +7434,7 @@ def note_live_edge_motion(
         try:
             session._live_edge_state = None
         except Exception:  # noqa: BLE001
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
         return motion
     with _LIVE_EDGE_LOCK:
         return _note_live_edge_motion_locked(session, motion, target_duration)
@@ -7451,7 +7451,7 @@ def _note_live_edge_motion_locked(session, motion: str, target_duration: float) 
                     f"live playlist frozen: {motion} for {frozen_for:.0f}s"
                 )[:240]
             except Exception:  # noqa: BLE001
-                pass
+                logger.debug("session: swallowed in a best-effort path", exc_info=True)
             try:
                 from services.preview_timing import log_preview_timing
 
@@ -7464,7 +7464,7 @@ def _note_live_edge_motion_locked(session, motion: str, target_duration: float) 
                     detail=f"{motion} window_s={window:.0f}",
                 )
             except Exception:  # noqa: BLE001 - timing never fails a serve
-                pass
+                logger.debug("session: swallowed in a best-effort path", exc_info=True)
     return motion
 
 
@@ -7536,7 +7536,7 @@ def _fetch_and_rewrite_playlist_streaming(
         try:
             resp.close()
         except OSError:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
     if not raw:
         raise RuntimeError("Upstream playlist is empty")
     session.touch()
@@ -7579,7 +7579,7 @@ def _fetch_and_rewrite_playlist_streaming(
         )
     except Exception:
         # Timing must never fail a fetch that already succeeded.
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
     return bytes(out), status
 def _cache_path(session: PreviewSession, url: str) -> Path:
     digest = hashlib.sha256(url.encode()).hexdigest()[:32]
@@ -7613,7 +7613,7 @@ def _evict_cache_if_needed(session: PreviewSession) -> None:
             path.unlink()
             session.cache_bytes = max(0, session.cache_bytes - size)
         except OSError:
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
 def _read_cache(session: PreviewSession, url: str) -> Optional[bytes]:
     path = _cache_path(session, url)
     if path.is_file():
@@ -7631,7 +7631,7 @@ def _write_cache(session: PreviewSession, url: str, data: bytes) -> None:
         session.cache_bytes += len(data)
         _evict_cache_if_needed(session)
     except OSError:
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
 def _warm_and_prewarm_session(session_id: str, crop_start: float) -> None:
     """Background: cache playlists + segments near trim start (off session-create hot path)."""
     try:
@@ -7969,7 +7969,7 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
                 session, rung, _rewrite_playlist(media_text, session, rung), time.time()
             )
         except Exception:  # noqa: BLE001 - a seed that fails is just a cache miss
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
         stored = 0
         # PARALLEL (2026-10-27): this loop used to fetch the targets ONE BY ONE,
         # and that serialisation was being paid by the PLAYER, not just by the
@@ -8085,7 +8085,7 @@ def session_variant_heights(session: PreviewSession) -> List[int]:
         # survival guarantee for height detection — best-effort; returns empty list on failure
         except Exception:
             # best-effort — return heights
-            pass
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
     if session.kind == "progressive" and session.entry_url:
         m = re.search(r"/(\d{3,4})/", session.entry_url)
         if m:
@@ -8366,7 +8366,7 @@ def _bounded_future(fut, stage: str, ceiling_s: float, session=None) -> bool:
             try:
                 session.live_upstream_error = msg[:240]
             except Exception:
-                pass
+                logger.debug("session: swallowed in a best-effort path", exc_info=True)
         logger.warning(
             "preview stage %s produced no output within %d ms - not waiting further",
             stage,
@@ -8448,7 +8448,7 @@ def _adopt_resolved_session(shell: PreviewSession, resolved: PreviewSession) -> 
         if shell_cache != shell.cache_dir and shell_cache.is_dir():
             shutil.rmtree(shell_cache, ignore_errors=True)
     except OSError:
-        pass
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
     old_id = resolved.session_id
     if old_id != shell.session_id:
         # The resolve built several values with ITS OWN id baked in: the
