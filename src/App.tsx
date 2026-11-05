@@ -2780,6 +2780,13 @@ export default function App() {
 
     const setup = () => {
       if (cancelled) return;
+      // A RE-ATTACH HAS NO FIRST FRAME YET. This ref is set true on the first
+      // playing frame and was only reset on a NEW preview, so the playback-stage
+      // retry (`previewRetryTick` re-runs this effect on the SAME session) started
+      // with it true: the stall watchdog below would then reload the source 8 s
+      // into the re-attach and paint "stalled" 8 s later, while the start guard
+      // had granted that phase a longer budget (review, 2026-11-05).
+      previewFirstFrameSeenRef.current = false;
       const video = previewVideoRef.current;
       if (!video) {
         requestAnimationFrame(setup);

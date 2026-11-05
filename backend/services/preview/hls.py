@@ -1294,14 +1294,24 @@ def _served_playlist_motion(session, upstream_url: str, body: Optional[bytes] = 
     the observation nothing in this codebase used to make.
     """
     try:
-        from services.preview.session import note_live_edge_motion
+        from services.preview.session import (
+            _playlist_target_duration,
+            note_live_edge_motion,
+        )
 
         if body is None:
             entry = _playlist_cache(session).get(upstream_url)
             if not entry:
                 return ""
             body = entry[0]
-        target = float(getattr(session, "target_duration_sec", 0.0) or 0.0)
+        # `session.target_duration_sec` was never assigned anywhere in this repo,
+        # so the documented `LIVE_EDGE_FROZEN_FACTOR x target` margin silently
+        # collapsed to the 12 s floor for every stream (review, 2026-11-05). The
+        # header the body itself carries is the only truthful source, and the
+        # helper that reads it already exists beside `_dvr_has_stopped`.
+        target = _playlist_target_duration(
+            body.decode("utf-8", "replace").splitlines()
+        )
         return " " + note_live_edge_motion(session, body, target)
     except Exception:  # noqa: BLE001 - timing must never fail a serve
         return ""
@@ -1436,7 +1446,7 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
     # the fastest correct answer, and the refresh runs behind this request.
     stale = _live_stale_rung(session, upstream_url)
     if stale is not None:
-        _note_live_playlist_serve(session, "stale_rung", _started, upstream_url, None)
+        _note_live_playlist_serve(session, "stale_rung", _started, upstream_url, stale)
         return (
             stale,
             "application/vnd.apple.mpegurl",
@@ -1456,7 +1466,7 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
         )
         hit = _playlist_cached(session, upstream_url)
         if hit is not None:
-            _note_live_playlist_serve(session, "join_hit", _started, upstream_url, None)
+            _note_live_playlist_serve(session, "join_hit", _started, upstream_url, hit)
             return (
                 hit,
                 "application/vnd.apple.mpegurl",

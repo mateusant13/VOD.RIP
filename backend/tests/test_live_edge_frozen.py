@@ -103,7 +103,7 @@ def test_a_recovered_edge_clears_the_flag():
     note_live_edge_motion(s, _playlist(8), 4.0)
     assert s.live_edge_frozen is False
     assert s.live_upstream_error is None
-    assert _live_edge_frozen_sec(s, "seq=8 segs=3", 4.0) == 0.0
+    assert _live_edge_frozen_sec(s, "seq=8 segs=3") == 0.0
 
 
 def test_a_vod_session_is_never_flagged():
@@ -235,4 +235,34 @@ def test_the_freeze_message_itself_is_cleared_on_recovery():
     assert (s.live_upstream_error or "").startswith("live playlist frozen")
     note_live_edge_motion(s, _playlist(10), 4.0)
     assert s.live_upstream_error is None
+
+def test_the_window_comes_from_the_playlists_own_target_duration():
+    """`session.target_duration_sec` is never assigned anywhere in this repo.
+
+    The first version read it anyway, so the documented `4 x target` margin
+    collapsed to the 12 s floor for every stream: a 6 s-segment YouTube live got
+    12 s instead of 24 s and an ordinary publish hiccup was reported as frozen.
+    The window must come from the body's own `#EXT-X-TARGETDURATION` (review,
+    2026-11-05).
+    """
+    from services.preview import hls as H
+    from services.preview.session import _playlist_target_duration
+
+    body = (
+        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n"
+        b"#EXT-X-MEDIA-SEQUENCE:40\n#EXTINF:6.000,\na.ts\n#EXTINF:6.000,\nb.ts\n"
+    )
+    target = _playlist_target_duration(body.decode().splitlines())
+    assert target == 6.0
+
+    s = _session()
+    H._served_playlist_motion(s, "/api/preview/hls/x/master?id=1", body)
+    # 13 s of stillness: past the old 12 s floor, but NOT past 4 x 6 s.
+    _rewind(s, 13)
+    H._served_playlist_motion(s, "/api/preview/hls/x/master?id=1", body)
+    assert s.live_edge_frozen is False, "a 6 s-segment stream was flagged at 13 s"
+    # Past 24 s it must fire.
+    _rewind(s, 12)
+    H._served_playlist_motion(s, "/api/preview/hls/x/master?id=1", body)
+    assert s.live_edge_frozen is True
 

@@ -7361,7 +7361,7 @@ LIVE_EDGE_FROZEN_FACTOR = 4.0
 LIVE_EDGE_FROZEN_MIN_SEC = 12.0
 
 
-def _live_edge_frozen_sec(session, motion: str, target_duration: float) -> float:
+def _live_edge_frozen_sec(session, motion: str) -> float:
     """Seconds the live edge has stood still, or 0.0 when it moved.
 
     `motion` is `_playlist_motion`'s `seq=N segs=M`. Nothing in this codebase used
@@ -7402,6 +7402,14 @@ def _live_edge_frozen_sec(session, motion: str, target_duration: float) -> float
     return now - state[1]
 
 
+# Serialises the read-modify-write of `_live_edge_state` / `live_edge_frozen`.
+# Playlist serves run on the PREVIEW_STREAM_EXECUTOR pool, so two concurrent frozen
+# serves both read `live_edge_frozen is False` and both emit `playlist_frozen`
+# (review, 2026-11-05). The flag is diagnostic, but a flapping flag and a doubled
+# line are exactly what makes a log untrustworthy.
+_LIVE_EDGE_LOCK = threading.Lock()
+
+
 def note_live_edge_motion(
     session, body: bytes, target_duration: float = 0.0
 ) -> str:
@@ -7428,7 +7436,12 @@ def note_live_edge_motion(
         except Exception:  # noqa: BLE001
             pass
         return motion
-    frozen_for = _live_edge_frozen_sec(session, motion, target_duration)
+    with _LIVE_EDGE_LOCK:
+        return _note_live_edge_motion_locked(session, motion, target_duration)
+
+
+def _note_live_edge_motion_locked(session, motion: str, target_duration: float) -> str:
+    frozen_for = _live_edge_frozen_sec(session, motion)
     window = max(LIVE_EDGE_FROZEN_MIN_SEC, LIVE_EDGE_FROZEN_FACTOR * (target_duration or 2.0))
     if frozen_for >= window and getattr(session, "is_live", False):
         if not getattr(session, "live_edge_frozen", False):
