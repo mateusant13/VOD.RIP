@@ -31,8 +31,13 @@ Eviction: each pass keeps only the 8 most recent per (channel, platform)
 (union across saved channels); anything else on that platform is dropped when
 a newer VOD appears. A global byte budget bounds disk: past the budget the
 LEAST-recently-demanded dirs go first, ranked by max(fetched_at, last_hit).
-Every serve-path cache hit (segment or playlist lookup) bumps the video's
-``last_hit`` (plus a ``hits`` counter) in its manifest.json, throttled to at
+The budget is also capped by the volume's free space — below
+``disk_hygiene.CACHE_MIN_FREE_BYTES`` it shrinks by the deficit and a pass
+refuses to fetch at all, so a nearly-full disk never gets filled by cache —
+and a dir demanded inside ``PREFETCH_HELD_SEC`` is never the one evicted
+(a running player is reading it). Every serve-path cache hit (segment or
+playlist lookup) bumps the video's ``last_hit`` (plus a ``hits`` counter) in
+its manifest.json, throttled to at
 most one write per 60s per video. Manifests without ``last_hit`` (never
 demanded) rank purely by fetched_at. Per-platform totals are logged each pass.
 """
@@ -51,7 +56,7 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from services import archive_db
-from services.disk_hygiene import data_dir
+from services.disk_hygiene import CACHE_MIN_FREE_BYTES, cache_free_deficit, data_dir
 from services.preview.hls import _http_get_bytes
 from services.preview.proxy import _is_playlist_url
 from services.preview.session import (
@@ -78,6 +83,12 @@ PREFETCH_HIT_PERSIST_SEC = 60.0  # throttle: >=60s between last_hit manifest wri
 PREFETCH_HIT_MAP_MAX = 1024      # bound in-memory throttle keys; manifests remain authoritative
 PREFETCH_MAX_BYTES = 1200 * 1024 * 1024  # global disk budget (8/channel raised the working set)
 PREFETCH_PER_PASS = 4          # attempt budget per scheduler pass (like other legs)
+# A video dir DEMANDED within this window is in a player's hands: the serve path
+# bumps last_hit on every hit (_note_demand, throttled to
+# PREFETCH_HIT_PERSIST_SEC), and _demand_score is the same clock the eviction
+# rank already sorts by. One window long enough to cover a pause, short enough
+# that a closed tab is evictable 15 minutes later.
+PREFETCH_HELD_SEC = 900.0
 # The variant the frontend pins for the FIRST play (previewPlayerUtils:
 # twitch/kick start at 720p, youtube fast-starts at 360p).
 PREFETCH_HEIGHT_BY_PLATFORM = {"twitch": 720, "kick": 720, "youtube": 360}
@@ -766,11 +777,30 @@ def _demand_score(man: dict) -> float:
 def _enforce_budget() -> Dict[str, float]:
     """Drop LEAST-recently-demanded video dirs past the global byte budget —
     rank = max(fetched_at, last_hit), so cache hits (_note_demand) keep a VOD
-    alive. Returns per-platform totals in MB for the pass log."""
+    alive. Returns per-platform totals in MB for the pass log.
+
+    The effective budget is ``PREFETCH_MAX_BYTES`` shrunk by the volume's
+    free-space deficit (``CACHE_MIN_FREE_BYTES`` floor): the same flat number
+    cannot see that the data volume is nearly full, so it has to give way to
+    the bytes the user's own disk does not have. Shrinking the number instead
+    of adding a deletion path keeps ONE eviction rule — the demand rank below.
+    """
     root = prefetch_root()
     totals: Dict[str, float] = {p: 0.0 for p in PLATFORM_ORDER}
     if not root.is_dir():
         return totals
+    budget = PREFETCH_MAX_BYTES
+    deficit = cache_free_deficit(root)
+    if deficit:
+        budget = max(0, PREFETCH_MAX_BYTES - deficit)
+        logger.warning(
+            "prefetch: only %.1fGB free on %s (floor %.1fGB) — shrinking the "
+            "cache budget to %.1fMB and evicting least-demanded videos",
+            (CACHE_MIN_FREE_BYTES - deficit) / 2**30,
+            root.anchor or root,
+            CACHE_MIN_FREE_BYTES / 2**30,
+            budget / 1e6,
+        )
     entries: List[Tuple[float, int, Path]] = []
     for platform_dir in sorted(p for p in root.iterdir() if p.is_dir()):
         platform = platform_dir.name
@@ -779,10 +809,16 @@ def _enforce_budget() -> Dict[str, float]:
             totals[platform] = totals.get(platform, 0.0) + size
             entries.append((_demand_score(_load_manifest(platform, vid_dir.name)), size, vid_dir))
     total = sum(e[1] for e in entries)
-    if total > PREFETCH_MAX_BYTES:
-        for _fetched, size, d in sorted(entries):
-            if total <= PREFETCH_MAX_BYTES:
+    held_cutoff = time.time() - PREFETCH_HELD_SEC
+    if total > budget:
+        for score, size, d in sorted(entries):
+            if total <= budget:
                 break
+            if score >= held_cutoff:
+                # Demanded inside PREFETCH_HELD_SEC: a player may be mid-segment
+                # on it right now. Never the one evicted to make room — the rank
+                # already puts it last, this makes "last" mean "kept".
+                continue
             try:
                 shutil.rmtree(d)
             except OSError:
@@ -791,11 +827,11 @@ def _enforce_budget() -> Dict[str, float]:
                 total -= size
                 d_platform = d.parent.name if d.parent and d.parent != root else "?"
                 totals[d_platform] = max(0.0, totals.get(d_platform, 0.0) - size)
-    if total > PREFETCH_MAX_BYTES:
+    if total > budget:
         logger.warning(
             "prefetch cache remains over disk budget after eviction attempts: %.1fMB > %.1fMB",
             total / 1e6,
-            PREFETCH_MAX_BYTES / 1e6,
+            budget / 1e6,
         )
     return {p: round(b / 1e6, 1) for p, b in totals.items()}
 
@@ -803,7 +839,8 @@ def _enforce_budget() -> Dict[str, float]:
 def run_prefetch_pass(channels: list) -> dict:
     """One pass: evict stale entries, then attempt up to the budget of due
     videos (priority-ordered channels first)."""
-    stats = {"fetched": 0, "fresh": 0, "failed": 0, "attempted": 0, "evicted": 0}
+    stats = {"fetched": 0, "fresh": 0, "failed": 0, "attempted": 0, "evicted": 0,
+             "refused_low_disk": 0}
     for platform in PLATFORM_ORDER:
         keep: set = set()
         enabled_any = False
@@ -823,6 +860,21 @@ def run_prefetch_pass(channels: list) -> dict:
             continue
         stats["evicted"] += _evict_platform(platform, keep)
     budget = PREFETCH_PER_PASS
+    # Free-space floor, growth half: a pass must never ADD bytes to a volume
+    # that is below CACHE_MIN_FREE_BYTES. _enforce_budget() below is the other
+    # half — it reclaims what the deficit needs, by the same demand rank, and
+    # never touches a dir a player demanded inside PREFETCH_HELD_SEC.
+    deficit = cache_free_deficit(prefetch_root())
+    if deficit:
+        budget = 0
+        stats["refused_low_disk"] = 1
+        logger.warning(
+            "prefetch: refusing to grow the cache — only %.1fGB free on %s "
+            "(floor %.1fGB). Eviction runs, fetching is skipped this pass.",
+            (CACHE_MIN_FREE_BYTES - deficit) / 2**30,
+            prefetch_root().anchor or prefetch_root(),
+            CACHE_MIN_FREE_BYTES / 2**30,
+        )
     for platform in PLATFORM_ORDER:
         for channel in channels or ():
             if budget <= 0:
@@ -855,7 +907,7 @@ def run_prefetch_pass(channels: list) -> dict:
                     )
                     _touch_manifest(platform, video_id, channel, fetched=False)
     totals = _enforce_budget()
-    if stats["attempted"] or stats["evicted"]:
+    if stats["attempted"] or stats["evicted"] or stats["refused_low_disk"]:
         logger.info(
             "prefetch pass: fetched=%d fresh=%d failed=%d evicted=%d disk=%s",
             stats["fetched"], stats["fresh"], stats["failed"], stats["evicted"],

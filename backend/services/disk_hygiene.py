@@ -15,6 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from services.disk_detect import free_space
+
 logger = logging.getLogger(__name__)
 
 # AI-models folder knobs — same cache knob as services.archive_transcribe.
@@ -33,6 +35,33 @@ _ORPHAN_AGE_SEC = 24 * 3600
 # settings_*.tmp exists only for the few milliseconds of an atomic settings
 # write; anything a week old is a crash leftover, never an in-flight write.
 _SETTINGS_TMP_AGE_SEC = 7 * 24 * 3600
+
+# Free-space floor for the byte-budgeted caches that share the data volume with
+# the live preview sessions (prefetch: PREFETCH_MAX_BYTES = 1.2 GiB, prog_head:
+# 256 MiB). A flat byte budget is blind to the volume it lives on: measured
+# 2026-11-05 on this box, the data root (H:) held 517.0 GiB total / 80.8 GiB
+# free (84.40 % used) while the app-data volume C: was 285.4 GiB / 14.3 GiB free
+# (95.00 % used) — so "within budget" could still be the bytes that fill the
+# disk the user is working on. The floor is deliberately small: these are
+# optional caches, not data, and a preview session that needs to buffer a
+# segment must always win the race for the last gigabyte.
+CACHE_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def cache_free_deficit(root) -> int:
+    """Bytes short of CACHE_MIN_FREE_BYTES on *root*'s volume (0 = fine).
+
+    The volume probe is ``disk_detect.free_space`` — the same one the Settings >
+    Storage rows use — so there is exactly one answer to "free space on this
+    volume" in the process. A probe that returns 0 is an OSError, not a full
+    disk (a real full volume still reports its last free bytes), and evicting a
+    whole cache because a stat failed would be worse than the disk filling up:
+    unknowns and at-floor volumes both answer 0.
+    """
+    free = free_space(root)
+    if free <= 0 or free >= CACHE_MIN_FREE_BYTES:
+        return 0
+    return CACHE_MIN_FREE_BYTES - free
 
 
 def _stale(path: Path, cutoff: float) -> bool:

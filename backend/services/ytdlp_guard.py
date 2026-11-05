@@ -126,7 +126,24 @@ class _PriorityGate:
                         self._holder_kind = kind
                         self._holder_since = time.monotonic()
                         break
-                    self._cond.wait(0.02)
+                    # WAIT UNTIL NOTIFIED, not until a 20 ms timer fires. The
+                    # gate has exactly two state changes that can grant a turn
+                    # -- ``_busy`` going False (``_release_turn``) and a ticket
+                    # leaving the queue (the ``except`` above) -- and BOTH call
+                    # ``notify_all()`` while holding this condition, so there
+                    # is no transition a parked waiter can miss. Measured
+                    # 2026-11-05: the old ``wait(0.02)`` burned 395 wakeups
+                    # across the five guard test files (37 tests, 14.0 s) for
+                    # zero extra grants, i.e. 50 pointless wakeups/s per parked
+                    # caller.
+                    if ticket not in self._waiters:
+                        # reset() is test-only and must never be called with a
+                        # waiter parked; say so instead of parking forever.
+                        raise RuntimeError(
+                            "ytdlp gate: waiter ticket dropped while waiting "
+                            "(reset() called with a live waiter)"
+                        )
+                    self._cond.wait()
             except BaseException:
                 if ticket in self._waiters:
                     self._waiters.remove(ticket)

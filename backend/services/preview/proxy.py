@@ -35,6 +35,7 @@ from services.http_fingerprint import BROWSER_USER_AGENT
 from services.preview._state import _validate_proxy_url
 from services.preview.playlist import (
     _ORIGIN_RE,
+    _install_playlist_body,
     _playlist_motion,
     _playlist_total_duration,
     _rewrite_playlist,
@@ -1142,15 +1143,23 @@ def _fetch_and_rewrite_playlist_streaming(
     # discard 99% of it was ~1 s of CPU per reload.
     trimmed = _trim_live_dvr_playlist("\n".join(raw) + "\n", session, upstream_url)
     out = bytearray()
+    # This path — not `_rewrite_playlist` — is what the PLAYER's media-playlist
+    # requests go through, so it is the one that has to supersede the previous
+    # body of this url (playlist._install_playlist_body).
+    minted: dict = {}
     for line in trimmed.splitlines():
         row = (
-            _rewrite_playlist_line(line, session, upstream_url, base, base_host) + "\n"
+            _rewrite_playlist_line(
+                line, session, upstream_url, base, base_host, None, minted
+            )
+            + "\n"
         ).encode("utf-8")
         if len(out) + len(row) > _MAX_REWRITTEN_PLAYLIST_BYTES:
             raise RuntimeError(
                 f"Rewritten playlist exceeds {_MAX_REWRITTEN_PLAYLIST_BYTES} byte cap",
             )
         out.extend(row)
+    _install_playlist_body(session, upstream_url, minted)
     try:
         from services.preview_timing import log_preview_timing
 

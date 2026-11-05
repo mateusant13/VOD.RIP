@@ -121,7 +121,12 @@ def _warm_fixture(monkeypatch, *, entry_url: str, open_rung: str):
         )
         or True,
     )
-    monkeypatch.setattr(S, "_rewrite_playlist", lambda content, session, url: content)
+    # `**kw` because `_rewrite_playlist` gained `parsed=` (one walk per warm); a
+    # fixture with the old signature raises inside the seed's try/except and the
+    # warm then silently seeds NOTHING - which is what these two tests caught.
+    monkeypatch.setattr(
+        S, "_rewrite_playlist", lambda content, session, url, **kw: content
+    )
 
     media = (
         "#EXTM3U\n#EXT-X-TARGETDURATION:4\n"

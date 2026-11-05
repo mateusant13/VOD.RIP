@@ -761,7 +761,27 @@ async def health():
         # without this field the rate was only readable by a probe that already
         # knew the module variable existed.
         **_vod_warm_miss_counters(),
+        # Verdict of the POT behavioural self-check (services.youtube_pot_service).
+        # That probe used to be an import-time connect costing 200.5 ms of every
+        # boot (audit row R02); it is now lazy + memoised, so without this field
+        # its verdict would only be visible in a log line. `state` is `pending`
+        # until the POT path is first used. Pure memory read — never triggers it.
+        **_pot_contract_status(),
     }
+
+
+def _pot_contract_status() -> dict:
+    """Read the POT self-check verdict without importing the POT module for it.
+
+    `pending` is the honest answer before first use; a fault gets its own field
+    so it cannot be confused with "not run yet".
+    """
+    try:
+        from services.youtube_pot_service import pot_service_contract_status
+
+        return {"pot_contract": pot_service_contract_status()}
+    except Exception as exc:  # noqa: BLE001 - health must never fail on a diagnostic
+        return {"pot_contract_error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
 def _vod_warm_miss_counters() -> dict:

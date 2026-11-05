@@ -77,7 +77,10 @@ def wired(monkeypatch):
 
     monkeypatch.setattr(
         S, "_rewrite_playlist",
-        lambda content, session, url: content.replace(
+        # `**kw`: `_rewrite_playlist` gained `parsed=` (one walk per warm), and a
+        # fixture with the old signature raises inside the seed's try/except, so
+        # the warm silently seeds NOTHING instead of failing loudly.
+        lambda content, session, url, **kw: content.replace(
             "https://video.example/seg-", "/api/preview/hls/x/raw?u=https%3A%2F%2Fvideo.example%2Fseg-"
         ),
     )

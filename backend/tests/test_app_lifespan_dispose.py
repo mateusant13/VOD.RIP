@@ -64,6 +64,10 @@ def _seed(monkeypatch) -> None:
     from services import gpu_detect
 
     monkeypatch.setattr(gpu_detect, "_probe_encoder_detection", lambda b: {"probe": b})
+    # Another test in the same process may already have cached a real key; the
+    # claim here is "one seeded entry, and shutdown disposes it", not "the box
+    # has never detected an encoder".
+    gpu_detect._cached_encoder_detection.cache_clear()
     gpu_detect._cached_encoder_detection("lifespan-probe")
     assert gpu_detect._cached_encoder_detection.cache_info().currsize == 1
 

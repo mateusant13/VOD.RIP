@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 # `concurrent.futures.TimeoutError` is the one `Future.result(timeout=...)`
 # raises. Aliased so it cannot be confused with a socket read timeout.
 from concurrent.futures import TimeoutError as FuturesTimeout
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
@@ -86,25 +86,29 @@ from services.preview.window_hls import (  # window-HLS mechanics (report.md #7)
     _window_hls_segment_path,
 )
 
-SESSION_TTL_SEC = 1800  # 30 min — long browsing rarely exceeds 30 min; channels page keeps last-touched in localStorage so re-opening is cheap.
-LRU_SIZE_HARD_LIMIT = 12
-_SESSION_DELETE_GRACE_SEC = 3.0
-# A session that is still being READ is never destroyed — not by DELETE, not by
-# the LRU. MEASURED (runs/TC-20261022-vodrip-live-stall.md): the live popup
-# streamed from a session while the warm wave created new ones; the soft LRU
-# evicted it mid-playback, every segment 404'd 3 s later, the <video> fired
-# `emptied` and never recovered ("nada que eu clico como preview carrega de
-# verdade"). The 3 s DELETE grace is too short for a live player: a 5 s segment
-# cadence plus playlist reloads means a healthy stream can be quiet for ~10 s,
-# so protection uses a longer idle window than the byte grace.
-_SESSION_READ_PROTECT_SEC = 15.0
-# ...but "being read" must not be an immortal lease: a page that leaked a
-# session id and keeps polling would pin its cache dir forever. Past this age a
-# closed session is wiped regardless of reads.
-_SESSION_CLOSED_MAX_LINGER_SEC = 300.0
+# The session MODEL (dataclass, allowlist policy, lifecycle constants) lives in
+# `state_model` — report.md #7. Re-imported here so every caller keeps the name
+# it had; this module owns the orchestration around the model.
+from services.preview.state_model import (
+    LRU_SIZE_HARD_LIMIT,
+    SESSION_TTL_SEC,
+    PreviewSession,
+    _ALLOWED_HOST_SUFFIXES,
+    _MAX_LEARNED_HOSTS,
+    _MAX_SESSIONS,
+    _PERSISTED_SESSION_MAX_AGE_SEC,
+    _PERSISTED_SESSION_VERSION,
+    _RESOLUTION_RE,
+    _SESSION_CLOSED_MAX_LINGER_SEC,
+    _SESSION_DELETE_GRACE_SEC,
+    _SESSION_READ_PROTECT_SEC,
+    _current_variant_for_session,
+    _host_allowed,
+    _hosts_for_url,
+    _is_synthetic_resource_id,
+    is_host_allowed,
+)
 
-_PERSISTED_SESSION_VERSION = 1
-_PERSISTED_SESSION_MAX_AGE_SEC = SESSION_TTL_SEC
 PLAYLIST_REWRITE_TTL_SEC = 2
 
 
@@ -246,6 +250,7 @@ from services.preview.warm import (
 from services.preview.playlist import (
     _URI_IN_TAG,
     _parse_playlist_assets,
+    parse_playlist,
     _playlist_motion,
     _playlist_total_duration,
     _proxy_url,
@@ -281,6 +286,16 @@ from services.preview.proxy import (  # HTTP proxy/serving layer (report.md #7)
     _total_from_content_range,
 )
 SESSION_CACHE_MAX_BYTES = 100 * 1024 * 1024
+# How often the cache ceiling is actually ENFORCED. `_evict_cache_if_needed`
+# sweeps the whole session directory (iterdir + stat + sort) and used to do it on
+# every write once the cap was reached - 16.65 ms per write at 400 files,
+# measured 2026-11-05. Amortised the same way `snapshot_store` prunes its tier.
+_EVICT_EVERY_WRITES = 32
+# The cap bounds DISK, so a modulo alone would let the directory drift far past
+# it between sweeps (31 x MAX_SEGMENT_BYTES). Past this overshoot the sweep runs
+# at once: one large fragment, which is the granularity a write has anyway.
+_EVICT_SLACK_BYTES = 8 * 1024 * 1024
+_writes_since_evict = 0
 
 from services.preview._state import preview_root
 
@@ -480,29 +495,8 @@ def get_master_playlist(session_id: str) -> str:
 from services.http_fingerprint import twitch_http_headers
 
 _DEFAULT_TWITCH_HEADERS: dict = twitch_http_headers()
-_ALLOWED_HOST_SUFFIXES = (
-    "kick.com",
-    "clips.kick.com",
-    "live-video.net",  # covers playback.live-video.net + any other Kick CDN subdomain — missing = live preview 403s on every resource
-    "twitch.tv",
-    "ttvnw.net",
-    "jtvnw.net",
-    "cloudfront.net",
-    "amazonaws.com",
-    "akamaized.net",
-    "fastly.net",
-    "llnwi.net",
-    "edgecastcdn.net",
-    "googlevideo.com",
-    "googleusercontent.com",
-    "youtube.com",
-    "youtu.be",
-    "ytimg.com",
-)
 _BANDWIDTH_RE = re.compile(r"BANDWIDTH=(\d+)")
-_RESOLUTION_RE = re.compile(r"RESOLUTION=(\d+)x(\d+)")
 _RESOURCE_ID_RE = re.compile(r"resource\?id=([0-9a-fA-F]{8,32})")
-_MAX_SESSIONS = 20
 class PreviewManager:
     _max_sessions = LRU_SIZE_HARD_LIMIT
 
@@ -1609,167 +1603,6 @@ class PreviewManager:
             session.resource_map[REPLAY_PLAYLIST_RESOURCE] = f"{REPLAY_HLS_MARKER}playlist"
             return True
 
-# Cap on the per-session learned host set. A healthy session learns a handful of
-# names: the entry (and variant) hosts, then one per distinct CDN host its own
-# playlists name — a master plus a media playlist name a few, not a few hundred.
-# 256 is ~2 orders of magnitude above that and still bounds the only unbounded
-# growth this set has: a playlist that rotates its segment host per line. Each
-# entry is a short hostname, so the worst case is a few tens of KB per session.
-_MAX_LEARNED_HOSTS = 256
-
-
-class _LearnedHosts(set):
-    """Session host allowlist: insertion-ordered, hard-capped at 256.
-
-    Every host in here was learned by THIS session (entry/variant URLs, playlist
-    bodies, auth-URL refreshes) — see the ``session.allowed_hosts`` call sites.
-    The cap evicts the OLDEST insertion: the newest host is the one the player
-    is about to request, the oldest is the one least likely to still be in
-    flight. ``clear``/``discard``/``remove``/``pop`` keep the order map in sync;
-    the bulk operators this file never uses (``|=`` and friends) would desync it
-    and fail CLOSED (host present in the set but untracked is still allowed;
-    tracked but evicted is refused).
-    """
-
-    def __init__(self, hosts=()) -> None:
-        super().__init__()
-        self._order: dict = {}
-        self.update(hosts)
-
-    def add(self, host: str) -> None:
-        if host in self._order:
-            return
-        self._order[host] = None
-        super().add(host)
-        while len(self._order) > _MAX_LEARNED_HOSTS:
-            oldest = next(iter(self._order))
-            del self._order[oldest]
-            super().discard(oldest)
-
-    def update(self, hosts=()) -> None:  # type: ignore[override]
-        for host in hosts:
-            self.add(host)
-
-    def clear(self) -> None:
-        super().clear()
-        self._order.clear()
-
-    def discard(self, host: str) -> None:
-        super().discard(host)
-        self._order.pop(host, None)
-
-    def remove(self, host: str) -> None:
-        super().remove(host)
-        self._order.pop(host, None)
-
-    def pop(self):  # type: ignore[override]
-        host = super().pop()
-        self._order.pop(host, None)
-        return host
-
-
-@dataclass
-class PreviewSession:
-    session_id: str
-    vod_url: str
-    master_url: str
-    entry_url: str
-    platform: str
-    http_headers: Dict[str, str] = field(default_factory=dict)
-    allowed_hosts: Set[str] = field(default_factory=_LearnedHosts)
-    resource_map: Dict[str, str] = field(default_factory=dict)
-    rewritten_playlists: Dict[str, Tuple[bytes, float]] = field(default_factory=dict)
-    custom_master: Optional[str] = None
-    kind: str = "hls"
-    # when set, the proxy serves this local MP4 directly instead of
-    # the upstream stream. Original session state (variant_entries, audio_url,
-    # etc.) is preserved for diagnostics so we don't have to mutate multiple
-    # fields to flip a session to progressive.
-    cached_progressive_path: Optional[str] = None
-    variant_entries: List[Tuple[int, str]] = field(default_factory=list)
-    variant_muxed: Dict[int, bool] = field(default_factory=dict)
-    preview_audio_url: Optional[str] = None
-    preview_audio_fmt: Optional[dict] = None
-    crop_start: float = 0.0
-    crop_end: float = 0.0
-    vod_duration: float = 0.0  # seconds from extract — clamps crop_end
-    cache_bytes: int = 0
-    last_access: float = field(default_factory=time.time)
-    cache_dir: Path = field(default_factory=Path)
-    # Live sessions (create_live_session): proxy_playlist uses this TTL for
-    # media playlists (0 = module default). Master keeps the longer default.
-    is_live: bool = False
-    playlist_ttl_sec: float = 0.0
-    # True when the VOD media playlist has no #EXT-X-ENDLIST (in-progress
-    # broadcast) — hls.js must run it with live knobs, not a dead VOD timeline.
-    growing_vod: bool = False
-    # DVR archive (REPLAY mode): archive_url is the archive master, the
-    # archive_entry_url is the resolved media playlist the snapshot is taken
-    # from, archive_duration is its current totalduration (grows over time).
-    archive_url: Optional[str] = None
-    archive_entry_url: Optional[str] = None
-    archive_duration: float = 0.0
-    # when True, DELETE has been called but the session is kept in
-    # the dict for _SESSION_DELETE_GRACE_SEC so in-flight byte requests from
-    # the browser don't 404. Late GETs still hit the proxy, just won't be
-    # touched/extended. cleanup_stale_sessions sweeps expired sessions later.
-    closed: bool = False
-    mux_status: str = "unnecessary"  # unnecessary | pending | ready | error
-    mux_error: Optional[str] = None
-    prefer_height: int = 0  # last applied preview tier (0 = unset)
-    # Quality policy: True when a YouTube session was resolved without user
-    # auth (anonymous bootstrap jar only) — previews stay 360p-only.
-    anonymous: bool = False
-    # Restored VOD sessions resolve fresh signed URLs on their first request.
-    needs_recovery: bool = False
-    recovery_error: Optional[str] = None
-    recovery_lock: threading.Lock = field(
-        default_factory=threading.Lock,
-        repr=False,
-        compare=False,
-    )
-
-    # Live sessions only: last background prewarm failure (upstream master/
-    # media fetch died). Surfaced verbatim by GET /status as live_upstream_
-    # error so a dead/invalid master surfaces at the poll instead of the
-    # player spinning forever on a 403/404 upstream. Cleared on rotate.
-    live_upstream_error: Optional[str] = None
-    # Upstream master text, kept by _resolve_preview_entry so the live edge
-    # prewarm can pick a rung WITHOUT a second upstream fetch (see
-    # _prewarm_live_edge).
-    master_text: Optional[str] = None
-    # Monotonic-ish stamp (time.time) of the last live edge prewarm, so a hover
-    # storm cannot start one background warm per hover.
-    live_prewarm_at: float = 0.0
-
-    # Instant (pending) create: the session is registered before the upstream
-    # resolve finishes, so the click answers in milliseconds instead of holding
-    # the HTTP response for the whole extract (measured 10-13 s cold through
-    # the Vite proxy). `resolving` is the ONE flag every readiness predicate
-    # must honour — without it a pending Twitch/Kick shell reads as
-    # "playlist ready" (those platforms are ready by default) and the player
-    # attaches to an empty playlist. `resolve_error` is the terminal failure
-    # the status poll surfaces (fail fast) instead of a 504 on the POST.
-    resolving: bool = False
-    resolve_error: Optional[str] = None
-    # The ORIGINAL exception, so a failure that lands inside the create's
-    # inline window can be re-raised through the router's existing error
-    # mapping (404 "VOD removed", 503 + Retry-After "temporarily restricted")
-    # instead of collapsing into a generic message.
-    resolve_exc: Optional[BaseException] = field(
-        default=None, repr=False, compare=False
-    )
-
-    def __setattr__(self, name: str, value) -> None:
-        # Three call sites REPLACE the allowlist with a plain set built from
-        # _hosts_for_url / a snapshot (`session.allowed_hosts = ...`); without
-        # this the bound would be lost on every re-master and on restore.
-        if name == "allowed_hosts" and not isinstance(value, _LearnedHosts):
-            value = _LearnedHosts(value or ())
-        object.__setattr__(self, name, value)
-
-    def touch(self) -> None:
-        self.last_access = time.time()
 
 def _vod_duration_from_info(info: Optional[dict]) -> float:
     if not info:
@@ -2257,48 +2090,6 @@ def _live_dedupe_key(url: str) -> str:
     _base = f"{parsed.scheme.lower()}://{host}:{port}{_path}"
     _tail = "&".join(p for p in (_query, _idq) if p)
     return f"{_base}?{_tail}" if _tail else _base
-
-
-def _hosts_for_url(url: str) -> Set[str]:
-    host = urlparse(url).hostname
-    return {host} if host else set()
-
-
-def is_host_allowed(host: str, session: Optional[PreviewSession] = None) -> bool:
-    """Check if host is allowed for upstream proxying.
-
-    Tier 1: session-scoped whitelist — the hosts THIS session learned from its
-    own entry/variant URLs, playlist bodies and auth refreshes.
-    Tier 2: the CDN suffix allowlist, applied ONLY when the session has not
-    learned anything yet, or when there is no session at all (the cold path the
-    server itself opens from a user-supplied URL, SSRF-guarded separately by
-    ``preview._state._validate_proxy_url``).
-
-    Tier 2 used to apply to every session, which made it a blanket permission:
-    ANY host under ``*.cloudfront.net`` / ``*.akamaized.net`` / ... was proxyable
-    for the whole life of the session, whatever the session's own playlists
-    named (report §29). Once a session has learned its hosts, membership in that
-    set is the only way in — and it is populated before the first segment
-    request: the entry URL's host at construction, every playlist/segment host
-    in ``playlist._rewrite_playlist_line`` in the same pass that mints the
-    resource id the player will request.
-    """
-    if not host:
-        return False
-    if session is not None:
-        if host in session.allowed_hosts:
-            return True
-        if session.allowed_hosts:
-            return False
-    return any(
-        host == suffix or host.endswith(f".{suffix}")
-        for suffix in _ALLOWED_HOST_SUFFIXES
-    )
-
-
-def _host_allowed(host: str, session: PreviewSession) -> bool:
-    """Internal wrapper; prefer the public is_host_allowed for external callers."""
-    return is_host_allowed(host, session)
 
 
 def _clear_preview_url_caches(session: PreviewSession) -> None:
@@ -5817,7 +5608,26 @@ def _cache_path(session: PreviewSession, url: str) -> Path:
 
 
 def _evict_cache_if_needed(session: PreviewSession) -> None:
-    if session.cache_bytes <= SESSION_CACHE_MAX_BYTES:
+    """Keep the session cache under ``SESSION_CACHE_MAX_BYTES`` — 1 write in N.
+
+    A full session cache paid an ``iterdir`` + ``stat`` + ``sort`` on EVERY
+    segment write: measured 2026-11-05, 16.65 ms per write with 400 files in the
+    directory, on a code path whose whole job is writing one fragment. The
+    ceiling is reached by any preview watched for a few minutes, so this was not
+    an edge case.
+
+    Same shape as ``snapshot_store._prune_amortised``: a module counter and one
+    full sweep every ``_EVICT_EVERY_WRITES`` writes. A counter alone is not
+    enough here — that ceiling bounds DISK, not latency, so the directory may
+    also not drift far past it: a write that takes the overshoot past
+    ``_EVICT_SLACK_BYTES`` (about one large fragment) sweeps immediately.
+    """
+    global _writes_since_evict
+    over = session.cache_bytes - SESSION_CACHE_MAX_BYTES
+    if over <= 0:
+        return
+    _writes_since_evict += 1
+    if over < _EVICT_SLACK_BYTES and _writes_since_evict % _EVICT_EVERY_WRITES:
         return
     files: list[tuple[float, Path, int]] = []
     for entry in session.cache_dir.iterdir():
@@ -5949,6 +5759,14 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
             return
 
         text = raw.decode("utf-8", errors="replace")
+        # ONE parse for the whole warm. This body used to be walked three times
+        # - `_rewrite_playlist` (split + resolve + hash), `_parse_playlist_assets`
+        # (split + `urljoin` every line again) and `_segment_index_for_time`
+        # (split again) - measured 2026-11-05 at 48.5 + 144.3 + 1.1 ms on a 29 h
+        # Twitch DVR body (992 179 B, 32 000 segments); the interleaved A/B went
+        # from 253.0 ms to 118.4 ms. All three read the same bytes here, so they
+        # now read the same parse.
+        parsed = parse_playlist(text, warm_url)
 
         # Seed the player's own media-playlist request from the bytes already in
         # hand. The LIVE warm has done this since §16 (`_cache_playlist(rung,
@@ -5960,7 +5778,9 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
         # A completed VOD's playlist does not move, and `playlist_ttl_sec` is 30 s
         # for one (2 s only while it is still growing), so this is safe to keep.
         try:
-            _seed_body = _rewrite_playlist(text, session, warm_url).encode("utf-8")
+            _seed_body = _rewrite_playlist(
+                text, session, warm_url, parsed=parsed
+            ).encode("utf-8")
             _seeded = _cache_playlist(session, warm_url, _seed_body, time.time())
             # One line per warm: "did the seed land, and for WHICH upstream URL" is
             # the only way to tell a pointless seed (key mismatch with the player's
@@ -5999,11 +5819,11 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
                 session_id[:8], (warm_url or "")[:80],
                 type(exc).__name__, exc,
             )
-        inits, segments = _parse_playlist_assets(text, warm_url)
+        inits, segments = _parse_playlist_assets(text, warm_url, parsed=parsed)
         targets: list[str] = list(dict.fromkeys(inits))
 
         if segments:
-            idx = _segment_index_for_time(text, max(0.0, crop_start))
+            idx = _segment_index_for_time(text, max(0.0, crop_start), parsed=parsed)
             idx = min(idx, len(segments) - 1)
             start = max(0, idx - 1)
             end = min(len(segments), start + PREWARM_SEGMENT_COUNT)
@@ -6386,77 +6206,6 @@ def set_session_prefer_height(session_id: str, prefer_height: int) -> PreviewSes
     if session.kind != "progressive":
         raise ValueError("Preview session has no quality variants")
     raise ValueError("No preview variant for requested height")
-
-
-def _is_synthetic_resource_id(resource_id: str) -> bool:
-    """True for synthetic-master ids only (16 hex chars = sha256 prefix).
-
-    Window-HLS (``window-playlist``, ``window-seg-NNN``, ``init.mp4``) and replay
-    ids are named markers and must never take the stale-id path: they have their
-    own lazy re-registration above.
-    """
-    return len(resource_id) == 16 and all(c in "0123456789abcdef" for c in resource_id)
-
-
-def _current_variant_for_session(
-    session: PreviewSession, resource_id: str
-) -> Optional[str]:
-    """The current URL for the variant a STALE master still names, or None.
-
-    googlevideo URLs are signed and short-lived, so a master the browser already
-    fetched names sha256 digests of URLs from an older extract. This is the
-    self-healing half of that: same height the master advertised, current URL.
-
-    Only IDs that this session's MASTER TEXT names may be resolved - anything
-    else stays a 404 (see resolve_upstream's contract: "only IDs registered in
-    session.resource_map"). An id invented or replayed by a client must not buy
-    media, and a height the master never advertised must not be served silently.
-    """
-    master = session.custom_master or ""
-    marker = "id=%s" % resource_id
-    if resource_id not in master or marker not in master:
-        return None
-    shipped = 0
-    for line in master.splitlines():
-        if line.startswith("#EXT-X-STREAM-INF"):
-            m = _RESOLUTION_RE.search(line)
-            if m:
-                shipped = int(m.group(2))
-        elif marker in line:
-            break
-    entries = [
-        (int(h), u)
-        for h, u in (getattr(session, "variant_entries", None) or [])
-        if u
-    ]
-    if not entries:
-        return session.entry_url or None
-    if shipped:
-        for h, u in entries:
-            if h == shipped:
-                return u
-        logger.warning(
-            "preview resource %s... names height %s the session no longer offers; "
-            "serving the nearest current variant",
-            resource_id[:8],
-            shipped,
-        )
-        return min(entries, key=lambda hu: abs(hu[0] - shipped))[1]
-    prefer = int(getattr(session, "prefer_height", 0) or 0)
-    if prefer:
-        return min(entries, key=lambda hu: abs(hu[0] - prefer))[1]
-    return max(entries, key=lambda hu: hu[0])[1]
-    entries = [
-        (int(h), u)
-        for h, u in (getattr(session, "variant_entries", None) or [])
-        if u
-    ]
-    if not entries:
-        return session.entry_url or None
-    prefer = int(getattr(session, "prefer_height", 0) or 0)
-    if prefer:
-        return min(entries, key=lambda hu: abs(hu[0] - prefer))[1]
-    return max(entries, key=lambda hu: hu[0])[1]
 
 
 _manager = PreviewManager()

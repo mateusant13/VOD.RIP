@@ -235,6 +235,9 @@ def pot_service_ping(
     """Return True if the bgutil pot server answers ``GET /ping`` within *timeout*."""
     if not base:
         return False
+    # First real use of the POT path: run the deferred behavioural contract
+    # (once per process, memoised — see _ensure_contract_checked).
+    _ensure_contract_checked()
     url = base.rstrip("/") + _POT_PING_PATH
     data = _http_get(url, timeout=timeout)
     if data is None:
@@ -271,6 +274,8 @@ def fetch_video_po_token(
     vid = (video_id or "").strip()
     if not vid or not base:
         return None
+    # First real use of the POT path — deferred contract check (see above).
+    _ensure_contract_checked()
     url = base.rstrip("/") + _POT_GET_PATH
     data = _http_post_json(url, {"content_binding": vid}, timeout=timeout)
     if not data:
@@ -591,7 +596,9 @@ def pot_service_is_ready() -> bool:
 
 
 # ===================================================================
-# Self-checks — run on import. Cheap, no I/O, no network.
+# Self-checks — the ones below run on import and are pure (no I/O, no
+# network). The behavioural contract that needs a live connect is deferred
+# to first use: see _ensure_contract_checked at the end of this block.
 # ===================================================================
 
 assert POT_DEFAULT_BASE == "http://127.0.0.1:4416"
@@ -627,11 +634,68 @@ assert frozen_paths is None or (
     and all(isinstance(p, Path) for p in frozen_paths)
 )
 
-# Hit a guaranteed-unreachable address (port 1 is reserved and unbound on
-# every modern OS). Must return False and must not raise.
-assert pot_service_ping("http://127.0.0.1:1", timeout=0.2) is False
+# --- Deferred behavioural contract ---------------------------------------
+#
+# Measured 2026-11-05 (audit row R02): the check that used to live here,
+# `assert pot_service_ping("http://127.0.0.1:1", timeout=0.2) is False`,
+# cost 200.5 ms of EVERY boot before the startup arm painted, because the
+# Windows stack silently DROPS the SYN to port 1 instead of refusing it, so
+# the probe burned its whole 0.2 s timeout. `py -3 -X importtime` charged
+# 200829 us of self time to this module — the entire slice was that assert.
+#
+# It is a CODE contract (a dead base answers False and never raises), not a
+# user setting, so nothing here can be "misconfigured at boot" and the fix is
+# lazy + memoised rather than non-blocking-at-boot: identical assertions, run
+# on the first POT call, once per process, at ~0.4 ms. Port 0 is unconnectable
+# per RFC 6335, so the OS rejects it before a packet leaves the box.
+_CONTRACT_PROBE_BASE = "http://127.0.0.1:0"
+_CONTRACT_PROBE_TIMEOUT_S = 0.2
+_CONTRACT_PENDING = "pending"
+_CONTRACT_RUNNING = "running"
+_CONTRACT_OK = "ok"
+_CONTRACT_FAILED = "failed"
 
-# Empty base / empty video_id must short-circuit to a safe default, not raise.
-assert pot_service_ping("", timeout=0.2) is False
-assert fetch_video_po_token("") is None
-assert fetch_video_po_token("dQw4w9WgXcQ", base="") is None
+_contract_state = _CONTRACT_PENDING
+_contract_detail: Optional[str] = None
+_contract_lock = threading.Lock()
+
+
+def pot_service_contract_status() -> dict:
+    """Verdict of the deferred self-check — read by /api/health.
+
+    Pure in-memory read: it never triggers the check and never blocks a probe.
+    ``state`` is ``pending`` until the POT path is first used.
+    """
+    return {"state": _contract_state, "detail": _contract_detail}
+
+
+def _ensure_contract_checked() -> None:
+    """Run the POT behavioural contract once, memoised, on first POT use.
+
+    Fails loudly — ERROR log plus :func:`pot_service_contract_status` — but
+    never raises: every public entry point of this module promises that.
+    """
+    global _contract_state, _contract_detail
+    if _contract_state != _CONTRACT_PENDING:
+        return
+    with _contract_lock:
+        if _contract_state != _CONTRACT_PENDING:
+            return
+        # Claimed BEFORE the nested ping below, which re-enters this function.
+        _contract_state = _CONTRACT_RUNNING
+        try:
+            # Guaranteed-unreachable address: False, and no exception.
+            assert pot_service_ping(
+                _CONTRACT_PROBE_BASE, timeout=_CONTRACT_PROBE_TIMEOUT_S
+            ) is False
+            # Empty base / empty video_id short-circuit to a safe default.
+            assert pot_service_ping("", timeout=_CONTRACT_PROBE_TIMEOUT_S) is False
+            assert fetch_video_po_token("") is None
+            assert fetch_video_po_token("dQw4w9WgXcQ", base="") is None
+        # AssertionError included — the check reports, it does not break callers.
+        except Exception as exc:
+            _contract_detail = f"{type(exc).__name__}: {exc}"[:200]
+            logger.error("POT contract self-check FAILED: %s", _contract_detail)
+            _contract_state = _CONTRACT_FAILED
+            return
+        _contract_state = _CONTRACT_OK

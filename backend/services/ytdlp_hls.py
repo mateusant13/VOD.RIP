@@ -1359,7 +1359,23 @@ def wait_cached_extract_info(url: str, opts: dict, timeout: float = 0.6) -> Opti
         remaining = deadline - time.time()
         if remaining <= 0:
             return None
-        inflight[0].wait(min(0.2, remaining))
+        # ONE wait for the whole remaining budget. The event is the leader's
+        # completion signal (``cached_extract_info`` pops the inflight entry and
+        # then sets it in its ``finally``), so a 200 ms poll only re-read the
+        # same answer. Measured 2026-11-05 on a 1.5 s leader with a 2.5 s
+        # budget: 8 wakeups before, 1 after.
+        #
+        # The ``is_set`` branch is not decoration: ``Event.wait`` returns
+        # INSTANTLY on a set event, so a set event with no cached answer used to
+        # spin the loop at 100% CPU for the rest of the budget (measured 117 230
+        # iterations in 0.5 s). A set event means the leader has already
+        # finished -- it caches BEFORE setting, and it pops the entry first --
+        # so there is nothing left to join and waiting again cannot produce an
+        # answer.
+        event = inflight[0]
+        if event.is_set():
+            return None
+        event.wait(remaining)
 
 
 def cached_extract_info(url: str, opts: dict, *, priority: Optional[str] = None) -> dict:

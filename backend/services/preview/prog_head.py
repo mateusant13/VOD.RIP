@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
 
+from services.disk_hygiene import CACHE_MIN_FREE_BYTES, cache_free_deficit
 from services.preview._state import (
     _YOUTUBE_WARM_INFLIGHT,
     _YOUTUBE_WARM_LOCK,
@@ -195,7 +196,25 @@ def _prog_head_lookup(video_id: str, height: int) -> Optional[Tuple[Path, int]]:
 
 
 def _prog_head_enforce_budget() -> None:
+    """Age-graced LRU trim of the warm tier, shrunk by the volume's free-space
+    deficit: the flat 256 MiB budget cannot see that the data volume is nearly
+    full, so below CACHE_MIN_FREE_BYTES the same eviction must reclaim the
+    difference. The grace window (files younger than _PROG_HEAD_MIN_EVICT_AGE_SEC
+    are never candidates) is the existing "a click may be reading this right
+    now" predicate and is untouched."""
     try:
+        max_bytes = _PROG_HEAD_MAX_BYTES
+        deficit = cache_free_deficit(_prog_head_dir())
+        if deficit:
+            max_bytes = max(0, _PROG_HEAD_MAX_BYTES - deficit)
+            logger.warning(
+                "prog head: only %.1fGB free on %s (floor %.1fGB) — shrinking "
+                "the warm budget to %.1fMB",
+                (CACHE_MIN_FREE_BYTES - deficit) / 2**30,
+                _prog_head_dir().anchor or _prog_head_dir(),
+                CACHE_MIN_FREE_BYTES / 2**30,
+                max_bytes / 1e6,
+            )
         cutoff = time.time() - _PROG_HEAD_MIN_EVICT_AGE_SEC
         files = [
             p
@@ -205,11 +224,11 @@ def _prog_head_enforce_budget() -> None:
         if not files:
             return
         total = sum(p.stat().st_size for p in files)
-        if total <= _PROG_HEAD_MAX_BYTES:
+        if total <= max_bytes:
             return
         files.sort(key=lambda p: p.stat().st_mtime)
         for p in files:
-            if total <= _PROG_HEAD_MAX_BYTES:
+            if total <= max_bytes:
                 break
             size = p.stat().st_size
             p.unlink(missing_ok=True)
@@ -306,6 +325,23 @@ def _youtube_prog_head_warm(
     )
     mux_hdrs = deps.merge_cookies(headers or {}, url)
     bin_path, meta_path = _prog_head_paths(vid, picked_height or prefer_height)
+    # Free-space floor: the head is up to _PROG_HEAD_MAX_FILE_BYTES of a volume
+    # the warm tier shares with the prefetch cache and the live preview. Below
+    # the floor the warm refuses to GROW the tier (the grace-graced trim below
+    # already ran on the previous warm) rather than download bytes the disk
+    # does not have. Refusal, not failure: the next click simply goes upstream.
+    deficit = cache_free_deficit(_prog_head_dir())
+    if deficit:
+        logger.warning(
+            "prog head warm: refusing to grow the cache — only %.1fGB free on "
+            "%s (floor %.1fGB); %s goes upstream",
+            (CACHE_MIN_FREE_BYTES - deficit) / 2**30,
+            _prog_head_dir().anchor or _prog_head_dir(),
+            CACHE_MIN_FREE_BYTES / 2**30,
+            vid,
+        )
+        _prog_head_enforce_budget()
+        return False
     tmp = bin_path.with_suffix(".part")
     try:
         from curl_cffi import requests as cffi_requests

@@ -78,3 +78,49 @@ def test_rewriting_a_32k_segment_playlist_is_fast():
         f"rewriting a 32k-line playlist took {elapsed:.2f}s; it used to take 4.0s "
         "and the whole preview click is supposed to finish in ~1s"
     )
+
+
+def test_the_warm_reads_one_parse_and_gets_the_same_answers(monkeypatch):
+    """One walk feeds all three readers — and it answers exactly as three did.
+
+    The warm used to walk the same body three times (`_rewrite_playlist`,
+    `_parse_playlist_assets`, `_segment_index_for_time`): measured 2026-11-05 at
+    56.1 + 144.3 + 1.1 ms on a 29 h Twitch DVR (1 006 379 B, 32 000 segments),
+    because every line was resolved twice — once with `urljoin` for the assets,
+    once in the fast path for the rewrite. `parse_playlist` walks it once and the
+    three readers take the result, so a second walk is a defect: the patch below
+    makes one raise.
+    """
+    from services.preview import playlist as PL
+
+    text = _playlist(200)
+    parsed = PL.parse_playlist(text, _BASE_URL)
+
+    def _no_second_walk(*_args, **_kwargs):
+        raise AssertionError("the playlist body was walked a second time")
+
+    monkeypatch.setattr(PL, "parse_playlist", _no_second_walk)
+
+    inits, segments = PL._parse_playlist_assets(text, _BASE_URL, parsed=parsed)
+    base = _BASE_URL.rsplit("/", 1)[0] + "/"
+    assert inits == [urljoin(_BASE_URL, "key.bin")]
+    assert segments[:2] == [base + "0.ts", base + "1.ts"]
+    assert len(segments) == 200
+    # Parity with the un-parsed path, not a magic number: `_segment_index_for_time`
+    # carries a pre-existing quirk (`... or index == 0` returns the first segment
+    # for EVERY target) that this ticket must not change, only stop re-walking.
+    for target in (0.0, 3.0, 8.5, 100.0, 799.0):
+        assert PL._segment_index_for_time(text, target, parsed=parsed) == (
+            PL._segment_index_for_time(text, target)
+        )
+    assert PL._playlist_total_duration(text, parsed=parsed) == 800.0
+
+    class _Session:
+        session_id = "abc12345"
+        resource_map: dict = {}
+        allowed_hosts: set = set()
+
+    # The shared parse must not change a byte of the body the player receives.
+    assert PL._rewrite_playlist(text, _Session(), _BASE_URL) == PL._rewrite_playlist(
+        text, _Session(), _BASE_URL, parsed=parsed
+    )
