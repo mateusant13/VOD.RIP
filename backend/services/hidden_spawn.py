@@ -20,6 +20,7 @@ than replaced, so ``CREATE_NEW_PROCESS_GROUP`` keeps working.
 """
 from __future__ import annotations
 
+import ctypes
 import subprocess
 import sys
 from typing import Any
@@ -58,12 +59,102 @@ def kwargs(**overrides: Any) -> dict[str, Any]:
     return merged
 
 
+# --- children must not outlive us ---------------------------------------------
+# Measured 2026-11-07: `background_server.py` (pid 38772) was still writing 33.8 MB/s
+# with its parent already dead, and its `worker_server.py` child survived the same way
+# (pid 35868, orphaned when the job that started it was killed). On Windows a caught
+# signal is not the answer -- `TerminateProcess`, which is what `taskkill /F` and a job
+# cancel both use, runs no handler and no atexit. The OS-level answer is a JOB OBJECT:
+# a job created with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE kills every process in it when
+# the last handle closes, and that handle closes when THIS process dies by any means.
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JobObjectExtendedLimitInformation = 9
+_job_handle: Any = None
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_ulonglong),
+        ("WriteOperationCount", ctypes.c_ulonglong),
+        ("OtherOperationCount", ctypes.c_ulonglong),
+        ("ReadTransferCount", ctypes.c_ulonglong),
+        ("WriteTransferCount", ctypes.c_ulonglong),
+        ("OtherTransferCount", ctypes.c_ulonglong),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+def _job() -> Any:
+    """The kill-on-close job this process owns, or None when unavailable."""
+    global _job_handle
+    if not _windows():
+        return None
+    if _job_handle is not None:
+        return _job_handle
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.CreateJobObjectW(None, None)
+        if not handle:
+            _job_handle = False
+            return None
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = kernel32.SetInformationJobObject(
+            handle,
+            _JobObjectExtendedLimitInformation,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            _job_handle = False
+            return None
+        _job_handle = kernel32
+        _job_handle._vodrip_job = handle  # type: ignore[attr-defined]
+        return _job_handle
+    except Exception:  # noqa: BLE001 — a guard must never break a spawn
+        _job_handle = False
+        return None
+
+
+def adopt(proc: Any) -> Any:
+    """Put `proc` in the kill-on-close job so it cannot outlive this process."""
+    job = _job()
+    if job is None or proc is None:
+        return proc
+    try:
+        job.AssignProcessToJobObject(job._vodrip_job, int(proc._handle))  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        pass
+    return proc
+
+
 def run(args, **kw: Any):
     return subprocess.run(args, **kwargs(**kw))
 
 
 def Popen(args, **kw: Any):  # noqa: N802 - mirrors subprocess.Popen
-    return subprocess.Popen(args, **kwargs(**kw))
+    proc = subprocess.Popen(args, **kwargs(**kw))
+    if kw.get("close_fds", True) is not False:
+        adopt(proc)
+    return proc
 
 
 def call(args, **kw: Any):
