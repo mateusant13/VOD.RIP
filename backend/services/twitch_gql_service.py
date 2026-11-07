@@ -637,7 +637,13 @@ _VOD_PLAYBACK_CACHE: Dict[str, Tuple[float, Tuple[str, dict, List[Dict[str, Any]
 # from a stale entry, and `force_refresh=True` remains the path for the one
 # caller that must not reuse a url it found dead.
 _VOD_PLAYBACK_CACHE_TTL_SEC = 900.0
-_VOD_PLAYBACK_CACHE_MAX = 64
+# 512, not 64: the grid warm now sends Twitch VOD urls too, and one channels-tab
+# load queues 4 per batch across every saved channel — measured 2026-11-07, a
+# 64-entry cap let those warms evict the strip's own VOD before its click, and
+# the click then paid the full cold resolve (cert6: 4.2 s of resolve after a
+# 172 ms body). An entry is a url + headers + a variant list; 512 of them is a
+# few MB, the same order as the badge map's 512.
+_VOD_PLAYBACK_CACHE_MAX = 512
 _VOD_PLAYBACK_CACHE_LOCK = threading.Lock()
 
 
