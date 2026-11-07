@@ -641,6 +641,10 @@ async def preview_warm_vod(req: PreviewVodWarmRequest):
 # above was capped to avoid.
 _TWITCH_BATCH_WARM_MAX = 4
 
+# A task held only by the loop's weak set can be collected mid-flight, and the
+# warm would then vanish without a trace. Keep a strong reference until done.
+_TWITCH_WARM_TASKS: set = set()
+
 
 def _is_twitch_vod_url(url: str) -> bool:
     low = (url or "").lower()
@@ -684,7 +688,9 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
         # NOT awaited: the resolve costs ~1.5 s and the caller is a background
         # batch, not a person. It lands in the playback cache the click reads.
         for u in twitch_urls:
-            asyncio.create_task(_warm_twitch(u))
+            task = asyncio.create_task(_warm_twitch(u))
+            _TWITCH_WARM_TASKS.add(task)
+            task.add_done_callback(_TWITCH_WARM_TASKS.discard)
         logger.info(
             "Twitch VOD batch warm queued: %d URL(s), %d YouTube",
             len(twitch_urls), len(urls),
