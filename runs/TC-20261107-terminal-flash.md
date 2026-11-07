@@ -127,3 +127,20 @@ started. Identity (window pid → image → ancestors) is the only admissible ke
 thousands separator: every latency it has ever printed on this box was **10x too large** (`30` → `300`,
 `900` → `9000`). Pinned to `NumberStyles.Float` + `InvariantCulture`; its own suite goes from 66/68 with
 those two failures to **passed 68 / failed 0** (commit `1c509ad8`).
+
+## Exit traps: a hidden child is now a child that dies with us
+
+Same investigation, second finding: `background_server.py` **pid 38772** was still writing 33.8 MB/s
+while its parent (10888) had already exited. It is invisible to every tree-kill, because the tree that
+would have contained it no longer exists — that pass was only found because the owner reported a stutter.
+
+Two guards, both loaded end to end:
+
+| side | file | proof |
+|---|---|---|
+| python | `scripts/lib/orphan_guard.py` | self-check with real processes: kills exactly the live registered child, idempotent, never touches a stranger, refuses a stale `create_time` |
+| node | `scripts/lib/hidden-exec.mjs` (`hiddenSpawn` + `detached`) | node spawns a 120 s detached child, exits rc=0, child gone 0.1 s later |
+
+The node half also cost a run to get right: an `exit` listener alone keeps a handle referenced, so node
+never returned (measured: 60 s timeout with the child still alive). `unref()` after registering is what
+makes the parent exit promptly **and** the sweep still run.
