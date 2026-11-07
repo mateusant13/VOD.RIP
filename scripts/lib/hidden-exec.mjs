@@ -21,9 +21,65 @@ import { spawn, spawnSync, execFile, execFileSync } from "node:child_process";
 
 const HIDDEN = Object.freeze({ windowsHide: true });
 
-/** `spawn`, with a private console that is never shown. */
+/**
+ * Children this process started that must not outlive it.
+ *
+ * Same defect as `scripts/lib/orphan_guard.py`, measured on the other side:
+ * `detached: true` (used by the async probes) plus a parent that dies leaves a live
+ * child with no supervisor — invisible to any tree-kill, because a tree-kill walks
+ * the tree that no longer contains it. Node runs the `exit` handler synchronously,
+ * so the kill has to be synchronous too: `hiddenSpawnSync`-style `taskkill` on
+ * Windows, `SIGKILL` elsewhere.
+ */
+const GUARDED = new Set();
+let guardInstalled = false;
+
+function killSync(pid) {
+  try {
+    if (process.platform === "win32") {
+      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { ...HIDDEN, stdio: "ignore" });
+    } else {
+      process.kill(pid, "SIGKILL");
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function installGuard() {
+  if (guardInstalled) return;
+  guardInstalled = true;
+  process.on("exit", () => {
+    for (const child of GUARDED) {
+      if (child.exitCode === null && child.signalCode === null) killSync(child.pid);
+    }
+    GUARDED.clear();
+  });
+}
+
+/** `spawn`, with a private console that is never shown AND a kill on our exit. */
 export function hiddenSpawn(command, args = [], options = {}) {
-  return spawn(command, args, { ...HIDDEN, ...options });
+  const child = spawn(command, args, { ...HIDDEN, ...options });
+  // Only long-lived children are guarded: a `spawn` the caller awaits is already
+  // bound to us, while a detached probe is exactly the one that can be orphaned.
+  if (child.pid && options.detached) {
+    installGuard();
+    GUARDED.add(child);
+    child.once("exit", () => GUARDED.delete(child));
+    child.once("error", () => GUARDED.delete(child));
+    // A live `exit` listener keeps a handle referenced, so a detached probe would
+    // hold OUR event loop open and the process would hang instead of exiting (found
+    // by running it: `node` never returned). unref() drops it from the loop; the
+    // `process.on("exit")` sweep still runs, because that fires regardless.
+    child.unref();
+  }
+  return child;
+}
+
+/** Forget a guarded child (e.g. after handing it to a supervisor that owns it now). */
+export function releaseHiddenChild(child) {
+  GUARDED.delete(child);
 }
 
 /** `spawnSync`, with a private console that is never shown. */
