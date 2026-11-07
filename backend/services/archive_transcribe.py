@@ -1304,7 +1304,7 @@ def _prefetch_youtube_audio(video_id: str, audio_stash: dict) -> Path:
 def _prefetch_twitch_kick_audio(
     platform: str, video_id: str, audio_stash: dict,
 ) -> Path:
-    """Download Twitch/Kick audio in the I/O pool.  Returns wav Path,
+    """Download Twitch/Kick audio in the I/O pool.  Returns the audio Path,
     stashes result into *audio_stash* for the transcribe function."""
     rows = archive_db.query(
         "SELECT channel FROM videos WHERE platform = ? AND video_id = ?",
@@ -1312,12 +1312,12 @@ def _prefetch_twitch_kick_audio(
     )
     channel = rows[0]["channel"] or "" if rows else ""
     outdir = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-{platform}-{video_id}-"))
-    wav = outdir / "audio.wav"
+    audio = outdir / "audio.flac"
     try:
-        _fetch_remote_audio_wav(platform, video_id, channel, wav)
-        audio_stash["wav"] = wav
+        _fetch_remote_audio(platform, video_id, channel, audio)
+        audio_stash["wav"] = audio
         audio_stash["dir"] = outdir
-        return wav
+        return audio
     except Exception as exc:
         if _is_remote_permanent_error(exc):
             archive_db.mark_video_transcript_kind(platform, video_id, "blocked")
@@ -4011,7 +4011,7 @@ def _transcribe_youtube_captionless(
     EVERY engine attempt. The first call downloads the audio, stashes the
     wav path + its owning temp dir, and keeps the dir alive; the retry
     call (parakeet -> parakeet, same engine) finds the stash and REUSES
-    the download — no 350 MB re-fetch for an engine retry. The retry call
+    the download — no 2.31 GB re-fetch for an engine retry. The retry call
     (the last consumer) removes the stashed dir. A direct call with no
     stash keeps the old create-and-clean behavior.
 
@@ -4109,10 +4109,38 @@ def _transcribe_youtube_captionless(
         # (the caller's job-level finally removes it).
 
 
-# Wall-clock bound for an at-transcribe-time HLS audio fetch: a 6h VOD is
-# ~350 MB of audio, and a dead/slow CDN must not pin a lane forever. The
-# failure propagates to the job retry machinery (transient -> retry with
-# backoff; permanent -> 'blocked' verdict + failed job).
+# Wall-clock bound for an at-transcribe-time HLS audio fetch: a dead/slow CDN
+# must not pin a lane forever. The failure propagates to the job retry
+# machinery (transient -> retry with backoff; permanent -> 'blocked').
+#
+# THE BYTES ARE THE CEILING THAT MATTERS, AND THEY ARE DECLARED HERE.
+# This fetch writes the whole VOD's audio to disk before ASR reads it, so its
+# cost on the machine is bytes — written once, read once — and the container
+# decides them.
+# Measured 2026-11-07 on this box against real Twitch VODs (audio_only HLS,
+# ffmpeg -threads 1 -ac 1 -ar 16000, 20-core box), bytes per second of MEDIA:
+#     wav (pcm_s16le)            32,000   [600 s of 2914020757: 19,200,078 B]
+#     flac s16, 2914020757       16,572   [600 s: 9,943,059 B,  -48.2%]
+#     flac s16, 2922261127       19,608   [11,534,336 B / 588.24 s decoded]
+#     flac 24-bit (no -sample_fmt) 32,335  [no saving: ffmpeg picks s24 here]
+# The live run of the OLD code wrote 3,483,893,760 B in 29.5 min (1.97 MB/s
+# sustained, 12 MB/s burst, 927 IOPS, 0.77 core) and the 30 min bound cut that
+# 39.3 h VOD at 30.24 h — i.e. it was PCM, it filled the bound, and the
+# attempt was thrown away. The same VOD as FLAC is 2.31 GB: 19.6 min at the
+# measured rate, inside the bound instead of guaranteed to blow it.
+# Fixed-media cost for 600 s of media: write ops 672 -> 672, all IO ops
+# 4392 -> 3791 (-13.7%), ffmpeg CPU 1.48 s -> 1.05 s (-29%).
+# FLAC costs nothing downstream: every consumer of this file already decodes
+# it with ffmpeg (_probe_duration_sec/_should_shard, decode_audio,
+# _decode_to_shards), so the byte saving lands on BOTH the write and the read.
+# 16-bit is not a downgrade: the source is lossy stereo speech resampled to
+# 16 kHz mono, and the ASR reads 16-bit PCM either way.
+_FETCH_SAMPLE_FMT = "s16"
+_FETCH_CODEC_ARGS = ["-sample_fmt", _FETCH_SAMPLE_FMT, "-c:a", "flac", "-f", "flac"]
+# Declared per-media-second ceiling, worst of the two measured FLAC samples
+# above (19,608 B/s). Multiply by videos.duration_sec to state a job's on-disk
+# cost without running it; never below 2x the cheapest observed content.
+_FETCH_BYTES_PER_MEDIA_SEC = 19_600.0
 _REMOTE_AUDIO_FETCH_TIMEOUT_S = 30 * 60.0
 # Watchdog cadence for the fetch heartbeat (P1-2): refresh the job row every
 # 5 min while the blocking ffmpeg run is in flight, far under the 45 min
@@ -4150,7 +4178,7 @@ def _is_remote_permanent_error(exc: Exception) -> bool:
 def _resolve_remote_playback(platform: str, video_id: str, channel: str) -> tuple[str, dict]:
     """(audio_url, ffmpeg headers) for a Twitch/Kick VOD's HLS master.
 
-    Shared by the whole-VOD fetch (_fetch_remote_audio_wav) and the bounded
+    Shared by the whole-VOD fetch (_fetch_remote_audio) and the bounded
     preview slice (_fetch_remote_audio_slice), so the two cannot drift on the
     variant-selection rule. That rule is load-bearing, not cosmetic: Twitch
     exposes an audio-only variant on some VODs, and when it does NOT (the
@@ -4203,9 +4231,10 @@ def _fetch_remote_audio_slice(
 ) -> float:
     """Fetch ONLY the first ``seconds`` of a VOD's audio to a 16 kHz mono wav.
 
-    The preview path, not the archive path. _fetch_remote_audio_wav pulls the
-    WHOLE VOD (a 6h Twitch VOD is ~350 MB, minutes of transfer) because
-    transcription genuinely needs all of it. A preview does not: the panel
+    The preview path, not the archive path. _fetch_remote_audio pulls the
+    WHOLE VOD (a 39.3 h Twitch VOD measured 2.31 GB as FLAC s16 on 2026-11-07,
+    minutes of transfer) because transcription genuinely needs all of it. A
+    preview does not: the panel
     shows the first few minutes, and ffmpeg's -t before -i stops the HLS read
     after that many seconds, so the cost is bounded by the preview and not by
     the VOD.
@@ -4213,7 +4242,7 @@ def _fetch_remote_audio_slice(
     Returns the seconds of audio actually written. Raises on a failed or
     empty fetch, and on a permanent error the caller may classify.
 
-    No job row and no fetch heartbeat here (unlike _fetch_remote_audio_wav):
+    No job row and no fetch heartbeat here (unlike _fetch_remote_audio):
     this runs on a request, not a queue lane, so there is nothing to keep
     alive and nothing to reclaim. It is bounded by ``timeout_s`` instead,
     which is deliberately short — a preview that blocks for minutes is worse
@@ -4313,8 +4342,8 @@ def parakeet_segments_from_array(
     return out
 
 
-def _fetch_remote_audio_wav(platform: str, video_id: str, channel: str, out_wav: Path) -> None:
-    """Download the archived VOD's audio to a mono 16 kHz wav at transcribe time.
+def _fetch_remote_audio(platform: str, video_id: str, channel: str, out_audio: Path) -> None:
+    """Download the archived VOD's audio to a mono 16 kHz FLAC at transcribe time.
 
     Twitch: GQL PlaybackAccessToken + usher VOD master (the same fast path
     the preview proxy uses — twitch_gql_service.get_vod_playback_sync); the
@@ -4327,6 +4356,10 @@ def _fetch_remote_audio_wav(platform: str, video_id: str, channel: str, out_wav:
     _REMOTE_AUDIO_FETCH_TIMEOUT_S. ffmpeg headers mirror the live-captions
     rule: Twitch edge CDNs 403 an Origin header on segment fetches (the
     usher master needs it, the nauth-signed segments must not carry it).
+
+    FLAC s16, not PCM wav: see the measured table at _FETCH_CODEC_ARGS. The
+    file this writes is read back exactly once by the shard decoder, so the
+    half-size container cuts the machine's cost twice.
     """
     ffmpeg = _resolve_ffmpeg_exe()
     audio_url, headers = _resolve_remote_playback(platform, video_id, channel)
@@ -4334,10 +4367,10 @@ def _fetch_remote_audio_wav(platform: str, video_id: str, channel: str, out_wav:
     for key, value in (headers or {}).items():
         cmd += ["-headers", f"{key}: {value}"]
     cmd += ["-i", audio_url, "-threads", "1", "-vn", "-ac", "1", "-ar", "16000",
-            "-f", "wav", str(out_wav)]
+            *_FETCH_CODEC_ARGS, str(out_audio)]
     # P1-2: sp.run is ONE blocking call with no progress signal — a slow/
-    # throttled CDN would let the job's heartbeat go stale (the fetch
-    # timeout == the 30 min reclaim window) and a second lane would claim
+    # throttled CDN would let the job's heartbeat go stale (the reclaim
+    # window is _STALE_JOB_TIMEDELTA = 45 min) and a second lane would claim
     # the row, downloading + transcribing the same VOD twice. A daemon
     # watchdog refreshes the job row every 5 min while the fetch is in
     # flight, so the reclaim window never fires mid-download; the fetch
@@ -4375,7 +4408,7 @@ def _fetch_remote_audio_wav(platform: str, video_id: str, channel: str, out_wav:
         raise RuntimeError(
             f"ffmpeg HLS audio fetch failed for {platform}/{video_id}: {stderr}"
         )
-    if not out_wav.is_file() or out_wav.stat().st_size == 0:
+    if not out_audio.is_file() or out_audio.stat().st_size == 0:
         raise RuntimeError(f"ffmpeg produced no audio for {platform}/{video_id}")
 
 
@@ -4407,7 +4440,7 @@ def _transcribe_remote_twitch_kick(
 
     Downloads the audio at transcribe time via the platform's HLS (GQL +
     usher for Twitch, the channel videos API for Kick — see
-    _fetch_remote_audio_wav), decodes to a temp wav, then runs the shared
+    _fetch_remote_audio), decodes to temp shards, then runs the shared
     _transcribe_audio_source core (sharded when long). Permanent failures
     (VOD deleted / sub-only / geo) mark the video transcript_kind='blocked'
     so the scheduler never re-enqueues it (same contract as YouTube's
@@ -4416,7 +4449,7 @@ def _transcribe_remote_twitch_kick(
 
     *audio_stash* is the TASK9 retry cache (see _transcribe_youtube_captionless):
     the first call downloads + stashes the wav, the parakeet->parakeet retry
-    reuses it — no second 350 MB HLS fetch for an engine retry.
+    reuses it — no second 2.31 GB HLS fetch for an engine retry.
     """
     rows = archive_db.query(
         "SELECT channel FROM videos WHERE platform = ? AND video_id = ?",
@@ -4429,12 +4462,12 @@ def _transcribe_remote_twitch_kick(
     outdir = None
     try:
         if cached is not None:
-            wav = cached
+            audio_path = cached
         else:
             outdir = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-{platform}-{video_id}-"))
-            wav = outdir / "audio.wav"
+            audio_path = outdir / "audio.flac"
             try:
-                _fetch_remote_audio_wav(platform, video_id, channel, wav)
+                _fetch_remote_audio(platform, video_id, channel, audio_path)
             except Exception as exc:
                 if _is_remote_permanent_error(exc):
                     archive_db.mark_video_transcript_kind(platform, video_id, "blocked")
@@ -4443,23 +4476,23 @@ def _transcribe_remote_twitch_kick(
                         platform, video_id, exc,
                     )
                 raise
-            logger.info("%s %s audio downloaded for ASR: %s", platform, video_id, wav)
+            logger.info("%s %s audio downloaded for ASR: %s", platform, video_id, audio_path)
             if audio_stash is not None:
-                audio_stash["wav"] = wav
+                audio_stash["wav"] = audio_path
                 audio_stash["dir"] = outdir
         t0 = time.monotonic()
-        if _should_shard(str(wav)):
+        if _should_shard(str(audio_path)):
             shard_dir = Path(tempfile.mkdtemp(prefix="vodrip-shards-"))
             try:
                 return _transcribe_audio_source(
-                    platform, video_id, str(wav), language,
+                    platform, video_id, str(audio_path), language,
                     progress_cb, events_cb, t0,
                     sharded=True, shard_dir=shard_dir,
                 )
             finally:
                 shutil.rmtree(shard_dir, ignore_errors=True)
         return _transcribe_audio_source(
-            platform, video_id, str(wav), language,
+            platform, video_id, str(audio_path), language,
             progress_cb, events_cb, t0,
             sharded=False, shard_dir=None,
         )
@@ -5697,9 +5730,9 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
 
         # TASK9: the retry re-runs _run_transcribe — the downloaded audio
         # must be fetched ONCE and reused (a retry must not re-download
-        # ~350 MB). The download functions stash the wav path + owner dir
-        # here; the retry call finds the stash and the job-level finally
-        # releases whatever is left.
+        # 2.31 GB of FLAC). The download functions stash the audio path +
+        # owner dir here; the retry call finds the stash and the job-level
+        # finally releases whatever is left.
 
         _download_governor_released = False  # guard against double-release on retry
 

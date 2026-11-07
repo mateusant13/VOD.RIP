@@ -334,12 +334,23 @@ _SCRATCH_NAMES = ("kd_test", "vodrip-search-lab")
 #
 # _WORKER_OWNED_PREFIXES — owned by an archive worker mid-job; the worker
 # reaps its own stale ones, so this sweep skips them outright.
+#   vodrip-shards-       the ASR decode's spill files (a job reads them back).
+#   vodrip-transcribe-   the whole-VOD audio the fetch is WRITING right now
+#                        (_prefetch_twitch_kick_audio). Measured 2026-11-07:
+#                        a 39.3 h VOD's 3.48 GB audio.wav under
+#                        %TEMP%\vodrip-transcribe-twitch-2914020757-lh6i4ud8
+#                        was gone between 13:46 and 13:47 while this suite ran
+#                        in the same temp dir — the `vodrip-` rule above
+#                        matched it and min_age_s=0 sweeps have no floor. The
+#                        worker's own finally (or disk_hygiene's 24 h
+#                        vodrip-transcribe-* sweep, for a taskkill) is what
+#                        removes a dead one, so nothing here leaks.
 #
 # _LIVE_NAMESPACE_PREFIXES — a pytest session's private TEMP ROOT, created at
 # MODULE IMPORT by test_transcribe_shards.py. It is not self-reaped, so it is
 # floored at _STALE_MIN_AGE_S rather than skipped outright: alive keeps its
 # mtime fresh, dead ages out and is reclaimed. See _wipe_vodrip_scratch.
-_WORKER_OWNED_PREFIXES = ("vodrip-shards-",)
+_WORKER_OWNED_PREFIXES = ("vodrip-shards-", "vodrip-transcribe-")
 _LIVE_NAMESPACE_PREFIXES = ("vodrip-shardtest-scope-",)
 # Must stay in sync with the stale sweep in _reap_vodrip_scratch.
 _STALE_MIN_AGE_S = 6 * 3600.0
