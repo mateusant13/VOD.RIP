@@ -213,8 +213,12 @@ sys.exit(1 if ON_RED_ARM else 0)
 def _pid_alive(pid: int) -> bool:
     """Ask the OS whether that pid is still running, without signalling it."""
     if os.name == "nt":
-        proc = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                              capture_output=True, text=True)
+        # tasklist is a CONSOLE program: spawned raw from a console-less test host it
+        # allocates a console, and a console is a window on the owner's desktop.
+        from hidden_exec import run as hidden_run
+
+        proc = hidden_run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                          capture_output=True, text=True)
         return str(pid) in (proc.stdout or "")
     try:
         os.kill(pid, 0)
