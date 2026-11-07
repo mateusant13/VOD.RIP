@@ -12023,6 +12023,7 @@ The 60 s spawn treadmill (`background_server` -> `worker_server`, one losing boo
 |cert2|1629|516|548|628|**1750**|0|cpu 54% of 20|
 |cert3|**5117 FAIL**|-|-|-|2595|1|cpu 94% (19 of 20 busy), governor crit -> CLASS-INVALID|
 |cert4|1345|-|-|-|**823**|0|the same VOD now served from the 900 s playback cache|
+|cert5|1337|349|326|-|2100|0|cpu 70% of 20, governor crit window (passed anyway)|
 
 The one red arm is `startup` under a saturated host (19 of 20 cores busy), which the run
 itself classified CLASS-INVALID; the same arm read 1345 ms seconds later. The `vod` arm -
