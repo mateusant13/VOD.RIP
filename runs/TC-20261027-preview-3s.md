@@ -12057,3 +12057,42 @@ falsifier's five runs either side of the event read 1337-1750 ms.
 
 Not fixed here because it is not reproducible on demand (1 in 5 days of archive work) and the
 honest next step is a repro attempt with the CUDA libs present, not a speculative change.
+
+### §180 - the second terminal-flash complaint: a lane's "invisible" control was a real window
+
+Owner, verbatim: "to vendo terminal dar pop up, DE NOVO, na minha tela" and "essa
+frequencia do terminal, mesmo se fosse background, ta retardada".
+
+The row (watcher journal, `python -m watcher pops --minutes 60`, before any change):
+
+```
+15:37:24  term  1.14s  powershell.exe  WindowsForms10.Window.8.app.0.3d8283a_r9_ad1
+          cmd: powershell -NoProfile -Sta -Command Add-Type -AssemblyName System.Windows.Forms;
+               $f = New-Object System.Windows.Forms.Form; $f.Text='vodrip-pops-positive-control';
+               $f.Opacity=0.01; $f.Location=(-3000,-3000); $f.Show(); Start-Sleep 1200ms
+          cwd: this repo   chain: powershell(52420) <- python(54384) <- bun(33304) <- omp(12352)
+POPS last 60 min: 14 row(s) - 1 terminal flash, 13 window; 0 landed in the FOREGROUND.
+TERMINALS: 4 culprit signatures - whatsapp 6x/86 s, dwm 4x/501 s, chrome 3x/1179 s, powershell 1x.
+```
+
+It was a lane proving its window SENSOR alive: one inline eval cell, no timer, a
+WinForms form at Opacity 0.01 off-screen for 1.2 s. "Invisible" is false twice over -
+the sensor classifies by the window OBJECT (popup=True, terminal_flash) and Windows
+composites the frame wherever it sits. That is the same defect class the owner named
+twice on 2026-11-07, and the repo already forbade the console half of it.
+
+THE CLASS, AUDITED (120 launch sites found by a tree-wide scan; the guarded halves
+are already pinned and pass):
+
+| surface | guard | state |
+|---|---|---|
+| `scripts/`, `tools/` | `backend/tests/test_no_console_children.py` (AST: `subprocess.*`, `from subprocess import run`, `os.system`, `Start-Process` without `-WindowStyle Hidden`) | green |
+| `backend/` | `backend/tests/test_hidden_spawn.py` (absolute: no raw spawn at all; flags OR-ed into the caller's kwargs) | green |
+| windows, any file | `tests/test_no_window_creation.py` (NEW: WinForms creation + `Start-Process` without `-WindowStyle Hidden`, whole tree, reasoned allowlist, stale-entry check, non-vacuity control fed the exact incident command) | 4 passed |
+| inline eval cells / lane commands | `AGENTS.md` rule 5 (NEW): no window of ANY kind, from anything you launch, including eval cells; a liveness control must not create a window | written |
+
+13 + 4 tests green on the guards; the audit's own numbers are the two "green" rows above,
+re-run on this tree today rather than cited.
+
+PROOF, not assertion: the after-window is the same command, 10+ minutes later, with
+zero new rows from this repo's images (recorded below when the window closed).
