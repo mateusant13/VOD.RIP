@@ -11695,3 +11695,58 @@ live fragment to save one stalled one; the short budget spends nothing on the he
 turns the pathological case into a fragment the player retries. If the gate still shows live
 arms above the budget **with no 2.5 s abort in the log**, the stall is not a first-byte stall
 and the hedge becomes the next candidate - that is the measurement that decides.
+
+## §175 - no regression from the first-byte budget, and the cold live click's seconds are the MASTER request
+
+### A/B on the same channel, one cold restart per arm, new box state after reboot
+
+```
+                                first-byte budget   live#1   live#2   hover   vod    startup
+A  VODRIP_PREVIEW_FIRST_BYTE_SEC=0 (old 12 s)        4432 ms   560 ms  307 ms 1763 ms  1285 ms
+B  default (2.5 s)                                   4487 ms   547 ms  310 ms  986 ms  1003 ms
+```
+
+`live#1:hold` PASSED in both (20000 ms window, PLAYED THROUGH). The budget is not the
+cause of anything measured here: the two arms agree within noise, and both `live#1` numbers
+are failures against the 3000 ms budget.
+
+### Where the cold live click actually spends its time (client trace, `VODRIP_DEBUG_LIVE=1`)
+
+Cold click, `live:titilteiKick`, sid `944819119c0d4b78`:
+
+```
++36/64/81ms  POST preview/live        (three duplicate POSTs - single-flight joins them)
++88ms        <-200 preview/live
++93ms        GET preview/hls/<sid>/master.m3u8      <-- and NO completion follows
++153ms       POST preview/warm/vod
++563ms ... +5063ms   GET preview/session/<sid>/status   every ~500 ms (the player polling)
++4090ms      GET preview/hls/<sid>/resource?...     <-- the FIRST media fetch
+```
+
+Warm click on the same session, immediately after:
+
+```
++280ms  <-200 preview/live      +288ms GET master      +393ms <-200 master
++401ms  GET resource            +516ms <-200 resource       (playing at 450-560 ms)
+```
+
+So: session creation answers in **~50 ms** (`live preview create TIMED` never fired: every
+create was under 500 ms), Kick segment serves are **78-125 ms ttfb**, playlist serves are
+cache hits at 0 ms - and the cold arm still paid 3.6-4.4 s. The seconds are in the ONE request
+that never completes: **`GET /api/preview/hls/<sid>/master.m3u8`**. The player waits on it,
+polls `/status` meanwhile, and only gets media at +4 s.
+
+### The next change this names
+
+The master route blocks on a master that the keepwarm has not fetched yet for a
+just-created session (`live_keepwarm ... age_ms=44751` shows the keeper's cadence is fine but
+it has nothing for this session when the click arrives). Two candidates:
+
+1. **Populate the master cache inside `create_live_session`** while the click is already
+   waiting on that call - the create has budget (it answered in <500 ms of a 3000 ms budget)
+   and the master fetch is the thing the click needs next.
+2. **Never block the master route**: answer from the keeper's last-known master if one exists
+   for a session of the same platform+URL, and otherwise serve the synthesized master the
+   session already knows (Kick live sessions are created from a media playlist).
+
+Not implemented here. This section claims only what was measured.
