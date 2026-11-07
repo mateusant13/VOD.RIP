@@ -12554,3 +12554,122 @@ Arms: 24 checks across `test_preview_live_answer.py` (14) and
 fakes had to be updated to the new seam (`_playlist_raw_bytes`), which is the
 duplicate-fetch fix the pre-commit review asked for: the hand-off no longer
 re-fetches the rung it was just handed.
+
+
+## §184 - the platform matrix re-measured, and the click that lost to the app's own refresh
+
+Three questions this section answers with numbers instead of adjectives: does
+every PLATFORM render (not just the Twitch rows the standing gate happens to
+pick), does it still render while the app is refreshing itself, and what does
+the app tell the user when Kick is refusing traffic at the gate.
+
+### 184.1 The matrix, one arm per platform x kind
+
+Every run is `python -m watcher run --cpu 40 -- node
+scripts/verify-live-preview-3s.mjs` (declared ceiling: 40 % of the machine).
+Pins are the gate's own: `VODRIP_PIN_LIVE=<slug>` for the strip tile,
+`VODRIP_URL_PIN=<url>` for the paste card.
+
+| platform | kind | arm | measured | media |
+|---|---|---|---|---|
+| Twitch | live click | `live#1/#2` (strip tile) | 404 / 452 / 458 / 463 / 502 / 533 / 547 / 568 / 591 / 711 / 1055 / 1141 / 1391 ms | hls |
+| Twitch | live hover | `live:hover` | 575 / 580 / 599 / 600 / 654 / 712 / 720 / 836 / 1036 ms | hls |
+| Twitch | VOD | `vod` (channel row) | 709 / 720 / 866 / 1083 / 2025 / 2091 / 2099 / 2209 ms (one 3 134 ms outlier, §184.5) | hls |
+| Kick | **live** | `live#1` pinned `jb_sniper` | **959 ms**, 20 s hold `PLAYED THROUGH` | hls |
+| Kick | **VOD** | `url:card` pinned a real `/videos/<uuid>` | **2 458 ms** | hls |
+| YouTube | **live** | `url:card` pinned `watch?v=gsLX0aiMo50` | **2 156 ms** | hls |
+| YouTube | **video** | `url:card` pinned `watch?v=dQw4w9WgXcQ` | **641 ms** | progressive |
+| (boot) | strip | `startup` | 1 266 - 1 395 ms | DOM |
+
+The Kick VOD was worth pinning: the API path alone is **1 600 ms cold** on a VOD
+this process had never seen (`POST /api/preview/session` 100 ms, master
+1 551 B at +1 600 ms), so 2 458 ms through the browser carries ~860 ms of card +
+hls.js attach.
+
+### 184.2 The red: a click inside the app's own refresh wave
+
+Measured 2026-11-07, mid-session, only the URL pinned:
+
+```
+url:card  https://www.youtube.com/watch?v=gsLX0aiMo50: NO MEDIA (videos in DOM: 0)
+url:card:net preview[460ms ..., 140ms batch] other[30001ms GET /api/channel/clips,
+             12624ms GET /api/channel/videos, 10469ms GET /api/channel/clips]
+vod       4923 ms
+FAIL url:card: NO MEDIA | FAIL vod: 4923 ms
+```
+
+The same two arms on the same server minutes later, wave drained: **2 156 ms**
+and **2 209 ms**. The click path was fine and the BOX was not.
+
+Two causes, both measured:
+
+- **browser sockets.** HTTP/1.1 allows six per host. Three `/api/channel/*`
+  requests from the card's own page were still holding theirs at 10, 12 and 30 s,
+  so the player's manifest and segments queued behind them.
+- **CPU.** `CHANNEL_EXECUTOR` was `max_workers=16` and each channel fetch is a
+  yt-dlp CHILD PROCESS. Sixteen of them is over-subscription on a 20-core box:
+  the preview's own 115 ms session creation had no free core to run on.
+
+### 184.3 Three changes, each with its own measurement
+
+1. **The wave yields while a preview attaches** (`src/App.tsx`).
+   `waveYieldRef` is set from `previewOpen || livePopups.length > 0` and checked
+   in the wave's `runNext` before each task; the lanes it swallows are COUNTED
+   and relaunched by `waveResumeRef` 1 500 ms after the preview closes, so the
+   wave resumes at its configured width and nothing is dropped.
+2. **The yield ABORTS the in-flight lanes** (`waveAbortRef` -> `signal` ->
+   `apiGet`), because pausing only stops NEW tasks while the sockets are held by
+   the ones already running. An abort is classified (`isAbortError`) and
+   rethrown out of the four channel catches, so a cancelled request never paints
+   "The user aborted a request" into a channel's error strip.
+3. **The width was over the line.** `SYNC_MAX_IN_FLIGHT` 3 -> 2 and
+   `CHANNEL_EXECUTOR` 16 -> 6 (`VODRIP_CHANNEL_WORKERS` to override). Measured
+   at 3 in flight: the click took 3 755 ms before the yield existed, 3 113 and
+   3 307 ms with the yield, and one arm never reached a frame.
+
+The instrument is `scripts/probe-card-vs-wave.mjs`: it opens the app with
+`__VODRIP_BG_LIMITS__ = { sync: N }` (the existing seam, now reaching the
+startup path too through `syncMaxInFlight(fallback)`), waits until N
+`/api/channel/` requests are genuinely open, presses the card, and stamps the
+first `<video>` reaching HAVE_CURRENT_DATA from the page's own
+`performance.now()`. Both arms run in one process on one server; the verdict is
+INVALID if the wave was never forced.
+
+| wave width | yield | no yield (pre-change behaviour) |
+|---|---|---|
+| 2 (production, three runs) | **1 286 / 1 432 / 1 876 ms** | 1 372 / 2 009 / 3 242 ms |
+| 3 (the old tab-path width) | 1 931 / 3 113 / 3 307 ms | 3 755 / 4 405 / 10 402 ms |
+| 8 (synthetic stress) | 4 933 ms | 6 934 ms |
+
+At 3 in flight the arms are bimodal - 1 931 ms on one run and 3 307 ms on the
+next - and the width is exactly what the fix changes, so 3 is no longer a width
+the app runs. At 2 (the only width production uses now) every measured click is
+green, and the control arm without the yield goes over the line.
+
+### 184.4 A Kick refusal must not read as "gone" or "broken"
+
+Found while pinning the Kick VOD: with the Kick gate armed, the same VOD URL
+answered `GET /api/info/video` **404** ("Kick requests frozen for 55s") and
+`POST /api/preview/session` **500** ("Preview failed - try again."). A 404 says
+the VOD does not exist and a 500 says the server broke; both lie about a window
+the gate knows the exact length of, and the card rendered it as `NO MEDIA`.
+
+Now `preview.py` and both info routes (`_raise_if_kick_gated`, because
+`info_clip` has its own 404 handler) answer **503** with the gate's own text and
+`Retry-After: <gate_remaining_sec()>`.
+
+### 184.5 Verification
+
+- standing gate, three consecutive runs on the final build: **2 green
+  (`vod` 1 083 / 720 ms), 1 with a single `vod` outlier at 3 134 ms** taken
+  immediately after the wave probe had drained a 40-channel sync; the same arm
+  measured 709-2 209 ms in every quiet run of the session
+- frontend suite: **1371 passed / 93 files**
+- `tests/test_kick_gate_status.py` + `test_preview_selection_law.py`: 9 passed;
+  the gate arms were watched **red** before the fix (`assert 500 == 503`, 2 failed)
+- `tsc --noEmit`: clean
+- pre-commit review (6 findings, all applied): paused lanes are counted and
+  relaunched, the resume branch cannot add lanes to a merely-running wave, the
+  clip route maps the gate, the probe's verdict requires the wave to have been
+  forced and stamps the frame AFTER the press, and the seam's control arm
+  behaves exactly like the pre-change code

@@ -1090,6 +1090,26 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         # before the spinner stopped (measured 2026-10-11, VOD 2883275549).
         # 404 plus the explicit message also matches the client permanent-
         # failure regex, which is what makes the retry stop.
+        # A Kick gate freeze / 429 run is TRANSIENT and NAMED: the gate knows
+        # exactly how long it will last. Falling through to the YouTube mapper
+        # turned it into a 500 "Preview failed" (measured 2026-11-07: a Kick VOD
+        # pasted while the gate was armed answered 500 after 7 ms, and the card
+        # arm reported a bare `NO MEDIA`), which tells the user neither that it
+        # is transient nor that anything drained.
+        from services.kick_api_service import KickGateError, KickRateLimitError
+        if isinstance(e, (KickGateError, KickRateLimitError)):
+            from services import kick_gate
+
+            wait_s = int(kick_gate.gate_remaining_sec()) or 60
+            logger.warning(
+                "preview session gated url=%s kind=%s wait=%ss",
+                preview_url[:100], type(e).__name__, wait_s,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=str(e),
+                headers={"Retry-After": str(wait_s)},
+            )
         from services.twitch_gql_service import TwitchVodUnavailable
         if isinstance(e, TwitchVodUnavailable):
             logger.warning(

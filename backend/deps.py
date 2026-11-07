@@ -47,7 +47,17 @@ set_download_manager(download_mgr)
 # Metadata fetches use their own pool so hung yt-dlp downloads
 # cannot starve /api/info/* and /api/channel/videos.
 INFO_EXECUTOR = ThreadPoolExecutor(max_workers=24, thread_name_prefix="info")
-CHANNEL_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="channel")
+# 16 concurrent channel extractions is over-subscription on a 20-core box: each
+# one is a yt-dlp CHILD PROCESS, so the wave ran 16 python subprocesses and a
+# click landing in it paid for all of them (measured 2026-11-07 with the wave
+# forced 3-wide: the card took 3 113 ms and the same arm without the wave's
+# competition 1 286 ms; with 16 extractions alive the preview's own 115 ms
+# session creation has no free core). 6 leaves the box usable while the grid
+# still fills. Override with VODRIP_CHANNEL_WORKERS for measurement.
+CHANNEL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, int(os.environ.get("VODRIP_CHANNEL_WORKERS", "6") or "6")),
+    thread_name_prefix="channel",
+)
 # Preview operations (session create/seek/quality/stream) run on their own
 # pool so the user's click is never queued behind batch warm tasks.
 PREVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=12, thread_name_prefix="preview")

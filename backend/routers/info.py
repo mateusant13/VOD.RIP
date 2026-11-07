@@ -36,6 +36,28 @@ def _info_error_detail(url: str, exc: Exception) -> str:
     return str(exc)
 
 
+def _raise_if_kick_gated(exc: Exception) -> None:
+    """A Kick gate freeze is TRANSIENT and NAMED — never "gone" or "broken".
+
+    Measured 2026-11-07: with the gate armed, a real jb_sniper Kick VOD answered
+    `GET /api/info/video` 404 "Kick requests frozen for 55s", and the SAME lie
+    was reachable through `/api/info/clip` because `info_clip` has its own
+    404 handler. Both routes call this before their 404 raise, so the gate's
+    remaining time is what the caller is told.
+    """
+    from services.kick_api_service import KickGateError, KickRateLimitError
+
+    if not isinstance(exc, (KickGateError, KickRateLimitError)):
+        return
+    from services import kick_gate
+
+    raise HTTPException(
+        status_code=503,
+        detail=str(exc),
+        headers={"Retry-After": str(int(kick_gate.gate_remaining_sec()) or 60)},
+    )
+
+
 @router.get("/api/info/video")
 async def info_video(id: str):
     # The owner just pasted a link: background work (channel warm waves, the
@@ -62,6 +84,7 @@ async def info_video(id: str):
     except OSError as e:
         raise HTTPException(status_code=400, detail=explain_oserror(e))
     except Exception as e:
+        _raise_if_kick_gated(e)
         raise HTTPException(status_code=404, detail=_info_error_detail(id, e))
 
 
@@ -77,4 +100,5 @@ async def info_clip(id: str):
         info = await get_video_info(id)
         return info
     except Exception as e:
+        _raise_if_kick_gated(e)
         raise HTTPException(status_code=404, detail=_info_error_detail(id, e))

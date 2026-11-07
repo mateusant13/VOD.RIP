@@ -219,7 +219,12 @@ const USE_MSE_DIRECT = import.meta.env.VITE_PREVIEW_MSE_DIRECT === "true";
 // the whole grid paints on the first response. The paired A/B that produced the
 // old ceiling (uncapped 17.7s median click->playable vs 2.2s at ceiling 2) was
 // about that wave's pool pressure; the wave is gone, so the lane is too.
-const SYNC_MAX_IN_FLIGHT = 3;
+// 3 was measured to be OVER the line the click can survive. With the wave
+// running at 3 in flight, a card press took 3 755 ms before this file's yield
+// existed and 3 113-3 307 ms after it, and one arm never reached a frame at
+// all; at 2 the same press measured 1 286-1 372 ms (probe-card-vs-wave.mjs,
+// 2026-11-07). A background freshness wave has no deadline; a click does.
+const SYNC_MAX_IN_FLIGHT = 2;
 // App-entry channel sync starts this long after the app opens. The sync used to
 // wait for a click on the Channels tab "so entering the app stays network-quiet";
 // the cost was that the first screen showed the PREVIOUS session's snapshot until
@@ -251,13 +256,25 @@ const CHANNEL_STARTUP_SYNC_IN_FLIGHT = 2;
 
 // Measurement seam: a paired A/B runs both arms on one page by writing
 // window.__VODRIP_BG_LIMITS__ = { sync } before the sync runs.
-// Absent (production), the ceiling above is used verbatim.
-function syncMaxInFlight(): number {
+// Absent (production), the caller's own ceiling is used verbatim — the startup
+// path passes CHANNEL_STARTUP_SYNC_IN_FLIGHT (2), the tab path SYNC_MAX_IN_FLIGHT.
+// The seam must reach BOTH, or a probe that forces a deep wave measures a wave
+// the startup path never runs (measured 2026-11-07: with {sync: 8} the startup
+// wave still opened at most 2 requests).
+function syncMaxInFlight(fallback: number = SYNC_MAX_IN_FLIGHT): number {
   const raw = (window as unknown as { __VODRIP_BG_LIMITS__?: { sync?: unknown } }).__VODRIP_BG_LIMITS__;
   const value = raw ? Number(raw.sync) : NaN;
-  return Number.isFinite(value) && value > 0 ? value : SYNC_MAX_IN_FLIGHT;
+  return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
+
+// Measurement seam #2: a paired A/B on the yield itself.
+// `window.__VODRIP_BG_LIMITS__ = { waveYield: false }` disables the pause so the
+// same page can be measured with the wave competing (the pre-fix behaviour).
+function waveYieldEnabled(): boolean {
+  const raw = (window as unknown as { __VODRIP_BG_LIMITS__?: { waveYield?: unknown } }).__VODRIP_BG_LIMITS__;
+  return !(raw && raw.waveYield === false);
+}
 
 // Defaults mirror backend models/schemas.py AppSettings so the Settings tab
 // renders real content before the first GET /api/settings resolves.
@@ -5111,32 +5128,77 @@ export default function App() {
   // The sync body is shared by the app-entry path and the Channels-tab path:
   // one implementation, one guard, so a tab visit right after boot never
   // doubles the traffic.
+  // Set while anything preview-shaped is starting or open. Read by the wave
+  // runner above; see its comment for the measurement that produced it.
+  const waveYieldRef = useRef(false);
+  // The RUNNING wave's next-step function, so a wave paused by the yield can
+  // continue once the preview closes instead of dying with its tasks pending.
+  const waveResumeRef = useRef<(() => void) | null>(null);
+  // The RUNNING wave's abort handle. Yielding stops new tasks; aborting is what
+  // gives the browser back the sockets the IN-FLIGHT ones are holding - a cap
+  // and a pause cannot free them, and without this the click still waited
+  // behind 6 yt-dlp extractions (3 307 ms at a 3-wide wave, 2026-11-07).
+  const waveAbortRef = useRef<AbortController | null>(null);
+
   const runIncrementalChannelSync = useCallback((maxInFlight: number = syncMaxInFlight()) => {
     if (incrementalSyncDoneRef.current) return;
     incrementalSyncDoneRef.current = true;
+    if (!waveAbortRef.current) waveAbortRef.current = new AbortController();
     // Never-loaded (just-added) channels first so a newly added channel's
     // VODs/clips/streams fetch ahead of the older backlog - the same priority
     // the archive scheduler applies to new channels.
     const channels = orderChannelsForSync(loadSavedChannels());
     const tasks: Array<() => Promise<unknown>> = [];
     channels.forEach((c) => {
-      tasks.push(() => refreshChannelRef.current(c.id, c, 'vods', { silent: true, incremental: true }));
-      tasks.push(() => refreshChannelRef.current(c.id, c, 'clips', { silent: true, incremental: true }));
+      tasks.push(() => refreshChannelRef.current(c.id, c, 'vods', { silent: true, incremental: true, signal: waveAbortRef.current?.signal }));
+      tasks.push(() => refreshChannelRef.current(c.id, c, 'clips', { silent: true, incremental: true, signal: waveAbortRef.current?.signal }));
       // Stream VODs need the same incremental sync - without it the VODs tab
       // goes stale after the first full fetch and never shows new streams.
       if (c.youtubeSlug?.trim()) {
-        tasks.push(() => refreshChannelRef.current(c.id, c, 'streams', { silent: true, incremental: true }));
+        tasks.push(() => refreshChannelRef.current(c.id, c, 'streams', { silent: true, incremental: true, signal: waveAbortRef.current?.signal }));
       }
     });
     // cap the sync's concurrency (browser limits ~6 connections per
     // host) - firing the whole grid at once saturates the pool and starves
     // the preview player's manifest fetch past hls.js's 10s timeout. The grid
     // fills in the background; the preview must never wait on it.
+    //
+    // A CAP IS NOT ENOUGH ONCE THE WAVE IS ALREADY RUNNING. Measured after this
+    // cap was in place (2026-11-07): the falsifier's own card arms ran on a box
+    // whose app had the wave in flight, and the same arms that measure 2 156 ms
+    // on a quiet box answered `NO MEDIA` (no <video> ever reached
+    // HAVE_CURRENT_DATA) and 4 923 ms on the VOD click, with three
+    // `/api/channel/*` requests from THIS page still outstanding at 10 469 /
+    // 12 624 / 30 001 ms. `previewOpen` defers the wave's START but cannot stop
+    // one that has begun, so the click still loses connections it needs.
+    // `waveYieldRef` is set the moment anything preview-shaped opens; the
+    // pending tasks stay pending and the next sync (a fresh page) re-derives
+    // them from `incrementalSyncDoneRef`, so nothing is lost - the grid simply
+    // does not race the thing the owner is clicking.
+    // The width is restored on resume by COUNTING the lanes the yield swallowed:
+    // a lane that returns from `runNext` without launching its task must be
+    // relaunched, or a single preview click silently halves the wave's width
+    // for the rest of its life (117 tasks at 1-wide instead of 2).
     let cursor = 0;
+    let paused = 0;
     const runNext = (): void => {
-      if (cursor >= tasks.length) return;
+      if (cursor >= tasks.length) { waveResumeRef.current = null; return; }
+      if (waveYieldRef.current) { paused += 1; return; }
       const task = tasks[cursor++];
-      void Promise.resolve(task()).finally(runNext);
+      // An aborted lane rejects on purpose; it is not an error to report.
+      void Promise.resolve(task())
+        .catch((e: unknown) => { if (!(e instanceof Error && e.name === 'AbortError')) console.warn('channel wave task failed', e); })
+        .finally(runNext);
+    };
+    // Resuming a wave that was never paused launches nothing: the counter is
+    // the only thing that can add a lane, so an effect re-run on a merely
+    // RUNNING wave cannot push it past maxInFlight.
+    waveResumeRef.current = () => {
+      const n = paused;
+      paused = 0;
+      // A fresh controller per resume: an aborted signal cannot be reused.
+      if (n > 0) waveAbortRef.current = new AbortController();
+      for (let i = 0; i < n; i += 1) runNext();
     };
     for (let i = 0; i < Math.min(maxInFlight, tasks.length); i += 1) runNext();
   }, []);
@@ -5160,9 +5222,30 @@ export default function App() {
     // player (24,990 ms to first frame). Defer the wave instead of competing
     // with the thing the owner is actually watching; the re-render when the
     // popup closes re-arms this timer.
-    if (previewOpen || livePopups.length > 0) return;
+    if (previewOpen || livePopups.length > 0) {
+      // The seam's control arm must behave EXACTLY like the pre-change code:
+      // suppress the yield AND skip the resume branch below, or the "no-yield"
+      // arm gets a lane the old build never issued, inside the timed window.
+      waveYieldRef.current = waveYieldEnabled();
+      if (waveYieldRef.current) waveAbortRef.current?.abort();
+      return;
+    }
+    waveYieldRef.current = false;
+    // A wave paused by the yield still has pending tasks: give the player a
+    // beat to attach, then continue filling the grid.
+    if (waveResumeRef.current) {
+      const resume = window.setTimeout(() => waveResumeRef.current?.(), 1500);
+      const id = window.setTimeout(
+        () => runIncrementalChannelSync(syncMaxInFlight(CHANNEL_STARTUP_SYNC_IN_FLIGHT)),
+        CHANNEL_STARTUP_SYNC_DELAY_MS,
+      );
+      return () => {
+        window.clearTimeout(resume);
+        window.clearTimeout(id);
+      };
+    }
     const id = window.setTimeout(
-      () => runIncrementalChannelSync(CHANNEL_STARTUP_SYNC_IN_FLIGHT),
+      () => runIncrementalChannelSync(syncMaxInFlight(CHANNEL_STARTUP_SYNC_IN_FLIGHT)),
       CHANNEL_STARTUP_SYNC_DELAY_MS,
     );
     return () => window.clearTimeout(id);

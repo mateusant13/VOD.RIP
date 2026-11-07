@@ -21,6 +21,14 @@ import {
 
 const IS_DEV_UI = import.meta.env.DEV;
 
+// An aborted wave request is NOT a channel error: the yield aborts on purpose
+// to free browser sockets for the preview, and painting "The user aborted a
+// request" into the channel's error strip would be a new lie in place of an old
+// one. Callers rethrow, so the wave's own runner swallows it.
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && (err.name === 'AbortError' || /aborted/i.test(err.message));
+}
+
 type ChannelVodsResponse = {
   videos: ChannelVideo[];
   channel: string;
@@ -70,7 +78,7 @@ export type UseChannelRefreshResult = {
     channelId: string,
     channelOverride?: SavedChannel,
     contentMode?: ChannelContentFilter,
-    opts?: { incremental?: boolean; silent?: boolean; force?: boolean; page?: number },
+    opts?: { incremental?: boolean; silent?: boolean; force?: boolean; page?: number; signal?: AbortSignal },
   ) => Promise<void>;
   /**
    * Drop the in-flight/dedupe bookkeeping for one channel (all modes, or the
@@ -120,12 +128,17 @@ export function useChannelRefresh({
     channelId: string,
     channelOverride?: SavedChannel,
     contentMode?: ChannelContentFilter,
-    opts?: { incremental?: boolean; silent?: boolean; force?: boolean; page?: number },
+    opts?: { incremental?: boolean; silent?: boolean; force?: boolean; page?: number; signal?: AbortSignal },
   ) => {
     const ch = channelOverride ?? savedChannelsRef.current.find((c) => c.id === channelId);
     if (!ch) return;
     const mode = contentMode ?? channelContentFilter;
     const incremental = opts?.incremental ?? false;
+    // A wave that yields must free its connections NOW, not when the slowest
+    // yt-dlp extraction returns: an abort is the only way to give the browser
+    // back the socket it is holding (measured 2026-11-07 - the click waited
+    // behind 6 of them and took 3 307 ms at a 3-wide wave).
+    const apiSignal = opts?.signal ? { signal: opts.signal } : undefined;
     // Show-more fetch: page N>1 of the current mode. Unlike a full refresh it
     // must not reset visible limits, prune cached rows, or show the spinner.
     const requestedPage = opts?.page ?? 1;
@@ -203,14 +216,15 @@ export function useChannelRefresh({
         try {
           let data: ChannelClipsResponse;
           try {
-            data = await apiGet<ChannelClipsResponse>(`/api/channel/clips?${params}${cacheBust}`);
+            data = await apiGet<ChannelClipsResponse>(`/api/channel/clips?${params}${cacheBust}`, apiSignal);
           } catch (clipErr: unknown) {
+            if (isAbortError(clipErr)) throw clipErr;
             const msg = clipErr instanceof Error ? clipErr.message : '';
             if (!msg.includes('Clips API not on server') && !msg.includes('Clips API unavailable')) {
               throw clipErr;
             }
             params.set('content', 'clips');
-            data = await apiGet<ChannelClipsResponse>(`/api/channel/videos?${params}${cacheBust}`);
+            data = await apiGet<ChannelClipsResponse>(`/api/channel/videos?${params}${cacheBust}`, apiSignal);
           }
           if (data.content && data.content !== 'clips') {
             errs.Kick = IS_DEV_UI
@@ -226,6 +240,7 @@ export function useChannelRefresh({
             if (typeof data.page === 'number' && data.page > 0) clipsPage = data.page;
           }
         } catch (err: unknown) {
+          if (isAbortError(err)) throw err;
           const msg = err instanceof Error ? err.message : 'Failed to fetch clips';
           errs.Kick = msg;
           errs.Twitch = msg;
@@ -295,7 +310,7 @@ export function useChannelRefresh({
             twitch_login: ch.twitchSlug,
           });
           try {
-            const data = await apiGet<ChannelVodsResponse>(`/api/channel/videos?${params}${cacheBust}`);
+            const data = await apiGet<ChannelVodsResponse>(`/api/channel/videos?${params}${cacheBust}`, apiSignal);
             attempted.YouTube = true;
             incoming.push(...(data.videos ?? []).map(mapApiChannelItem));
             delete errs.YouTube;
@@ -303,6 +318,7 @@ export function useChannelRefresh({
             const pe = data.per_platform_errors?.YouTube;
             if (pe && !isHiddenChannelPlatformError(pe)) errs.YouTube = pe;
           } catch (err: unknown) {
+            if (isAbortError(err)) throw err;
             attempted.YouTube = true;
             errs.YouTube = err instanceof Error ? err.message : 'Failed to fetch YouTube stream VODs';
           }
@@ -367,7 +383,7 @@ export function useChannelRefresh({
             force: opts?.force ? '1' : '',
           });
           try {
-            const data = await apiGet<ChannelVodsResponse>(`/api/channel/videos?${params}${cacheBust}`);
+            const data = await apiGet<ChannelVodsResponse>(`/api/channel/videos?${params}${cacheBust}`, apiSignal);
             attempted[platform] = true;
             incoming.push(...(data.videos ?? []).map(mapApiChannelItem));
             delete errs[platform];
@@ -376,6 +392,7 @@ export function useChannelRefresh({
             const pe = data.per_platform_errors?.[platform];
             if (pe && !isHiddenChannelPlatformError(pe)) errs[platform] = pe;
           } catch (err: unknown) {
+            if (isAbortError(err)) throw err;
             attempted[platform] = true;
             errs[platform] = err instanceof Error ? err.message : `Failed to fetch ${platform} VODs`;
           }
