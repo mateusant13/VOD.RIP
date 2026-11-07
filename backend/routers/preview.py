@@ -645,6 +645,12 @@ _TWITCH_BATCH_WARM_MAX = 4
 # warm would then vanish without a trace. Keep a strong reference until done.
 _TWITCH_WARM_TASKS: set = set()
 
+# Its own pool, not deps.WARM_EXECUTOR (3 workers, shared with the live/preview
+# warms a click waits on). A Twitch resolve is admitted as background and may
+# sleep up to rate_budget.MAX_AUTO_WAIT_S (30 s) inside the worker; a shared
+# pool would let one paced VOD warm hold a slot a click needed.
+_TWITCH_WARM_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="twitch-warm")
+
 
 def _is_twitch_vod_url(url: str) -> bool:
     low = (url or "").lower()
@@ -669,7 +675,6 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
     twitch_urls = [u for u in urls if _is_twitch_vod_url(u)][:_TWITCH_BATCH_WARM_MAX]
     urls = [u for u in urls if not _is_twitch_vod_url(u)]
     if twitch_urls:
-        from deps import WARM_EXECUTOR
         from services.twitch_gql_service import get_vod_playback_sync
 
         twitch_sem = asyncio.Semaphore(2)
@@ -679,7 +684,7 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
                 try:
                     loop = asyncio.get_running_loop()
                     await loop.run_in_executor(
-                        WARM_EXECUTOR,
+                        _TWITCH_WARM_POOL,
                         lambda u=url: get_vod_playback_sync(u, origin="batch-warm"),
                     )
                 except Exception:
