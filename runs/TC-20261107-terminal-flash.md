@@ -144,3 +144,23 @@ Two guards, both loaded end to end:
 The node half also cost a run to get right: an `exit` listener alone keeps a handle referenced, so node
 never returned (measured: 60 s timeout with the child still alive). `unref()` after registering is what
 makes the parent exit promptly **and** the sweep still run.
+
+### The exit trap needed a third arm: `TerminateProcess` runs no handler
+
+The `atexit` arm above was proved the honest way — normal exit, child gone. It is **not** the whole
+story, and cancelling my own daemon proved it: `taskkill /F` (and a job cancel, same `TerminateProcess`)
+runs no `atexit`, no `SIGTERM` handler, nothing. Measured aftermath: the daemon went, its
+`worker_server.py` child (pid 35868) kept running as an orphan — exactly the defect the guard exists for,
+reproduced by the tool meant to prevent it.
+
+The OS-level answer is a **job object**, and it now lives in `backend/services/hidden_spawn.py`, so all 77
+sites inherit it: `CreateJobObjectW` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, every `Popen` assigned via
+`adopt()`. The job's last handle closes when the process dies *by any means*, including
+`TerminateProcess`.
+
+| arm (parent hard-killed with `taskkill /F`) | child after |
+|---|---|
+| control: plain `subprocess.Popen` | **alive** |
+| `hidden_spawn.Popen` (job object) | **dead** |
+
+That pair is the whole point: without the control the second row proves nothing.
