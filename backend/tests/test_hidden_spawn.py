@@ -164,9 +164,12 @@ def test_no_raw_subprocess_spawn_left_in_backend():
         if "tests" in rel.parts or path.name == "hidden_spawn.py":
             continue
         for node, callee, program in _spawn_calls(path):
-            kw = {k.arg for k in node.keywords}
-            if not kw & {"creationflags", "startupinfo"}:
-                offenders.append(f"{rel}:{node.lineno} {callee}({program or '...'})")
+            # NOTHING is exempt here, not even a call that already passes
+            # `creationflags`: that keyword is satisfied by any flag (the archive
+            # worker used CREATE_NEW_PROCESS_GROUP alone, which hides nothing), so
+            # accepting it would let the exact regression this test exists for walk
+            # back in. The one legitimate caller is services.hidden_spawn itself.
+            offenders.append(f"{rel}:{node.lineno} {callee}({program or '...'})")
     assert not offenders, (
         "use services.hidden_spawn.run/Popen/etc. instead of raw subprocess:\n"
         + "\n".join(offenders)
