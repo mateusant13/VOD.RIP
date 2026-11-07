@@ -23,6 +23,8 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -264,12 +266,35 @@ def _probe_gpu_util() -> float:
 # other AND with archive_transcribe's own cached probes (its _gpu_util is
 # cached 5 s, _gpu_held_by_other 10 s). Cache a single shared nvidia-smi read
 # for _NVIDIA_SMI_TTL_S so both probes reuse one probe path.
-_NVIDIA_SMI_TTL_S = 5.0
+#
+# 5 s was still a spawn every 5 s on a 1 s ticker, and each spawn allocated a
+# console: the owner saw a Windows Terminal tab paint, take the foreground and
+# die 0.3-0.8 s later, 47 times in 60 minutes (measured 2026-11-07, min gap
+# 3.8 s). GPU utilisation does not change meaningfully inside 30 s, so the read
+# is now 30 s AND the child is hidden (see _hidden_spawn_kwargs below) - a
+# hidden console cannot paint even if it is allocated.
+_NVIDIA_SMI_TTL_S = 30.0
 _nvidia_smi_at = 0.0
 _nvidia_smi_util: Optional[float] = None
 _nvidia_smi_vram: Optional[Tuple[int, int]] = None
 _nvidia_smi_ready = False  # True once a probe (success or failure) is cached
 _nvidia_smi_lock = threading.Lock()
+
+
+def _hidden_spawn_kwargs() -> dict:
+    """spawn kwargs that cannot paint a window on Windows.
+
+    CREATE_NO_WINDOW alone still allocates a console; when Windows Terminal is
+    the default terminal host that allocation PAINTS a tab and takes the
+    foreground. STARTF_USESHOWWINDOW + SW_HIDE is the belt for that case, and is
+    what the owner-visible nvidia-smi flashes required.
+    """
+    if sys.platform != "win32":
+        return {}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": 0x08000000, "startupinfo": startupinfo}
 
 
 def _nvidia_smi_snapshot() -> Optional[dict]:
@@ -285,12 +310,12 @@ def _nvidia_smi_snapshot() -> Optional[dict]:
         if _nvidia_smi_ready and now - _nvidia_smi_at < _NVIDIA_SMI_TTL_S:
             return {"util": _nvidia_smi_util, "vram": _nvidia_smi_vram}
     try:
-        import subprocess as sp
-        out = sp.run(
+        out = subprocess.run(
             ["nvidia-smi",
              "--query-gpu=utilization.gpu,memory.total,memory.free",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=3.0,
+            **_hidden_spawn_kwargs(),
         )
     except Exception:
         with _nvidia_smi_lock:
