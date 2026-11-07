@@ -1,0 +1,169 @@
+"""A supervisor must not boot a child to be told someone else is draining.
+
+Measured 2026-11-07 on this box: `backend/worker_server.py` spawned
+`python -m services.archive_transcribe --once` every 30 s (43 boots/hour, 3 055
+logged since 2026-10-13, median gap 32 s). Every one of those boots imported
+the whole ASR graph (~1.7 s of interpreter + module work, plus the yt-dlp
+guard's remote-challenge setup) and exited rc=0 "archive worker already
+running", because the app's in-process worker held the 'transcribe' heartbeat.
+The watcher's relief actuator named that tree the top producer of an
+interactive stutter (io 16 MB/s over 2 processes, disk 71 ms/op).
+
+The guard is: before EVERY spawn, ask the same predicate the startup guard and
+the child's own belt ask (`worker_live(45)`). While another consumer owns the
+queue, wait instead of booting, and back off so a redundant supervisor costs a
+few sqlite reads per 20 minutes rather than 20 boots.
+
+This is behaviour-equivalent to the old code in the ONE case that matters:
+with a live heartbeat the child refused to claim either way, so nothing
+drained before and nothing drains now. What is removed is the boot.
+"""
+from services import archive_db
+from worker_server import (
+    CONSUMER_LIVE_AGE_S,
+    CONSUMER_WAIT_MAX_S,
+    EMPTY_PASS_PAUSE_S,
+    _live_consumer_present,
+)
+
+
+def test_a_live_heartbeat_reads_as_a_live_consumer(monkeypatch):
+    seen = {}
+
+    def capture(age_s=30, tag="transcribe"):
+        seen["age_s"] = age_s
+        seen["tag"] = tag
+        return True
+
+    monkeypatch.setattr(archive_db, "worker_live", capture)
+    assert _live_consumer_present() is True
+    assert seen["age_s"] == CONSUMER_LIVE_AGE_S
+    assert seen["tag"] == "transcribe"
+
+
+def test_no_heartbeat_reads_as_no_consumer(monkeypatch):
+    monkeypatch.setattr(archive_db, "worker_live", lambda age_s=30, tag="transcribe": False)
+    assert _live_consumer_present() is False
+
+
+def test_a_broken_db_never_parks_the_supervisor(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(archive_db, "worker_live", boom)
+    # False, not True: an unreadable heartbeat must fall through to the spawn
+    # (the child re-checks and exits rc=0 if a consumer really is live), never
+    # hold the supervisor idle on a database it cannot read.
+    assert _live_consumer_present() is False
+
+
+def test_the_wait_backs_off_and_stops_at_the_ceiling():
+    wait = EMPTY_PASS_PAUSE_S
+    waits = []
+    for _ in range(12):
+        waits.append(wait)
+        wait = min(CONSUMER_WAIT_MAX_S, wait * 2)
+    assert waits == sorted(waits), waits
+    # 30 s -> 60 -> 120 -> 240 -> 480 -> 600: five growth steps, then a floor
+    # of 10 minutes between checks (6 sqlite reads/hour instead of 120 boots).
+    assert waits[:6] == [30.0, 60.0, 120.0, 240.0, 480.0, 600.0], waits
+    assert waits[-1] == CONSUMER_WAIT_MAX_S, waits
+
+
+def test_the_spawn_loop_consults_the_guard():
+    """The guard is in the loop, not only at startup (the defect)."""
+    import inspect
+
+    import worker_server
+
+    src = inspect.getsource(worker_server.main)
+    loop = src[src.index("while True:") :]
+    guard_at = loop.index("_live_consumer_present()")
+    spawn_at = loop.index("spawn: {' '.join(cmd)}")
+    assert guard_at < spawn_at, "the consumer check must precede the spawn"
+    assert "continue" in loop[guard_at:spawn_at], "a live consumer must skip the spawn"
+
+
+def _drive_main(monkeypatch, consumer_live, max_spawns, max_waits, log_path):
+    """Run the REAL spawn loop with a fake child and a scripted heartbeat.
+
+    Unwinds `main()` with KeyboardInterrupt once `max_spawns` boots or
+    `max_waits` waits have happened, so a regression cannot hang the suite.
+    """
+    import worker_server
+
+    state = {"spawns": 0, "slept": []}
+
+    def stop():
+        raise KeyboardInterrupt
+
+    class _FakeProc:
+        pid = 1
+        returncode = 0
+        stdout = None
+
+        def wait(self, timeout=None):
+            if state["spawns"] >= max_spawns:
+                stop()
+            return 0
+
+        def poll(self):
+            return 0
+
+        def terminate(self):
+            return None
+
+        def kill(self):
+            return None
+
+    def fake_sleep(seconds):
+        state["slept"].append(seconds)
+        if len(state["slept"]) >= max_waits:
+            stop()
+
+    def fake_popen(cmd, **kwargs):
+        state["spawns"] += 1
+        return _FakeProc()
+
+    monkeypatch.setattr(worker_server, "_singleton_mutex_held", lambda: False)
+    monkeypatch.setattr(worker_server, "_live_consumer_present", lambda: consumer_live)
+    monkeypatch.setattr(worker_server, "_takeover_requested", lambda: False)
+    monkeypatch.setattr(worker_server, "_await_pressure_clear", lambda *a, **k: None)
+    monkeypatch.setattr(worker_server, "_queue_has_open_rows", lambda: True)
+    monkeypatch.setattr(worker_server, "_should_stop_after_clean_exit", lambda: False)
+    monkeypatch.setattr(worker_server, "_pump", lambda *a, **k: None)
+    monkeypatch.setattr(worker_server, "_resource_watchdog", lambda *a, **k: None)
+    monkeypatch.setattr(worker_server, "_stall_watchdog", lambda *a, **k: None)
+    monkeypatch.setattr(worker_server, "_job_liveness_reaper", lambda *a, **k: None)
+    monkeypatch.setattr(worker_server, "open_rotating", lambda path: open(log_path, "a", encoding="utf-8"))
+    monkeypatch.setattr(worker_server, "LOG_DIR", log_path.parent)
+    monkeypatch.setattr(worker_server.hidden_spawn, "Popen", fake_popen)
+    monkeypatch.setattr(worker_server, "_sleep", fake_sleep)
+    monkeypatch.setattr(worker_server, "_empty_pass_pause", fake_sleep)
+    try:
+        worker_server.main()
+    except KeyboardInterrupt:
+        pass
+    return state
+
+
+def test_a_live_consumer_stops_the_boots(monkeypatch, tmp_path):
+    """The defect at the loop: six re-checks must cost ZERO interpreter boots."""
+    state = _drive_main(
+        monkeypatch, consumer_live=True, max_spawns=6, max_waits=6, log_path=tmp_path / "w.log"
+    )
+    assert state["spawns"] == 0, f"{state['spawns']} boot(s) while another consumer owned the queue"
+    # 30 -> 60 -> 120 -> 240 -> 480 -> 600: six re-checks cost ~21 min of wall
+    # time and ONE sqlite read each, never a 1.7 s interpreter boot.
+    assert state["slept"] == [30.0, 60.0, 120.0, 240.0, 480.0, 600.0], state["slept"]
+
+
+def test_the_boots_resume_when_the_consumer_goes_away(monkeypatch, tmp_path):
+    """A stale heartbeat must return the supervisor to spawning, not park it."""
+    state = _drive_main(
+        monkeypatch, consumer_live=False, max_spawns=3, max_waits=99, log_path=tmp_path / "w.log"
+    )
+    assert state["spawns"] == 3, state["spawns"]
+    # Each rc=0 pass with open rows pauses EMPTY_PASS_PAUSE_S before the next
+    # spawn - the pre-existing pacing, unchanged.
+    assert state["slept"] == [EMPTY_PASS_PAUSE_S] * 2, state["slept"]

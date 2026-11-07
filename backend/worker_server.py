@@ -47,6 +47,28 @@ MAX_CONSECUTIVE_CRASHES = len(BACKOFF_SECONDS)
 # empty" - so when rows are still open the supervisor polls again after this
 # pause instead of walking away. See _should_stop_after_clean_exit.
 EMPTY_PASS_PAUSE_S = 30.0
+# While ANOTHER consumer owns the queue (a fresh 'transcribe' heartbeat: the
+# app's in-process worker, or a second detached supervisor) this supervisor
+# must not pay a full interpreter boot to be told so. Measured 2026-11-07 on
+# this box: 43 spawns/h, median gap 32 s, 3 055 spawns logged since 2026-10-13,
+# every one of them a `python -m services.archive_transcribe` that imported
+# the whole ASR graph and exited rc=0 "archive worker already running". The
+# watcher's relief actuator named this tree the top producer of an interactive
+# stutter (io 16 MB/s, disk 71 ms/op) - the boots were the pressure.
+#
+# The check that used to run ONCE at startup now runs before EVERY spawn, and
+# the re-check backs off so a redundant supervisor costs ~4 sqlite reads per
+# 20 minutes instead of 20 boots. A wedged consumer cannot hold this off: the
+# heartbeat is stamped inside the worker's own loop (archive_transcribe.py:6280)
+# and goes stale within 45 s when that loop stops turning.
+CONSUMER_LIVE_AGE_S = 45
+CONSUMER_WAIT_MAX_S = 600.0
+
+# The loop's wait, bound once so a test can drive the REAL spawn loop without
+# patching the global `time` module (doing that froze the suite: pytest's own
+# machinery sleeps through the same module object).
+_sleep = time.sleep
+_empty_pass_pause = time.sleep
 
 from rotating_log import open_rotating  # noqa: E402  (DISK-06: 5 MB x 3 rotation)
 
@@ -107,6 +129,23 @@ def _singleton_mutex_held() -> bool:
 
 
 _TAKEOVER_ENV = "VODRIP_WORKER_TAKE_OVER"
+
+
+def _live_consumer_present() -> bool:
+    """True when a fresh 'transcribe' heartbeat says someone else drains.
+
+    Same predicate the startup guard and the child's own belt use
+    (`worker_live(45)`), asked again before every spawn. Any error is read as
+    "no consumer" so a broken DB can never park the supervisor forever.
+    """
+    try:
+        from services import archive_db
+
+        return bool(archive_db.worker_live(age_s=CONSUMER_LIVE_AGE_S))
+    except Exception:
+        logger.debug("worker_server: live-consumer probe failed", exc_info=True)
+        return False
+
 
 
 def _takeover_requested() -> bool:
@@ -1174,9 +1213,20 @@ def main() -> int:
             _log(logf, f"pressure guard: not started: {exc}")
 
     try:
+        idle_wait = EMPTY_PASS_PAUSE_S
         while True:
             # A machine that just stuttered must not be handed a fresh job.
             _await_pressure_clear(pressure_guard, logf)
+            if _live_consumer_present() and not _takeover_requested():
+                _log(
+                    logf,
+                    "another consumer owns the queue (live 'transcribe' "
+                    f"heartbeat) — no child spawned; re-checking in {idle_wait:.0f}s",
+                )
+                _sleep(idle_wait)
+                idle_wait = min(CONSUMER_WAIT_MAX_S, idle_wait * 2)
+                continue
+            idle_wait = EMPTY_PASS_PAUSE_S
             _log(logf, f"spawn: {' '.join(cmd)}")
             proc = hidden_spawn.Popen(
                 cmd,
@@ -1281,7 +1331,7 @@ def main() -> int:
                     "worker exited rc=0 with open rows — nothing was claimable this "
                     f"pass (cap/gate/stale); polling again in {EMPTY_PASS_PAUSE_S:.0f}s",
                 )
-                time.sleep(EMPTY_PASS_PAUSE_S)
+                _empty_pass_pause(EMPTY_PASS_PAUSE_S)
                 continue
 
             if _STALL_RECOVERED.is_set():
