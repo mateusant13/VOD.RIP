@@ -196,6 +196,25 @@ _UPSTREAM_SEGMENT_DEADLINE_SEC = 12.0  # segment/key/init fetches (proxy_segment
 _UPSTREAM_FIRST_SEGMENT_BYTE_SEC = 2.5
 
 
+def _env_sec(name: str, default: float) -> float:
+    """A latency constant that a measurement run can sweep without editing code.
+
+    PS19's blocker was that the ±50 % table could not be executed: only the live
+    first-byte budget had an override, so a falsifier run could not compare a
+    hedge or TTFB budget against its neighbour in the same tree. Values are read
+    at import, so a harness sets the variable before starting the API. Non-positive
+    and unparsable values keep the default rather than disabling a safety valve.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 def live_first_byte_budget() -> Optional[float]:
     """The live first-byte budget, overridable for measurement only.
 
@@ -236,7 +255,7 @@ _UPSTREAM_PLAYLIST_TTFB_SEC = 4.0
 # this budget - then UpstreamTtfbTimeout, no cached rung, no stale rung, error;
 # hls.js retried and media arrived at +4090 ms. The 4 s bought nothing there.
 # Healthy live playlist TTFB measured on the same box: 94-703 ms.
-_UPSTREAM_LIVE_PLAYLIST_TTFB_SEC = 1.5
+_UPSTREAM_LIVE_PLAYLIST_TTFB_SEC = _env_sec("VODRIP_LIVE_PLAYLIST_TTFB_SEC", 1.5)
 # The delay before a second identical playlist GET rides a fresh connection.
 #
 # Measured on this box over 3 009 upstream playlist fetches: p50 281 ms, p75
@@ -250,7 +269,7 @@ _UPSTREAM_LIVE_PLAYLIST_TTFB_SEC = 1.5
 # * 700 ms (the first value) usually finished at ~1 000 ms, which was the entire
 #   cold-click margin measured in section 104. A hedge that fires after the
 #   budget is already lost is not a hedge.
-_PLAYLIST_HEDGE_SEC = 0.55
+_PLAYLIST_HEDGE_SEC = _env_sec("VODRIP_PLAYLIST_HEDGE_SEC", 0.55)
 
 # Segments/keys/init get a larger header budget than playlists: a healthy CDN
 # answers headers in <1 s, but a 7 MB YouTube fragment on a busy edge is not the
