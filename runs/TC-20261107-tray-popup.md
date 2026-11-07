@@ -26,10 +26,34 @@ cmdline: pythonw.exe tools\sem-janela.py --out state\tray-boot.log -- powershell
 process age at the time of the DM: 29 142 s  (~8.1 h)
 ```
 
-**Neither `tools/sem-janela.py` nor `tools/tray.ps1` exists in this tree any more**, and `grep -rn
-sem-janela` over `backend/ scripts/ tools/` returns nothing: the feature was deleted, the process was
-not. It kept relaunching a script from its own dead copy every ~46 min, and each relaunch is a
-console host (powershell.exe is PE subsystem 3) plus a WinForms owner window.
+### CORRECTION (same day, second DM `dm-15970884f7f651d737fd`)
+
+My first reading — "the feature was deleted, the process was not" — was **wrong**, and the error is
+worth keeping in the record because it is the census's error too: the row carried this tree's `cwd`,
+and I inferred ownership from it.
+
+```
+vodrip              tools/sem-janela.py  absent      tools/tray.ps1  absent
+H:\!gravador        tools/sem-janela.py  3 774 B     tools/tray.ps1  40 171 B
+```
+
+The relative paths in the command lines resolve under `H:\!gravador`, and a second, younger wrapper on
+this box names `H:\!gravador\tools\run-in-job.ps1` in its own command line — that is the proof the
+family belongs to that lane, not this one. Both `pythonw.exe` wrappers refuse `cwd()`/`open_files()`
+(higher integrity), which is exactly why the census printed an inherited cwd.
+
+**Consequence, stated plainly:** killing `pythonw.exe(41000)` / `powershell.exe(41064)` was a kill inside
+another project's tree, and it respawned as 35772. Nothing in vodrip re-creates it; nothing in vodrip
+ever did.
+
+What the row's window actually is, in `H:\!gravador\tools\tray.ps1`: `New-Object
+System.Windows.Forms.NotifyIcon` (line 382) allocates a WinForms owner window — the
+`WindowsForms10.Window.20808…` class the census names, plus its `SysShadow` — made visible at line 386
+and re-shown at 692-693. `CREATE_NO_WINDOW` suppresses the console and does nothing about a WinForms
+window; that file needs the host form created hidden.
+
+The rest of this receipt (the 63-site audit, the `-WindowStyle Hidden` controlled pair, the job objects,
+the two permanent gates) is this tree's own work and stands on its own measurements.
 
 That is the durable lesson: a spawn site you deleted cannot be audited, and a process you forgot
 cannot be stopped by reading today's source. The tray in the current code is `pystray` **in-process**
