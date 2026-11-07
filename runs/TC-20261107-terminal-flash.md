@@ -31,6 +31,24 @@ Monkeypatched `subprocess.run` counter inside the governor, 35 s of 0.5 s ticks:
 
 Sampling a 0.3 s-lived process once a second proves nothing, so the counter is the instrument.
 
+## The instrument, and its controls
+
+`scripts/console_flash_probe.py` walks every top-level window 5×/s, resolves the owning image,
+and counts only windows that did **not** exist when the watch started - the user's own terminal is
+a `CASCADIA_HOSTING_WINDOW_CLASS` window visible the whole time, so counting *visible* console
+windows reports a permanent false positive (measured: 2 "hits" on an idle box).
+
+Controls, both run from a **console-less parent** (`DETACHED_PROCESS`, which is how the packaged
+launcher starts), three `cmd.exe` children each:
+
+| arm | new windows | detail |
+|---|---|---|
+| unhidden | **6** | 3× `CASCADIA_HOSTING_WINDOW_CLASS` on `WindowsTerminal.exe` **foreground=True**, 3× `PseudoConsoleWindow` on `cmd.exe` |
+| hidden (`CREATE_NO_WINDOW` + `SW_HIDE`) | **0** | nothing painted |
+
+That is the owner's signature reproduced and then killed, in the same instrument. A positive
+control that stays at zero is a broken ruler, so both arms are required.
+
 ## Class fix in flight
 
 An AST sweep of `backend/**/*.py` (tests excluded) lists **53** subprocess call sites without
