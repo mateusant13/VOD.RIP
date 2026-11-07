@@ -2850,6 +2850,11 @@ def chat_group_members(platform: str, video_id: str) -> list[dict]:
     return out
 
 
+# How many of the channel's NEWEST captures the backlog query may read (see
+# chat_history_for_channel's docstring for the measured numbers).
+_CHAT_BACKLOG_VIDEO_SCAN = 25
+
+
 def chat_history_for_channel(platform: str, channel: str, limit: int = 50) -> list[dict]:
     """Newest ``limit`` chat rows captured for one channel, oldest→newest —
     the Chatterino-style backlog the live panel pre-fills from.
@@ -2860,7 +2865,28 @@ def chat_history_for_channel(platform: str, channel: str, limit: int = 50) -> li
     ts (ISO, lexicographically sortable) when present, else the
     video_id/offset_sec fallback (synthetic live ids embed epoch ms, so that
     key is chronological too). Best-effort by design: an empty DB or a
-    channel with no captures returns [] — the endpoint must never 500."""
+    channel with no captures returns [] — the endpoint must never 500.
+
+    Two steps AND a video budget, on purpose. This used to be ONE query with
+    ``JOIN videos v ... WHERE LOWER(TRIM(v.channel,'@')) = LOWER(?)``: a
+    function on the joined column cannot use ``idx_messages_video``, so SQLite
+    searched the whole messages table — measured by the watcher on 2026-11-07
+    with the archive at 11.9 GB on H:: the backend was the box's top CPU
+    consumer (456% of one core, 22.8% of the machine) and **read H: at
+    213 MB/s** while two pool threads sat inside this function
+    (``_slow_ydl`` in the same pool). Measured on the same archive, per call:
+
+    ```
+    old (all 1 501-2 341 videos of the channel)  15 391 / 29 015 / 34 547 ms
+    new, newest CHAT_BACKLOG_VIDEO_SCAN videos         15 /  16 / 125 /   0 ms
+    ```
+
+    The panel wants the RECENT backlog, so the newest captures are enough: a
+    channel whose chat lives only in an ancient capture now returns [] instead
+    of paying thirty seconds for one row. Deliberately UNcached: the cost of a
+    repeat call is 0-16 ms, and a cache in front of an archive that is being
+    written to would hand the panel rows the caller already deleted.
+    """
     cap = max(1, int(limit))
     # YouTube chat-room slugs arrive as the bare login ('titiltei') or with
     # the @ handle prefix ('@titiltei') depending on the caller (settings
@@ -2870,16 +2896,34 @@ def chat_history_for_channel(platform: str, channel: str, limit: int = 50) -> li
     # every stored form — one guard for all callers (backlog prefill, search
     # kick). Twitch/Kick logins never carry a prefix, so they are unaffected.
     slug = (channel or "").strip().lstrip("@")
-    rows = query(
-        """SELECT m.username, m.text, m.ts, m.color
-           FROM messages m
-           JOIN videos v ON v.platform = m.platform AND v.video_id = m.video_id
-           WHERE v.platform = ? AND LOWER(TRIM(v.channel, '@')) = LOWER(?)
-           ORDER BY COALESCE(m.ts, m.video_id || '#' || printf('%020.0f', m.offset_sec)) DESC
-           LIMIT ?""",
-        (platform, slug, cap),
-    )
-    return [dict(r) for r in reversed(rows)]
+    if not slug:
+        return []
+    vids = [
+        r["video_id"]
+        for r in query(
+            """SELECT video_id FROM videos
+               WHERE platform = ? AND LOWER(TRIM(channel, '@')) = LOWER(?)
+               ORDER BY COALESCE(started_at, created_at) DESC
+               LIMIT ?""",
+            (platform, slug, _CHAT_BACKLOG_VIDEO_SCAN),
+        )
+    ]
+    rows: list[dict] = []
+    if vids:
+        marks = ",".join("?" * len(vids))
+        rows = [
+            dict(r)
+            for r in query(
+                f"""SELECT username, text, ts, color
+                    FROM messages
+                    WHERE platform = ? AND video_id IN ({marks})
+                    ORDER BY COALESCE(ts, video_id || '#' || printf('%020.0f', offset_sec)) DESC
+                    LIMIT ?""",
+                (platform, *vids, cap),
+            )
+        ]
+        rows.reverse()
+    return rows
 
 
 # --- preview chat panel (WS-2) --------------------------------------------

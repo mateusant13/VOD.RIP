@@ -5222,7 +5222,13 @@ export default function App() {
         let kindCount = 0;
         for (const v of pool) {
           const u = v?.url;
-          if (!u || !/youtube\.com|youtu\.be/.test(u)
+          // TWITCH VOD 1ST: the same queue was YouTube-only, and the measured
+          // cost of that hole is the `vod` arm itself — a Twitch VOD's playback
+          // resolve is 1 515 ms cold / 0 ms cached (measured 2026-11-07), and
+          // the only warm it had was the row hover 350 ms before the click, so
+          // the click always paid the cold path. The backend resolves these on
+          // its warm pool and bounds them (4 URLs, 2 at a time).
+          if (!u || !/youtube\.com|youtu\.be|twitch\.tv\/[^/]+\/videos\//.test(u)
             || warmedUrlsRef.current.has(u) || warmingUrlsRef.current.has(u)
             || seenForBatch.has(u)) continue;
           warmingUrlsRef.current.add(u);

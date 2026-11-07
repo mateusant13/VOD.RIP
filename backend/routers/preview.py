@@ -198,13 +198,95 @@ def _preview_channel_language(session) -> str:
     return archive_db.video_channel_language(platform, video_id) or ""
 
 
+# ARCHIVE BADGES LIVE OUTSIDE THE RESPONSE PATH.
+#
+# Measured 2026-11-07 (vod arm returning `NO MEDIA` for 12 s on a box whose
+# archive ingest held the write lock): the create POST logged `session_created`
+# and then produced NO response for the whole 12 s window, and the client's
+# `await` on it never settled - so `setPreviewPlayback` never ran and
+# `<video src>` stayed empty. Between that log line and the socket there are two
+# stops: the executor hop and this builder, and the builder's only I/O was these
+# badge reads (transcript_available is two queries, has_chat one,
+# video_channel_language one) - each able to park for the full
+# `busy_timeout=10s` on an archive write. `master_url`, the one field the player
+# cannot start without, sat behind them.
+#
+# The badges are decoration. They are now read from a 30 s TTL map that a
+# fire-and-forget warm fills (see `_preview_caps_warm`), so the response is pure
+# attribute reads and the first open after a resolve picks the flags up.
+_PREVIEW_CAPS_TTL_SEC = 30.0
+_PREVIEW_CAPS_MAX = 512
+_preview_caps: dict[tuple[str, str], tuple[float, bool, bool, str]] = {}
+_preview_caps_lock = threading.Lock()
+
+
+def _preview_caps_key(session) -> Optional[tuple[str, str]]:
+    platform = str(getattr(session, "platform", "") or "").strip().lower()
+    if platform not in archive_db.PLATFORMS:
+        return None
+    video_id = _preview_video_id(platform, getattr(session, "vod_url", "") or "")
+    if not video_id:
+        return None
+    return (platform, video_id)
+
+
+def _preview_badge_fields(session) -> tuple[bool, bool, str]:
+    """(has_transcript, has_chat, channel_language) WITHOUT touching the DB."""
+    key = _preview_caps_key(session)
+    if key is None:
+        return False, False, ""
+    with _preview_caps_lock:
+        hit = _preview_caps.get(key)
+    if hit is None or time.monotonic() - hit[0] >= _PREVIEW_CAPS_TTL_SEC:
+        return False, False, ""
+    return hit[1], hit[2], hit[3]
+
+
+def _preview_caps_warm(session) -> None:
+    """Fill the badge map off the response path. Never raises."""
+    key = _preview_caps_key(session)
+    if key is None:
+        return
+    try:
+        has_transcript, has_chat = _preview_archive_capabilities(session)
+        channel_language = _preview_channel_language(session)
+    except Exception:  # noqa: BLE001 - a badge must never fail a preview
+        return
+    with _preview_caps_lock:
+        if len(_preview_caps) > _PREVIEW_CAPS_MAX:
+            _preview_caps.clear()
+        _preview_caps[key] = (
+            time.monotonic(), has_transcript, has_chat, channel_language,
+        )
+
+
+# Threshold for the "the response body waited" warning. The whole builder is a
+# handful of attribute reads plus the archive DB lookups, and the measured cold
+# cost is 1-9 ms — anything in the hundreds of ms is a stall, not the work.
+_RESPONSE_BUILD_SLOW_MS = 200.0
+
+
 def _preview_session_response(session, resolve_ms: float = 0.0) -> PreviewSessionResponse:
     master = f"/api/preview/hls/{session.session_id}/master.m3u8"
     if session.kind == "progressive":
         playback = f"/api/preview/hls/{session.session_id}/stream.mp4"
     else:
         playback = master
-    has_transcript, has_chat = _preview_archive_capabilities(session)
+    # THE CLICK'S BODY MUST NEVER WAIT ON THE ARCHIVE DB.
+    #
+    # Measured 2026-11-07 (vod arm, `NO MEDIA` for 12 s with the session
+    # created and its playlist prewarmed): the POST answered `session_created`
+    # on the server and the client never received it. Between that log line and
+    # the response there are only two stops — this executor hop and THIS
+    # function — and this function's only I/O is the archive lookups below
+    # (transcript_available is two queries, has_chat one, video_channel_language
+    # one), on a box where an archive ingest burst holds the DB write lock and
+    # `busy_timeout` is 10 s (archive_db.py: `_ensure_schema_ready` documents
+    # /master.m3u8 requests answering in EXACTLY 10004 ms for that reason).
+    # The three reads are badge data; `master_url` — the one field the player
+    # cannot start without — came AFTER them. Timing them makes the next stall
+    # name its own section instead of looking like a dead server.
+    has_transcript, has_chat, channel_language = _preview_badge_fields(session)
     return PreviewSessionResponse(
         session_id=session.session_id,
         master_url=master,
@@ -232,7 +314,7 @@ def _preview_session_response(session, resolve_ms: float = 0.0) -> PreviewSessio
         archive_duration=float(getattr(session, "archive_duration", 0) or 0),
         has_transcript=has_transcript,
         has_chat=has_chat,
-        channel_language=_preview_channel_language(session),
+        channel_language=channel_language,
         resolve_ms=resolve_ms,
         resolving=bool(getattr(session, "resolving", False)),
         resolve_error=str(getattr(session, "resolve_error", "") or ""),
@@ -543,9 +625,31 @@ async def preview_warm_vod(req: PreviewVodWarmRequest):
     return {"warmed": True, "queued": True}
 
 
+# TWITCH VOD BATCH WARM.
+#
+# Measured 2026-11-07: the `vod` arm of scripts/verify-live-preview-3s.mjs read
+# 3 288 ms to playing, and the VODRIP_DEBUG_VOD trace put 985 ms of it inside
+# the click's own POST /api/preview/session. That wait is `get_vod_playback_sync`
+# — measured directly on this box at 1 515 ms cold and 0 ms on the cached path —
+# and the only warm that existed started on the VOD row's HOVER, 350 ms before
+# the click, so the click always joined a resolve it had just started.
+#
+# Twitch VOD playback URLs are immutable for the life of the VOD, so resolving
+# them when the grid loads is pure gain: the click lands on the 120 s cache hit
+# instead of on the network. Bounded on purpose (4 URLs, 2 at a time) — this is
+# a warm, not a wave: it must never become the extract storm the YouTube batch
+# above was capped to avoid.
+_TWITCH_BATCH_WARM_MAX = 4
+
+
+def _is_twitch_vod_url(url: str) -> bool:
+    low = (url or "").lower()
+    return "twitch.tv/" in low and "/videos/" in low
+
+
 @router.post("/api/preview/warm/batch")
 async def preview_warm_batch(req: PreviewBatchWarmRequest):
-    """Fire-and-forget: warm all YouTube URLs in the batch."""
+    """Fire-and-forget: warm every URL in the batch (YouTube extracts, Twitch VOD playback)."""
     urls = [u.strip() for u in (req.urls or []) if u.strip()]
     if not urls:
         return {"warmed": 0}
@@ -558,6 +662,35 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
     if not urls:
         return {"warmed": 0, "coalesced": _dropped}
     logger.info("Batch warm received %d URLs", len(urls))
+    twitch_urls = [u for u in urls if _is_twitch_vod_url(u)][:_TWITCH_BATCH_WARM_MAX]
+    urls = [u for u in urls if not _is_twitch_vod_url(u)]
+    if twitch_urls:
+        from deps import WARM_EXECUTOR
+        from services.twitch_gql_service import get_vod_playback_sync
+
+        twitch_sem = asyncio.Semaphore(2)
+
+        async def _warm_twitch(url: str) -> None:
+            async with twitch_sem:
+                try:
+                    loop = asyncio.get_running_loop()
+                    await loop.run_in_executor(
+                        WARM_EXECUTOR,
+                        lambda u=url: get_vod_playback_sync(u, origin="batch-warm"),
+                    )
+                except Exception:
+                    logger.info("twitch batch warm failed %s", url[:80])
+
+        # NOT awaited: the resolve costs ~1.5 s and the caller is a background
+        # batch, not a person. It lands in the playback cache the click reads.
+        for u in twitch_urls:
+            asyncio.create_task(_warm_twitch(u))
+        logger.info(
+            "Twitch VOD batch warm queued: %d URL(s), %d YouTube",
+            len(twitch_urls), len(urls),
+        )
+    if not urls:
+        return {"warmed": len(twitch_urls), "twitch": len(twitch_urls)}
     from deps import INFO_EXECUTOR
     from services.preview_service import kickoff_youtube_batch_warm
 
@@ -825,6 +958,15 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         resolve_ms = (_time.monotonic() - t0) * 1000.0
         from services.preview_timing import log_server_session_created
         log_server_session_created(session, resolve_ms=resolve_ms)
+        # The badge fields this session's response will read, filled AFTER the
+        # player has its `master_url` — the same fire-and-forget shape as the
+        # transcribe bump below, and on the same dedicated pool so an archive
+        # burst can only ever cost the badges their first paint, never the body.
+        _caps_fut = asyncio.get_running_loop().run_in_executor(
+            _BUMP_POOL, lambda: _preview_caps_warm(session)
+        )
+        _BUMP_PENDING.add(_caps_fut)
+        _caps_fut.add_done_callback(_BUMP_PENDING.discard)
 
         # Gap 1: the priority-transcribe bump is a pure side effect — it used
         # to run *inside* the response path and blocked 43s on the archive DB
@@ -867,9 +1009,39 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         _BUMP_PENDING.add(_bump_fut)
         _bump_fut.add_done_callback(_BUMP_PENDING.discard)
 
+        # THE RESPONSE ITSELF MUST ALSO NAME ITS OWN QUEUE WAIT.
+        #
+        # `session_created` is logged before this hop, and on 2026-11-07 the vod
+        # arm measured a POST that logged it and then never answered inside the
+        # harness' 12 s window (no uvicorn access line at all, no client mark
+        # after `player_box`, `video.src` empty). The remaining budget between
+        # that log line and the socket is this executor hop plus the builder, so
+        # both are timed: `queue_ms` is a starved INFO_EXECUTOR, `build_ms` is
+        # the builder above (its archive lookups warn on their own).
+        _t_sched = _time.monotonic()
+        _build_started = [0.0]
+        _build_done = [0.0]
+
+        def _build() -> PreviewSessionResponse:
+            _build_started[0] = _time.monotonic()
+            try:
+                return _preview_session_response(session, resolve_ms)
+            finally:
+                _build_done[0] = _time.monotonic()
+
         response = await asyncio.get_running_loop().run_in_executor(
-            INFO_EXECUTOR, lambda: _preview_session_response(session, resolve_ms),
+            INFO_EXECUTOR, _build,
         )
+        _queue_ms = max(0.0, (_build_started[0] - _t_sched) * 1000.0)
+        _build_ms = max(0.0, (_build_done[0] - _build_started[0]) * 1000.0)
+        if _queue_ms + _build_ms >= _RESPONSE_BUILD_SLOW_MS:
+            logger.warning(
+                "preview response delayed queue_ms=%.0f build_ms=%.0f sid=%s url=%s",
+                _queue_ms,
+                _build_ms,
+                session.session_id,
+                preview_url[:80],
+            )
         return response
     except HTTPException:
         # Already-shaped responses (e.g. the 504 create hard-timeout) must not

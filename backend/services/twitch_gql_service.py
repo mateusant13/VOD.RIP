@@ -626,8 +626,18 @@ def _resolve_cloudfront_variants(vod_id: str, video_data: dict) -> List[Dict[str
 # be served a URL it already found dead — `preview.hls._twitch_refresh_and_remap`,
 # which compares the refreshed URL against the expired one.
 _VOD_PLAYBACK_CACHE: Dict[str, Tuple[float, Tuple[str, dict, List[Dict[str, Any]]]]] = {}
-_VOD_PLAYBACK_CACHE_TTL_SEC = 120.0
-_VOD_PLAYBACK_CACHE_MAX = 32
+# 15 minutes, not the 120 s this started at. The cached value is a signed Usher
+# URL that "stays valid for hours" (see above), so 120 s was cleanliness only —
+# and it cost a real click: measured 2026-11-07 (falsifier run, vod arm 3 075 ms
+# against a 3 000 ms budget) the click's session POST answered at +1 007 ms and
+# the resolve then still took until +2 482 ms before the master was even
+# requested, because the row's hover warm had been COALESCED away and the cache
+# entry had aged out. A VOD's playback path does not change under it; 15 min is
+# still short enough that a removed VOD is re-resolved instead of being served
+# from a stale entry, and `force_refresh=True` remains the path for the one
+# caller that must not reuse a url it found dead.
+_VOD_PLAYBACK_CACHE_TTL_SEC = 900.0
+_VOD_PLAYBACK_CACHE_MAX = 64
 _VOD_PLAYBACK_CACHE_LOCK = threading.Lock()
 
 
@@ -644,6 +654,21 @@ def _vod_cache_get(vid: str) -> Optional[Tuple[str, dict, List[Dict[str, Any]]]]
     master_url, headers, variants = value
     # Copies: callers adjust headers/allowed_hosts and must not mutate the entry.
     return master_url, dict(headers or {}), [dict(v) for v in (variants or [])]
+
+
+def vod_playback_is_cached(url_or_id: str) -> bool:
+    """True when this VOD's playback resolve is already in the process cache.
+
+    The batch warm fills that cache seconds before a click (routers/preview.py),
+    and a session created from it resolves in ~140 ms instead of a cold 700-1500
+    ms. Asked for ONE reason: `create_session_pending` sizes its inline wait from
+    it, so a click whose expensive work is already done answers with a COMPLETE
+    body in one round trip instead of `resolving: true` + a poll.
+    """
+    try:
+        return _vod_cache_get(_extract_video_id(url_or_id)) is not None
+    except Exception:  # noqa: BLE001 - a probe must never break a create
+        return False
 
 
 def _vod_cache_put(

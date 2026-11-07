@@ -6354,6 +6354,11 @@ peek_session = _manager.peek_session
 # and the client's existing poll path (App.tsx `res.resolving === true`) carries
 # the resolve, with the status endpoint reporting `resolve_error` for failures.
 _PREVIEW_PENDING_INLINE_WAIT_SEC = 0.08
+# The same wait when the VOD's playback resolve is ALREADY cached: the session's
+# remaining work measured 140 ms on this box, so 0.5 s covers it with room for a
+# loaded CPU while still being far below the 3 s budget. Only the cached case
+# pays it — an uncached click keeps the 80 ms ceiling above.
+_PREVIEW_PENDING_INLINE_WARM_WAIT_SEC = 0.5
 # FIRST-OUTPUT CEILING for a pending resolve, not a wall clock on the work.
 # The owner's sentence is "e para de fazer timeout. e fail fast ou sucesso": a
 # preview that produces NO event at all must produce an honest failure with a
@@ -6620,6 +6625,33 @@ def _resolve_pending_session(
         return
 
 
+def _inline_wait_for(url: str, default_sec: float) -> float:
+    """How long a create may hold the response for a resolve already under way.
+
+    A CLICK WHOSE EXPENSIVE RESOLVE IS ALREADY DONE answers in one round trip.
+    Measured 2026-11-07: with the VOD's playback in the process cache the session
+    resolves in 141-172 ms (in-process, `create_session_pending` returning
+    ``resolving=False``), while the default 80 ms inline wait still answered
+    ``resolving: true`` and sent the client into its poll path for a body that
+    was 60 ms away. Only the CACHED case waits: an uncached click keeps the
+    80 ms ceiling that constant was tuned to, so nothing is added to the path a
+    cold resolve (700-1500 ms) is on anyway.
+    """
+    if default_sec != _PREVIEW_PENDING_INLINE_WAIT_SEC:
+        return default_sec  # an explicit caller value always wins
+    if "twitch.tv" not in (url or "").lower():
+        return default_sec
+    try:
+        from services.twitch_gql_service import vod_playback_is_cached
+    except Exception:  # noqa: BLE001 - sizing must never break a create
+        return default_sec
+    return (
+        _PREVIEW_PENDING_INLINE_WARM_WAIT_SEC
+        if vod_playback_is_cached(url)
+        else default_sec
+    )
+
+
 def create_session_pending(
     url: str,
     crop_start: float = 0.0,
@@ -6638,6 +6670,7 @@ def create_session_pending(
     changes for it.
     """
     prefer_height = prefer_height or 360
+    inline_wait_sec = _inline_wait_for(url, inline_wait_sec)
     shell = _pending_session_shell(url, crop_start, crop_end, prefer_height)
     done = threading.Event()
 

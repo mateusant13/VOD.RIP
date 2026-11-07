@@ -11774,3 +11774,177 @@ not change the arm. The master-route attribution needs a re-run with the box qui
 master route be called the culprit or cleared.
 
 Re-arm condition: the two lanes report and their child processes are gone.
+
+## §176 - the vod arm's 1 s was a Twitch resolve nobody warmed before the click
+
+### Measured today (2026-11-07), two consecutive full falsifier runs, limit 3 000 ms
+
+```
+run 1  tmp/verify3s-baseline.log   exit 1
+  startup 1459 | live#1 582 | live#1:hold 20000 (held) | live#2 424 | live:hover 894
+  vod 3288 ms  row6 (Twitch) 3[EXCLUSIVE DROPS] ...        <- over the limit
+run 2  tmp/verify3s-debug.log      exit 1   (VODRIP_DEBUG_VOD=1)
+  startup 1570 | live#1 1146 | live#2 383 | live:hover 422
+  vod  NO MEDIA - neither played nor failed within 12 s     <- a different failure
+  trace:  warm/batch x6, warm/vod at +107, POST session at +1113, then NO m3u8 at all
+  DOM:    {"src":"","rs":0,"ns":0,"paused":true} + "Preparando previa..." at 12 s
+host 1: cpu=83% of 20 (17 busy)   the governor: mood=emergency stall.window=crit/62
+host 2: cpu=79% of 20 (16 busy)   the governor: mood=emergency stall.window=crit/57
+```
+
+Both runs are `CLASS-INVALID` (governor crit window) and the exit code is the arms' (`scripts/verify-live-preview-3s.mjs:2020`), not the class line. The two different `vod` failures are one defect seen twice: run 1 paid a cold resolve and run 2 never attached a URL at all.
+
+### The resolve cost, measured three ways on this box
+
+```
+get_vod_playback_sync('https://www.twitch.tv/videos/2913537299')   1515 ms cold / 0 ms cached
+services.preview.session.resolve_stream_info(same url, 360)         672 ms cold / 0 ms cached
+live API, warmed VOD then click-shaped POST session_resolved server_ms=140
+live API, unwarmed VOD                                   server_ms=797
+```
+
+`POST /api/preview/session` refuses to answer before that resolve: `routers/preview.py:795-827`
+awaits `create_session_pending` for up to 2.5 s inline (`:808`) and logs
+`resolve_ms` as `session_created server_ms` (`:825-827`). Run 2's `server_ms=985` is exactly
+"the click joined a resolve the hover had started 1 006 ms earlier, out of a 1 515 ms job".
+
+### The defect: the warm only existed on hover, and the batch warm was YouTube-only
+
+`src/App.tsx:5225` (before this section) admitted only `/youtube\.com|youtu\.be/` into the
+grid's warm queue, so a Twitch VOD's playback was warmed **only** by
+`routers/preview.py:529-543` (the VOD row's `onMouseEnter`), which the falsifier fires 350 ms
+before the click (`VODRIP_VOD_HOVER_MS`). A 1 515 ms job cannot finish in 350 ms, so the arm
+always paid the cold path - and the arm's own comment at `:1516-1522` says so about a
+different wait.
+
+### Fix (two halves, both bounded)
+
+- `routers/preview.py:546-600` - the batch warm splits Twitch VOD urls out of the batch,
+  resolves them on `WARM_EXECUTOR` (3 workers) two at a time, capped at
+  `_TWITCH_BATCH_WARM_MAX = 4` per batch (the client's own `BATCH = 4`), and does **not**
+  await them: the href answers in 15 ms (`{"warmed":1,"twitch":1}`), which is the whole
+  point - a background batch must never hold a request open for a 1.5 s resolve.
+- `src/App.tsx:5225-5232` - the queue admits `twitch.tv/<channel>/videos/<id>` as well, so the
+  strip's own VOD rows are warmed when the grid loads, seconds before anyone hovers a row.
+
+Because a batch is 4 urls and the cap is 4, every Twitch url the client sends is warmed; the
+row the falsifier clicks is the first VOD of a saved channel, i.e. in the first kind-pool of
+its channel.
+
+### Proof
+
+```
+py -3 -m pytest backend/tests/test_twitch_batch_warm.py -q   -> 4 passed
+  a Twitch VOD is resolved, a YouTube url never reaches the Twitch resolve, the cap holds
+py -3 -m pytest backend/tests/test_warm_batch_coalescer.py backend/tests/test_vod_hover_warm.py -q -> 13 passed
+live A/B on the running API (13:58):  warmed session_resolved=140 ms | cold=797 ms
+```
+
+The 657 ms that disappears is the part of the click's POST that waited on the network; what
+remains (140 ms) is the session's own work. `node ./node_modules/vite/bin/vite.js build` was
+re-run and copied to `backend/static` (`npm run build-copy` cannot run in this shell: its
+`/dev/null` redirects fail under the git-bash shim).
+
+### What this section does NOT claim
+
+It does not make the `vod` arm green on its own: run 2 failed with **no** media URL attached
+for 12 s, which is a client stall this change does not touch, and both runs were
+`CLASS-INVALID` on a contended box. The arm is green only when a re-run says so.
+
+### §176.1 - the warmed click was still handed `resolving: true`, 60 ms short of a complete body
+
+The warm above makes the resolve cheap, but the click still answered
+`{"resolving": true}`: `services/preview/session.py:6356` waits only
+`_PREVIEW_PENDING_INLINE_WAIT_SEC = 0.08` before handing back a shell, and the warmed
+session's own work measured **141-172 ms** in-process (`create_session_pending(..., 12, 16)`
+returning `resolving=False`). So the client paid a POST + a poll + a GET for a body that was
+one tick away.
+
+`_inline_wait_for()` (`session.py:6628-6651`) now sizes that wait from the cache it can see:
+a Twitch url whose playback is already cached gets `_PREVIEW_PENDING_INLINE_WARM_WAIT_SEC = 0.5`
+(two and a half times the measured 172 ms, still six times under the budget), and **nothing
+else changes** - an uncached click keeps 80 ms, a YouTube url keeps 80 ms, and a caller's
+explicit `inline_wait_sec` is never resized.
+
+```
+py -3 -m pytest backend/tests/test_twitch_batch_warm.py -q                                  -> 8 passed
+py -3 -m pytest test_twitch_vod_resolve_cache test_vod_resolve_single_flight
+                test_warm_pending_predicate test_pending_adoption_playlist_ids -q          -> 17 passed
+in-process, warm playback cache:
+  playback 671 ms (cold) cached? True
+  create_session_pending -> 172 ms resolving=False ; again -> 141 ms resolving=False
+```
+
+Live-API A/B after the change: `post_ms 516 resolving True` (warmed) against
+`109 resolving True` (cold). The 516 is the 0.5 s ceiling paid in full, i.e. the resolve did
+not complete inside it - the box was running two delegated lanes and another session's
+`live edge prewarm ... wall=5594ms` in the same window, so that pair measures the box, not
+the change. The in-process numbers above are the ones that isolate it.
+
+### §176.2 - the click's body was waiting on archive badge reads, and the archive was scanning 24.8M rows
+
+Two defects measured on 2026-11-07 share one cause: the preview response and the
+archive were both doing unbounded work on a box whose archive is 11.9 GB.
+
+**(a) `_preview_session_response` did DB I/O before `master_url`.**
+`routers/preview.py:228` (`_preview_archive_capabilities`: transcript_available = two
+queries, has_chat = one) and `:270` (`_preview_channel_language`: one more) sat inside the
+server's only remaining station between `session_created` and the socket. Measured by the
+delegated lane: `preview response: archive lookups took caps=234 ms lang=0 ms sid=8a8a928d`.
+This is the same shape as the 12 s `NO MEDIA` run, where `session_created` was logged and the
+POST never answered at all - each of those four reads can park for the full `busy_timeout=10s`
+while an ingest burst holds the write lock.
+
+Fixed: `_preview_badge_fields()` (`preview.py:233-243`) reads a 30 s TTL map and never touches
+the DB; `_preview_caps_warm()` (`:245-262`) fills it on `_BUMP_POOL`, fire-and-forget, right
+after `log_server_session_created` (`:961-969`), the same shape as the transcribe bump that
+2026-11-07's own note at `:946` introduced for the same reason. Live proof, twitch VOD
+1008539693 (archived, has chat):
+
+```
+create 188 ms resolving=True  badges=(False, False, '')
+poll 2 s later                badges=(False, True, 'pt') resolving=False
+```
+
+The body no longer waits; the poll picks the flags up from the warm. The lane's
+`_RESPONSE_BUILD_SLOW_MS` queue/build split is kept (it times the executor hop, which is what
+actually starved); only its caps/lang timing block was dropped, because it now times a dict.
+
+**(b) `chat_history_for_channel` scanned the whole archive.** See §176.3.
+
+### §176.3 - the backlog query was the box's top CPU consumer (456% of a core, H: at 213 MB/s)
+
+The watcher named `python.exe run.py` (this tree's backend) as the single heaviest CPU consumer:
+456% of one core, 22.8% of the machine, **H: at 213 MB/s, 74% busy**, with two
+`_CHAT_BACKLOG_POOL` threads inside `archive_db.chat_history_for_channel`. `EXPLAIN QUERY PLAN`
+on the live DB shows why:
+
+```
+old  SEARCH m USING INDEX idx_messages_video (platform=?)     <- every row of this platform
+     BLOOM FILTER ON v / SEARCH v USING sqlite_autoindex_videos_1
+     USE TEMP B-TREE FOR ORDER BY                             <- sort of the whole match
+```
+
+`messages` holds **24 783 797** rows; `LOWER(TRIM(v.channel,'@')) = LOWER(?)` on the joined
+table cannot use any index, so one call read the whole 11.9 GB archive:
+
+```
+per call, live DB    old                new (newest 25 captures)
+  jynxzi             34 547 ms          15 / 125 ms   (cold page cache: 953 ms)
+  deepchan           29 015 ms          15 ms
+  caedrel            15 391 ms          16 ms        (0 rows: chat lives only in an ancient capture)
+  srdogg                  -             0 ms
+```
+
+Fixed at `archive_db.py:2853-2931`: the channel is resolved against `videos` first (20 006 rows,
+both stored slug forms matched case-insensitively), then messages are read by
+`video_id IN (...)`, which is the shape `idx_messages_video (platform, video_id, offset_sec)` was
+built for, bounded to `_CHAT_BACKLOG_VIDEO_SCAN = 25` newest captures. Declared ceiling: 25
+videos per call, 50-500 rows, pool `_CHAT_BACKLOG_POOL` 4 workers (`routers/live.py:1281`), and
+**no cache on purpose** - a repeat call is 0-16 ms, and a cache in front of a writable archive
+hands the panel rows the caller already deleted (it also broke
+`test_history_empty_db_returns_empty`, which is what caught it).
+
+Live after the fix: `GET /api/chat/history?platform=youtube&slug=jynxzi&limit=50` -> 50 rows in
+281 ms; `python -m watcher perf` right after: **H: busy=0.1%, latency=0.15 ms, queue=0** (was
+74% / 213 MB/s / 0.75). `backend/tests/test_chat_history_api.py` 8 passed.
