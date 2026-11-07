@@ -33,6 +33,11 @@ param(
 
 $ErrorActionPreference = "Continue"
 
+# Native programs (npm.cmd, and the node/git calls above them) go through the one
+# hidden launcher: a console program started from a host with no console
+# allocates a visible one. See scripts/lib/HiddenProcess.ps1.
+. (Join-Path $PSScriptRoot "lib\HiddenProcess.ps1")
+
 $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Resolve-Path (Join-Path $ScriptRoot "..")
 $ExternalDir = Join-Path $ProjectRoot $OutputDir
@@ -94,10 +99,9 @@ if (-not (Test-Path -LiteralPath $TarFile)) {
 # directory name dynamically — the GitHub tarball uses
 # ``bgutil-ytdlp-pot-provider-<tag-without-v>/``.
 Write-Host "[bgutil] extracting source"
-try {
-    tar -xzf $TarFile -C $ExternalDir
-} catch {
-    Write-Host "[bgutil] extraction failed: $($_.Exception.Message)"
+$untar = Invoke-HiddenNative -FilePath 'tar' -Arguments @('-xzf', $TarFile, '-C', $ExternalDir)
+if ($untar.Exit -ne 0) {
+    Write-Host "[bgutil] extraction failed (tar rc=$($untar.Exit)): $($untar.Err.Trim())"
     Remove-Item -LiteralPath $TarFile -ErrorAction SilentlyContinue
     exit 0
 }
@@ -127,15 +131,22 @@ Write-Host "[bgutil] npm ci (this can take a couple of minutes the first time)"
 $npmCi = Push-Location
 try {
     Set-Location -LiteralPath $ServerSrc
-    npm ci --no-audit --no-fund 2>&1 | Write-Host
-    if ($LASTEXITCODE -ne 0) {
+    # npm is a .cmd shim, so it must run through cmd.exe - Invoke-HiddenBatch
+    # starts that cmd with CreateNoWindow, which is what keeps it from painting a
+    # console window over the desktop.
+    $ci = Invoke-HiddenBatch -CommandLine 'npm.cmd ci --no-audit --no-fund' -WorkingDirectory $ServerSrc
+    if ($ci.Out) { Write-Host $ci.Out.TrimEnd() }
+    if ($ci.Err) { Write-Host $ci.Err.TrimEnd() }
+    if ($ci.Exit -ne 0) {
         Write-Host "[bgutil] npm ci failed; skipping"
         Pop-Location
         exit 0
     }
     Write-Host "[bgutil] npm run build"
-    npm run build 2>&1 | Write-Host
-    if ($LASTEXITCODE -ne 0) {
+    $build = Invoke-HiddenBatch -CommandLine 'npm.cmd run build' -WorkingDirectory $ServerSrc
+    if ($build.Out) { Write-Host $build.Out.TrimEnd() }
+    if ($build.Err) { Write-Host $build.Err.TrimEnd() }
+    if ($build.Exit -ne 0) {
         Write-Host "[bgutil] npm run build failed; skipping"
         Pop-Location
         exit 0

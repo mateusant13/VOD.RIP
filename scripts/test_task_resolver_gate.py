@@ -38,6 +38,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
+sys.path.insert(0, str(HERE / "lib"))
+# The gate is a console program: it goes through the one hidden launcher so a
+# run from an agent shell paints no window.
+from hidden_exec import run as hidden_run  # noqa: E402
 GATE = HERE / "task-resolver-gate.py"
 
 VALID_RECEIPT = """# Receipt - fixture lane
@@ -86,7 +90,7 @@ def _sha(path: Path) -> str:
 
 
 def _run(gate: Path, args: list[str], cwd: Path | None = None) -> tuple[int, str]:
-    proc = subprocess.run(
+    proc = hidden_run(
         [sys.executable, str(gate), *args],
         cwd=str(cwd) if cwd else None,
         capture_output=True,

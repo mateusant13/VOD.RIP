@@ -28,6 +28,11 @@ param(
 $ErrorActionPreference = 'Continue'
 
 $root = Split-Path -Parent $PSScriptRoot
+
+# Native programs (schtasks.exe, twice) go through the one hidden launcher: from
+# an agent shell - which has no console - a console program started directly gets
+# a console WINDOW that paints on the owner's desktop. See scripts/lib/HiddenProcess.ps1.
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
 $queueDir = Join-Path $root 'state\elevation\queue'
 $resultDir = Join-Path $root 'state\elevation\results'
 $taskName = 'VodripAgentKill'
@@ -50,8 +55,8 @@ try {
 }
 
 # --- elevated path ----------------------------------------------------------
-& schtasks.exe /Query /TN $taskName /FO LIST 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) {
+$taskQuery = Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @('/Query', '/TN', $taskName, '/FO', 'LIST')
+if ($taskQuery.Exit -ne 0) {
     Write-Host "agent-kill: '$taskName' is not installed - run scripts/install-agent-elevation.ps1 once"
     exit 3
 }
@@ -68,8 +73,8 @@ $request = @{
 $reqPath = Join-Path $queueDir "$nonce.json"
 $request | ConvertTo-Json -Depth 4 | Set-Content -Path $reqPath -Encoding UTF8
 
-& schtasks.exe /Run /TN $taskName 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) {
+$taskRun = Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @('/Run', '/TN', $taskName)
+if ($taskRun.Exit -ne 0) {
     Remove-Item $reqPath -Force -ErrorAction SilentlyContinue
     Write-Host "agent-kill: could not start '$taskName'"
     exit 1

@@ -17,7 +17,7 @@
  * Read-only. It opens no browser, writes no DB, and starts nothing.
  */
 import { readFileSync, statSync, existsSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { hiddenExecFileSync } from "./lib/hidden-exec.mjs";
 
 const asJson = process.argv.includes("--json");
 const API = process.env.VODRIP_API || "http://127.0.0.1:7897";
@@ -116,8 +116,8 @@ for (const f of ["tmp/click-settled.json", "tmp/cold-live-warm-transform.json"])
 
 // --- 6. the tree the numbers describe -------------------------------------
 try {
-  const head = execFileSync("git", ["-C", HERE, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
-  const dirty = execFileSync("git", ["-C", HERE, "status", "--porcelain=v1"], { encoding: "utf8" }).split("\n").filter(Boolean).length;
+  const head = hiddenExecFileSync("git", ["-C", HERE, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
+  const dirty = hiddenExecFileSync("git", ["-C", HERE, "status", "--porcelain=v1"], { encoding: "utf8" }).split("\n").filter(Boolean).length;
   fact("tree.head", head, "git rev-parse --short HEAD", `${dirty} path(s) modified`);
 } catch (e) {
   fact("tree.head", null, "git rev-parse", String(e.message || e).slice(0, 60));

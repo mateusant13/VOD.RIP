@@ -18,9 +18,10 @@
   THE RULES THIS ENFORCES, each one bought with a real false green in this repo:
 
   * Never pipe a native command when you need its exit code. Every native call
-    here is redirected to a file and the code is read from $LASTEXITCODE. A
-    `cmd | Select-Object -First N` masks the code and has already produced two
-    false "green" results in this project.
+    here goes through Invoke-HiddenNative (scripts/lib/HiddenProcess.ps1), which
+    returns the child's real exit code AND creates no window; its output is
+    written to the same log file it always was. A `cmd | Select-Object -First N`
+    masks the code and has already produced two false "green" results here.
 
   * node_modules can exist and be EMPTY. It is counted before tsc/vitest are
     trusted. A previous agent reported "884 FE tests passed" against an empty
@@ -104,6 +105,11 @@ $ErrorActionPreference = 'Stop'
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
+# Every native program this gate runs (python.exe, twice) goes through the one
+# hidden launcher - a console program started from a host with no console
+# allocates a VISIBLE one, which is the owner's "console windows keep painting".
+. (Join-Path $here 'lib\HiddenProcess.ps1')
+
 # Resolve the two caller-supplied paths to ABSOLUTE paths before anything reads
 # them. A relative -Verdict used to depend on the caller's CWD, so the gate could
 # write its verdict - and read node_modules - somewhere the caller never meant.
@@ -179,8 +185,12 @@ if ($SkipRecords) {
     $recordsNotMeasured = $true
   } else {
     $recordsLog = Join-Path (Split-Path -Parent $verdictFile) 'task-resolver-gate.out'
-    & $python $recordsGate --repo $repoRoot 1> $recordsLog 2>&1
-    $recordsExit = $LASTEXITCODE
+    # Native programs run through the one hidden launcher: `python.exe` is a
+    # console program, and from a host without a console (agent shell, scheduled
+    # task) it would allocate a visible one on the owner's desktop.
+    $recordsRun = Invoke-HiddenNative -FilePath $python -Arguments @($recordsGate, '--repo', $repoRoot)
+    Set-Content -LiteralPath $recordsLog -Value (@($recordsRun.Out, $recordsRun.Err) -join "`n") -Encoding UTF8
+    $recordsExit = $recordsRun.Exit
     Get-Content $recordsLog
     if ($recordsExit -eq 0) {
       Write-Output 'STEP 0 task-record gate: PASS'
@@ -195,7 +205,7 @@ if ($SkipRecords) {
 }
 
 # --------------------------------------------------------------------------
-# RUN the gate. Redirect to a file, read $LASTEXITCODE. Never pipe.
+# RUN the gate. Output to a file, exit code from the helper. Never pipe.
 # --------------------------------------------------------------------------
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $verdictFile) | Out-Null
 $stdoutLog = Join-Path (Split-Path -Parent $verdictFile) 'verify-gate.out'
@@ -216,9 +226,10 @@ if ($SkipProbe) { $gateArgs += '--skip-probe' }
 # --skip-laws: the law suite becomes not_measured. Never pass a skipped law.
 if ($SkipLaws)  { $gateArgs += '--skip-laws' }
 
-& $python @gateArgs 1> $stdoutLog 2> $stderrLog
-$gateExit = $LASTEXITCODE
-
+$gateRun = Invoke-HiddenNative -FilePath $python -Arguments $gateArgs
+Set-Content -LiteralPath $stdoutLog -Value $gateRun.Out -Encoding UTF8
+Set-Content -LiteralPath $stderrLog -Value $gateRun.Err -Encoding UTF8
+$gateExit = $gateRun.Exit
 Get-Content $stdoutLog
 $errText = Get-Content $stderrLog -Raw -ErrorAction SilentlyContinue
 if ($errText -and $errText.Trim().Length -gt 0) {

@@ -82,6 +82,11 @@ param(
   [int]$Merges = 5
 )
 
+# Every native program here (git, ~20 times per run) goes through the one hidden
+# launcher: a console program started from a host with no console allocates a
+# visible one, which is the owner's "console windows keep painting".
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
+
 # Read-only by policy. A single unreadable worktree must not abort the report.
 $ErrorActionPreference = 'Continue'
 # Do not let git refresh the index just because we looked at it.
@@ -100,11 +105,10 @@ function Invoke-GitLines {
     [Parameter(Mandatory = $true)][string]$GitDir,
     [Parameter(Mandatory = $true)][string[]]$GitArgs
   )
-  $out = & git -C $GitDir @GitArgs 2> $null
-  $code = $LASTEXITCODE
+  $r = Invoke-HiddenNative -FilePath 'git' -Arguments (@('-C', $GitDir) + $GitArgs)
   $lines = @()
-  foreach ($l in @($out)) { if ($null -ne $l -and "$l" -ne '') { $lines += "$l" } }
-  return [pscustomobject]@{ Exit = $code; Lines = $lines }
+  foreach ($l in @($r.Out -split "`r?`n")) { if ($null -ne $l -and "$l" -ne '') { $lines += "$l" } }
+  return [pscustomobject]@{ Exit = $r.Exit; Lines = $lines }
 }
 
 function Format-MB {
@@ -681,7 +685,8 @@ function Invoke-WorkspaceStatusCore {
 
   # --- resolve the checkout -------------------------------------------------
   if (-not $Repo) {
-    $Repo = (git rev-parse --show-toplevel 2> $null | Select-Object -First 1)
+    $topRun = Invoke-HiddenNative -FilePath 'git' -Arguments @('rev-parse', '--show-toplevel')
+    $Repo = @($topRun.Out -split "`r?`n" | Where-Object { $_ -ne '' }) | Select-Object -First 1
     if ($Repo) { $Repo = "$Repo".Trim() }
   }
   if (-not $Repo -or -not (Test-Path -LiteralPath $Repo)) {
@@ -822,13 +827,15 @@ function Invoke-WorkspaceStatusCore {
       $merged = $null
       if ($j.is_main) { $merged = $true }
       elseif ($exists) {
-        $null = & git -C $uRepo merge-base --is-ancestor $j.head main 2> $null
-        $merged = ($LASTEXITCODE -eq 0)
+        $mb = Invoke-HiddenNative -FilePath 'git' -Arguments @('-C', $uRepo, 'merge-base', '--is-ancestor', $j.head, 'main')
+        $merged = ($mb.Exit -eq 0)
       }
       $dcount = $null
       if ($exists) {
-        $s = & git -C $p status --porcelain 2> $null
-        if ($LASTEXITCODE -eq 0) { $dcount = @($s | Where-Object { $null -ne $_ -and "$_" -ne '' }).Count }
+        $st = Invoke-HiddenNative -FilePath 'git' -Arguments @('-C', $p, 'status', '--porcelain')
+        if ($st.Exit -eq 0) {
+          $dcount = @($st.Out -split "`r?`n" | Where-Object { $null -ne $_ -and "$_" -ne '' }).Count
+        }
       }
       $junc = $false
       if ($exists) {

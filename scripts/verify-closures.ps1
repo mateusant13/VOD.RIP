@@ -37,6 +37,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Every native program below (git, node) goes through the one hidden launcher: a
+# console program started from a host with no console allocates a visible one.
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
 $gate = 'I:\!manager\tools\closure-gate.mjs'
 
 if (-not (Test-Path $gate)) {
@@ -50,9 +53,11 @@ if (-not (Test-Path $doc)) {
 }
 
 # --- the tree the verdict will describe -------------------------------------
-$head = (& git -C $Dir rev-parse --short HEAD 2>$null)
-if (-not $head) { $head = 'no-git' }
-$status = @(& git -C $Dir status --porcelain=v1 2>$null)
+$headRun = Invoke-HiddenNative -FilePath 'git' -Arguments @('-C', $Dir, 'rev-parse', '--short', 'HEAD')
+$head = $headRun.Out.Trim()
+if ($headRun.Exit -ne 0 -or -not $head) { $head = 'no-git' }
+$statusRun = Invoke-HiddenNative -FilePath 'git' -Arguments @('-C', $Dir, 'status', '--porcelain=v1')
+$status = @($statusRun.Out -split "`r?`n" | Where-Object { $_ -ne '' })
 $dirtyCount = ($status | Where-Object { $_ }).Count
 $sha = [System.Security.Cryptography.SHA256]::Create()
 $fpBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($status -join "`n")))
@@ -65,8 +70,9 @@ $hadCache = Test-Path $cache
 if ($hadCache) { Remove-Item $cache -Force -ErrorAction SilentlyContinue }
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-$output = @(& node $gate --dir $Dir --max-seconds $MaxSeconds 2>&1)
-$rc = $LASTEXITCODE
+$gateRun = Invoke-HiddenNative -FilePath 'node' -Arguments @($gate, '--dir', $Dir, '--max-seconds', "$MaxSeconds")
+$output = @((@($gateRun.Out, $gateRun.Err) -join "`n") -split "`r?`n" | Where-Object { $_ -ne '' })
+$rc = $gateRun.Exit
 $sw.Stop()
 
 $claimsOk = @($output | Where-Object { $_ -match '^RE-RAN OK:' }).Count

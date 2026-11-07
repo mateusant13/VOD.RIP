@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 /** Start FastAPI (7897) + Vite dev server (5173) together. */
-import { execSync, spawn, spawnSync } from "node:child_process";
+// Every child process in this supervisor is launched through the one hidden
+// launcher (scripts/lib/hidden-exec.mjs): Node's windowsHide default is FALSE,
+// and a console program started that way gets a console — i.e. a window on the
+// owner's desktop. Keeping the flag at the call sites let it drift (the two
+// execSync probes in this repo had no flag at all).
+import { hiddenSpawn as spawn, hiddenSpawnSync as spawnSync } from "./lib/hidden-exec.mjs";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";

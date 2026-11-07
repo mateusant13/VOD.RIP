@@ -30,7 +30,7 @@
  *   1  at least one `git worktree remove` failed
  *   2  usage error
  */
-import { spawnSync } from "node:child_process";
+import { hiddenSpawnSync as spawnSync } from "./lib/hidden-exec.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";

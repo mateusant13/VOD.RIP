@@ -17,9 +17,14 @@ HERE = Path(__file__).resolve().parent
 GATE_DIR = HERE.parent
 REPO_ROOT = GATE_DIR.parents[1]
 sys.path.insert(0, str(GATE_DIR))
+sys.path.insert(0, str(GATE_DIR / "lib"))
 
 import probe_core as core  # noqa: E402
 import verify_gate as gate  # noqa: E402
+# Test children are console programs too: they go through the one hidden
+# launcher so a pytest run from an agent shell paints no window.
+from hidden_exec import popen as hidden_popen  # noqa: E402
+from hidden_exec import run as hidden_run  # noqa: E402
 
 
 # ==========================================================================
@@ -64,7 +69,7 @@ class TestOnePytestAtATime:
     def test_the_guard_sees_a_real_process_that_mentions_pytest(self):
         """Control for the exclusion below: the query really reads live command
         lines, so an exclusion test cannot pass by seeing nothing at all."""
-        proc = subprocess.Popen(
+        proc = hidden_popen(
             [sys.executable, "-c", "import time; time.sleep(30)  # pytest"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -336,7 +341,7 @@ class TestReportingSurvivesAwkwardBytes:
 # ==========================================================================
 class TestGateEndToEnd:
     def _run(self, *extra, repo: Path):
-        return subprocess.run(
+        return hidden_run(
             [sys.executable, str(GATE_DIR / "verify_gate.py"),
              "--repo", str(repo), "--skip-probe", "--fast",
              "--verdict", str(repo / "tmp" / "verify-verdict.json"), *extra],
@@ -377,7 +382,7 @@ class TestGateEndToEnd:
 # ==========================================================================
 class TestGateBites:
     def test_selftest_arm_against_a_closed_port_is_not_measured(self, tmp_path):
-        proc = subprocess.run(
+        proc = hidden_run(
             [sys.executable, str(GATE_DIR / "probe.py"), "--selftest-arm",
              "--verdict", str(tmp_path / "v.json"),
              "--jsonl", str(tmp_path / "l.jsonl")],

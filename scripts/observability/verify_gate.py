@@ -55,8 +55,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "lib"))
 
 import probe_core as core  # noqa: E402
+# Every child process the gate runs (tsc, vitest, pytest, powershell) goes
+# through the one hidden launcher: a console program started from a host with no
+# console (agent service, scheduled task) shows a window on the desktop.
+from hidden_exec import popen as hidden_popen  # noqa: E402
+from hidden_exec import run as hidden_run  # noqa: E402
 
 # Overridable so the unit tests can send their fixture logs somewhere private
 # instead of mixing fake step logs (ghost.log, noisy.log) into the real gate's
@@ -133,8 +139,8 @@ class Check:
             with self.log.open("wb") as fh:
                 # Popen, not subprocess.run: the pid has to survive the call so
                 # the caller can tell its own child from a foreign pytest.
-                proc = subprocess.Popen(self.argv, cwd=str(self.cwd), stdout=fh,
-                                        stderr=subprocess.STDOUT, shell=False)
+                proc = hidden_popen(self.argv, cwd=str(self.cwd), stdout=fh,
+                                    stderr=subprocess.STDOUT, shell=False)
                 self.pid = proc.pid
                 try:
                     self.exit_code = proc.wait(timeout=timeout_s)
@@ -714,7 +720,7 @@ def live_pytest_processes(exclude_pids: set[int] | None = None) -> list[dict]:
             raise RuntimeError("neither powershell nor pwsh is on PATH; cannot run the pytest guard")
         ps_cmd[0] = pwsh
     try:
-        proc = subprocess.run(ps_cmd, capture_output=True, text=True, timeout=60)
+        proc = hidden_run(ps_cmd, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"pytest guard query failed: {type(exc).__name__}: {exc}")
     out: list[dict] = []

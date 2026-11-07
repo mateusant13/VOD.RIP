@@ -36,6 +36,12 @@ import time
 
 import psutil
 
+# Every child process goes through the one hidden launcher: a console program
+# started from a host with no console (agent service, scheduled task) gets a
+# visible console window. See scripts/lib/hidden_exec.py.
+sys.path.insert(0, str(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "scripts", "lib")))
+from hidden_exec import hidden_kwargs  # noqa: E402
+
 
 def pick_cores(count: int) -> list[int]:
     """The `count` cores that were least busy over a short sample."""
@@ -132,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     started = time.time()
-    proc = psutil.Popen(cmd, env=env)
+    proc = psutil.Popen(cmd, **hidden_kwargs({"env": env}))
     apply_limits(proc, cores, idle=not args.no_idle_class)
 
     suspended = False

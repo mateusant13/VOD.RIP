@@ -83,8 +83,13 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import probe_core as core  # noqa: E402
+# Every child process here (`netstat`, the powershell identity queries) goes
+# through the one hidden launcher: a console program started from a host with no
+# console (agent service, scheduled task) shows a window on the desktop.
+from hidden_exec import run as hidden_run  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -113,10 +118,10 @@ def listening_pid(port: int, timeout_s: float = 20.0) -> int | None:
         # on a localised Windows emits accented bytes, and a decoder that
         # raises inside a reader thread kills the identity lookup that
         # restart detection depends on. Only ASCII digits are parsed out.
-        proc = subprocess.run(["netstat", "-ano", "-p", "TCP"],
-                              capture_output=True, text=True,
-                              encoding="utf-8", errors="replace",
-                              timeout=timeout_s)
+        proc = hidden_run(["netstat", "-ano", "-p", "TCP"],
+                          capture_output=True, text=True,
+                          encoding="utf-8", errors="replace",
+                          timeout=timeout_s)
     except (OSError, subprocess.SubprocessError):
         return None
     pat = re.compile(r"^\s*TCP\s+\S+:%d\s+\S+\s+LISTENING\s+(\d+)\s*$" % port, re.IGNORECASE)

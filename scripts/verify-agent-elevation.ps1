@@ -41,6 +41,10 @@
 $ErrorActionPreference = 'Continue'
 
 $root = Split-Path -Parent $PSScriptRoot
+# Every native program below (schtasks.exe, a child powershell.exe, whoami inside
+# the sleeper) goes through the one hidden launcher: a console program started
+# from a host without a console allocates a visible one on the owner's desktop.
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
 $verifyDir = Join-Path $root 'state\elevation\verify'
 $queueDir = Join-Path $root 'state\elevation\queue'
 $resultDir = Join-Path $root 'state\elevation\results'
@@ -74,7 +78,10 @@ function Done() {
     if ($script:fail -gt 0) { exit 1 }
     exit 0
 }
-function Remove-Task([string]$name) { & schtasks.exe /Delete /TN $name /F 2>$null | Out-Null }
+function Remove-Task([string]$name) {
+    $r = Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @('/Delete', '/TN', $name, '/F')
+    return $r.Exit -eq 0
+}
 
 Write-Host '=== agent elevation: can an agent terminate a process it did not start? ==='
 New-Item -ItemType Directory -Force -Path $verifyDir, $queueDir, $resultDir | Out-Null
@@ -109,19 +116,24 @@ Remove-Item $targetMarker, $targetMeta -Force -ErrorAction SilentlyContinue
 Remove-Task $targetTask
 
 $action = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $(Get-ShortPath $sleeper)"
-& schtasks.exe /Create /TN $targetTask /TR $action /SC ONCE /ST 23:59 /RL HIGHEST /RU SYSTEM /F 2>&1 | Out-Null
-$created = ($LASTEXITCODE -eq 0)
+$create = Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @(
+    '/Create', '/TN', $targetTask, '/TR', $action, '/SC', 'ONCE', '/ST', '23:59', '/RL', 'HIGHEST', '/RU', 'SYSTEM', '/F'
+)
+$created = ($create.Exit -eq 0)
 if (-not $created) {
     # SYSTEM registration refused (unexpected for an admin token): fall back to this account at
     # highest, and let the measured integrity level speak for itself.
-    & schtasks.exe /Create /TN $targetTask /TR $action /SC ONCE /ST 23:59 /RL HIGHEST /IT /RU "$env:USERDOMAIN\$env:USERNAME" /F 2>&1 | Out-Null
-    $created = ($LASTEXITCODE -eq 0)
+    $create = Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @(
+        '/Create', '/TN', $targetTask, '/TR', $action, '/SC', 'ONCE', '/ST', '23:59', '/RL', 'HIGHEST',
+        '/IT', '/RU', "$env:USERDOMAIN\$env:USERNAME", '/F'
+    )
+    $created = ($create.Exit -eq 0)
 }
 if (-not $created) {
-    Fail "could not register the target task (schtasks rc=$LASTEXITCODE)"
+    Fail "could not register the target task (schtasks rc=$($create.Exit))"
     Done
 }
-& schtasks.exe /Run /TN $targetTask 2>&1 | Out-Null
+Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @('/Run', '/TN', $targetTask) | Out-Null
 
 $targetPid = 0
 $deadline = (Get-Date).AddSeconds(25)
@@ -159,9 +171,12 @@ if ($meta -and $meta.integrity -in @('High', 'System') -and $parentName -match '
 }
 
 # --- arm 3: the claim ----------------------------------------------------
-$killOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $killScript `
-    -Pid $targetPid -Reason 'verify-agent-elevation: SYSTEM target started by Task Scheduler' 2>&1 | Out-String
-$killRc = $LASTEXITCODE
+$killRun = Invoke-HiddenNative -FilePath 'powershell.exe' -Arguments @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $killScript,
+    '-Pid', "$targetPid", '-Reason', 'verify-agent-elevation: SYSTEM target started by Task Scheduler'
+)
+$killOut = (@($killRun.Out, $killRun.Err) -join "`n")
+$killRc = $killRun.Exit
 Start-Sleep -Milliseconds 600
 $stillAlive = [bool](Get-Process -Id $targetPid -ErrorAction SilentlyContinue)
 $via = if ($killOut -match 'elevated broker') { 'the elevated broker' }
@@ -181,7 +196,7 @@ $nonce = [guid]::NewGuid().ToString('n')
     nonce = $nonce; pid = 4; reason = 'verify-agent-elevation: must be refused'
     requested_by = 'verify-agent-elevation'; at = (Get-Date).ToUniversalTime().ToString('o')
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $queueDir "$nonce.json") -Encoding UTF8
-& schtasks.exe /Run /TN $taskName 2>&1 | Out-Null
+Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @('/Run', '/TN', $taskName) | Out-Null
 $resultPath = Join-Path $resultDir "$nonce.json"
 $deadline = (Get-Date).AddSeconds(30)
 while ((Get-Date) -lt $deadline -and -not (Test-Path $resultPath)) { Start-Sleep -Milliseconds 250 }

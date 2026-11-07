@@ -35,7 +35,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -43,6 +42,11 @@ from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
+# Every child process (`git`, the bash gate) goes through the one hidden launcher:
+# a console program started from a host with no console shows a window. See
+# scripts/lib/hidden_exec.py.
+sys.path.insert(0, str(REPO / "scripts" / "lib"))
+from hidden_exec import run as hidden_run  # noqa: E402
 LEDGER_DIR = REPO / ".bend-ledger"
 LEDGER = LEDGER_DIR / "runs.jsonl"
 GATE = REPO / "tools" / "bend_verify.sh"
@@ -61,7 +65,7 @@ def _sha256(path: Path) -> str:
 
 def _git(*args: str) -> str:
     try:
-        out = subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, timeout=20)
+        out = hidden_run(["git", *args], cwd=REPO, capture_output=True, text=True, timeout=20)
         return out.stdout.strip()
     except Exception:
         return ""
@@ -117,7 +121,7 @@ def classify(parsed: dict[str, Any], rc: int) -> str:
 
 def run_gate() -> tuple[int, str]:
     start = time.time()
-    proc = subprocess.run(
+    proc = hidden_run(
         ["bash", str(GATE)],
         cwd=REPO,
         capture_output=True,

@@ -19,8 +19,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$repo = (git rev-parse --show-toplevel).Trim()
-if (-not $repo) { throw 'not inside a git repository' }
+# Native programs go through the one hidden launcher (see the file's header):
+# `git` is a console program, and a console program started from a host with no
+# console allocates a visible one.
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
+
+$gitTop = Invoke-HiddenNative -FilePath 'git' -Arguments @('rev-parse', '--show-toplevel')
+$repo = $gitTop.Out.Trim()
+if ($gitTop.Exit -ne 0 -or -not $repo) { throw 'not inside a git repository' }
 
 # normalise lane into a safe name
 $safe = ($Lane -replace '[^A-Za-z0-9._-]', '-').ToLower()
@@ -30,8 +36,8 @@ $path = Join-Path $Root "wt-$safe"
 if (Test-Path $path) {
   Write-Output "EXISTS path=$path"
 } else {
-  git -C $repo worktree add -b $branch $path $Base
-  if ($LASTEXITCODE -ne 0) { throw "worktree add failed for lane $Lane" }
+  $add = Invoke-HiddenNative -FilePath 'git' -Arguments @('-C', $repo, 'worktree', 'add', '-b', $branch, $path, $Base)
+  if ($add.Exit -ne 0) { throw "worktree add failed for lane $Lane : $($add.Err.Trim())" }
   Write-Output "CREATED path=$path branch=$branch"
 }
 
@@ -40,7 +46,11 @@ $nm = Join-Path $path 'node_modules'
 if (-not (Test-Path $nm)) {
   $src = Join-Path $repo 'node_modules'
   if (Test-Path $src) {
-    cmd /c "mklink /J `"$nm`" `"$src`"" | Out-Null
+    # New-Item -ItemType Junction, not `cmd /c mklink /J`: cmd.exe is a console
+    # program, and a console program started from a host without a console gets a
+    # console WINDOW on the owner's desktop (agent shells and scheduled tasks have
+    # none). Same junction, no process at all.
+    New-Item -ItemType Junction -Path $nm -Target $src | Out-Null
     Write-Output "JUNCTION node_modules -> $src"
   }
 }

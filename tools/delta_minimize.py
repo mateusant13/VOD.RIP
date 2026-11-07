@@ -90,6 +90,13 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Every child process (the oracle, the CLI selftests) goes through the one hidden
+# launcher: a console program started from a host with no console shows a window
+# on the owner's desktop. See scripts/lib/hidden_exec.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "lib"))
+from hidden_exec import CREATE_NO_WINDOW as _CREATE_NO_WINDOW  # noqa: E402
+from hidden_exec import run as hidden_run  # noqa: E402
+
 PASS = "PASS"
 FAIL = "FAIL"
 UNKNOWN = "UNKNOWN"
@@ -305,6 +312,7 @@ class TreeGuardUnavailable(RuntimeError):
 
 # Spawn flags / Toolhelp constants, named so the barrier is readable.
 _SPAWN_SUSPENDED = 0x00000004          # CREATE_SUSPENDED
+
 _TH32CS_SNAPTHREAD = 0x00000004
 _THREAD_SUSPEND_RESUME = 0x0002
 
@@ -350,7 +358,11 @@ class _ProcessTreeGuard:
                 raise TreeGuardUnavailable("tree-guard-unavailable:job-object")
             self._job = job
             self.mode = "job-object"
-            return {"creationflags": _SPAWN_SUSPENDED}
+            # CREATE_SUSPENDED (so the job object owns it before it runs a
+            # single instruction) PLUS CREATE_NO_WINDOW: the oracle is a console
+            # program, and without the second flag it comes up with a visible
+            # console window on the owner's desktop.
+            return {"creationflags": _SPAWN_SUSPENDED | _CREATE_NO_WINDOW}
         # A dedicated process group is what the guard signals on POSIX.
         return {"start_new_session": True}
 
@@ -1461,7 +1473,7 @@ def _write(path: Path, text: str):
 
 def _cli(args, expect_rc=None):
     """Drive the real console entry point as a subprocess."""
-    proc = subprocess.run([sys.executable, str(Path(__file__).resolve())] + args,
+    proc = hidden_run([sys.executable, str(Path(__file__).resolve())] + args,
                           capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=120)
     if expect_rc is not None and proc.returncode != expect_rc:
@@ -1683,7 +1695,7 @@ def _selftest_root(root: Path) -> int:
             "sys.exit(dm.main(sys.argv[1:]))\n"
         ) % str(Path(__file__).resolve())
         inp2 = fixture("report-commit-2.txt", _NOISE[:3] + ["TOXIC", "TAINT"])
-        proc = subprocess.run(
+        proc = hidden_run(
             [sys.executable, "-c", boot, "--input", str(inp2), "--out-dir", str(out),
              "--cmd", cmd("toxic"), "--timeout", "20"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -1712,7 +1724,7 @@ def _selftest_root(root: Path) -> int:
 
     # 10. the entry point's own contract is documented
     def help_contract():
-        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--help"],
+        proc = hidden_run([sys.executable, str(Path(__file__).resolve()), "--help"],
                               capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=30)
         _expect(proc.returncode == 0, "rc=%d" % proc.returncode)

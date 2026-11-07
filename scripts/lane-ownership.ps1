@@ -78,7 +78,10 @@ $cliManifest = $Manifest
 . (Join-Path $here 'workspace-status.ps1')
 
 if (-not $cliRepo) {
-  $cliRepo = (git -C $here rev-parse --show-toplevel 2> $null | Select-Object -First 1)
+  # workspace-status.ps1 (dot-sourced above) brings the one hidden launcher with
+  # it, so git is started with CreateNoWindow here too.
+  $topRun = Invoke-HiddenNative -FilePath 'git' -Arguments @('-C', $here, 'rev-parse', '--show-toplevel')
+  $cliRepo = @($topRun.Out -split "`r?`n" | Where-Object { $_ -ne '' }) | Select-Object -First 1
   if ($cliRepo) { $cliRepo = "$cliRepo".Trim() }
 }
 if (-not $cliRepo) { Write-Error 'cannot resolve a repository (pass -Repo <path>)'; exit 1 }

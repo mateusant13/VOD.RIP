@@ -62,8 +62,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "lib"))
 
 import lawchecks as lc  # noqa: E402
+# The probe child goes through the one hidden launcher: it is a console program,
+# and a console program started from a host with no console shows a window.
+from hidden_exec import run as hidden_run  # noqa: E402
 
 LAW = "probe-concurrent-platforms-printout-is-measured"
 
@@ -238,7 +242,7 @@ def _run_probe(probe: Path, out: Path) -> dict:
         '--verdict', str(verdict),
     ]
     try:
-        proc = subprocess.run(
+        proc = hidden_run(
             argv, cwd=str(out), env=env, capture_output=True, text=True,
             encoding='utf-8', errors='replace', timeout=PROBE_TIMEOUT_S)
     except subprocess.TimeoutExpired as exc:

@@ -58,7 +58,9 @@ async function pinnedChannelIsLive(base, pin) {
     return false;
   }
 }
-import { execFileSync } from 'node:child_process';
+// Every console program in this file (git-less: powershell, py, taskkill) goes
+// through the one hidden launcher — see scripts/lib/hidden-exec.mjs.
+import { hiddenExecFileSync as execFileSync } from './lib/hidden-exec.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -140,7 +142,6 @@ function line(name, detail) {
 // /T. Used only when a close does not return, i.e. when a leak is already real.
 async function killBrowserTree() {
   try {
-    const { execFileSync } = await import('node:child_process');
     const out = execFileSync(
       'powershell',
       ['-NoProfile', '-Command',

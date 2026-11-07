@@ -16,6 +16,10 @@
   ASCII-only (PowerShell 5.1 le arquivo como ANSI).
 #>
 $ErrorActionPreference = 'SilentlyContinue'
+
+# python.exe is a console program: it goes through the one hidden launcher so a
+# check run from a host with no console paints no window.
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
 $problems = @()
 $notes = @()
 
@@ -88,7 +92,17 @@ try:
 except Exception as e:
     print("auth-token_error=" + str(e))
 '@
-    $pyOut = $py | python - $db
+    # Write the snippet to a temp file and run it with the hidden launcher: piping
+    # a here-string into `python -` cannot carry CreateNoWindow, and a console
+    # window is what the owner sees.
+    $pyFile = Join-Path $env:TEMP ("vodrip-chrome-check-{0}.py" -f [guid]::NewGuid().ToString('n'))
+    Set-Content -LiteralPath $pyFile -Value $py -Encoding UTF8
+    try {
+      $pyRun = Invoke-HiddenNative -FilePath 'python' -Arguments @($pyFile, $db)
+      $pyOut = (@($pyRun.Out, $pyRun.Err) -join "`n").Trim()
+    } finally {
+      Remove-Item -LiteralPath $pyFile -Force -ErrorAction SilentlyContinue
+    }
     if ($pyOut -match 'auth-token_count=([0-9]+)') {
       if ([int]$Matches[1] -gt 0) { Write-Host "Twitch: auth-token PRESENTE (logado)" -ForegroundColor Green }
       else { $problems += "Twitch: auth-token ausente - logar na Twitch antes" }

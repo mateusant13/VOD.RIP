@@ -52,6 +52,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LEDGER = ROOT / "runs" / "perf-ledger.jsonl"
 
+# Every child process goes through the one hidden launcher: py-spy and the A/B
+# commands are console programs, and a console program started from a host with
+# no console (agent service, scheduled task) shows a window on the desktop.
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from hidden_exec import hidden_kwargs  # noqa: E402
+
 
 def _psutil():
     try:
@@ -156,7 +162,7 @@ def cmd_spy(args) -> int:
     if getattr(args, "nonblocking", False):
         cmd.insert(-2, "--nonblocking")
     try:
-        subprocess.run(cmd, check=False, timeout=args.seconds + 90)
+        subprocess.run(cmd, **hidden_kwargs({"check": False, "timeout": args.seconds + 90}))
     except subprocess.TimeoutExpired:
         # py-spy can wedge when the target is saturated: the sample window
         # never finishes but the JSON has already been written. Analyse what
@@ -218,7 +224,10 @@ def cmd_ab(args) -> int:
     cmds = {"A": args.cmd[0], "B": args.cmd[1]}
     for which in order:
         cpu0, wall0 = time.process_time(), time.time()
-        rc = subprocess.run(cmds[which], shell=True).returncode
+        # shell=True keeps the documented CLI ("--cmd 'node x.mjs'"), and
+        # CREATE_NO_WINDOW hides the cmd.exe that shell=True starts - without it
+        # that cmd.exe is a console program and therefore a window.
+        rc = subprocess.run(cmds[which], shell=True, **hidden_kwargs({})).returncode
         results[which].append(((time.process_time() - cpu0) * 1000, (time.time() - wall0) * 1000))
         print(f"{which} rc={rc} cpu={(results[which][-1][0]):.0f} ms wall={results[which][-1][1]:.0f} ms")
     for which in ("A", "B"):

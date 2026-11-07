@@ -18,7 +18,7 @@
 // (shipped file or anchor missing — i.e. the control could not be built).
 // Evidence: runs/evidence/defect15-noverdict-arms.txt (kept, overwritten per run).
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { hiddenSpawnSync as spawnSync } from "./lib/hidden-exec.mjs";
 import { resolve, join } from "node:path";
 
 const gate = resolve("scripts/verify-live-preview-3s.mjs");

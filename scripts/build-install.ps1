@@ -59,6 +59,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Native programs go through the one hidden launcher: a console program started
+# from a host with no console allocates a visible one. See
+# scripts/lib/HiddenProcess.ps1.
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
+
 function Fail([string]$msg) {
     Write-Host "BUILD-INSTALL FAILED: $msg" -ForegroundColor Red
     exit 1
@@ -146,8 +151,10 @@ function Set-BuildJunction([string]$Link, [string]$Target, [string]$Label) {
             # into a delete.
             Write-Host ("  " + $Label).PadRight(9) + ": migrating existing $Link -> $Target"
             $before = (Get-ChildItem -LiteralPath $Link -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count
-            robocopy $Link $Target /E /MOVE /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
-            if ($LASTEXITCODE -ge 8) { Fail "migrating $Link to $Target failed (robocopy $LASTEXITCODE)" }
+            $mv = Invoke-HiddenNative -FilePath 'robocopy' -Arguments @(
+                $Link, $Target, '/E', '/MOVE', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1')
+            # robocopy's own contract: 0-7 are success classes, >=8 is a failure.
+            if ($mv.Exit -ge 8) { Fail "migrating $Link to $Target failed (robocopy $($mv.Exit))" }
             $after = (Get-ChildItem -LiteralPath $Target -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count
             if ($after -lt $before) {
                 Fail "migrating $Link to $Target copied $after/$before files - aborting before the swap"
@@ -179,11 +186,12 @@ if ($SkipBuild) {
     }
 
     Write-Host "`n[1/4] building dist (npm run build-dist)..." -ForegroundColor Yellow
-    Push-Location $RepoRoot
-    try {
-        npm run build-dist
-        if ($LASTEXITCODE -ne 0) { Fail "npm run build-dist exited $LASTEXITCODE" }
-    } finally { Pop-Location }
+    # npm is a .cmd shim: it must run through cmd.exe, and Invoke-HiddenBatch is
+    # the only place in this repo that starts a cmd with CreateNoWindow.
+    $buildDist = Invoke-HiddenBatch -CommandLine 'npm.cmd run build-dist' -WorkingDirectory $RepoRoot
+    if ($buildDist.Out) { Write-Host $buildDist.Out.TrimEnd() }
+    if ($buildDist.Err) { Write-Host $buildDist.Err.TrimEnd() }
+    if ($buildDist.Exit -ne 0) { Fail "npm run build-dist exited $($buildDist.Exit)" }
     if (-not (Test-Path $ExePath)) { Fail "build produced no $ExePath" }
 }
 
@@ -204,8 +212,9 @@ Write-Host "`n[3/4] copying bundle to $InstallDir ..." -ForegroundColor Yellow
 Write-Host "  source  : $DistDir (junction -> $BuildDistDir)"
 $parent = Split-Path -Parent $InstallDir
 if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-robocopy $DistDir $InstallDir /E /COPY:DAT /DCOPY:DAT /NFL /NDL /NP /MT:16 /R:2 /W:2 | Out-Null
-if ($LASTEXITCODE -gt 7) { Fail "robocopy failed ($LASTEXITCODE)" }
+$copy = Invoke-HiddenNative -FilePath 'robocopy' -Arguments @(
+    $DistDir, $InstallDir, '/E', '/COPY:DAT', '/DCOPY:DAT', '/NFL', '/NDL', '/NP', '/MT:16', '/R:2', '/W:2')
+if ($copy.Exit -gt 7) { Fail "robocopy failed ($($copy.Exit))" }
 
 # Mark-of-the-Web hygiene: SmartScreen keys off Zone.Identifier for downloads,
 # and a freshly installed app should never carry it (e.g. when the repo or a

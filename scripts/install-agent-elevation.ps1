@@ -21,6 +21,7 @@
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
 $broker = Join-Path $PSScriptRoot 'agent-elevated-kill-broker.ps1'
 $taskName = 'VodripAgentKill'
 
@@ -49,9 +50,18 @@ foreach ($d in @("$root\state\elevation\queue", "$root\state\elevation\results")
 $action = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File $(Get-ShortPath $broker)"
 $user = "$env:USERDOMAIN\$env:USERNAME"
 
-& schtasks.exe /Create /TN $taskName /TR $action /SC ONCE /ST 23:59 /RL HIGHEST /IT /RU $user /F 2>&1 |
-    ForEach-Object { $line = [string]$_; if ($line -notmatch '^\s*$') { Write-Host $line } }
-$rc = $LASTEXITCODE
+# schtasks.exe through the hidden launcher: it is a console program, and a
+# console program started from a host without a console paints a window. The
+# whole $action stays ONE argv element, so the "...\Nova pasta (3)\..." path no
+# longer depends on quoting surviving a shell.
+$createRun = Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @(
+    '/Create', '/TN', $taskName, '/TR', $action, '/SC', 'ONCE', '/ST', '23:59',
+    '/RL', 'HIGHEST', '/IT', '/RU', $user, '/F'
+)
+foreach ($line in @($createRun.Out, $createRun.Err)) {
+    if ($line -and $line.Trim() -ne '') { Write-Host $line.TrimEnd() }
+}
+$rc = $createRun.Exit
 
 if ($rc -ne 0) {
     Write-Error "install-agent-elevation: could not register '$taskName' (schtasks rc=$rc)"
@@ -61,7 +71,8 @@ if ($rc -ne 0) {
 # A one-shot trigger left at 23:59 would fire on its own tomorrow; disable the schedule and rely on
 # `schtasks /Run`, which works regardless of the trigger.
 
-$query = & schtasks.exe /Query /TN $taskName /FO LIST 2>&1
+$queryRun = Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @('/Query', '/TN', $taskName, '/FO', 'LIST')
+$query = @($queryRun.Out, $queryRun.Err) -join "`n"
 Write-Host "installed task: $taskName"
 Write-Host "  user:   $user (highest privileges, interactive)"
 Write-Host "  action: $action"

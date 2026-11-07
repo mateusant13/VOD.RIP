@@ -96,6 +96,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+# Every law child and every taskkill goes through the one hidden launcher: a
+# console program started from a host with no console (agent service, scheduled
+# task) shows a window on the owner's desktop. See scripts/lib/hidden_exec.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from hidden_exec import CREATE_NO_WINDOW as _CREATE_NO_WINDOW  # noqa: E402
+from hidden_exec import run as hidden_run  # noqa: E402
+
 __all__ = [
     "ARMS_PER_LAW",
     "DEFAULT_LAW_TIMEOUT_S",
@@ -640,7 +647,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
     """
     if os.name == "nt":
         try:
-            subprocess.run(
+            hidden_run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
                 timeout=15,
@@ -712,7 +719,12 @@ def _spawn(
     err_path = capture_dir / "_arm_stderr.txt"
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        # CREATE_NEW_PROCESS_GROUP so /T-style kills reach the tree, PLUS
+        # CREATE_NO_WINDOW: the law child is a console program, and without the
+        # second flag it comes up with a visible console window.
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _CREATE_NO_WINDOW
+        )
     else:
         kwargs["start_new_session"] = True
     try:

@@ -29,6 +29,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+# signtool.exe is a console program: it goes through the one hidden launcher so
+# that a signing pass started from a host with no console paints no window.
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
+
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 # A tagged release build must never ship an unsigned artifact silently.
@@ -110,10 +114,14 @@ if ($targets.Count -eq 0) {
 
 foreach ($target in $targets) {
     Write-Host "Signing: $target"
-    & $signtool sign /fd SHA256 /tr $timestamp /td sha256 /f $certFile /p $certPassword $target
-    if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $target" }
-    & $signtool verify /pa $target
-    if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $target" }
+    $signed = Invoke-HiddenNative -FilePath $signtool -Arguments @(
+        'sign', '/fd', 'SHA256', '/tr', $timestamp, '/td', 'sha256', '/f', $certFile, '/p', $certPassword, $target
+    )
+    if ($signed.Out) { Write-Host $signed.Out.TrimEnd() }
+    if ($signed.Exit -ne 0) { throw "signtool sign failed for $target : $($signed.Err.Trim())" }
+    $verified = Invoke-HiddenNative -FilePath $signtool -Arguments @('verify', '/pa', $target)
+    if ($verified.Out) { Write-Host $verified.Out.TrimEnd() }
+    if ($verified.Exit -ne 0) { throw "signtool verify failed for $target : $($verified.Err.Trim())" }
     Write-Host "Signed and verified: $target"
 }
 Write-Host 'Signing complete'

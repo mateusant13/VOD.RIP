@@ -19,36 +19,48 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Every git call goes through the one hidden launcher: git is a console program,
+# and a console program started from a host with no console (agent shell,
+# scheduled task) allocates a visible one. See scripts/lib/HiddenProcess.ps1.
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
+
+# git helper: runs one argv, throws on a non-zero exit unless -AllowFail.
+function Invoke-Git {
+  param([string[]]$GitArgs, [string]$WorkDir, [switch]$AllowFail)
+  $r = Invoke-HiddenNative -FilePath 'git' -Arguments $GitArgs -WorkingDirectory $WorkDir
+  if (-not $AllowFail -and $r.Exit -ne 0) {
+    throw "git $($GitArgs -join ' ') failed (rc=$($r.Exit)): $($r.Err.Trim())"
+  }
+  return $r
+}
+
 $safe = ($Lane -replace '[^A-Za-z0-9._-]', '-').ToLower()
 $branch = "agent/$safe"
 $path = Join-Path $Root "wt-$safe"
-$repo = (git rev-parse --show-toplevel).Trim()
+$top = Invoke-Git -GitArgs @('rev-parse', '--show-toplevel')
+$repo = $top.Out.Trim()
 
 if (-not (Test-Path $path)) { throw "lane worktree not found: $path" }
 
 Push-Location $path
 try {
-  $dirty = git status --porcelain
-  if ($dirty) {
+  $dirty = @((Invoke-Git -GitArgs @('status', '--porcelain') -WorkDir $path).Out -split "`r?`n" | Where-Object { $_ -ne '' })
+  if ($dirty.Count -gt 0) {
     throw "lane '$safe' has uncommitted changes; agent must commit before merge:`n$($dirty -join "`n")"
   }
-  $behind = git log --oneline "$Target..HEAD"
-  if (-not $behind) { Write-Output "NOTHING-TO-MERGE lane=$safe" }
+  $behind = @((Invoke-Git -GitArgs @('log', '--oneline', "$Target..HEAD") -WorkDir $path).Out -split "`r?`n" | Where-Object { $_ -ne '' })
+  if ($behind.Count -eq 0) { Write-Output "NOTHING-TO-MERGE lane=$safe" }
   else {
     Write-Output "COMMITS:`n$($behind -join "`n")"
-    Push-Location $repo
-    try {
-      git merge --ff-only $branch
-      if ($LASTEXITCODE -ne 0) {
-        throw "fast-forward merge failed; resolve on target branch manually"
-      }
-      Write-Output "MERGED branch=$branch into $Target"
+    $merge = Invoke-HiddenNative -FilePath 'git' -Arguments @('merge', '--ff-only', $branch) -WorkingDirectory $repo
+    if ($merge.Exit -ne 0) {
+      throw "fast-forward merge failed; resolve on target branch manually: $($merge.Err.Trim())"
     }
-    finally { Pop-Location }
+    Write-Output "MERGED branch=$branch into $Target"
   }
 }
 finally { Pop-Location }
 
-git -C $repo worktree remove $path --force
-git -C $repo branch -D $branch | Out-Null
+Invoke-Git -GitArgs @('-C', $repo, 'worktree', 'remove', $path, '--force') | Out-Null
+Invoke-Git -GitArgs @('-C', $repo, 'branch', '-D', $branch) | Out-Null
 Write-Output "CLEANED path=$path branch=$branch"

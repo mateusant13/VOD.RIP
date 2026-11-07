@@ -66,18 +66,24 @@ async function cpuOf(pid, label) {
   return out;
 }
 
-const { execSync } = await import('node:child_process');
+const { hiddenExecFileSync: execFileSync } = await import('./lib/hidden-exec.mjs');
+
+// No execSync anywhere: a string command runs through `cmd.exe /d /s /c`, and
+// cmd.exe is itself a console program that shows a window even when the
+// powershell it starts is hidden. execFile + windowsHide launches powershell
+// directly, with no console of its own.
+const ps = (script) => execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8' });
 
 function findPidOnPort(port) {
   try {
-    const out = execSync(`powershell -NoProfile -Command "(Get-NetTCPConnection -LocalPort ${port} -State Listen -EA SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess)"`, { encoding: 'utf8' }).trim();
+    const out = ps(`(Get-NetTCPConnection -LocalPort ${port} -State Listen -EA SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess)`).trim();
     return out ? Number(out) : null;
   } catch { return null; }
 }
 
 function cpuSeconds(pid) {
   try {
-    const out = execSync(`powershell -NoProfile -Command "(Get-Process -Id ${pid} -EA SilentlyContinue).CPU"`, { encoding: 'utf8' }).trim();
+    const out = ps(`(Get-Process -Id ${pid} -EA SilentlyContinue).CPU`).trim();
     return out ? Number(out.replace(',', '.')) : null;
   } catch { return null; }
 }
@@ -85,7 +91,7 @@ function cpuSeconds(pid) {
 function workerPid() {
   if (process.env.VODRIP_PROBE_WORKER_PID) return Number(process.env.VODRIP_PROBE_WORKER_PID);
   try {
-    const out = execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'probe_worker|probe-worker' } | Select-Object -First 1 -ExpandProperty ProcessId"`, { encoding: 'utf8' }).trim();
+    const out = ps(`Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'probe_worker|probe-worker' } | Select-Object -First 1 -ExpandProperty ProcessId`).trim();
     return out ? Number(out) : null;
   } catch { return null; }
 }

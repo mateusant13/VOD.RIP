@@ -14,6 +14,10 @@ $repo = 'C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VOD.RIP'
 $w    = 'I:\vod-rip-wt\wip\wt-topology'
 Set-Location $w
 
+# Every git call below goes through the one hidden launcher: git is a console
+# program, and a console program started from a host with no console shows a
+# window. See scripts/lib/HiddenProcess.ps1.
+. (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
 $class = @{}
 foreach ($r in (Import-Csv (Join-Path $td 'classify2.csv'))) { $class[$r.leaf] = $r }
 $outcome = @{}
@@ -21,7 +25,8 @@ foreach ($l in (Get-Content (Join-Path $td 'migration\migration.tsv') | Where-Ob
   $f = $l -split "`t"; $outcome[$f[0]] = $f[4]
 }
 $loc = @{}
-foreach ($l in (git -C $repo worktree list --porcelain | Select-String '^worktree ')) {
+$wtList = Invoke-HiddenNative -FilePath 'git' -Arguments @('-C', $repo, 'worktree', 'list', '--porcelain')
+foreach ($l in ($wtList.Out -split "`r?`n" | Select-String '^worktree ')) {
   $p = ($l -replace '^worktree ','').TrimEnd('/'); $loc[(Split-Path $p -Leaf)] = $p
 }
 
@@ -76,9 +81,10 @@ $nUnsure  = ($rows | Where-Object { $_.state -eq 'unsure' }).Count
 $nWip     = ($rows | Where-Object { $_.state -eq 'wip' }).Count
 $nArch    = ($rows | Where-Object { $_.state -eq 'archive' }).Count
 $ledgerRows = (Get-Content 'docs/wt-migration-ledger.tsv' | Where-Object { $_ -notmatch '^#' -and $_.Trim() }).Count
-$inspected  = (git -C $repo worktree list --porcelain | Select-String '^worktree I:/vod-rip-wt').Count
-$strays     = (git -C $repo worktree list --porcelain | Select-String '^worktree I:/TEMP').Count
-$mainSha    = (git -C $repo rev-parse --short main)
+$wtAll      = (Invoke-HiddenNative -FilePath 'git' -Arguments @('-C', $repo, 'worktree', 'list', '--porcelain')).Out
+$inspected  = @($wtAll -split "`r?`n" | Select-String '^worktree I:/vod-rip-wt').Count
+$strays     = @($wtAll -split "`r?`n" | Select-String '^worktree I:/TEMP').Count
+$mainSha    = (Invoke-HiddenNative -FilePath 'git' -Arguments @('-C', $repo, 'rev-parse', '--short', 'main')).Out.Trim()
 $now        = (Get-Date).ToString('yyyy-MM-dd HH:mm zzz')
 
 $md = @()

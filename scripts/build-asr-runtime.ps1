@@ -40,6 +40,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Native programs (pyinstaller.exe, node.exe) go through the one hidden launcher:
+# a console program started from a host with no console allocates a visible one.
+. (Join-Path $PSScriptRoot "lib\HiddenProcess.ps1")
 
 # Scratch on H: - the runtime build and the zip are multi-GB and C: stays tight.
 $env:TMP  = "H:\Temp"
@@ -77,11 +80,12 @@ if ($SkipBuild) {
     Write-Host "skipping pyinstaller (-SkipBuild)"
 } else {
     Write-Host "`n[1/4] pyinstaller vod-rip-asr.spec ..." -ForegroundColor Yellow
-    pyinstaller vod-rip-asr.spec --clean --noconfirm
-    if ($LASTEXITCODE -ne 0) { Fail "pyinstaller exited $LASTEXITCODE" }
+    $pyi = Invoke-HiddenNative -FilePath 'pyinstaller' -Arguments @('vod-rip-asr.spec', '--clean', '--noconfirm') -InheritIO
+    if ($pyi.Exit -ne 0) { Fail "pyinstaller exited $($pyi.Exit)" }
     Write-Host "[2/4] staging runtime ..." -ForegroundColor Yellow
-    node scripts/deploy-asr-runtime.mjs
-    if ($LASTEXITCODE -ne 0) { Fail "deploy-asr-runtime exited $LASTEXITCODE" }
+    $deploy = Invoke-HiddenNative -FilePath 'node' -Arguments @('scripts/deploy-asr-runtime.mjs') -WorkingDirectory $RepoRoot
+    if ($deploy.Out) { Write-Host $deploy.Out.TrimEnd() }
+    if ($deploy.Exit -ne 0) { Fail "deploy-asr-runtime exited $($deploy.Exit)" }
 }
 
 $runtimeDir = Join-Path $RepoRoot "dist\runtimes\asr\$Version"
@@ -100,8 +104,9 @@ Write-Host "  archive: $mb MB"
 
 # --- 4. manifest ----------------------------------------------------------------
 Write-Host "[4/4] writing sha256 manifest ..." -ForegroundColor Yellow
-node scripts/write-asr-runtime-manifest.mjs $Version
-if ($LASTEXITCODE -ne 0) { Fail "write-asr-runtime-manifest exited $LASTEXITCODE" }
+$manifest = Invoke-HiddenNative -FilePath 'node' -Arguments @('scripts/write-asr-runtime-manifest.mjs', $Version) -WorkingDirectory $RepoRoot
+if ($manifest.Out) { Write-Host $manifest.Out.TrimEnd() }
+if ($manifest.Exit -ne 0) { Fail "write-asr-runtime-manifest exited $($manifest.Exit)" }
 Write-Host "  manifest: release\VOD-RIP-ASR-manifest.json"
 
 Write-Host "`nBUILD-ASR-RUNTIME OK (v$Version)" -ForegroundColor Green
