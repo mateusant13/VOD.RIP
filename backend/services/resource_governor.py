@@ -23,12 +23,13 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
-import subprocess
-import sys
+import re
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
+
+from services import hidden_spawn
 
 logger = logging.getLogger(__name__)
 
@@ -271,8 +272,9 @@ def _probe_gpu_util() -> float:
 # console: the owner saw a Windows Terminal tab paint, take the foreground and
 # die 0.3-0.8 s later, 47 times in 60 minutes (measured 2026-11-07, min gap
 # 3.8 s). GPU utilisation does not change meaningfully inside 30 s, so the read
-# is now 30 s AND the child is hidden (see _hidden_spawn_kwargs below) - a
-# hidden console cannot paint even if it is allocated.
+# is now 30 s AND the child is hidden (services.hidden_spawn: CREATE_NO_WINDOW +
+# STARTF_USESHOWWINDOW/SW_HIDE) - a hidden console cannot paint even if it is
+# allocated.
 _NVIDIA_SMI_TTL_S = 30.0
 _nvidia_smi_at = 0.0
 _nvidia_smi_util: Optional[float] = None
@@ -281,41 +283,49 @@ _nvidia_smi_ready = False  # True once a probe (success or failure) is cached
 _nvidia_smi_lock = threading.Lock()
 
 
-def _hidden_spawn_kwargs() -> dict:
-    """spawn kwargs that cannot paint a window on Windows.
-
-    CREATE_NO_WINDOW alone still allocates a console; when Windows Terminal is
-    the default terminal host that allocation PAINTS a tab and takes the
-    foreground. STARTF_USESHOWWINDOW + SW_HIDE is the belt for that case, and is
-    what the owner-visible nvidia-smi flashes required.
-    """
-    if sys.platform != "win32":
-        return {}
-    startupinfo = subprocess.STARTUPINFO()
-    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startupinfo.wShowWindow = subprocess.SW_HIDE
-    return {"creationflags": 0x08000000, "startupinfo": startupinfo}
+def _parse_smi_rows(stdout: str) -> list[tuple[int, float, int, int]]:
+    """[(index, util_0_1, total_bytes, free_bytes)] from
+    ``--query-gpu=utilization.gpu,memory.total,memory.free`` csv noheader
+    lines. Accepts commas or whitespace, integers or floats; a line with fewer
+    than three numeric fields is skipped."""
+    rows: list[tuple[int, float, int, int]] = []
+    for i, line in enumerate((stdout or "").strip().splitlines()):
+        nums: list[float] = []
+        for tok in re.split(r"[,\s]+", line.strip()):
+            try:
+                nums.append(float(tok))
+            except ValueError:
+                continue
+        if len(nums) < 3:
+            continue
+        rows.append((
+            i,
+            max(0.0, min(1.0, nums[0] / 100.0)),
+            int(nums[1] * 1024 ** 2),
+            int(nums[2] * 1024 ** 2),
+        ))
+    return rows
 
 
 def _nvidia_smi_snapshot() -> Optional[dict]:
-    """One nvidia-smi read, cached _NVIDIA_SMI_TTL_S, shared by the util and
-    VRAM CLI probes. Returns {'util': float, 'vram': (total_bytes, free_bytes)}
-    or None when nvidia-smi is absent / the parse fails; on a cache hit it
-    returns the previous result without re-spawning a subprocess.
-    Picks the largest-total-VRAM GPU so util and VRAM agree, matching
-    archive_transcribe's own `_smi_gpu_index` choice."""
+    """One nvidia-smi read, cached _NVIDIA_SMI_TTL_S — the ONLY nvidia-smi
+    spawn in the process. Returns {'util': float, 'vram': (total_bytes,
+    free_bytes)} or None when nvidia-smi is absent / the parse fails; on a
+    cache hit it returns the previous result without re-spawning.
+    Picks the largest-total-VRAM GPU so util and VRAM agree;
+    archive_transcribe's device/VRAM probes read this same snapshot instead
+    of spawning their own."""
     global _nvidia_smi_at, _nvidia_smi_util, _nvidia_smi_vram, _nvidia_smi_ready
     now = time.monotonic()
     with _nvidia_smi_lock:
         if _nvidia_smi_ready and now - _nvidia_smi_at < _NVIDIA_SMI_TTL_S:
             return {"util": _nvidia_smi_util, "vram": _nvidia_smi_vram}
     try:
-        out = subprocess.run(
+        out = hidden_spawn.run(
             ["nvidia-smi",
              "--query-gpu=utilization.gpu,memory.total,memory.free",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=3.0,
-            **_hidden_spawn_kwargs(),
         )
     except Exception:
         with _nvidia_smi_lock:
@@ -331,21 +341,12 @@ def _nvidia_smi_snapshot() -> Optional[dict]:
             _nvidia_smi_at = now
             _nvidia_smi_ready = True
         return None
+    rows = _parse_smi_rows(out.stdout or "")
     best_util = 0.0
     best_vram: Optional[Tuple[int, int]] = None
-    for line in (out.stdout or "").strip().splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 3:
-            continue
-        try:
-            util = max(0.0, min(1.0, float(parts[0]) / 100.0))
-            total = int(float(parts[1]) * 1024 ** 2)
-            free = int(float(parts[2]) * 1024 ** 2)
-        except Exception:
-            continue
-        if best_vram is None or total > best_vram[0]:
-            best_vram = (total, free)
-            best_util = util
+    if rows:
+        _idx, best_util, total, free = max(rows, key=lambda r: r[2])
+        best_vram = (total, free)
     with _nvidia_smi_lock:
         _nvidia_smi_util = best_util
         _nvidia_smi_vram = best_vram

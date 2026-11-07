@@ -12,6 +12,7 @@ from services import ytdlp_env  # noqa: F401 - import order before yt-dlp
 # (measured 2026-10-26: a multi-second stall with no Python frame and no
 # faulthandler output). Import for the side effect, before anything can fetch.
 from services import http_opener  # noqa: F401
+from services import hidden_spawn
 from services.ytdlp_guard import assert_ytdlp_safe
 
 import asyncio
@@ -136,9 +137,12 @@ def _detached_launcher_cmd(script: Path) -> list[str]:
     """
     launcher = (
         "import subprocess, sys\n"
+        "si = subprocess.STARTUPINFO()\n"
+        "si.dwFlags |= subprocess.STARTF_USESHOWWINDOW\n"
+        "si.wShowWindow = subprocess.SW_HIDE\n"
         "subprocess.Popen([sys.executable] + sys.argv[1:], cwd=%r,"
         " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,"
-        " stderr=subprocess.DEVNULL,"
+        " stderr=subprocess.DEVNULL, startupinfo=si,"
         " creationflags=subprocess.CREATE_NEW_PROCESS_GROUP"
         " | subprocess.CREATE_NO_WINDOW, close_fds=True)\n"
     ) % str(Path(__file__).resolve().parent)
@@ -192,14 +196,14 @@ def _spawn_detached_worker() -> Optional[int]:
             if not runtime_available():
                 return None
             worker_exe = runtime_executable()
-            proc = subprocess.Popen(
+            proc = hidden_spawn.Popen(
                 [str(worker_exe), "--archive-worker"],
                 cwd=str(worker_exe.parent),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                    subprocess.CREATE_NEW_PROCESS_GROUP
                 ),
             )
         except Exception:
@@ -208,14 +212,14 @@ def _spawn_detached_worker() -> Optional[int]:
         return proc.pid
     if os.name == "nt":
         try:
-            proc = subprocess.Popen(
+            proc = hidden_spawn.Popen(
                 _detached_launcher_cmd(backend_dir / "worker_server.py"),
                 cwd=str(backend_dir),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                    subprocess.CREATE_NEW_PROCESS_GROUP
                 ),
             )
         except Exception:
@@ -223,7 +227,7 @@ def _spawn_detached_worker() -> Optional[int]:
             return None
         return proc.pid
     try:
-        proc = subprocess.Popen(
+        proc = hidden_spawn.Popen(
             [sys.executable, str(backend_dir / "worker_server.py")],
             cwd=str(backend_dir),
             stdin=subprocess.DEVNULL,
@@ -251,14 +255,14 @@ def _spawn_detached_background() -> Optional[int]:
     backend_dir = Path(__file__).resolve().parent
     if getattr(sys, "frozen", False):
         try:
-            proc = subprocess.Popen(
+            proc = hidden_spawn.Popen(
                 [sys.executable, "--background-server-launch"],
                 cwd=str(backend_dir),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                    subprocess.CREATE_NEW_PROCESS_GROUP
                 ),
             )
         except Exception:
@@ -267,14 +271,14 @@ def _spawn_detached_background() -> Optional[int]:
         return proc.pid
     if os.name == "nt":
         try:
-            proc = subprocess.Popen(
+            proc = hidden_spawn.Popen(
                 _detached_launcher_cmd(backend_dir / "background_server.py"),
                 cwd=str(backend_dir),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                    subprocess.CREATE_NEW_PROCESS_GROUP
                 ),
             )
         except Exception:
@@ -282,7 +286,7 @@ def _spawn_detached_background() -> Optional[int]:
             return None
         return proc.pid
     try:
-        proc = subprocess.Popen(
+        proc = hidden_spawn.Popen(
             [sys.executable, str(backend_dir / "background_server.py")],
             cwd=str(backend_dir),
             stdin=subprocess.DEVNULL,

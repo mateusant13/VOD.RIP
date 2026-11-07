@@ -50,7 +50,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 
 from deps import settings_mgr
-from services import browser_cookie_cdp, browser_cookie_extract, cookie_store
+from services import browser_cookie_cdp, browser_cookie_extract, cookie_store, hidden_spawn
 from services.disk_hygiene import data_dir
 from services.settings import _get_appdata_dir
 from services.yt_gate import gate_remaining_sec
@@ -509,7 +509,7 @@ def _bundle_bg_if_module(src: Path) -> None:
         # it must not collide with the module source name when that is already
         # `background.js` (this extension's case).
         out = src / ("background.bundle.js" if sw.endswith(".js") else sw[:-4] + ".js")
-        subprocess.run(
+        hidden_spawn.run(
             ["node", str(esbuild), str(bg_src_path), "--bundle", "--format=iife", f"--outfile={out}"],
             check=True, capture_output=True, timeout=60,
         )
@@ -577,7 +577,7 @@ def _drive_extension_tab() -> Optional[tuple[str, str]]:
         # is alive — refuse to spawn blind rather than risk the stray window.
         return ("blocked", None)
     try:
-        proc = subprocess.run(
+        proc = hidden_spawn.run(
             [
                 "powershell",
                 "-NoProfile",
@@ -625,7 +625,7 @@ def _open_extension_manager() -> dict:
         if not path:
             continue
         try:
-            subprocess.Popen([str(path), url])
+            hidden_spawn.Popen([str(path), url])
             return {"launched": True, "browser": name, "url": url}
         except OSError as exc:
             logger.debug("cookie extension manager launch failed (%s): %s", name, exc)
@@ -893,7 +893,7 @@ def _run_auto_install_script(browser: str, extension_dir: Path, port: int = 7897
     if not script.is_file():
         return {"ok": False, "installed": False, "error": "auto-install driver missing"}
     try:
-        proc = subprocess.run(
+        proc = hidden_spawn.run(
             [
                 "powershell",
                 "-NoProfile",
@@ -1071,9 +1071,9 @@ async def session_cookies_extension_reveal():
         if os.name == "nt":
             os.startfile(str(parent))
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(parent)])
+            hidden_spawn.Popen(["open", str(parent)])
         else:
-            subprocess.Popen(["xdg-open", str(parent)])
+            hidden_spawn.Popen(["xdg-open", str(parent)])
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"could not reveal folder: {exc}") from exc
     return {"ok": True, "extension_dir": str(parent)}

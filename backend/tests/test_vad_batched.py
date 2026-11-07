@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import os
 import pathlib
-import subprocess as sp
 import sys
 import tempfile
 import time
@@ -32,7 +31,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import numpy as np  # noqa: E402
 
 from services import archive_transcribe as at  # noqa: E402
-from services.os_services import _NO_WINDOW  # noqa: E402
+from services import hidden_spawn  # noqa: E402
 
 SAMPLE_RATE = 16000
 WINDOW = at._VAD_WINDOW
@@ -51,19 +50,19 @@ def _tts_audio() -> np.ndarray:
         "$s.Speak('Welcome to the VOD dot RIP archive system, this is a test. "
         "Second speech segment spoken after ten seconds of silence.'); $s.Dispose()"
     )
-    proc = sp.run(
+    proc = hidden_spawn.run(
         ["powershell", "-NoProfile", "-Command", ps],
-        capture_output=True, timeout=120, creationflags=_NO_WINDOW,
+        capture_output=True, timeout=120,
     )
     if proc.returncode != 0 or not wav.is_file():
         raise RuntimeError(
             "Windows TTS unavailable — the VAD self-check needs speech-like "
             "content: " + (proc.stderr or b"").decode("utf-8", "replace")[-300:]
         )
-    raw = sp.run(
+    raw = hidden_spawn.run(
         [_resolve_ffmpeg_exe(), "-v", "error", "-i", str(wav),
          "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
-        capture_output=True, timeout=60, creationflags=_NO_WINDOW,
+        capture_output=True, timeout=60,
     )
     if raw.returncode != 0:
         raise RuntimeError(f"ffmpeg decode failed: {raw.stderr.decode('utf-8', 'replace')}")

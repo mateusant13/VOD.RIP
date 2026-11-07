@@ -37,6 +37,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from services import hidden_spawn
+
 BACKEND_DIR = Path(__file__).resolve().parent
 LOG_DIR = BACKEND_DIR / "logs"
 BACKOFF_SECONDS = (5, 10, 20)
@@ -220,13 +222,11 @@ def _process_rss_bytes(pid: int) -> int:
                         return int(max(pmc.WorkingSetSize, pmc.PrivateUsage))
                 finally:
                     ctypes.windll.kernel32.CloseHandle(h)
-            import subprocess as _sp
-
-            out = _sp.check_output(
+            out = hidden_spawn.check_output(
                 ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 text=True,
                 timeout=5,
-                stderr=_sp.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
             for line in out.strip().splitlines():
                 parts = line.split(",")
@@ -271,7 +271,8 @@ def _resource_watchdog(
                      f"for {_WATCHDOG_KILL_THRESHOLD} consecutive checks")
                 try:
                     if os.name == "nt":
-                        os.system(f"taskkill /PID {proc.pid} /F /T")
+                        hidden_spawn.run(["taskkill", "/PID", str(proc.pid), "/F", "/T"],
+                                         capture_output=True, check=False)
                     else:
                         os.kill(proc.pid, 9)
                 except Exception:
@@ -939,7 +940,8 @@ def _kill_child_tree(proc: subprocess.Popen, logf) -> Optional[int]:
         return rc
     try:
         if os.name == "nt":
-            os.system(f"taskkill /PID {pid} /F /T")
+            hidden_spawn.run(["taskkill", "/PID", str(pid), "/F", "/T"],
+                             capture_output=True, check=False)
         else:
             os.kill(pid, 9)
     except Exception as exc:  # noqa: BLE001
@@ -1176,7 +1178,7 @@ def main() -> int:
             # A machine that just stuttered must not be handed a fresh job.
             _await_pressure_clear(pressure_guard, logf)
             _log(logf, f"spawn: {' '.join(cmd)}")
-            proc = subprocess.Popen(
+            proc = hidden_spawn.Popen(
                 cmd,
                 cwd=str(BACKEND_DIR),
                 stdout=subprocess.PIPE,

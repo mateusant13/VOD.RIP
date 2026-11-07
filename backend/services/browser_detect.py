@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
+from services import hidden_spawn
+
 # Actively used: cookies/history written in the last 14 days.
 PROFILE_HOT_SEC = 14 * 24 * 3600
 # Still plausible: last 90 days. Older than this is last-resort only.
@@ -328,8 +330,7 @@ def windows_default_https() -> tuple[Optional[str], Optional[Path], str]:
 def running_browser_names() -> set[str]:
     names: set[str] = set()
     try:
-        import subprocess
-        proc = subprocess.run(
+        proc = hidden_spawn.run(
             ["tasklist", "/FO", "CSV", "/NH"],
             capture_output=True, timeout=8, text=True, errors="replace",
         )

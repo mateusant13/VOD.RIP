@@ -4,7 +4,6 @@ import errno
 import faulthandler
 import logging
 import socket
-import subprocess
 import sys
 import os
 import threading
@@ -17,6 +16,7 @@ import traceback
 # registered) that fires when yt-dlp 2026.07.04 plugin discovery runs twice.
 # getpot_wpc is still blocked by ytdlp_guard.assert_ytdlp_safe().
 from services import loop_beat as _loop_beat
+from services import hidden_spawn
 from services import ytdlp_env  # noqa: F401
 from services.ytdlp_guard import assert_ytdlp_safe
 
@@ -567,7 +567,7 @@ def main():
     except ImportError:
         if os.environ.get("VODRIP_ALLOW_PIP_INSTALL") == "1":
             print("Installing dependencies...")
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
+            hidden_spawn.check_call([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
         else:
             print("WARNING: Missing dependencies. Set VODRIP_ALLOW_PIP_INSTALL=1 to auto-install.")
     

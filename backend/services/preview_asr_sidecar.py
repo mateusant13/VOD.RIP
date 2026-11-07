@@ -77,6 +77,8 @@ import threading
 import time
 from pathlib import Path
 
+from services import hidden_spawn
+
 logger = logging.getLogger(__name__)
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -147,7 +149,7 @@ class _Sidecar:
         env = dict(os.environ)
         # The child must not inherit the app's daemons flags.
         env.pop("VODRIP_NO_DAEMONS", None)
-        proc = subprocess.Popen(
+        proc = hidden_spawn.Popen(
             [sys.executable, "-u", "-m", "services.preview_asr_worker"],
             cwd=str(_BACKEND_DIR),
             stdin=subprocess.PIPE,

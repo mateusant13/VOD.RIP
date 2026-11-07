@@ -37,6 +37,8 @@ import threading
 import time
 from pathlib import Path
 
+from services import hidden_spawn
+
 logger = logging.getLogger(__name__)
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -82,14 +84,14 @@ def _maybe_spawn_worker() -> None:
 
             start_archive_worker()
         else:
-            subprocess.Popen(
+            hidden_spawn.Popen(
                 [sys.executable, str(BACKEND_DIR / "worker_server.py")],
                 cwd=str(BACKEND_DIR),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                    subprocess.CREATE_NEW_PROCESS_GROUP
                     if os.name == "nt" else 0
                 ),
             )

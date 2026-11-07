@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess as sp
+
+from services import hidden_spawn
 import sys
 import time
 from pathlib import Path
@@ -209,9 +210,9 @@ def test_real_runner_reports_missing_photon_cleanly(tmp_path):
         "pcm_path": str(pcm),
         "clips": [{"start": 0.0, "end": 1.0}],
     }), encoding="utf-8")
-    proc = sp.run(
+    proc = hidden_spawn.run(
         [sys.executable, str(at.Path(photon_asr.runner_path())), str(req)],
-        capture_output=True, timeout=120, creationflags=at._NO_WINDOW, env=env,
+        capture_output=True, timeout=120, env=env,
     )
     assert proc.returncode != 0
     payload = json.loads(proc.stdout.decode("utf-8", "replace").strip())
@@ -280,7 +281,7 @@ def test_the_orphan_cleanup_reaps_a_real_survivor():
     silently does nothing would leave the suite exactly as polluted as no
     cleanup at all, and nothing else in this file would notice.
     """
-    proc = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    proc = hidden_spawn.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
         assert _process_alive(proc.pid), "the fixture child is not running"
         _reap_sidecar(proc.pid)

@@ -37,7 +37,7 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
-from services.os_services import _NO_WINDOW
+from services import hidden_spawn
 from services import http_opener
 
 logger = logging.getLogger(__name__)
@@ -340,19 +340,17 @@ def _bootstrap_pot_server_bundle() -> bool:
     try:
         if not (server_dir / "build" / "main.js").is_file():
             logger.info("POT bootstrap: npm ci + build (first run may take a minute)")
-            subprocess.run(
+            hidden_spawn.run(
                 [npm, "ci"],
                 cwd=str(server_dir),
                 check=False,
                 timeout=300,
-                creationflags=_NO_WINDOW,
             )
-            subprocess.run(
+            hidden_spawn.run(
                 [npm, "exec", "--", "tsc"],
                 cwd=str(server_dir),
                 check=False,
                 timeout=300,
-                creationflags=_NO_WINDOW,
             )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.debug("POT bootstrap build failed: %s", exc)
@@ -487,15 +485,22 @@ def _spawn_pot_server() -> Optional[subprocess.Popen]:
     # Detached by design (survives the app): the background daemon keeps
     # ingesting YouTube after the app closes and needs PO tokens. Port 4416
     # + ensure_pot_server_started()'s ping-first check are the single-instance
-    # guard — a live server is reused, a dead one is respawned. DETACHED
-    # implies no console window, so _NO_WINDOW is deliberately not combined
-    # (CREATE_NO_WINDOW|DETACHED_PROCESS is invalid on some Windows builds).
+    # guard — a live server is reused, a dead one is respawned.
+    #
+    # Flags: DETACHED_PROCESS means CreateProcess allocates no console at all,
+    # so CREATE_NO_WINDOW is redundant — MSDN documents it as IGNORED when
+    # combined with DETACHED_PROCESS (not invalid; measured 2026-11-07 on
+    # 10.0.26200: DETACHED|CREATE_NEW_PROCESS_GROUP|CREATE_NO_WINDOW spawns
+    # fine). hidden_spawn therefore keeps the OR and adds the
+    # STARTF_USESHOWWINDOW/SW_HIDE belt, which is inert without a console. The
+    # detached server is Node/express only — the shipped bundle imports no
+    # child_process/puppeteer/playwright — so it spawns no painting grandchild.
     _detached = 0
     if os.name == "nt":
         _detached = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
 
     try:
-        proc = subprocess.Popen(
+        proc = hidden_spawn.Popen(
             [node_exe, "build/main.js", "--port", str(POT_DEFAULT_PORT)],
             cwd=str(cwd),
             stdin=subprocess.DEVNULL,

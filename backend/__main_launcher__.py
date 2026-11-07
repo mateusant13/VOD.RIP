@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 # Import shared path helper from settings (single source of truth).
-from services.os_services import _NO_WINDOW
+from services import hidden_spawn
 from services.settings import SettingsManager, _get_appdata_dir
 
 logger = logging.getLogger(__name__)
@@ -40,8 +40,9 @@ logger = logging.getLogger(__name__)
 # ytdlp, ffmpeg, ffprobe and friends spawn their own children via
 # subprocess.Popen without creationflags. On Windows a console-attached
 # process briefly shows a cmd window, even from a windowed PyInstaller
-# EXE. Patch Popen to default to CREATE_NO_WINDOW when the caller did
-# not pass any creationflags.
+# EXE. Sweep Popen through services.hidden_spawn so every child of this
+# process (third-party included) gets CREATE_NO_WINDOW +
+# STARTF_USESHOWWINDOW/SW_HIDE.
 #
 # IMPORTANT: ``subprocess.Popen`` must stay a *class* — yt-dlp does
 # ``class Popen(subprocess.Popen):`` at import time inside
@@ -54,7 +55,7 @@ if os.name == "nt":
     _orig_popen = subprocess.Popen
 
     class _SilentPopen(_orig_popen):  # type: ignore[misc, valid-type]
-        """Popen subclass that defaults ``creationflags`` to CREATE_NO_WINDOW.
+        """Popen subclass that defaults to hidden-spawn kwargs.
 
         Subclassing (instead of replacing with a function) keeps
         ``subprocess.Popen`` a class so libraries that subclass it
@@ -62,9 +63,7 @@ if os.name == "nt":
         """
 
         def __init__(self, args, *p_args, **kwargs):  # type: ignore[no-untyped-def]
-            if "creationflags" not in kwargs:
-                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-            super().__init__(args, *p_args, **kwargs)
+            super().__init__(args, *p_args, **hidden_spawn.kwargs(**kwargs))
 
     subprocess.Popen = _SilentPopen  # type: ignore[assignment,misc]
 
@@ -748,7 +747,7 @@ def _detach_child(args: list[str]) -> None:
     """Spawn a detached sibling EXE instance (frozen only) and exit 0,
     orphaning it — the frozen analogue of the dev tree's two-stage python
     launcher (stale parent PID → taskkill /T tree-walks never reach it)."""
-    subprocess.Popen(
+    hidden_spawn.Popen(
         [sys.executable] + args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

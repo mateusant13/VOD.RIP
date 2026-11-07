@@ -22,11 +22,12 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import tempfile
 import time
 from pathlib import Path
 from typing import List, Optional, Tuple
+
+from services import hidden_spawn
 
 DRIVE_UNKNOWN = 0
 DRIVE_NO_ROOT_DIR = 1
@@ -260,7 +261,7 @@ def _run_powershell(script: str) -> Optional[dict]:
     if os.name != "nt":
         return None
     try:
-        proc = subprocess.run(
+        proc = hidden_spawn.run(
             [
                 "powershell",
                 "-NoProfile",

@@ -896,6 +896,61 @@ def _enqueue_transcriptions() -> None:
 
 
 _OWNER_YIELD_MAX_CONSECUTIVE = 3
+
+# --- our own writeback ceiling -------------------------------------------------
+# Measured 2026-11-07 (owner-reported stutter, watcher attribution to this very
+# process): `_ingest_kick` -> `ingest_channel` (archive_scheduler.py:246) ran at
+# 33.8 MB/s of writeback over one process tree while I: sat at q_avg 6.04 and
+# 544 ms per op -- i.e. the archive pass, not the owner's work, was the stall
+# actor. The pass is what makes this box stutter, so the pass carries a declared
+# ceiling instead of running as fast as the disk allows.
+#
+# 4 MB/s is deliberately a small fraction of what the volume can take: a pass is
+# minutes long and idempotent, so pacing it costs the archive latency, never
+# data. `_pace_own_writes` sleeps only the surplus, so a cheap pass pays nothing.
+_OWN_WRITE_CEILING_MBPS = 4.0
+_write_pace_origin: list[float] = [0.0, 0.0]  # [monotonic_s, bytes_written]
+
+
+def _own_written_bytes() -> float:
+    """Bytes this process has written, cumulative. 0.0 when psutil is absent."""
+    try:
+        import psutil  # type: ignore[import-not-found]
+
+        return float(psutil.Process().io_counters().write_bytes)
+    except Exception:  # noqa: BLE001 — pacing must never break a pass
+        return 0.0
+
+
+def _pace_own_writes(stage: str) -> None:
+    """Sleep the surplus when this pass has written faster than the ceiling.
+
+    Called between ingest legs: it never interrupts a write, only delays the
+    NEXT one, and the ceiling is derived from the process's own counters so a
+    foreign writer on the same volume is not blamed on the archive.
+    """
+    now = time.monotonic()
+    written = _own_written_bytes()
+    if not written:
+        return
+    start_t, start_b = _write_pace_origin
+    if not start_t:
+        _write_pace_origin[:] = [now, written]
+        return
+    elapsed = now - start_t
+    surplus_s = (written - start_b) / (1024 * 1024) / _OWN_WRITE_CEILING_MBPS - elapsed
+    # Re-anchor every window so the debt cannot accumulate across a pass.
+    _write_pace_origin[:] = [now, written]
+    if surplus_s > 0.05:
+        delay = min(surplus_s, 5.0)
+        logger.debug(
+            "archive scheduler: pacing own writeback before %s (%.1f MB/s ceiling, sleeping %.2fs)",
+            stage,
+            _OWN_WRITE_CEILING_MBPS,
+            delay,
+        )
+        time.sleep(delay)
+
 _owner_yield_streak = 0
 _owner_yield_lock = threading.Lock()
 
@@ -961,6 +1016,7 @@ def _run_pass() -> None:
     except Exception:  # noqa: BLE001 — pruning must never break a pass
         logger.debug("channel priority prune failed", exc_info=True)
     channels = _ordered_channels(channels)
+    _write_pace_origin[:] = [time.monotonic(), _own_written_bytes()]
     for ch in channels:
         if _owner_took_over("ingest"):
             return
@@ -968,9 +1024,11 @@ def _run_pass() -> None:
         if _owner_took_over("kick ingest"):
             return
         _ingest_kick(ch)
+        _pace_own_writes("youtube ingest")
         if _owner_took_over("youtube ingest"):
             return
         _ingest_youtube(ch)
+    _pace_own_writes("instant-preview kick")
     if _owner_took_over("instant-preview kick"):
         return
     # Instant previews (first 6s of each channel's newest VOD, one platform

@@ -10,6 +10,8 @@ import threading
 import time
 from pathlib import Path
 
+from services import hidden_spawn
+
 logger = logging.getLogger(__name__)
 
 _CHECK_INTERVAL_SEC = 7 * 24 * 3600
@@ -61,7 +63,7 @@ def maybe_check_ytdlp_update() -> None:
         return
     _write_stamp()
     try:
-        proc = subprocess.run(
+        proc = hidden_spawn.run(
             [sys.executable, "-m", "pip", "install", "-U", "yt-dlp", "bgutil-ytdlp-pot-provider"],
             capture_output=True,
             text=True,

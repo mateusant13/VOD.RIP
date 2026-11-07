@@ -28,7 +28,8 @@ import logging
 import os
 import pathlib
 import shutil
-import subprocess as sp
+
+from services import hidden_spawn
 import sys
 import tempfile
 import threading
@@ -62,7 +63,7 @@ logger = logging.getLogger("test_parakeet_e2e")
 
 def _free_vram_gib() -> float:
     try:
-        out = sp.run(
+        out = hidden_spawn.run(
             ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=5,
         )
@@ -180,16 +181,14 @@ def _wav_seconds(path: pathlib.Path) -> float:
 
 
 def _tts_speech(wav: pathlib.Path, text: str) -> pathlib.Path:
-    from services.os_services import _NO_WINDOW
-
     ps = (
         "Add-Type -AssemblyName System.Speech; "
         f"$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
         f"$s.SetOutputToWaveFile('{wav}'); "
         f"$s.Speak('{text.replace(chr(39), '')}'); $s.Dispose()"
     )
-    proc = sp.run(["powershell", "-NoProfile", "-Command", ps],
-                  capture_output=True, timeout=120, creationflags=_NO_WINDOW)
+    proc = hidden_spawn.run(["powershell", "-NoProfile", "-Command", ps],
+                  capture_output=True, timeout=120)
     if proc.returncode != 0 or not wav.is_file():
         raise RuntimeError(
             "Windows TTS unavailable — set VODRIP_PARAAKEET_AUDIO to a real "

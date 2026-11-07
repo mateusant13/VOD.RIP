@@ -17,6 +17,8 @@ import threading
 from pathlib import Path
 from typing import List, Optional
 
+from services import hidden_spawn
+
 logger = logging.getLogger(__name__)
 
 
@@ -74,7 +76,7 @@ def sanitize_filename_component(value: str, fallback: str = "download") -> str:
 
 def _run_text(cmd: list[str], timeout: float = 8.0) -> str:
     try:
-        proc = subprocess.run(
+        proc = hidden_spawn.run(
             cmd,
             capture_output=True,
             text=True,
@@ -201,9 +203,9 @@ def _open_via_wsl_explorer(abspath: str, *, reveal: bool, is_file: bool) -> bool
     try:
         if reveal or is_file:
             escaped = win_path.replace('"', '\\"')
-            subprocess.Popen([explorer, f'/select,"{escaped}"'])
+            hidden_spawn.Popen([explorer, f'/select,"{escaped}"'])
         else:
-            subprocess.Popen([explorer, win_path])
+            hidden_spawn.Popen([explorer, win_path])
         return True
     except OSError as exc:
         logger.debug("WSL explorer open failed: %s", exc)
@@ -212,7 +214,7 @@ def _open_via_wsl_explorer(abspath: str, *, reveal: bool, is_file: bool) -> bool
 
 def _run_opener(cmd: list[str]) -> bool:
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=15)
+        proc = hidden_spawn.run(cmd, capture_output=True, timeout=15)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or b"").decode(errors="replace").strip()
             logger.warning("Opener failed (%s): %s", " ".join(cmd[:2]), err[:200])
@@ -341,15 +343,6 @@ def platform_label() -> str:
 
 
 # ===================================================================
-# Centralised subprocess CREATE_NO_WINDOW flag (Windows only)
-# ===================================================================
-
-# Prevents a console window from popping up around subprocesses on Windows.
-# Previously duplicated in 7 files — centralised here.
-# If Windows ever removes CREATE_NO_WINDOW, this becomes a no-op.
-_NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-
-# ===================================================================
 # GPU detection
 # ===================================================================
 
@@ -454,7 +447,7 @@ def _kill_pid(pid: int) -> None:
         return
     try:
         if is_windows():
-            subprocess.run(
+            hidden_spawn.run(
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
                 capture_output=True,
                 timeout=5,
@@ -572,7 +565,7 @@ def _pick_folder_macos_fallback() -> Optional[str]:
         'end tell'
     )
     try:
-        out = subprocess.run(
+        out = hidden_spawn.run(
             ["osascript", "-e", script],
             capture_output=True,
             text=True,
@@ -589,7 +582,7 @@ def _pick_folder_linux_fallback() -> Optional[str]:
     """Try zenity (GNOME) or kdialog (KDE) for native folder picker."""
     if shutil.which("zenity"):
         try:
-            out = subprocess.run(
+            out = hidden_spawn.run(
                 ["zenity", "--file-selection", "--directory",
                  "--title=Choose download folder"],
                 capture_output=True,
@@ -602,7 +595,7 @@ def _pick_folder_linux_fallback() -> Optional[str]:
             logger.debug("zenity folder picker failed: %s", exc)
     if shutil.which("kdialog"):
         try:
-            out = subprocess.run(
+            out = hidden_spawn.run(
                 ["kdialog", "--getexistingdirectory", "--title=Choose download folder"],
                 capture_output=True,
                 text=True,

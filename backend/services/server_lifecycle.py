@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from services.os_services import _NO_WINDOW
+from services import hidden_spawn
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +70,11 @@ def _pids_via_netstat_windows(port: int) -> list[int]:
     """List PIDs listening on *port* via netstat (no PowerShell)."""
     pids: list[int] = []
     try:
-        result = subprocess.run(
+        result = hidden_spawn.run(
             ["netstat", "-ano"],
             capture_output=True,
             text=True,
             timeout=5,
-            creationflags=_NO_WINDOW,
         )
         for line in (result.stdout or "").splitlines():
             upper = line.upper()
@@ -105,12 +104,11 @@ def _pids_listening_on_port_windows(port: int) -> list[int]:
             f"(Get-NetTCPConnection -LocalPort {port} -State Listen "
             f"-ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess)"
         )
-        result = subprocess.run(
+        result = hidden_spawn.run(
             ["powershell", "-NoProfile", "-Command", ps],
             capture_output=True,
             text=True,
             timeout=6,
-            creationflags=_NO_WINDOW,
         )
         for line in (result.stdout or "").splitlines():
             line = line.strip()
@@ -128,7 +126,7 @@ def _pids_listening_on_port(port: int) -> list[int]:
         return _pids_listening_on_port_windows(port)
     else:
         try:
-            result = subprocess.run(
+            result = hidden_spawn.run(
                 ["lsof", "-ti", f":{port}"],
                 capture_output=True,
                 text=True,
@@ -146,7 +144,7 @@ def _pids_listening_on_port(port: int) -> list[int]:
 def _process_image_name(pid: int) -> Optional[str]:
     if os.name != "nt":
         try:
-            result = subprocess.run(
+            result = hidden_spawn.run(
                 ["ps", "-p", str(pid), "-o", "comm="],
                 capture_output=True,
                 text=True,
@@ -158,12 +156,11 @@ def _process_image_name(pid: int) -> Optional[str]:
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
             return None
     try:
-        result = subprocess.run(
+        result = hidden_spawn.run(
             ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
             capture_output=True,
             text=True,
             timeout=3,
-            creationflags=_NO_WINDOW,
         )
         line = result.stdout.strip()
         if not line or line.upper().startswith("INFO:"):
@@ -268,12 +265,11 @@ def _kill_pid_windows(port: int, pid: int, image: str) -> bool:
         ["taskkill", "/F", "/PID", str(pid)],
     ):
         try:
-            result = subprocess.run(
+            result = hidden_spawn.run(
                 args,
                 capture_output=True,
                 text=True,
                 timeout=4,
-                creationflags=_NO_WINDOW,
             )
             if result.returncode == 0 or not _process_alive(pid):
                 return True

@@ -32,7 +32,6 @@ import json
 import os
 import pathlib
 import shutil
-import subprocess as sp
 import pytest
 import sys
 import tempfile
@@ -57,7 +56,7 @@ os.environ["VODRIP_EVENTS_ENABLED"] = "0"
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from services import archive_db, archive_transcribe  # noqa: E402
-from services.os_services import _NO_WINDOW  # noqa: E402
+from services import hidden_spawn  # noqa: E402
 from services.archive_transcribe import (  # noqa: E402
     SAMPLE_RATE,
     _ShardedAudio,
@@ -84,8 +83,8 @@ def _tts_speech(wav: pathlib.Path, text: str) -> pathlib.Path:
         f"$s.SetOutputToWaveFile('{wav}'); "
         f"$s.Speak('{text.replace(chr(39), '')}'); $s.Dispose()"
     )
-    proc = sp.run(["powershell", "-NoProfile", "-Command", ps],
-                  capture_output=True, timeout=120, creationflags=_NO_WINDOW)
+    proc = hidden_spawn.run(["powershell", "-NoProfile", "-Command", ps],
+                  capture_output=True, timeout=120)
     if proc.returncode != 0 or not wav.is_file():
         raise RuntimeError(
             "Windows TTS unavailable — need speech-like content for the fixture: "
@@ -117,7 +116,7 @@ def _build_fixture() -> pathlib.Path:
         "[a0][a1][a2][a3]concat=n=4:v=0:a=1[a]",
         "-map", "[a]", "-ar", "16000", "-ac", "1", str(FIXTURE),
     ]
-    proc = sp.run(cmd, capture_output=True, timeout=120, creationflags=_NO_WINDOW)
+    proc = hidden_spawn.run(cmd, capture_output=True, timeout=120)
     if proc.returncode != 0 or not FIXTURE.is_file():
         raise RuntimeError(f"fixture build failed: {proc.stderr.decode('utf-8', 'replace')}")
     return FIXTURE

@@ -397,7 +397,7 @@ def test_gpu_autoinstall_skips_frozen(monkeypatch):
 
     monkeypatch.setattr(at, "_gpu_autoinstall_needed", lambda: True)
     monkeypatch.setattr(at, "_gpu_autoinstall_due", lambda: True)
-    monkeypatch.setattr(at, "sp", type("_sp", (), {"run": staticmethod(lambda *a, **k: calls.append(2))}))
+    monkeypatch.setattr(at.hidden_spawn.subprocess, "run", lambda *a, **k: calls.append(2))
     at.maybe_ensure_gpu_sherpa()
     assert calls == [], "frozen install must not attempt pip"
 
@@ -415,10 +415,7 @@ def test_gpu_autoinstall_respects_stamp_and_installs(tmp_path, monkeypatch):
         returncode = 0
         stderr = ""
 
-    monkeypatch.setattr(at, "sp", type("_sp", (), {
-        "run": staticmethod(lambda *a, **k: (runs.append(k), _Proc())[1]),
-        "TimeoutExpired": TimeoutError,
-    }))
+    monkeypatch.setattr(at.hidden_spawn.subprocess, "run", lambda *a, **k: (runs.append(k), _Proc())[1])
     at.maybe_ensure_gpu_sherpa()
     assert len(runs) == 1
     assert (tmp_path / "stamp.txt").is_file()

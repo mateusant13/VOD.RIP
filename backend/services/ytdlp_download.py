@@ -61,7 +61,7 @@ from services.ytdlp_hls import (
     YOUTUBE_LEAST_GATED_PLAYER_CLIENTS,
 )
 from services.ytdlp_cache import _get_cache_dir, _prune_cache_dir
-from services.os_services import _NO_WINDOW
+from services import hidden_spawn
 from services.youtube_diag import age_gate_actionable_message, is_age_gate_error
 
 logger = logging.getLogger(__name__)
@@ -488,14 +488,13 @@ def _run_tracked_stock_ffmpeg(
             state["last_emit_wall"] = time.monotonic()
 
     try:
-        proc = subprocess.Popen(
+        proc = hidden_spawn.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
             text=True,
             bufsize=1,
-            creationflags=_NO_WINDOW,
         )
     except FileNotFoundError:
         return _ORIGINAL_REAL_RUN_FFMPEG(
@@ -664,14 +663,13 @@ def _instrumented_real_run_ffmpeg(
     duration_us = state.get("duration_us") or 0
 
     try:
-        proc = subprocess.Popen(
+        proc = hidden_spawn.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
             text=True,
             bufsize=1,
-            creationflags=_NO_WINDOW,
         )
     except FileNotFoundError:
         return _run_tracked_stock_ffmpeg(

@@ -36,7 +36,7 @@ _TMP = pathlib.Path(tempfile.mkdtemp(prefix="vodrip-transcribe-"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from services import archive_db, archive_transcribe  # noqa: E402
-from services.os_services import _NO_WINDOW  # noqa: E402
+from services import hidden_spawn  # noqa: E402
 from services.archive_transcribe import (  # noqa: E402
     run_worker,
     _manifest_path,
@@ -63,7 +63,6 @@ TEXT2 = "Second speech segment spoken after ten seconds of silence."
 
 def _tts_speech(wav: pathlib.Path, text: str) -> pathlib.Path:
     """Record-free speech via Windows System.Speech (no mic, no downloads)."""
-    import subprocess as sp
 
     ps = (
         "Add-Type -AssemblyName System.Speech; "
@@ -71,8 +70,8 @@ def _tts_speech(wav: pathlib.Path, text: str) -> pathlib.Path:
         f"$s.SetOutputToWaveFile('{wav}'); "
         f"$s.Speak('{text.replace(chr(39), '')}'); $s.Dispose()"
     )
-    proc = sp.run(["powershell", "-NoProfile", "-Command", ps],
-                  capture_output=True, timeout=120, creationflags=_NO_WINDOW)
+    proc = hidden_spawn.run(["powershell", "-NoProfile", "-Command", ps],
+                  capture_output=True, timeout=120)
     if proc.returncode != 0 or not wav.is_file():
         raise RuntimeError(
             "Windows TTS unavailable — need speech-like content for the fixture: "
@@ -83,7 +82,6 @@ def _tts_speech(wav: pathlib.Path, text: str) -> pathlib.Path:
 
 def _build_fixture() -> pathlib.Path:
     """~20 s fixture: ~5 s TTS speech + 10 s pure silence + ~5 s TTS speech."""
-    import subprocess as sp
 
     ffmpeg = _resolve_ffmpeg_exe()
     _tts_speech(SPEECH1, TEXT1)
@@ -100,7 +98,7 @@ def _build_fixture() -> pathlib.Path:
         "[a0][a1][a2]concat=n=3:v=0:a=1[a]",
         "-map", "[a]", "-ar", "16000", "-ac", "1", str(FIXTURE),
     ]
-    proc = sp.run(cmd, capture_output=True, timeout=120, creationflags=_NO_WINDOW)
+    proc = hidden_spawn.run(cmd, capture_output=True, timeout=120)
     if proc.returncode != 0 or not FIXTURE.is_file():
         raise RuntimeError(f"fixture build failed: {proc.stderr.decode('utf-8', 'replace')}")
     return FIXTURE
@@ -125,15 +123,14 @@ def _run_no_speech() -> None:
     """A pure-silence fixture (< 3 s planned speech) must complete with
     skipped='no-speech' WITHOUT loading the ASR model: _parakeet_model is
     patched to raise, so any model load fails the job."""
-    import subprocess as sp
     from unittest.mock import patch
 
     silent = _TMP / "silent.wav"
     ffmpeg = _resolve_ffmpeg_exe()
-    proc = sp.run(
+    proc = hidden_spawn.run(
         [ffmpeg, "-y", "-v", "error", "-f", "lavfi",
          "-i", "anullsrc=r=16000:cl=mono:d=8", str(silent)],
-        capture_output=True, timeout=60, creationflags=_NO_WINDOW,
+        capture_output=True, timeout=60,
     )
     assert proc.returncode == 0 and silent.is_file(), (
         proc.stderr.decode("utf-8", "replace")
@@ -245,21 +242,20 @@ def _run() -> None:
     )
 
     # Nothing may land inside the 10 s silence (margin 1 s at each edge).
-    import subprocess as _sp
     import numpy as np
 
     ffmpeg = _resolve_ffmpeg_exe()
-    raw = _sp.run(
+    raw = hidden_spawn.run(
         [ffmpeg, "-v", "error", "-i", str(SPEECH1), "-f", "f32le", "-ac", "1",
          "-ar", "16000", "-"],
-        capture_output=True, timeout=60, creationflags=_NO_WINDOW,
+        capture_output=True, timeout=60,
     )
     speech1_sec = len(np.frombuffer(raw.stdout, dtype=np.float32)) / 16000.0
     silence_lo, silence_hi = speech1_sec + 1.0, speech1_sec + SILENCE_SEC - 1.0
-    total_raw = _sp.run(
+    total_raw = hidden_spawn.run(
         [ffmpeg, "-v", "error", "-i", str(FIXTURE), "-f", "f32le", "-ac", "1",
          "-ar", "16000", "-"],
-        capture_output=True, timeout=60, creationflags=_NO_WINDOW,
+        capture_output=True, timeout=60,
     )
     total_sec = len(np.frombuffer(total_raw.stdout, dtype=np.float32)) / 16000.0
     for s in segs:

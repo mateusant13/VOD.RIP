@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, Union
 
-from services.os_services import _NO_WINDOW, _kill_pid, register_child_pid, unregister_child_pid
+from services import hidden_spawn
+from services.os_services import _kill_pid, register_child_pid, unregister_child_pid
 
 logger = logging.getLogger(__name__)
 
@@ -445,12 +446,11 @@ def _run_ffmpeg(
     run_cmd = _ffmpeg_cmd_with_progress(cmd) if track_encode else cmd
 
     try:
-        proc = sp.Popen(
+        proc = hidden_spawn.Popen(
             run_cmd,
             stdout=sp.PIPE,
             stderr=sp.PIPE,
             stdin=sp.DEVNULL,
-            creationflags=_NO_WINDOW,
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
@@ -680,7 +680,7 @@ def probe_segment_codec(
     if not ffprobe or not os.path.isfile(segment_path):
         return {}
     try:
-        out = sp.run(
+        out = hidden_spawn.run(
             [
                 ffprobe,
                 "-v", "error",
@@ -691,7 +691,6 @@ def probe_segment_codec(
             capture_output=True,
             text=True,
             timeout=30,
-            creationflags=_NO_WINDOW,
         )
     # subprocess errors only — OSError, timeout, CalledProcessError
     except (OSError, sp.TimeoutExpired, sp.CalledProcessError):
@@ -750,7 +749,7 @@ def probe_ts_duration(
     target = Path(path)
     if not ffprobe or not target.is_file():
         raise RuntimeError(f"ffprobe unavailable or file missing: {path}")
-    out = sp.run(
+    out = hidden_spawn.run(
         [
             ffprobe,
             "-v", "error",
@@ -761,7 +760,6 @@ def probe_ts_duration(
         capture_output=True,
         text=True,
         timeout=30,
-        creationflags=_NO_WINDOW,
     )
     if out.returncode != 0:
         raise RuntimeError(
@@ -786,7 +784,7 @@ def probe_ts_pts_bounds(
     if not ffprobe or not target.is_file():
         return None, None
     try:
-        out = sp.run(
+        out = hidden_spawn.run(
             [
                 ffprobe,
                 "-v", "error",
@@ -798,7 +796,6 @@ def probe_ts_pts_bounds(
             capture_output=True,
             text=True,
             timeout=20,
-            creationflags=_NO_WINDOW,
         )
     except (OSError, sp.TimeoutExpired):
         return None, None

@@ -36,6 +36,8 @@ import zipfile
 from pathlib import Path
 from typing import Callable, Dict, Optional
 
+from services import hidden_spawn
+
 logger = logging.getLogger(__name__)
 
 # Official release manifest; deployments can override it for a private mirror.
@@ -342,8 +344,8 @@ def ensure_server() -> int:
         port = _free_loopback_port()
         flags = 0
         if os.name == "nt":
-            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        _server_process = subprocess.Popen(
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP
+        _server_process = hidden_spawn.Popen(
             [str(runtime_executable()), "--serve", "--port", str(port)],
             cwd=str(runtime_dir()),
             stdin=subprocess.DEVNULL,
@@ -405,8 +407,8 @@ def start_archive_worker() -> int:
         ensure_runtime()
         flags = 0
         if os.name == "nt":
-            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        _archive_worker_process = subprocess.Popen(
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP
+        _archive_worker_process = hidden_spawn.Popen(
             [str(runtime_executable()), "--archive-worker"],
             cwd=str(runtime_dir()),
             stdin=subprocess.DEVNULL,

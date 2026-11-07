@@ -32,13 +32,13 @@ import collections
 import logging
 import os
 import re
-import subprocess as sp
 import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Deque, Optional
+from services import hidden_spawn
 from services.http_fingerprint import BROWSER_USER_AGENT
 from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe
 from urllib.parse import urljoin
@@ -296,7 +296,7 @@ def _decode_audio_bytes(data: bytes) -> "Any":
         "-i", "pipe:0", "-threads", "1",
         "-f", "f32le", "-ac", "1", "-ar", "16000", "-",
     ]
-    proc = sp.run(cmd, input=data, capture_output=True, timeout=60)
+    proc = hidden_spawn.run(cmd, input=data, capture_output=True, timeout=60)
     if proc.returncode != 0:
         stderr = (proc.stderr or b"").decode("utf-8", "replace")[-300:]
         raise RuntimeError(f"ffmpeg segment decode failed: {stderr}")

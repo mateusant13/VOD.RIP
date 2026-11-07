@@ -8,13 +8,14 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Dict, List, Optional, Tuple
+from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from deps import settings_mgr
+from services import hidden_spawn
 from services.live_capture import (
     download_live_stream,
     kick_live_info,
@@ -1350,7 +1351,7 @@ def fast_live_clip(req: FastClipRequest) -> dict:
     try:
         from services.live_capture import kick_live_info, youtube_live_info
         from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe
-        import subprocess, tempfile, time as _tm
+        import tempfile, time as _tm
         from pathlib import Path as _P
         # reap stale clips (>24h) — best-effort, keeps temp bounded
         try:
@@ -1381,7 +1382,7 @@ def fast_live_clip(req: FastClipRequest) -> dict:
             idx = cmd.index("-i")
             cmd[idx:idx] = ["-headers", hdr_str]
         # runs synchronously on the worker thread; upgrade to BackgroundTasks or capped threadpool when clipping rate grows.
-        proc = subprocess.run(cmd, capture_output=True, timeout=30 + req.duration_sec)
+        proc = hidden_spawn.run(cmd, capture_output=True, timeout=30 + req.duration_sec)
         if proc.returncode == 0 and out.exists() and out.stat().st_size > 1024:
             return {"available": True, "path": str(out), "reason": "local HLS segment"}
         err = (proc.stderr or b"").decode("utf-8", "replace")[-400:]

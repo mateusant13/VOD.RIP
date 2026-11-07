@@ -16,12 +16,13 @@ the tray accordingly.
 
 import logging
 import os
-import subprocess
 import sys
 import threading
 import webbrowser
 from pathlib import Path
 from typing import Optional
+
+from services import hidden_spawn
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ class TrayService:
             return str(Path.home() / "Downloads")
         # Linux: try XDG user dir, fall back to ~/Downloads
         try:
-            xdg = subprocess.run(
+            xdg = hidden_spawn.run(
                 ["xdg-user-dir", "DOWNLOAD"],
                 capture_output=True,
                 text=True,

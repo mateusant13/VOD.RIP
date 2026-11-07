@@ -6,7 +6,6 @@ format helpers, and channel-browsing helpers.  No FastAPI dependency.
 import logging
 import os
 import re
-import subprocess
 import tempfile
 import threading
 import time
@@ -14,8 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from services import hidden_spawn
 from services.os_services import (
-    _NO_WINDOW,
     open_file_or_folder,
     pick_folder as os_pick_folder,
     sanitize_filename_component,
@@ -430,12 +429,11 @@ WScript.Echo(out.join("\\n"));
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
             f.write(js)
             script_path = f.name
-        proc = subprocess.run(
+        proc = hidden_spawn.run(
             ["cscript", "//nologo", script_path],
             capture_output=True,
             text=True,
             timeout=5,
-            creationflags=_NO_WINDOW,
         )
         if proc.returncode != 0:
             return []
@@ -707,14 +705,12 @@ def reveal_path_windows(target: str) -> None:
         nudge_explorer_foreground(folder, item, attempts=20, delay=0.1)
         return
     if item and os.path.isfile(abspath):
-        subprocess.Popen(
+        hidden_spawn.Popen(
             ["explorer.exe", explorer_select_arg(abspath)],
-            creationflags=_NO_WINDOW,
         )
     else:
-        subprocess.Popen(
+        hidden_spawn.Popen(
             ["explorer.exe", folder],
-            creationflags=_NO_WINDOW,
         )
     nudge_explorer_foreground(folder, item, attempts=20, delay=0.1)
 

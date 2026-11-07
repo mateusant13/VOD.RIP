@@ -50,7 +50,6 @@ import json
 import logging
 import os
 import shutil
-import subprocess
 import unicodedata
 import wave
 from dataclasses import dataclass, field
@@ -58,6 +57,8 @@ from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
 import numpy as np
+
+from services import hidden_spawn
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +304,7 @@ def read_audio(path: str | Path) -> np.ndarray:
     if ffmpeg:
         command = [ffmpeg, "-v", "error", "-i", str(path), "-f", "f32le",
                    "-acodec", "pcm_f32le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-"]
-        done = subprocess.run(command, check=True, capture_output=True)
+        done = hidden_spawn.run(command, check=True, capture_output=True)
         return np.frombuffer(done.stdout, dtype=np.float32).copy()
     with wave.open(str(path), "rb") as handle:
         if handle.getsampwidth() != 2:

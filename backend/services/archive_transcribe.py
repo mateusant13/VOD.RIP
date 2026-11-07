@@ -100,7 +100,7 @@ except Exception:
 from services.archive_events import detect_events_video, events_enabled
 from services.autostart import background_mode
 from services.disk_hygiene import whisper_cache_dir
-from services.os_services import _NO_WINDOW
+from services import hidden_spawn
 from services import queue_policy
 from services.yt_gate import gate_remaining_sec, youtube_gate_active
 from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe, _resolve_ffprobe_exe
@@ -201,12 +201,6 @@ CAPTION_WAIT_RETRY_S = 3600.0
 # below ask the driver/runtime for actual devices, and their absence means
 # no real GPU, so every caller keeps the degrade-to-CPU path.
 _REAL_GPU_MIN_VRAM = int(1 * 1024 ** 3)  # below this it is not a compute GPU
-_REAL_GPU_PROBE_TIMEOUT_S = 5.0
-
-
-_smi_gpu_index = 0  # nvidia-smi index of the discrete compute GPU we picked
-_real_gpu_info_at = 0.0  # monotonic stamp of the cached compute-probe answer
-_real_gpu_info_cache: tuple = None  # (total_bytes, free_bytes) or None
 
 
 def _torch_cuda_vram() -> Optional[tuple[int, int]]:
@@ -226,65 +220,25 @@ def _torch_cuda_vram() -> Optional[tuple[int, int]]:
     return None
 
 
-def _parse_smi_vram_rows(stdout: str) -> list[tuple[int, int, int]]:
-    """[(index, total_bytes, free_bytes), ...] from csv noheader total,free lines.
-
-    Handles both comma-separated (csv,noheader,nounits) and space-separated
-    output.  Accepts integer and float VRAM values.  Robust against
-    leading/trailing whitespace."""
-    rows: list[tuple[int, int, int]] = []
-    for i, line in enumerate((stdout or "").strip().splitlines()):
-        line = line.strip()
-        if not line:
-            continue
-        # Split on comma or any whitespace, then take the last two tokens
-        tokens = re.split(r"[,\s]+", line)
-        nums = []
-        for tok in tokens:
-            try:
-                nums.append(float(tok))
-            except ValueError:
-                continue
-        if len(nums) < 2:
-            continue
-        total_mib, free_mib = nums[-2], nums[-1]
-        rows.append((i, int(total_mib * 1024 ** 2), int(free_mib * 1024 ** 2)))
-    return rows
-
-
 def _nvidia_smi_vram() -> Optional[tuple[int, int]]:
     """(total, free) VRAM bytes of the largest NVIDIA GPU; None when absent.
 
     nvidia-smi exists only when the NVIDIA driver stack is real — a virtual
-    display adapter has no SMI. When several NVIDIA devices are listed we
-    pick the one with the most total VRAM (the discrete card), never GPU 0
-    blindly (GPU 0 can be a tiny NVIDIA virtual display on some boxes)."""
-    global _smi_gpu_index
-    # No TTL meant a caller loop turned this into an nvidia-smi spawn every ~6 s
-    # (owner complaint 2026-11-07: 47 painted windows/hour, min gap 3.8 s).
-    global _real_gpu_info_at, _real_gpu_info_cache
-    _now = time.monotonic()
-    if _real_gpu_info_at and _now - _real_gpu_info_at < 30.0:
-        return _real_gpu_info_cache
-    try:
-        out = sp.run(
-            ["nvidia-smi", "--query-gpu=memory.total,memory.free",
-             "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=_REAL_GPU_PROBE_TIMEOUT_S,
-            **_hidden_probe_kwargs(),
-        )
-        if out.returncode != 0:
-            return None
-        rows = _parse_smi_vram_rows(out.stdout or "")
-        if not rows:
-            return None
-        idx, total, free = max(rows, key=lambda r: r[1])
-        _smi_gpu_index = idx
-        _real_gpu_info_cache = (total, free)
-        _real_gpu_info_at = time.monotonic()
-        return total, free
-    except (OSError, ValueError, sp.TimeoutExpired):
+    display adapter has no SMI. The actual read is the resource governor's
+    shared 30 s snapshot (`resource_governor._nvidia_smi_snapshot`), which
+    already picks the largest-total-VRAM GPU; this module must not spawn a
+    second nvidia-smi of its own (owner complaint 2026-11-07: two independent
+    caches meant two process spawns per window)."""
+    # Imported here: resource_governor must not import this module.
+    from services.resource_governor import _nvidia_smi_snapshot
+
+    snap = _nvidia_smi_snapshot()
+    if not snap:
         return None
+    vram = snap.get("vram")
+    if not vram:
+        return None
+    return vram
 
 
 def _cuda_runtime_vram() -> Optional[tuple[int, int]]:
@@ -335,24 +289,6 @@ def _cuda_runtime_vram() -> Optional[tuple[int, int]]:
         except (OSError, AttributeError):
             continue
     return None
-
-
-def _hidden_probe_kwargs() -> dict:
-    """spawn kwargs that cannot paint a window.
-
-    ``CREATE_NO_WINDOW`` alone is not enough when the parent has a console it
-    did not own: measured 2026-11-07, the owner reported 39 painted
-    ``nvidia-smi.exe`` windows in 60 min, spawned from ``run.py``, each one a
-    ``class=PseudoConsoleWindow`` with ``foreground=True popup=True`` - the
-    child's own console was created anyway. ``STARTF_USESHOWWINDOW`` + ``SW_HIDE``
-    is the belt for that case, and it costs one struct.
-    """
-    if os.name != "nt":
-        return {}
-    startupinfo = sp.STARTUPINFO()
-    startupinfo.dwFlags |= sp.STARTF_USESHOWWINDOW
-    startupinfo.wShowWindow = sp.SW_HIDE
-    return {"creationflags": _NO_WINDOW, "startupinfo": startupinfo}
 
 
 def _real_gpu_info() -> tuple[bool, int, int]:
@@ -550,11 +486,11 @@ def _gpu_held_by_other() -> bool:
             return _gpu_held_cache
     held = False
     try:
-        out = sp.run(
+        out = hidden_spawn.run(
             ["nvidia-smi", "--query-compute-apps=pid,used_gpu_memory",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=5, **_hidden_probe_kwargs(),
+            errors="replace", timeout=5,
         )
         if out.returncode == 0:
             held = _compute_apps_hold_gpu(out.stdout or "", {os.getpid(), os.getppid()})
@@ -566,36 +502,18 @@ def _gpu_held_by_other() -> bool:
     return held
 
 
-_gpu_util_cache = 0.0
-_gpu_util_at = 0.0
-_gpu_util_lock = threading.Lock()
-
-
 def _gpu_util() -> Optional[float]:
-    """Current GPU utilization 0..1 (None when unmeasurable), cached 5 s.
+    """Current GPU utilization 0..1 (None when unmeasurable).
 
-    Second-copy decision input (a busy GPU adds nothing from another copy);
-    also reported in acceptance runs. Patched directly by tests."""
-    global _gpu_util_cache, _gpu_util_at
-    now = time.monotonic()
-    with _gpu_util_lock:
-        if _gpu_util_at and now - _gpu_util_at < 5.0:
-            return _gpu_util_cache
-    util: Optional[float] = None
-    try:
-        out = sp.run(
-            ["nvidia-smi", f"--id={_smi_gpu_index}",
-             "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5, **_hidden_probe_kwargs(),
-        )
-        if out.returncode == 0:
-            util = float(out.stdout.strip().splitlines()[0]) / 100.0
-    except Exception:
-        util = None
-    with _gpu_util_lock:
-        _gpu_util_cache = util if util is not None else 0.0
-        _gpu_util_at = now
-    return util
+    Read from the resource governor's shared 30 s nvidia-smi snapshot — this
+    module owns no nvidia-smi cache of its own. Patched directly by tests."""
+    # Imported here: resource_governor must not import this module.
+    from services.resource_governor import _nvidia_smi_snapshot
+
+    snap = _nvidia_smi_snapshot()
+    if not snap:
+        return None
+    return snap.get("util")
 
 
 def _gpu_thermal_guard() -> None:
@@ -2891,7 +2809,7 @@ def decode_audio(path: str, ffmpeg_bin: Optional[str] = None) -> "Any":
         "-f", "f32le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-",
     ]
     with transcription_cpu_limiter(1):
-        proc = sp.run(cmd, capture_output=True, timeout=3600, creationflags=_NO_WINDOW)
+        proc = hidden_spawn.run(cmd, capture_output=True, timeout=3600)
     if proc.returncode != 0:
         stderr = (proc.stderr or b"").decode("utf-8", "replace")[-300:]
         raise RuntimeError(f"ffmpeg decode failed for {path}: {stderr}")
@@ -2940,10 +2858,10 @@ def _probe_duration_sec(path: str, ffmpeg_bin: Optional[str] = None) -> Optional
     if not ffprobe:
         return None
     try:
-        out = sp.run(
+        out = hidden_spawn.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
-            capture_output=True, text=True, timeout=60, creationflags=_NO_WINDOW,
+            capture_output=True, text=True, timeout=60,
         )
         if out.returncode != 0:
             return None
@@ -3093,7 +3011,7 @@ def _decode_to_shards(
     _ffmpeg_guard = transcription_cpu_limiter(1)
     _ffmpeg_guard.__enter__()
     try:
-        proc = sp.Popen(cmd, stdout=sp.PIPE, stderr=sp.PIPE, creationflags=_NO_WINDOW)
+        proc = hidden_spawn.Popen(cmd, stdout=sp.PIPE, stderr=sp.PIPE)
         feeder = threading.Thread(target=_feed, name="vodrip-shard-feeder", daemon=True)
         feeder.start()
         while True:
@@ -4310,7 +4228,7 @@ def _fetch_remote_audio_slice(
     cmd += ["-t", "%.3f" % max(1.0, float(seconds)), "-i", audio_url,
             "-threads", "1", "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", str(out_wav)]
     try:
-        proc = sp.run(cmd, capture_output=True, timeout=timeout_s)
+        proc = hidden_spawn.run(cmd, capture_output=True, timeout=timeout_s)
     except sp.TimeoutExpired as exc:
         raise TimeoutError(
             f"{platform} preview audio slice exceeded {int(timeout_s)}s for {video_id}"
@@ -4443,7 +4361,7 @@ def _fetch_remote_audio_wav(platform: str, video_id: str, channel: str, out_wav:
     watchdog.start()
     try:
         with transcription_cpu_limiter(1):
-            proc = sp.run(cmd, capture_output=True, timeout=_REMOTE_AUDIO_FETCH_TIMEOUT_S)
+            proc = hidden_spawn.run(cmd, capture_output=True, timeout=_REMOTE_AUDIO_FETCH_TIMEOUT_S)
     except sp.TimeoutExpired as exc:
         raise TimeoutError(
             f"{platform} VOD audio fetch exceeded "
@@ -6538,7 +6456,7 @@ def maybe_ensure_gpu_sherpa() -> None:
         return
     logger.info("NVIDIA GPU detected with CPU sherpa-onnx — auto-installing the CUDA wheel")
     try:
-        proc = sp.run(
+        proc = hidden_spawn.run(
             [
                 sys.executable, "-m", "pip", "install",
                 "sherpa-onnx==1.13.4+cuda12.cudnn9",

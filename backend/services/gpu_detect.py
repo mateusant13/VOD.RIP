@@ -13,8 +13,8 @@ import tempfile
 from functools import lru_cache
 from typing import Dict, List, Optional
 
+from services import hidden_spawn
 from services.os_services import (
-    _NO_WINDOW,
     _is_virtual_display_adapter,
     list_gpu_names,
 )
@@ -41,12 +41,11 @@ ENCODER_BY_VENDOR = {
 
 def _run_text(cmd: List[str], timeout: float = 8.0) -> str:
     try:
-        proc = subprocess.run(
+        proc = hidden_spawn.run(
             cmd,
             capture_output=True,
             text=True,
             timeout=timeout,
-            creationflags=_NO_WINDOW,
         )
         if proc.returncode != 0:
             return ""
@@ -123,12 +122,11 @@ def _encoder_usable(encoder: str, ffmpeg_bin: str) -> bool:
             "-frames:v", "1",
             "-y", tmp_path,
         ]
-        result = subprocess.run(
+        result = hidden_spawn.run(
             cmd,
             capture_output=True,
             text=True,
             timeout=15,
-            creationflags=_NO_WINDOW,
         )
         return result.returncode == 0
     except Exception:
@@ -272,11 +270,10 @@ def get_gpu_memory_usage() -> dict:
     Returns zeroed dict when nvidia-smi is unavailable or the parse fails."""
     result = {"total_mb": 0, "used_mb": 0, "free_mb": 0, "other_process_mb": 0}
     try:
-        out = subprocess.run(
+        out = hidden_spawn.run(
             ["nvidia-smi", "--query-gpu=memory.total,memory.used,memory.free",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=_SMI_MEMORY_TIMEOUT,
-            creationflags=_NO_WINDOW,
         )
         if out.returncode != 0:
             return result
@@ -294,11 +291,10 @@ def get_gpu_memory_usage() -> dict:
     # VRAM used by foreign processes: parse compute-apps, exclude our PID chain.
     my_pids = {os.getpid(), os.getppid()}
     try:
-        out = subprocess.run(
+        out = hidden_spawn.run(
             ["nvidia-smi", "--query-compute-apps=pid,used_gpu_memory",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=_SMI_MEMORY_TIMEOUT,
-            creationflags=_NO_WINDOW,
         )
         if out.returncode == 0:
             for line in (out.stdout or "").strip().splitlines():

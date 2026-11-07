@@ -27,13 +27,14 @@ from typing import List, Optional, Tuple
 
 import requests
 
+from services import hidden_spawn
+
 GITHUB_REPO = "mateusant13/VOD.RIP"
 CHECK_INTERVAL_SEC = 24 * 3600
 CACHE_FILENAME = "update_cache.json"
 PENDING_FILENAME = "update_pending.json"
 
 logger = logging.getLogger(__name__)
-from services.os_services import _NO_WINDOW
 
 try:
     from services._version import USER_AGENT
@@ -327,7 +328,7 @@ class UpdateChecker:
         if os.name == "nt":
             os.startfile(str(installer))
         else:
-            subprocess.Popen([str(installer)], close_fds=True)
+            hidden_spawn.Popen([str(installer)], close_fds=True)
         # Disk hygiene: the installer ran — drop it from %TEMP%. Best-effort:
         # a still-running installer may lock the file (Windows can't unlink a
         # mapped image); the next update then replaces it anyway.
@@ -356,9 +357,8 @@ class UpdateChecker:
             try:
                 abspath = str(archive.resolve())
                 escaped = abspath.replace('"', '\\"')
-                subprocess.Popen(
+                hidden_spawn.Popen(
                     ["explorer.exe", f'/select,"{escaped}"'],
-                    creationflags=_NO_WINDOW,
                 )
             # subprocess + OS errors only
             except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
@@ -415,7 +415,7 @@ class UpdateChecker:
             encoding="utf-8",
         )
         script.chmod(0o755)
-        subprocess.Popen(["/bin/sh", str(script)], close_fds=True)
+        hidden_spawn.Popen(["/bin/sh", str(script)], close_fds=True)
         # Disk hygiene: the update actually ran (script spawned) — the zip has
         # served its purpose; drop it from %TEMP%. Best-effort, non-fatal. The
         # extract dir must stay: the detached script reads from it after its
@@ -447,7 +447,7 @@ class UpdateChecker:
             encoding="utf-8",
         )
         script.chmod(0o755)
-        subprocess.Popen(["/bin/sh", str(script)], close_fds=True)
+        hidden_spawn.Popen(["/bin/sh", str(script)], close_fds=True)
         # Disk hygiene: the update actually ran (script spawned) — drop the zip.
         try:
             zip_path.unlink(missing_ok=True)

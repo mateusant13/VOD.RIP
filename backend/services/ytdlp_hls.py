@@ -58,7 +58,7 @@ from services import rl_counter
 from services import ytdlp_env  # noqa: F401 ÔÇö YTDLP_NO_PLUGINS before yt-dlp import
 from services import ytdlp_guard
 from services.audio_format import AUDIO_ONLY_FORMAT_SPEC
-from services.os_services import _NO_WINDOW
+from services import hidden_spawn
 from services.ytdlp_ffmpeg import (
     MIN_VALID_OUTPUT_BYTES,
     CancelledError,
@@ -2428,11 +2428,10 @@ def _progressive_hls_copy_to_mp4(
         tmp_mp4,
     ]
     try:
-        proc = sp.Popen(
+        proc = hidden_spawn.Popen(
             mux_cmd,
             stdin=sp.PIPE,
             stderr=sp.PIPE,
-            creationflags=_NO_WINDOW,
         )
     except FileNotFoundError as exc:
         raise RuntimeError(

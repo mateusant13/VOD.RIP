@@ -79,7 +79,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from services.os_services import _NO_WINDOW
+from services import hidden_spawn
 
 logger = logging.getLogger(__name__)
 
@@ -922,10 +922,9 @@ def kill_tree(pid: int) -> bool:
         return True
     if os.name == "nt":
         try:
-            sp.run(
+            hidden_spawn.run(
                 ["taskkill", "/PID", str(pid), "/T", "/F"],
                 capture_output=True, timeout=_KILL_GRACE_S,
-                creationflags=_NO_WINDOW,
             )
         except Exception:
             logger.debug("photon_asr: swallowed in a best-effort path", exc_info=True)
@@ -1054,7 +1053,7 @@ def run_sidecar(
     except Exception as exc:
         raise PhotonUnavailable(f"sidecar scratch write failed: {exc}") from exc
 
-    flags = _NO_WINDOW
+    flags = 0
     if os.name == "nt":
         # Own process group: a console Ctrl+C aimed at the worker must not
         # race our timeout path, and the child never shares a console.
@@ -1062,7 +1061,7 @@ def run_sidecar(
 
     started = time.monotonic()
     try:
-        proc = sp.Popen(
+        proc = hidden_spawn.Popen(
             [str(exe), str(script), str(req_path)],
             stdin=sp.DEVNULL,
             stdout=sp.PIPE,

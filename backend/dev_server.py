@@ -43,6 +43,8 @@ import threading
 import time
 from pathlib import Path
 
+from services import hidden_spawn
+
 BACKEND_DIR = Path(__file__).resolve().parent
 LOG_DIR = BACKEND_DIR / "logs"
 BACKOFF_SECONDS = (5, 10, 20)
@@ -97,7 +99,7 @@ def main() -> int:
     try:
         while True:
             _log(logf, f"spawn: {' '.join(cmd)}")
-            proc = subprocess.Popen(
+            proc = hidden_spawn.Popen(
                 cmd,
                 cwd=str(BACKEND_DIR),
                 stdout=subprocess.PIPE,

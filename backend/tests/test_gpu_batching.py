@@ -27,6 +27,7 @@ os.environ["VODRIP_ARCHIVE_DB"] = str(_DB)
 import pytest  # noqa: E402
 
 from services import archive_db, archive_transcribe as at  # noqa: E402
+from services import resource_governor as rg  # noqa: E402
 
 GIB = 1024 ** 3
 
@@ -399,12 +400,13 @@ def test_gpu_pinned_job_requeues_when_gate_held():
 
 
 
-def test_parse_smi_vram_rows_picks_largest_gpu():
+def test_parse_smi_rows_picks_largest_gpu():
     """A tiny NVIDIA virtual display listed as GPU 0 must lose to the RTX."""
-    rows = at._parse_smi_vram_rows("2048, 1900\n16303, 13393\n")
+    rows = rg._parse_smi_rows("17, 2048, 1900\n88, 16303, 13393\n")
     assert len(rows) == 2
-    idx, total, free = max(rows, key=lambda r: r[1])
+    idx, util, total, free = max(rows, key=lambda r: r[2])
     assert idx == 1
+    assert util == 0.88
     assert total == 16303 * 1024 ** 2
     assert free == 13393 * 1024 ** 2
 

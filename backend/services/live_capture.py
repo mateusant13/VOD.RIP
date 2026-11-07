@@ -20,7 +20,8 @@ from services.kick_api_service import (
     KickRateLimitError as _KickRateLimitError,
     get_channel_api as _get_kick_channel,
 )
-from services.os_services import _NO_WINDOW, _kill_pid, register_child_pid, unregister_child_pid
+from services import hidden_spawn
+from services.os_services import _kill_pid, register_child_pid, unregister_child_pid
 from services.http_fingerprint import twitch_http_headers
 from services.youtube_fingerprint import youtube_http_headers
 from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe
@@ -1143,11 +1144,10 @@ def download_live_stream(
 
     cmd.extend(["-i", url, "-c", "copy", "-f", "mp4", output_path])
 
-    proc = sp.Popen(
+    proc = hidden_spawn.Popen(
         cmd,
         stdout=sp.PIPE,
         stderr=sp.PIPE,
-        creationflags=_NO_WINDOW,
     )
     register_child_pid(proc.pid)
 

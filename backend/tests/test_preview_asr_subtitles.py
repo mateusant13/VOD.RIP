@@ -67,7 +67,7 @@ def test_slice_bounds_the_hls_read_with_t_before_i(monkeypatch, tmp_path):
     """
     seen = {}
 
-    def fake_run(cmd, capture_output=False, timeout=None):
+    def fake_run(cmd, *a, **kw):
         seen["cmd"] = list(cmd)
         _write_wav_like(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
@@ -94,7 +94,7 @@ def test_slice_bounds_the_hls_read_with_t_before_i(monkeypatch, tmp_path):
 
 def test_slice_raises_on_empty_output(monkeypatch, tmp_path):
     """A header-only file (no frames) is silence, not audio; fail loudly."""
-    def fake_run(cmd, capture_output=False, timeout=None):
+    def fake_run(cmd, *a, **kw):
         _write_wav_like(cmd, seconds=0.0)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
@@ -110,7 +110,7 @@ def test_slice_raises_on_empty_output(monkeypatch, tmp_path):
 
 
 def test_slice_raises_on_ffmpeg_failure(monkeypatch, tmp_path):
-    def fake_run(cmd, capture_output=False, timeout=None):
+    def fake_run(cmd, *a, **kw):
         _write_wav_like(cmd)
         return subprocess.CompletedProcess(cmd, 1, b"", b"403 forbidden")
 
@@ -130,7 +130,7 @@ def test_whole_vod_fetch_still_works_through_the_shared_resolver(monkeypatch, tm
     The whole-VOD path must keep working — and must NOT gain a -t."""
     seen = {}
 
-    def fake_run(cmd, capture_output=False, timeout=None):
+    def fake_run(cmd, *a, **kw):
         seen["cmd"] = list(cmd)
         _write_wav_like(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")

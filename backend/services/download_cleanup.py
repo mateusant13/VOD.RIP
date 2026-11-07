@@ -6,12 +6,11 @@ import glob
 import logging
 import os
 import shutil
-import subprocess
 import time
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-from services.os_services import _NO_WINDOW
+from services import hidden_spawn
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +191,7 @@ def _probe_duration_seconds(output_file: str) -> Optional[float]:
     if not ffprobe:
         return None
     try:
-        out = subprocess.run(
+        out = hidden_spawn.run(
             [
                 ffprobe,
                 "-v", "error",
@@ -203,7 +202,6 @@ def _probe_duration_seconds(output_file: str) -> Optional[float]:
             capture_output=True,
             text=True,
             timeout=10,
-            creationflags=_NO_WINDOW,
         )
     except Exception:
     # best-effort — )
