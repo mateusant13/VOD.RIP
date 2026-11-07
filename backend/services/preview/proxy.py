@@ -758,8 +758,12 @@ def open_segment_proxy(
 
     cached = deps.read_cache(session, upstream_url)
     if cached is not None:
+        # "memory" was indistinguishable from a session-store read for anyone
+        # grepping path=cache_hit (PS03's ruler read 0.1 % where the real figure
+        # is 0.30 %): this branch IS the fragment cache, and via=session_proxy is
+        # appended downstream by _note_proxied_segment's caller.
         _note_proxied_segment(
-            session, session_id, "memory", started=_seg_t0, total_bytes=len(cached)
+            session, session_id, "cache_hit", started=_seg_t0, total_bytes=len(cached)
         )
         return _open_memory_bytes_proxy(
             cached,
@@ -836,7 +840,11 @@ def open_segment_proxy(
                 + ("" if completed else " aborted=1"),
             )
             if range_header is None and buf and not _is_playlist_url(upstream_url):
-                deps.write_cache(session, upstream_url, bytes(buf))
+                # `bytes(buf)` was a second full copy of the body held at the
+                # moment of the write (buf + copy, up to 2 x MAX_SEGMENT_BYTES).
+                # _write_cache only does len(data) and path.write_bytes(data), both
+                # of which take a bytearray, and buf is not touched afterwards.
+                deps.write_cache(session, upstream_url, buf)
 
     return _generate, ctype, hdrs, status, _close_upstream
 
