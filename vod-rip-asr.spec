@@ -56,7 +56,14 @@ a = Analysis(
     # ctranslate2 native libs, nvidia cu12 runtime DLLs) is what makes this
     # runtime "heavy" relative to the base app.
     binaries=H.ffmpeg_binaries() + H.asr_gpu_binaries(),
-    datas=H.silero_vad_datas(),
+    # photon_runner.py is the sidecar script services.photon_asr spawns with
+    # the user's own Photon venv interpreter. It is resolved as
+    # Path(__file__).resolve().parent / "photon_runner.py", and inside an
+    # onedir bundle __file__ is <_MEIPASS>/services/photon_asr.pyc — so the
+    # script has to sit next to it or photon_asr.available() is silently False
+    # in the frozen worker even when the venv is installed.
+    datas=H.silero_vad_datas()
+    + [(str(H.BACKEND_DIR / "services" / "photon_runner.py"), "services")],
     hiddenimports=H.asr_hidden_imports(),
     hookspath=_hookspath(),
     runtime_hooks=[],
@@ -69,8 +76,18 @@ a = Analysis(
         "tornado",
         "boto3",
         "botocore",
-        "matplotlib",
-        "scipy",
+        # matplotlib and scipy are REQUIRED here, unlike in the base spec:
+        #   * panns_inference/inference.py:5 does `import matplotlib.pyplot` at
+        #     MODULE scope, so excluding matplotlib made
+        #     `import panns_inference` die in the frozen bundle — measured
+        #     2026-11-07: `VOD-RIP-ASR.exe --health` exited 1 with
+        #     "panns_inference: missing: ModuleNotFoundError: No module named
+        #     'matplotlib'". Events (archive_events._sed_model, default ON)
+        #     never loaded, and --health reported "degraded".
+        #   * librosa/core/audio.py:13 does `import scipy` at module scope and
+        #     archive_events.detect_events calls librosa.resample for the
+        #     16k->32k SED conversion; with scipy excluded the TOC listed
+        #     librosa.core.audio but not scipy and that call raised ImportError.
         # numpy is REQUIRED here (torch / sherpa / onnxruntime / silero), so it
         # is deliberately NOT excluded.
         "pandas",
@@ -81,7 +98,8 @@ a = Analysis(
         # and nothing in backend/ imports them for ASR. Everything the runtime
         # actually needs stays: torch, torchaudio, sherpa_onnx, ctranslate2,
         # onnxruntime, panns_inference, silero_vad, librosa (+ numba/llvmlite/
-        # sklearn), soundfile.
+        # sklearn), scipy, matplotlib (module-scope import inside
+        # panns_inference), soundfile.
         "huggingface_hub._webhooks_server",
         "gradio",
         "transformers",

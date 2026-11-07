@@ -145,7 +145,7 @@ builds but degrades to the onnxruntime CPU EP.
   runs it (transcript on disk shows the download attempt). Both uninstall
   clean; no env vars or payload left behind.
 
-## The optional ASR runtime bundle (measured, fix applied, post-fix size NOT measured)
+## The optional ASR runtime bundle (measured 2026-11-07)
 
 Building the runtime as the committed `vod-rip-asr.spec` stood produced
 **8 850 MB / 24 851 files** (measured 2026-10-15 by running
@@ -158,21 +158,82 @@ training/inference stack the runtime never uses.
 The same excludes were therefore added to `vod-rip-asr.spec`, keeping
 everything the runtime actually imports (`torch`, `torchaudio`,
 `sherpa_onnx`, `ctranslate2`, `onnxruntime`, `panns_inference`,
-`silero_vad`, `librosa` + `numba`/`llvmlite`/`sklearn`, `soundfile`).
-Partial evidence that the chain is cut: in the post-fix build log the
+`silero_vad`, `librosa` + `numba`/`llvmlite`/`sklearn`, `scipy`,
+`matplotlib`, `soundfile`). Evidence that the chain is cut: the
 `hook-torch.py` hook runs (correct - the runtime needs torch) while
 `hook-gradio`, `hook-transformers`, `hook-torchvision` and `hook-spacy` run
-**0** times. The post-fix **size was not measured** - the rebuild did not
-finish inside this session's budget (the machine was under load and the
-torch hook's `collect_submodules` crawls). Re-measure with
-`scripts/build-asr-runtime.ps1` before quoting a number.
+**0** times.
+
+**Measured post-fix size (2026-11-07, this box): 8 247.1 MB / 5 582 files**,
+built with `py -3 -m PyInstaller vod-rip-asr.spec --clean --noconfirm`
+(230 s wall, exit 0; PyInstaller 6.21.0, Python 3.11.8, torch 2.7.0+cu128,
+sherpa-onnx 1.13.4+cuda12.cudnn9). The nvidia cu12 DLLs, the sherpa-onnx
+ORT+CUDA providers and torch dominate the bytes; the excludes took the file
+count from 24 851 to 5 582.
+
+### The frozen runtime actually runs (measured 2026-11-07)
+
+`dist/VOD-RIP-ASR/VOD-RIP-ASR.exe --health` is the smoke gate (exit 0 only
+when all seven engine modules import). What it caught, in order:
+
+1. `matplotlib` was excluded, but `panns_inference/inference.py:5` does
+   `import matplotlib.pyplot` at module scope -> after the first successful
+   build the frozen exe exited **1** with
+   `"panns_inference": "missing: ModuleNotFoundError: No module named
+   'matplotlib'"` and `"status": "degraded"`. The events stage (default ON)
+   could never load.
+2. `scipy` was excluded, but `librosa/core/audio.py:13` does `import scipy`
+   at module scope and `archive_events.detect_events` calls
+   `librosa.resample` for the 16k->32k SED conversion. The analysis TOC
+   listed `librosa.core.audio` but not `scipy`; with scipy blocked by an
+   import hook the call raises `ImportError` (reproduced).
+
+Both excludes were removed from `vod-rip-asr.spec`; the rebuilt bundle's
+executable archive lists `matplotlib.pyplot`, `scipy` and `scipy.signal`
+(`pyi-archive_viewer -l -r`), and with the labels CSV in place the smoke
+gate prints:
+
+```json
+{"cuda": true, "modules": {"ctranslate2": "4.8.1", "onnxruntime": "1.30.0",
+ "panns_inference": "0.1.0", "sherpa_onnx": "1.13.4+cuda12.cudnn9",
+ "silero_vad": "present", "torch": "2.7.0+cu128",
+ "torchaudio": "2.7.0+cu128"}, "status": "ok"}
+```
+
+exit 0. `--serve --port <p>` + one POST of 1 s of float32 silence also
+answers `{"text": "", "lang": null}`, which proves the bundled
+`silero_vad/data/silero_vad.jit` resolves through `importlib.resources`
+inside the frozen tree (a broken resource path surfaces as HTTP 503).
+
+The PANNs label table is still an environment asset, not a bundle asset:
+`panns_inference/config.py` downloads `~/panns_data/class_labels_indices.csv`
+with `wget`, so on a Windows box without wget (and without a pre-seeded
+file) the **import** raises `FileNotFoundError`, in dev and frozen alike.
+That is why the measurement above ran the exe with `USERPROFILE` pointed at a
+temp home holding that CSV and the release step seeds `$HOME/panns_data` with
+`curl.exe` - both isolate bundle contents from the missing downloaded asset.
+A packaged user needs the CSV written by the app (or a bundled copy) before
+the events stage can ever load.
+
+The regression is also guarded without building anything:
+`backend/tests/test_asr_spec_excludes.py` parses `vod-rip-asr.spec`'s
+`excludes` list and every ASR engine's module-scope imports, so re-adding
+`matplotlib`, `scipy` or any future module-scope dependency is RED in
+`pytest` (verified: re-adding both fails with
+`vod-rip-asr.spec excludes modules the ASR runtime imports on load: ...`).
 
 ## Not proven here / follow-ups
 
-- The `VOD-RIP-ASR.exe` runtime **was** built (8 850 MB, see the section above)
-  and then deleted to free H:. The post-exclude rebuild is the one thing left
-  unmeasured; `scripts/build-asr-runtime.ps1` is the entry point and the CI
-  workflow already stages every piece.
+- The `VOD-RIP-ASR.exe` runtime **was** built and measured twice on
+  2026-11-07 (see the section above); the produced `dist/VOD-RIP-ASR/` is
+  8 247.1 MB / 5 582 files and passes `--health` (exit 0). The release
+  workflow runs the same `--health` gate after building (see
+  `release.yml`, "Smoke-test the ASR runtime bundle"), so a future spec edit
+  that drops an engine module fails CI instead of shipping.
+- The events stage's class-label CSV (`~/panns_data/class_labels_indices.csv`)
+  is still only obtainable through `wget` inside the `panns_inference` wheel;
+  on Windows that download never happens. `--health` does not cover it (see
+  the smoke note above) - seed it from the app or bundle the 24 KB CSV.
 - No real runtime archive was downloaded end-to-end (the release asset does
   not exist yet for this version). The download path is the same code the app
   already uses (`asr_runtime.ensure_runtime`, covered by

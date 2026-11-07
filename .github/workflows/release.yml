@@ -171,6 +171,38 @@ jobs:
         run: |
           npm run build-asr-runtime
 
+      # The runtime ships as a separate multi-GB download the base app installs
+      # on demand, so no release step ever EXECUTED it - and nothing noticed
+      # that the spec's own exclude list dropped a module the ASR path imports
+      # at module scope. Measured locally 2026-11-07: with `matplotlib`
+      # excluded, `VOD-RIP-ASR.exe --health` exited 1
+      # ("panns_inference: missing: ModuleNotFoundError: No module named
+      # 'matplotlib'"), i.e. the packaged events stage could never import.
+      # This gate is fail-closed and cheap: --health imports the seven engine
+      # modules and exits 0/1, touching no model weights. `cuda` is reported,
+      # not required, so CPU-only runners pass.
+      #
+      # panns_inference/config.py needs the AudioSet label table in
+      # ~/panns_data and only fetches it with `wget`, which no Windows runner
+      # has; seed the same URL the wheel uses so --health exercises the IMPORT
+      # instead of failing on that asset. That asset is not part of the bundle
+      # either way (see docs/install-runtime-split.md).
+      - name: Smoke-test the ASR runtime bundle
+        shell: pwsh
+        run: |
+          $dst = Join-Path $HOME 'panns_data'
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          $csv = Join-Path $dst 'class_labels_indices.csv'
+          curl.exe -fsSL --max-time 60 -o $csv `
+            'http://storage.googleapis.com/us_audioset/youtube_corpus/v1/csv/class_labels_indices.csv'
+          if (-not (Test-Path $csv) -or (Get-Item $csv).Length -lt 1024) {
+            throw "panns labels asset unavailable - cannot smoke-test the runtime import"
+          }
+          $out = & dist\VOD-RIP-ASR\VOD-RIP-ASR.exe --health
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) { throw "VOD-RIP-ASR.exe --health exited $code" }
+
       # TIMEOUT AND RETRY, because this step HUNG THE WHOLE RELEASE.
       #
       # Measured 2026-10-15, run 38779549411: release-build sat on THIS step
