@@ -1733,13 +1733,18 @@ function cpuSince() {
 
 /* WHAT THE GOVERNOR THINKS OF THIS MOMENT (I:\\!watcher, 24/7).
  *
- * One HTTP GET, 4 s budget, and it degrades to `unreachable` - a governor that
- * is down (or an older daemon without /admission) must never turn a measurement
- * into a NO-VERDICT by itself. It answers the one question a browser cannot:
+ * One HTTP GET, 4 s budget, then a CLI fallback, and only then `unreachable`.
+ * The daemon was down for a whole measurement on 2026-10-27 while
+ * `py -3 -m watcher status` in I:\\!watcher answered normally, so the line read
+ * `unreachable` and the host report was blind exactly when it mattered. The CLI
+ * answer is prefixed `cli:` so a reader can tell which instrument answered; it
+ * carries no windowed verdict words, so it can never manufacture a crit. It answers the one question a browser cannot:
  * was the MACHINE stopped while this arm ran? The verdict fields are already the
  * governor's own measurement (measured/threshold/unit/peak_gap_ms), so this line
  * quotes rather than interprets.
  */
+const GOVERNOR_CLI_DIR = 'I:\\\\!watcher';
+
 function governorSnapshot() {
   try {
     const out = execFileSync(
@@ -1768,9 +1773,24 @@ function governorSnapshot() {
       ],
       { timeout: 8000, encoding: 'utf8', windowsHide: true },
     ).trim();
-    return out || 'unreachable';
+    // The probe prints "unreachable (...)" and exits 0, so the string - not the
+    // exit status - decides whether the CLI fallback runs.
+    if (out && !/^unreachable/.test(out)) return out;
+    throw new Error(out || 'governor probe produced nothing');
   } catch {
-    return 'unreachable';
+    // Fallback: the CLI reads the same state from disk when the daemon socket is
+    // not answering. cwd matters - `-m watcher` resolves against I:\\!watcher.
+    try {
+      const cli = execFileSync('py', ['-3', '-m', 'watcher', 'status'], {
+        cwd: GOVERNOR_CLI_DIR,
+        timeout: 15_000,
+        encoding: 'utf8',
+        windowsHide: true,
+      }).trim();
+      return cli ? `cli: ${cli.replace(/\s+/g, ' ')}` : 'unreachable';
+    } catch {
+      return 'unreachable';
+    }
   }
 }
 
