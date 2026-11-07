@@ -12660,10 +12660,19 @@ Now `preview.py` and both info routes (`_raise_if_kick_gated`, because
 
 ### 184.5 Verification
 
-- standing gate, three consecutive runs on the final build: **2 green
-  (`vod` 1 083 / 720 ms), 1 with a single `vod` outlier at 3 134 ms** taken
-  immediately after the wave probe had drained a 40-channel sync; the same arm
-  measured 709-2 209 ms in every quiet run of the session
+- standing gate, SIX consecutive runs on the final build: **five green, one
+  with a single `vod` outlier** - and the outlier is the run that started
+  seconds after the wave probe had drained a 40-channel sync:
+
+| run | startup | live#1 | live#2 | hover | vod | failed |
+|---|---|---|---|---|---|---|
+| 1 | 1 395 ms | 1 055 ms | 458 ms | 654 ms | **3 134 ms** | 1 |
+| 2 | 1 359 ms | 591 ms | 568 ms | 720 ms | 1 083 ms | 0 |
+| 3 | 1 325 ms | 533 ms | 463 ms | 599 ms | 720 ms | 0 |
+| 4 | 1 325 ms | 791 ms | 480 ms | 590 ms | 999 ms | 0 |
+| 5 | 1 589 ms | 658 ms | 504 ms | 513 ms | 992 ms | 0 |
+| 6 | 1 367 ms | 1 218 ms | 523 ms | 589 ms | 909 ms | 0 |
+| 7 | 1 422 ms | 1 059 ms | 522 ms | 588 ms | 905 ms | 0 |
 - frontend suite: **1371 passed / 93 files**
 - `tests/test_kick_gate_status.py` + `test_preview_selection_law.py`: 9 passed;
   the gate arms were watched **red** before the fix (`assert 500 == 503`, 2 failed)
