@@ -11750,3 +11750,27 @@ it has nothing for this session when the click arrives). Two candidates:
    session already knows (Kick live sessions are created from a media playlist).
 
 Not implemented here. This section claims only what was measured.
+
+### §175.1 CONTENTION NOTE - the trace above does not carry a verdict
+
+The client trace was taken while two delegated lanes were running on the same box:
+
+```
+pid 5772/13852  py -3 -m PyInstaller vod-rip-asr.spec --clean --noconfirm   (ASR build lane)
+pid 41452       python -m pytest -q tools/tests/...                          (audit lane)
+cpu 66.5% of 20
+```
+
+The cold `GET .../master.m3u8` at +93 ms has **no server-side log line** for ~4 s, and the
+absence is consistent with two different faults:
+
+1. the master route blocking on work it does not have yet, or
+2. the request sitting unscheduled because the box's executors were starved by the build.
+
+The A/B in this section (arms at 10:11-10:12) straddles the start of those lanes and is
+therefore only a *within-noise* comparison, which is all it claims: the first-byte budget did
+not change the arm. The master-route attribution needs a re-run with the box quiet
+(`py -3 -c "import psutil; ..."` shows no PyInstaller/pytest child), and only then can the
+master route be called the culprit or cleared.
+
+Re-arm condition: the two lanes report and their child processes are gone.
