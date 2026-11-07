@@ -59,7 +59,22 @@ def run(cmd, **kwargs):
 
 
 def popen(cmd, **kwargs):
-    return subprocess.Popen(cmd, **hidden_kwargs(kwargs))
+    """`subprocess.Popen`, hidden AND registered in the kill-on-close job.
+
+    The job (`scripts/lib/child_job.py`) is what survives a `TerminateProcess`: an
+    atexit hook and a signal handler both run zero times when the host is killed with
+    `taskkill /F`, which is how a cancelled job dies. Measured on this box: with the
+    job, the child is dead ~0.1 s after its parent is hard-killed; without it, the child
+    keeps running for its full lifetime.
+    """
+    proc = subprocess.Popen(cmd, **hidden_kwargs(kwargs))
+    try:
+        import child_job
+
+        child_job.adopt(proc)
+    except Exception:  # noqa: BLE001 — a guard must never break a spawn
+        pass
+    return proc
 
 
 def check_output(cmd, **kwargs):

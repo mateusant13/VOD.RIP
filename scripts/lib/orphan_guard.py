@@ -88,6 +88,12 @@ class ChildGuard:
     def spawn(self, argv: Iterable[Any], **kwargs: Any) -> subprocess.Popen:
         proc = subprocess.Popen(list(argv), **kwargs)  # noqa: S603 — caller's argv
         self.register(proc)
+        try:  # the OS-level net: this one also covers TerminateProcess
+            import child_job
+
+            child_job.adopt(proc)
+        except Exception:  # noqa: BLE001
+            pass
         return proc
 
     def register(self, proc: subprocess.Popen) -> subprocess.Popen:
