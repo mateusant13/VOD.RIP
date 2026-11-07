@@ -235,9 +235,15 @@ if ($SkipSmoke) {
     $listener.Stop()
 
     $env:PORT = "$port"
-    $proc = Start-Process -FilePath (Join-Path $InstallDir 'VOD-RIP.exe') `
-        -WorkingDirectory $InstallDir `
-        -PassThru -WindowStyle Hidden
+    # `-WindowStyle Hidden` is a hint applied AFTER the process exists; for a console
+    # image that means the console was already allocated and can paint. CreateNoWindow
+    # stops the allocation itself (measured 2026-11-07 on this box).
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = (Join-Path $InstallDir 'VOD-RIP.exe')
+    $psi.WorkingDirectory = $InstallDir
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
 
     $ok = $false
     try {

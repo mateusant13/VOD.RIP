@@ -23,6 +23,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'lib\HiddenProcess.ps1')
 $broker = Join-Path $PSScriptRoot 'agent-elevated-kill-broker.ps1'
+$hiddenLauncher = Join-Path $PSScriptRoot 'agent-elevated-kill-broker-hidden.vbs'
 $taskName = 'VodripAgentKill'
 
 function Get-ShortPath([string]$p) {
@@ -47,7 +48,17 @@ foreach ($d in @("$root\state\elevation\queue", "$root\state\elevation\results")
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
 
-$action = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File $(Get-ShortPath $broker)"
+# The action must not be a CONSOLE image: powershell.exe is PE subsystem 3, and
+# `-WindowStyle Hidden` is applied AFTER the console host exists, so the console is
+# still allocated and can paint on a Windows Terminal host (manager window gate,
+# 2026-11-07). wscript.exe is subsystem 2 (GUI), and the .vbs starts the broker with
+# window style 0 - and resolves it from its own folder, so no path needs quoting
+# through schtasks at all.
+if (-not (Test-Path $hiddenLauncher)) {
+    Write-Error "install-agent-elevation: hidden launcher missing at $hiddenLauncher"
+    exit 1
+}
+$action = "wscript.exe //B //Nologo $(Get-ShortPath $hiddenLauncher)"
 $user = "$env:USERDOMAIN\$env:USERNAME"
 
 # schtasks.exe through the hidden launcher: it is a console program, and a

@@ -115,7 +115,21 @@ Set-Content -LiteralPath $sleeper -Value $sleeperBody -Encoding UTF8
 Remove-Item $targetMarker, $targetMeta -Force -ErrorAction SilentlyContinue
 Remove-Task $targetTask
 
-$action = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $(Get-ShortPath $sleeper)"
+# The task action must not be a CONSOLE image: powershell.exe is PE subsystem 3 and
+# `-WindowStyle Hidden` is applied only after the console host exists, so it still
+# allocates one and can paint (measured 2026-11-07: `powershell.exe -WindowStyle
+# Hidden` from a console-less parent produced a PseudoConsoleWindow plus a foreground
+# WindowsTerminal tab). wscript.exe is subsystem 2, and Run(...,0) never shows a window.
+$sleeperVbs = "$sleeper.launch.vbs"
+@"
+Option Explicit
+Dim shell, fso, target
+Set shell = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+target = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "$(Split-Path -Leaf $sleeper)")
+shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & target & """", 0, False
+"@ | Set-Content -LiteralPath $sleeperVbs -Encoding ASCII
+$action = "wscript.exe //B //Nologo $(Get-ShortPath $sleeperVbs)"
 $create = Invoke-HiddenNative -FilePath 'schtasks.exe' -Arguments @(
     '/Create', '/TN', $targetTask, '/TR', $action, '/SC', 'ONCE', '/ST', '23:59', '/RL', 'HIGHEST', '/RU', 'SYSTEM', '/F'
 )
