@@ -100,7 +100,7 @@ from typing import Any, Callable, Sequence
 # console program started from a host with no console (agent service, scheduled
 # task) shows a window on the owner's desktop. See scripts/lib/hidden_exec.py.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from hidden_exec import CREATE_NO_WINDOW as _CREATE_NO_WINDOW  # noqa: E402
+from hidden_exec import hidden_kwargs  # noqa: E402
 from hidden_exec import run as hidden_run  # noqa: E402
 
 __all__ = [
@@ -719,12 +719,12 @@ def _spawn(
     err_path = capture_dir / "_arm_stderr.txt"
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
-        # CREATE_NEW_PROCESS_GROUP so /T-style kills reach the tree, PLUS
-        # CREATE_NO_WINDOW: the law child is a console program, and without the
-        # second flag it comes up with a visible console window.
-        kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _CREATE_NO_WINDOW
-        )
+        # CREATE_NEW_PROCESS_GROUP so /T-style kills reach the tree; the hidden
+        # flags come from hidden_kwargs() AT THE CALL below -- it OR-s
+        # CREATE_NO_WINDOW onto this flag AND sets STARTUPINFO/SW_HIDE, and the
+        # flag alone is what drifted here before: a console host that reads
+        # startup info still paints.
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     else:
         kwargs["start_new_session"] = True
     try:
@@ -746,7 +746,7 @@ def _spawn(
                 shell=False,
                 stdout=out_fh,
                 stderr=err_fh,
-                **kwargs,
+                **hidden_kwargs(kwargs),
             )
             try:
                 rc: int | None = proc.wait(timeout=timeout_s)

@@ -33,7 +33,21 @@ def test_list_gpu_names_puts_nvidia_first_and_drops_virtual(monkeypatch):
         "Intel(R) UHD Graphics 770",
     ])
     monkeypatch.setattr(oss, "_gpu_names_nvidia_smi", lambda: ["NVIDIA GeForce RTX 5080"])
+    oss.clear_gpu_names_cache()
     names = oss.list_gpu_names()
     assert names[0] == "NVIDIA GeForce RTX 5080"
     assert "Virtual Display Driver" not in names
     assert "Intel(R) UHD Graphics 770" in names
+
+    # Cadence pin: the second call must be served from the cache. Those two
+    # spawns per call (nvidia-smi + powershell) are what the 300 s TTL removes.
+    probed: list[int] = []
+    monkeypatch.setattr(
+        oss, "_probe_gpu_names", lambda: probed.append(1) or ["NVIDIA GeForce RTX 5080"]
+    )
+    assert oss.list_gpu_names() == names, "a cached call must not re-probe"
+    assert probed == [], "the cached call spawned a probe"
+    oss.clear_gpu_names_cache()
+    oss.list_gpu_names()
+    assert probed == [1], "an explicit clear must force exactly one re-probe"
+    oss.clear_gpu_names_cache()

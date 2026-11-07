@@ -20,6 +20,10 @@
 #>
 $ErrorActionPreference = 'Stop'
 
+# The ONE launcher for a native child in this repo (CreateNoWindow + no shell in
+# the middle). Dot-sourced here, from this script's own directory.
+. (Join-Path $PSScriptRoot 'lib/HiddenProcess.ps1')
+
 $canonical = 'I:\!manager\scripts\goal.ps1'
 if (-not (Test-Path $canonical)) {
     Write-Error "goal: canonical state machine not found at $canonical - goal mode cannot run without it"
@@ -37,14 +41,25 @@ try {
     # pwsh 7 (or Windows PowerShell with an explicit -ExecutionPolicy Bypass)
     # loads it. The override is scoped to this single canonical entry point; it
     # never widens the caller's session policy.
+    #
+    # Launched through Invoke-HiddenNative (scripts/lib/HiddenProcess.ps1), never
+    # `& $exe`: the canonical entry is a console program, and from a host with no
+    # console (agent runner, scheduled task, pythonw) it allocates one - which is
+    # a window on the owner's desktop.
     $pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
-    if ($pwsh) {
-        & $pwsh.Source -NoProfile -File $canonical @args
-    }
-    else {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $canonical @args
-    }
-    exit $LASTEXITCODE
+    $hostExe = if ($pwsh) { $pwsh.Source } else { 'powershell.exe' }
+    $hostArgs = @('-NoProfile')
+    if (-not $pwsh) { $hostArgs += @('-ExecutionPolicy', 'Bypass') }
+    $hostArgs += @('-File', $canonical) + @($args)
+    $run = Invoke-HiddenNative -FilePath $hostExe -Arguments $hostArgs -WorkingDirectory $repoRoot
+    # Re-emitted, not -InheritIO: a .NET Process.Start without redirection does
+    # not hand its std handles to the child when they came from a pipe, so the
+    # canonical's transcript disappeared for every piped caller (measured: the
+    # exit code was forwarded, stdout was empty). Both streams keep their own
+    # order; status/complete print summaries, not logs.
+    if ($run.Out) { [Console]::Out.Write($run.Out) }
+    if ($run.Err) { [Console]::Error.Write($run.Err) }
+    exit $run.Exit
 }
 finally {
     Pop-Location

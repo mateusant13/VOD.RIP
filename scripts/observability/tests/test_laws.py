@@ -159,13 +159,30 @@ import sys
 import time
 from pathlib import Path
 
+
+def _hidden():
+    """Console flags for the child this law starts.
+
+    The runner starts every law WITHOUT a console (hidden launcher), and a
+    console program whose parent has no console gets one of its own - which is a
+    window on the owner's desktop. A law is a standalone file in a scratch dir,
+    so it cannot import scripts/lib/hidden_exec; this is the same two flags.
+    """
+    if os.name != "nt":
+        return {}
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": 0x08000000, "startupinfo": info}
+
+
 if not os.environ.get("VODRIP_LAW_RED_INPUT"):
     print("law-verdict: PASS descendant-law | clean arm, no child spawned", flush=True)
     sys.exit(0)
 
 # Spawn the child FIRST and publish its pid only after Popen has returned, so the
 # pid in the file is always the pid of a process that really was created.
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **_hidden())
 Path(os.environ["OD_LAWTEST_PIDFILE"]).write_text(str(child.pid), encoding="utf-8")
 time.sleep(120)
 sys.exit(1)
@@ -184,6 +201,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+
+def _hidden():
+    """Console flags for the child this law starts (see DESCENDANT_CHECKER)."""
+    if os.name != "nt":
+        return {}
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": 0x08000000, "startupinfo": info}
+
+
 NAME = os.environ.get("VODRIP_LAW_NAME", "unnamed")
 ON_RED_ARM = bool(os.environ.get("VODRIP_LAW_RED_INPUT"))
 scratch = os.environ.get("VODRIP_LAW_SCRATCH", "")
@@ -198,7 +226,7 @@ handoff.write_text("written by the law", encoding="utf-8")
 
 child = subprocess.run(
     [sys.executable, "-c", "from pathlib import Path; print(Path('handoff.txt').resolve())"],
-    cwd=scratch, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    cwd=scratch, capture_output=True, text=True, encoding="utf-8", errors="replace", **_hidden())
 seen = (child.stdout or "").strip()
 if child.returncode != 0 or seen != str(handoff.resolve()):
     print(f"law-verdict: NO_VERDICT {NAME} | a child with cwd={scratch!r} saw {seen!r}, not {str(handoff.resolve())!r}", flush=True)
@@ -218,7 +246,7 @@ def _pid_alive(pid: int) -> bool:
         from hidden_exec import run as hidden_run
 
         proc = hidden_run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, errors="replace")
         return str(pid) in (proc.stdout or "")
     try:
         os.kill(pid, 0)

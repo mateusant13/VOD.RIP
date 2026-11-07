@@ -94,7 +94,7 @@ from pathlib import Path
 # launcher: a console program started from a host with no console shows a window
 # on the owner's desktop. See scripts/lib/hidden_exec.py.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "lib"))
-from hidden_exec import CREATE_NO_WINDOW as _CREATE_NO_WINDOW  # noqa: E402
+from hidden_exec import hidden_kwargs  # noqa: E402
 from hidden_exec import run as hidden_run  # noqa: E402
 
 PASS = "PASS"
@@ -358,11 +358,11 @@ class _ProcessTreeGuard:
                 raise TreeGuardUnavailable("tree-guard-unavailable:job-object")
             self._job = job
             self.mode = "job-object"
-            # CREATE_SUSPENDED (so the job object owns it before it runs a
-            # single instruction) PLUS CREATE_NO_WINDOW: the oracle is a console
-            # program, and without the second flag it comes up with a visible
-            # console window on the owner's desktop.
-            return {"creationflags": _SPAWN_SUSPENDED | _CREATE_NO_WINDOW}
+            # CREATE_SUSPENDED (so the job object owns it before it runs a single
+            # instruction); the hidden flags are added AT THE POPEN CALL
+            # (**hidden_kwargs), so the proof sits on the spawn itself and cannot
+            # drift away from it.
+            return {"creationflags": _SPAWN_SUSPENDED}
         # A dedicated process group is what the guard signals on POSIX.
         return {"start_new_session": True}
 
@@ -575,7 +575,7 @@ def _run_bounded(argv, timeout: float, first_output_timeout: float, workdir):
     try:
         proc = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, cwd=workdir, **popen_kwargs,
+            stderr=subprocess.PIPE, cwd=workdir, **hidden_kwargs(popen_kwargs),
         )
     except OSError as exc:
         guard.close()

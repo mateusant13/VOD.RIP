@@ -15,8 +15,9 @@ normal exit, `SIGINT`, `SIGTERM` and an uncaught exception all end it.
 
 CONTRACT
 --------
-* `ChildGuard.spawn(argv, **kw)` starts a child exactly like `subprocess.Popen` and
-  registers it. It returns the same `Popen`.
+* `ChildGuard.spawn(argv, **kw)` starts a child exactly like `subprocess.Popen`
+  (HIDDEN: through `scripts/lib/hidden_exec.popen`, so it cannot paint a console)
+  and registers it. It returns the same `Popen`.
 * `register(popen)` covers a spawn done elsewhere (e.g. a helper that already returns
   a `Popen`).
 * `sweep()` kills every registered child still alive and drops it. Idempotent.
@@ -38,6 +39,8 @@ import signal
 import subprocess
 import threading
 from typing import Any, Iterable, Optional
+
+from hidden_exec import popen as _hidden_popen
 
 logger = logging.getLogger(__name__)
 
@@ -86,15 +89,16 @@ class ChildGuard:
 
     # --- registration -------------------------------------------------
     def spawn(self, argv: Iterable[Any], **kwargs: Any) -> subprocess.Popen:
-        proc = subprocess.Popen(list(argv), **kwargs)  # noqa: S603 — caller's argv
-        self.register(proc)
-        try:  # the OS-level net: this one also covers TerminateProcess
-            import child_job
+        """Start a hidden child exactly like ``subprocess.Popen``, registered.
 
-            child_job.adopt(proc)
-        except Exception:  # noqa: BLE001
-            pass
-        return proc
+        The spawn goes through `scripts/lib/hidden_exec.popen`: this module owns
+        the kill-on-exit registry, not the console flags, and a guard that starts
+        a *visible* console would trade one defect for the one it exists for. The
+        job-object adoption `hidden_exec.popen` already does is the OS-level half
+        of that containment (it survives `TerminateProcess`, which runs no
+        atexit hook and no signal handler).
+        """
+        return self.register(_hidden_popen(list(argv), **kwargs))
 
     def register(self, proc: subprocess.Popen) -> subprocess.Popen:
         with self._lock:
@@ -180,9 +184,8 @@ if __name__ == "__main__":
     import time
 
     def _live_child() -> subprocess.Popen:
-        return subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        return _hidden_popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"]
         )
 
     g = ChildGuard()

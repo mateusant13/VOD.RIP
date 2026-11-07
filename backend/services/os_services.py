@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -372,23 +373,60 @@ def _gpu_names_macos() -> List[str]:
     return names
 
 
+# One adapter probe per 5 minutes, not one per caller.
+#
+# `list_gpu_names()` is two child processes (nvidia-smi + a powershell
+# Get-CimInstance), and it had no cache at all: every caller that wanted a vendor
+# name re-spawned both. Measured cadence before this: one powershell.exe and one
+# nvidia-smi.exe per CALL (detect_gpu_vendor is not itself cached, unlike
+# detect_encoders). A console program spawned per request is a window per request
+# on a box whose default terminal host paints consoles.
+#
+# 300 s because adapters do not change under a running app: the value is only
+# wrong for someone hot-plugging a GPU, and the next probe picks it up. The lock
+# coalesces concurrent callers onto ONE probe instead of letting a cold start
+# spawn a copy per thread.
+_GPU_NAMES_TTL_S = 300.0
+_gpu_names_lock = threading.Lock()
+_gpu_names_cache: Optional[tuple] = None  # (monotonic stamp, names)
+
+
+def _probe_gpu_names() -> List[str]:
+    """Adapter names from the platform, unfiltered one spawn at a time."""
+    if is_windows():
+        names: List[str] = []
+        for name in _gpu_names_nvidia_smi() + _gpu_names_windows():
+            if name not in names:
+                names.append(name)
+        return names
+    if is_macos():
+        return _gpu_names_macos()
+    return _gpu_names_linux()
+
+
 def list_gpu_names() -> List[str]:
-    """Adapter names for vendor/encoder detection.
+    """Adapter names for vendor/encoder detection, cached for 300 s.
 
     Compute GPUs from nvidia-smi come FIRST (the real card). WMI names are
     appended after filtering software virtual-display adapters so a
     'Virtual Display Driver' listed first by Windows never shadows an RTX
     sitting next to it.
     """
-    if is_windows():
-        names: list[str] = []
-        for name in _gpu_names_nvidia_smi() + _gpu_names_windows():
-            if name not in names and not _is_virtual_display_adapter(name):
-                names.append(name)
-        return names
-    if is_macos():
-        return [n for n in _gpu_names_macos() if not _is_virtual_display_adapter(n)]
-    return [n for n in _gpu_names_linux() if not _is_virtual_display_adapter(n)]
+    global _gpu_names_cache
+    with _gpu_names_lock:
+        cached = _gpu_names_cache
+        if cached is not None and time.monotonic() - cached[0] < _GPU_NAMES_TTL_S:
+            return list(cached[1])
+        names = [n for n in _probe_gpu_names() if not _is_virtual_display_adapter(n)]
+        _gpu_names_cache = (time.monotonic(), names)
+        return list(names)
+
+
+def clear_gpu_names_cache() -> None:
+    """Force the next ``list_gpu_names()`` to re-probe (tests, re-detect)."""
+    global _gpu_names_cache
+    with _gpu_names_lock:
+        _gpu_names_cache = None
 
 
 # ===================================================================

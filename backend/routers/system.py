@@ -766,6 +766,7 @@ async def health():
         # without this field the rate was only readable by a probe that already
         # knew the module variable existed.
         **_vod_warm_miss_counters(),
+        **_vod_playback_cache_counters(),
         # Verdict of the POT behavioural self-check (services.youtube_pot_service).
         # That probe used to be an import-time connect costing 200.5 ms of every
         # boot (audit row R02); it is now lazy + memoised, so without this field
@@ -816,6 +817,16 @@ def _vod_warm_miss_counters() -> dict:
         return vod_warm_miss_counters()
     except Exception as exc:  # noqa: BLE001 - health must never fail on a diagnostic
         return {"vod_warm_misses_error": f"{type(exc).__name__}: {exc}"[:200]}
+
+
+def _vod_playback_cache_counters() -> dict:
+    """Read the Twitch VOD playback cache snapshot. Never raises."""
+    try:
+        from services.twitch_gql_service import vod_playback_cache_stats
+
+        return vod_playback_cache_stats()
+    except Exception as exc:  # noqa: BLE001 - health must never fail on a diagnostic
+        return {"vod_playback_cache_error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
 def _playlist_audit_counters() -> dict:
