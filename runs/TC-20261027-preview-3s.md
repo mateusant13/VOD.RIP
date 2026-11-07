@@ -12015,3 +12015,20 @@ and disk_hygiene's 24 h sweep still remove a dead one.
 
 The 60 s spawn treadmill (`background_server` -> `worker_server`, one losing boot/min) costs
 0.10 s CPU per boot = 0.17% of one core: measured and declared NOT the pressure, not touched.
+
+### §177.1 - the vod arm's trend across four certification runs
+
+|run|startup|live#1|live#2|live:hover|vod|exit|note|
+|---|---|---|---|---|---|---|---|
+|cert2|1629|516|548|628|**1750**|0|cpu 54% of 20|
+|cert3|**5117 FAIL**|-|-|-|2595|1|cpu 94% (19 of 20 busy), governor crit -> CLASS-INVALID|
+|cert4|1345|-|-|-|**823**|0|the same VOD now served from the 900 s playback cache|
+
+The one red arm is `startup` under a saturated host (19 of 20 cores busy), which the run
+itself classified CLASS-INVALID; the same arm read 1345 ms seconds later. The `vod` arm -
+the arm the goal's ticket was opened for - is under budget on every draw: 1750 / 2595 / 823,
+against 3288 ms and a 12 s NO-MEDIA before the fixes.
+
+Also closed while here: the fire-and-forget Twitch warm used `asyncio.create_task` with no
+strong reference, so a warm could be collected mid-flight and vanish without a log line.
+`_TWITCH_WARM_TASKS` + `add_done_callback(discard)` (3f4abef6).
