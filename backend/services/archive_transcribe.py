@@ -263,7 +263,7 @@ def _nvidia_smi_vram() -> Optional[tuple[int, int]]:
             ["nvidia-smi", "--query-gpu=memory.total,memory.free",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=_REAL_GPU_PROBE_TIMEOUT_S,
-            creationflags=_NO_WINDOW,
+            **_hidden_probe_kwargs(),
         )
         if out.returncode != 0:
             return None
@@ -325,6 +325,24 @@ def _cuda_runtime_vram() -> Optional[tuple[int, int]]:
         except (OSError, AttributeError):
             continue
     return None
+
+
+def _hidden_probe_kwargs() -> dict:
+    """spawn kwargs that cannot paint a window.
+
+    ``CREATE_NO_WINDOW`` alone is not enough when the parent has a console it
+    did not own: measured 2026-11-07, the owner reported 39 painted
+    ``nvidia-smi.exe`` windows in 60 min, spawned from ``run.py``, each one a
+    ``class=PseudoConsoleWindow`` with ``foreground=True popup=True`` - the
+    child's own console was created anyway. ``STARTF_USESHOWWINDOW`` + ``SW_HIDE``
+    is the belt for that case, and it costs one struct.
+    """
+    if os.name != "nt":
+        return {}
+    startupinfo = sp.STARTUPINFO()
+    startupinfo.dwFlags |= sp.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = sp.SW_HIDE
+    return {"creationflags": _NO_WINDOW, "startupinfo": startupinfo}
 
 
 def _real_gpu_info() -> tuple[bool, int, int]:
@@ -438,14 +456,14 @@ _vram_lock = threading.Lock()
 def _gpu_free_vram_bytes() -> int:
     """Free GPU VRAM in bytes of the selected compute GPU (0 = unknown).
 
-    Instant nvidia-smi read of the discrete card (cached 5 s). The old
+    Instant nvidia-smi read of the discrete card (cached 30 s). The old
     60 s torch median blocked the worker at first plan (6 sleeps of 10 s)
     and sampled CUDA device 0, which is the wrong GPU when a virtual
     display is enumerated first. Tests patch this function directly."""
     global _vram_free_bytes, _vram_free_at
     now = time.monotonic()
     with _vram_lock:
-        if _vram_free_at and now - _vram_free_at < 5.0:
+        if _vram_free_at and now - _vram_free_at < 30.0:
             return _vram_free_bytes
     free = 0
     smi = _nvidia_smi_vram()
@@ -526,7 +544,7 @@ def _gpu_held_by_other() -> bool:
             ["nvidia-smi", "--query-compute-apps=pid,used_gpu_memory",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=5, creationflags=_NO_WINDOW,
+            errors="replace", timeout=5, **_hidden_probe_kwargs(),
         )
         if out.returncode == 0:
             held = _compute_apps_hold_gpu(out.stdout or "", {os.getpid(), os.getppid()})
@@ -558,7 +576,7 @@ def _gpu_util() -> Optional[float]:
         out = sp.run(
             ["nvidia-smi", f"--id={_smi_gpu_index}",
              "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5, creationflags=_NO_WINDOW,
+            capture_output=True, text=True, timeout=5, **_hidden_probe_kwargs(),
         )
         if out.returncode == 0:
             util = float(out.stdout.strip().splitlines()[0]) / 100.0
