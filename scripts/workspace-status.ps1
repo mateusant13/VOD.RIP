@@ -273,7 +273,15 @@ function Get-ProbeSummary {
     $msProp = $o.PSObject.Properties['ms']
     if (-not $msProp) { continue }
     $ms = 0.0
-    if (-not [double]::TryParse("$($msProp.Value)", [ref]$ms)) { continue }
+    # Culture-pinned on purpose: the JSON is dot-decimal, but on a pt-BR box the
+    # ambient culture reads '.' as a THOUSANDS separator, so TryParse("30.5") gives
+    # 305 and every latency this tool printed was 10x too large (measured against
+    # workspace-status.tests.ps1: p50 30 read as 300, max 900 as 9000).
+    if (-not [double]::TryParse(
+            "$($msProp.Value)",
+            [System.Globalization.NumberStyles]::Float,
+            [System.Globalization.CultureInfo]::InvariantCulture,
+            [ref]$ms)) { continue }
     $ok = $true
     $okProp = $o.PSObject.Properties['ok']
     if ($okProp -and ($null -ne $okProp.Value)) { $ok = [bool]$okProp.Value }
