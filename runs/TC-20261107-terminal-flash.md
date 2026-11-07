@@ -61,3 +61,25 @@ reason, never silently skipped.
 - `75613026` — nvidia-smi children cannot paint a window, and probe every 30 s not 5
 - `96f3c55c` — nvidia-smi probe gets a TTL too; panns import guarded
 - `e998f070` — resource_governor: the nvidia-smi probe cannot paint a window, reads every 30 s
+
+## The fourth complaint was not this repo
+
+`dm-deb2900b4d0724e6ba98` attributed a `cmd.exe(12748)` popup to this pane because the child's cwd
+was this repo. The chain in the row itself says otherwise:
+
+```
+cmd.exe(12748)  cmd /c G:\Temp\rht-38955102-705547.cmd
+  <- pythonw.exe(34424) <- wscript.exe(34856) <- svchost.exe(2616) <- services.exe
+window class = Xaml_WindowedPopupClass, lifetime 4.09 s, popup=True, foreground=False
+```
+
+The `.cmd` writes `RHT_EXEC_MARKER` and calls
+`I:\!produtos202608\BrandOps\dashboard\scripts\brandops-dashboard-task.cmd` — that marker is the
+contract of `I:\!manager\scripts\run-hidden-task.vbs`, so the launcher is the manager's hidden-task
+shim, and the popup is a XAML/WPF window, not a console host class. Answer filed at
+`I:\!manager\state\herdr-inbox\reply-dm-deb2900b4d0724e6ba98.md`.
+
+Lanes opened for the class, per the owner's "nuclear" order: `RhtShimAudit` (the shim and its
+child), `VodripSpawnAudit` (this tree's node/ps1/cmd/workflow launches), `HiddenSpawnClassFix`
+(the Python backend's 53 sites). A row keyed on cwd cannot separate a scheduled task from the
+repo it happens to have started in; the ancestor chain can.
