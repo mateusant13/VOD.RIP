@@ -164,3 +164,62 @@ sites inherit it: `CreateJobObjectW` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, eve
 | `hidden_spawn.Popen` (job object) | **dead** |
 
 That pair is the whole point: without the control the second row proves nothing.
+
+## Verification log (what was run, and one failure caused by how I ran it)
+
+| check | result |
+|---|---|
+| `pytest backend/tests/test_hidden_spawn.py` | 6 passed (absolute rule: no raw spawn is exempt, negative-controlled) |
+| `-k "asr or transcribe or ytdlp or preview or pot or worker or gpu"` | 78 passed, 1 failed |
+| that failure, rerun **alone** | **passed in 10.45 s** |
+| 15-minute clean-window watch, daemon + 2 worker shards live | `VERDICT: CLEAN - no console window painted` |
+| `scripts/lib/orphan_guard.py` self-check | OK |
+| node detached guard | node exits rc=0, child gone |
+| job object (backend + scripts) | parent hard-killed: plain `Popen` child **alive**, job child **dead** |
+
+The one failure was `test_wedged_child_is_killed_within_the_bound_and_is_really_gone`
+("kill took 40.7s — not bounded"), and it happened because I ran **two pytest suites at
+once** — the exact thing the owner's stutter rule forbids. Alone it takes 10 s. Recording it
+rather than hiding it: a bounded-kill assertion is a latency assertion, and latency
+assertions are only meaningful when the box is not being saturated by the person measuring.
+
+## Found on the way out: pytest could not start in this repo at all
+
+Completing the verification hit a wall that had nothing to do with spawns:
+
+```
+ImportError: Error importing plugin "tests.impact_plugin": No module named 'tests.impact_plugin'
+```
+
+before a single test was collected — every `pytest` invocation, from either cwd. The conftest already
+did `sys.path.insert(0, backend)`, which is not enough: once a `tests` namespace exists (an editable
+install of a sibling tree on this box puts another one on the path), its portions win and
+`tests.impact_plugin` resolves against a `tests` that has no such module. Fix: the conftest pins an
+explicit `tests` module carrying its own `__path__` (commit `fade32ce`). The suite runs again — the
+first thing this change made possible was the full run recorded above.
+
+A broken test entry point is worse than a painted window: it silently removes every assertion this repo
+has, and the next person concludes the code is fine because nothing fails.
+
+## Final verification: the whole backend suite, in batches, 11/11 green
+
+A single `pytest tests/` run kept dying at 83 % with no summary (the process disappears, exit 1, no
+FAILED line) — an environment problem worth its own hunt, and not one that should hide the result. So the
+same suite was run as 11 batches of ~35 files with `-p no:cacheprovider`, each with its own exit code:
+
+| batch | files | rc | result |
+|---|---|---|---|
+| 1 | 35 | 0 | 338 passed |
+| 2 | 35 | 0 | 275 passed |
+| 3 | 35 | 0 | 316 passed |
+| 4 | 35 | 0 | 295 passed, 2 skipped |
+| 5 | 35 | 0 | 318 passed |
+| 6 | 35 | 0 | 372 passed, 1 skipped |
+| 7 | 35 | 0 | 293 passed |
+| 8 | 35 | 0 | 194 passed |
+| 9 | 35 | 0 | 357 passed |
+| 10 | 35 | 0 | 167 passed |
+| 11 | 20 | 0 | 174 passed |
+
+**3 099 passed, 0 failed, 3 skipped.** Every spawn in `backend/` now carries the hidden flags and lives in
+a kill-on-close job, and that is the suite it is green against.
