@@ -1206,12 +1206,19 @@ def _info_from_player_data(
 
     micro = (data.get("microformat") or {}).get("playerMicroformatRenderer") or {}
     lbd = micro.get("liveBroadcastDetails") or {}
-    is_live = bool(
-        details.get("isLive")
-        or details.get("isLiveContent")
-        or lbd.get("isLiveNow") is True
-    )
-    live_status = "is_live" if is_live else None
+    # TWO DIFFERENT QUESTIONS, and the preview paid for conflating them.
+    # `isLiveContent` means "this video IS OR WAS a stream" — an archived
+    # broadcast carries it forever (measured 2026-11-07 on a finished NASA
+    # stream, `25JEQqgv5I4`: `isLive=None`, `isLiveContent=True`,
+    # `lengthSeconds='32957'`), while a broadcast happening right now carries
+    # `isLive=True` and `lengthSeconds='0'` (measured on `jiua2V9q9V0`).
+    # Reporting the first as `is_live` made every recorded stream look live to
+    # the preview, which then trimmed a finished recording to its last 20
+    # segments. `was_live` is what a finished broadcast IS.
+    live_now = bool(details.get("isLive") is True or lbd.get("isLiveNow") is True)
+    ever_live = bool(live_now or details.get("isLiveContent"))
+    is_live = live_now
+    live_status = "is_live" if live_now else ("was_live" if ever_live else None)
 
     return {
         "id": video_id,
@@ -1862,6 +1869,7 @@ def innertube_extract_info(
     allow_session_refresh: bool = True,
     preview_fast: bool = False,
     live_fast: bool = False,
+    live_head_only: bool = False,
     source: str = "auto",
 ) -> Optional[dict[str, Any]]:
     """Resolve YouTube metadata + streams via merged InnerTube clients.
@@ -1870,6 +1878,10 @@ def innertube_extract_info(
     rate governor. It defaults to 'auto' on purpose: an unlabelled egress is
     background work, and AUTO is the pool that is allowed to wait. Only
     background callers are ever paced, and only for a bounded moment.
+
+    ``live_head_only`` stops after the FIRST live client: one request, no
+    narrow race, no full table. A caller that is already running its own
+    extract must use it, or the same video's egress goes out twice.
     """
     # A LIVE probe is exempt (2026-11-01): the pace is what an AUTO pool that a
     # 45-channel refresh wave has drained adds in front of a badge, and it was
@@ -1922,6 +1934,16 @@ def innertube_extract_info(
 
                 log_extract_ok(video_id, "innertube_live_head", info, session)
                 return info
+        if live_head_only:
+            # ONE request, then out. The preview races this against its own auth
+            # chain, so escalating to the narrow race and then the full table
+            # here would issue the chain's own egress a second time — on the
+            # videos where the head client is refused, which is exactly the
+            # rate-limited case. A miss is the caller's fall-through.
+            from services.youtube_diag import log_extract_fail
+
+            log_extract_fail(video_id, "innertube_live_head_miss", session)
+            return None
         profiles = tuple(
             _PROFILE_BY_NAME[n] for n in _LIVE_FAST_CLIENTS if n in _PROFILE_BY_NAME
         )

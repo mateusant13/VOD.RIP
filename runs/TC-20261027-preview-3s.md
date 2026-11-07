@@ -12150,3 +12150,240 @@ call); the spawn helper's wrappers carry `CREATE_NO_WINDOW` + `STARTF_USESHOWWIN
 and `tests/test_hidden_spawn.py`. Work still completes: the GPU-name path is exercised by
 `test_os_services.py` and the archive/DL suites still pass (530 passed on the broader
 slice earlier today).
+
+## §177 - the platform matrix: every kind of target under 3 s, and the LIVE paste that had no answer at all
+
+The owner's contract is not "the strip's first tile loads": it is *"the previews of
+anything even livestreams, occur in less then 3 seconds"*. So each platform was
+measured with the SAME falsifier (`scripts/verify-live-preview-3s.mjs`, real
+Chromium, `VODRIP_PIN_LIVE` for a live tile and `VODRIP_URL_PIN` for a pasted URL)
+and the numbers below are Enter→first-frame, limit 3 000 ms.
+
+| target | arm | measured | verdict |
+|---|---|---|---|
+| app start, live strip painted | `startup` | 1 303-2 035 ms | PASS |
+| Kick live (strip tile) | `live#1` / `live#2` | 413-1 284 ms | PASS |
+| Twitch live (pinned `lubu`) | `live#1` / `live#2` | 1 034 / 1 573 ms | PASS |
+| Twitch VOD (row6, standing) | `vod` | 706-2 260 ms | PASS |
+| Kick VOD (pasted `kick.com/<slug>/videos/<uuid>`) | `url:card` | 2 411 ms | PASS |
+| YouTube video (pasted) | `url:card` | 809 / 1 419 ms | PASS |
+| YouTube LIVE (pasted) | `url:card` | 2 385 / 2 877 ms | PASS after §177's fix |
+
+Two rows are honest caveats rather than clean passes:
+
+* **Kick VOD 3 423 ms** in one run, and the waterfall names why: `GET
+  /api/channel/videos 1 489 ms` while `services.kick_gate` was in a Cloudflare
+  cooldown (`403 on /api/v2/channels/titiltei/videos`). The same card arm two
+  minutes later: 2 411 ms with that request at 164 ms. The card's own extract is
+  `/api/v1/video/{id}` and never touches the blocked endpoint — the cost was the
+  app's channel refresh competing with the click.
+* **Twitch `vod` 5 057 / 3 246 ms** in two runs where `/api/channel/clips` sat at
+  20-30 s (socket timeout) and `POST /api/archive/focus` at 6 s. Not reproducible
+  in a quiet minute (706-2 260 ms, same arm, same box).
+
+### The defect this section is for: a pasted LIVE YouTube URL produced NO MEDIA
+
+Three runs, a live URL never previewed on this box:
+
+```
+url:card  https://www.youtube.com/watch?v=4t4AQ15yj1M: NO MEDIA (videos in DOM: 0)
+url:card  https://www.youtube.com/watch?v=UfW8P9M9_sM: NO MEDIA (videos in DOM: 0)
+url:card:ui {"buttons":["PESQUISAR CHAT","URL","CANAIS",...],"error":null}
+```
+
+Zero `<video>` after 45 s, no `Ver preview` button, no error painted. The server
+had already written the reason:
+
+```
+WARNING services.preview.session: preview resolve produced no output in 15000 ms
+- failing it (url=https://www.youtube.com/watch?v=4t4AQ15yj1M)
+```
+
+Measured pieces of the chain (`backend/`, this box, 2026-11-07):
+
+| probe | result |
+|---|---|
+| `innertube_extract_anon_preview(live)` | **2 245 ms → None** (a broadcast has no muxed rung and no DASH ladder — the anonymous path cannot answer it at all) |
+| `innertube_extract_info(live_fast=True)` cold | **2 559 ms → `is_live`, 6 × `m3u8_native`** |
+| `innertube_extract_info(live_fast=True)` warm | 292 ms |
+| `_extract_youtube_preview_info(live)` before the fix | **9 058 ms** (auth chain; the cold first-ever run went past the 15 s monitor and died) |
+| `_extract_youtube_preview_info(live)` after the fix | **1 838 ms** |
+
+So the click paid a guaranteed miss (the anon ladder) and then the auth chain,
+while ONE ANDROID client already answers a broadcast with an HLS master in
+2.5 s. The fix is one racing leg plus the decision that admits it:
+`_live_broadcast_answer` in `backend/services/preview/session.py` takes the
+`live_fast` answer ONLY when it is `live_status=is_live` AND carries an HLS
+playlist — a VOD answer is refused so the auth chain's ladder is never traded
+away — and it gets its own acceptance window (`_LIVE_ANSWER_ACCEPT_SEC = 6.0`)
+instead of the anonymous ladder's 2.8 s, because for a broadcast it is the only
+door there is.
+
+End to end, same falsifier, cold URL never previewed (`jiua2V9q9V0`):
+`url:card 2 877 ms — single-press`, previously NO MEDIA on the same class of
+target. Standing gate after the change: `exit=0`, `startup 1 324 ms`, `live#1
+975 ms`, `live#2 506 ms`, `vod 1 128 ms`, `failed 0`.
+
+Permanent arms: `backend/tests/test_preview_live_answer.py` (5 checks: a live
+HLS answer is taken; a VOD answer, a live DASH-only answer, a missing probe and
+a failed probe are all refused; a pending probe never spends the budget) — green
+in 2.2 s.
+
+### The coverage audit is now a script, not a habit
+
+`scripts/verify-preview-platform-matrix.mjs --live=<channel> --url=<url> ...`
+runs the falsifier once per pin, keeps only the arm that pin is about, and prints
+one table with a PASS/FAIL per arm (exit 1 if any arm is at or over the limit).
+The pins are ARGUMENTS: a VOD URL rots, and a matrix whose targets are baked in
+becomes decorative. Measured: `--url=https://www.youtube.com/watch?v=YcEiVdkV17Q
+--live=lubu` → `url:card 1 419 ms PASS`, `live#1 559 ms PASS`, `VERDICT: PASS`.
+
+### §181 - a YouTube broadcast was never a live SESSION: three doors in, none of them set the flag
+
+§177 gave a broadcast a fast ANSWER. It did not give the session the knowledge
+that it *is* one, and that half is where the player's behaviour comes from.
+
+Measured 2026-11-07 on the live server (`127.0.0.1:7897`), a live URL
+(`https://www.youtube.com/watch?v=jiua2V9q9V0`):
+
+| probe | result |
+|---|---|
+| `POST /api/preview/session` | `is_live False`, `kind hls`, `resolving true` |
+| `GET /api/preview/session/<sid>` 2 s later | `is_live False`, `resolving false`, heights `[144..1080]` |
+| `resolve_stream_info(url)` | `live_status 'is_live'` — the extract knows it |
+| the warm snapshot the click actually reused | **no `explore_yt_info` key at all** (19 keys; the extract was never carried) |
+
+Three creation doors exist — the generic resolve, `_reuse_youtube_snapshot`,
+and the warm-catchup snapshot reuse — and **none of them set `is_live`**. Two
+consequences, both live-only:
+
+* `_prewarm_live_edge` opens with `if not session.is_live: return`, so the
+  adopt path's re-armed warm fell through to the **VOD** prewarm: the click paid
+  the master and the first fragment at the CDN instead of finding them on disk.
+* `playlist_ttl_sec` stayed at the VOD's 30 s, so the player was served a frozen
+  window of a playlist that had already moved on.
+
+The fix sets the flag from every source that has it, each with the 2 s live
+playlist TTL:
+
+1. the resolve's own `yt_info['live_status'] == 'is_live'` (`create_session`);
+2. the snapshot's carried extract, when it has one (`_reuse_youtube_snapshot`);
+3. **the warmed media playlist body** — a body with no `#EXT-X-ENDLIST` is a
+   broadcast. This is the one that always fires: it is derived from the bytes the
+   warm already holds, so it does not depend on which door the click came in by
+   or on the vintage of a stored snapshot (measured: it lands **1 s after
+   create** on the running server).
+4. `_warm_and_prewarm_session` routes a live session to `_prewarm_live_edge`
+   instead of the VOD prewarm.
+
+Verified on the live server, both directions:
+
+```
+jiua2V9q9V0 -> is_live True  after 1 s   (broadcast)
+dQw4w9WgXcQ -> is_live False after 8 s   (ordinary VOD; the rule is not "always live")
+```
+
+Gate after the change, the goal's own falsifier: `url:card 2 878 ms` (live paste,
+single-press, PASS), then two consecutive full runs `exit 0` with the box at
+55-63 % CPU — `startup 1 372 / 1 529 ms`, `vod 926 / 995 ms`, `failed 0`.
+
+The honest caveat this section adds to §177's table: the arms oscillate with the
+box's own load, and the waterfall names the antagonist every time it happens —
+`url:card 4 115 ms` in one run showed `preview[1 726 ms resource, 737 ms
+resource]` next to `other[2 101 ms GET /api/info/video, 1 790 ms GET
+/api/channel/videos]`. The same code measured 2 878 ms two runs later with those
+background calls absent. Two arms of the same build cannot differ by 1.2 s on
+their own code path; when they do, the number to read is the `other[...]` list.
+
+#### §181.1 - the flag's rule, pinned at the tag and at the size
+
+The playlist-body rule was too loose to ship as written: it read the tail only,
+so a `#EXT-X-PLAYLIST-TYPE:VOD` header — the tag a **growing** VOD publishes
+while its endlist has not landed — was invisible on any body over 4 KB, which is
+every Twitch DVR that matters (the 29 h case measured in `_prewarm_session` is
+992 179 B). Each tag is now read where it lives: `ENDLIST` from the tail,
+`PLAYLIST-TYPE` from the head, and `_playlist_says_live` is a pure predicate so
+the arms can pin it without a server.
+
+`backend/tests/test_preview_live_answer.py` now carries five playlist arms beside
+the resolve arms (10 checks total, green in 2.0 s):
+
+| body | expected | why |
+|---|---|---|
+| live, no endlist | live | the definition |
+| ended | not live | `#EXT-X-ENDLIST` |
+| `PLAYLIST-TYPE:VOD`, still growing | not live | the header tag |
+| 20 000-segment live body | live | tail read, not the whole body |
+| 20 000-segment growing VOD | **not live** | head read — the arm that caught the bug above |
+
+Server check after the tightening, both directions on the running app:
+`jiua2V9q9V0 → is_live True` (1 s after create), `dQw4w9WgXcQ → is_live False`
+(10 s). Falsifier after it: `exit 0`, `startup 1 283 ms`, `vod 2 959 ms` at 41 %
+CPU — the VOD arm's spread on this box is Twitch's own CDN (926 / 995 / 2 959 /
+3 768 ms for the same row, same build), not this change.
+
+#### §181.2 - the review found a defect that had already shipped in another shape: `isLiveContent` is not "is live"
+
+An independent review of the diff (`reviewer` subagent — `gpt`/consultgpt is still
+broken this session, so the mandated loop ran there) landed six findings. One of
+them was the §181 rule's own foundation being wrong, and it was measured before
+it was believed:
+
+`live_status` came from `_info_from_player_data`, which ORs **three** different
+fields:
+
+```
+is_live = bool(isLive or isLiveContent or isLiveNow is True)
+```
+
+`isLiveContent` is documented InnerTube vocabulary for *"this video IS OR WAS a
+stream"* — an archived broadcast carries it forever. Dumped from this app's own
+client on real payloads:
+
+| target | `isLive` | `isLiveContent` | `lengthSeconds` | old `live_status` |
+|---|---|---|---|---|
+| live now (`jiua2V9q9V0`) | `True` | `True` | `'0'` | `is_live` |
+| **archived stream (`25JEQqgv5I4`)** | `None` | `True` | `'32957'` | **`is_live`** (wrong) |
+| plain VOD (`dQw4w9WgXcQ`) | `None` | `False` | `'213'` | `None` |
+
+So §181's three `live_status == 'is_live'` checks would have marked **every
+recorded stream** a live session. `session.is_live` is not cosmetic: it makes
+`_rewrite_playlist` call `_trim_live_dvr_playlist`, which keeps only the last
+`LIVE_DVR_WINDOW_SEGMENTS = 20` segments and drops the endlist — a finished
+9-hour recording would have previewed its final minutes.
+
+The fix is at the source, not at the three call sites, because the wrong
+conflation was already public: `live_status` now reports `is_live` only for a
+broadcast happening right now, `was_live` for a finished one, `None` otherwise,
+and `is_live` follows "now". Every other consumer improves with it —
+`live_capture._youtube_info_is_live` documents "True only for an actively
+broadcasting stream", and `archive_ytdlp` already asks for `was_live`.
+
+Verified through the running API afterwards, three classes, one second of polling:
+
+```
+jiua2V9q9V0 -> is_live True   25JEQqgv5I4 -> is_live False (archived)   dQw4w9WgXcQ -> is_live False
+```
+
+The other five findings, and what landed for each:
+
+| finding | fix |
+|---|---|
+| a VOD click could wait the **6 s live window** for a probe that never answers (the pool holds two) | the loop now leaves the live window as soon as a playable answer is in hand or the anon future is settled |
+| the probe was submitted on **every** YouTube click, one extra `/player` POST the governor pays for, discarded on the fast path | submitted lazily: only when the anonymous ladder misses its head start (`_start_live_probe`) |
+| the "no `#EXT-X-ENDLIST` ⇒ broadcast" fallback would call a **growing Twitch/Kick VOD** live | restricted to YouTube and gated on `not growing_vod` — `_apply_growing_vod_duration` already owns that case on the other platforms |
+| `_live_broadcast_answer(deadline=…)` promised a wait its body never performed | parameter dropped; the docstring now says it never blocks and that polling belongs to the caller |
+| the live prewarm warmed the entry rung while hls.js opens the **lowest** one | the live-edge warm uses `_prewarm_open_rung_url` when the session has a synthetic master with a ladder |
+
+Arms: `backend/tests/test_preview_live_answer.py` is now 13 checks (5 resolve,
+5 playlist, 3 live-status), green in 2.0 s — including the archived-stream case
+that would have been a regression.
+
+Gate after all of it: `url:card` live paste **2 529 ms PASS** (was 2 878), and
+the waterfall shows the live prewarm landing (`preview[980 ms resource, 221 ms
+warm, 186 ms resource, 155 ms session]`). Honest caveat, measured the same
+minute: the **archived** stream arm came back at 4 330 ms with `valid=true` — a
+9-hour recording is a VOD-class target whose first fragments are 1 218 + 1 118 ms
+of CDN each, and the box was carrying `GET /api/channel/videos 4 156 ms` at the
+time. That arm is not green; it is not the live contract either, and it is the
+next thing to measure rather than a thing this section claims.

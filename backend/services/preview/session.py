@@ -613,7 +613,7 @@ class PreviewManager:
         with session.recovery_lock:
             if not session.needs_recovery:
                 return
-            raw_entry, headers, platform, variant_formats, kind, _yt_info = (
+            raw_entry, headers, platform, variant_formats, kind, yt_info = (
                 resolve_stream_info(
                     session.vod_url,
                     prefer_height=session.prefer_height or 360,
@@ -645,6 +645,11 @@ class PreviewManager:
                 session.custom_master = _build_synthetic_master_playlist(
                     session, variant_formats
                 )
+            # Same rule as the create doors: a recovered BROADCAST is live, and
+            # the recovery is already holding the extract that says so.
+            if (yt_info or {}).get("live_status") == "is_live":
+                session.is_live = True
+                session.playlist_ttl_sec = LIVE_MEDIA_PLAYLIST_TTL_SEC
             session.needs_recovery = False
             session.recovery_error = None
             self._persist_sessions()
@@ -913,6 +918,12 @@ class PreviewManager:
             prefer_height=prefer_height,
             anonymous=anonymous,
         )
+        # Same rule as the resolve path: a snapshot of a BROADCAST is a live
+        # session. The snapshot carries the extract it was warmed from
+        # (`explore_yt_info`), so the flag is already paid for.
+        if (snapshot.get("explore_yt_info") or {}).get("live_status") == "is_live":
+            session.is_live = True
+            session.playlist_ttl_sec = LIVE_MEDIA_PLAYLIST_TTL_SEC
         # A snapshot warmed BEFORE the progressive gate carries kind="hls", and
         # every click on it then pays the window remux (measured 2026-10-31 on
         # the URL card: session_ready 1.19 s, first frame 4.05 s, of which 2.75 s
@@ -1194,6 +1205,17 @@ class PreviewManager:
             anonymous=youtube_anonymous,
         )
         _clamp_session_crop_to_vod_duration(session, yt_info)
+        # A BROADCAST IS A LIVE SESSION, and only the extract knows it. Without
+        # this the card's YouTube live became an ordinary HLS VOD: the client
+        # kept its live knobs off (a live playlist that grows under a fixed
+        # duration stalls at the edge), and `_prewarm_live_edge` refused the
+        # session outright (`if not session.is_live: return`), so the click paid
+        # the master AND the first segment cold — measured 2026-11-07 on the URL
+        # card: `upstream_playlist 468 ms` + `segment_serve ttfb 453 ms` after a
+        # 1.3 s resolve, which is how a live paste landed at 3 388 ms.
+        if (yt_info or {}).get("live_status") == "is_live":
+            session.is_live = True
+            session.playlist_ttl_sec = LIVE_MEDIA_PLAYLIST_TTL_SEC
         if preview_audio_url:
             session.allowed_hosts.update(_hosts_for_url(preview_audio_url))
 
@@ -3352,10 +3374,24 @@ _ANON_HLS_LATE_WAIT_SEC = 1.2
 # first. Past it, the chain is taken as before - the budget never fails a
 # resolve, it only stops one from being spent on the slower door.
 _ANON_PROBE_EARLY_ACCEPT_SEC = 2.8
+# A LIVE answer is not an alternative to the chain — it is the ONLY answer a
+# broadcast can produce (the anonymous ladder returns None for one, measured
+# 2026-11-07: 2 245 ms spent, nothing returned). So it gets its own, longer
+# window instead of borrowing the ladder's 2.8 s: the measured cold `live_fast`
+# answer is 2 559 ms and the resolve monitor kills a session at 15 000 ms, so
+# this is the difference between "preview" and "no media at all", not a
+# preference between two doors.
+_LIVE_ANSWER_ACCEPT_SEC = 6.0
 # The chain gets its own workers: it is the long leg (seconds), and sharing the
 # anonymous probe's pool would let two cold clicks queue the probe behind it.
 _PREVIEW_CHAIN_EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="preview-chain"
+)
+# The live probe is ONE InnerTube POST (`live_head_only`), so two workers cover
+# concurrent clicks; it never shares the anonymous ladder's pool, which the
+# comments above record as the bottleneck for a burst of clicks.
+_LIVE_PROBE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="preview-live-probe"
 )
 
 
@@ -3388,12 +3424,52 @@ def _anon_answer_is_playable(info: Optional[dict]) -> bool:
         return True
 
 
+def _live_broadcast_answer(live_fut, vid: Optional[str]) -> Optional[dict]:
+    """The live probe's answer when it says the video is a broadcast in HLS.
+
+    ``live_fast=True`` is ONE InnerTube client (ANDROID), and for a live video
+    its answer IS the preview: 6 ``m3u8_native`` rungs, no mux, no ladder to
+    wait for. Measured on this box 2026-11-07: 2 559 ms on the process's first
+    live video, 292 ms warm — against 15 000 ms of resolve that produced no
+    output at all before the session monitor killed it.
+
+    A VOD answer is NOT accepted here: the ladder the auth chain returns is
+    better than one client's list, and returning early would trade it away.
+    Never raises — a miss is just a miss.
+
+    NEVER BLOCKS: this is a poll of a future that may not be done; the waiting
+    belongs to the caller's own budget loop (`_first_playable_answer`). A
+    `deadline` parameter used to sit here and both call sites passed the CURRENT
+    time, so its `timeout` was always zero — a signature promising a wait the
+    body never performed.
+    """
+    if live_fut is None:
+        return None
+    try:
+        info = live_fut.result(timeout=0)
+    except Exception:  # noqa: BLE001 - a failed probe must cost nothing
+        return None
+    if not info or info.get("live_status") != "is_live":
+        return None
+    from services.youtube_innertube import _info_carries_hls_master
+
+    if not _info_carries_hls_master(info):
+        return None
+    logger.info(
+        "preview resolve: live HLS answer taken for %s (the anon ladder cannot "
+        "answer a broadcast)", (vid or "")[:40],
+    )
+    return info
+
+
 def _first_playable_answer(
     chain_fut,
     anon_fut,
     deadline: float,
     vid: Optional[str],
     anon_declined: Optional[dict] = None,
+    live_fut=None,
+    live_deadline: Optional[float] = None,
 ):
     """Return whichever of the two answers can play first, chain last.
 
@@ -3404,13 +3480,44 @@ def _first_playable_answer(
     ``anon_declined`` is an anonymous answer the ladder rule already set aside
     (cookies imported, a single rung): it may NOT win early - that would spend
     the chain's ladder for nothing - but it is what the budget falls back to.
+
+    ``live_fut`` is the `live_fast` probe. A broadcast's ONLY fast answer, and
+    the anonymous ladder above can never produce one (it returns None for a
+    live video, measured 2026-11-07), so a live HLS answer wins as soon as it
+    lands — see `_live_broadcast_answer`.
     """
+    live_pending = live_fut is not None
     while True:
         if chain_fut.done():
             return chain_fut.result()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        now = time.monotonic()
+        # The live answer may outlive the ladder's window (see
+        # `_LIVE_ANSWER_ACCEPT_SEC`): a broadcast has no other fast door, so the
+        # loop keeps polling for it after the anon budget is spent. A probe that
+        # has ANSWERED with "not live" (or with no HLS) is settled for good —
+        # waiting out the live window for it would turn a VOD's 2.8 s budget into
+        # 6 s for an answer that can never come.
+        remaining = deadline - now
+        live_remaining = (live_deadline if live_deadline is not None else deadline) - now
+        if live_pending:
+            live_answer = _live_broadcast_answer(live_fut, vid)
+            if live_answer is not None:
+                return live_answer
+            if live_fut is None or live_fut.done():
+                live_pending = False
+        if remaining <= 0 and (not live_pending or live_remaining <= 0):
             break
+        if remaining <= 0:
+            # THE LIVE WINDOW IS FOR BROADCASTS ONLY. Once the ladder's budget
+            # is spent, an answer already IN HAND settles the click: a queued
+            # probe (the pool holds two) would otherwise hold a VOD's resolve
+            # open to 6.0 s for an answer that cannot be `is_live`.
+            if anon_declined is not None and _anon_answer_is_playable(anon_declined):
+                break
+            if anon_fut is not None and anon_fut.done():
+                break
+            time.sleep(min(0.025, max(live_remaining, 0.0)))
+            continue
         if anon_declined is None and anon_fut is not None and anon_fut.done():
             try:
                 late = anon_fut.result()
@@ -3507,11 +3614,13 @@ def _extract_youtube_preview_info(
         from services.youtube_innertube import (
             extract_video_id,
             innertube_extract_anon_preview,
+            innertube_extract_info,
         )
         vid = extract_video_id(full_url)
     except Exception:
         vid = None
     anon_fut = None
+    live_fut = None
     # Read the gate ONCE, at the top: it decides how long the anonymous probe may
     # hold this click (below) and whether the auth chain can possibly succeed
     # (after the anon block). Guarded YouTube previews are a GUARANTEED loss, and
@@ -3534,6 +3643,40 @@ def _extract_youtube_preview_info(
         anon_fut = _ANON_PROBE_EXECUTOR.submit(
             innertube_extract_anon_preview, full_url, read_timeout=3.0
         )
+        # A LIVE broadcast has no muxed progressive rung and no DASH ladder, so
+        # the anonymous ladder above cannot answer it at all: measured 2026-11-07
+        # on this box, `innertube_extract_anon_preview` spent 2 245 ms on a live
+        # video and returned None, the click then paid the whole auth chain
+        # (6 747 ms warm), and the cold case never produced output at all — the
+        # session's 15 s resolve monitor killed it ("preview resolve produced no
+        # output in 15000 ms"), which is what a pasted live URL did to the URL
+        # card (two runs, 0 `<video>` in the DOM). ONE ANDROID client answers a
+        # live video in 2 559 ms cold / 292 ms warm with `m3u8_native` formats
+        # (measured, same box, `live_fast=True`), so it races here and a live
+        # answer wins outright — a live preview IS a playlist attach.
+        #
+        # SUBMITTED LAZILY, on the anonymous timeout below, and never on the
+        # path where the anonymous answer lands (review 2026-11-07): a healthy
+        # VOD click answers in ~150 ms, and a probe submitted here would be one
+        # extra `/player` POST per click, paid by the governor, whose answer
+        # nobody reads. A live video is exactly the case where the anonymous
+        # ladder does NOT answer, so the timeout is the honest trigger.
+        def _start_live_probe():
+            """The `live_fast` probe, started once, only where it can matter."""
+            nonlocal live_fut
+            if live_fut is not None or _gate_armed:
+                return
+            # Its OWN executor: two probes per click on the anonymous ladder's
+            # 6 workers would halve a burst's headroom (`warm.py:1033` records
+            # what happens when that pool serializes — clicks fall onto the
+            # yt-dlp chain). One worker per click, one request per probe.
+            live_fut = _LIVE_PROBE_EXECUTOR.submit(
+                innertube_extract_info,
+                full_url,
+                live_fast=True,
+                live_head_only=True,
+                source="user",
+            )
         try:
             # With the gate armed this probe is the LAST chance a preview has, so
             # it still runs - but it may not spend the click's whole budget
@@ -3545,6 +3688,9 @@ def _extract_youtube_preview_info(
             anon_info = anon_fut.result(timeout=_anon_wait)
         except FuturesTimeoutError:
             anon_info = None
+            # The anonymous ladder did not answer in its head start — the shape
+            # of a broadcast. Start the live probe now (see `_start_live_probe`).
+            _start_live_probe()
             logger.debug("anonymous 360p slow for %s — hedging with full chain", vid)
         except Exception:
             anon_fut = None
@@ -3630,6 +3776,8 @@ def _extract_youtube_preview_info(
                 _resolve_started + _ANON_PROBE_EARLY_ACCEPT_SEC,
                 vid,
                 anon_declined,
+                live_fut,
+                _resolve_started + _LIVE_ANSWER_ACCEPT_SEC,
             )
             if anon_declined is not None and info is anon_declined:
                 logger.info(
@@ -3642,6 +3790,12 @@ def _extract_youtube_preview_info(
         else:
             info = cached_extract_info(full_url, opts, priority=priority)
     except Exception:
+        # ZERO wait: on this path the click is already failing, and a probe that
+        # has not answered cannot be waited for (a VOD never satisfies the live
+        # gate at all, so a wait here is pure latency in front of the error).
+        live_answer = _live_broadcast_answer(live_fut, vid)
+        if live_answer is not None:
+            return live_answer
         if anon_fut is not None:
             try:
                 # Chain failed fast (e.g. yt-dlp lock held by a warm storm) —
@@ -5770,6 +5924,29 @@ def _write_cache(session: PreviewSession, url: str, data: bytes) -> None:
         logger.debug("session: swallowed in a best-effort path", exc_info=True)
 
 
+def _playlist_says_live(text: str) -> bool:
+    """Does this MEDIA playlist body belong to a broadcast?
+
+    A playlist that has not ended is still growing, and that — not a clock, not
+    a flag from another door — is the definition of a live stream. Two escapes
+    keep a VOD from being mislabelled by the same rule:
+
+    * `#EXT-X-ENDLIST` ends a VOD;
+    * `#EXT-X-PLAYLIST-TYPE:VOD` declares one whose endlist has not landed yet
+      (a finished Twitch DVR that is still being published, a growing upload).
+
+    Each tag is read where it lives: `ENDLIST` is a TRAILING tag and
+    `PLAYLIST-TYPE` is a HEADER tag, while bodies run to 992 KB (the 29 h Twitch
+    DVR measured in `_prewarm_session`). Reading both off one end of such a body
+    is how a growing VOD gets called a live stream.
+    """
+    if "#EXT-X-ENDLIST" in text[-4096:]:
+        return False
+    if "#EXT-X-PLAYLIST-TYPE:VOD" in text[:4096]:
+        return False
+    return True
+
+
 def _warm_and_prewarm_session(session_id: str, crop_start: float) -> None:
     """Background: cache playlists + segments near trim start (off session-create hot path)."""
     try:
@@ -5780,6 +5957,16 @@ def _warm_and_prewarm_session(session_id: str, crop_start: float) -> None:
             return
         if getattr(session, "dash_window_hls", False):
             schedule_youtube_window_hls_mux(session_id)
+            return
+        if session.is_live:
+            # A broadcast's first frame blocks on the master, its rung and its
+            # first fragments — the same three fetches `_prewarm_live_edge`
+            # exists for, and the reason a resumed live session warms them
+            # already. Without this branch the card's resolved live session took
+            # the VOD prewarm, while the player waited on the CDN: measured
+            # 2026-11-07, `upstream_playlist 468 ms` + `segment_serve ttfb
+            # 453 ms` after `session_resolved 781 ms` (card total 3 388 ms).
+            _prewarm_live_edge(session_id)
             return
         try:
             if session.custom_master:
@@ -5858,6 +6045,33 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
             return
 
         text = raw.decode("utf-8", errors="replace")
+        # A MEDIA PLAYLIST WITHOUT `#EXT-X-ENDLIST` IS A BROADCAST, and this is
+        # the only place that holds the bytes for free. The resolve's own
+        # `live_status` never reaches a session rebuilt from a warm snapshot
+        # (measured 2026-11-07: snapshot for `jiua2V9q9V0` carried
+        # `explore_yt_info` as absent, so the click path had no live flag at
+        # all), and a live session left at the 30 s playlist TTL re-serves a
+        # frozen window to the player. The body is already here; read the flag
+        # off it.
+        if (
+            not session.is_live
+            # YOUTUBE ONLY, and never over a growing VOD: `create_live_session`
+            # already sets the flag for Kick/Twitch, and `_apply_growing_vod_duration`
+            # owns the in-progress-VOD case on those platforms (it derives
+            # `growing_vod` from this same test). Claiming them here would put a
+            # Twitch VOD in the live keepwarm and shrink its playlist budget
+            # (review 2026-11-07).
+            and (session.platform or "") == "YouTube"
+            and not getattr(session, "growing_vod", False)
+            and _playlist_says_live(text)
+        ):
+            session.is_live = True
+            session.playlist_ttl_sec = LIVE_MEDIA_PLAYLIST_TTL_SEC
+            logger.info(
+                "session marked live from the playlist session=%s fp=%s",
+                session_id[:8],
+                _playlist_url_fp(warm_url),
+            )
         # ONE parse for the whole warm. This body used to be walked three times
         # - `_rewrite_playlist` (split + resolve + hash), `_parse_playlist_assets`
         # (split + `urljoin` every line again) and `_segment_index_for_time`
@@ -6102,6 +6316,13 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
         rung = master
         if "#EXT-X-STREAM-INF" in text:
             rung = _pick_preview_variant(text, master, 0) or master
+        elif session.custom_master and len(session.variant_entries) >= 2:
+            # A SESSION WITH A SYNTHETIC MASTER SERVES ITS OWN MASTER: the body
+            # in hand is then the `prefer_height` rung, but the player opens the
+            # LOWEST one hls.js can render (§`_prewarm_open_rung_url`), so
+            # warming the entry rung holds a fragment nobody asks for first.
+            # The live resolve from 2026-11-07 lands here (review finding).
+            rung = _prewarm_open_rung_url(session) or master
         if rung == master:
             # A YouTube live entry IS its own media playlist: the master body is
             # already the rung body, and fetching it a second time here was a

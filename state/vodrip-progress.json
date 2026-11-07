@@ -2,9 +2,9 @@
  "lane": "vodrip",
  "harness": "pi",
  "authoritative_record": "runs/TC-20261027-preview-3s.md",
- "section": 180,
+ "section": 181,
  "commit": "046ed71c",
- "verdict": "§176/§177. The vod arm is GREEN on the goal's own falsifier: `node scripts/verify-live-preview-3s.mjs` exit 0, all six arms under 3000 ms (startup 1629, live#1 516, live#1:hold 20000 held, live#2 548, live:hover 628, vod 1750; 0 failed / 0 skipped / 0 invalid / 0 no-verdict). Baseline the same day was vod 3288 ms and then NO MEDIA for 12 s with an empty <video src>. Two causes, both landed: (a) a Twitch VOD's playback resolve (1515 ms cold / 0 ms cached) was warmed only on hover 350 ms before the click - the warm batch is no longer YouTube-only, the grid queues twitch.tv/<c>/videos/<id>, the cache TTL went 120 s -> 900 s, and the inline wait sizes itself to 0.5 s when the playback is already cached (in-process 140-172 ms, resolving=False); (b) _preview_session_response read the archive DB (4 queries) between the click and master_url, each able to park for busy_timeout=10 s - the badges now come from a 30 s TTL map filled off the response path on _BUMP_POOL. Same day, same box: archive_db.chat_history_for_channel was scanning all 24783797 message rows (15.4/29.0/34.5 s per call, H: 213 MB/s, backend the box's top CPU consumer at 456% of a core) -> bounded to the newest 25 captures by video_id, 281/31/16 ms, H: 0.1% busy. Tests: test_twitch_batch_warm (8), test_chat_history_api (8), test_twitch_vod_resolve_cache, test_vod_resolve_single_flight, test_warm_pending_predicate, test_pending_adoption_playlist_ids - 22+ green. OPEN: the Bend 2 laws/proofs for the decision core are still not written in this repo (only the docs port landed), and two lanes (worker_server CPU ceiling, un-hidden console spawns) report separately. | FALSIFIER TREND (post-fix): three exit-0 runs - startup 1629/1345/1337, live#1 516/349, vod 1750/823/2100/2595; the one red (startup 5117 ms) was a 94%-of-20 host saturation the run itself classified CLASS-INVALID. The Twitch warm only arms on the channels tab (never at startup), and a queued batch re-checks previewOpen at send time. | §180 (owner complaint #2, 2026-11-07): the pop was a lane's 'invisible' WinForms control (Opacity 0.01 at -3000,-3000, 1.2 s, journal popup=True). Class closed: AGENTS.md rule 5 (no window of ANY kind, including eval cells), NEW tests/test_no_window_creation.py (whole tree, allowlist + non-vacuity control), and the lane's spawn audit committed in 3bb6bf74 - os_services GPU-name probes went from per-call to 1 pair per 300 s, orphan_guard/lawrunner/delta_minimize/goal.ps1 moved onto hidden_kwargs/Invoke-HiddenNative, and the law bodies that built subprocess INSIDE STRINGS got a hidden helper. After-window: zero new pops from this tree (pops --minutes 60: 8 rows, all the owner's own apps + the one original 15:37:24 row). Guards 21 passed. Falsifier after the fixes: cert7 exit 0 (startup 1280, live#1 365, live#2 367, vod 2191) at 8/20 cores busy.",
+ "verdict": "§181/§181.1/§181.2. YouTube LIVE now previews in 2 529 ms on the goal's own falsifier (url:card, live paste, single-press; was NO MEDIA before §177 and 2 878 ms after it). §181 made a broadcast a LIVE session at every door (resolve, snapshot, playlist body) plus the live-edge prewarm on the adopt path. The independent review then found the foundation: `live_status` was ORing `isLiveContent` (\"is or WAS a stream\"), which marked every ARCHIVED stream live and would have trimmed a finished recording to its last 20 segments - measured on real payloads (live: isLive=True/len=0; archived: isLive=None/len=32957) and fixed at the source (`is_live` = live now, `was_live` = finished). Five further findings landed: no 6 s live wait for a VOD, the probe submitted lazily, the playlist rule YouTube-only and never over a growing VOD, the dead `deadline` parameter dropped, the live warm pointed at the rung hls.js opens. Verified through the running API: live True, archived False, plain VOD False. Arms: backend/tests/test_preview_live_answer.py, 13 checks, green in 2.0 s. Open and named, not claimed: the ARCHIVED-stream arm measured 4 330 ms (valid, over the limit) - a 9-hour VOD whose first fragments are 1.2 s + 1.1 s of CDN with `GET /api/channel/videos` at 4.2 s on the box.",
  "claimed_at": "2026-11-05T12:05:00+00:00",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
  "phase": "bend-landed",
@@ -276,7 +276,7 @@
    }
   ]
  },
- "updated": "2026-11-05T08:55Z",
+ "updated": "2026-11-07T19:25Z",
  "bend": {
   "laws": 14,
   "controls": 2,
@@ -292,18 +292,18 @@
  "note": "3x10/10 green, all arms <3000ms; full J: temp volume was the hidden tail",
  "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
  "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render",
- "open": "§117 closed the DASH mux class (_prefer_anon_hls_over_the_mux: dQw4w9WgXcQ cold seg0 @4177 ms with the 45-channel burst running, warm @2055 ms; no ffmpeg). Still open, measured: (a) YouTube live RESOLVE 3.8-4.5 s (page scrape + InnerTube) so a tile with no URL yet cannot paint; the click is 871 ms once the strip holds the URL; (b) in-app /api/live/youtube?handle=gaules answered 12 317 ms / is_live FALSE while a clean process answered 6 006 ms / is_live TRUE - per-process state contaminating the answer, not yet isolated; (c) Kick renders blocked as offline (Cloudflare 403 -> kick_gate 60 s -> is_live=false, reason=null), 0 of 45 strip entries are Kick. Four audit lanes are landing fixes in worktrees.",
+ "open": "§177: YouTube live RESOLVE closed (cold 1838 ms, was 9058 ms / >15 s NO MEDIA). Still open, measured today (2026-11-07): (a) Kick VOD card 3423 ms when services.kick_gate is in a Cloudflare cooldown - the app's channel refresh (/api/channel/videos 1489 ms) competes with the click, 2411 ms otherwise; (b) Twitch vod arm 3246-5057 ms in runs where /api/channel/clips sat at 20-30 s (socket timeout) - not reproducible in a quiet minute (706-2260 ms).",
  "falsifier": {
   "cmd": "node scripts/verify-live-preview-3s.mjs",
   "exit": 0,
   "arms": {
-   "startup": 1613,
-   "live#1": 1806,
-   "live#2": 756,
-   "live:hover": 753,
-   "vod": 1698
+   "startup": 1324,
+   "live#1": 975,
+   "live#1:hold": 20000,
+   "live#2": 506,
+   "vod": 1128
   },
-  "host": "cpu 93% of 20 (19 busy)"
+  "host": "cpu 59% of 20 (11 busy)"
  },
  "sections_done": [
   "§146 settings read lease",
@@ -319,13 +319,16 @@
   "§166 prog_head.py out of session.py (8486->8029) + PreviewStage.tsx out of App.tsx (8310->8114) + final fresh-process falsifier",
   "§167 proxy.py out of session.py (8029->7069, ProxyDeps 21 fields) + useChannelLiveStatus.ts out of App.tsx (8114->7929) + fresh-process falsifier rc=0",
   "§168 useSettingsSync.ts out of App.tsx (7929->7763) + final fresh-process falsifier rc=0; ledger 32/34 CLOSED",
-  "§169 all three PyInstaller specs now noarchive=False with the measured probe (16/0 vs 305/290); ASR premiss corrected; daemon CPU re-measured at 1.21 % lifetime / 0.000 CPU-s per 3 s"
+  "§169 all three PyInstaller specs now noarchive=False with the measured probe (16/0 vs 305/290); ASR premiss corrected; daemon CPU re-measured at 1.21 % lifetime / 0.000 CPU-s per 3 s",
+  "§177 platform matrix + the live paste that had no answer"
  ],
  "warm_cache_live_state": "2026-11-05: H:\\VOD.RIP-data\\kd_preview has 4 entries, full_mux_cache ABSENT, prog_head empty, sessions.json empty - zero warm cache on the box",
  "notes": {
   "optimization-audit": "runs/optimization-audit.md - merged PS01-PS30 + R01-R20, 7 FIXED, 1 REFUTED (R09), 4 CORROBORATED, rest OPEN ordered by budget impact"
  },
  "sections": {
-  "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)"
- }
+  "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
+  "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)"
+ },
+ "updated_at": "2026-11-07T16:57:29-03:00"
 }
