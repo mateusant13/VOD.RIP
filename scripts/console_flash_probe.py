@@ -94,6 +94,26 @@ def scan(images: set[str]) -> list[tuple[int, int, str, str, bool]]:
     return hits
 
 
+def _recent_processes(seconds: float = 3.0) -> list[str]:
+    """Processes that started within `seconds` - the child behind a popped window."""
+    try:
+        import psutil
+    except Exception:
+        return []
+    now = time.time()
+    rows = []
+    for proc in psutil.process_iter(["pid", "name", "cmdline", "create_time"]):
+        try:
+            if now - proc.info["create_time"] > seconds:
+                continue
+        except Exception:
+            continue
+        image = proc.info["name"] or "?"
+        cmd = " ".join(proc.info["cmdline"] or [])[:120]
+        rows.append(f"{proc.info['pid']} {image} :: {cmd}")
+    return rows
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=60.0)
@@ -122,7 +142,15 @@ def main(argv: list[str] | None = None) -> int:
         for hwnd, pid, image, cls, fg in scan(images):
             if hwnd in baseline:
                 continue
-            rec = seen.setdefault(hwnd, {"pid": pid, "image": image, "class": cls, "fg": False, "count": 0})
+            if hwnd not in seen:
+                # First sighting: name the child that caused it, because the window
+                # belongs to the console HOST and the host's pid says nothing.
+                seen[hwnd] = {
+                    "pid": pid, "image": image, "class": cls, "fg": False, "count": 0,
+                    "at": time.strftime("%H:%M:%S"),
+                    "recent": _recent_processes(3.0),
+                }
+            rec = seen[hwnd]
             rec["count"] += 1
             rec["fg"] = rec["fg"] or fg
         time.sleep(args.interval)
@@ -134,8 +162,10 @@ def main(argv: list[str] | None = None) -> int:
     for hwnd, rec in sorted(seen.items(), key=lambda kv: -kv[1]["count"]):
         print(
             f"FLASH hwnd={hwnd} pid={rec['pid']} image={rec['image']} class={rec['class']} "
-            f"polls_seen={rec['count']} foreground={rec['fg']}"
+            f"polls_seen={rec['count']} foreground={rec['fg']} at={rec.get('at')}"
         )
+        for row in rec.get("recent", []):
+            print(f"    started-within-3s: {row}")
     print(f"VERDICT: {len(seen)} console window(s) painted")
     return 1
 
