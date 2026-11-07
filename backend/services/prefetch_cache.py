@@ -774,10 +774,17 @@ def _demand_score(man: dict) -> float:
     return max(float(man.get("fetched_at") or 0.0), float(man.get("last_hit") or 0.0))
 
 
-def _enforce_budget() -> Dict[str, float]:
+def _enforce_budget() -> Tuple[Dict[str, float], Dict[str, int]]:
     """Drop LEAST-recently-demanded video dirs past the global byte budget —
     rank = max(fetched_at, last_hit), so cache hits (_note_demand) keep a VOD
-    alive. Returns per-platform totals in MB for the pass log.
+    alive. Returns (per-platform totals in MB, {"videos", "served",
+    "receipts"}) for the pass log.
+
+    The walk already loads every manifest, so the ``hits`` counter each one
+    carries (bumped by ``_note_demand`` on the serve path) is free to read here.
+    Without it the ONLY evidence that the 1.1 GB prefetch ever answered a click
+    was one log line per preview session, and "cache running" stayed
+    indistinguishable from "cache serving" (PS30).
 
     The effective budget is ``PREFETCH_MAX_BYTES`` shrunk by the volume's
     free-space deficit (``CACHE_MIN_FREE_BYTES`` floor): the same flat number
@@ -788,7 +795,7 @@ def _enforce_budget() -> Dict[str, float]:
     root = prefetch_root()
     totals: Dict[str, float] = {p: 0.0 for p in PLATFORM_ORDER}
     if not root.is_dir():
-        return totals
+        return totals, {"videos": 0, "served": 0, "receipts": 0}
     budget = PREFETCH_MAX_BYTES
     deficit = cache_free_deficit(root)
     if deficit:
@@ -802,12 +809,19 @@ def _enforce_budget() -> Dict[str, float]:
             budget / 1e6,
         )
     entries: List[Tuple[float, int, Path]] = []
+    stats = {"videos": 0, "served": 0, "receipts": 0}
     for platform_dir in sorted(p for p in root.iterdir() if p.is_dir()):
         platform = platform_dir.name
         for vid_dir in sorted(p for p in platform_dir.iterdir() if p.is_dir()):
             size = _dir_size(vid_dir)
             totals[platform] = totals.get(platform, 0.0) + size
-            entries.append((_demand_score(_load_manifest(platform, vid_dir.name)), size, vid_dir))
+            man = _load_manifest(platform, vid_dir.name)
+            stats["videos"] += 1
+            hits = int(man.get("hits") or 0)
+            if hits:
+                stats["served"] += 1
+                stats["receipts"] += hits
+            entries.append((_demand_score(man), size, vid_dir))
     total = sum(e[1] for e in entries)
     held_cutoff = time.time() - PREFETCH_HELD_SEC
     if total > budget:
@@ -833,7 +847,7 @@ def _enforce_budget() -> Dict[str, float]:
             total / 1e6,
             budget / 1e6,
         )
-    return {p: round(b / 1e6, 1) for p, b in totals.items()}
+    return {p: round(b / 1e6, 1) for p, b in totals.items()}, stats
 
 
 def run_prefetch_pass(channels: list) -> dict:
@@ -906,12 +920,14 @@ def run_prefetch_pass(channels: list) -> dict:
                         platform, video_id, PREFETCH_FAILED_BACKOFF_SEC,
                     )
                     _touch_manifest(platform, video_id, channel, fetched=False)
-    totals = _enforce_budget()
+    totals, cache_stats = _enforce_budget()
     if stats["attempted"] or stats["evicted"] or stats["refused_low_disk"]:
         logger.info(
-            "prefetch pass: fetched=%d fresh=%d failed=%d evicted=%d disk=%s",
+            "prefetch pass: fetched=%d fresh=%d failed=%d evicted=%d disk=%s "
+            "served=%d/%d videos receipts=%d",
             stats["fetched"], stats["fresh"], stats["failed"], stats["evicted"],
             {p: f"{m}MB" for p, m in totals.items()},
+            cache_stats["served"], cache_stats["videos"], cache_stats["receipts"],
         )
     return stats
 

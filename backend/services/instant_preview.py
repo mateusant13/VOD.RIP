@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -1035,22 +1036,51 @@ def remove_channel_previews(channel_id: str) -> int:
 # the strip and the click queued behind those scans (afterwards: 80-112 ms).
 #
 # Two layers, because the scan is what costs and the content almost never
-# changes: a directory-mtime key that answers a hit with one `stat`, and a
-# per-file mtime map so an mtime bump (one clip added) re-reads ONE sidecar
-# instead of 1 500. Both are self-invalidating; there is no hook to forget.
-_list_cache: tuple[int, list[dict]] | None = None
+# changes: a key that answers a hit without a single `json.loads` (the directory
+# entry stats come from the same directory read), and a per-file mtime map so an
+# mtime bump (one clip added) re-reads ONE sidecar instead of 1 500. Both are
+# self-invalidating; there is no hook to forget.
+#
+# The key is the directory mtime PLUS every sidecar's (name, mtime, size), not
+# the directory mtime alone: rewriting an existing file in place does NOT move a
+# directory's mtime, so `_re_rank` (same stem, new rank) or a sidecar that gained
+# aliases kept serving the previous listing until an unrelated file appeared.
+_list_cache: tuple[tuple[int, tuple], list[dict]] | None = None
 _list_files: dict[str, tuple[int, dict | None]] = {}
 _list_lock = threading.Lock()
 _list_scan_lock = threading.Lock()
+
+
+def _list_stamp() -> Optional[tuple[int, tuple]]:
+    """Cache key for the status listing, or None when the dir cannot be read."""
+    d = previews_dir()
+    try:
+        dir_stamp = d.stat().st_mtime_ns
+        # `os.scandir` carries the entry stats on Windows: no extra syscall per
+        # file (a `glob` + `stat` walk over 1 500 sidecars would cost more than
+        # the `json.loads` the cache exists to skip).
+        with os.scandir(d) as it:
+            files = []
+            for entry in it:
+                if not entry.name.endswith(".json"):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue  # deleted between the listing and the stat
+                files.append((entry.name, st.st_mtime_ns, st.st_size))
+    except OSError:
+        return None
+    files.sort()
+    return dir_stamp, tuple(files)
 
 
 def list_previews() -> list[dict]:
     """Status entries for GET /api/previews/status — one per complete
     mp4+sidecar pair, sorted by channel then rank."""
     global _list_cache
-    try:
-        stamp = previews_dir().stat().st_mtime_ns
-    except OSError:
+    stamp = _list_stamp()
+    if stamp is None:
         return []
     with _list_lock:
         if _list_cache is not None and _list_cache[0] == stamp:
@@ -1059,9 +1089,8 @@ def list_previews() -> list[dict]:
     # and the falsifier's arms load five fresh pages in a row. Without the lock
     # each of them repeated the same 1 500-file scan.
     with _list_scan_lock:
-        try:
-            stamp = previews_dir().stat().st_mtime_ns
-        except OSError:
+        stamp = _list_stamp()
+        if stamp is None:
             return []
         with _list_lock:
             if _list_cache is not None and _list_cache[0] == stamp:

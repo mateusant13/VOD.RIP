@@ -729,6 +729,11 @@ async def health():
         "ok": True,
         "name": "VOD.RIP",
         "queue_pending": pending,
+        # Per-pool backlog (deps.executor_pressure): `queued` waiting, `busy`
+        # worker threads, `max` ceiling. "The click took 3 s" used to have no
+        # numerator — a queued request and a slow one looked identical from
+        # outside. Pure memory read, no I/O.
+        "executors": _executor_pressure(),
         "worker_alive": worker,
         "background_alive": background,
         "app_activity_age_s": activity_age,
@@ -782,6 +787,17 @@ def _pot_contract_status() -> dict:
         return {"pot_contract": pot_service_contract_status()}
     except Exception as exc:  # noqa: BLE001 - health must never fail on a diagnostic
         return {"pot_contract_error": f"{type(exc).__name__}: {exc}"[:200]}
+
+
+def _executor_pressure() -> dict:
+    """Per-pool backlog from deps (PS28). Never raises: a diagnostic must not
+    be able to fail a liveness answer."""
+    try:
+        from deps import executor_pressure
+
+        return executor_pressure()
+    except Exception as exc:  # noqa: BLE001 - health must never fail on a diagnostic
+        return {"executors_error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
 def _vod_warm_miss_counters() -> dict:

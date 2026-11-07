@@ -5,6 +5,8 @@ Env vars mirror test_instant_preview.py — everything lands in scratch dirs.
 """
 from __future__ import annotations
 
+import json
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -323,7 +325,7 @@ def test_failed_evictions_do_not_claim_disk_was_freed(tmp_path, monkeypatch, cap
     (cached_dir / "segment.bin").write_bytes(b"x" * 100_000)
     monkeypatch.setattr(pc, "PREFETCH_MAX_BYTES", 1)
 
-    totals = pc._enforce_budget()
+    totals, _ = pc._enforce_budget()
 
     assert cached_dir.exists()
     assert totals["twitch"] == 0.1  # 100,000 bytes remain; no false subtraction
@@ -681,3 +683,42 @@ def test_prefetch_stores_the_ladder_the_preview_pins_not_a_repick(tmp_path, monk
     assert pc._playlist_path("twitch", "2890115366", pinned).is_file()
     # And nothing was stored under the ladder the preview never requests.
     assert not pc._segment_path("twitch", "2890115366", f"{base}/chunked/0.ts").is_file()
+
+
+# ---------------------------------------------------------------------------
+# PS30: the cache must be able to say it SERVED, not just that it filled
+# ---------------------------------------------------------------------------
+
+
+def test_the_pass_log_reports_how_many_videos_the_cache_served(
+    tmp_path, monkeypatch, caplog
+):
+    """The manifest ``hits`` counter was written by the serve path and read by
+    nobody: the only evidence that the prefix cache answered a click was one log
+    line per preview session, so "cache running" and "cache serving" looked the
+    same from outside. The pass summary now carries served/total."""
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    served = pc._video_dir("twitch", "100001")
+    served.mkdir(parents=True)
+    (served / "seg_a.bin").write_bytes(b"a")
+    (served / "manifest.json").write_text(json.dumps({"fetched_at": 1.0, "hits": 3}))
+    never = pc._video_dir("twitch", "100002")
+    never.mkdir(parents=True)
+    (never / "seg_b.bin").write_bytes(b"b")
+    (never / "manifest.json").write_text(json.dumps({"fetched_at": 2.0}))
+
+    # Both planted dirs must stay inside the channel's current top-8, or the
+    # pass's own stale sweep deletes them before the budget walk reads them.
+    monkeypatch.setattr(
+        pc.archive_db, "query",
+        lambda sql, params=(): [{"video_id": "100001"}, {"video_id": "100002"}],
+    )
+    monkeypatch.setattr(pc, "_prefetch_video", lambda platform, video_id, channel: False)
+    caplog.set_level(logging.INFO, logger=pc.__name__)
+
+    pc.run_prefetch_pass(_channels("xqc"))
+
+    summary = [r.getMessage() for r in caplog.records if "prefetch pass:" in r.getMessage()]
+    assert summary, caplog.text
+    assert "served=1/2 videos receipts=3" in summary[-1], summary[-1]
+

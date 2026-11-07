@@ -179,3 +179,24 @@ def test_list_previews_skips_mp4_less_sidecars(_previews):
 def test_list_previews_is_empty_on_a_missing_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path / "nowhere"))
     assert instant_preview.list_previews() == []
+
+
+def test_list_previews_sees_a_sidecar_rewritten_in_place(_previews):
+    """RED on a directory-mtime key: rewriting an existing sidecar does not
+    move the directory's mtime, so a re-ranked clip (``_re_rank``) or a sidecar
+    that gained aliases kept serving the previous row until some OTHER file was
+    added or removed."""
+    d = _previews
+    _write_pair(d, "chan__twitch__1")
+    sidecar = d / "chan__twitch__1.json"
+    sidecar.write_text(json.dumps({"platform": "twitch", "rank": 1}), encoding="utf-8")
+    instant_preview._list_cache = None
+    assert [r["rank"] for r in instant_preview.list_previews()] == [1]
+
+    sidecar.write_text(
+        json.dumps({"platform": "twitch", "rank": 7, "aliases": [{"vod_id": "2"}]}),
+        encoding="utf-8",
+    )
+    row = instant_preview.list_previews()[0]
+    assert row["rank"] == 7
+    assert row["aliases"] == [{"vod_id": "2"}]

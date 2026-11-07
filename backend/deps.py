@@ -176,3 +176,45 @@ CHANNEL_DELTA_LIMIT = 25
 KICK_CHANNEL_FRESH_SEC = 600
 TWITCH_CHANNEL_FRESH_SEC = 600
 YOUTUBE_CHANNEL_FRESH_SEC = 1800
+
+# ── Pool backlog ────────────────────────────────────────────────────────
+# Every pool above exists because a MEASURED starvation event named it (the
+# preview-stream split, the health split, the gesture-warm split...). None of
+# them exposed its own backlog, so the first visible symptom of a saturated pool
+# was always a user miss ("the click took 3 s") and the only way to tell a QUEUED
+# click from a SLOW one was a thread dump. This makes the numerator readable.
+_POOLS: tuple[tuple[str, "ThreadPoolExecutor"], ...] = (
+    ("info", INFO_EXECUTOR),
+    ("channel", CHANNEL_EXECUTOR),
+    ("preview", PREVIEW_EXECUTOR),
+    ("preview-stream", PREVIEW_STREAM_EXECUTOR),
+    ("panel", PANEL_EXECUTOR),
+    ("live", LIVE_EXECUTOR),
+    ("warm", WARM_EXECUTOR),
+    ("warm-gesture", GESTURE_WARM_EXECUTOR),
+    ("os", OS_EXECUTOR),
+    ("liveness", LIVENESS_EXECUTOR),
+    ("health", HEALTH_EXECUTOR),
+)
+
+
+def executor_pressure() -> dict[str, dict[str, int]]:
+    """Queued + live worker count per pool. Pure memory read, never raises.
+
+    ``qsize`` is approximate by contract, which is enough here: the question is
+    "is anything waiting behind this pool", not "how many bytes". ``busy`` is
+    the worker threads currently alive, so ``queued > 0 and busy == max_workers``
+    reads as saturation while ``queued > 0 and busy < max_workers`` reads as a
+    pool that has not spun up (a single stuck worker shows as ``busy == 1``).
+    """
+    out: dict[str, dict[str, int]] = {}
+    for name, pool in _POOLS:
+        try:
+            out[name] = {
+                "queued": int(pool._work_queue.qsize()),
+                "busy": len(pool._threads),
+                "max": int(pool._max_workers),
+            }
+        except Exception:  # noqa: BLE001 - a diagnostic must never break health
+            continue
+    return out
