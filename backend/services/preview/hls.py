@@ -195,6 +195,24 @@ _UPSTREAM_SEGMENT_DEADLINE_SEC = 12.0  # segment/key/init fetches (proxy_segment
 # budget and the gate recorded the bound (10 433 ms) as the product.
 _UPSTREAM_FIRST_SEGMENT_BYTE_SEC = 2.5
 
+
+def live_first_byte_budget() -> Optional[float]:
+    """The live first-byte budget, overridable for measurement only.
+
+    ``VODRIP_PREVIEW_FIRST_BYTE_SEC`` lets a measurement run the OLD semantics
+    (12) against the new one in the same tree, which is the only way to attribute
+    a cold live click that never plays to this budget or to the CDN. 0 disables
+    the short budget entirely.
+    """
+    raw = os.environ.get("VODRIP_PREVIEW_FIRST_BYTE_SEC")
+    if raw is None:
+        return _UPSTREAM_FIRST_SEGMENT_BYTE_SEC
+    try:
+        value = float(raw)
+    except ValueError:
+        return _UPSTREAM_FIRST_SEGMENT_BYTE_SEC
+    return value if value > 0 else None
+
 # Wall-clock budget for the upstream to send RESPONSE HEADERS (time to first
 # byte) on a playlist fetch. The 12 s deadline above bounds the BODY only —
 # `_BufferedFetch`/`_iter_upstream_bounded` start counting once the response

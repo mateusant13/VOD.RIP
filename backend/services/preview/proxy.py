@@ -778,9 +778,9 @@ def open_segment_proxy(
 
     def _generate() -> object:
         from services.preview.hls import (
-            _UPSTREAM_FIRST_SEGMENT_BYTE_SEC,
             _UPSTREAM_SEGMENT_DEADLINE_SEC,
             _iter_upstream_bounded,
+            live_first_byte_budget,
         )
 
         buf = bytearray()
@@ -795,7 +795,7 @@ def open_segment_proxy(
             # connection; the player retries a missing fragment but cannot
             # recover from one it is still waiting for at the 12 s ceiling.
             first_byte_budget = (
-                _UPSTREAM_FIRST_SEGMENT_BYTE_SEC
+                live_first_byte_budget()
                 if getattr(session, "is_live", False)
                 else None
             )

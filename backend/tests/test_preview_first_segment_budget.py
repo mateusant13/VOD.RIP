@@ -105,3 +105,19 @@ def test_without_the_short_budget_the_same_stall_waits_the_ceiling() -> None:
 def test_the_short_budget_is_inside_the_product_objective() -> None:
     assert 0.5 < _UPSTREAM_FIRST_SEGMENT_BYTE_SEC < 3.0
     assert _UPSTREAM_FIRST_SEGMENT_BYTE_SEC < _UPSTREAM_SEGMENT_DEADLINE_SEC
+
+
+def test_the_budget_is_measurable_from_the_environment(monkeypatch) -> None:
+    """A measurement must be able to run the old semantics against the new one
+    in the same tree, or a cold live click that never plays cannot be attributed
+    to this budget rather than to the CDN."""
+    from services.preview.hls import live_first_byte_budget
+
+    monkeypatch.delenv("VODRIP_PREVIEW_FIRST_BYTE_SEC", raising=False)
+    assert live_first_byte_budget() == _UPSTREAM_FIRST_SEGMENT_BYTE_SEC
+    monkeypatch.setenv("VODRIP_PREVIEW_FIRST_BYTE_SEC", "0")
+    assert live_first_byte_budget() is None
+    monkeypatch.setenv("VODRIP_PREVIEW_FIRST_BYTE_SEC", "12")
+    assert live_first_byte_budget() == 12.0
+    monkeypatch.setenv("VODRIP_PREVIEW_FIRST_BYTE_SEC", "nonsense")
+    assert live_first_byte_budget() == _UPSTREAM_FIRST_SEGMENT_BYTE_SEC
