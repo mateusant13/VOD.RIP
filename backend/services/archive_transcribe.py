@@ -205,6 +205,8 @@ _REAL_GPU_PROBE_TIMEOUT_S = 5.0
 
 
 _smi_gpu_index = 0  # nvidia-smi index of the discrete compute GPU we picked
+_real_gpu_info_at = 0.0  # monotonic stamp of the cached compute-probe answer
+_real_gpu_info_cache: tuple = None  # (total_bytes, free_bytes) or None
 
 
 def _torch_cuda_vram() -> Optional[tuple[int, int]]:
@@ -258,6 +260,12 @@ def _nvidia_smi_vram() -> Optional[tuple[int, int]]:
     pick the one with the most total VRAM (the discrete card), never GPU 0
     blindly (GPU 0 can be a tiny NVIDIA virtual display on some boxes)."""
     global _smi_gpu_index
+    # No TTL meant a caller loop turned this into an nvidia-smi spawn every ~6 s
+    # (owner complaint 2026-11-07: 47 painted windows/hour, min gap 3.8 s).
+    global _real_gpu_info_at, _real_gpu_info_cache
+    _now = time.monotonic()
+    if _real_gpu_info_at and _now - _real_gpu_info_at < 30.0:
+        return _real_gpu_info_cache
     try:
         out = sp.run(
             ["nvidia-smi", "--query-gpu=memory.total,memory.free",
@@ -272,6 +280,8 @@ def _nvidia_smi_vram() -> Optional[tuple[int, int]]:
             return None
         idx, total, free = max(rows, key=lambda r: r[1])
         _smi_gpu_index = idx
+        _real_gpu_info_cache = (total, free)
+        _real_gpu_info_at = time.monotonic()
         return total, free
     except (OSError, ValueError, sp.TimeoutExpired):
         return None

@@ -248,7 +248,9 @@ def _sed_model_unlocked() -> Any:
         import os as _os
 
         _os.environ.setdefault("MPLBACKEND", "Agg")  # panns imports matplotlib
-        from panns_inference import SoundEventDetection
+        from services.panns_import import import_panns
+
+        SoundEventDetection = import_panns().SoundEventDetection
 
         ckpt = _ensure_checkpoint()
         from services.archive_transcribe import (

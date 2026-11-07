@@ -57,7 +57,14 @@ def _health() -> int:
     modules: dict[str, object] = {}
     for name in engine_modules:
         try:
-            mod = importlib.import_module(name)
+            if name == "panns_inference":
+                # its import mkdirs ~/panns_data and raises FileExistsError when
+                # the directory already exists (see services/panns_import.py)
+                from services.panns_import import import_panns
+
+                mod = import_panns()
+            else:
+                mod = importlib.import_module(name)
             modules[name] = getattr(mod, "__version__", "present")
         except Exception as exc:  # noqa: BLE001 - probe must never crash
             modules[name] = f"missing: {type(exc).__name__}: {exc}"
