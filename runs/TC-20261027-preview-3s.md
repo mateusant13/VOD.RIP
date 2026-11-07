@@ -12576,15 +12576,18 @@ Pins are the gate's own: `VODRIP_PIN_LIVE=<slug>` for the strip tile,
 | Twitch | live hover | `live:hover` | 575 / 580 / 599 / 600 / 654 / 712 / 720 / 836 / 1036 ms | hls |
 | Twitch | VOD | `vod` (channel row) | 709 / 720 / 866 / 1083 / 2025 / 2091 / 2099 / 2209 ms (one 3 134 ms outlier, §184.5) | hls |
 | Kick | **live** | `live#1` pinned `jb_sniper` | **959 ms**, 20 s hold `PLAYED THROUGH` | hls |
-| Kick | **VOD** | `url:card` pinned a real `/videos/<uuid>` | **2 458 ms** | hls |
-| YouTube | **live** | `url:card` pinned `watch?v=gsLX0aiMo50` | **2 156 ms** | hls |
+| Kick | **VOD** | `url:card` pinned a real `/videos/<uuid>` | **2 458 / 2 481 ms** (two runs) | hls |
+| YouTube | **live** | `url:card` pinned `watch?v=gsLX0aiMo50` | **2 156 / 1 154 ms** (two runs) | hls |
 | YouTube | **video** | `url:card` pinned `watch?v=dQw4w9WgXcQ` | **641 ms** | progressive |
 | (boot) | strip | `startup` | 1 266 - 1 395 ms | DOM |
 
 The Kick VOD was worth pinning: the API path alone is **1 600 ms cold** on a VOD
 this process had never seen (`POST /api/preview/session` 100 ms, master
 1 551 B at +1 600 ms), so 2 458 ms through the browser carries ~860 ms of card +
-hls.js attach.
+hls.js attach. It is the THINNEST cell in the matrix (~500 ms of headroom):
+the card's own calls are fast (`session` 79 ms; two `resource` requests at 340
+and 225 ms in `url:card:net`), so the remaining seconds are the upstream Kick
+VOD manifest fetch, not the app's decision path.
 
 ### 184.2 The red: a click inside the app's own refresh wave
 
