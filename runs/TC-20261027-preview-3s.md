@@ -12033,3 +12033,27 @@ against 3288 ms and a 12 s NO-MEDIA before the fixes.
 Also closed while here: the fire-and-forget Twitch warm used `asyncio.create_task` with no
 strong reference, so a warm could be collected mid-flight and vanish without a log line.
 `_TWITCH_WARM_TASKS` + `add_done_callback(discard)` (3f4abef6).
+
+### §179 - OPEN: one native fault on the transcribe path (not reproduced, not the preview surface)
+
+`tmp/vodrip-devall-api.log` 15:06:56.922 (one occurrence in 5 days of log):
+
+```
+Windows fatal exception: access violation
+Thread ... concurrent\futures\thread.py:81 in _worker
+... (dump of every thread)
+15:06:57,301 WARNING services.archive_transcribe: parakeet CUDA recognizer failed to load
+              (OrtSessionOptionsAppendExecutionProvider_Cuda: Failed to load shared library)
+              -- falling back to CPU (GPU slots stay CPU for the rest of this process)
+15:06:59,083 INFO  Parakeet recognizer loaded in 3.2s (provider=cpu threads=4)
+```
+
+What is established: the fallback is a Python `except` (`archive_transcribe.py:2271-2283`) and it
+worked — the CPU recognizer loaded and the job continued. What is NOT established: which thread
+faulted (the dump lists the others), and whether the fault came from the CUDA DLL probe
+(`_ensure_cuda_libs`) or from sherpa's provider load, which is native and cannot be caught by
+`except`. The preview arms were not involved: their sessions never enter this path, and the
+falsifier's five runs either side of the event read 1337-1750 ms.
+
+Not fixed here because it is not reproducible on demand (1 in 5 days of archive work) and the
+honest next step is a repro attempt with the CUDA libs present, not a speculative change.
