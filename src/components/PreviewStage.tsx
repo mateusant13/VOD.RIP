@@ -269,6 +269,11 @@ export default function PreviewStage(props: PreviewStageProps) {
         ref={props.containerRef}
         tabIndex={0}
         role="application"
+        // STABLE HOOK for the falsifier. The aria-label is localised, so a scope
+        // selector built on it matches nothing on a Portuguese build — measured
+        // 2026-11-07: `url:card` could not find the preview surface and reported
+        // its own ready <video> as "off-surface".
+        data-testid="preview-stage"
         aria-label={t('Trim preview player')}
         onKeyDown={props.onKeyDown}
         onMouseMove={fullscreen ? props.onActivity : undefined}

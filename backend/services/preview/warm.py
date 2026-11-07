@@ -892,7 +892,7 @@ def kickoff_youtube_full_mux_warm(
 
     def _run() -> None:
         from services.preview.session import _resolve_youtube_preview_audio
-        from deps import WARM_WORK_SEMAPHORE
+        from deps import FULL_MUX_SEMAPHORE, WARM_WORK_SEMAPHORE
         global _warm_bot_gate_pause_until
         if time.monotonic() < _warm_bot_gate_pause_until:
             return
@@ -963,18 +963,24 @@ def kickoff_youtube_full_mux_warm(
                     logger.info("full-mux warm no variant for h=%d (have %s)", prefer_height, [int(f.get("height") or 0) for f in (variant_formats or [])])
                     return
                 logger.info("full-mux warm starting MuxJob %s -> %s", variant_url[:80], cache_path)
-                MuxJob(
-                    video_url=variant_url,
-                    audio_url=audio_url,
-                    output_path=cache_path,
-                    start_sec=0.0,
-                    end_sec=max(0.5, vod_dur),
-                    headers=headers or {},
-                    prefer_height=prefer_height,
-                    vod_url=url,
-                    job_kind="full",
-                    vod_duration=vod_dur,
-                ).run()
+                # ONE MUX WRITES AT A TIME (deps.FULL_MUX_SEMAPHORE): the warm
+                # semaphore caps how MANY jobs run, not how hard they write, and
+                # eight concurrent full-VOD muxes is the disk burst the box's
+                # watcher named as the top stutter contestant (9.5 MB/s, queue
+                # >=8). Queued, not dropped: this is a background warm.
+                with FULL_MUX_SEMAPHORE:
+                    MuxJob(
+                        video_url=variant_url,
+                        audio_url=audio_url,
+                        output_path=cache_path,
+                        start_sec=0.0,
+                        end_sec=max(0.5, vod_dur),
+                        headers=headers or {},
+                        prefer_height=prefer_height,
+                        vod_url=url,
+                        job_kind="full",
+                        vod_duration=vod_dur,
+                    ).run()
         except Exception as exc:
             logger.warning("full-mux warm failed for %s: %s", url[:80], exc, exc_info=True)
 

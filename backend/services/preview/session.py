@@ -282,6 +282,7 @@ from services.preview.proxy import (  # HTTP proxy/serving layer (report.md #7)
     open_window_hls_segment_proxy as _proxy_open_window_hls_segment_proxy,
     open_youtube_window_hls_proxy as _proxy_open_youtube_window_hls_proxy,
     _playlist_url_fp,
+    _segment_url_fp,
     resolve_upstream as _proxy_resolve_upstream,
     _total_from_content_range,
 )
@@ -6068,10 +6069,21 @@ def _prewarm_session(session_id: str, crop_start: float) -> None:
             session.is_live = True
             session.playlist_ttl_sec = LIVE_MEDIA_PLAYLIST_TTL_SEC
             logger.info(
-                "session marked live from the playlist session=%s fp=%s",
+                "session marked live from the playlist session=%s fp=%s — the "
+                "LIVE warm takes over (this one was about to warm a DVR head "
+                "nobody opens)",
                 session_id[:8],
                 _playlist_url_fp(warm_url),
             )
+            # REROUTE, not just relabel. Measured 2026-11-07 (YouTube live
+            # `54112f76`): the VOD warm ran first because the flag arrived from
+            # this very body one second later, and it warmed segment 0 of the
+            # DVR (75 KB) while the player opened three fragments back from the
+            # edge — the gate was a 298 KB fragment at 1 030 ms TTFB that the
+            # warm had never asked for. A broadcast's warm is the edge, so hand
+            # the session to the warm that knows that.
+            _prewarm_live_edge(session_id)
+            return
         # ONE parse for the whole warm. This body used to be walked three times
         # - `_rewrite_playlist` (split + resolve + hash), `_parse_playlist_assets`
         # (split + `urljoin` every line again) and `_segment_index_for_time`
@@ -6286,7 +6298,7 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
     — an unreachable edge must never fail a create that already answered 200.
     """
     from services.preview.hls import (
-        _http_get_bytes,
+        _playlist_raw_bytes,
         fetch_playlist_joining_inflight,
         proxy_segment,
     )
@@ -6329,7 +6341,15 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
             # third duplicate of the same ~9 KB playlist per create.
             media_text = text
         else:
-            media, _, _, _ = _http_get_bytes(session, rung)
+            # THROUGH THE RAW-PLAYLIST CACHE, not `_http_get_bytes`. The warm that
+            # hands off here (`_prewarm_session`) has just fetched this very body
+            # with `_playlist_raw_bytes`, which caches it AND is single-flight
+            # per upstream key; `_http_get_bytes` consults neither, so the rung
+            # was fetched a second time inside the thread that must finish before
+            # the click (the same duplicate the `fetch_playlist_joining_inflight`
+            # docstring records: two `upstream_playlist` lines for one body,
+            # 672 ms then 500 ms).
+            media = _playlist_raw_bytes(session, rung)
             if not media or not media.lstrip().startswith(b"#EXTM3U"):
                 return
             media_text = media.decode("utf-8", errors="replace")
@@ -6400,12 +6420,19 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
                                 "live edge prewarm skipped %s: %s", upstream[:80], exc
                             )
         logger.info(
-            "live edge prewarm session=%s rung=%s segments=%d/%d wall=%dms",
+            "live edge prewarm session=%s rung=%s segments=%d/%d wall=%dms "
+            "sync_fp=%s first_fp=%s",
             session_id[:8],
             rung.rsplit("/", 1)[-1][:40],
             stored,
             len(targets),
             int((time.monotonic() - t0) * 1000),
+            # WHICH fragment was warmed is the whole question when the player
+            # still pays a full CDN fetch after a "5/5 stored" warm: the
+            # fingerprint of the sync-point fragment lets the serve log's
+            # `fp=` be compared instead of reasoned about.
+            _segment_url_fp(targets[head_len - 1]) if len(targets) >= head_len else "-",
+            _segment_url_fp(targets[0]) if targets else "-",
         )
     except Exception as exc:  # noqa: BLE001 - background warm never raises
         logger.debug("live edge prewarm failed session=%s: %s", session_id[:8], exc)

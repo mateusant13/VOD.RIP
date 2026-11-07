@@ -161,6 +161,74 @@ def test_the_endlist_tag_is_read_where_it_actually_lives():
     assert _playlist_says_live(big_live + "#EXT-X-ENDLIST\n") is False
 
 
+def test_the_vod_warm_hands_a_broadcast_to_the_live_arm(monkeypatch):
+    """A broadcast's warm is the EDGE, so a live body must REROUTE, not relabel.
+
+    Measured 2026-11-07 (YouTube live, session 54112f76): the VOD warm ran first
+    because the live flag only arrived from this body one second later, and it
+    warmed segment 0 of the DVR while the player opened three fragments back from
+    the edge — the gate was a 298 KB fragment at 1 030 ms TTFB the warm had never
+    asked for. This pins the hand-off in BOTH directions: a live body calls the
+    live arm and warms no segment here, and an ended body still warms normally.
+    """
+    from types import SimpleNamespace
+
+    import services.preview.session as sess
+
+    calls = {"live": [], "segments": []}
+
+    def fake_session(_sid):
+        return SimpleNamespace(
+            # The reroute is YouTube-gated (a Kick/Twitch live session already
+            # carries the flag from `create_live_session`), so the arms pin both:
+            # YouTube broadcasts reroute, an ENDED YouTube playlist does not.
+            platform="YouTube",
+            is_live=False,
+            growing_vod=False,
+            playlist_ttl_sec=30,
+            custom_master=False,
+            entry_url="https://rr1---sn-x/x/index-dvr.m3u8",
+            http_headers={},
+            api_headers={},
+        )
+
+    monkeypatch.setattr(sess, "get_session", fake_session)
+    monkeypatch.setattr(sess, "_prewarm_open_rung_url", lambda _s: "")
+    monkeypatch.setattr(sess, "_prewarm_live_edge", lambda sid, **_kw: calls["live"].append(sid))
+    import services.preview.hls as hls
+
+    body = {"text": _LIVE_BODY}
+    reads = []
+
+    def fake_raw(_session, url):
+        reads.append(url)
+        return body["text"].encode()
+
+    monkeypatch.setattr(hls, "_playlist_raw_bytes", fake_raw)
+    # The segment proxy returns the (data, ctype, headers, status) tuple the warm
+    # unpacks; returning None would make the loop raise into its own `except` and
+    # let the "no segment warmed" arm pass for the wrong reason.
+    monkeypatch.setattr(
+        hls,
+        "proxy_segment",
+        lambda *a, **k: (calls["segments"].append(a), (b"x", "video/mp2t", {}, 200))[1],
+    )
+
+    sess._prewarm_session("sid-live", 0.0)
+    assert reads, "the warm must have read the playlist body at all"
+    assert calls["live"] == ["sid-live"], "a live body must hand the warm to the edge arm"
+    assert calls["segments"] == [], "the DVR head must not be warmed for a broadcast"
+
+    calls["live"].clear()
+    reads.clear()
+    body["text"] = _VOD_BODY
+    sess._prewarm_session("sid-vod", 0.0)
+    # The ENDED arm must have gone THROUGH the body read: `calls["live"] == []`
+    # alone is also what an early return (or a swallowed exception) produces.
+    assert reads, "the ended playlist must be parsed, not skipped"
+    assert calls["live"] == [], "an ENDED playlist is not a broadcast and must not reroute"
+
+
 def test_a_growing_vod_is_classified_right_at_size():
     """`PLAYLIST-TYPE` is a HEADER tag: a 992 KB growing VOD must not be called live."""
     big_growing = (

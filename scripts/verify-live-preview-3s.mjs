@@ -1171,10 +1171,32 @@ try {
     // 18 970 / 17 821 / 27 470 ms while a Node-side 100 ms poll of the same
     // page read 2 044 / 2 119 / 2 249 ms. The gate must measure the product,
     // not its own poller.
+    // WHICH <video> IS THE CARD'S. This arm used to ask the DOCUMENT
+    // (`document.querySelectorAll('video')`) whether any frame was ready, and the
+    // startup strip's own tiles are <video> elements that reach HAVE_CURRENT_DATA
+    // on their own schedule. Measured 2026-11-07: `url:card` reported
+    // `single-press=3 852 ms valid=true` for a pinned live URL that produced NO
+    // server session at all and no `first_playable` event — zero occurrences of
+    // the video id in 49 241 lines of API log, i.e. the frame it timed was the
+    // strip's, not the card's. An arm that can be satisfied by a different
+    // element than the one it clicked cannot go red for the right reason.
+    // The preview surface is `PreviewStage`, which carries
+    // `data-testid="preview-stage"`; the strip lives outside it. The selector is
+    // passed as an argument (never `eval` in the page): a CSP on a built app
+    // would make an eval-based predicate reject, and the arm's own `.catch`
+    // would then report "no media" for a page that was fine.
+    const PREVIEW_SCOPE = '[data-testid="preview-stage"]';
     const waitFrame = (timeout) =>
       page
         .waitForFunction(
-          () => [...document.querySelectorAll('video')].some((v) => v.readyState >= 2),
+          // `false` while nothing is ready; the matched scope once it is.
+          (sel) => {
+            const ready = (scope) =>
+              scope ? [...scope.querySelectorAll('video')].some((v) => v.readyState >= 2) : false;
+            if (ready(document.querySelector(sel))) return 'preview';
+            return ready(document) ? 'page' : false;
+          },
+          PREVIEW_SCOPE,
           { timeout, polling: 100 },
         )
         .then(() => true)
@@ -1193,15 +1215,19 @@ try {
     // button OR a playing frame, and record which one the product chose.
     const ready = await page
       .waitForFunction(
-        () => {
+        (sel) => {
           const btn = [...document.querySelectorAll('button')].some((b) =>
             /ver preview|watch preview/i.test(b.textContent || ''),
           );
           if (btn) return 'button';
-          return [...document.querySelectorAll('video')].some((v) => v.readyState >= 2)
-            ? 'single-press'
-            : false;
+          // SCOPED: a ready frame OUTSIDE the preview surface is the strip's own
+          // tile and must not be reported as this card playing (see PREVIEW_SCOPE).
+          const ready = (scope) =>
+            scope ? [...scope.querySelectorAll('video')].some((v) => v.readyState >= 2) : false;
+          if (ready(document.querySelector(sel))) return 'single-press';
+          return ready(document) ? 'page-frame' : false;
         },
+        PREVIEW_SCOPE,
         { timeout: 45000, polling: 100 },
       )
       .then((h) => h.jsonValue())
@@ -1220,7 +1246,11 @@ try {
     if (sawFrame) ms = Date.now() - clickAt;
     const phases = ready === 'single-press'
       ? `single-press=${ms === null ? 'n/a' : ms}ms`
-      : `extract=${previewBtnReady === null ? 'n/a' : previewBtnReady}ms preview=${sawFrame ? Date.now() - click2At : 'n/a'}ms`;
+      : ready === 'page-frame'
+        // A frame exists but NOT on the preview surface: name it, because the
+        // old predicate would have billed it to the card and passed.
+        ? `off-surface-frame (the preview surface never reached HAVE_CURRENT_DATA)`
+        : `extract=${previewBtnReady === null ? 'n/a' : previewBtnReady}ms preview=${sawFrame ? Date.now() - click2At : 'n/a'}ms`;
     const mediaCount = await page.evaluate(() => document.querySelectorAll('video').length);
     if (ms === null && process.env.VODRIP_DEBUG_URL) {
       // What the card actually offers after the extract, so the second click can
@@ -1241,7 +1271,9 @@ try {
       ok: ms !== null && ms < LIMIT_MS,
       value: ms,
       note:
-        ms === null
+        ready === 'page-frame'
+          ? "a <video> OUTSIDE the preview surface was ready; the card's own never was"
+          : ms === null
           ? `no <video> reached HAVE_CURRENT_DATA (videos in DOM: ${mediaCount})`
           : `${URL_PIN.slice(0, 40)} ${phases}`,
     });

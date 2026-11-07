@@ -63,6 +63,7 @@ from services.preview.proxy import (
     _guess_content_type,
     _is_playlist_url,
     _request_headers,
+    _segment_url_fp,
 )
 from services.preview._state import _validate_proxy_url
 # Twitch CloudFront URLs handed out at preview-start can turn 403 mid-stream
@@ -1975,8 +1976,12 @@ def proxy_segment(
 
         _note_seg(
             "upstream",
-            "bytes=%d status=%s ttfb_ms=%.0f body_ms=%.0f"
+            # `fp` is the segment's identity, so a "the warm stored 5/5 and the
+            # click still paid the CDN" claim can be checked against the warm's
+            # own `sync_fp=` line instead of argued from timings.
+            "fp=%s bytes=%d status=%s ttfb_ms=%.0f body_ms=%.0f"
             % (
+                _segment_url_fp(upstream_url),
                 len(data),
                 status,
                 _seg_timing.get("ttfb_ms", 0.0),

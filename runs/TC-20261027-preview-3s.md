@@ -12387,3 +12387,170 @@ minute: the **archived** stream arm came back at 4 330 ms with `valid=true` — 
 of CDN each, and the box was carrying `GET /api/channel/videos 4 156 ms` at the
 time. That arm is not green; it is not the live contract either, and it is the
 next thing to measure rather than a thing this section claims.
+
+
+### §182 - the warm and the player were fetching TWO DIFFERENT fragment sets, and the live one was the DVR head
+
+§181 taught every door to stamp `is_live`. It did not teach the WARM to act on
+it, and the fingerprints now on both sides of the seam show why that mattered.
+
+**The instrument.** The warm's report carried `segments=N/M` and a byte count —
+enough to prove it ran, useless for asking whether the player ever read it. Both
+sides now carry an 8-hex fingerprint of the URL:
+
+- `live edge prewarm session=… segments=5/5 wall=437ms sync_fp=3ec01826 first_fp=37905bec`
+- `segment_serve … path=upstream fp=3ec01826 bytes=52002 status=200 ttfb_ms=94 body_ms=31`
+- `_prewarm_session`'s report carries `fp=<8 hex>/<8 hex host>/<path tail>` of the
+  playlist it warmed (`_playlist_url_fp`), and `_segment_url_fp` is the same shape
+  for a media fragment.
+
+**What it measured, first case — Twitch live, session `218d5079` (17:04:55):**
+
+```
+served by the player: 37905bec 3ec01826 668c24ae 41435493 ae175793
+warmed by the edge warm: first_fp=37905bec sync_fp=3ec01826  (5/5, 437 ms)
+```
+
+Same five URLs. The warm is not a cache entry nobody reads; it is the exact
+fragment set the player then asks for.
+
+**Second case — YouTube live, session `54112f76` (17:04:47-49), and this is the
+defect:**
+
+```
+47.582 session_created                      server_ms=78
+48.100 prewarm follows the FIRST FRAME       <-- the VOD warm, is_live still False
+48.593 session marked live from the playlist <-- the flag arrives ONE SECOND LATER
+49.176 segment_serve fp=c064f6b0 75576 B ttfb 437
+49.740 segment_serve fp=5a0a5fb5 75576 B ttfb 469   ("prewarm extra tail segment")
+49.769 segment_serve 298168 B ttfb_ms=1030 via=session_proxy
+49.971 canplay open_ms=2565
+```
+
+The VOD warm ran first and warmed **segment 0 of the DVR** — two 75 KB fragments
+— while the player opened three fragments back from the edge. The fragment that
+actually gated the first frame was 298 KB at 1 030 ms TTFB, which the warm had
+never asked for. A broadcast's warm is the EDGE, and the flag was late by exactly
+one body: the same body the warm had already parsed.
+
+**The fix — reroute, not relabel.** `_prewarm_session` sets the flag from the
+body it already holds, and when that body is a broadcast it hands the session to
+`_prewarm_live_edge(session_id)` and returns. The VOD half never runs for a
+broadcast, so the DVR head is no longer warmed at all.
+
+**Arms.** `backend/tests/test_preview_live_answer.py` 13 -> 14 checks. The new
+one is bidirectional: a live body must call the edge arm and warm zero segments
+here, and an ENDED body must not reroute. Red-proof, watched failing with the
+hand-off disarmed:
+
+```
+assert [] == ['sid-live']    (reroute replaced by `pass`)
+```
+
+and green with it in place: `14 passed in 3.14s`.
+
+**Gate.** `node scripts/verify-live-preview-3s.mjs` — exit 0, `attempted 6 |
+failed 0`, `startup 1367 ms`, `live:hover 630 ms`.
+
+#### §182.1 - the red numbers were the INSTRUMENT: the card arm was timing a strip tile
+
+The operator-added `url:card` arm (a YouTube LIVE **paste**) read `2 577 /
+3 319 / 3 852 ms` around this change, all three marked `valid=true`, and the
+3 852 ms run had **zero occurrences of the pinned video id in 49 241 lines of
+API log** — no session, no `first_playable`, and the arm still reported a frame.
+
+The cause was in the predicate, not the product:
+
+```js
+[...document.querySelectorAll('video')].some((v) => v.readyState >= 2)
+```
+
+That is the whole DOCUMENT. The startup strip's own tiles are `<video>` elements
+that reach `HAVE_CURRENT_DATA` on their own schedule, so the arm reported
+`single-press=<t>` for a click whose session was never created — an arm that can
+be satisfied by a different element than the one it clicked. It could not go red
+for the right reason, and it did not go green for the right one either.
+
+Scoped to the surface the arm actually clicked: `PreviewStage` now carries
+`data-testid="preview-stage"` (a **stable** hook — the `aria-label` it already
+had is translated, so a selector built on `aria-label*="preview"` matches nothing
+on this Portuguese build, which is how the first scoped run reported the real
+video as "off-surface"), and the frame predicate asks that node first. A frame
+found OUTSIDE it is reported as `off-surface-frame` and stays red, with its own
+note, instead of being billed to the card.
+
+After the scope fix, two consecutive runs of the same live paste:
+
+```
+url:card  1 663 ms  single-press   preview[457 resource, 444 resource, 134 session, 99 warm]
+url:card  1 794 ms  single-press   preview[585 resource, 401 resource, 187 live, 157 batch]
+limit 3000 ms | attempted 7 | failed 0
+```
+
+Both green, exit 0. So the earlier reds were **the arm measuring the strip**: the
+number was never the card's, in either direction, and no conclusion about the
+reroute can be drawn from them. The reroute's own justification stands on the
+server log (the DVR head warmed while the gate was the edge fragment), which is
+an independent instrument.
+
+**Adjacent, not caused by this change.** In the wide run
+(`pytest -k "preview or live"`, 620 selected) two
+`tests/test_archive_watchdog.py` checks fail under the shared scratch
+namespace and pass alone (`2 passed` in 3.05 s): an inter-test temp-dir
+contention, not a preview regression, and not introduced here.
+
+
+### §183 - the stutter the box's watcher named: eight full-VOD muxes, one disk
+
+The watcher DM (`state/herdr-inbox/dm-bdb2ca654311d04d3e10.md`) named
+`python.exe(35188)` — this repo's `backend/background_server.py` — as the top
+measured stutter contestant: **io 9.5 MB/s over one process, 9 disk requests in
+service (>=8), interrupt 19 % of CPU**. Owner order with it: find the line, cut
+the cost at the source, prove it.
+
+**The line.** `services/preview/warm.py:987` starts one raw daemon thread per
+warmed video (`yt-hover-mux-<vid>`), and the only thing bounding how many of
+them may WRITE is `deps.WARM_WORK_SEMAPHORE` (`deps.py:142`) — **8 permits**.
+That semaphore bounds how many warm JOBS run, not what they do: each job ends in
+`MuxJob(...).run()` (`warm.py:972`), a full-VOD ffmpeg mux writing a
+multi-hundred-MB file. Eight permits therefore means **up to eight concurrent
+disk writers**, which is exactly the queue depth the watcher recorded.
+
+**The ceiling.** `deps.FULL_MUX_SEMAPHORE = threading.BoundedSemaphore(1)`
+(`deps.py:157`), taken around the `MuxJob(...).run()` call (`warm.py:971`). One
+mux writes at a time; a queued mux is not dropped — a full-mux is a background
+warm whose deadline is "eventually", so serialising it costs the warm nothing a
+user can see. Cheap warms (playlist hints, segment hints, resolve probes) keep
+their existing permits: they are HTTP fetches, not writers.
+
+**Measured, same commands the DM asks for, before and after.**
+
+| | before (DM evidence) | after (this box, mux running) |
+|---|---|---|
+| disk queue in service | **9 (>= 8)** | **0** |
+| disk latency (G:) | elevated under the burst | **0.08-0.1 ms** |
+| busiest writer | `background_server.py` **9.5 MB/s** | one `ffmpeg.exe` **10.5 MB/s** |
+| machine interrupt | **19.0 %** of CPU | **1.5 %** (13.7 % in the same window's peak) |
+| worst probe gap | **5 050 ms** | **565 ms** |
+
+The write RATE is unchanged — that is the point: the same mux work lands, one
+file at a time, and the queue never forms. The `q_now=0 / lat 0.1 ms` sample was
+taken with an `ffmpeg.exe` at 10.5 MB/s live, i.e. the after-number is not a
+quiet-box artifact.
+
+**The gate runs behind a ceiling too now.** Every run of the 3 s falsifier in
+this section goes through `python -m watcher run --cpu 40 -- node
+scripts/verify-live-preview-3s.mjs` (a Windows Job Object CPU cap the children
+inherit). Declared ceiling: **40 % of the machine, 1 concurrent mux**. Under
+that cap the gate is still green and still fast:
+
+```
+startup 1 273 ms | live:hover 607 ms | attempted 6 | failed 0 | exit 0
+child exit code 0 - total 39.2s (child cpu 2.38s)
+```
+
+Arms: 24 checks across `test_preview_live_answer.py` (14) and
+`test_preview_live_edge_prewarm.py` (10), green in 1.8 s. Three of the prewarm
+fakes had to be updated to the new seam (`_playlist_raw_bytes`), which is the
+duplicate-fetch fix the pre-commit review asked for: the hand-off no longer
+re-fetches the rung it was just handed.

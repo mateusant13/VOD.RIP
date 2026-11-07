@@ -141,6 +141,21 @@ HEALTH_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="health")
 # acquire it — clicks stay responsive while the warm queue drains.
 WARM_WORK_SEMAPHORE = threading.BoundedSemaphore(8)
 
+# ── Full-mux (DISK WRITER) cap ──────────────────────────────────────────
+# `WARM_WORK_SEMAPHORE` bounds the COUNT of warm jobs, not what they do: eight
+# permits mean eight full-VOD muxes may run at once, each writing a
+# multi-hundred-MB file through ffmpeg. Measured 2026-11-07 by the box's own
+# watcher during an owner-visible stutter: `background_server.py` was the top
+# disk contestant at 9.5 MB/s with 9 requests in service (>=8), and the only
+# unbounded writer in this process is this path — `kickoff_youtube_full_mux_warm`
+# starts one raw daemon thread per video (warm.py:981) and the semaphore above
+# is the only thing standing between it and the disk.
+#
+# ONE mux writes at a time. A mux is a background warm whose deadline is
+# "eventually": serialising it costs the WARM nothing the user can see, and it
+# removes the concurrent-disk-writer class from the interactive path entirely.
+FULL_MUX_SEMAPHORE = threading.BoundedSemaphore(1)
+
 # ── Per-thread COM (Windows shell) ─────────────────────────────────────
 _shell_com_local = threading.local() if os.name == "nt" else None
 

@@ -167,6 +167,17 @@ def _playlist_url_fp(url: str) -> str:
     )
 
 
+def _segment_url_fp(url: str) -> str:
+    """8-hex fingerprint of a SEGMENT url (identity only, never logged as a URL).
+
+    The warm's own targets and the player's requested fragment must be compared
+    by identity to answer "did the warm hold the fragment the click paid for?".
+    A playlist fingerprint is too coarse (it names the host and the tail), so the
+    segment path gets its own: the whole URL, which is what the cache keys on.
+    """
+    return hashlib.sha256((url or "").encode("utf-8")).hexdigest()[:8]
+
+
 def _request_headers(
     session: PreviewSession,
     range_header: Optional[str] = None,
@@ -748,7 +759,14 @@ def open_segment_proxy(
         except Exception:  # noqa: BLE001 - logging must never break playback
             logger.debug("session: swallowed in a best-effort path", exc_info=True)
         _note_proxied_segment(
-            session, session_id, "prefetch", started=_seg_t0, total_bytes=len(prefetched)
+            session,
+            session_id,
+            "prefetch",
+            started=_seg_t0,
+            total_bytes=len(prefetched),
+            # Same identity rule on the hit branches: a HIT is the warm's own
+            # bytes, and naming them is what closes the loop.
+            extra=f"fp={_segment_url_fp(upstream_url)}",
         )
         return _open_memory_bytes_proxy(
             prefetched,
@@ -763,7 +781,14 @@ def open_segment_proxy(
         # is 0.30 %): this branch IS the fragment cache, and via=session_proxy is
         # appended downstream by _note_proxied_segment's caller.
         _note_proxied_segment(
-            session, session_id, "cache_hit", started=_seg_t0, total_bytes=len(cached)
+            session,
+            session_id,
+            "cache_hit",
+            started=_seg_t0,
+            total_bytes=len(cached),
+            # Same identity rule on the hit branches: a HIT is the warm's own
+            # bytes, and naming them is what closes the loop.
+            extra=f"fp={_segment_url_fp(upstream_url)}",
         )
         return _open_memory_bytes_proxy(
             cached,
@@ -832,6 +857,15 @@ def open_segment_proxy(
                 ttfb=ttfb,
                 total_bytes=sent,
                 extra=f"status={status}"
+                # THE FRAGMENT'S IDENTITY, so "the warm stored 5/5 and the click
+                # still paid the CDN" is checkable instead of argued from
+                # timings. This is the emitter the BROWSER's fragments actually
+                # use (`hls._note_seg` is the warm's own caller), and a
+                # fingerprint on only one side of the seam answers nothing:
+                # measured 2026-11-07, the 298 KB fragment that gated the live
+                # click logged here with no `fp=` to compare against the warm's
+                # `sync_fp=`.
+                + f" fp={_segment_url_fp(upstream_url)}"
                 + ("" if ttfb is not None else " no_first_byte=1")
                 # A body that stopped early (upstream deadline, reset, client
                 # hangup) used to log exactly like a complete one: `status=200

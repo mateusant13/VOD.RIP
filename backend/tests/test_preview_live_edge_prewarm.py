@@ -167,6 +167,7 @@ def test_dead_upstream_never_raises(monkeypatch):
         __import__("sys").modules,
         "services.preview.hls",
         types.SimpleNamespace(
+            _playlist_raw_bytes=boom,
             _http_get_bytes=boom,
             fetch_playlist_joining_inflight=lambda *_a, **_k: (_ for _ in ()).throw(OSError("no")),
             proxy_segment=lambda *_a, **_k: (_ for _ in ()).throw(OSError("no")),
@@ -192,6 +193,11 @@ def test_warm_walks_lowest_rung_then_tail_segments(monkeypatch):
         __import__("sys").modules,
         "services.preview.hls",
         types.SimpleNamespace(
+            # The rung is read through the raw-playlist CACHE (single-flight per
+            # upstream key), not `_http_get_bytes`: the warm that hands off here
+            # has just fetched this body, so a direct GET would be a duplicate.
+            # It returns the BODY, not the (body, ctype, headers, status) tuple.
+            _playlist_raw_bytes=lambda _s, url: (fetched.append(url), payloads.get(url, b""))[1],
             _http_get_bytes=fake_get,
             fetch_playlist_joining_inflight=fake_get,
             proxy_segment=lambda _sid, url, *a, **k: stored.append(url),
@@ -213,6 +219,7 @@ def test_not_a_live_session_is_a_no_op(monkeypatch):
         __import__("sys").modules,
         "services.preview.hls",
         types.SimpleNamespace(
+            _playlist_raw_bytes=lambda *a: called.append(a) or b"",
             _http_get_bytes=lambda *a: called.append(a) or (b"", "", {}, 0),
             fetch_playlist_joining_inflight=lambda *a: called.append(a) or (b"", "", {}, 0),
             proxy_segment=lambda *a, **k: called.append(a),
@@ -257,6 +264,7 @@ def test_the_live_media_entry_is_fetched_ONCE_by_the_prewarm(monkeypatch):
         sys.modules,
         "services.preview.hls",
         types.SimpleNamespace(
+            _playlist_raw_bytes=fake_bytes,
             _http_get_bytes=fake_bytes,
             fetch_playlist_joining_inflight=lambda _s, url: fake_bytes(_s, url),
             proxy_segment=lambda *_a, **_k: b"",
