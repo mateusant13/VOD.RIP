@@ -229,6 +229,14 @@ def live_first_byte_budget() -> Optional[float]:
 # for a response nobody would read. Four seconds is comfortably above a healthy
 # playlist TTFB (172–406 ms measured on this host) and far below the stall.
 _UPSTREAM_PLAYLIST_TTFB_SEC = 4.0
+# A LIVE playlist on the player's path gets less than that, because the fallback
+# the 4 s budget exists to reach does not exist for a session that has never been
+# fetched. Measured 2026-11-05 (client trace, sid 944819119c0d4b78, cold click on
+# a Kick tile): `GET .../master.m3u8` at +93 ms, no headers for 3.997 s - exactly
+# this budget - then UpstreamTtfbTimeout, no cached rung, no stale rung, error;
+# hls.js retried and media arrived at +4090 ms. The 4 s bought nothing there.
+# Healthy live playlist TTFB measured on the same box: 94-703 ms.
+_UPSTREAM_LIVE_PLAYLIST_TTFB_SEC = 1.5
 # The delay before a second identical playlist GET rides a fresh connection.
 #
 # Measured on this box over 3 009 upstream playlist fetches: p50 281 ms, p75
@@ -756,6 +764,10 @@ def _http_get_bytes(
     _ttfb_budget = (
         _UPSTREAM_PLAYLIST_TTFB_SEC if is_playlist else _UPSTREAM_SEGMENT_TTFB_SEC
     )
+    if is_playlist and getattr(session, "is_live", False):
+        # A live playlist has no cached rung to fall back on the first time, so
+        # waiting the full 4 s can only turn slowness into a late failure.
+        _ttfb_budget = _UPSTREAM_LIVE_PLAYLIST_TTFB_SEC
     _open_t0 = time.monotonic()
     # A playlist is a few KB and is on EVERY click's critical path, so it is the
     # one fetch worth hedging (see _BufferedFetch.wait_headers; the streamed

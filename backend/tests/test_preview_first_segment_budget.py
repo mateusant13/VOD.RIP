@@ -121,3 +121,17 @@ def test_the_budget_is_measurable_from_the_environment(monkeypatch) -> None:
     assert live_first_byte_budget() == 12.0
     monkeypatch.setenv("VODRIP_PREVIEW_FIRST_BYTE_SEC", "nonsense")
     assert live_first_byte_budget() == _UPSTREAM_FIRST_SEGMENT_BYTE_SEC
+
+
+def test_a_live_playlist_does_not_spend_the_four_second_ttfb_budget() -> None:
+    """The first fetch of a live playlist has no cached/stale rung to fall back
+    on, so the 4 s header budget can only turn slowness into a late failure -
+    measured 2026-11-05: `GET master.m3u8` at +93 ms, headers never came for
+    3.997 s, error, hls.js retried, media at +4090 ms."""
+    from services.preview.hls import (
+        _UPSTREAM_LIVE_PLAYLIST_TTFB_SEC,
+        _UPSTREAM_PLAYLIST_TTFB_SEC,
+    )
+
+    assert _UPSTREAM_LIVE_PLAYLIST_TTFB_SEC < _UPSTREAM_PLAYLIST_TTFB_SEC
+    assert 0.9 <= _UPSTREAM_LIVE_PLAYLIST_TTFB_SEC <= 2.0
