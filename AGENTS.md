@@ -221,6 +221,20 @@ The rule:
 3. **`py-spy` is always `nowin.pyspy([...])`**, never a direct shell call.
 4. Same rule for anything else console-shaped a diagnostic reaches for:
    `tasklist`, `wmic`, `taskkill`, `ffmpeg`, `yt-dlp` probes.
+5. **No top-level window of ANY kind, from anything you launch — including inline
+   commands and subagent eval cells.** Measured 2026-11-07 18:37: a lane proved its
+   window sensor alive by creating a `System.Windows.Forms.Form` with `Opacity 0.01`
+   at `(-3000, -3000)` for 1.2 s. Reasoning "it is invisible" is wrong twice: the
+   sensor classifies by the window object (`popup=True`, journal `terminal_flash`,
+   1.14 s lifetime), and Windows still composites a frame for it. The owner saw it
+   and complained again. The rule is mechanical: **a liveness control must not create
+   a window** — use a real artifact that already paints (a logged `window_shown` pair
+   from the journal) or an in-process synthetic handle. A control that has to show a
+   window to work is not a control on this box.
+
+   This half is invisible to the repo guards below (`test_no_console_children.py`
+   greps files; an eval cell is not a file), which is exactly why it is written here:
+   the lane that ran it had read the section above and still concluded "hidden".
 
 This is not cosmetic. The owner is watching the screen while these run; a
 diagnostic that takes over his desktop is a diagnostic he will forbid, and then
