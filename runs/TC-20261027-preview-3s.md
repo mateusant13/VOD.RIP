@@ -12096,3 +12096,25 @@ re-run on this tree today rather than cited.
 
 PROOF, not assertion: the after-window is the same command, 10+ minutes later, with
 zero new rows from this repo's images (recorded below when the window closed).
+
+### §180.1 - CORRECTION on 29cf6885: the 512 ceiling is precautionary, not a measured eviction
+
+29cf6885's message says cert6's 4.2 s resolve came from eviction. That is not
+established, and the instrument added in the same commit says so: `/api/health` now
+reports
+
+```
+vod_playback_cache_entries=16  vod_playback_cache_max=512  vod_playback_cache_oldest_age_s=613.3
+```
+
+16 live entries against the OLD ceiling of 64 - so at that moment nothing was being
+evicted, and the 4.2 s resolve has to be attributed to the host (cpu 85% of 20, the
+run itself CLASS-INVALID) or to the rate budget's background pacing, not to the cap.
+The raise to 512 and the exposure of the counters stay: the ceiling is a guard for a
+grid load that queues 4 urls per batch across every saved channel (a number this box
+has not reached yet), and the counter is what will settle the next occurrence instead
+of an argument. A number that has not been reached is a guard, not a fix.
+
+What IS measured about cert6: the body came back in 172 ms (the badge fix holding) and
+the polls then waited 4.2 s for `resolving` to clear - i.e. the remaining cost of the
+vod arm is the Twitch resolve's own completion, not the response path.
