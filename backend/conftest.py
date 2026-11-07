@@ -13,6 +13,21 @@ _backend_root = str(Path(__file__).resolve().parent)
 if _backend_root not in sys.path:
     sys.path.insert(0, _backend_root)
 
+# ...and PIN that namespace. `sys.path` alone is not enough: any other directory called
+# `tests` that a `.pth` file or pytest's rootdir insertion put on the path earlier becomes
+# a namespace portion, and `import tests.impact_plugin` then resolves against a `tests`
+# that has no impact_plugin in it — measured 2026-11-07, when an editable install of a
+# sibling tree on this box made EVERY pytest run in this repo die at startup with
+#   ImportError: Error importing plugin "tests.impact_plugin"
+# before a single test was collected. An explicit module carrying our own __path__ makes
+# the resolution deterministic instead of path-order dependent.
+import types as _types
+
+if "tests" not in sys.modules:
+    _tests_ns = _types.ModuleType("tests")
+    _tests_ns.__path__ = [str(Path(__file__).resolve().parent / "tests")]
+    sys.modules["tests"] = _tests_ns
+
 pytest_plugins = ["tests.impact_plugin"]
 
 import pytest

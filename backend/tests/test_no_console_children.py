@@ -36,7 +36,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 HIDDEN_PY = ROOT / "scripts" / "lib" / "hidden_exec.py"
 
 # Programs whose start allocates a console window when the parent has none.
@@ -178,6 +178,8 @@ def test_this_machine_has_no_console_power_shell_launcher_left():
             # .ps1 hits this scan first produced were help text and in-process calls.
             if path.suffix.lower() not in {".py", ".mjs"}:
                 continue
+            if "tests" in path.parts or path == Path(__file__).resolve():
+                continue  # the scan's own text is not a spawn
             text = path.read_text(encoding="utf-8", errors="replace")
             for lineno, line in enumerate(text.splitlines(), 1):
                 stripped = line.strip()
