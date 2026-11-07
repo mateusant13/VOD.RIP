@@ -12575,6 +12575,7 @@ Pins are the gate's own: `VODRIP_PIN_LIVE=<slug>` for the strip tile,
 | Twitch | live click | `live#1/#2` (strip tile) | 404 / 452 / 458 / 463 / 502 / 533 / 547 / 568 / 591 / 711 / 1055 / 1141 / 1391 ms | hls |
 | Twitch | live hover | `live:hover` | 575 / 580 / 599 / 600 / 654 / 712 / 720 / 836 / 1036 ms | hls |
 | Twitch | VOD | `vod` (channel row) | 709 / 720 / 866 / 1083 / 2025 / 2091 / 2099 / 2209 ms (one 3 134 ms outlier, §184.5) | hls |
+| Twitch | **VOD pasted** | `url:card` pinned `videos/2922352955` | **948 ms** (box at 70 % CPU, governor crit window) | hls |
 | Kick | **live** | `live#1` pinned `jb_sniper` | **959 ms**, 20 s hold `PLAYED THROUGH` | hls |
 | Kick | **VOD** | `url:card` pinned a real `/videos/<uuid>` | **2 458 / 2 481 ms** (two runs) | hls |
 | YouTube | **live** | `url:card` pinned `watch?v=gsLX0aiMo50` | **2 156 / 1 154 ms** (two runs) | hls |
