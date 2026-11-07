@@ -11981,3 +11981,37 @@ reason recorded at the constant. The two runs after it: vod 1750 ms.
   2025 / 2395 ms (the delegated lane's) plus this certification. The budget is met with
   margin at the median, not on every draw.
 - The prefetch/`hit` numbers of the live arms were not re-attributed.
+
+### §178 - the DM's stutter attributed to a grandchild, capped at the source
+
+The DM (owner: "quando a maquina trava: MANDAR OTIMIZAR") asked which process puts the box
+under pressure. `python -m watcher profile` on the tree at 13:24:
+
+|pid|what|measured|
+|---|---|---|
+|48468|`worker_server.py` (supervisor)|0.2% of one core, 10 threads, 0 IO|
+|2980|`-m services.archive_transcribe --once --poll-interval 2`|child of 48468|
+|4748|ffmpeg whole-VOD HLS->WAV|child of 2980, **8.13 MB/s write / 927 IOPS / 76.5% of one core**|
+
+`archive_transcribe.py:4368-4370` asked for PCM wav (`-f wav`): 32 000 B per media-second,
+reproduced in isolation at 8.13 MB/s. Fixed 600 s of media, same VOD, same argv:
+
+| |wav|flac s16|delta|
+|---|---|---|---|
+|bytes|19 200 078|9 943 059|**-48.2%**|
+|all IO ops|4 392|3 791|-13.7%|
+|ffmpeg CPU|1.48 s|1.05 s|-29%|
+
+Ceiling declared as a number (`_FETCH_BYTES_PER_MEDIA_SEC = 19_600`): a 39.3 h VOD is
+2.31 GB of audio, was 4.53 GB. Machine, real 39.3 h VOD: cpu 70.0/83.6% -> 56.7/58.9%,
+disk latency 10.0/1.8 ms -> 0.2/0.1 ms, `stutter.machine measured=2 interrupt=12.727` -> no
+verdict. Work still completes: 2 shards / 588.24 s audio -> 88 chunks -> 10 segments /
+821 words in 122 s; suite 192 passed, 1 skipped.
+
+Second defect found on the way: `backend/conftest.py:342`'s `_WORKER_OWNED_PREFIXES` did not
+list `vodrip-transcribe-`, so a `min_age_s=0` sweep deleted a live fetch's 3.48 GB
+`audio.wav` (13:46 -> 13:47 while the suite ran). Fixed there; the worker's own `finally`
+and disk_hygiene's 24 h sweep still remove a dead one.
+
+The 60 s spawn treadmill (`background_server` -> `worker_server`, one losing boot/min) costs
+0.10 s CPU per boot = 0.17% of one core: measured and declared NOT the pressure, not touched.
