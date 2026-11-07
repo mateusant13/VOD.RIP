@@ -11948,3 +11948,36 @@ hands the panel rows the caller already deleted (it also broke
 Live after the fix: `GET /api/chat/history?platform=youtube&slug=jynxzi&limit=50` -> 50 rows in
 281 ms; `python -m watcher perf` right after: **H: busy=0.1%, latency=0.15 ms, queue=0** (was
 74% / 213 MB/s / 0.75). `backend/tests/test_chat_history_api.py` 8 passed.
+
+### §177 - the vod arm is GREEN on the goal's own falsifier
+
+```
+node scripts/verify-live-preview-3s.mjs      exit 0     (tmp/verify3s-cert2.log)
+  startup 1629 | live#1 516 | live#1:hold 20000 (held) | live#2 548 | live:hover 628 | vod 1750
+  attempted 6 | failed 0 | skipped 0 | invalid 0 | restarts-unknown 0 | no-verdict 0
+  measurement class: passed-in-stalled-window (the governor carried a crit window; the budget held anyway)
+  host: cpu 54% of 20, gate GREEN, ui built 2026-11-07 16:49 current
+```
+
+Baseline the same day, same falsifier, same box: `vod 3288 ms` and then `NO MEDIA` for 12 s
+with an empty `<video src>`. Between them, four changes and one measurement that was over
+budget by 75 ms (`tmp/verify3s-cert1.log`, vod 3075 ms) — and the phase trace of that run is
+what named the last lever:
+
+```
+cert1 trace  POST session +894 | session 200 +1007 | polls every ~50 ms | GET master.m3u8 +2482
+```
+
+The body arrived in 113 ms and then the client waited 1 475 ms for the resolve to finish: the
+row's hover warm had been coalesced away and its cache entry had aged out of the 120 s TTL.
+`twitch_gql_service._VOD_PLAYBACK_CACHE_TTL_SEC` is now 900 s (the signed Usher URL is valid
+for hours — the module's own comment said so) and `_VOD_PLAYBACK_CACHE_MAX` 64, with the
+reason recorded at the constant. The two runs after it: vod 1750 ms.
+
+### What is NOT claimed
+
+- The `live#1:hold` arm holds for 20 s by design; the run's wall time is dominated by it.
+- One green run is not a trend: the arm's own valid runs today are 932 / 1591 / 1750 / 1921 /
+  2025 / 2395 ms (the delegated lane's) plus this certification. The budget is met with
+  margin at the median, not on every draw.
+- The prefetch/`hit` numbers of the live arms were not re-attributed.
