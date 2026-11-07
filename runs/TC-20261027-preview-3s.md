@@ -12118,3 +12118,35 @@ of an argument. A number that has not been reached is a guard, not a fix.
 What IS measured about cert6: the body came back in 172 ms (the badge fix holding) and
 the polls then waited 4.2 s for `resolving` to clear - i.e. the remaining cost of the
 vod arm is the Twitch resolve's own completion, not the response path.
+
+### §180.2 - the after-window, and what "cadence" meant in this tree
+
+`python -m watcher pops --minutes 60`, after the fixes (same command, same box):
+
+```
+POPS last 60 min: 8 row(s) - 1 terminal flash, 7 window; 0 landed in the FOREGROUND.
+TERMINALS: 4 signatures - whatsapp 3x/86 s, chrome 2x/35 s (the owner's own debug
+profile, parent explorer.exe), dwm 2x, powershell 1x  <-- the SAME 15:37:24 row
+VERDICT: 0 culprit(s) in his face; 0 told; 0 not told.
+```
+
+Zero NEW rows from this repo's process tree in the whole after-window (45 minutes back:
+the only `powershell.exe` row is the original 15:37:24 one, single sighting, 1.14 s).
+The remaining rows belong to the owner's own apps: WhatsApp's tray flips, his Chrome
+debug profile launched from explorer, and dwm compositing it.
+
+The cadence half of the order ("essa frequencia do terminal... ta retardada") had a
+real answer in the tree, measured by the lane: `os_services.py:80` ran `nvidia-smi` and
+a `powershell Get-CimInstance Win32_VideoController` PER CALL, uncached, on the GPU-name
+path — a console image each time, several times a minute when a preview row renders.
+Both are now 1 pair per 300 s (`_GPU_NAMES_TTL_S`), so the spawn rate on that path fell
+from "per lookup" to "twice per 5 minutes". Same treatment for `lspci`/`system_profiler`.
+The kill path keeps its per-event `tasklist` PID-reuse guard, deliberately: that one is
+what stops `taskkill` from hitting a recycled pid.
+
+Ceilings declared as numbers: 1 nvidia-smi + 1 powershell per 300 s (was unbounded per
+call); the spawn helper's wrappers carry `CREATE_NO_WINDOW` + `STARTF_USESHOWWINDOW`/
+`SW_HIDE` on every call site, pinned by `tests/test_no_console_children.py` (18 checks)
+and `tests/test_hidden_spawn.py`. Work still completes: the GPU-name path is exercised by
+`test_os_services.py` and the archive/DL suites still pass (530 passed on the broader
+slice earlier today).
