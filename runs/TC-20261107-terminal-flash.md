@@ -83,3 +83,47 @@ Lanes opened for the class, per the owner's "nuclear" order: `RhtShimAudit` (the
 child), `VodripSpawnAudit` (this tree's node/ps1/cmd/workflow launches), `HiddenSpawnClassFix`
 (the Python backend's 53 sites). A row keyed on cwd cannot separate a scheduled task from the
 repo it happens to have started in; the ancestor chain can.
+
+## The class, by language (all measured)
+
+| surface | sites | fix |
+|---|---|---|
+| `backend/**/*.py` | 53 unsuppressed of 74 | `backend/services/hidden_spawn.py`, one helper, migrating lane |
+| `scripts/`, `tools/` node | 16 | `scripts/lib/hidden-exec.mjs` (no string-command helper: `exec` routes through `cmd.exe`) |
+| `scripts/`, `tools/` python | 15 | `scripts/lib/hidden_exec.py` |
+| `scripts/` PowerShell | 32 | `scripts/lib/HiddenProcess.ps1` (`CreateNoWindow`, correct argv quoting) |
+
+Found and removed rather than hidden: `cmd /c mklink /J` in `wt-new.ps1` (`New-Item -ItemType Junction`
+needs no process at all). Found and kept: `scripts/observability/probe.py` spawns `netstat` every 20 s —
+hidden now, deliberately *not* cached, because that pid **is** the restart detector.
+
+## `-WindowStyle Hidden` is not an exemption (controlled pair)
+
+Both arms from a console-less (`DETACHED_PROCESS`) parent; instrument = `console_flash_probe.py`.
+
+| arm | new windows |
+|---|---|
+| `powershell.exe … -WindowStyle Hidden -Command …` | **2**: `PseudoConsoleWindow` on powershell.exe + `CASCADIA_HOSTING_WINDOW_CLASS` on `WindowsTerminal.exe` **foreground=True** |
+| `wscript.exe //B //Nologo launcher.vbs` → `Run "powershell … -File x.ps1", 0, False` | **0**, and the target still ran |
+
+PowerShell applies `-WindowStyle Hidden` after the console host exists; `wscript.exe` is PE subsystem 2 and
+has no console to allocate. The `\VodripAgentKill` task action, `verify-agent-elevation.ps1`'s temporary
+task and `build-install.ps1`'s smoke test were all three moved off the console-image shape (commit
+`e0d61cc7`).
+
+## Two attribution errors in the watcher rows, with evidence
+
+- `dm-deb2900b4d0724e6ba98` (`cmd.exe`): the RHT shim chain, and `Xaml_WindowedPopupClass` measured as
+  `explorer.exe`'s class — not a console window at all. The shim already spawns with `CREATE_NO_WINDOW`
+  (`run-hidden-task.vbs:384` → `hidden-spawn.py:120`).
+- `dm-dcf929880d534085cd02` / `dm-304a353755a1a58c884f` (`nvidia-smi`): genuinely this repo.
+
+Both false rows keyed on the child's **cwd**, which a scheduled task inherits from wherever its `.cmd`
+started. Identity (window pid → image → ancestors) is the only admissible key.
+
+## Measurement defect found on the way (worse than a window)
+
+`scripts/workspace-status.ps1` parsed dot-decimal JSON under the ambient `pt-BR` culture, where `.` is a
+thousands separator: every latency it has ever printed on this box was **10x too large** (`30` → `300`,
+`900` → `9000`). Pinned to `NumberStyles.Float` + `InvariantCulture`; its own suite goes from 66/68 with
+those two failures to **passed 68 / failed 0** (commit `1c509ad8`).
