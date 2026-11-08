@@ -2,6 +2,52 @@
 ## Owner rule — ship work without paperwork drag (2026-10-31T02:59:01-03:00)
 Keep useful behavior and its minimum proof/docs moving in the same fast delivery. Skip optional process artifacts when they cost more than the change. Before agent fan-out or disk-heavy builds/tests, use `fast-land-shared-artifacts`: measure total disk growth, share the sanctioned target/cache across lanes, and serialize instead of duplicating heavy artifacts when sharing is unsafe. This owner direction supersedes older process checklists that add optional work without protecting a concrete risk; keep only minimum proof for correctness, security, data integrity, or destructive work.
 
+## Owner rules from retro 2026-11-08 — where a "fixed" claim and a cap may and may not come from
+Four rules, each with the owner's own dated words behind it. They exist because he had to repeat himself.
+
+**1. A latency/playback "fixed" comes from HIS surface, never from a gate.** Verbatim: *"eu vou testar algo
+que voce diz que ta funcionando"* (2026-10-27T22:13), *"EU ACABEI DE ATUALIZAR O LOCALHOST (F5), FUI NUM
+CANAL, CLIQUEI NO PREVIEW, E ESSA PORRA TA CARREGANDO POR MUITOS SEGUNDOS"* (2026-11-08T05:59), *"É PRA TU
+FECHAR OQ TU NAO CONSEGUI"* (2026-11-08T06:33). The gates measure the DEV server on :5173 (StrictMode pays
+~0.35-0.5 s of StrictMode double-attach) and any browser arm measured while a lane edits `backend/` or
+`src/` is contaminated by the dev reloader — measured: all endpoints 500 for ~10 s, which no player bug
+produces. So a claim carries the SURFACE it came from: `dev-gate`, `packaged-app`, or `owner-CDP`.
+
+**Which surface is "his" is a measured fact, not a preference.** He refreshes localhost on :5173 (`"EU
+ACABEI DE ATUALIZAR O LOCALHOST (F5)"`) AND opens the desktop app (`"TU VAI ABRIR O VODRIP NA MINHA FRENTE,
+O APP DESKTOP DELE"`) — so the DEV server is a legitimate target that MUST meet the budget WITH the
+StrictMode tax, not be excused by it. The rule is therefore: name the surface, and when the claim is about
+what HE sees, measure the surface he actually uses, with no lane editing `backend/` or `src/` inside the
+window. `backend/static/index.html` + `dist/` exist (built 2026-11-08T07:20) and are stale relative to
+`src/` — a packaged-app arm needs `npm run build-copy` first, and the receipt says which build it measured.
+
+**2. Two kinds of cap, and only one of them is allowed.** Verbatim: *"cap? tira todos os caps. pare de ser
+imbecil. nao e assim que se faz engenharia de software"* (2026-11-08T05:03). A **work cap** — a retry limit,
+a reload limit, a "give up after N seconds" — that abandons the owner's job is FORBIDDEN: it converts a
+product defect into a quiet refusal. A **machine-cost ceiling** — `watcher run --cpu 40`, a 4 MiB/s download
+bucket, `OMP_NUM_THREADS`, `--jobs` — is REQUIRED for heavy work, stated as a number, and must never be what
+decides the product's behaviour. Never trade one for the other.
+
+**Where the machine-cost ceiling now LIVES (2026-11-08).** It is code, not a rule to remember:
+`backend/conftest.py` cages every pytest run at import (thread caps, IDLE while `GetLastInputInfo` says the
+owner is at the keyboard, BELOW_NORMAL when idle, EcoQoS) and `backend/pytest.ini` gives every test a 120 s
+wall clock; `backend/services/hidden_spawn.py` puts `JobObjectCpuRateControlInformation`
+(`ENABLE│HARD_CAP`, `VODRIP_BG_CPU_PERCENT`, default 40 % of the machine) on the job that carries EVERY child
+this tree spawns. Do not add another ceiling beside these two — a third one is a rule that will be forgotten,
+which is exactly what produced 62 stutter DMs. When a heavy job is launched by hand, still go through
+`py -3 -m watcher run --cpu 40 --` (I:/!watcher): the in-process cage cannot see a process it did not start.
+
+**3. A measurement that generalises must sample BEYOND the first item.** Verbatim: *"nao beyond 10 seconds,
+caralho. A PORRA DO CANAL TEM UMA LISTA DE VIDEOS. PRA CADA PLATAFORMA DO CANAL, TU VAI ESCOLHER ALEM DO
+DECIMO VIDEO"* (2026-11-08T09:36). Clicking row 1 measures the row the warm wave already resolved. A gate
+that only ever clicks the first row is red-flagged; `scripts/verify-deep-row-1s.mjs` exists for that.
+
+**4. When a bug appears only on his machine, drive HIS browser.** Verbatim: *"ME FALA COMO QUE ESSE BUG SÓ
+ACONTECE QUANDO EU USO E QUANDO TU TESTA ESSA PORRA FUNCIONA?"* (2026-11-08T06:03), *"conecta a merda desse
+browser q tu ta abrindo"* (06:08), *"para de abrir a porra do novo chrome JA QUE TU TA USANDO O MEU"*
+(06:23). If his Chrome is open, measure through it over CDP; do not spawn a second browser, and never a
+visible one. Divergence between his run and mine IS the diagnostic, not an excuse.
+
 ## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
 `docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,
 sha256 in that file). Read it, then `docs/bend/BEND_PROOFS_REFERENCE.md`, then
