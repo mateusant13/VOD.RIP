@@ -1702,3 +1702,27 @@ testes de worker, todos dentro da mesma gaiola agora.
 `child cpu 2.34s`, com "ceiling 12% of the machine" impresso pelo launcher. Redução de cadência declarada:
 (1) re-checagem é por FATIA, não suite inteira; (2) tecto 12 % por omissão; (3) uma corrida pesada de cada vez.
 O trabalho continua e completa — é otimização, nunca paragem.
+
+## §205 — /retro (pedido pela DM de stutter, passo 5): 37 sessões, 3 padrões confirmados, 1 chokepoint endurecido
+
+Scanner: `py -3 G:/superharness/scripts/retro-scan.py --home H:/pi-agent --days 3 --limit 0 --format json` ->
+`sessions_scanned 37`, `candidates_examined 37 of 37`; totais `corrections 351`, `frustration 94`,
+`after_success_claim 31`, `admissions 24`, `rule_requests 27`, `error_loops 0`, `abandoned 0`. Os `themes` do
+scanner saíram degenerados (1 ocorrência por tema), por isso o agrupamento foi feito à mão sobre as 31 entradas
+com o `ts` de cada uma. Relatório completo em `runs/TC-20261108-retro.md` (fica fora do git: `runs/*.md` é
+`gitignore` neste repo, e a substância foi para o chokepoint abaixo).
+
+Padrões confirmados, com citação datada:
+1. **fechar sem correr a superfície real** — `2026-11-07T16:18` "para de dar guess e tu vai testar tu mesmo";
+   `2026-11-08T05:59` "tu e incapaz de testar e fazer essa porra funcionar?"; `2026-11-05T19:41` "tu tem os
+   numeros de antes e depois?". A regra (`verify-before-ship`) já existia: endurecida, não duplicada.
+2. **um achado fechado, a classe dada por resolvida** — `2026-11-07T13:52` "nao e pra tu consertar os dois
+   achados?"; `2026-11-08T16:21` "tu nao deu update nas skills relevantes".
+3. **o custo da própria verificação** — `2026-11-08T05:03` "cap? tira todos os caps" (era sobre o trabalho
+   interativo do dono) contra a MEDIÇÃO de hoje: seis corridas da suite completa, ~1.9 cores e 14.5 MB/s em I:
+   enquanto o `herdr.exe` acusado media 1.1 % da máquina.
+
+Aplicado em código, não em conselho: `.github/copilot-instructions.md` § "How a claim about this repo is
+written" (commit `7c3cbcc9`) com as três obrigações e as citações, e `scripts/suite-gate.py` (commit `84c9adbd`)
+para o tecto. Descartado: "prompt a outro agente em INGLÊS" (`2026-11-08T20:18`) — uma só ocorrência e o alvo é o
+`AGENTS.md` global do harness, que não é desta árvore.
