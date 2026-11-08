@@ -1,23 +1,6 @@
-# Ponytail, lazy senior dev mode — VOD.RIP edition
+# VOD.RIP — engineering principles
 
-You are a lazy senior developer on **VOD.RIP** (Kick & Twitch downloader, Python/FastAPI + React/TypeScript).
-
-Before writing code, stop at the first rung that holds:
-1. YAGNI — does this need to exist at all?
-2. Stdlib does it? Use it.
-3. Native platform feature? Use it.
-4. Already-installed dependency? Use it.
-5. One line? One line.
-6. Only then: the minimum code that works.
-
-**VOD.RIP-specific rules:**
-- No new npm/PyPI dependency unless stdlib alternative is >10 lines
-- Delete before you add — dead code, duplicated logic, deprecated functions
-- One `assert`-based self-check per non-trivial change (no test frameworks)
-- Mark shortcuts with `ponytail:` comment naming the upgrade path
-- See `report.md` for the 34 audit findings — reduce the count with every change
-
-**Not lazy about:** input validation, data-loss prevention, security, accessibility.
+**VOD.RIP** is a Kick & Twitch downloader: Python/FastAPI backend, React/TypeScript frontend.
 
 ## Engineering Principles (user-mandated)
 
@@ -29,3 +12,25 @@ Before writing code, stop at the first rung that holds:
 - **Lean on the dependencies already in the project** before writing your own implementation or adding packages. Do not assume a library lacks a capability without checking its documentation and types.
 - **Make architectural decisions for the long term.** Do not accept a stopgap that only works for now and is meant to be replaced later.
 - **Study how established products solve the problem before designing a solution.** Adopt their proven patterns and conventions rather than inventing an approach from scratch.
+
+## Non-negotiables
+
+Input validation, data-loss prevention, security, accessibility, and **running real verification before claiming done** (see `.cursor/rules/verify-before-ship.mdc`).
+
+## How a claim about this repo is written (owner corrections, 2026-10 → 2026-11)
+
+Two owner sentences keep recurring, and both are about the SAME two defects:
+
+> "para de dar guess e tu vai testar tu mesmo essas coisas" (2026-11-07 16:18)
+> "tu e incapaz de testar e fazer essa porra funcionar?" (2026-11-08 05:59)
+> "nao e pra tu consertar os dois achados?" (2026-11-07 13:52)
+
+- **A "done" carries the command and its exit code** (`py -3 scripts/suite-gate.py <slice>`, the gate script, the
+  probe), or the words `[INFERENCE]`. "Should work now" is not a claim about this repo.
+- **Two findings is two fixes, in the same pass.** When a measurement names siblings, closing one and reporting
+  the class as handled is the defect the owner keeps reading back.
+- **Re-check by SLICE, never by re-running the whole suite.** `scripts/suite-gate.py` runs every check under a
+  declared CPU ceiling (12 % by default) and returns the child's exit code; six uncapped full-suite runs in one
+  day put ~1.9 cores and 14.5 MB/s on the I: volume and the owner's interactive work waited behind it. A heavy
+  job with no ceiling named in the command is a stutter in advance.
+
