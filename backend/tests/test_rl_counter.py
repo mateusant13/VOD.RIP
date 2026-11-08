@@ -327,13 +327,35 @@ class _WriteSpy:
 
     def __init__(self) -> None:
         self.writes: list[str] = []
+        self.foreign: list[str] = []   # writes from OTHER actors, not this path
         self._orig = archive_db.execute
+
+    @staticmethod
+    def _via_twitch_path() -> bool:
+        import sys
+
+        frame = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_filename.endswith("archive_twitch.py"):
+                return True
+            frame = frame.f_back
+        return False
 
     def __enter__(self) -> "_WriteSpy":
         import services.archive_db as adb
 
         def spy(sql, *a, **k):
-            self.writes.append(str(sql).strip().split()[0].upper())
+            verb = str(sql).strip().split()[0].upper()
+            # The spy is process-wide, so it also sees writes made by a
+            # BACKGROUND thread while the burst runs: a full run reported
+            # ['DELETE'] on this test (2026-11-08) while the same file alone
+            # reported none. A write is this path's only when the path is on the
+            # stack -- otherwise the arm would be asserting that no other thread
+            # on the box writes during two seconds, which is not the property.
+            if self._via_twitch_path():
+                self.writes.append(verb)
+            else:
+                self.foreign.append(verb)
             return self._orig(sql, *a, **k)
 
         adb.execute = spy
@@ -711,3 +733,35 @@ def test_reset_and_clock_injection_are_test_only():
         "reset()/set_clock() are a TEST affordance - a production caller "
         "would drop counts into a detached counter. Offending: %r" % (foreign,)
     )
+
+
+def test_the_write_spy_still_catches_a_write_from_the_path(monkeypatch):
+    """RED control for the stack filter above.
+
+    A filter that only ever subtracts is indistinguishable from a filter that
+    subtracts everything, so this arm makes a write FROM the path and requires the
+    spy to record it. `_orig` is captured while archive_db.execute is a no-op, so
+    nothing touches the real DB.
+    """
+    import services.archive_db as adb
+
+    monkeypatch.setattr(adb, "execute", lambda *a, **k: None)
+    # The writer must live in a frame whose co_filename ENDS IN archive_twitch.py,
+    # which is exactly what the filter keys on: a lambda written in this test file
+    # is a foreign frame by construction (measured: the first version of this
+    # control failed for that reason, not because the spy is blind).
+    namespace: dict = {}
+    exec(  # noqa: S102 - a fixture frame, not user input
+        compile(
+            "def _spy_control_write(execute):\n"
+            "    execute('INSERT INTO t VALUES (1)')\n",
+            "backend/services/archive_twitch.py",
+            "exec",
+        ),
+        namespace,
+    )
+
+    with _WriteSpy() as spy:
+        namespace["_spy_control_write"](adb.execute)
+
+    assert spy.writes == ["INSERT"], spy.writes
