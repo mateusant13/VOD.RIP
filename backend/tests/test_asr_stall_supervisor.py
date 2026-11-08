@@ -132,6 +132,8 @@ if mode == "quiet":
 sys.exit(2)
 '''
 
+from cpu_share import CAPPED_REASON, HEALTHY_SHARE, SHARE  # noqa: E402
+
 
 @pytest.fixture(scope="module", autouse=True)
 def _scratch_db():
@@ -374,6 +376,13 @@ def test_stall_kill_and_release_together_leave_a_recoverable_job(logf):
 
 # --- 4. healthy workers are never killed ---------------------------------
 
+@pytest.mark.skipif(
+    SHARE < HEALTHY_SHARE,
+    reason="the premise of this arm is that the busy child BURNS CPU so the "
+           "watchdog counts it as progress; on a throttled box that premise is "
+           "false and the arm would report a kill that says nothing about the "
+           "watchdog. " + CAPPED_REASON,
+)
 def test_busy_healthy_child_is_not_killed(logf):
     """A working child advances its heartbeat and burns CPU: healthy."""
     job = _make_running_job("transcribe-test-busy")
@@ -597,5 +606,4 @@ def test_progress_marks_tolerate_an_unreachable_db(monkeypatch):
 
     # And a dead child must not be reportable as stalled either.
     assert ws._process_cpu_seconds(99999999) is None
-
 
