@@ -1726,3 +1726,32 @@ Aplicado em código, não em conselho: `.github/copilot-instructions.md` § "How
 written" (commit `7c3cbcc9`) com as três obrigações e as citações, e `scripts/suite-gate.py` (commit `84c9adbd`)
 para o tecto. Descartado: "prompt a outro agente em INGLÊS" (`2026-11-08T20:18`) — uma só ocorrência e o alvo é o
 `AGENTS.md` global do harness, que não é desta árvore.
+
+## §206 — segunda DM de stutter (mesma árvore): as criações são os spawns por teste; o host continua inocentado
+
+Par medido para esta segunda DM (`dm-62a085a5d05566e9d786`), colado tal como saiu:
+
+```
+python -m watcher perf      -> CREATION 140.00/s parent=python.exe(50212); I: busy=177.7% lat=8.73ms;
+                               cpu=92.9% commit=86.3% ram_free=5.1G
+python -m watcher profile   -> pid=15064 herdr.exe cpu=29.1% of ONE core = 1.5% of the machine,
+                               65 threads, máx 0.44s por thread
+```
+
+`creation=219 creations/s` (a medição da DM) é o custo dos filhos: a suite pytest desta lane — cada braço que
+precisa de um processo real (`backend/tests/test_asr_stall_supervisor.py::_spawn`, os braços de worker) cria o
+seu. O host não é o produtor; matá-lo mataria as lanes do dono.
+
+Cortado na fonte, com o tecto em código:
+- `scripts/suite-gate.py` (commits `84c9adbd`, `1e7532b3`, `2bf9c029`): todo o pytest passa por
+  `python -m watcher run --cpu 20 -- py -3 -m pytest ...`; o spawn usa `hidden_exec.hidden_kwargs` (o censo
+  `test_no_console_children` apanhou o meu próprio ficheiro e foi corrigido — 7 passed); devolve o exit code do
+  filho; re-checagem por FATIA em vez de suite inteira.
+- Despachadas duas lanes por ordem da DM (fix maior que uma edição): `SuiteSpawnChurn` (instrumento
+  `scripts/spawn-census.py`, corte do creations/s com before/after no MESMO workload) e `RedArmsTriage` (as seis
+  vermelhas da corrida capada, um veredicto por cada, sem enfraquecer propriedade).
+
+Números da corrida capada a 12 % que gerou as seis: `6 failed, 3213 passed, 4 skipped` em 967.84 s, com
+`child cpu 180.53s` — o wrapper devolveu o exit code do filho, que é o que o launcher promete. A 12 % os braços
+de relógio de parede ficam vermelhos pela máquina e não pelo código, por isso o omissão passou a 20 % (`1e7532b3`
+traz a razão escrita ao lado do número).
