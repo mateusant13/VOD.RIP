@@ -522,3 +522,50 @@ que não pode sofrer"*.
 * The `I:` volume's 295 % busy is not this app's volume in any path measured here.
 * `python -m watcher profile` on a supervised lane reports `cpu=0.0%` when the lane is polite; a
   cadence claim needs a window where the job is doing work.
+
+## 13. The ceiling as a launcher for this repo's own heavy work (2026-11-08)
+
+The DM's clause: *"A pytest, a build, a maintenance sweep and a benchmark all go through it — state the
+ceiling as a NUMBER."* Until now the ceiling only covered the app's spawned children; our OWN tooling
+(pytest, vite build, tsc) ran uncapped and could saturate the box the owner is using.
+
+### 13.1 `tools/capped.py` — one implementation, one number
+
+```
+py -3 tools/capped.py --cpu 40 -- py -3 -m pytest backend/tests -q
+py -3 tools/capped.py -- <cmd>        # 40 % default (VODRIP_JOB_CPU_PERCENT)
+py -3 tools/capped.py --cpu 0 -- <cmd>
+exit = the CHILD's own code; 125 = could not start, 126 = no Job Object (refuses to run uncapped)
+```
+
+It reuses the single ceiling implementation in the repo (`services/hidden_spawn` → Job Object,
+`JOBOBJECT_CPU_RATE_CONTROL_HARD_CAP`), so there is no second copy of the Win32 plumbing.
+
+**Measured defects found while building it:**
+- A child spawned with a hidden `STARTUPINFO` does **not** inherit the console handles: its stdout was
+  silently dropped (`print('HELLO')` produced nothing). Fixed by pumping the child's output in the
+  launcher. `backend/tests/test_capped_launcher.py` pins it.
+- My first membership probe asked "is this process in the job I just created here" (an empty job) and
+  reported `IN_JOB False`. The correct question is `IsProcessInJob(hSelf, NULL, …)` = "in ANY job".
+
+### 13.2 Ceiling measured on a real tree (this box)
+
+```
+6 identical ffmpeg encodes, one arm through the launcher at --cpu 20:
+  via tools/capped.py --cpu 20:  wall 13.8 s   tree peak  0.6 % of the box
+  no ceiling:                    wall  5.1 s   tree peak 14.7 % of the box
+  => 2.73x wall for the same work, and the box keeps its headroom
+```
+
+### 13.3 Wired into the default path (a gate nobody runs is prose)
+
+`package.json` now routes the heavy scripts through it: `test:unit`, `build`, `build-copy`,
+`typecheck` all run as `py -3 tools/capped.py --cpu 40 -- …`. Verified by running the real one:
+`py -3 tools/capped.py --cpu 40 -- node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json`
+→ `capped: 40% CPU hard cap (Job Object)`, exit 0.
+
+### 13.4 Still CANNOT-MEASURE
+
+* `python -m pytest` invoked directly (not via npm) is not capped; only the npm scripts are. A shell
+  alias is not a gate — if this must hold for every invocation, the ceiling belongs in `conftest.py`
+  at import time, and that needs a measurement of its effect on the suite's own wall time first.
