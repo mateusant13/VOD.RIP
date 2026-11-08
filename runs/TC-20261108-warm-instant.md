@@ -1624,3 +1624,29 @@ foi feito; **não** se fecha nem se mata pane (ordem de 2026-11-07).
 Tecto declarado desta pane, e continua: **uma** suíte pytest, `python -m watcher run --cpu 20` (20 % de um core,
 herdado pelos filhos), agora serializada em-repo por `.vodrip-pytest-suite.lock`; nenhum subagente despachado
 porque cada correcção de hoje foi de um ficheiro, com o seu braço RED próprio.
+
+## §202 — VOD.RIP: o pacote Bend 2 está FECHADO e verificado (14 leis, gate verde, espelho verde)
+
+A metade que faltava do port (leis + provas + gate + espelhos) já não falta. Comandos e saída, corridos nesta
+árvore agora:
+
+```
+bend bend_core/LAWS.bend            -> SOME PROOFS FAIL / Error: 14 TODOs found   (as 14 leis como claims abertos)
+bend bend_core/PROOF.bend --verdict -> ALL PROOFS CHECK
+bend bend_core/NEGATIVE.bend        -> SOME PROOFS FAIL  Location: retry_decides_is_the_session_silence
+bend bend_core/NEGATIVE_DEADLINE.bend -> SOME PROOFS FAIL  Location: judge_deadline_never_fires_both
+bend bend_core/NEGATIVE_SELECT.bend -> SOME PROOFS FAIL  Location: choose_the_candidate_that_exists
+bash tools/bend_verify.sh           -> "== gate green =="
+   PASS negative control NEGATIVE_DEADLINE.bend fails on judge_deadline_never_fires_both, as it must
+   PASS law inventory matches the pinned 14 laws
+   PASS LAWS.bend alone reports its laws as open claims: Error: 14 TODOs found
+   PASS tamper probe A is detected (proof state is checked, not assumed)
+   PASS tamper probe B is detected
+node ./node_modules/vitest/vitest.mjs run src/previewRetryLaw.test.ts -> 12 passed (12)
+```
+
+Os três controlos negativos nomeiam cada um a SUA lei, que é a condição do bundle (`Location:` obrigatório); o
+inventário está pinado em 14 e o gate detecta estado de prova adulterado. O espelho `src/previewRetryLaw.test.ts`
+liga as leis à função de produção e corre verde (12/12). O orçamento de 3000 ms continua a ser do falsificador
+(`scripts/verify-live-preview-3s.mjs`); as leis cobrem só o núcleo de decisão — é a divisão que o
+`BEND_PROOFS_REFERENCE.md` exige.
