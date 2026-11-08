@@ -1563,3 +1563,26 @@ disputam uma raiz de temp; rc=1 sem sumário é um fusível, não um segfault). 
 scanner a sério (`G:/superharness/scripts/retro-scan.py --home H:/pi-agent --project <vodrip> --days 2`): 1
 sessão no intervalo, 50 correcções, 18 frustrações, 6 `after_success_claim` — e o padrão único que o registo
 sustenta é exactamente este: tratar 40 armas vermelhas como 40 defeitos quando são três classes.
+
+## §200 — as três últimas vermelhas eram o MEU ambiente, não os caminhos que nomeiam
+
+Run completa seguinte (3 218 testes, 3 215 passed / 3 failed) deixou exactamente três, e nenhuma delas é um
+defeito do caminho que acusa. As duas famílias:
+
+1. **`test_youtube_cookie_policy` ×2** (`KeyError: 'cookiesfrombrowser'`; `anonymous is False`). A família
+   youtube inteira junta dá **278 passed**, e cada braço sozinho também; o input vinha da CAIXA:
+   `apply_ytdlp_cookie_opts` pergunta primeiro a `find_fresh_cookie_cache()`, que varre o directório REAL do
+   appdata e depois a exportação da bridge — um ficheiro deixado por um teste anterior fazia-a remover
+   `cookiesfrombrowser`; e `youtube_session_from_values` cai em `_bridge_youtube_session()`, portanto cookies da
+   bridge faziam o braço anónimo responder `anonymous is False`. É comportamento correcto do produto e input
+   errado para um teste de POLÍTICA: uma fixture autouse prende o directório de cache a `tmp_path` e a bridge a
+   `None`. **5 passed.**
+
+2. **`test_rl_counter::test_comment_page_path_adds_no_db_writes`** via `['DELETE']` na run completa e nada
+   sozinho. O espião é do PROCESSO, logo também vê a escrita de uma thread de fundo enquanto o burst de 200
+   páginas corre — o que não é a propriedade que o braço afirma. Uma escrita passa a contar como do caminho
+   apenas quando `archive_twitch.py` está na pilha, e o resto fica em `spy.foreign` para a mensagem. O controlo
+   (`test_the_write_spy_still_catches_a_write_from_the_path`) compila um escritor cujo `co_filename` acaba em
+   `archive_twitch.py` e exige que o espião registe o `INSERT`: **um filtro que só subtrai é indistinguível de um
+   filtro que subtrai tudo**. A primeira versão do controlo falhou pela razão honesta — um lambda escrito no
+   ficheiro do teste é uma moldura estrangeira — e isso ficou escrito no comentário. **23 passed**, e 3 para o par.

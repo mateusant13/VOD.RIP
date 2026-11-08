@@ -2,7 +2,7 @@
  "lane": "vodrip",
  "harness": "pi",
  "authoritative_record": "runs/TC-20261108-warm-instant.md",
- "section": 199,
+ "section": 200,
  "commit": "ad71059f (+ today's work UNCOMMITTED: backend + src)",
  "verdict": "§197. A morte silenciosa da suite FECHADA: causa = `run.py:468` `os._exit(1)` numa thread `listener-watchdog` que `_start_listener_watchdog` nunca devolvia; o teste fazia monkeypatch de `os._exit` e dos botões, a thread órfã voltava aos valores reais e matava o pytest ~75 s depois (linha instrumentada: OS_EXIT code=1 run.py:468 _watch @ 856 s, 2692/3213 = 82 %). Descartes medidos: job KILL_ON_JOB_CLOSE -> rc 0. Fix 780d9a90: Event devolvido + kill com guarda + `_stop_listener_watchdogs()` + guard autouse que falha o teste que deixar um watchdog. Mesma commit: cadeado de suite (duas sessões apagavam o scratch uma da outra) e `_pid_alive` sem `os.kill(pid,0)` (no Windows isso TERMINA o processo). || ANTERIOR: §194-196. (a) PORTÃO por fatias, porque a suite inteira morre a meio sem traceback (rc=1): primeira metade 1950 testes -> 8 failed, 1942 passed a 20 % de tecto, e COMPLETOU; segunda metade -> 704 passed, 1 falha. Nenhuma corrida completa desde o §193. (b) DM d",
  "claimed_at": "2026-11-07T21:30Z",
@@ -283,5 +283,5 @@
   "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)"
  },
  "updated_at": "2026-11-08T11:42:27",
- "test_suite": "backend/tests: 3218 testes, ultimo run completo com sumario 3214 passed / 4 failed sob --cpu 20 (22 min); os 4 explicados em runs/TC-20261108-warm-instant.md §199 (3 = throttle medido, 1 = clamp de RAM vivo, 2 nao reproduzidos com a familia inteira). Suite agora serializada por cadeado (780d9a90)."
+ "test_suite": "3218 testes. Runs: 3214/4 (§197-199) -> 3215/3 (§200: 2 liam o appdata real, 1 spy process-wide) -> confirmacao final a correr. Suite serializada por cadeado; scratch com dono por pid."
 }
