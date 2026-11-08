@@ -59,6 +59,7 @@ import {
   resolvePreviewPlayback,
   previewSessionRefreshHandoff,
   previewSeekOptimisticUi,
+  previewSeekNeedsServerWindow,
   resolveProgressivePreviewLevels,
   resolveProgressivePreviewLevelsAsync,
   suggestClipDownloadName,
@@ -68,14 +69,26 @@ import {
   warmYoutubePreviewFull,
   warmTwitchVodPreview,
   bindYoutubeChannelScrollWarm,
+  planChannelWarmUrls,
+  planChannelsWarmUrls,
+  publishWarmScope,
+  postWarmBatch,
+  WARM_BATCH_SIZE,
+  WARM_BATCH_GAP_MS,
+  PREVIEW_FAST_START_HEIGHT,
   clampPreviewTimeToVodTrim,
   PREVIEW_SEEK_DEBOUNCE_MS,
   youtubePreviewAllowHeights,
   seekYoutubeWindowHls,
   windowHlsVideoTimeSec,
   isPositionInWindowHlsMux,
+  isLongVodWindowPlaylist,
+  longVodWindowState,
+  slideLongVodWindowHls,
+  type LongVodLevelDetails,
   attachPreviewBufferingListeners,
   applyVideoLocalSeek,
+  bindLongVodWindow,
   reloadWindowHlsAtPosition,
   shieldPreviewBuffering,
   awaitPlayerBox,
@@ -454,6 +467,10 @@ export default function App() {
   /** YouTube window-HLS chunk offset — local timeline 0 = mux_start on VOD. */
   const previewWindowHlsMuxStartRef = useRef(0);
   const previewWindowHlsMuxEndRef = useRef(0);
+  /** Long-VOD moving window: VOD second of the window's first segment, and its
+   *  media length. Exact once a slide returned them (server tag). */
+  const previewLongVodWindowStartRef = useRef(0);
+  const previewLongVodWindowSpanRef = useRef(0);
   const previewSeekInflightRef = useRef(0);
   const previewSeekLockedRef = useRef(false);
   const previewRecoveryTimerRef = useRef<number | null>(null);
@@ -1447,6 +1464,8 @@ export default function App() {
     previewTrimTimelineRef.current = false;
     previewWindowHlsMuxStartRef.current = 0;
     previewWindowHlsMuxEndRef.current = 0;
+    previewLongVodWindowStartRef.current = 0;
+    previewLongVodWindowSpanRef.current = 0;
     setPreviewMetaDurationSec(0);
   }, [setHlsRef]);
 
@@ -1537,8 +1556,130 @@ export default function App() {
     };
 
     const sid = previewSessionIdRef.current;
+    // LONG-VOD WINDOW (Kick/Twitch). The backend serves a ~60 s window of a
+    // media playlist that is thousands of entries long
+    // (`services/preview/long_vod_window.py`). The window is placed on the
+    // RECORDING's timeline, not a local one: `bindLongVodWindow` shifts the
+    // fragments by the server's `#EXT-X-VODRIP-WINDOW-START`, so
+    // `video.currentTime` IS the VOD second and `previewWindowHlsMuxStartRef` is
+    // 0. Inside the buffered window a seek is a local seek; outside it, the
+    // window has to MOVE — the position rides the resource id of the playlist
+    // request (`?id=<rid>@<sec>`), one round trip, no session re-create.
+    {
+      const hls = previewHlsRef.current;
+      const details = (hls?.levels?.[0] as { details?: LongVodLevelDetails } | undefined)?.details;
+      if (
+        sid
+        && !youtube
+        && !previewClipRelativeRef.current
+        && isLongVodWindowPlaylist(details, end - start)
+      ) {
+        const win = longVodWindowState(details);
+        if (win) {
+          previewTrimTimelineRef.current = true;
+          // Fill-in only: a session that has not adopted a window yet has no
+          // mux bounds, and `offsetSec` is 0 for a window already placed on the
+          // VOD timeline (every parsed window is, see `placeWindowOnVodTimeline`).
+          if (previewWindowHlsMuxEndRef.current <= previewWindowHlsMuxStartRef.current) {
+            previewWindowHlsMuxStartRef.current = win.offsetSec;
+            previewWindowHlsMuxEndRef.current = win.offsetSec + win.spanSec;
+          }
+        }
+        const muxStart = previewWindowHlsMuxStartRef.current;
+        // The window's VOD bounds: the server tag once a window was adopted, the
+        // parsed details before that. A target outside them must slide, not seek
+        // locally — `#EXT-X-MEDIA-SEQUENCE` is an index, so a sequence-derived
+        // start can be tens of seconds off.
+        const windowStartVod = previewLongVodWindowStartRef.current;
+        const windowEndVod = windowStartVod + (previewLongVodWindowSpanRef.current || 0);
+        const seekId = ++previewSeekInflightRef.current;
+        const resumePlay = !video.paused;
+        const releaseLock = () => {
+          if (seekId !== previewSeekInflightRef.current) return;
+          previewSeekLockedRef.current = false;
+          previewBufferingClearRef.current?.();
+          setPreviewBuffering(false);
+        };
+        if (win && isPositionInWindowHlsMux(target, windowStartVod, windowEndVod)) {
+          // Already buffered: a local seek, no network at all.
+          previewSeekLockedRef.current = true;
+          void applyVideoLocalSeek(video, windowHlsVideoTimeSec(target, muxStart))
+            .then(() => {
+              if (seekId !== previewSeekInflightRef.current) return;
+              finishSeek();
+              releaseLock();
+              if (resumePlay) void video.play().then(() => setPreviewPlaying(true)).catch(() => {});
+            })
+            .catch(() => {
+              if (seekId !== previewSeekInflightRef.current) return;
+              previewSeekTargetRef.current = null;
+              releaseLock();
+            });
+          return;
+        }
+        if (hls) {
+          // Outside the window: the new window comes back on the reload itself.
+          // The slider already jumped optimistically; do not move currentTime
+          // until the new window's fragments exist (a local seek now would snap
+          // to the old window's edge).
+          previewSeekLockedRef.current = true;
+          video.pause();
+          setPreviewPlaying(false);
+          setPreviewBuffering(true);
+          shieldPreviewBuffering(45_000);
+          void slideLongVodWindowHls(
+            hls,
+            sid,
+            video,
+            target,
+            // The element's duration is the recording's own length (the window
+            // is placed on the VOD timeline), so a local seek anywhere inside
+            // the trim stays legal.
+            end,
+          )
+            .then((moved) => {
+              if (moved) {
+                previewWindowHlsMuxStartRef.current = moved.offsetSec;
+                previewWindowHlsMuxEndRef.current = moved.offsetSec + moved.spanSec;
+                previewLongVodWindowStartRef.current = moved.startSec;
+                previewLongVodWindowSpanRef.current = moved.spanSec;
+              }
+              if (seekId !== previewSeekInflightRef.current) return;
+              finishSeek();
+              releaseLock();
+              waitVideoPlayable(
+                video,
+                previewTimingRef.current
+                  ?? new PreviewTiming(detectUrlPlatform(pageUrl) ?? 'unknown', 'main'),
+              );
+              if (resumePlay) void video.play().then(() => setPreviewPlaying(true)).catch(() => {});
+            })
+            .catch((err: unknown) => {
+              if (seekId !== previewSeekInflightRef.current) return;
+              const reason = err instanceof Error ? err.message : String(err);
+              // A window with no server anchor must FAIL here, never land on
+              // another window's seconds: say so and leave the mark.
+              previewTimingRef.current?.mark('long_vod_window_failed', reason);
+              setError(reason || t('Seek failed'));
+              previewSeekTargetRef.current = null;
+              releaseLock();
+            });
+          return;
+        }
+      }
+    }
     if (
       previewTrimTimelineRef.current
+      // A PROGRESSIVE SESSION MUST NEVER REMUX. Its media is one HTTP
+      // resource and a byte range at any offset is served in ~200 ms; asking
+      // the backend to cut a chunk costs seconds for a file the element can
+      // already seek into. Measured on this box 2026-11-08 on a 2 h YouTube
+      // VOD (row 12 of `ch_mrafykd6`): the raw `currentTime` arm reached 90 s /
+      // 271 s / 541 s in 188 / 257 / 162 ms while the SAME seeks through this
+      // handler took 653 / 3 392 / 2 118 ms (the app's own `seek_playable`
+      // telemetry). The trim timeline is present on an ordinary VOD preview, so
+      // this branch was claiming progressive sessions and remuxing them.
+      && previewPlaybackKindRef.current !== 'progressive'
       && sid
       && youtube
     ) {
@@ -1649,6 +1790,8 @@ export default function App() {
       return;
     }
 
+    const clipRel = previewClipRelativeRef.current;
+    const videoTime = clipRel ? Math.max(0, Math.min(target - start, end - start)) : target;
     if (
       youtube
       && !previewTrimTimelineRef.current
@@ -1656,9 +1799,16 @@ export default function App() {
       && !previewCachedProgressiveRef.current
       && sid
       && target > start + 60
+      // ONE RESOURCE, ONE SEEK. A progressive session's element answers any
+      // byte range inside its own `seekable` span by itself; asking the server
+      // for a "full-window" URL first only added a re-resolve ahead of the
+      // frame (and, while that hung, the seek was never marked playable —
+      // measured 2026-11-08, `PQAsERaqRs4`: seek_start with no seek_playable
+      // while the element had already landed). Only a WINDOWED encode, whose
+      // `seekable` ends before the target, needs the server to hand back
+      // another window.
+      && previewSeekNeedsServerWindow(video.seekable, videoTime)
     ) {
-      const clipRel = previewClipRelativeRef.current;
-      const videoTime = clipRel ? Math.max(0, Math.min(target - start, end - start)) : target;
       // Show a teaser frame at the target immediately while /refresh resolves
       // the full-window progressive URL in the background.
       applyLocalTime(videoTime);
@@ -1695,8 +1845,6 @@ export default function App() {
       return;
     }
 
-    const clipRel = previewClipRelativeRef.current;
-    const videoTime = clipRel ? Math.max(0, Math.min(target - start, end - start)) : target;
     applyLocalTime(videoTime);
     const plat = detectUrlPlatform(pageUrl) ?? 'unknown';
     waitVideoPlayable(
@@ -2246,11 +2394,6 @@ export default function App() {
   // mergeVodLists sorts vodVideos by created_at desc (newest first; see channelUtils.ts:157-160),
   // so slice(0, limit) reliably selects the most recent entries.
   const YOUTUBE_WARM_VOD_LIMIT = 5;
-
-  // How many channels the Channels-tab boot wave may warm. Rows past the first
-  // screen are covered by viewport (YouTube) and hover (Twitch VOD) warming, so
-  // walking the whole library only bought a queue that outlived the click.
-  const WARM_BOOT_CHANNEL_LIMIT = 3;
 
   // Warm YouTube extract cache while user reads the page (no UI update until Extract Info).
   useEffect(() => {
@@ -2974,6 +3117,25 @@ export default function App() {
       const hls = player.hls;
       previewHlsRef.current = hls;
       setHlsRef(hls);
+      // A windowed Twitch/Kick VOD (thousands of segments served as a ~60 s
+      // window) has two lifecycle needs the generic path cannot meet: tell the
+      // trim timeline the element's offset, and CONTINUE past the window's own
+      // ENDLIST by sliding to the next window when the fragment list runs out.
+      // Inert unless the parsed level actually is a window. YouTube has its own
+      // mux window and its own slide (`seekYoutubeWindowHls`), so the long-VOD
+      // wiring is only for the Twitch/Kick arms — same gate as the seek block.
+      const detachLongVodWindow = youtubePreview ? () => {} : bindLongVodWindow({
+        hls,
+        video,
+        sessionId: sid ?? previewSessionIdRef.current ?? '',
+        trimStart: previewTrimStartRef,
+        trimEnd: previewTrimEndRef,
+        trimTimeline: previewTrimTimelineRef,
+        muxStart: previewWindowHlsMuxStartRef,
+        muxEnd: previewWindowHlsMuxEndRef,
+        windowStart: previewLongVodWindowStartRef,
+        windowSpan: previewLongVodWindowSpanRef,
+      });
       // Called once the first frame is on screen: apply the captured default
       // rung (the one the player box and the session's own height ask for).
       previewApplyDefaultLevelRef.current = () => {
@@ -2983,6 +3145,7 @@ export default function App() {
       video.addEventListener('canplay', onCanPlay, { once: true });
       cleanup = () => {
         sessionGoneRef.current = null;
+        detachLongVodWindow();
         if (fatalPlaying) video.removeEventListener('playing', fatalPlaying);
         video.removeEventListener('canplay', onCanPlay);
         video.removeEventListener('playing', clearStallUi);
@@ -5307,139 +5470,90 @@ export default function App() {
     runIncrementalChannelSync();
   }, [tab, runIncrementalChannelSync]);
 
-  // Warm YouTube preview cache for the top N long-form URLs of every channel
-  // (VODs + stream VODs only — shorts/clips are cheap to extract on click and
-  // don't justify background warm traffic). Runs while the Channels tab is
-  // open so app startup stays quiet — the cache is only needed once the user
-  // starts browsing channels.
+  // ─── Warm scope: the LAST 8 videos of EACH PLATFORM of EACH CHANNEL ─────
+  //
+  // The owner's order, restated on every review. This replaces the boot wave
+  // that warmed `slice(0, 5)` of the MERGED newest-first list: that picked
+  // whichever platform happened to publish last, so a channel whose newest
+  // rows were all Kick warmed zero Twitch VODs — and the Twitch resolve is the
+  // 1.5 s the click's first frame waits on. `planChannelsWarmUrls` splits by
+  // platform first, takes the newest 8 of each, and collapses the same stream
+  // re-published on several platforms onto one URL (YouTube > Twitch > Kick).
+  //
+  // Priority: this is BACKGROUND work. Visible rows keep their own warms
+  // (viewport IntersectionObserver for YouTube, hover for Twitch/Kick) and they
+  // win: this pump sends ONE batch at a time, waits a beat between batches, and
+  // re-checks the preview guard before every send. The measured cost of
+  // ignoring that guard (2026-10-27) is the click's POST sitting 432-713 ms
+  // behind 10-17 warm batches nobody asked for.
   const warmedUrlsRef = useRef<Set<string>>(new Set());
-  const warmingUrlsRef = useRef<Set<string>>(new Set());
-  const warmBatchChainRef = useRef<Promise<void>>(Promise.resolve());
-  // How many live popups are on screen RIGHT NOW, readable from a chained
-  // callback that was created when there were none.
+  // How many live popups are on screen RIGHT NOW.
   const livePopupCountRef = useRef(0);
   useEffect(() => {
     livePopupCountRef.current = livePopups.length;
   }, [livePopups.length]);
   useEffect(() => {
     if (tab !== 'channels') return;
-    // A preview owns the box the moment it opens. Measured 2026-10-27 from the
-    // page's own resource timeline (tmp/probe-vod.mjs): the VOD click happened
-    // while 10-17 /api/preview/warm/batch requests were still chaining past it,
-    // and the player's own POST /api/preview/live|session sat at +432....+713 ms
-    // with master.m3u8 arriving at +908...+2045 ms — the arm that reports 3.0 s
-    // instead of the 0.5 s it costs when it starts first. The same guard the
-    // startup sync effect above uses (`previewOpen || livePopups.length`) is
-    // applied here: warming grid rows nobody is looking at must never race the
-    // thing the owner just clicked. The effect re-arms when the preview closes.
     if (previewOpen || livePopups.length > 0) return;
-    // WHAT THE USER CAN SEE, NOT THE WHOLE LIBRARY. This queue used to walk
-    // every saved channel x 2 kinds x PER_KIND, so 45 channels produced up to
-    // 270 URLs: batches of 4 every 100 ms for ~7 s, i.e. the owner's own log
-    // flood on opening the app and a chain still running when he clicked - the
-    // measured cost of that race (2026-10-27) is the click's POST sitting
-    // 432-713 ms behind warm traffic that nobody asked for. The rows below the
-    // fold are covered by the two mechanisms that already exist: YouTube rows
-    // warm on viewport intersection (bindYoutubeChannelScrollWarm) and Twitch
-    // VODs warm on the row hover that precedes the click (350 ms).
-    const channels = savedChannels.slice(0, WARM_BOOT_CHANNEL_LIMIT);
-    if (!channels.length) return;
-    const PER_KIND = 3;
-    const STAGGER_MS = 100;
-    const KINDS = ['vods', 'streams'] as const;
-    const queue: string[] = [];
-    const seenForBatch = new Set<string>();
-    for (const ch of channels) {
-      for (const kind of KINDS) {
-        // A Short is not warmed as a long VOD: this queue feeds the YouTube
-        // resolve/mux path, which is the wrong (and stalling) path for a Short.
-        // The other warm effect already excludes Shorts; this one did not.
-        const pool = (ch.vodVideos ?? []).slice(0, YOUTUBE_WARM_VOD_LIMIT).filter((v) =>
-          kind === 'streams'
-            ? v.content_kind === 'stream'
-            : v.content_kind !== 'stream' && v.content_kind !== 'clip' && !isShortsVideo(v),
-        );
-        let kindCount = 0;
-        for (const v of pool) {
-          const u = v?.url;
-          // TWITCH VOD 1ST: the same queue was YouTube-only, and the measured
-          // cost of that hole is the `vod` arm itself — a Twitch VOD's playback
-          // resolve is 1 515 ms cold / 0 ms cached (measured 2026-11-07), and
-          // the only warm it had was the row hover 350 ms before the click, so
-          // the click always paid the cold path. The backend resolves these on
-          // its warm pool and bounds them (4 URLs, 2 at a time).
-          if (!u || !/youtube\.com|youtu\.be|twitch\.tv\/[^/]+\/videos\//.test(u)
-            || warmedUrlsRef.current.has(u) || warmingUrlsRef.current.has(u)
-            || seenForBatch.has(u)) continue;
-          warmingUrlsRef.current.add(u);
-          seenForBatch.add(u);
-          queue.push(u);
-          if (++kindCount >= PER_KIND) break;
-        }
-      }
-    }
+    if (!savedChannels.length) return;
+
+    // Pure (no network): newest 8 warmable rows per platform per channel, with
+    // cross-platform copies collapsed. Numbers land in the console marker and
+    // on `globalThis.__vodripWarmScope`.
+    //
+    // The channel the person just OPENED goes first: the promise is about the
+    // rows he is looking at, and the sweep of the other 44 channels is 700 URLs
+    // — long enough that an unprioritised queue reaches his channel last.
+    const ordered = selectedChannel
+      ? [selectedChannel, ...savedChannels.filter((c) => c.id !== selectedChannel.id)]
+      : savedChannels;
+    const { urls: planned } = planChannelsWarmUrls(ordered);
+    // The opened channel's own URLs, so the batch that carries them tells the
+    // server `wave: true`. Planning order alone cannot say it: the same pump
+    // sweeps the other 44 channels, and a Kick row the sweep queued first is
+    // exactly what must not run before the channel being looked at
+    // (`routers/preview.py _kick_wave_admit`).
+    const openedUrls = new Set(
+      selectedChannel ? planChannelWarmUrls(selectedChannel).urls : [],
+    );
+    publishWarmScope();
+    const queue = planned.filter((u) => !warmedUrlsRef.current.has(u));
     if (!queue.length) return;
 
-    const sendBatch = (urls: string[]) => {
-      const request = warmBatchChainRef.current.then(async () => {
-        // Checked at SEND time, not only when the effect armed (measured
-        // 2026-10-30): the effect's own guard runs once, and the chain it leaves
-        // behind kept firing 11 batches in the 50 ms around a VOD click — 44
-        // YouTube resolves racing the thing the owner just clicked. A queued
-        // batch is background work whose reason may be gone by the time it runs,
-        // so it asks again. The reservations are released either way, or those
-        // URLs would never be warmed at all.
-        if (previewOpenRef.current || livePopupCountRef.current > 0) {
-          for (const u of urls) warmingUrlsRef.current.delete(u);
-          return;
-        }
-        try {
-          const response = await fetch('/api/preview/warm/batch', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ urls, prefer_height: 360 }),
-            signal: backgroundSignal(),
-          });
-          if (response.ok) {
-            for (const u of urls) {
-              warmedUrlsRef.current.add(u);
-              warmingUrlsRef.current.delete(u);
-            }
-          } else {
-            for (const u of urls) warmingUrlsRef.current.delete(u);
-          }
-        } catch (e) {
-          for (const u of urls) warmingUrlsRef.current.delete(u);
-          console.warn('[warm] fetch failed:', e);
-        }
-      });
-      warmBatchChainRef.current = request;
-      return request;
-    };
-
-    // One cancellable chain per effect run. New channel data can arrive while
-    // a prior chain is alive; the in-flight set prevents duplicate requests.
-    let i = 0;
-    const BATCH = 4;
-    let timer: number | null = null;
     let cancelled = false;
-    const tick = () => {
-      if (cancelled) return;
-      const slice = queue.slice(i, i + BATCH);
-      i += BATCH;
-      if (!slice.length) return;
-      void sendBatch(slice);
-      if (i < queue.length) timer = window.setTimeout(tick, STAGGER_MS);
+    const pump = async () => {
+      for (let i = 0; i < queue.length; i += WARM_BATCH_SIZE) {
+        if (cancelled) return;
+        // A queued batch is background work whose reason may be gone by the
+        // time it runs, so the guard is asked again right before the send.
+        if (previewOpenRef.current || livePopupCountRef.current > 0) return;
+        const slice = queue.slice(i, i + WARM_BATCH_SIZE);
+        const { sent, skipped } = await postWarmBatch(slice, {
+          preferHeight: PREVIEW_FAST_START_HEIGHT,
+          shouldSend: () => !previewOpenRef.current && livePopupCountRef.current === 0,
+          signal: backgroundSignal(),
+          wave: slice.some((u) => openedUrls.has(u)),
+        });
+        // Remembered here too: the visible-row YouTube warm reads this set and
+        // must not re-offer a URL this scan already queued. A URL the endpoint
+        // NAMED in `skipped` was not warmed, so it stays out of the set: the
+        // next plan (a channel open, a sync) offers it again instead of the
+        // row being written off for the session.
+        if (sent) {
+          const refused = new Set(skipped);
+          for (const u of slice) if (!refused.has(u)) warmedUrlsRef.current.add(u);
+        }
+        // Yield between batches so a scroll/hover warm always finds a free slot.
+        // executor form — tsconfig lib predates ES2024 Promise.withResolvers
+        await new Promise<void>((resolve) => window.setTimeout(resolve, WARM_BATCH_GAP_MS));
+      }
+      if (!cancelled) publishWarmScope();
     };
-    tick();
+    void pump();
     return () => {
       cancelled = true;
-      if (timer != null) window.clearTimeout(timer);
-      // Unsent URLs were only reserved by this chain; allow the next state
-      // snapshot to enqueue them instead of losing them.
-      for (const u of queue.slice(i)) warmingUrlsRef.current.delete(u);
     };
-  }, [savedChannels, tab, previewOpen, livePopups.length]);
+  }, [savedChannels, tab, previewOpen, livePopups.length, selectedChannel]);
 
   const addChannelFromSlugs = useCallback(async (
     kickSlug: string,

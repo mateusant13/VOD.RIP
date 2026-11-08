@@ -1,6 +1,7 @@
 import Hls from 'hls.js';
 import { ApiError, apiPost } from './hooks/useApiClient';
 import { detectUrlPlatform, isClipUrl } from './channelUtils';
+import { isShortsVideo } from './channelContentFilter';
 import type { PreviewSessionResponse, PreviewSessionStatusResponse } from './types';
 import { beginPreviewPriorityWindow, backgroundSignal } from './lib/backgroundBudget';
 import { directApiUrl } from './lib/directApi';
@@ -497,6 +498,465 @@ export const PREVIEW_ENGAGED_HEIGHT = 1080;
 export const VIEWPORT_PREVIEW_QUALITY_DEBOUNCE_MS = 450;
 export const VIEWPORT_PREVIEW_FULLSCREEN_DEBOUNCE_MS = 120;
 
+// ─── Warm scope: the LAST 8 videos of EACH PLATFORM of EACH CHANNEL ──────
+//
+// The owner's order, restated on every review: for each channel and each of
+// its platforms, warm the newest 8 videos — not the first rows of the merged
+// list. Those are different lists: `vodVideos` is one newest-first array across
+// all platforms, so `slice(0, 5)` lets a channel whose newest rows are all
+// Kick warm ZERO Twitch VODs, and the Twitch resolve is exactly the 1.5 s the
+// first frame waits on. This planner splits by platform FIRST, then takes the
+// newest 8 of each, then collapses the same stream re-published on several
+// platforms onto one URL.
+
+/** Newest N videos warmed per platform per channel (the owner's number). */
+export const WARM_PER_PLATFORM_LIMIT = 8;
+/** Mirrors the backend coalescer (`_WARM_REPEAT_WINDOW_SEC`, preview.py). */
+export const WARM_REPEAT_WINDOW_MS = 90_000;
+/** Batch POSTs allowed on the wire at once (backend pool is 2). */
+export const WARM_BATCH_CONCURRENCY = 2;
+/** URLs per POST — one platform tail fits in one batch. */
+export const WARM_BATCH_SIZE = 8;
+/** Rest between background batches, so a visible-row warm always finds a slot. */
+export const WARM_BATCH_GAP_MS = 400;
+/**
+ * Same-stream duplicates arrive from three APIs whose clocks disagree. A title
+ * match alone is not enough (a channel can stream "Ranked" every day), so the
+ * row's own duration and start time must also agree. Both are measured on the
+ * ROW objects: this never re-fetches anything.
+ */
+const WARM_DEDUPE_DURATION_TOL_SEC = 120;
+/** A duration equal to the second is a fingerprint on its own — two different
+ *  broadcasts do not run to the same second. */
+const WARM_DEDUPE_DURATION_FINGERPRINT_SEC = 5;
+/**
+ * One platform can date an archive by its END. Measured on a real channel
+ * (titiltei, saved channels probe): the same 6.4 h stream carries
+ * `created_at` 2026-10-09T19:21 on YouTube and 12:43 on Kick. So the start
+ * window is the longer DURATION plus this slack — the two rows must describe
+ * overlapping broadcasts, not the same instant.
+ */
+const WARM_DEDUPE_START_SLACK_MS = 60 * 60_000;
+
+export type WarmPlanRow = {
+  platform?: string | null;
+  url?: string | null;
+  title?: string | null;
+  duration?: number | null;
+  created_at?: string | null;
+  content_kind?: string | null;
+  availability?: string | null;
+  id?: string | null;
+};
+
+export type WarmPlatformSlug = 'youtube' | 'twitch' | 'kick' | 'other';
+
+/** Platform label ('YouTube') or slug ('youtube') → one canonical slug. */
+export function warmPlatformSlug(platform: string | null | undefined): WarmPlatformSlug {
+  const p = (platform ?? '').trim().toLowerCase();
+  if (p === 'youtube') return 'youtube';
+  if (p === 'twitch') return 'twitch';
+  if (p === 'kick') return 'kick';
+  return 'other';
+}
+
+/** Easiest fetch wins: YouTube resolves from the InnerTube cache, Twitch from
+ *  GQL, Kick only through the capture path the batch endpoint cannot serve.
+ *  This order is also the dedupe order — the first platform to claim a stream
+ *  keeps it and the later copies are dropped. */
+const WARM_PLATFORM_ORDER: WarmPlatformSlug[] = ['youtube', 'twitch', 'kick', 'other'];
+
+/** Accent/case/punctuation-insensitive title, so "Café — Day 3!" == "cafe day 3". */
+function warmTitleKey(title: string | null | undefined): string {
+  return (title ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/** Do two rows describe the same published stream? Title + duration + start. */
+function sameWarmVod(a: WarmPlanRow, b: WarmPlanRow): boolean {
+  const title = warmTitleKey(a.title);
+  if (!title || title !== warmTitleKey(b.title)) return false;
+  const da = a.duration;
+  const db = b.duration;
+  if (typeof da !== 'number' || typeof db !== 'number' || da <= 0 || db <= 0) return false;
+  const durationDelta = Math.abs(da - db);
+  if (durationDelta > WARM_DEDUPE_DURATION_TOL_SEC) return false;
+  const sa = Date.parse(a.created_at ?? '');
+  const sb = Date.parse(b.created_at ?? '');
+  if (!Number.isFinite(sa) || !Number.isFinite(sb)) return false;
+  // Same title and the same length to the second: the same stream, even when
+  // the two APIs date the archive hours apart (Kick 12:43 vs YouTube 19:21 for
+  // one 6.4 h stream, measured).
+  if (durationDelta <= WARM_DEDUPE_DURATION_FINGERPRINT_SEC) return true;
+  // Otherwise the broadcasts must at least overlap: a row dated at the END of
+  // the stream is still the same stream as one dated at its start.
+  const spanMs = Math.max(da, db) * 1000 + WARM_DEDUPE_START_SLACK_MS;
+  return Math.abs(sa - sb) <= spanMs;
+}
+
+/** Long-form VOD only: clips, Shorts and members-only rows are cheap or
+ *  impossible on click, so background traffic must not spend a slot on them. */
+function isWarmablePlanRow(v: WarmPlanRow): boolean {
+  const url = (v.url ?? '').trim();
+  if (!url) return false;
+  if (v.availability === 'subscriber_only') return false;
+  if (v.content_kind === 'clip' || v.content_kind === 'short') return false;
+  if (isShortsVideo(v)) return false;
+  return !isClipUrl(url);
+}
+
+export type WarmPlatformPlan = {
+  platform: WarmPlatformSlug;
+  /** Newest-N warmable rows of this platform (pre-dedupe). */
+  rows: WarmPlanRow[];
+  /** URLs kept for this platform after cross-platform dedupe. */
+  urls: string[];
+};
+
+export type ChannelWarmPlan = {
+  perPlatform: WarmPlatformPlan[];
+  /** Every URL to POST, deduped, in platform preference order. */
+  urls: string[];
+  /** Rows dropped because a preferred platform already carries that stream. */
+  deduped: number;
+  /** Rows rejected outright (clip/short/members-only/no URL). */
+  skipped: number;
+  /** Kept rows whose URL the batch endpoint cannot warm (Kick). */
+  unsupported: number;
+};
+
+/**
+ * Per-channel warm plan: newest `limit` warmable rows of EACH platform,
+ * cross-platform duplicates collapsed (YouTube > Twitch > Kick).
+ */
+export function planChannelWarmUrls(
+  ch: { id?: string; vodVideos?: ReadonlyArray<WarmPlanRow> },
+  { limit = WARM_PER_PLATFORM_LIMIT }: { limit?: number } = {},
+): ChannelWarmPlan {
+  const byPlatform = new Map<WarmPlatformSlug, WarmPlanRow[]>();
+  let skipped = 0;
+  for (const row of ch.vodVideos ?? []) {
+    if (!isWarmablePlanRow(row)) {
+      skipped += 1;
+      continue;
+    }
+    const slug = warmPlatformSlug(row.platform);
+    const list = byPlatform.get(slug);
+    if (list) list.push(row);
+    else byPlatform.set(slug, [row]);
+  }
+
+  // `mergeVodLists` sorts newest-first, but a channel persisted by an older
+  // build can carry an unsorted list — and "the LAST 8" is the whole point,
+  // so sort a copy rather than trusting the wire. Missing dates sink.
+  const startOf = (v: WarmPlanRow): number => {
+    const t = Date.parse(v.created_at ?? '');
+    return Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY;
+  };
+
+  const accepted: WarmPlanRow[] = [];
+  const perPlatform: WarmPlatformPlan[] = [];
+  let deduped = 0;
+  let unsupported = 0;
+  const kept: string[] = [];
+
+  for (const slug of WARM_PLATFORM_ORDER) {
+    const list = byPlatform.get(slug);
+    if (!list || !list.length) continue;
+    const newest = [...list].sort((a, b) => startOf(b) - startOf(a)).slice(0, limit);
+    const urls: string[] = [];
+    for (const row of newest) {
+      if (accepted.some((a) => sameWarmVod(a, row))) {
+        deduped += 1;
+        continue;
+      }
+      accepted.push(row);
+      // The PLATFORM GATE IS THE BACKEND'S, not this file's: the batch endpoint
+      // keeps growing branches (YouTube extract, Twitch GQL resolve, Kick head
+      // cache) and a client allowlist is how a second convention gets born. All
+      // we require is that the URL names one of the three sites; whether the
+      // endpoint can warm it is reported back (`skippedByBackend`).
+      const url = (row.url ?? '').trim();
+      if (detectUrlPlatform(url) !== null) {
+        urls.push(url);
+        kept.push(url);
+      } else {
+        unsupported += 1;
+      }
+    }
+    perPlatform.push({ platform: slug, rows: newest, urls });
+  }
+
+  // Invariant, enforced where the plan is BUILT so it cannot drift: every row
+  // of every newest-N list is a duplicate, a URL, or an unsupported URL.
+  const planned = perPlatform.reduce((n, p) => n + p.rows.length, 0);
+  console.assert(
+    deduped + unsupported + kept.length === planned,
+    'warm scope invariant: deduped + unsupported + urls must account for every planned row',
+  );
+
+  // `kept` is already accumulated in platform preference order: the loop above
+  // walks WARM_PLATFORM_ORDER, so YouTube tails precede Twitch, then Kick.
+  return { perPlatform, urls: kept, deduped, skipped, unsupported };
+}
+
+export type WarmScopeSample = { channel: string; platform: WarmPlatformSlug; urls: string[] };
+
+export type WarmScopeReport = {
+  channels: number;
+  /** Rows in all per-platform newest-8 lists (before dedupe). */
+  plannedPerPlatform: number;
+  dedupedCrossPlatform: number;
+  /** Rows whose URL names no known platform — the only client-side refusal.
+   *  Platform support itself is the backend's answer (`skippedByBackend`). */
+  unsupportedPlatform: number;
+  /** Unique URLs handed to the batch scheduler. */
+  queuedUrls: number;
+  /** URLs actually POSTed (after the 90 s window drops repeats). */
+  sentUrls: number;
+  skippedRecent: number;
+  /** URLs the endpoint itself refused for the platform it no longer serves. */
+  skippedByBackend: number;
+  batches: number;
+  failedBatches: number;
+  /** First few channel×platform lists, for the acceptance console marker. */
+  sample: WarmScopeSample[];
+  updatedAt: number;
+};
+
+const _SAMPLE_LIMIT = 6;
+
+const _warmScope: WarmScopeReport = {
+  channels: 0,
+  plannedPerPlatform: 0,
+  dedupedCrossPlatform: 0,
+  unsupportedPlatform: 0,
+  queuedUrls: 0,
+  sentUrls: 0,
+  skippedRecent: 0,
+  skippedByBackend: 0,
+  batches: 0,
+  failedBatches: 0,
+  sample: [],
+  updatedAt: 0,
+};
+
+export function warmScopeReport(): WarmScopeReport {
+  return { ..._warmScope, sample: _warmScope.sample.slice() };
+}
+
+/** Test/probe surface: reset the module counters between runs. */
+export function __resetWarmScope(): void {
+  Object.assign(_warmScope, {
+    channels: 0,
+    plannedPerPlatform: 0,
+    dedupedCrossPlatform: 0,
+    unsupportedPlatform: 0,
+    queuedUrls: 0,
+    sentUrls: 0,
+    skippedRecent: 0,
+    skippedByBackend: 0,
+    batches: 0,
+    failedBatches: 0,
+    sample: [],
+    updatedAt: 0,
+  } satisfies WarmScopeReport);
+}
+
+/** Named boundary type for the console marker a probe reads off `window`. */
+type WarmScopeGlobal = typeof globalThis & { __vodripWarmScope?: WarmScopeReport };
+
+/**
+ * One console line + `globalThis.__vodripWarmScope` so the acceptance gate can
+ * read the numbers without guessing at module internals.
+ */
+export function publishWarmScope(): WarmScopeReport {
+  _warmScope.updatedAt = Date.now();
+  const report = warmScopeReport();
+  try {
+    console.info('[warm-scope] last-8 per platform per channel', report);
+    const scopeGlobal = globalThis as WarmScopeGlobal;
+    scopeGlobal.__vodripWarmScope = report;
+  } catch {
+    /* a marker must never be the failure */
+  }
+  return report;
+}
+
+/** Plan every saved channel and record the scope numbers on the module report. */
+export function planChannelsWarmUrls(
+  channels: ReadonlyArray<{ id?: string; displayName?: string; vodVideos?: ReadonlyArray<WarmPlanRow> }>,
+  { limit = WARM_PER_PLATFORM_LIMIT }: { limit?: number } = {},
+): { urls: string[]; report: WarmScopeReport } {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const sample: WarmScopeSample[] = [];
+  let plannedPerPlatform = 0;
+  let dedupedCrossPlatform = 0;
+  let unsupportedPlatform = 0;
+
+  for (const ch of channels) {
+    const plan = planChannelWarmUrls(ch, { limit });
+    const name = ch.displayName || ch.id || '?';
+    for (const p of plan.perPlatform) {
+      plannedPerPlatform += p.rows.length;
+      if (p.rows.length && sample.length < _SAMPLE_LIMIT) {
+        sample.push({ channel: name, platform: p.platform, urls: p.urls });
+      }
+    }
+    dedupedCrossPlatform += plan.deduped;
+    unsupportedPlatform += plan.unsupported;
+    for (const u of plan.urls) {
+      if (seen.has(u)) continue;
+      seen.add(u);
+      urls.push(u);
+    }
+  }
+
+  _warmScope.channels = channels.length;
+  _warmScope.plannedPerPlatform = plannedPerPlatform;
+  _warmScope.dedupedCrossPlatform = dedupedCrossPlatform;
+  _warmScope.unsupportedPlatform = unsupportedPlatform;
+  _warmScope.queuedUrls = urls.length;
+  _warmScope.sample = sample;
+  _warmScope.updatedAt = Date.now();
+  return { urls, report: warmScopeReport() };
+}
+
+/** Last dispatch per URL — the client's own copy of the backend's 90 s window. */
+const _warmPostedAt = new Map<string, number>();
+
+export function isWarmPostedRecently(url: string, nowMs = Date.now()): boolean {
+  const at = _warmPostedAt.get(url.trim());
+  return at != null && nowMs - at < WARM_REPEAT_WINDOW_MS;
+}
+
+let _warmBatchesInFlight = 0;
+const _warmSlotWaiters: Array<() => void> = [];
+
+function _acquireWarmSlot(): Promise<void> {
+  if (_warmBatchesInFlight < WARM_BATCH_CONCURRENCY) {
+    _warmBatchesInFlight += 1;
+    return Promise.resolve();
+  }
+  // executor form — tsconfig lib predates ES2024 Promise.withResolvers
+  return new Promise<void>((resolve) => {
+    _warmSlotWaiters.push(() => {
+      _warmBatchesInFlight += 1;
+      resolve();
+    });
+  });
+}
+
+function _releaseWarmSlot(): void {
+  _warmBatchesInFlight -= 1;
+  const next = _warmSlotWaiters.shift();
+  if (next) next();
+}
+
+/**
+ * POST one bounded warm batch, at most `WARM_BATCH_CONCURRENCY` in flight, and
+ * never re-post a URL inside `WARM_REPEAT_WINDOW_MS` — the backend coalesces,
+ * but a client that keeps offering the same URL is still a socket per window.
+ * `shouldSend` is asked again AFTER the slot is acquired, so a preview that
+ * opens while a batch waits in the queue cancels it.
+ *
+ * `wave` marks the batch that carries the channel the person just OPENED. The
+ * server prices Kick by intent (`routers/preview.py _kick_wave_admit`): those
+ * rows jump the lane the background sweep is filling, and this one flag is the
+ * only thing that tells the two apart.
+ */
+export async function postWarmBatch(
+  urls: readonly string[],
+  {
+    preferHeight = PREVIEW_FAST_START_HEIGHT,
+    shouldSend = () => true,
+    signal,
+    wave = false,
+  }: {
+    preferHeight?: number;
+    shouldSend?: () => boolean;
+    signal?: AbortSignal;
+    wave?: boolean;
+  } = {},
+): Promise<{ sent: number; skippedRecent: number; skipped: string[] }> {
+  const now = Date.now();
+  const fresh: string[] = [];
+  let skippedRecent = 0;
+  for (const raw of urls) {
+    const u = raw.trim();
+    if (!u) continue;
+    if (fresh.includes(u) || isWarmPostedRecently(u, now)) {
+      skippedRecent += 1;
+      continue;
+    }
+    fresh.push(u);
+  }
+  _warmScope.skippedRecent += skippedRecent;
+  if (!fresh.length || !shouldSend()) return { sent: 0, skippedRecent, skipped: [] };
+
+  await _acquireWarmSlot();
+  let stamp = 0;
+  try {
+    if (!shouldSend()) return { sent: 0, skippedRecent, skipped: [] };
+    // Reserve before the await: a second planner must not double-post a URL
+    // whose request is still open.
+    stamp = Date.now();
+    for (const u of fresh) _warmPostedAt.set(u, stamp);
+    if (_warmPostedAt.size > 512) {
+      for (const [k, at] of _warmPostedAt) {
+        if (stamp - at >= WARM_REPEAT_WINDOW_MS) _warmPostedAt.delete(k);
+      }
+    }
+    _warmScope.batches += 1;
+    const res = await fetch('/api/preview/warm/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: fresh, prefer_height: preferHeight, wave }),
+      signal,
+    });
+    if (!res.ok) {
+      // Not warmed: release the window so a later run can retry.
+      for (const u of fresh) if (_warmPostedAt.get(u) === stamp) _warmPostedAt.delete(u);
+      _warmScope.failedBatches += 1;
+      return { sent: 0, skippedRecent, skipped: [] };
+    }
+    // The endpoint may report what it refused (`{skipped: [...]}`). Read it
+    // instead of guessing platform support in the client: the day Kick lands
+    // a branch, the only number that moves is this one. The list is RETURNED
+    // too, so the caller does not write a refused row off as warmed — a
+    // second platform's tail past an intake cap must be offered again, not
+    // remembered as done.
+    let skipped: string[] = [];
+    try {
+      const payload: unknown = await res.json();
+      if (
+        payload &&
+        typeof payload === 'object' &&
+        'skipped' in payload &&
+        Array.isArray(payload.skipped)
+      ) {
+        skipped = (payload.skipped as unknown[]).filter((u): u is string => typeof u === 'string');
+        _warmScope.skippedByBackend += skipped.length;
+      }
+    } catch {
+      /* a body we cannot read is not a warm failure */
+    }
+    _warmScope.sentUrls += fresh.length - skipped.length;
+    return { sent: fresh.length, skippedRecent, skipped };
+  } catch {
+    for (const u of fresh) if (_warmPostedAt.get(u) === stamp) _warmPostedAt.delete(u);
+    _warmScope.failedBatches += 1;
+    return { sent: 0, skippedRecent, skipped: [] };
+  } finally {
+    _releaseWarmSlot();
+  }
+}
+
 /** YouTube window-HLS segment duration (seconds) — matches backend mux cadence. */
 export const WINDOW_HLS_SEGMENT_SEC = 4;
 
@@ -673,6 +1133,35 @@ export function previewSeekOptimisticUi(
 
 export type PreviewMuxPollSignal = { gen: number; current: number };
 
+/**
+ * True when the attached media cannot reach *localTimeSec* on its own.
+ *
+ * A progressive preview is ONE HTTP resource: `<video>` seeks a byte range
+ * natively, anywhere inside the element's own `seekable` span, in one round
+ * trip. A far seek only needs the SERVER to hand back another window when the
+ * attached resource is a windowed encode — its `seekable` span ends before the
+ * target.
+ *
+ * Measured 2026-11-08 (`PQAsERaqRs4`, 4399 s full-file progressive): the seek
+ * branch asked `/refresh` on every seek past 60 s, `/refresh` re-resolved for
+ * seconds, and the ledger kept `seek_start` with no `seek_playable` at all —
+ * while the element had already landed the frame natively. The refresh bought
+ * nothing the element could not do itself.
+ */
+export function previewSeekNeedsServerWindow(
+  seekable: Pick<TimeRanges, 'length'> & {
+    start(index: number): number;
+    end(index: number): number;
+  },
+  localTimeSec: number,
+): boolean {
+  const target = Math.max(0, localTimeSec);
+  for (let i = 0; i < seekable.length; i++) {
+    if (seekable.start(i) - 0.5 <= target && target <= seekable.end(i) + 0.5) return false;
+  }
+  return true;
+}
+
 /** Scale mux poll timeout with trim length (full-file mux is proportional to duration). */
 export function previewMuxPollMaxMs(cropStart: number, cropEnd: number): number {
   const sec = Math.max(1, cropEnd - cropStart);
@@ -726,6 +1215,435 @@ export function isPositionInWindowHlsMux(
   const span = muxEndSec - muxStartSec;
   const margin = Math.min(marginSec, Math.max(0.5, span * 0.25));
   return pos >= muxStartSec - margin && pos < muxEndSec - margin;
+}
+
+export type LongVodLevelDetails = {
+  live?: boolean;
+  startSN?: number;
+  totalduration?: number;
+  fragments?: Array<{ duration?: number; start?: number; setStart?: (value: number) => void }>;
+  /** The playlist body hls.js parsed — the server tag lives here. */
+  m3u8?: string;
+  /**
+   * Set by `slideLongVodWindowHls` once this window's fragments were placed on
+   * the recording's own timeline: the VOD second of fragment 0. With it the
+   * element clock IS the VOD clock (`offsetSec` 0), which is why it is stored
+   * rather than recomputed — `#EXT-X-MEDIA-SEQUENCE` is an index, not a time.
+   */
+  vodripWindowStartSec?: number;
+};
+
+export type LongVodWindowState = {
+  /** Global VOD second of the window's first segment. */
+  startSec: number;
+  /** Media the window covers. */
+  spanSec: number;
+  /** Seconds to ADD to `video.currentTime` to get the global VOD second. */
+  offsetSec: number;
+  /** Element-timeline second of the window's first segment. */
+  timelineStartSec: number;
+};
+
+/**
+ * Long-VOD window: the backend serves a ~60 s slice of a media playlist that is
+ * thousands of entries long (`services/preview/long_vod_window.py`), so a level's
+ * playlist IS a window. Its first segment starts at `#EXT-X-MEDIA-SEQUENCE`
+ * segments into the recording, i.e. at index x segment length in VOD seconds.
+ *
+ * `offsetSec` is what the UI has to add to `video.currentTime`, and it is NOT
+ * always 0: hls.js keeps the element timeline of a VOD parse starting at 0 on
+ * the FIRST attach (window 0..62.5 is local), but a later playlist reload with a
+ * higher MEDIA-SEQUENCE is aligned by sequence number, so the same window then
+ * occupies its absolute seconds on the element timeline (measured 2026-11-08 in
+ * headless Chrome: after a slide to ~600 s the element reported `duration=648`
+ * and `currentTime=636`, not 48 and 36). `fragments[0].start` says which case
+ * this parse is in, so one subtraction covers both.
+ */
+export function longVodWindowState(
+  details: LongVodLevelDetails | null | undefined,
+): LongVodWindowState | null {
+  const frags = details?.fragments;
+  if (!frags || frags.length === 0) return null;
+  const spanSec = Number(details?.totalduration) || 0;
+  const segSec = Number(frags[0]?.duration) || 0;
+  const seq = Number(details?.startSN) || 0;
+  const timelineStartSec = Number(frags[0]?.start) || 0;
+  if (!(spanSec > 0) || !(segSec > 0)) return null;
+  // ponytail: uniform durations (Kick 12.5 s, Twitch 10 s measured 2026-11-08)
+  // make `seq * segSec` exact; a drifting playlist lands within one segment. The
+  // exact start needs the EXTINFs of the segments the window dropped, which no
+  // client ever receives — `slideLongVodWindowHls` replaces it with the server's
+  // `#EXT-X-VODRIP-WINDOW-START` (`vodripWindowStartSec`).
+  const tagged = Number(details?.vodripWindowStartSec);
+  const startSec = Number.isFinite(tagged)
+    ? Math.max(0, tagged)
+    : Math.max(0, seq * segSec);
+  return {
+    startSec,
+    spanSec,
+    offsetSec: Math.max(0, startSec - timelineStartSec),
+    timelineStartSec,
+  };
+}
+
+/**
+ * True when a parsed level is a window of a much longer VOD, i.e. the served
+ * playlist covers a small slice of the session's trim span. A growing archive
+ * (no ENDLIST) is never one: the live edge owns that playlist.
+ */
+export function isLongVodWindowPlaylist(
+  details: LongVodLevelDetails | null | undefined,
+  vodSpanSec: number,
+): boolean {
+  if (details?.live === true) return false;
+  const st = longVodWindowState(details);
+  if (!st) return false;
+  return vodSpanSec > st.spanSec * 2 + 120;
+}
+
+/**
+ * Media-playlist URL that asks the server for the window containing
+ * *positionSec*. The position rides the SAME resource id (`<rid>@<sec>`), so the
+ * request hls.js makes to refresh this level IS the seek: one round trip, no
+ * /seek POST, no session re-create (see `proxy.resolve_upstream`).
+ */
+export function longVodWindowPlaylistUrl(currentUrl: string, positionSec: number): string {
+  const base = typeof window === 'undefined' ? 'http://local' : window.location.origin;
+  const u = new URL(currentUrl || '/', base);
+  const rid = (u.searchParams.get('id') || '').split('@')[0];
+  const pos = Math.max(0, Number(positionSec) || 0);
+  u.searchParams.set('id', `${rid}@${pos.toFixed(3)}`);
+  u.searchParams.set('t', String(Date.now()));
+  return `${u.pathname}${u.search}`;
+}
+
+/**
+ * Exact VOD second of the first segment in a windowed media playlist.
+ *
+ * The server stamps `#EXT-X-VODRIP-WINDOW-START` with the cumulative duration of
+ * the entries the window dropped. That tag is the only exact anchor: the media
+ * sequence is an index and the segments are not uniform, so hls.js's own
+ * alignment of the reloaded level (measured 2026-11-08 on the owner's 8.3 h Kick
+ * VOD: sequence 402 landed at 5050.15 s while the true start was ≤5000 s) cannot
+ * be inverted. Returns null when the body carries no tag (a whole-playlist
+ * session, or an upstream body served unchanged).
+ */
+/** The server's exact anchor for a windowed body, or null when it carries none. */
+function windowStartFromBody(body: string | undefined): number | null {
+  const m = /^#EXT-X-VODRIP-WINDOW-START:([0-9.]+)\s*$/m.exec(body ?? '');
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Put a parsed window on the RECORDING's own timeline, once.
+ *
+ * hls.js parses every fresh media playlist from 0, so a window served at 4 999 s
+ * arrives claiming to start at 0; the server tag says which second that 0 really
+ * is. `frag.start` is the offset the transmuxer appends with
+ * (`transmuxer-interface`: `timeOffset = frag.start`), so ONE shift moves the
+ * media and the element clock together. Idempotent: the marker
+ * (`vodripWindowStartSec`) is what makes the second call — a level reload, or the
+ * seek's own listener running after `bindLongVodWindow`'s — a no-op.
+ *
+ * Returns the VOD second of fragment 0, or null when the body carries no tag
+ * (a whole-playlist body, or a body hls.js was handed unchanged).
+ */
+function placeWindowOnVodTimeline(details: LongVodLevelDetails | null | undefined): number | null {
+  if (!details) return null;
+  const done = Number(details.vodripWindowStartSec);
+  if (Number.isFinite(done)) return done;
+  const anchor = windowStartFromBody(details.m3u8);
+  if (anchor == null) return null;
+  for (const frag of details.fragments ?? []) {
+    if (typeof frag.setStart !== 'function') return null;
+    frag.setStart((Number(frag.start) || 0) + anchor);
+  }
+  details.vodripWindowStartSec = anchor;
+  return anchor;
+}
+
+/**
+ * Slide a long-VOD window: move the server window to *targetSec*, load the new
+ * window as a FRESH source, put its fragments on the recording's own timeline,
+ * and land the element exactly.
+ *
+ * Why a fresh source and not a patched level (measured 2026-11-08, headless
+ * Chrome, 8.3 h Kick VOD): a media-sequence jump cannot be patched into a
+ * parsed level. hls.js keeps the level's own timeline, so the new window's
+ * fragments are placed at 0, 12.5, ... ON TOP of the buffered old ones — a
+ * fragment of window 402 buffered at 12.528 s while the element still held
+ * 0-25.6 s of the OLD window and nothing ever landed near the target. The arm
+ * that did land patched level URLs in place and then reported `duration=63.083,
+ * buffered=[0.03,12.53]` — the OLD window's media, i.e. silently wrong bytes.
+ * `hls.loadSource` re-creates the MediaSource and re-parses the playlist on a
+ * timeline that starts at 0; the server tag says which VOD second that 0 is.
+ *
+ * The translation is one shift: hls.js hands `frag.start` to the transmuxer as
+ * the append offset (`transmuxer-interface` `timeOffset = frag.start`), so
+ * moving every fragment forward by the tag's second moves the media AND the
+ * element clock onto VOD time — `video.duration` is raised to the recording's
+ * own length for the same reason (hls.js would otherwise report the WINDOW's
+ * 62 s edge and the element could not name the second it is showing).
+ *
+ * A window with no `#EXT-X-VODRIP-WINDOW-START` is REFUSED (throw): without the
+ * anchor the only "landing" available is another window's seconds.
+ */
+export async function slideLongVodWindowHls(
+  hls: Hls,
+  sessionId: string,
+  video: HTMLVideoElement,
+  targetSec: number,
+  vodDurationSec = 0,
+): Promise<LongVodWindowState | null> {
+  // Move the SERVER window first: the plate body the fresh source fetches has
+  // to be windowed around this position. Endpoint: POST
+  // /api/preview/session/{id}/seek (Twitch/Kick arm -> long_vod_window_seek).
+  // `sessionId` is empty only while the session is still being created; the URL
+  // suffix (`<rid>@<sec>`) carries the seek either way.
+  if (sessionId) {
+    await apiPost<{ ok?: boolean; windowed?: boolean; moved?: boolean }>(
+      `/api/preview/session/${sessionId}/seek`,
+      { position_sec: Math.max(0, targetSec) },
+    );
+  }
+  const level = hls.levels?.[0] as { url?: string[] } | undefined;
+  const levelUrl = Array.isArray(level?.url) ? level.url[0] : '';
+  const playlistUrl = longVodWindowPlaylistUrl(levelUrl || '', targetSec);
+  const target = Math.max(0, targetSec);
+  video.pause();
+  shieldPreviewBuffering(45_000);
+
+  // `loadSource` with a different URL detaches and re-attaches the media, so a
+  // NEW MediaSource is created and `MEDIA_ATTACHED` fires again. Capture that
+  // one: hls.js sets its duration to the window's edge and never lowers it, so
+  // raising it here is the only way the element can report the VOD's length.
+  // executor form — tsconfig lib predates ES2024 Promise.withResolvers
+  const mediaOpened = new Promise<MediaSource | null>((resolve) => {
+    const timer = window.setTimeout(() => {
+      hls.off(Hls.Events.MEDIA_ATTACHED, onAttached);
+      resolve(null);
+    }, 5_000);
+    const onAttached = (_event: string, data: { mediaSource?: MediaSource }) => {
+      window.clearTimeout(timer);
+      hls.off(Hls.Events.MEDIA_ATTACHED, onAttached);
+      resolve(data?.mediaSource ?? null);
+    };
+    hls.on(Hls.Events.MEDIA_ATTACHED, onAttached);
+  });
+  // The playlist of the new window. The listener has to exist BEFORE the load
+  // that produces it; the body (not a second GET) is the anchor's source.
+  const parsed = new Promise<{ details: LongVodLevelDetails; anchor: number }>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error('long-VOD window reload timed out'));
+    }, 20_000);
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      hls.off(Hls.Events.LEVEL_LOADED, onLoaded);
+    };
+    const onLoaded = (_event: string, data: { level?: number; details?: unknown }) => {
+      if ((data?.level ?? 0) !== 0) return;
+      const details = data?.details as LongVodLevelDetails | undefined;
+      if (!details) return;
+      const anchor = placeWindowOnVodTimeline(details);
+      if (anchor == null) {
+        // A body without the tag cannot be placed: refuse loudly instead of
+        // landing on whatever seconds this window happens to hold.
+        cleanup();
+        reject(new Error('long-VOD window served without #EXT-X-VODRIP-WINDOW-START'));
+        return;
+      }
+      // A level load already in flight from the OLD source can answer first;
+      // the window we asked for must CONTAIN the target.
+      const span = Number(details.totalduration) || 0;
+      if (span > 0 && (target < anchor - 1 || target > anchor + span + 1)) return;
+      cleanup();
+      resolve({ details, anchor });
+    };
+    hls.on(Hls.Events.LEVEL_LOADED, onLoaded);
+  });
+
+  hls.stopLoad();
+  hls.loadSource(playlistUrl);
+  const { details, anchor } = await parsed;
+  const spanSec = Number(details.totalduration) || 0;
+  if (!(spanSec > 0)) throw new Error('long-VOD window has no media');
+
+  const mediaSource = await mediaOpened;
+  const fullDuration = Number(vodDurationSec) || 0;
+  if (mediaSource && mediaSource.readyState === 'open' && fullDuration > spanSec) {
+    try {
+      mediaSource.duration = fullDuration;
+    } catch {
+      // The element keeps the window's own end; the landing below still works.
+    }
+  }
+
+  // Land: the fragment containing the target is the first of the new window.
+  // Waiting for ITS append (not for `seeked`) is what distinguishes "the new
+  // window is buffered" from "the old window's bytes are still here".
+  // executor form — tsconfig lib predates ES2024 Promise.withResolvers
+  const buffered = new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error('long-VOD window fragment did not buffer'));
+    }, 30_000);
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      hls.off(Hls.Events.FRAG_BUFFERED, onFrag);
+      hls.off(Hls.Events.ERROR, onErr);
+    };
+    const onErr = (_event: string, data: { fatal?: boolean }) => {
+      if (!data?.fatal) return;
+      cleanup();
+      reject(new Error('HLS error during the window slide'));
+    };
+    const onFrag = (
+      _event: string,
+      data: { frag?: { type?: string; start?: number; duration?: number } },
+    ) => {
+      const frag = data?.frag;
+      if (frag?.type !== 'main') return;
+      const start = Number(frag.start) || 0;
+      const end = start + (Number(frag.duration) || 0);
+      if (target >= start - 0.25 && target < end + 0.25) {
+        cleanup();
+        resolve();
+      }
+    };
+    hls.on(Hls.Events.FRAG_BUFFERED, onFrag);
+    hls.on(Hls.Events.ERROR, onErr);
+  });
+
+  hls.startLoad(target);
+  await buffered;
+  await applyVideoLocalSeek(video, target);
+
+  return {
+    startSec: anchor,
+    spanSec,
+    offsetSec: 0,
+    timelineStartSec: anchor,
+  };
+}
+
+/**
+ * Wire a long-VOD window session to the refs the player and the timeline use.
+ *
+ * Three things a window cannot do for itself:
+ *  - PLACE itself: hls.js parses every media playlist from 0, so `adopt` shifts
+ *    the fragments by the server's `#EXT-X-VODRIP-WINDOW-START` — after that the
+ *    element clock is the VOD clock and `longVodWindowState.offsetSec` is 0;
+ *  - tell the UI the exact VOD bounds of the window (`startSec`/`spanSec`), which
+ *    are the seek's membership test and the only alternative to the
+ *    `seq * segSec` guess;
+ *  - continue past its own ~60 s of media: the served playlist is ENDLIST, so the
+ *    element stops at the window edge instead of playing the next window.
+ *
+ * CALL SITE (App.tsx, once per hls instance, right after
+ * `previewHlsRef.current = hls;`):
+ *
+ *   bindLongVodWindow({
+ *     hls, video, sessionId: previewSessionIdRef.current ?? '',
+ *     trimStart: previewTrimStartRef, trimEnd: previewTrimEndRef,
+ *     trimTimeline: previewTrimTimelineRef,
+ *     muxStart: previewWindowHlsMuxStartRef, muxEnd: previewWindowHlsMuxEndRef,
+ *   });
+ *
+ * Returns a detach for the DOM listener (hls.destroy() owns its own).
+ */
+export function bindLongVodWindow(opts: {
+  hls: Hls;
+  video: HTMLVideoElement;
+  sessionId: string;
+  trimStart: { current: number };
+  trimEnd: { current: number };
+  trimTimeline: { current: boolean };
+  muxStart: { current: number };
+  muxEnd: { current: number };
+  /** VOD second of the window's first segment, and the window's media length. */
+  windowStart: { current: number };
+  windowSpan: { current: number };
+}): () => void {
+  const {
+    hls, video, sessionId, trimStart, trimEnd, trimTimeline, muxStart, muxEnd,
+    windowStart, windowSpan,
+  } = opts;
+  const winOf = () => {
+    const details = (hls.levels?.[0] as { details?: LongVodLevelDetails } | undefined)?.details;
+    return isLongVodWindowPlaylist(details, trimEnd.current - trimStart.current)
+      ? longVodWindowState(details)
+      : null;
+  };
+  const adopt = () => {
+    // Every windowed body the server serves carries its own VOD anchor; placing
+    // it here (once) is what makes `windowState` exact for the UI AND for the
+    // seek's membership test, instead of the `seq * segSec` guess.
+    placeWindowOnVodTimeline(
+      (hls.levels?.[0] as { details?: LongVodLevelDetails } | undefined)?.details,
+    );
+    const win = winOf();
+    if (!win) return;
+    trimTimeline.current = true;
+    muxStart.current = win.offsetSec;
+    muxEnd.current = win.offsetSec + win.spanSec;
+    // The absolute window bounds are the seek's membership test. A slide has
+    // already written exact ones (server tag); never replace those with the
+    // `seq * segSec` guess.
+    if (!(windowSpan.current > 0)) {
+      windowStart.current = win.startSec;
+      windowSpan.current = win.spanSec;
+    }
+  };
+  hls.on(Hls.Events.LEVEL_LOADED, adopt);
+  let sliding = false;
+  const slideTo = (next: number) => {
+    if (sliding || !sessionId) return;
+    // The VOD's own end is the trim end: do not slide past it.
+    if (next >= trimEnd.current - 1) return;
+    sliding = true;
+    void slideLongVodWindowHls(hls, sessionId, video, next, trimEnd.current)
+      .then((moved) => {
+        if (moved) {
+          muxStart.current = moved.offsetSec;
+          muxEnd.current = moved.offsetSec + moved.spanSec;
+          windowStart.current = moved.startSec;
+          windowSpan.current = moved.spanSec;
+        }
+        void video.play().catch(() => {});
+      })
+      .catch(() => {})
+      .finally(() => {
+        sliding = false;
+      });
+  };
+  // A window is 60 s of a playlist that is hours long: playback must CONTINUE
+  // into the next window instead of stopping at this one's last segment. `ended`
+  // alone does not do it any more — `slideLongVodWindowHls` puts the element on
+  // the recording's own timeline, so `video.duration` is the VOD's length and the
+  // element STARVES at the window edge instead of ending. One second of runway
+  // is enough: hls.js buffers the whole window ahead, so the last timeupdate
+  // before the edge always crosses this line.
+  const onTimeUpdate = () => {
+    if (video.paused) return;
+    const win = winOf();
+    if (!win) return;
+    const edge = win.startSec + win.spanSec;
+    if (video.currentTime < edge - 1) return;
+    slideTo(edge);
+  };
+  const onEnded = () => {
+    const win = winOf();
+    if (!win) return;
+    slideTo(win.startSec + win.spanSec);
+  };
+  video.addEventListener('timeupdate', onTimeUpdate);
+  video.addEventListener('ended', onEnded);
+  return () => {
+    hls.off(Hls.Events.LEVEL_LOADED, adopt);
+    video.removeEventListener('timeupdate', onTimeUpdate);
+    video.removeEventListener('ended', onEnded);
+  };
 }
 
 export type YoutubeWindowHlsSeekResult = {
@@ -893,7 +1811,7 @@ export async function reloadWindowHlsAtPosition(
   video: HTMLVideoElement,
   localTimeSec: number,
   playlistUrl?: string,
-): Promise<void> {
+): Promise<number> {
   shieldPreviewBuffering(60_000);
   const target = Math.max(0, localTimeSec);
   video.pause();
@@ -904,9 +1822,22 @@ export async function reloadWindowHlsAtPosition(
       reject(new Error('HLS window seek reload timed out'));
     }, 45_000);
     let positioned = false;
+    // The reload is a DIFFERENT playlist: fragments already in flight from the
+    // old level keep firing FRAG_BUFFERED while the new one parses, and their
+    // `start` values are in the old timeline. Only fragments of the playlist
+    // that just loaded may answer this seek (measured 2026-11-08: a stale
+    // fragment at 12.5 s resolved the long-VOD slide before the new window was
+    // even parsed, so the element seeked inside the old buffer).
+    let freshSN: number | null = null;
+    const onLevel = (_event: string, data: { level?: number }) => {
+      if (data.level !== 0) return;
+      const sn = Number(hls.levels?.[0]?.details?.startSN);
+      if (Number.isFinite(sn)) freshSN = sn;
+    };
     const cleanup = () => {
       window.clearTimeout(failTimer);
       hls.off(Hls.Events.FRAG_BUFFERED, onFrag);
+      hls.off(Hls.Events.LEVEL_UPDATED, onLevel);
       hls.off(Hls.Events.ERROR, onErr);
     };
     const onErr = () => {
@@ -919,25 +1850,27 @@ export async function reloadWindowHlsAtPosition(
       cleanup();
       try {
         await applyVideoLocalSeek(video, target);
-        resolve();
+        resolve(target);
       } catch (exc) {
         reject(exc);
       }
     };
-    const onFrag = (_event: string, data: { frag?: { type?: string; start?: number; duration?: number } }) => {
+    const onFrag = (_event: string, data: { frag?: { type?: string; start?: number; duration?: number; sn?: number | string } }) => {
       if (data.frag?.type !== 'main') return;
+      const fragSN = typeof data.frag.sn === 'number' ? data.frag.sn : null;
+      if (freshSN !== null && fragSN != null && fragSN < freshSN) return;
+      const fragStart = data.frag.start ?? 0;
       // Wait for the fragment that actually contains the target time. hls.js may
       // buffer a lead-in fragment first; seeking before the target fragment is
       // buffered causes a stall or lands on the wrong frame.
-      const fragStart = data.frag.start ?? 0;
       const fragEnd = fragStart + (data.frag.duration ?? 0);
       if (target >= fragStart - 0.1 && target < fragEnd + 0.1) {
         void finish();
       }
     };
     hls.on(Hls.Events.FRAG_BUFFERED, onFrag);
+    hls.on(Hls.Events.LEVEL_UPDATED, onLevel);
     hls.on(Hls.Events.ERROR, onErr);
-
     // Patch parsed level URLs in-place — avoids hls.loadSource() which would
     // re-fire MANIFEST_PARSED and reset the video timeline to 0.
     let levelPatched = false;
@@ -2267,6 +3200,14 @@ void (() => {
   );
   console.assert(PREVIEW_SEEK_DEBOUNCE_MS === 100, 'seek debounce ms');
   console.assert(
+    previewSeekNeedsServerWindow({ length: 1, start: () => 0, end: () => 4398.8 }, 120) === false,
+    'a full-file progressive seeks its own byte range natively',
+  );
+  console.assert(
+    previewSeekNeedsServerWindow({ length: 1, start: () => 0, end: () => 60 }, 600) === true,
+    'a windowed encode needs the server for a far seek',
+  );
+  console.assert(
     shouldWaitForPreviewMux({ playlist_ready: true, trim_timeline: true }, 'hls') === true,
     'window-HLS waits for seg0 even when playlist_ready',
   );
@@ -2344,6 +3285,94 @@ void (() => {
     console.assert(activePanelRowIndex(offs, NaN) === -1, 'panel row index NaN time');
   }
   console.assert(windowHlsVideoTimeSec(868, 823.5) === 44.5, 'vod→chunk-local time');
+  {
+    // 9 h Kick VOD: 2 422 entries upstream, 5 served from index 289 (12.5 s).
+    const win = longVodWindowState({
+      startSN: 289,
+      totalduration: 62.5,
+      fragments: [{ duration: 12.5, start: 0 }, { duration: 12.5, start: 12.5 }],
+    });
+    console.assert(win !== null && win.startSec === 3612.5, 'window start from media sequence');
+    console.assert(win !== null && win.spanSec === 62.5, 'window span from totalduration');
+    console.assert(win !== null && win.offsetSec === 3612.5, 'local timeline offsets the window');
+    // A reloaded playlist is aligned by media sequence: the same window already
+    // occupies its absolute seconds on the element timeline (measured).
+    const shifted = longVodWindowState({
+      startSN: 289,
+      totalduration: 62.5,
+      fragments: [{ duration: 12.5, start: 3612.5 }],
+    });
+    console.assert(shifted !== null && shifted.offsetSec === 0, 'sequence-aligned timeline needs no offset');
+    // The server tag is the anchor — never invert MEDIA-SEQUENCE: Kick segments
+    // are not uniform, so `seq * 12.5` said 5025.000 while the tag (and the
+    // fragments' own PROGRAM-DATE-TIMEs) said 4999.534.
+    const taggedWin = longVodWindowState({
+      startSN: 402,
+      totalduration: 63.083,
+      fragments: [{ duration: 12.5, start: 4999.534 }],
+      vodripWindowStartSec: 4999.534,
+    });
+    console.assert(taggedWin !== null && taggedWin.startSec === 4999.534, 'server tag beats the sequence guess');
+    console.assert(taggedWin !== null && taggedWin.offsetSec === 0, 'a placed window needs no offset');
+    console.assert(
+      isLongVodWindowPlaylist(
+        { startSN: 0, totalduration: 62.5, fragments: [{ duration: 12.5 }] },
+        29_000,
+      ) === true,
+      'a 62 s playlist inside a 9 h span is a window',
+    );
+    console.assert(
+      isLongVodWindowPlaylist(
+        { startSN: 0, totalduration: 86, fragments: [{ duration: 10 }] },
+        86,
+      ) === false,
+      'a whole short VOD is not a window',
+    );
+    console.assert(
+      isLongVodWindowPlaylist(
+        { live: true, startSN: 0, totalduration: 62.5, fragments: [{ duration: 10 }] },
+        29_000,
+      ) === false,
+      'a growing archive is never windowed',
+    );
+    // The TAGGED arm places a window on the recording's timeline; a windowed
+    // body WITHOUT the tag must refuse instead of keeping the sequence guess
+    // (which is how the old untagged arm landed on another window's media).
+    // Control pair: same body, one with the tag in the body, one without.
+    {
+      const shiftOf = (body: string) => {
+        const starts: number[] = [];
+        const details = {
+          startSN: 402,
+          totalduration: 63.083,
+          m3u8: body,
+          fragments: [{
+            duration: 12.5,
+            start: 0,
+            setStart(v: number) { starts.push(v); },
+          }],
+        };
+        return { anchor: placeWindowOnVodTimeline(details), starts };
+      };
+      const tagged = shiftOf('#EXTM3U\n#EXT-X-VODRIP-WINDOW-START:4999.534\n');
+      console.assert(tagged.anchor === 4999.534, 'body tag anchors the window');
+      console.assert(tagged.starts[0] === 4999.534, 'body tag shifts fragment 0 onto the recording');
+      const untagged = shiftOf('#EXTM3U\n#EXT-X-TARGETDURATION:13\n');
+      console.assert(untagged.anchor === null, 'a windowed body without the tag cannot be placed');
+      console.assert(untagged.starts.length === 0, 'a refused window must not shift fragments');
+      // `slideLongVodWindowHls` is the only consumer: null ⇒ reject
+      // 'long-VOD window served without #EXT-X-VODRIP-WINDOW-START', which the
+      // call site turns into `long_vod_window_failed` + a visible error.
+    }
+    const u = longVodWindowPlaylistUrl(
+      '/api/preview/hls/abc123/resource?id=deadbeef&t=1',
+      3600,
+    );
+    console.assert(
+      u.startsWith('/api/preview/hls/abc123/resource?id=deadbeef%403600.000'),
+      'windowed playlist URL carries the position on the resource id',
+    );
+  }
   console.assert(isPositionInWindowHlsMux(5, 0, 8) === true, 'in-window seek');
   console.assert(isPositionInWindowHlsMux(20, 0, 8) === false, 'out-of-window seek');
   {
@@ -2390,5 +3419,93 @@ void (() => {
       console.assert(!map.has('k'), 'inflight cleanup after settlement');
       console.assert(calls === 1, 'factory ran exactly once');
     });
+  }
+  {
+    // Self-check: owner-order warm scope — newest 8 of EACH platform, and a
+    // stream published on three platforms warmed exactly once (YouTube wins).
+    const mk = (
+      platform: string,
+      id: string,
+      title: string,
+      duration: number,
+      created_at: string,
+    ): WarmPlanRow => ({
+      platform,
+      id,
+      title,
+      duration,
+      created_at,
+      url:
+        platform === 'YouTube'
+          ? `https://www.youtube.com/watch?v=${id}`
+          : platform === 'Twitch'
+            ? `https://www.twitch.tv/videos/${id}`
+            : `https://kick.com/chan/videos/${id}`,
+      content_kind: 'vod',
+    });
+    const rows: WarmPlanRow[] = [
+      // YouTube — 9 rows; y0/y1 also exist on the other platforms.
+      mk('YouTube', 'y0', 'Final Boss Marathon', 7200, '2026-11-07T20:00:00Z'),
+      mk('YouTube', 'y1', 'Monday Grind', 5400, '2026-11-06T18:00:00Z'),
+      mk('YouTube', 'y2', 'Day Two', 4000, '2026-11-05T18:00:00Z'),
+      mk('YouTube', 'y3', 'Day Three', 4000, '2026-11-04T18:00:00Z'),
+      mk('YouTube', 'y4', 'Day Four', 4000, '2026-11-03T18:00:00Z'),
+      mk('YouTube', 'y5', 'Day Five', 4000, '2026-11-02T18:00:00Z'),
+      mk('YouTube', 'y6', 'Day Six', 4000, '2026-11-01T18:00:00Z'),
+      mk('YouTube', 'y7', 'Day Seven', 4000, '2026-10-31T18:00:00Z'),
+      mk('YouTube', 'y8', 'Day Eight', 4000, '2026-10-30T18:00:00Z'), // 9th → dropped
+      // Twitch — t0 is the same stream as y0 (60 s duration skew, 90 s start skew).
+      mk('Twitch', 't0', 'final boss marathon!', 7260, '2026-11-07T20:01:30Z'),
+      mk('Twitch', 't1', 'Twitch Only 1', 3000, '2026-11-04T12:00:00Z'),
+      mk('Twitch', 't2', 'Twitch Only 2', 3000, '2026-11-03T12:00:00Z'),
+      mk('Twitch', 't3', 'Twitch Only 3', 3000, '2026-11-02T12:00:00Z'),
+      mk('Twitch', 't4', 'Twitch Only 4', 3000, '2026-11-01T12:00:00Z'),
+      mk('Twitch', 't5', 'Twitch Only 5', 3000, '2026-10-31T12:00:00Z'),
+      mk('Twitch', 't6', 'Twitch Only 6', 3000, '2026-10-30T12:00:00Z'),
+      mk('Twitch', 't7', 'Twitch Only 7', 3000, '2026-10-29T12:00:00Z'),
+      // Kick — k0 is the same stream as y1; k1 exists only on Kick.
+      mk('Kick', 'k0', 'Monday Grind', 5430, '2026-11-06T18:02:00Z'),
+      mk('Kick', 'k1', 'Kick Only', 3600, '2026-11-05T12:00:00Z'),
+    ];
+    const plan = planChannelWarmUrls({ vodVideos: rows });
+    const youtube = plan.perPlatform.find((p) => p.platform === 'youtube');
+    const twitch = plan.perPlatform.find((p) => p.platform === 'twitch');
+    const kick = plan.perPlatform.find((p) => p.platform === 'kick');
+    console.assert(youtube?.rows.length === 8, 'warm scope: newest 8 YouTube rows');
+    console.assert(twitch?.rows.length === 8, 'warm scope: newest 8 Twitch rows');
+    console.assert(kick?.rows.length === 2, 'warm scope: newest 8 Kick rows');
+    console.assert(
+      youtube?.rows[0]?.id === 'y0' && youtube?.rows[7]?.id === 'y7',
+      'warm scope: newest-first slice drops the 9th row, not the newest',
+    );
+    console.assert(plan.deduped === 2, 'warm scope: Kick+Twitch copies collapse onto YouTube');
+    console.assert(plan.unsupported === 0, 'warm scope: every row names a warmable platform');
+    console.assert(plan.urls.length === 16, 'warm scope: 8 YouTube + 7 Twitch + 1 Kick URL');
+    console.assert(
+      plan.urls.some((u) => u.includes('kick.com')),
+      'warm scope: Kick rides the batch endpoint; the platform gate is the backend',
+    );
+    console.assert(
+      plan.perPlatform[0]?.platform === 'youtube' &&
+        plan.perPlatform[1]?.platform === 'twitch',
+      'warm scope: dedupe preference is YouTube, then Twitch, then Kick',
+    );
+    // Duration far outside tolerance is a DIFFERENT stream even with the title.
+    const other = planChannelWarmUrls({
+      vodVideos: [
+        mk('YouTube', 'a0', 'Ranked', 7200, '2026-11-07T20:00:00Z'),
+        mk('Twitch', 'a1', 'Ranked', 3600, '2026-11-07T20:00:00Z'),
+      ],
+    });
+    console.assert(other.deduped === 0, 'warm scope: title alone never dedupes');
+    // Measured real pair: same 6.4 h stream, YouTube dated 19:21 (its end) and
+    // Kick 12:43 (its start), durations 3 s apart.
+    const endDated = planChannelWarmUrls({
+      vodVideos: [
+        mk('YouTube', 'e0', 'Shaco Shaco', 22932, '2026-10-09T19:21:45Z'),
+        mk('Kick', 'e1', 'shaco shaco', 22929, '2026-10-09T12:43:23Z'),
+      ],
+    });
+    console.assert(endDated.deduped === 1, 'warm scope: an END-dated archive still dedupes');
   }
 })();

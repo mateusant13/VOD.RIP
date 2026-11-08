@@ -2,6 +2,7 @@
 Preview routes — preview sessions for HLS/MP4 playback.
 """
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
 import logging
@@ -11,7 +12,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -59,6 +60,7 @@ from services.preview_service import (
     get_session,
     schedule_youtube_window_hls_mux,
     youtube_window_hls_seek_remux,
+    long_vod_window_seek,
     _is_playlist_url,
     _is_rangeable_cdn_media,
     _position_in_window_hls_mux,
@@ -572,9 +574,249 @@ def _warm_coalesce(urls: list[str]) -> tuple[list[str], int]:
     return kept, dropped
 
 
+# KICK WAVE SLOT — ONE Kick capture at a time.
+#
+# The hover refusal below is about COST, and what it protects is a mouse
+# crossing a grid, not the Kick platform: the owner's order covers every
+# platform, and the thing it describes is a channel OPEN — the person asked for
+# that channel's last 8 rows, on Kick too. So the distinction is INTENT
+# (`PreviewVodWarmRequest.wave`), and what survives it is a bound instead of a
+# refusal.
+#
+# The bound is measured, not wished:
+#   * one Kick capture, cold, off the governor's sleep path:
+#       resolve (one JSON GET to kick.com/api/v1/video/{id})  390-422 ms
+#       head   (lowest rendition, first 10 s on disk)        1 562 ms
+#       bytes  360 208 B head (+ the ~187 KB media playlist)
+#     measured 2026-11-08 with tmp/measure_kick_capture.py.
+#   * THROUGH this route the same capture read 22 812 ms, of which 21 781 ms was
+#     the resolve — and that is the governor, not Kick: this box has primed
+#     Kick's learned ceiling to its floor (`rate_budget: primed ceilings from
+#     history: {'kick': 4.0}`), so the AUTO pool is 0.70 x 4 = 2.8 rpm, i.e. one
+#     token every ~21 s, and `_governor_admit` sleeps up to MAX_AUTO_WAIT_S (30 s)
+#     instead of failing. So a wave of 8 Kick rows costs ~3 min of waiting,
+#     serially, with no extra throttle invented here.
+#   * kick_gate freezes ALL Kick egress for VODRIP_KICK_GATE_FREEZE_SEC (1800)
+#     after _GATE_TRIP_COUNT (3) CONSECUTIVE classified events. That is not a
+#     slow warm, it is the owner's whole Kick surface dead for 30 minutes, and
+#     this app's own log shows it firing live ("Kick requests frozen for 39s").
+#     Eight CONCURRENT resolves is precisely how three 429s in a row happen, so
+#     concurrency is the thing to bound even though the rate is already paced.
+#
+# So: one slot, held across the WHOLE capture (resolve AND head on disk), and a
+# queue depth named rather than unbounded.
+#
+# THE ORDER IS PART OF THE BOUND (2026-11-08). A plain lock gave the lane no
+# order at all: the channel just opened queued behind whatever the background
+# sweep had already admitted (`ch_mst3y6nj`: 8 Kick URLs accepted, `skipped: []`,
+# and 0 new heads in 480 s while the same channel's Twitch half finished in
+# seconds). So the lane is now ONE ordered deque drained by ONE worker, and a
+# channel OPEN (`wave=True`) is inserted at the FRONT: the rows the person is
+# looking at run before the sweep's. A full lane does not refuse the open — it
+# evicts the queued rows furthest from running, and those come back to the route
+# named in `skipped` (the client re-offers them, it never writes them off as
+# warmed).
+_KICK_WAVE_SLOT = threading.Lock()
+_KICK_WAVE_MAX_PENDING = 8  # one channel, 8 rows: the wave's own size
+_KICK_WAVE_HEAD_WAIT_SEC = 90.0
+# A frozen gate is Kick answering "not now" (`services.kick_gate`), not the
+# row's fault. Measured 2026-11-08 12:29:45: the sweep's own 403s had frozen
+# Kick, every wave row admitted after that died on arrival in the same
+# millisecond, and the batch still answered `{"kick": 4}`. The wave now waits
+# the cooldown out, bounded.
+_KICK_WAVE_GATE_WAIT_SEC = 120.0
+_kick_wave_pending = 0
+_kick_wave_pending_lock = threading.Lock()
+_kick_wave_queue: "deque[Tuple[str, int]]" = deque()
+_kick_wave_worker: Optional[threading.Thread] = None
+
+
+def _wait_kick_gate(deadline: float) -> bool:
+    """True when Kick egress is allowed again; False when `deadline` passed first.
+
+    A freeze that outlasts what this row is worth fails immediately instead of
+    sleeping the whole budget: `kick_gate`'s 30 min form would otherwise wedge
+    the lane for one wait per queued row (8 x 2 min) while warming nothing.
+    """
+    from services import kick_gate
+
+    if not kick_gate.kick_gate_active():
+        return True
+    if kick_gate.gate_remaining_sec() > max(0.0, deadline - time.monotonic()):
+        return False
+    while kick_gate.kick_gate_active():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+    return True
+
+
+def _kick_capture(url: str, height: int) -> None:
+    """Resolve + head for ONE Kick VOD. Runs on the slot. Never raises."""
+    from services.user_activity import mark_user_activity
+
+    # The stamp is what makes the background sweep stand down for the wave
+    # (`warm_refresher._nap` / `wait_until_idle`). This lane is wave-only: a
+    # hover is refused before it can reach here (see `preview_warm_vod`).
+    mark_user_activity()
+    started = time.monotonic()
+    gate_deadline = started + _KICK_WAVE_GATE_WAIT_SEC
+    try:
+        from services.kick_api_service import KickGateError, resolve_kick_stream_api
+        from services.preview.vod_head import kickoff_vod_head_warm, vod_head_status
+
+        info = None
+        for attempt in (1, 2):
+            if not _wait_kick_gate(gate_deadline):
+                from services import kick_gate
+
+                logger.info(
+                    "kick wave warm: Kick gate still frozen (%.0fs left), dropped %s",
+                    kick_gate.gate_remaining_sec(),
+                    url[:80],
+                )
+                return
+            try:
+                # ON-DEMAND, not background: this row exists because someone
+                # opened the channel, so it draws `rate_budget`'s USER
+                # reservation (never made to wait) instead of the AUTO pool the
+                # sweep is spending. Same origin the click path uses
+                # (`services/preview/session.py`).
+                info = resolve_kick_stream_api(url, origin="user")
+                break
+            except KickGateError:
+                # The gate tripped between the check and the request: one retry
+                # on the same deadline, so a cooldown does not eat the row.
+                if attempt == 2:
+                    raise
+        if not info.m3u8_url:
+            logger.info("kick wave warm: no HLS source for %s", url[:80])
+            return
+        resolve_ms = int((time.monotonic() - started) * 1000)
+        headers = {"referer": info.url or url, "origin": "https://kick.com"}
+        kickoff_vod_head_warm(
+            url,
+            height,
+            "Kick",
+            resolved=(info.m3u8_url, headers, "Kick", [], "hls"),
+        )
+        # Hold the slot until the head is ON DISK — the fetch is the part the
+        # next row must not overlap with. `vod_head_status` is the disk-only
+        # instrument (a stat and a small JSON read, no network), so waiting on
+        # it spends nothing but the slot this thread already holds.
+        deadline = started + _KICK_WAVE_HEAD_WAIT_SEC
+        while time.monotonic() < deadline:
+            st = vod_head_status(url, "Kick")
+            if st.get("ready") or st.get("reason") == "budget":
+                logger.info(
+                    "kick wave warm: head done %s bytes=%d total_ms=%d resolve_ms=%d",
+                    url[:80],
+                    int(st.get("bytes") or 0),
+                    int((time.monotonic() - started) * 1000),
+                    resolve_ms,
+                )
+                return
+            time.sleep(0.25)
+        logger.info(
+            "kick wave warm: head still pending after %.0fs for %s",
+            _KICK_WAVE_HEAD_WAIT_SEC,
+            url[:80],
+        )
+    except Exception as exc:  # noqa: BLE001 - a warm must never raise
+        logger.info("kick wave warm: failed %s (%s)", url[:80], exc)
+
+
+def _kick_wave_drain() -> None:
+    """Drain the lane in order, one capture at a time. Exits when it is empty."""
+    global _kick_wave_pending, _kick_wave_worker
+    while True:
+        with _kick_wave_pending_lock:
+            if not _kick_wave_queue:
+                _kick_wave_worker = None
+                return
+            url, height = _kick_wave_queue.popleft()
+        try:
+            with _KICK_WAVE_SLOT:
+                _kick_capture(url, height)
+        except Exception:  # noqa: BLE001 - one bad row must not kill the lane
+            logger.debug("kick wave warm: drain swallowed", exc_info=True)
+        finally:
+            with _kick_wave_pending_lock:
+                _kick_wave_pending -= 1
+
+
+def _kick_wave_admit(urls: List[str], height: int, *, wave: bool) -> List[str]:
+    """Queue Kick captures on the single lane; return the URLs it refused.
+
+    `wave=True` is a channel OPEN: the block goes to the FRONT of the lane and
+    preempts (evicts) the queued rows furthest from running when the lane is
+    full, because a bound the background sweep can hold forever is the starvation
+    this lane exists to stop. Every eviction is returned, so the caller names it
+    in `skipped` instead of counting it as warmed.
+
+    A gate freeze longer than this lane is willing to wait (`kick_gate`'s 30 min
+    form, which is what three consecutive 403s buy) refuses on arrival: queueing
+    through it would wedge the lane for one capture-timeout per row and still
+    warm nothing, and the client's `skipped` is the honest, retryable answer.
+    """
+    global _kick_wave_pending, _kick_wave_worker
+
+    wanted = [(u, height) for u in urls if u]
+    if not wanted:
+        return []
+    from services import kick_gate
+
+    if kick_gate.kick_gate_active() and kick_gate.gate_remaining_sec() > _KICK_WAVE_GATE_WAIT_SEC:
+        logger.info(
+            "kick wave lane: Kick gate frozen %.0fs — %d URL(s) refused, not queued",
+            kick_gate.gate_remaining_sec(),
+            len(wanted),
+        )
+        return [u for u, _ in wanted]
+    refused: List[str] = []
+    worker: Optional[threading.Thread] = None
+    with _kick_wave_pending_lock:
+        if wave:
+            # `append` is background work, `appendleft` is a wave: the right end
+            # is therefore the row furthest from running, which is the one to
+            # give up.
+            while (
+                _kick_wave_pending + len(wanted) > _KICK_WAVE_MAX_PENDING
+                and _kick_wave_queue
+            ):
+                refused.append(_kick_wave_queue.pop()[0])
+                _kick_wave_pending -= 1
+        room = _KICK_WAVE_MAX_PENDING - _kick_wave_pending
+        take = wanted[: max(0, room)]
+        refused.extend(u for u, _ in wanted[len(take):])
+        if take:
+            _kick_wave_pending += len(take)
+            if wave:
+                _kick_wave_queue.extendleft(reversed(take))
+            else:
+                _kick_wave_queue.extend(take)
+            if _kick_wave_worker is None:
+                # Created here, STARTED outside the lock: the drain's first act
+                # is to take this same lock, so starting it under the lock
+                # deadlocks against any runtime that runs a target inline (the
+                # tests' inline thread does exactly that).
+                worker = threading.Thread(
+                    target=_kick_wave_drain, name="kick-wave-warm", daemon=True
+                )
+                _kick_wave_worker = worker
+    if worker is not None:
+        worker.start()
+    return refused
+
+
+def _kick_wave_warm(url: str, height: int, *, wave: bool = False) -> bool:
+    """Queue one Kick capture. False when the lane is full."""
+    return not _kick_wave_admit([url], height, wave=wave)
+
+
 @router.post("/api/preview/warm/vod")
 async def preview_warm_vod(req: PreviewVodWarmRequest):
-    """Fire-and-forget hover warm for a Twitch (or Kick) VOD.
+    """Fire-and-forget warm for a Twitch (or Kick) VOD.
 
     Why this exists: hover on a YouTube row warms InnerTube in both the grid and
     the row's Preview button, and a live tile warms its own session — but a
@@ -583,12 +825,20 @@ async def preview_warm_vod(req: PreviewVodWarmRequest):
     (runs/TC-20261027-preview-3s.md §48.2: POST session 409-1 069 ms before any
     bytes of media).
 
-    Scope, deliberately: only the *resolve* is warmed (`_VOD_PLAYBACK_CACHE`,
-    120 s TTL). No session is created and no segment is fetched — those own the
-    box the moment a preview opens, and a hover is not a click.
+    Scope, deliberately: the *resolve* is warmed (`_VOD_PLAYBACK_CACHE`, 120 s
+    TTL) and, once it lands, the OPEN-RUNG head (~360 KB: the init plus the
+    first ~10 s segment, the bytes the player asks for first) is kicked off in
+    the background. No session is created here — that owns the box the moment a
+    preview opens, and a hover is not a click. The head is one-shot: a second
+    hover finds it on disk and returns without a fetch.
 
     Coalesced through the same window as the YouTube batch warm so a mouse swept
     across a grid cannot become a GQL storm.
+
+    Kick is priced by INTENT (`wave`), not by platform: a hover is refused
+    (`kick_uses_capture_path`) because a mouse crossing a grid must not spend a
+    Kick capture, and a channel-open wave (`wave=True`) is admitted through the
+    single slot above. See `_KICK_WAVE_SLOT` for what one capture measures.
     """
     url = (req.url or "").strip()
     if not url:
@@ -603,10 +853,26 @@ async def preview_warm_vod(req: PreviewVodWarmRequest):
             platform = ""
     if platform not in ("twitch", "kick"):
         return {"warmed": False, "reason": f"unsupported_platform:{platform or '?'}"}
+
+    height = getattr(req, "prefer_height", 0) or 720
+
     if platform == "kick":
-        # Kick previews resolve through the capture path, which is not a cheap
-        # GQL call and has its own gate; hovering must not trigger it.
-        return {"warmed": False, "reason": "kick_uses_capture_path"}
+        # A HOVER is still refused: the point of the refusal is that a mouse
+        # crossing a grid must not spend a Kick capture (see _KICK_WAVE_SLOT
+        # for the measured price of one). A channel-OPEN wave is exactly the
+        # person asking for these rows, so it is admitted — one at a time.
+        if not getattr(req, "wave", False):
+            return {"warmed": False, "reason": "kick_uses_capture_path"}
+        kept, _dropped = _warm_coalesce([url])
+        if not kept:
+            return {"warmed": True, "coalesced": True, "platform": "kick", "wave": True}
+        if not _kick_wave_warm(url, height, wave=True):
+            return {
+                "warmed": False,
+                "reason": "kick_wave_queue_full",
+                "max_pending": _KICK_WAVE_MAX_PENDING,
+            }
+        return {"warmed": True, "queued": True, "platform": "kick", "wave": True}
 
     kept, _dropped = _warm_coalesce([url])
     if not kept:
@@ -616,10 +882,25 @@ async def preview_warm_vod(req: PreviewVodWarmRequest):
         try:
             from services.twitch_gql_service import get_vod_playback_sync
 
-            get_vod_playback_sync(url, origin="auto")
+            resolved = get_vod_playback_sync(url, origin="auto")
             logger.info("vod hover warm: resolved %s", url[:80])
         except Exception as exc:  # noqa: BLE001 - a warm must never raise
             logger.info("vod hover warm: failed %s (%s)", url[:80], exc)
+            return
+        # The resolve is now cached, so the head warm pays only the media bytes.
+        # It hands that result over (`resolved=`) instead of resolving AGAIN: a
+        # hover must cost exactly one GQL call, and a second one here would make
+        # the click's cached path pay for the warm's laziness.
+        try:
+            from services.preview.vod_head import kickoff_vod_head_warm
+
+            master, headers, variants = resolved
+            kickoff_vod_head_warm(
+                url, height, "Twitch",
+                resolved=(master, headers, "Twitch", variants, "hls"),
+            )
+        except Exception:  # noqa: BLE001 - a cache warm must never fail a pass
+            logger.debug("vod head warm kickoff failed for %s", url[:80], exc_info=True)
 
     threading.Thread(target=_resolve, name="vod-hover-warm", daemon=True).start()
     return {"warmed": True, "queued": True}
@@ -636,10 +917,17 @@ async def preview_warm_vod(req: PreviewVodWarmRequest):
 #
 # Twitch VOD playback URLs are immutable for the life of the VOD, so resolving
 # them when the grid loads is pure gain: the click lands on the 120 s cache hit
-# instead of on the network. Bounded on purpose (4 URLs, 2 at a time) — this is
-# a warm, not a wave: it must never become the extract storm the YouTube batch
-# above was capped to avoid.
-_TWITCH_BATCH_WARM_MAX = 4
+# instead of on the network.
+#
+# INTAKE IS NOT THE BOUND — the task set is. A channel-open wave posts one
+# platform tail per request (`WARM_BATCH_SIZE` = 8 on the client), and this
+# route used to keep 4 of every 8 VOD URLs and name the other 4 in `skipped`
+# (measured 2026-11-08: `{"warmed":4,...,"skipped":[<4 kick urls>]}` for a
+# 4-twitch + 4-kick batch), so half of every wave was refused on arrival and
+# never re-offered. What actually bounds this work is `_TWITCH_WARM_MAX_TASKS`
+# (32 live tasks), `_TWITCH_WARM_POOL` (2 resolves), the per-batch semaphore
+# (2) and, for Kick, the single `_KICK_WAVE_SLOT` capture. Those stay. So the
+# intake slice below is `_TWITCH_WARM_MAX_TASKS`, not a second smaller number.
 
 # A task held only by the loop's weak set can be collected mid-flight, and the
 # warm would then vanish without a trace. Keep a strong reference until done.
@@ -662,9 +950,24 @@ def _is_twitch_vod_url(url: str) -> bool:
     return "twitch.tv/" in low and "/videos/" in low
 
 
+def _is_kick_vod_url(url: str) -> bool:
+    from services.preview.vod_head import vod_identity
+
+    ident = vod_identity(url, "Kick")
+    return ident is not None and ident[0] == "Kick"
+
+
 @router.post("/api/preview/warm/batch")
 async def preview_warm_batch(req: PreviewBatchWarmRequest):
-    """Fire-and-forget: warm every URL in the batch (YouTube extracts, Twitch VOD playback)."""
+    """Fire-and-forget: warm every URL in the batch.
+
+    YouTube → InnerTube/yt-dlp extract warm. Twitch/Kick VOD → playback resolve
+    PLUS the head cache (first seconds at the lowest rendition), so the click
+    joins a warmed resolve and a warmed prefix. Anything that is not a VOD this
+    route can warm is returned in `skipped` — never dropped silently — and so is
+    a Kick row the single-slot queue refused. `twitch` / `kick` / `vod` count
+    what was actually queued, per platform and in total.
+    """
     urls = [u.strip() for u in (req.urls or []) if u.strip()]
     if not urls:
         return {"warmed": 0}
@@ -677,36 +980,96 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
     if not urls:
         return {"warmed": 0, "coalesced": _dropped}
     logger.info("Batch warm received %d URLs", len(urls))
-    twitch_urls = [u for u in urls if _is_twitch_vod_url(u)][:_TWITCH_BATCH_WARM_MAX]
-    urls = [u for u in urls if not _is_twitch_vod_url(u)]
-    if twitch_urls:
+    vod_urls = [
+        u for u in urls if _is_twitch_vod_url(u) or _is_kick_vod_url(u)
+    ][:_TWITCH_WARM_MAX_TASKS]
+    urls = [u for u in urls if u not in vod_urls]
+    # NEVER a silent drop: a URL this route cannot warm (a live page, a clip,
+    # an unknown host) is named in the answer, because the client cannot tell a
+    # skip from a success otherwise.
+    skipped = [u for u in urls if detect_platform(u) != "YouTube"]
+    urls = [u for u in urls if u not in skipped]
+    kick_queued = 0
+    if vod_urls:
         from services.twitch_gql_service import get_vod_playback_sync
+        from services.preview.vod_head import kickoff_vod_head_warm
 
-        twitch_sem = asyncio.Semaphore(2)
+        vod_sem = asyncio.Semaphore(2)
+        head_height = req.prefer_height or 720
 
-        async def _warm_twitch(url: str) -> None:
-            async with twitch_sem:
+        # KICK IS ADMITTED HERE, not inside the task, so the ANSWER can name a
+        # refusal. The lane is bounded (8 = one channel's wave) and ORDERED: a
+        # channel-open batch (`wave`) goes to its front, so the rows the person
+        # just asked for run before the sweep's queued ones. Whatever the lane
+        # turns away must not be counted in `warmed`, or the client reads
+        # "queued" for a row that will never be warmed. It lands in `skipped`,
+        # which the client already treats as "not warmed, retry later" — the
+        # same contract as a URL this route cannot warm at all.
+        kick_refused: list[str] = []
+        admitted: list[str] = []  # Twitch rows: the only ones the tasks touch
+        kick_urls: list[str] = []
+        for u in vod_urls:
+            if (detect_platform(u) or "") == "Kick":
+                kick_urls.append(u)
+                continue
+            admitted.append(u)
+        if kick_urls:
+            # ONE call = ONE block, so the wave's rows keep their plan order
+            # instead of being re-reversed by a per-URL front insert.
+            kick_refused = _kick_wave_admit(
+                kick_urls, head_height, wave=bool(getattr(req, "wave", False))
+            )
+            kick_queued = len(kick_urls) - len(kick_refused)
+        vod_urls = admitted
+        skipped.extend(kick_refused)
+        if kick_refused:
+            logger.info(
+                "Kick wave lane (%d) refused %d URL(s), named in skipped",
+                _KICK_WAVE_MAX_PENDING, len(kick_refused),
+            )
+
+        def _warm_vod(url: str) -> None:
+            """Resolve, then cache the first seconds at the LOWEST rendition.
+
+            Twitch only: the Kick rows were already handed to the single Kick
+            slot above (so `warmed` never claims one that was refused). Twitch
+            resolves through GQL/Usher and the head warm is handed that result,
+            so it never re-resolves.
+            """
+            master, headers, variants = get_vod_playback_sync(url, origin="batch-warm")
+            kickoff_vod_head_warm(
+                url,
+                head_height,
+                "Twitch",
+                resolved=(master, headers, "Twitch", variants, "hls"),
+            )
+
+        async def _warm_vod_task(url: str) -> None:
+            async with vod_sem:
                 try:
                     loop = asyncio.get_running_loop()
-                    await loop.run_in_executor(
-                        _TWITCH_WARM_POOL,
-                        lambda u=url: get_vod_playback_sync(u, origin="batch-warm"),
-                    )
-                except Exception:
-                    logger.info("twitch batch warm failed %s", url[:80])
+                    await loop.run_in_executor(_TWITCH_WARM_POOL, _warm_vod, url)
+                except Exception as exc:
+                    logger.info("vod batch warm failed %s (%s)", url[:80], exc)
 
         # NOT awaited: the resolve costs ~1.5 s and the caller is a background
         # batch, not a person. It lands in the playback cache the click reads.
-        for u in twitch_urls[:_TWITCH_WARM_MAX_TASKS]:
-            task = asyncio.create_task(_warm_twitch(u))
+        for u in vod_urls:
+            task = asyncio.create_task(_warm_vod_task(u))
             _TWITCH_WARM_TASKS.add(task)
             task.add_done_callback(_TWITCH_WARM_TASKS.discard)
         logger.info(
-            "Twitch VOD batch warm queued: %d URL(s), %d YouTube",
-            len(twitch_urls), len(urls),
+            "VOD batch warm queued (resolve + head): %d URL(s), %d YouTube, %d skipped",
+            len(vod_urls), len(urls), len(skipped),
         )
     if not urls:
-        return {"warmed": len(twitch_urls), "twitch": len(twitch_urls)}
+        return {
+            "warmed": len(vod_urls) + kick_queued,
+            "twitch": len(vod_urls),
+            "kick": kick_queued,
+            "vod": len(vod_urls) + kick_queued,
+            "skipped": skipped,
+        }
     from deps import INFO_EXECUTOR
     from services.preview_service import kickoff_youtube_batch_warm
 
@@ -737,7 +1100,76 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
     # Fire-and-forget: jobs are queued on WARM_EXECUTOR, resolves happen later.
     # Logging "warmed" here claimed success before any extract actually ran.
     logger.info("Batch warm queued: %d URLs (h=%d)", log_total, req.prefer_height or 360)
-    return {"warmed": log_total}
+    return {
+        "warmed": log_total,
+        "twitch": len(vod_urls),
+        "kick": kick_queued,
+        "vod": len(vod_urls) + kick_queued,
+        "skipped": skipped,
+    }
+
+
+@router.get("/api/preview/warm/status")
+async def preview_warm_status(url: str = ""):
+    """Is the head (and its playlist) for *url* on disk?
+    `{ready, bytes, seconds, platform, playlist_cached}`.
+
+    Disk-only by contract: a handful of `stat` calls and one small JSON read, no
+    network, no resolve. The gate (and the client) reads it before and after a
+    warm to know whether the first seconds will come from disk. `ready=false` is
+    the honest answer for anything not cached — including an unknown platform.
+
+    `playlist_cached` is the other half of the click for Twitch/Kick (their media
+    playlist is an upstream fetch). YouTube needs none: its master is synthetic
+    and its media playlist is the locally muxed window, so it reports false with
+    no upstream playlist fetch on the open path at all.
+    """
+    raw = (url or "").strip()
+    platform = (detect_platform(raw) or "") if raw else ""
+    if platform == "YouTube":
+        from services.preview.prog_head import prog_head_status
+
+        out = prog_head_status(raw)
+        out.setdefault("playlist_cached", False)
+        return out
+    if platform in ("Twitch", "Kick"):
+        from services.preview.vod_head import vod_head_status
+
+        return vod_head_status(raw, platform)
+    return {
+        "ready": False,
+        "bytes": 0,
+        "seconds": 0.0,
+        "platform": platform,
+        "playlist_cached": False,
+    }
+
+
+@router.get("/api/preview/warm/refresh")
+async def preview_warm_refresh_status():
+    """Continuous VOD-head refresher: loop state, last pass, current plan.
+
+    Disk + settings only, no network. The plan's `planned` count is the number
+    of rows the refresher keeps warm (newest 8 per platform per saved channel,
+    cross-platform duplicates collapsed), and `last_pass` is the measured
+    slice — `fresh_skipped` rows cost a stat, `network_calls` is what was
+    actually spent.
+    """
+    from services.preview import warm_refresher
+
+    return warm_refresher.status()
+
+
+@router.post("/api/preview/warm/refresh")
+async def preview_warm_refresh_now():
+    """Queue one refresher pass on its own thread (probe/operator entry point).
+
+    Never runs inline: one Kick capture may legitimately wait 21 s inside the
+    rate governor, which must not be the event loop's problem.
+    """
+    from services.preview import warm_refresher
+
+    return warm_refresher.run_now()
 
 
 @router.post("/api/preview/timing")
@@ -1407,7 +1839,8 @@ async def preview_session_seek(session_id: str, req: PreviewSeekRequest):
     session = get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Preview session not found or expired")
-    if not getattr(session, "dash_window_hls", False):
+    window_seek = getattr(session, "platform", "") in ("Twitch", "Kick")
+    if not getattr(session, "dash_window_hls", False) and not window_seek:
         return {"ok": True, "prewarmed": False, "remuxed": False}
     # A seek is the owner dragging the rail: background work yields.
     from services.user_activity import mark_user_activity
@@ -1420,9 +1853,23 @@ async def preview_session_seek(session_id: str, req: PreviewSeekRequest):
         import time as _time
         session.timing_last_seek_mono = _time.monotonic()
         session.timing_last_seek_pos = position
+        if window_seek:
+            # A Twitch/Kick VOD of thousands of segments is served as a moving
+            # window; the seek IS the window move, so the next playlist request
+            # (hls.js reloads it on seek) already covers the new position.
+            return long_vod_window_seek(session_id, position)
         return youtube_window_hls_seek_remux(session_id, position)
 
     remuxed = await loop.run_in_executor(PREVIEW_EXECUTOR, _kick)
+    if window_seek:
+        log_preview_timing(
+            platform=getattr(session, "platform", "Twitch"),
+            surface="server",
+            event="seek_requested",
+            session_id=session_id,
+            detail=f"pos={position:.1f}s window_moved={remuxed}",
+        )
+        return {"ok": True, "prewarmed": True, "remuxed": False, "windowed": True, "moved": remuxed}
     if remuxed:
         pass
     elif not _position_in_window_hls_mux(session, position) or not _window_hls_seg0_ready(session):

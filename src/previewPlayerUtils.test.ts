@@ -4,6 +4,8 @@ import {
   hlsLevelExistsForHeight,
   resolveHlsPreviewLevels,
   resolveProgressivePreviewLevels,
+  postWarmBatch,
+  previewSeekNeedsServerWindow,
   shouldWaitForPreviewMux,
   snapHeightToTier,
   waitForPreviewMuxReady,
@@ -345,5 +347,64 @@ describe('waitForPreviewSessionReady (instant-create resolve poll)', () => {
     const done = waitForPreviewSessionReady('s1', apiGet, 100);
     await vi.advanceTimersByTimeAsync(200);
     await expect(done).resolves.toEqual({ ok: false, error: 'preview resolve did not finish' });
+  });
+});
+
+describe('previewSeekNeedsServerWindow (progressive far seek)', () => {
+  const ranges = (spans: Array<[number, number]>) => ({
+    length: spans.length,
+    start: (i: number) => spans[i][0],
+    end: (i: number) => spans[i][1],
+  });
+
+  it('a full-file progressive seeks its own byte range (no server window)', () => {
+    // Measured shape of a real YouTube progressive VOD: one resource, the whole
+    // timeline seekable, `PQAsERaqRs4` 4399 s.
+    expect(previewSeekNeedsServerWindow(ranges([[0, 4398.8]]), 120)).toBe(false);
+    expect(previewSeekNeedsServerWindow(ranges([[0, 4398.8]]), 240)).toBe(false);
+  });
+
+  it('a windowed encode needs the server once the target is past its span', () => {
+    expect(previewSeekNeedsServerWindow(ranges([[0, 60]]), 600)).toBe(true);
+  });
+
+  it('an element with nothing loaded yet asks the server (old behaviour)', () => {
+    expect(previewSeekNeedsServerWindow(ranges([]), 90)).toBe(true);
+  });
+
+  it('tolerates half a second past the span end', () => {
+    expect(previewSeekNeedsServerWindow(ranges([[0, 60]]), 60.2)).toBe(false);
+    expect(previewSeekNeedsServerWindow(ranges([[0, 60]]), 60.6)).toBe(true);
+  });
+
+  it('accepts a target inside any of several seekable spans', () => {
+    expect(previewSeekNeedsServerWindow(ranges([[0, 10], [100, 200]]), 150)).toBe(false);
+    expect(previewSeekNeedsServerWindow(ranges([[0, 10], [100, 200]]), 60)).toBe(true);
+  });
+});
+
+describe('postWarmBatch (the channel-open wave flag)', () => {
+  // `wave` is the ONLY thing telling the server "a person is looking at these
+  // rows". The backend prices Kick by it (`routers/preview.py
+  // _kick_wave_admit`) and now refuses an unknown key, so a client that stops
+  // sending it is a silent loss of priority - this pins the wire shape.
+  it('puts wave: true on a channel-open batch and false otherwise', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const realFetch = global.fetch;
+    global.fetch = (async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body ?? '{}')));
+      return { ok: true, json: async () => ({ sent: 1, skipped: [] }) } as unknown as Response;
+    }) as typeof fetch;
+    try {
+      await postWarmBatch(['https://kick.com/titiltei/videos/aaaaaaaa-1111-2222-3333-444444444444'], { wave: true });
+      await postWarmBatch(['https://kick.com/titiltei/videos/bbbbbbbb-1111-2222-3333-444444444444']);
+    } finally {
+      global.fetch = realFetch;
+    }
+    expect(bodies[0].wave).toBe(true);
+    expect(bodies[1].wave).toBe(false);
+    expect(bodies[0].urls).toEqual([
+      'https://kick.com/titiltei/videos/aaaaaaaa-1111-2222-3333-444444444444',
+    ]);
   });
 });

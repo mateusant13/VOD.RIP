@@ -36,6 +36,7 @@ import {
   resolvePreviewPlayback,
   previewSessionRefreshHandoff,
   previewSeekOptimisticUi,
+  previewSeekNeedsServerWindow,
   resolveProgressivePreviewLevels,
   resolveProgressivePreviewLevelsAsync,
   seekYoutubeWindowHls,
@@ -1105,6 +1106,10 @@ function ChannelExplorePopupInner({
       && !cachedProgressiveRef.current
       && sid
       && t > 60
+      // Same rule as App.tsx: the element seeks its own resource natively;
+      // only a windowed encode (`seekable` ending before the target) needs the
+      // server to hand back another window.
+      && previewSeekNeedsServerWindow(video.seekable, t)
     ) {
       // Show a teaser frame at the target immediately while /refresh resolves
       // the full-window progressive URL in the background.
@@ -1713,7 +1718,21 @@ function ChannelExplorePopupInner({
                 break;
               }
               networkReloads += 1;
-              const delay = Math.min(250 * networkReloads, 2_000);
+              // A 404 ON OUR OWN MASTER IS "NOT REGISTERED YET", NOT A NETWORK
+              // PROBLEM. Measured 2026-11-08 in `tmp/devall.log` on this box:
+              // every preview's first master fetch answered 404 four times
+              // (`0bf5c2e1…` at access-log lines 164591/95/98/602) and only the
+              // FIFTH returned 200 - the POST /api/preview/session that minted
+              // that id had already answered 200. The exponential backoff below
+              // spent 250+500+750+1000 ms waiting for a session the backend was
+              // about to publish, which is the bulk of the 2 121 ms measured
+              // `open→playable`. Poll the same URL tightly instead: the record
+              // appears in tens of milliseconds.
+              const notRegisteredYet = code === 404 && sessionIdRef.current
+                && networkReloads <= 30; // 1.2 s of tight polls, then back off
+              const delay = notRegisteredYet
+                ? 40
+                : Math.min(250 * networkReloads, 2_000);
               window.setTimeout(() => {
                 // The instance may have been replaced (a new source, a close).
                 if (hlsRef.current !== hlsPlayer.hls) return;

@@ -96,6 +96,72 @@ def test_kick_is_refused_because_its_preview_is_a_capture(monkeypatch):
     assert calls == []
 
 
+def test_a_kick_WAVE_is_admitted_through_one_slot(monkeypatch):
+    """The owner's order has no Kick exception: a channel OPEN may spend a Kick
+    capture, a hover may not. `wave=True` is that distinction, and it must reach
+    the single-slot scheduler instead of the refusal."""
+    calls = _stub_resolver(monkeypatch)
+    queued: list[tuple[str, int]] = []
+
+    def _fake_wave(url: str, height: int, **_kwargs) -> bool:
+        queued.append((url, height))
+        return True
+
+    monkeypatch.setattr(P, "_kick_wave_warm", _fake_wave)
+
+    class _WaveReq(_Req):
+        wave = True
+
+    url = "https://kick.com/titiltei/videos/e49628fa-c77b-4070-b7f8-17845878c7e7"
+    out = _run(P.preview_warm_vod(_WaveReq(url, platform="kick")))
+    assert out == {"warmed": True, "queued": True, "platform": "kick", "wave": True}, out
+    assert queued == [(url, 720)], queued
+    assert calls == [], "a Kick wave must not go through the Twitch GQL resolver"
+
+
+def test_a_full_kick_wave_queue_says_so_instead_of_pretending(monkeypatch):
+    monkeypatch.setattr(P, "_kick_wave_warm", lambda url, height, **_kwargs: False)
+
+    class _WaveReq(_Req):
+        wave = True
+
+    out = _run(P.preview_warm_vod(_WaveReq("https://kick.com/x/videos/abc", platform="kick")))
+    assert out["warmed"] is False
+    assert out["reason"] == "kick_wave_queue_full"
+    assert out["max_pending"] == P._KICK_WAVE_MAX_PENDING
+
+
+def test_the_slot_runs_one_capture_at_a_time(monkeypatch):
+    """The lock is the whole point of the distinction: two queued captures must
+    never be inside `_kick_capture` together."""
+    import threading
+    import time as _t
+
+    depth = {"now": 0, "peak": 0}
+    guard = threading.Lock()
+
+    def _fake_capture(url: str, height: int) -> None:
+        with guard:
+            depth["now"] += 1
+            depth["peak"] = max(depth["peak"], depth["now"])
+        _t.sleep(0.05)
+        with guard:
+            depth["now"] -= 1
+
+    monkeypatch.setattr(P, "_kick_capture", _fake_capture)
+    monkeypatch.setattr(P, "_kick_wave_pending", 0)
+    # _kick_wave_warm spawns its own threads; queue four and wait for the drain.
+    admitted = [P._kick_wave_warm(f"https://kick.com/c/videos/{i}", 720) for i in range(4)]
+    assert all(admitted), admitted
+    deadline = _t.monotonic() + 10
+    while _t.monotonic() < deadline:
+        with P._kick_wave_pending_lock:
+            if P._kick_wave_pending == 0 and depth["peak"] > 0:
+                break
+        _t.sleep(0.02)
+    assert depth["peak"] == 1, depth
+
+
 def test_youtube_is_not_this_endpoint(monkeypatch):
     calls = _stub_resolver(monkeypatch)
     out = _run(P.preview_warm_vod(_Req("https://www.youtube.com/watch?v=abcdefghijk", platform="youtube")))
@@ -125,3 +191,82 @@ def test_the_warm_creates_no_session(monkeypatch):
         monkeypatch.setattr(P, "create_session", lambda *a, **k: opened.append(a), raising=False)
     _run(P.preview_warm_vod(_Req("https://www.twitch.tv/videos/555")))
     assert opened == []
+
+
+# --- the tier budget under a FULL tier ---------------------------------------
+# Measured 2026-11-08 on this box: a tier whose every head was younger than the
+# 180 s grace window (one fleet pass in flight) made `_budget_allows` answer
+# False with 277.1 MB of perfectly evictable heads on disk, so the fresh head was
+# refused with `reason="budget"` instead of displacing an older one. The gate is
+# now two passes: grace window first, then a 30 s hard floor (a cached head is
+# read once off local disk in well under 2 s). These pin both halves.
+import os  # noqa: E402
+import time  # noqa: E402
+
+from services.preview import prog_head as PH  # noqa: E402
+
+
+def _fake_head(directory, key: str, size: int, mtime: float):
+    bin_path = directory / f"{key}.bin"
+    bin_path.write_bytes(b"\0" * size)
+    (directory / f"{key}.json").write_text("{}", encoding="utf-8")
+    os.utime(bin_path, (mtime, mtime))
+    return bin_path
+
+
+def test_full_tier_evicts_the_lru_head_instead_of_refusing(tmp_path):
+    d = tmp_path / "prog_head"
+    d.mkdir()
+    now = time.time()
+    oldest = _fake_head(d, "vidA_360", 4_000_000, now - 4000)
+    kept = _fake_head(d, "vidB_360", 4_000_000, now - 10)
+    cap = PH._dir_usage(d)  # at the cap exactly: a new head needs an eviction
+    assert PH._budget_allows(d, cap, "prog head", 2_000_000) is True
+    assert not oldest.exists(), "the oldest head is the one that dies"
+    assert kept.exists(), "a head inside the grace window is not a candidate"
+    assert PH._dir_usage(d) <= cap
+
+
+def test_a_whole_young_tier_still_makes_room(tmp_path):
+    """The regression: every head younger than the grace window used to lock the
+    tier — nothing was a candidate, so the newest heads could never land."""
+    d = tmp_path / "prog_head"
+    d.mkdir()
+    now = time.time()
+    _fake_head(d, "vidA_360", 4_000_000, now - 60)
+    _fake_head(d, "vidB_360", 4_000_000, now - 60)
+    cap = PH._dir_usage(d)
+    assert PH._budget_allows(d, cap, "prog head", 2_000_000) is True
+    assert PH._dir_usage(d) <= cap
+
+
+def test_heads_inside_the_read_floor_are_never_evicted(tmp_path):
+    d = tmp_path / "prog_head"
+    d.mkdir()
+    now = time.time()
+    a = _fake_head(d, "vidA_360", 4_000_000, now - 5)
+    b = _fake_head(d, "vidB_360", 4_000_000, now - 5)
+    cap = PH._dir_usage(d)
+    assert PH._budget_allows(d, cap, "prog head", 2_000_000) is False
+    assert a.exists() and b.exists(), "a head this new may still be a read in flight"
+
+
+def test_a_head_bigger_than_the_whole_tier_is_refused(tmp_path):
+    d = tmp_path / "prog_head"
+    d.mkdir()
+    _fake_head(d, "vidA_360", 1_000_000, time.time() - 4000)
+    cap = PH._dir_usage(d)
+    assert PH._budget_allows(d, cap, "prog head", cap + 1) is False
+
+
+def test_the_trim_uses_the_same_rule_as_the_gate(tmp_path):
+    """`_enforce_dir_budget` must not be a second, laxer eviction policy: a tier
+    over its limit with only young heads is trimmed like the gate would trim it."""
+    d = tmp_path / "prog_head"
+    d.mkdir()
+    now = time.time()
+    for i in range(4):
+        _fake_head(d, f"vid{i}_360", 1_000_000, now - 60)
+    limit = int(PH._dir_usage(d) * 0.5)
+    PH._enforce_dir_budget(d, limit, "prog head")
+    assert PH._dir_usage(d) <= limit

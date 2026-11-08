@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from typing import Any, Dict, Optional, List
 from pathlib import Path
 
@@ -322,20 +322,44 @@ class PreviewWarmRequest(BaseModel):
 
 
 class PreviewBatchWarmRequest(BaseModel):
+    # A typo'd key used to be silently ignored: `{"wav": true}` left the
+    # request at the background default and the person's channel queued behind
+    # the sweep again, with tsc and the whole test suite still green. Refusing
+    # the unknown key is what makes the mistake loud on the wire (422) instead
+    # of a quiet loss of priority.
+    model_config = ConfigDict(extra="forbid")
+
     urls: list[str]
     prefer_height: int = 360
+    # CHANNEL OPEN vs the background sweep. Both post the same URL shape; only
+    # this flag says a person is looking at these rows, and Kick's lane prices
+    # that difference (routers/preview.py `_kick_wave_admit`): a wave goes to
+    # the front, the sweep's rows wait behind it. Default False = background.
+    wave: bool = False
 
 
 class PreviewVodWarmRequest(BaseModel):
     """Hover warm for a non-YouTube VOD (Twitch/Kick).
 
-    Only the *resolve* is warmed: the playback URL a click needs before it can
-    ask for a single playlist. Session creation and segment prefetch are
-    deliberately not done here — those own the box the moment a preview opens.
+    Warms the playback *resolve* and, once it lands, the head (first seconds)
+    of the picked tier. Session creation and segment prefetch are deliberately
+    not done here — those own the box the moment a preview opens.
     """
 
     url: str
     platform: str = ""
+    # Guides the resolve/snapshot only. The cached head itself is warmed at the
+    # rung the player OPENS (the lowest one, `session._prewarm_open_rung_url`),
+    # not at this height — measured 2026-11-08: hls.js starts on the cheapest
+    # level, so a 720p prefix answered nothing at click time.
+    prefer_height: int = 720
+    # HOVER vs WAVE. Both ask for the same head; they differ in what the person
+    # did, and Kick is priced on that difference (routers/preview.py
+    # `_kick_wave_warm`). A hover (`False`, the default) is a mouse crossing a
+    # row: it must never spend a Kick capture. A wave (`True`) is a channel
+    # opened — the person asked for this channel's last 8 rows on every
+    # platform, so the capture is scheduled, one at a time.
+    wave: bool = False
 
 
 class PreviewSessionCreateRequest(BaseModel):

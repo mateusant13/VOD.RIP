@@ -93,12 +93,52 @@ def test_youtube_urls_never_reach_the_twitch_resolve(monkeypatch):
     assert resolved == []
 
 
-def test_the_twitch_warm_is_capped(monkeypatch):
+def test_the_twitch_warm_is_capped_at_the_task_set(monkeypatch):
+    """A wave's platform tail (8 URLs) is never halved on arrival.
+
+    The bound is the task set, and past it the URLs are NAMED in `skipped`
+    (measured 2026-11-08: the old 4-URL intake answered a 4-twitch + 4-kick
+    batch with `{"warmed":4,"skipped":[<the 4 kick urls>]}`, so half of every
+    channel-open wave was refused and never re-offered).
+    """
     mod = _fresh_module()
-    urls = [f"https://www.twitch.tv/videos/2913537{300 + i}" for i in range(9)]
+    urls = [f"https://www.twitch.tv/videos/2913537{300 + i}" for i in range(8)]
     body, resolved = _drive(mod, urls, monkeypatch)
-    assert len(resolved) == mod._TWITCH_BATCH_WARM_MAX
-    assert body["twitch"] == mod._TWITCH_BATCH_WARM_MAX
+    assert len(resolved) == 8
+    assert body["twitch"] == 8
+    assert body["skipped"] == []
+
+    overflow = [f"https://www.twitch.tv/videos/2914537{300 + i}" for i in range(mod._TWITCH_WARM_MAX_TASKS + 8)]
+    body, resolved = _drive(mod, overflow, monkeypatch)
+    assert len(resolved) == mod._TWITCH_WARM_MAX_TASKS
+    assert body["twitch"] == mod._TWITCH_WARM_MAX_TASKS
+    assert body["skipped"] == overflow[mod._TWITCH_WARM_MAX_TASKS:]
+
+
+def test_a_refused_kick_wave_row_is_named_and_not_counted_as_warmed(monkeypatch):
+    """The batch answer must never claim a Kick row it turned away.
+
+    The lane is bounded (one channel's 8 rows). With the intake now at
+    `_TWITCH_WARM_MAX_TASKS`, two channels opened inside ~3 min put 16 Kick rows
+    against an 8-deep lane — so the refusal is routine, and it has to reach
+    `skipped` (the client's "not warmed, retry later") instead of inflating
+    `warmed`.
+    """
+    mod = _fresh_module()
+    kick_full = "https://kick.com/titiltei/videos/e49628fa-c77b-4070-b7f8-17845878c7e7"
+    kick_ok = "https://kick.com/titiltei/videos/abad56e1-ef50-4ea7-ad1e-1337faaebf1b"
+    monkeypatch.setattr(
+        mod,
+        "_kick_wave_admit",
+        lambda urls, height, **kwargs: [u for u in urls if u != kick_ok],
+    )
+
+    req = mod.PreviewBatchWarmRequest(urls=[kick_ok, kick_full], prefer_height=360)
+    body = asyncio.run(mod.preview_warm_batch(req))
+
+    assert body["skipped"] == [kick_full], body
+    assert body["kick"] == 1, body
+    assert body["vod"] == 1 and body["warmed"] == 1, body
 
 
 def test_a_cached_playback_lets_the_create_wait_for_a_complete_body(monkeypatch):
@@ -149,3 +189,47 @@ def test_a_youtube_url_is_never_resized(monkeypatch):
         S._inline_wait_for(YOUTUBE, S._PREVIEW_PENDING_INLINE_WAIT_SEC)
         == S._PREVIEW_PENDING_INLINE_WAIT_SEC
     )
+
+
+KICK_VOD = "https://kick.com/titiltei/videos/e49628fa-c77b-4070-b7f8-17845878c7e7"
+
+
+def test_the_batch_hands_the_wave_flag_to_the_kick_lane(monkeypatch):
+    """`wave` is the ONLY thing separating a channel open from the sweep.
+
+    The lane's ordering is proved elsewhere; this pins the wire: the flag the
+    client set must reach `_kick_wave_admit` as `wave=True`, and its absence as
+    `wave=False`.
+    """
+    mod = _fresh_module()
+    seen: list[bool] = []
+    monkeypatch.setattr(
+        mod,
+        "_kick_wave_admit",
+        lambda urls, height, **kw: seen.append(kw.get("wave")) or [],
+    )
+
+    for flag, expected, url in (
+        (True, True, KICK_VOD),
+        (False, False, "https://kick.com/titiltei/videos/abad56e1-ef50-4ea7-ad1e-1337faaebf1b"),
+    ):
+        req = mod.PreviewBatchWarmRequest(urls=[url], wave=flag)
+        asyncio.run(mod.preview_warm_batch(req))
+        assert seen[-1] is expected, (flag, seen)
+
+
+def test_a_mistyped_wave_key_is_refused_instead_of_silently_background():
+    """`{"wav": true}` must be a 422, not a quiet loss of priority.
+
+    A renamed/typo'd key used to be dropped by pydantic: the request fell back
+    to `wave=False`, the opened channel queued behind the sweep, and `tsc` plus
+    the whole suite stayed green while the fix was dead on the wire.
+    """
+    import pytest
+    from pydantic import ValidationError
+
+    mod = _fresh_module()
+    with pytest.raises(ValidationError):
+        mod.PreviewBatchWarmRequest(urls=[KICK_VOD], wav=True)
+    # The correct key still parses.
+    assert mod.PreviewBatchWarmRequest(urls=[KICK_VOD], wave=True).wave is True
