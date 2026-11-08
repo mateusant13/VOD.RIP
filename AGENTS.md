@@ -307,6 +307,28 @@ function return the right thing?"), never for *latency or freshness* claims.
 If you must isolate a link, say so in the same breath as the number and label it
 backend-only.
 
+## A gate that cannot print a verdict is not a gate (measured 2026-11-08)
+
+Three times today a run reported a failure that did not exist, or hid one that did, and every time the cost
+landed on the owner. The rules below are each attached to the number that produced them.
+
+- **Never quote a failure count from a run that printed no summary.** The full backend suite died mid-run at
+  57-82% with **rc=1, no traceback and no summary**; I reported the count anyway. If the summary line is
+  absent, the run is an INFRASTRUCTURE result, not a test result — say "the instrument died", name how far it
+  got, and bisect with a slice instead of re-running 3 212 tests.
+- **`timeout_method = thread` kills the whole process.** `pytest-timeout` calls `os._exit(1)` on a per-test
+  timeout (read in `site-packages/pytest_timeout.py`), which is why a slow test takes the entire run with it.
+  Keep `timeout` in `pytest.ini` (180 s — it must exceed any child's own `hidden_spawn.run(timeout=120)`, or the
+  child never gets to say what it saw), and when capturing output to a file use `PYTHONUNBUFFERED=1`, or the
+  plugin's stack dump is lost with the process.
+- **A ceiling that makes the landing gate unusable is not a ceiling.** At IDLE priority with the owner at the
+  keyboard the same suite went from 863 s to over 52 min; that run was CANCELLED rather than reported. Gate runs
+  use `VODRIP_TEST_CAGE=below` (BELOW_NORMAL: yields to every interactive thread, still finishes), and every
+  hand-launched heavy command goes through `py -3 -m watcher run --cpu 20 --` — 20 %, not 40, while the owner is
+  working.
+- **A 40 % job ceiling is a cost ceiling, not a work ceiling.** The work must still finish (owner rule: optimize,
+  never stop); the number is what the machine is allowed to give it.
+
 ## Fleet gate: one heavy lease, machine-wide, before anything expensive
 
 **This box is shared with other projects and other lanes.** Before a heavy build,
