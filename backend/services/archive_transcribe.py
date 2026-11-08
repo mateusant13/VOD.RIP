@@ -4400,7 +4400,7 @@ def _ffmpeg_supports_readrate(ffmpeg: str) -> bool:
         return cached
     supported = False
     try:
-        p = sp.run(
+        p = hidden_spawn.run(
             [ffmpeg, "-hide_banner", "-h", "full"],
             capture_output=True, text=True, timeout=20,
         )
