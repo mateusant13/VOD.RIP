@@ -167,3 +167,40 @@ def test_the_boots_resume_when_the_consumer_goes_away(monkeypatch, tmp_path):
     # Each rc=0 pass with open rows pauses EMPTY_PASS_PAUSE_S before the next
     # spawn - the pre-existing pacing, unchanged.
     assert state["slept"] == [EMPTY_PASS_PAUSE_S] * 2, state["slept"]
+
+
+def test_a_killed_childs_scratch_is_reclaimed(monkeypatch, tmp_path):
+    """A hard kill skips the child's `finally`, so the parent sweeps by owner pid.
+
+    Measured 2026-11-07: 5 152.9 MB of orphaned job scratch on G:
+    (3 104.7 MB shards + 2 048.2 MB transcribe dirs) left by killed children.
+    Ownership is the `.owner` marker, never the directory mtime: a dir's mtime
+    freezes at creation while a fetch appends to one file for half an hour.
+    """
+    import tempfile
+
+    import worker_server
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    dead_pid = 4242
+
+    ours = tmp_path / "vodrip-shards-dead01"
+    ours.mkdir()
+    (ours / "shard_000000.i16").write_bytes(b"x" * 32)
+    (ours / ".owner").write_text(str(dead_pid), encoding="ascii")
+
+    live = tmp_path / "vodrip-transcribe-twitch-1-live"
+    live.mkdir()
+    (live / "audio.flac").write_bytes(b"x")
+    (live / ".owner").write_text(str(dead_pid + 1), encoding="ascii")
+
+    unmarked = tmp_path / "vodrip-transcribe-old-no-marker"
+    unmarked.mkdir()
+    (unmarked / "audio.flac").write_bytes(b"x")
+
+    removed = worker_server._sweep_child_scratch(dead_pid)
+
+    assert removed == 1, removed
+    assert not ours.exists(), "the killed child's own scratch must be gone"
+    assert live.exists(), "another pid's scratch is not ours to delete"
+    assert unmarked.exists(), "no marker means unknown owner: leave it to disk_hygiene"

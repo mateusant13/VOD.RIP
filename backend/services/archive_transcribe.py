@@ -1288,6 +1288,7 @@ def _prefetch_youtube_audio(video_id: str, audio_stash: dict) -> Path:
         download_bestaudio,
     )
     outdir = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-youtube-{video_id}-"))
+    _mark_scratch_owner(outdir)
     try:
         path = Path(download_bestaudio(video_id, outdir))
         audio_stash["wav"] = path
@@ -1312,6 +1313,7 @@ def _prefetch_twitch_kick_audio(
     )
     channel = rows[0]["channel"] or "" if rows else ""
     outdir = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-{platform}-{video_id}-"))
+    _mark_scratch_owner(outdir)
     audio = outdir / "audio.flac"
     try:
         _fetch_remote_audio(platform, video_id, channel, audio)
@@ -2960,6 +2962,8 @@ def _decode_to_shards(
         ffmpeg_bin = _resolve_ffmpeg_exe()
     own_dir = out_dir is None
     tmpdir = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="vodrip-shards-"))
+    if out_dir is None:
+        _mark_scratch_owner(tmpdir)
     shard_bytes = int(shard_sec * SAMPLE_RATE) * np.dtype(np.int16).itemsize
     cmd = [
         ffmpeg_bin, "-nostdin", "-v", "error", "-threads", "1",
@@ -4050,8 +4054,10 @@ def _transcribe_youtube_captionless(
                         )
 
             try:
+                outdir = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-youtube-{video_id}-"))
+                _mark_scratch_owner(outdir)
                 path = download_bestaudio(
-                    video_id, outdir := Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-youtube-{video_id}-")),
+                    video_id, outdir,
                     progress_hook=_dl_progress,
                 )
             except Exception as exc:
@@ -4084,6 +4090,7 @@ def _transcribe_youtube_captionless(
             # into fixed-duration PCM shards and consume them one window at
             # a time. The temp dir is removed in finally.
             shard_dir = Path(tempfile.mkdtemp(prefix="vodrip-shards-"))
+            _mark_scratch_owner(shard_dir)
             try:
                 return _transcribe_audio_source(
                     "youtube", video_id, str(path), language,
@@ -4342,6 +4349,134 @@ def parakeet_segments_from_array(
     return out
 
 
+# The background audio pull is PACED, not saturated. Measured 2026-11-07 on
+# this box (watcher relief actuator): the transcribe child pulling a VOD's HLS
+# audio at CDN speed was the largest producer of an interactive stutter --
+# "io 12.0MB/s over 2 process(es) of the tree, disk=67.358ms per op>=25". The
+# job is unattended and its wall time is dominated by ASR (parakeet runs
+# 2.5-5.2x realtime on CPU), so reading the stream several times faster than
+# realtime buys nothing and costs the owner's foreground work its disk.
+#
+# `-readrate N` makes ffmpeg read the input at N x realtime. 8x was chosen
+# against the measured ASR budget: parakeet runs 2.5-5.2x realtime on this box,
+# so a 3-hour VOD needs 35-72 min of ASR anyway and an 8x fetch (22 min) stays
+# inside that envelope while cutting the instantaneous pressure ~20x (the
+# uncapped pull measured 160x realtime on 2026-11-07).
+# 0 disables the cap (the pre-2026-11-07 behaviour); the env var exists so a
+# measured regression can be re-measured without editing code.
+_FETCH_READRATE_ENV = "VODRIP_TRANSCRIBE_FETCH_READRATE"
+_DEFAULT_FETCH_READRATE = 8.0
+
+
+def _fetch_readrate() -> float:
+    """The declared read-rate ceiling for the background audio pull, in x realtime."""
+    raw = os.environ.get(_FETCH_READRATE_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_FETCH_READRATE
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            "%s=%r is not a number - using %.1fx", _FETCH_READRATE_ENV, raw,
+            _DEFAULT_FETCH_READRATE,
+        )
+        return _DEFAULT_FETCH_READRATE
+    return max(0.0, value)
+
+
+_READRATE_SUPPORT: dict = {}
+
+
+def _ffmpeg_supports_readrate(ffmpeg: str) -> bool:
+    """True when this ffmpeg knows the `-readrate` INPUT option.
+
+    `-readrate` is a 4.x option; on an older binary the flag would fail the
+    whole fetch, so an unsupported build keeps the unpaced argv instead of
+    losing the job. Cached per binary: the probe is one `-h full` run.
+    """
+    cached = _READRATE_SUPPORT.get(ffmpeg)
+    if cached is not None:
+        return cached
+    supported = False
+    try:
+        p = sp.run(
+            [ffmpeg, "-hide_banner", "-h", "full"],
+            capture_output=True, text=True, timeout=20,
+        )
+        supported = "-readrate" in (p.stdout or "")
+    except Exception as exc:
+        logger.warning("readrate probe failed for %s (%s) — fetching unpaced", ffmpeg, exc)
+    _READRATE_SUPPORT[ffmpeg] = supported
+    return supported
+
+
+def _mark_scratch_owner(dir_path: Path) -> None:
+    """Write `.owner` (this pid) into a job-scratch dir we just created.
+
+    Ownership of a job scratch dir CANNOT be inferred from its mtime: a
+    directory's mtime moves only when an entry is created or removed, so a
+    fetch appending to one file for half an hour leaves the parent frozen at
+    its creation time (the same trap disk_hygiene._job_scratch_is_stale
+    documents). The marker makes the owner explicit, so a supervisor can
+    reclaim exactly the dirs a killed child left and never touch a live
+    job's (measured 2026-11-07: 5 152.9 MB of orphans on G:). Best effort:
+    a read-only temp dir must not fail a job.
+    """
+    try:
+        (Path(dir_path) / ".owner").write_text(str(os.getpid()), encoding="ascii")
+    except OSError:
+        logger.debug("could not mark scratch owner in %s", dir_path, exc_info=True)
+
+
+def _video_duration_sec(platform: str, video_id: str) -> float:
+    """The archived row's length in seconds, or 0 when unknown."""
+    try:
+        rows = archive_db.query(
+            "SELECT duration_sec FROM videos WHERE platform = ? AND video_id = ?",
+            (platform, video_id),
+        )
+    except Exception:
+        return 0.0
+    if not rows:
+        return 0.0
+    try:
+        return float(rows[0]["duration_sec"] or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _fetch_timeout_s(platform: str, video_id: str) -> float:
+    """Wall budget for the paced fetch.
+
+    The 30-minute budget was written for an UNPACED pull: at the measured
+    207x realtime a 30-minute budget covered 100 hours of audio. Pacing at 8x
+    makes the wall time proportional to the VOD, so a 12-hour Twitch VOD
+    (43 200 s of audio = 90 min at 8x) would now time out on a budget that
+    used to be ample. Scale it by the pace: the row's own duration when the
+    archive knows it, else the budget times the rate.
+    """
+    rate = _fetch_readrate()
+    if rate <= 0:
+        return _REMOTE_AUDIO_FETCH_TIMEOUT_S
+    known = _video_duration_sec(platform, video_id)
+    if known > 0:
+        return max(_REMOTE_AUDIO_FETCH_TIMEOUT_S, known / rate + 300.0)
+    return max(_REMOTE_AUDIO_FETCH_TIMEOUT_S, _REMOTE_AUDIO_FETCH_TIMEOUT_S * rate)
+
+
+def _fetch_audio_cmd(ffmpeg: str, audio_url: str, headers, out_audio: Path) -> list:
+    """The ffmpeg argv for the background audio pull (pure, so a test can pin it)."""
+    cmd = [ffmpeg, "-y", "-v", "error", "-threads", "1"]
+    for key, value in (headers or {}).items():
+        cmd += ["-headers", f"{key}: {value}"]
+    rate = _fetch_readrate()
+    if rate > 0 and _ffmpeg_supports_readrate(ffmpeg):
+        cmd += ["-readrate", f"{rate:g}"]
+    cmd += ["-i", audio_url, "-threads", "1", "-vn", "-ac", "1", "-ar", "16000",
+            *_FETCH_CODEC_ARGS, str(out_audio)]
+    return cmd
+
+
 def _fetch_remote_audio(platform: str, video_id: str, channel: str, out_audio: Path) -> None:
     """Download the archived VOD's audio to a mono 16 kHz FLAC at transcribe time.
 
@@ -4363,11 +4498,7 @@ def _fetch_remote_audio(platform: str, video_id: str, channel: str, out_audio: P
     """
     ffmpeg = _resolve_ffmpeg_exe()
     audio_url, headers = _resolve_remote_playback(platform, video_id, channel)
-    cmd = [ffmpeg, "-y", "-v", "error", "-threads", "1"]
-    for key, value in (headers or {}).items():
-        cmd += ["-headers", f"{key}: {value}"]
-    cmd += ["-i", audio_url, "-threads", "1", "-vn", "-ac", "1", "-ar", "16000",
-            *_FETCH_CODEC_ARGS, str(out_audio)]
+    cmd = _fetch_audio_cmd(ffmpeg, audio_url, headers, out_audio)
     # P1-2: sp.run is ONE blocking call with no progress signal — a slow/
     # throttled CDN would let the job's heartbeat go stale (the reclaim
     # window is _STALE_JOB_TIMEDELTA = 45 min) and a second lane would claim
@@ -4394,11 +4525,13 @@ def _fetch_remote_audio(platform: str, video_id: str, channel: str, out_audio: P
     watchdog.start()
     try:
         with transcription_cpu_limiter(1):
-            proc = hidden_spawn.run(cmd, capture_output=True, timeout=_REMOTE_AUDIO_FETCH_TIMEOUT_S)
+            proc = hidden_spawn.run(
+                cmd, capture_output=True, timeout=_fetch_timeout_s(platform, video_id)
+            )
     except sp.TimeoutExpired as exc:
         raise TimeoutError(
             f"{platform} VOD audio fetch exceeded "
-            f"{int(_REMOTE_AUDIO_FETCH_TIMEOUT_S)}s for {video_id}"
+            f"{int(_fetch_timeout_s(platform, video_id))}s for {video_id}"
         ) from exc
     finally:
         watchdog_stop.set()
@@ -4465,6 +4598,7 @@ def _transcribe_remote_twitch_kick(
             audio_path = cached
         else:
             outdir = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-{platform}-{video_id}-"))
+            _mark_scratch_owner(outdir)
             audio_path = outdir / "audio.flac"
             try:
                 _fetch_remote_audio(platform, video_id, channel, audio_path)
@@ -4483,6 +4617,7 @@ def _transcribe_remote_twitch_kick(
         t0 = time.monotonic()
         if _should_shard(str(audio_path)):
             shard_dir = Path(tempfile.mkdtemp(prefix="vodrip-shards-"))
+            _mark_scratch_owner(shard_dir)
             try:
                 return _transcribe_audio_source(
                     platform, video_id, str(audio_path), language,
@@ -6092,6 +6227,36 @@ def run_worker(
         )
 
 
+# A stale "running" row starves the whole queue, so the owning worker reaps
+# orphans on its idle path; every 60s is far cheaper than a job.
+_REAP_INTERVAL_S = 60.0
+# The 2h default lease exists because a healthy job can sit at 0.0 progress for
+# a long time (chat-replay download) and a tight lease would run it twice. It is
+# only needed while ANOTHER process may own the row. When the 'transcribe'
+# heartbeat's pid is absent, dead, or our own, no other consumer can be
+# executing it — so the orphan is provable and a 10-minute lease is safe.
+_REAP_LEASE_S = 600.0
+_last_reap_at = 0.0
+
+
+def _reap_lease_seconds() -> float:
+    """Lease to reap with, decided by whether another consumer can exist."""
+    try:
+        owner = archive_db.worker_heartbeat_owner("transcribe")
+    except Exception:
+        return float(archive_db.ORPHANED_JOB_LEASE_SEC)
+    if owner is None or owner == os.getpid():
+        return _REAP_LEASE_S
+    try:
+        import psutil
+
+        if not psutil.pid_exists(int(owner)):
+            return _REAP_LEASE_S
+    except Exception:
+        pass
+    return float(archive_db.ORPHANED_JOB_LEASE_SEC)
+
+
 def _run_worker(
     *,
     once: bool = False,
@@ -6126,6 +6291,7 @@ def _run_worker(
     created, so old/new inference never overlaps. max_workers plans are static
     (tests/launchers pin them).
     """
+    global _last_reap_at
     global _pool_thread_seq
     _reap_stale_shard_dirs()  # one cleanup pass per boot; orphaned shards only
     # R1b (owner, 2026-10-22): `--once` on an EMPTY queue must exit in
@@ -6277,7 +6443,12 @@ def _run_worker(
                 )
                 break
             _maybe_close_idle_model()
-            archive_db.worker_heartbeat("transcribe")
+            # The pid is what lets a LIVE queue owner tell a foreign
+            # consumer from a dead one: _reap_lease_seconds() keeps the
+            # 2h lease while a foreign pid is alive (a healthy long job
+            # can sit at 0.0 progress) and shortens it to 10 min only when
+            # the owner is provably gone.
+            archive_db.worker_heartbeat("transcribe", pid=os.getpid())
             with _proposal_lock:
                 proposed = tuple(plan_proposal)
                 if proposed:
@@ -6317,6 +6488,29 @@ def _run_worker(
             if not pending:
                 if once:
                     break
+                # Nothing claimable: either the queue is empty, or its head is
+                # a 'running' row whose executor vanished. Only the boot path
+                # reaped those (app._boot_maintenance), so a worker that dies
+                # mid-job starved every later job until the next app restart —
+                # measured 2026-11-07: a row frozen at 01:16:04 held the queue
+                # for 45+ min while four jobs waited and every dispatcher
+                # reported "another consumer owns the queue". This loop is the
+                # queue owner, so it polices its own dead predecessors; the
+                # 2h lease keeps a healthy long job untouched.
+                if time.monotonic() - _last_reap_at >= _REAP_INTERVAL_S:
+                    _last_reap_at = time.monotonic()
+                    try:
+                        _reaped = archive_db.reap_orphaned_running_jobs(
+                            lease_sec=int(_reap_lease_seconds())
+                        )
+                        if _reaped:
+                            logger.warning(
+                                "archive transcribe: requeued %d job(s) a dead "
+                                "worker left 'running' — the queue was starved",
+                                _reaped,
+                            )
+                    except Exception:
+                        logger.debug("periodic orphan reap skipped", exc_info=True)
                 time.sleep(poll_interval)
                 _refill()
                 continue

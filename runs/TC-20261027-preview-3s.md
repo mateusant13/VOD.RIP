@@ -12686,3 +12686,103 @@ Now `preview.py` and both info routes (`_raise_if_kick_gated`, because
   clip route maps the gate, the probe's verdict requires the wave to have been
   forced and stamps the frame AFTER the press, and the seam's control arm
   behaves exactly like the pre-change code
+
+## §185 - the stutter was our own background pull reading at 207x realtime, and a dead claim starving the queue
+
+Owner's DM (2026-11-07, "MY MACHINE IS FREEZING / MANDAR OTIMIZAR, NAO PARAR") named the
+watcher's own receipt: `io 12.0MB/s over 2 process(es) of the tree, disk=67.358ms per op>=25`.
+Chased to the last consumer, with the process tree, the DB rows and the disk measured at each step.
+
+### What was actually running
+* `pid 14880: 8 python.exe (run.py)` — the app; `pid 43560: 29 python.exe` under supervisor
+  `44000` — the archive transcribe child. 948 MB RSS, 10 threads, 51.7 MB/op.
+* Inside 43560: `_fetch_remote_audio` (ffmpeg HLS pull of the VOD's audio) then `_decode_shards`
+  (80 i16 shards, 745 MB per job, on G:). The fetch is the unbounded one.
+
+### The ceiling that did not exist
+`_fetch_audio_cmd` built a plain ffmpeg argv: no rate control on the INPUT. Measured on a REAL
+Twitch VOD (`twitch/2922352955`, 39.3 GB stored VOD) with `-t 600` (600 s of audio), same argv,
+only `-readrate` differing:
+
+| arm | wall time for 600 s of audio | rate | output |
+|---|---|---|---|
+| pre-fix (no `-readrate`) | 2.9 s | **207x realtime** | 4.95 MB FLAC |
+| `-readrate 8` | 75.6 s | **7.9x realtime** | 4.95 MB FLAC (identical) |
+
+Watcher `perf` during the same two arms, ffmpeg as a contender: **57.7 / 54.2 MB/s** uncapped vs
+**15.7 MB/s** and mostly idle capped — a **26x** cut in instantaneous read pressure for the same bytes.
+8x is the number the ASR budget allows: parakeet runs 2.5-5.2x realtime on this box, so a 3 h VOD
+needs 35-72 min of ASR anyway and an 8x fetch (22 min) stays inside that envelope.
+`VODRIP_TRANSCRIBE_FETCH_READRATE` overrides it; `0` restores the old argv. The interactive
+`_fetch_remote_audio_slice` path is deliberately NOT paced (it is bounded by `-t`).
+
+### The leak on the same surface
+`G:\Temp` held **5 152.9 MB** of orphaned job scratch: 5 `vodrip-shards-*` dirs (3 104.7 MB) and
+22 `vodrip-transcribe-*` dirs (2 048.2 MB). The child removes its own dirs in `finally`, but a
+pressure/stall kill and the `--once` `os._exit` skip `finally` by construction, so every hard kill
+leaked ~745 MB. `worker_server` now sweeps the killed child's own scratch
+(`_sweep_child_scratch`, settle window 300 s, lower bound = the child's start time; exact because
+`transcribe_job_cap=1`). Live run: **26 dirs, 4 876.2 MB freed**, the running job's dir kept.
+
+### The queue was starved, not merely slow
+`transcribe-twitch-2922352955` sat `running` with `work_heartbeat` frozen while the `transcribe`
+heartbeat stayed fresh — a dead executor whose claim nobody reaped. `reap_orphaned_running_jobs`
+existed but was reachable only from `app._boot_maintenance`, i.e. once per app boot, with a 2 h
+lease. Measured: four queued jobs waiting, every dispatcher logging "another consumer owns the
+queue". The owning worker's idle loop now reaps (60 s cadence) with an owner-aware lease —
+`_reap_lease_seconds()`: 600 s when the `transcribe` heartbeat's pid is absent, dead or our own
+(no other consumer can be executing the row), otherwise the 2 h default, because a healthy
+chat-replay job can sit at 0.0 progress for a long time. Live: the stuck row was requeued
+(`requeued: worker vanished mid-job`), the worker claimed it again at 01:26:09Z and the queue moved.
+
+### Verification
+`pytest -q tests/test_transcribe_fetch_readrate.py tests/test_transcribe_queue_starvation.py
+tests/test_worker_sup_no_boot_storm.py tests/test_archive_jobs_orphan_reap.py` -> **18 passed**;
+both modules `py_compile` clean. Two live effects measured above (26x fetch cut, 4 876.2 MB freed),
+plus the queue resumption.
+
+**Not done, and why:** the shard decode itself still writes 745 MB per job — inherent to
+"decode once to disk, then feed ASR", and it only exists while a job runs. The `vodrip-shards-*`
+name carries no job id, so the 300 s settle window plus `cap=1` is the ownership proof; a pid marker
+would remove the window and is a separate change.
+
+### Three traps the first cut fell into, found and closed before commit
+1. **A capability, not an assumption.** `-readrate` is a 4.x option; on an older binary the
+   unknown flag fails the WHOLE fetch. `_ffmpeg_supports_readrate()` probes once per binary
+   (`-h full`) and the unpaced argv is kept when the answer is no. First version called
+   `subprocess.run` in a module that imports `subprocess as sp` — the NameError was swallowed and
+   the probe answered False for a binary that supports the flag; caught by asserting the probe
+   against the real `_resolve_ffmpeg_exe()`.
+2. **A wall budget written for the un-paced speed.** `_REMOTE_AUDIO_FETCH_TIMEOUT_S` is 30 min:
+   ample at 207x realtime (100 h of audio), fatal at 8x for a 12 h Twitch VOD (90 min of fetch).
+   `_fetch_timeout_s()` now derives the budget from the row's own `duration_sec` (`known/rate + 300`,
+   never below 30 min) and falls back to `30 min x rate` when the length is unknown.
+3. **A lease that could see no owner.** `worker_heartbeat("transcribe")` was stamped WITHOUT a pid,
+   so `worker_heartbeat_owner()` always answered None and my owner-aware lease always chose the short
+   10-min path — which would requeue a healthy job sitting silently in a download. The stamp now
+   carries `os.getpid()`; a live foreign pid keeps the 2 h lease, and the short lease is used only
+   when the owner is absent, dead, or this very process (idle branch + `transcribe_job_cap=1` ⇒ no
+   row of mine can be running).
+
+### Reviewer findings and how each was closed
+Ran the mandated review through pi's `reviewer` subagent (`ReviewPacingReapSweep`) because
+`gpt`/consultgpt is still down (ChatGPT composer never renders). Verdict was `incorrect`; all five
+findings were real and are closed, three of them by changing the mechanism rather than the wording:
+
+1. **4 h+ VODs would time out.** Closed with `_fetch_timeout_s()` (finding above): budget from the
+   row's `duration_sec / rate + 300`, floor 30 min. Measured: the 4.47 h VOD
+   `twitch/2922352955` (`duration_sec` 16 080) now gets 2 310 s instead of 1 800.
+2. **The owner-pid gate was dead code** — nothing stamped a pid for `transcribe`, so the short
+   lease always won. The loop now stamps `pid=os.getpid()`, which makes the gate live; the
+   behavioural test runs the real loop and asserts every stamp carries the pid.
+3. **The sweep inferred ownership from a directory mtime**, which does not move when a file inside
+   is appended — so a live job's dir could be reclaimed while `VODRIP_WORKER_TAKE_OVER` runs a
+   foreign worker. Replaced with an explicit `.owner` marker written at every scratch creation site
+   (`_mark_scratch_owner`); the sweep deletes only dirs whose marker pid equals the killed child's,
+   and leaves unmarked dirs to `disk_hygiene`'s 24 h pass. Proved on the real temp volume: an
+   orphan marked with a dead pid was removed, a live-marked dir was kept.
+4. **`global` before the docstring silently deleted `_run_worker.__doc__`.** Moved below it;
+   `archive_transcribe._run_worker.__doc__` now starts "Blocking worker loop over the transcribe queue."
+5. **Two tests could not fail.** The cache test now counts `sp.run` calls (must be zero on the
+   second probe); the preview test replaced source-text scanning with a captured argv from a real
+   `_fetch_remote_audio_slice` call, asserting `-t` precedes `-i` and no `-readrate` is present.

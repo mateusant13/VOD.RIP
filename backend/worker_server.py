@@ -30,6 +30,7 @@ import locale
 import logging
 import os
 import signal
+import shutil
 import subprocess
 import sys
 import threading
@@ -63,7 +64,6 @@ EMPTY_PASS_PAUSE_S = 30.0
 # and goes stale within 45 s when that loop stops turning.
 CONSUMER_LIVE_AGE_S = 45
 CONSUMER_WAIT_MAX_S = 600.0
-
 # The loop's wait, bound once so a test can drive the REAL spawn loop without
 # patching the global `time` module (doing that froze the suite: pytest's own
 # machinery sleeps through the same module object).
@@ -1042,6 +1042,50 @@ def _stall_watchdog(
         return
 
 
+def _sweep_child_scratch(child_pid: int, logf=None) -> int:
+    """Delete the job scratch the killed child (pid) left behind.
+
+    Measured 2026-11-07 on G: — `vodrip-shards-*` held 3 104.7 MB in 5 dirs and
+    `vodrip-transcribe-*` 2 048.2 MB in 22 dirs, 5 152.9 MB total. The child
+    removes its own dirs in `finally`, but a PRESSURE or STALL kill (and the
+    `--once` path's os._exit) skips finally by construction, so every hard kill
+    leaked a whole VOD's decode (~745 MB per job).
+
+    Ownership is read from the `.owner` marker the child writes when it creates
+    the dir (`archive_transcribe._mark_scratch_owner`). It is NOT inferred from
+    the directory's mtime: a dir's mtime moves only when an entry is created or
+    removed, so a fetch appending to one file for half an hour leaves the parent
+    frozen at creation time — which would let this sweep delete a LIVE job's
+    scratch (a foreign worker can be running: VODRIP_WORKER_TAKE_OVER coexists
+    with a live in-process worker). Dirs without a marker (older runs, other
+    families) are left to `disk_hygiene`'s 24 h sweep. Never raises.
+    """
+    import tempfile
+
+    removed = 0
+    try:
+        root = Path(tempfile.gettempdir())
+        for pat in ("vodrip-shards-*", "vodrip-transcribe-*"):
+            for entry in root.glob(pat):
+                try:
+                    if not entry.is_dir():
+                        continue
+                    marker = (entry / ".owner").read_text(encoding="ascii").strip()
+                    owner = int(marker)
+                except (OSError, ValueError):
+                    continue
+                if owner != int(child_pid):
+                    continue
+                shutil.rmtree(entry, ignore_errors=True)
+                if not entry.exists():
+                    removed += 1
+    except Exception:
+        logger.debug("worker_server: scratch sweep failed", exc_info=True)
+    if removed and logf is not None:
+        _log(logf, f"scratch: removed {removed} job dir(s) killed child {child_pid} left behind")
+    return removed
+
+
 def _terminate_child_gracefully(proc: subprocess.Popen, logf, grace_s: float = 3.0) -> Optional[int]:
     """Ask the child to stop, then kill it. The portable SIGTERM-then-kill.
 
@@ -1305,6 +1349,13 @@ def main() -> int:
 
             watchdog_stop.set()
             current["proc"] = None
+            # The child's own `finally` cannot run after a hard kill, and a
+            # killed transcription leaks a whole VOD's decode (~745 MB measured
+            # 2026-11-07: 5 152.9 MB of orphans on G:). The dirs carry the
+            # creating pid in `.owner`, so this reclaims exactly this child's
+            # — see _sweep_child_scratch.
+            if rc != 0:
+                _sweep_child_scratch(proc.pid, logf)
 
             if pressure_kills["n"] > kills_at_spawn:
                 # Killed by the pressure guard: a recovery, not a crash. The
