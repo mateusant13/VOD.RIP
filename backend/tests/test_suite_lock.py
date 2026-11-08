@@ -41,9 +41,8 @@ def test_a_held_lock_is_not_taken_and_says_why(capsys):
         conftest._SUITE_LOCK.unlink()
 
 
-def test_a_dead_holders_lock_is_taken_over(monkeypatch):
-    dead = _dead_pid()
-    _write_lock(dead)
+def test_a_dead_holders_lock_is_taken_over(monkeypatch, dead_pid):
+    _write_lock(dead_pid)
     assert conftest._acquire_suite_lock(wait_s=2.0) is True
     try:
         assert conftest._SUITE_LOCK.read_text().split()[0] == str(os.getpid())
@@ -57,18 +56,3 @@ def test_release_without_a_lock_is_a_no_op():
     conftest._release_suite_lock()  # must not raise, must not create anything
     assert not conftest._SUITE_LOCK.exists()
 
-
-def _dead_pid() -> int:
-    """A pid that is certainly not running: a child we already reaped.
-
-    Through `hidden_spawn.Popen`, never bare `subprocess`: a spawn without
-    CREATE_NO_WINDOW allocates a console and paints a window on the owner's
-    desktop, and a test is not exempt from that rule.
-    """
-    import sys
-
-    from services import hidden_spawn
-
-    proc = hidden_spawn.Popen([sys.executable, "-c", "pass"])
-    proc.wait()
-    return proc.pid

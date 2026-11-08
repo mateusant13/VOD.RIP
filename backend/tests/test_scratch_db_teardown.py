@@ -372,7 +372,7 @@ def test_kept_young_warning_reports_the_floor_that_actually_applied(tmp_path):
         _ct._wipe_vodrip_scratch(min_age_s=0.0, root=sandbox)
 
 
-def test_a_dead_owner_marker_reaps_a_young_scope_dir(tmp_path):
+def test_a_dead_owner_marker_reaps_a_young_scope_dir(tmp_path, dead_pid):
     """The `.owner` marker turns "is this session alive?" from a guess into a fact.
 
     Without it, a killed session's scope dir is held to the full 6 h staleness
@@ -384,7 +384,6 @@ def test_a_dead_owner_marker_reaps_a_young_scope_dir(tmp_path):
     sandbox = tmp_path / "sandbox"
     sandbox.mkdir()
 
-    dead_pid = _reaped_pid()
     abandoned = sandbox / (_ct._LIVE_NAMESPACE_PREFIXES[0] + "abandoned")
     abandoned.mkdir()
     (abandoned / ".owner").write_text(str(dead_pid), encoding="ascii")
@@ -406,13 +405,3 @@ def test_a_dead_owner_marker_reaps_a_young_scope_dir(tmp_path):
         "deleting it mid-collection is the FileNotFoundError this guard prevents"
     )
 
-
-def _reaped_pid() -> int:
-    """A pid that is certainly not running (spawned hidden, already waited)."""
-    import sys
-
-    from services import hidden_spawn
-
-    proc = hidden_spawn.Popen([sys.executable, "-c", "pass"])
-    proc.wait()
-    return proc.pid

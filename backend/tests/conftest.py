@@ -119,6 +119,49 @@ def download_test_counter():
     return tick
 
 
+# ── process fixtures: ONE child per session, not one per arm ────────────────
+# Four arms across the suite need a *pid*, not a child: "a pid that is certainly
+# gone" (the dead-owner marker, the dead lock holder, the dead job owner) and "a
+# pid that is certainly alive and is not us" (a foreign draining consumer). Each
+# used to start its own interpreter just to learn a number, which is exactly the
+# creation rate `scripts/spawn-census.py` counts. The arms differ in the DATA
+# they write (which file, which row), never in the child, so one child per
+# session serves them all.
+#
+# NOT a place to economise on a spawn that IS the property: the arms that kill a
+# real child (test_pressure_guard, test_download_manager's pp_state kill,
+# test_photon_asr_sidecar's survivor reap) keep their own, because a shared
+# child that a test is expected to KILL cannot be shared.
+
+@pytest.fixture(scope="session")
+def dead_pid() -> int:
+    """A pid that is certainly not running: one child, already reaped, once."""
+    from services import hidden_spawn
+
+    proc = hidden_spawn.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+@pytest.fixture(scope="session")
+def live_foreign_pid() -> int:
+    """A LIVE pid that is not this process: "another consumer owns it".
+
+    Kept alive for the whole session, so an arm can assert the foreign-owner
+    branch without booting its own interpreter; killed at session end.
+    """
+    from services import hidden_spawn
+
+    proc = hidden_spawn.Popen(
+        [sys.executable, "-c", "import time; time.sleep(86400)"]
+    )
+    try:
+        yield proc.pid
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
 # ── process-global isolation (sweep-tests §c) ───────────────────────────────
 # The order-dependent failures in a merged run are all the same shape: a
 # module-level singleton that production code shares across requests, mutated

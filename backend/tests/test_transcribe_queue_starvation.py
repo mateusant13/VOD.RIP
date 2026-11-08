@@ -66,11 +66,11 @@ def test_the_idle_path_reaps_orphans_but_not_once_per_poll(monkeypatch):
     assert calls[0].get("lease_sec") == 600, "the reap must use the owner-aware lease"
 
 
-def test_the_reap_lease_is_still_the_two_hour_default_for_a_live_foreign_owner(monkeypatch):
+def test_the_reap_lease_is_still_the_two_hour_default_for_a_live_foreign_owner(
+    monkeypatch, live_foreign_pid
+):
     """A periodic reap MUST NOT shorten the lease while another consumer lives."""
     import inspect
-    import subprocess
-    import sys
 
     from services import archive_db
 
@@ -78,13 +78,8 @@ def test_the_reap_lease_is_still_the_two_hour_default_for_a_live_foreign_owner(m
     src = inspect.getsource(at._run_worker)
     assert "_reap_lease_seconds()" in src, "the reap must use the owner-aware lease"
 
-    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-    try:
-        monkeypatch.setattr(archive_db, "worker_heartbeat_owner", lambda tag: other.pid)
-        assert at._reap_lease_seconds() == archive_db.ORPHANED_JOB_LEASE_SEC
-    finally:
-        other.kill()
-        other.wait(timeout=10)
+    monkeypatch.setattr(archive_db, "worker_heartbeat_owner", lambda tag: live_foreign_pid)
+    assert at._reap_lease_seconds() == archive_db.ORPHANED_JOB_LEASE_SEC
 
 
 def test_a_dead_owners_claim_is_reaped_with_the_short_lease(monkeypatch):
