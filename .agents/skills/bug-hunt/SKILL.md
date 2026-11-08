@@ -102,6 +102,47 @@ source inspection, code/doc edits, static review and the reducer against a captu
 fixture — not a full suite, build, index, benchmark or mutation campaign. A fragile
 `CACHED GREEN` is not evidence: re-run the cited command.
 
+## A red suite is three questions, not one
+
+A failing test is not yet a defect. Before touching product code, decide WHICH of
+these three it is — each has a different, mechanical fix, and guessing wrong costs a
+whole run (measured 2026-11-08: two hours, ~40 red tests, five full-suite runs).
+
+1. **A real defect.** The arm fails alone, and it still fails when run on its own
+   file. Fix the code; add the RED/GREEN pair.
+2. **A leaked global.** The arm passes alone, fails in company: a process-wide
+   object outlives the test that set it. Grep for module-level state, not for the
+   failing assertion — the fuse is usually armed in a file three entries away.
+   Measured instances on this box, all fixed at the chokepoint in
+   `backend/conftest.py` rather than in the callers:
+   - a `listener-watchdog` daemon thread whose only action is `os._exit(1)`, started
+     by a test that monkeypatched the exit and walked away (`run.py:468`);
+   - `kick_gate` / `yt_gate` cooldowns, armed by one test and inherited by every
+     later arm that reads platform presence (`_stale_or_gated` force-refreshes a
+     gated platform);
+   - `cookie_store.get_conn()` answering from the PREVIOUS test's file because the
+     cached connection never recorded its path;
+   - the interactive latency, so a throttled box turns a 5 s deadline into 29.5 s.
+   The fix is an autouse reset (cheapest, one place) or ownership recorded as a FACT
+   (a pid marker) instead of guessed from mtime.
+3. **The box, not the code.** Timing arms, RAM-clamped plans and CPU-share tests
+   read the machine. Do not loosen them: MEASURE the throttle in the test and let it
+   report itself skipped with the number (`test_pressure_guard.py::_cpu_share`:
+   cpu-seconds per wall second below 0.60 means a capped or loaded box), and pin
+   LIVE inputs by DATA (free RAM, CPU count) rather than disabling the function
+   under test, so the arm that owns that clamp still wins by patching later.
+
+Two corollaries that were paid for the hard way:
+
+- **Two pytest sessions on one box fight over one temp root.** The end-of-session
+  scratch wipe deletes the other session's live dirs (`FileNotFoundError` on a
+  `mkdtemp` the test itself made). Serialise sessions with a lock file, or scope the
+  wipe to your own nodes; `VODRIP_PYTEST_SUITE_WAIT_S` exists because a wait must
+  never become a hung gate.
+- **A suite that exits rc=1 with no summary has a fuse, not a segfault.** Find the
+  hard exit (`os._exit`, `TerminateProcess`) before re-running: 3 210 tests had
+  passed and the report was simply gone.
+
 ## Hand off, do not merge lanes
 
 Containment is not a cause, and a hunt that starts writing a postmortem has stopped
