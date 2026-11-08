@@ -1780,7 +1780,10 @@ Estado do tecto: em código (`scripts/suite-gate.py`, commits `84c9adbd`/`1e7532
 omissão, gaiola herdada pelos filhos, spawn escondido por `hidden_exec`, exit code do filho devolvido, re-checagem
 por fatia.
 
-## §207 - the six reds, one verdict each
+## §209 - the six reds, one verdict each
+
+(Pedido como §207; esse numero ja' era a "terceira DM" neste recibo quando a seccao foi anexada, e o §208
+landou antes. Titulo preservado para a busca.)
 
 Corrida que os produziu: `py -3 scripts/suite-gate.py` a **12 %**, `6 failed, 3213 passed, 4 skipped` em 967.84 s.
 Omissao passou a 20 % (`1e7532b3`); cada braco abaixo foi re-checado por FATIA via `scripts/suite-gate.py`.
