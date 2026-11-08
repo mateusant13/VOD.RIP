@@ -534,6 +534,14 @@ _local = threading.local()
 # enumerating threads.
 _conns_lock = threading.Lock()
 _conns: list[sqlite3.Connection] = []
+# Name of the thread that opened the most recent connection. DIAGNOSIS ONLY.
+# `close_connections()` is a documented RELEASE (see its docstring): the very
+# next read from any live thread re-opens, so "a connection is live right after
+# the lifespan's shutdown" is a true observation that says nothing about
+# whether the shutdown ran. Any arm asserting on post-shutdown state has to be
+# able to say WHO opened it rather than call the observation a defect
+# (backend/tests/test_app_lifespan_dispose.py measures exactly this).
+_last_opener = ""
 # Bumped by close_connections() so a thread whose thread-local read connection
 # was closed underneath it re-opens instead of handing back a dead handle.
 _conn_gen = 0
@@ -621,9 +629,24 @@ def _open_conn(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=10000")
     conn.execute("PRAGMA synchronous=NORMAL")
+    # Name the opener BEFORE the registry append, so a reader that finds the
+    # connection can always name the thread that made it (see _last_opener).
+    # DEBUG: one line per connection, and connections are rare by design.
+    global _last_opener
+    _last_opener = threading.current_thread().name
+    logger.debug("archive_db: opened conn thread=%s path=%s", _last_opener, path)
     with _conns_lock:
         _conns.append(conn)
     return conn
+
+
+def last_open_thread() -> str:
+    """Name of the thread that opened the most recent connection ("" if none).
+
+    Exists for teardown arms: `close_connections()` releases, so a connection
+    that is live after a shutdown belongs to whichever thread read next, and the
+    honest assertion is about that thread, not about a state that re-forms."""
+    return _last_opener
 
 
 def _init_schema() -> None:

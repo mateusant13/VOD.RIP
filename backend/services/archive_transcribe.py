@@ -4394,19 +4394,27 @@ def _ffmpeg_supports_readrate(ffmpeg: str) -> bool:
     `-readrate` is a 4.x option; on an older binary the flag would fail the
     whole fetch, so an unsupported build keeps the unpaced argv instead of
     losing the job. Cached per binary: the probe is one `-h full` run.
+
+    A FAILED probe is answered False for this call but NEVER cached. Measured
+    2026-11-08: an in-flight probe in a loaded suite answered "unsupported" for
+    a binary that supports it — `ffmpeg -h full` on this box returns
+    `-readrate` in 0.15 s by hand and inside the capped gate — and the cached
+    False then silently removed the pacing cap from every later fetch, which is
+    the one thing this probe exists to keep on. A spawn that cannot run is not a
+    verdict about the binary.
     """
     cached = _READRATE_SUPPORT.get(ffmpeg)
     if cached is not None:
         return cached
-    supported = False
     try:
         p = hidden_spawn.run(
             [ffmpeg, "-hide_banner", "-h", "full"],
             capture_output=True, text=True, timeout=20,
         )
-        supported = "-readrate" in (p.stdout or "")
     except Exception as exc:
         logger.warning("readrate probe failed for %s (%s) — fetching unpaced", ffmpeg, exc)
+        return False  # unknown, not "unsupported": re-probe on the next fetch
+    supported = "-readrate" in (p.stdout or "")
     _READRATE_SUPPORT[ffmpeg] = supported
     return supported
 

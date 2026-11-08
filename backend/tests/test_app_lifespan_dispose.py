@@ -12,10 +12,16 @@ seeded inside the `TestClient` block and survives it.
 The second block is the idempotence arm: the lifespan runs again in the same
 process (the TestClient re-enters it per test) and the shutdown must not raise
 while disposing already-empty state.
+
+Both arms read archive_db's connection state from INSIDE the dispose
+(`_lifespan()` wraps `close_connections`), because `close_connections()` is a
+documented RELEASE and the next read re-opens by design — a check made after the
+arm's own `query("SELECT 1")` was measuring the reader, not the teardown.
 """
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import time
 
@@ -80,8 +86,56 @@ def _seed(monkeypatch) -> None:
     assert cookie_store._conns
 
 
-def _assert_disposed() -> None:
-    """Every singleton is empty/reset — the shutdown loop really ran."""
+@contextlib.contextmanager
+def _lifespan():
+    """Enter/exit the app lifespan, recording archive_db's state AT THE INSTANT
+    its dispose returned.
+
+    That instant is the only moment `_conn is None` is a property of the code.
+    `archive_db.close_connections()` documents itself as a RELEASE, not a fatal
+    cut: the next read from ANY live thread re-opens — `_ensure_schema_ready`
+    re-runs `_init_schema`, which rebuilds the shared WRITE connection — so a
+    test that checks "no connection" one statement later is measuring whatever
+    thread read in between (this is how the second arm went RED: its own
+    `query("SELECT 1")` re-opened `_conn`, and the only reason it looked like a
+    leaked reader was that the check came after the read).
+
+    The app's shutdown walks modules by name and calls `getattr(mod, fn)`, so
+    this wrapper is what the lifespan actually invokes.
+    """
+    archive_db = _mod("services.archive_db")
+    real_close = archive_db.close_connections
+    seen: list[dict] = []
+
+    def _spy() -> int:
+        closed = real_close()
+        seen.append({
+            "closed": closed,
+            "conn": archive_db._conn,
+            "conns": list(archive_db._conns),
+            "opener": archive_db.last_open_thread() or "<unnamed>",
+        })
+        return closed
+
+    archive_db.close_connections = _spy
+    try:
+        with TestClient(app):
+            yield seen
+    finally:
+        archive_db.close_connections = real_close
+
+
+def _last(seen: list[dict]) -> dict:
+    """The snapshot from the lifespan's own shutdown — never a guess."""
+    assert seen, "the lifespan never called archive_db.close_connections()"
+    return seen[-1]
+
+
+def _assert_disposed(at_dispose: dict | None = None) -> None:
+    """Every singleton is empty/reset — the shutdown loop really ran.
+
+    `at_dispose` is the snapshot `_lifespan()` took when `close_connections()`
+    returned; with it the archive-db half is asserted where it is true."""
     channel_cache = _mod("services.channel_cache")
     assert channel_cache.get_cached("lifespan-probe") is None
     assert channel_cache._cache._cache == {}
@@ -108,28 +162,40 @@ def _assert_disposed() -> None:
     assert gpu_detect._cached_encoder_detection.cache_info().currsize == 0
 
     archive_db = _mod("services.archive_db")
-    assert archive_db._conn is None and archive_db._conns == []
-    # Deliberately AFTER the emptiness assert: a read re-opens a per-thread
-    # connection, i.e. dispose is a release, not a fatal cut.
+    assert at_dispose is not None, "the arm must observe the dispose, not guess at it"
+    assert at_dispose["conn"] is None, (
+        "archive_db._conn was still live when close_connections() returned "
+        f"(closed {at_dispose['closed']}, most recent opener "
+        f"{at_dispose['opener']!r})"
+    )
+    assert at_dispose["conns"] == [], "close_connections() left connections registered"
+    # A read re-opens a per-thread connection (and, through _init_schema, the
+    # shared one): dispose is a release, not a fatal cut. Whatever is live from
+    # here on is the reader's, and archive_db names it.
     assert archive_db.query("SELECT 1")[0][0] == 1
+    if archive_db._conn is not None:
+        assert archive_db.last_open_thread(), (
+            "a connection is live after the read but archive_db cannot name the "
+            "thread that opened it"
+        )
 
     cookie_store = _mod("services.cookie_store")
     assert cookie_store._conn is None and cookie_store._conns == []
 
 
 def test_lifespan_shutdown_disposes_process_singletons(monkeypatch):
-    with TestClient(app):
+    with _lifespan() as disposed:
         _seed(monkeypatch)
-    _assert_disposed()
+    _assert_disposed(at_dispose=_last(disposed))
 
 
 def test_second_shutdown_is_idempotent(monkeypatch):
-    with TestClient(app):
+    with _lifespan() as disposed:
         _seed(monkeypatch)
-    _assert_disposed()
+    _assert_disposed(at_dispose=_last(disposed))
 
     # Same lifespan, second exit in the same process: disposing empty state
     # must not raise (TestClient re-enters the lifespan once per test).
-    with TestClient(app):
+    with _lifespan() as again:
         pass
-    _assert_disposed()
+    _assert_disposed(at_dispose=_last(again))

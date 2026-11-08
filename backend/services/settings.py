@@ -295,13 +295,24 @@ class SettingsManager:
         if not found:
             self._ffmpeg_probe_failed = True
             return
-        if found == self._settings.ffmpeg_path:
-            # A prior save already persisted this path. Do not rewrite the
-            # settings file on every request.
-            self._ffmpeg_probe_failed = True
-            return
-        updated = self._settings.model_copy(update={"ffmpeg_path": found})
-        self.save(updated)
+        # Read-modify-save must be ONE hold of self._lock. Measured 2026-11-08:
+        # this probe thread built `updated` from `self._settings` and committed it
+        # AFTER another writer had already committed — reverting
+        # `auto_install_extension` from False to True (the flag survived a
+        # POST /api/settings that had set it, and the arm that asserts the
+        # round-trip went RED only in the full run, where this probe thread from
+        # an earlier module was still in flight:
+        #   [LEAK] thread=ffmpeg-probe auto_install False -> True)
+        # `base` is re-stamped to the state this payload was actually derived
+        # from, so the CAS merge attributes every key correctly.
+        with self._lock:
+            current = self._settings
+            if found == current.ffmpeg_path:
+                self._ffmpeg_probe_failed = True
+                return
+            updated = current.model_copy(update={"ffmpeg_path": found})
+            updated._vodrip_base = current.model_copy(deep=True)
+            self.save(updated)
         # save() re-arms the probe for explicit callers; this pass already
         # completed the probe and must not immediately repeat it.
         self._ffmpeg_probe_failed = True

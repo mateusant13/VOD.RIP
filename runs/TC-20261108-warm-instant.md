@@ -1779,3 +1779,110 @@ continua, sozinha.
 Estado do tecto: em código (`scripts/suite-gate.py`, commits `84c9adbd`/`1e7532b3`/`2bf9c029`) — 20 % por
 omissão, gaiola herdada pelos filhos, spawn escondido por `hidden_exec`, exit code do filho devolvido, re-checagem
 por fatia.
+
+## §207 - the six reds, one verdict each
+
+Corrida que os produziu: `py -3 scripts/suite-gate.py` a **12 %**, `6 failed, 3213 passed, 4 skipped` em 967.84 s.
+Omissao passou a 20 % (`1e7532b3`); cada braco abaixo foi re-checado por FATIA via `scripts/suite-gate.py`.
+Evidencia de resultado em XML (`--junitxml`): o launcher (via job object) nao repassa o stdout do filho neste
+harness, por isso os numeros citados sao contagens de `testcase`/`failure` do junit, nao "parece verde".
+
+| # | braco | veredicto | prova |
+|---|---|---|---|
+| 1 | `test_app_lifespan_dispose.py::test_second_shutdown_is_idempotent` | **MACHINE** (premissa do braco) | 2 passed @20 % |
+| 2 | `test_cookie_bridge.py::test_settings_roundtrip_auto_install_flag` | **FIXED** (codigo) | 60 passed @20 %; 0 reversoes |
+| 3 | `test_no_console_children.py::test_no_invisible_program_spawn_in_tools` | **FIXED** (`2bf9c029`) | 7 passed @12 % |
+| 4 | `test_perf_offender_gate.py::test_repository_is_clean` | **FIXED** (codigo + censo) | 3 passed @12 %; census `VERDICT: PASS` |
+| 5 | `test_pressure_guard.py::test_supervisor_graceful_stop_kills_a_real_child` | **MACHINE** (prazo escalado) | 13 arms @20 % |
+| 6 | `test_transcribe_fetch_readrate.py::test_the_support_probe_answers_for_the_real_binary` | **MACHINE** (sem gap) + sonda endurecida | 10 passed @12 % |
+
+### 1 — `archive_db._conn` vivo depois do shutdown: e' o proprio desenho, e o braco mediu a hora errada
+
+`close_connections()` documenta-se como RELEASE: a leitura seguinte de QUALQUER thread reabre (via
+`_ensure_schema_ready` -> `_init_schema`, que reconstroi a ligacao de escrita). O braco afirmava `_conn is None`
+depois de (a) ele mesmo ter feito `query("SELECT 1")` — que reabre — e (b) o segundo `with TestClient(app)`
+relancar o `_boot_maintenance` da app.
+
+Threads nomeadas no instrumento novo (`archive_db._last_opener`, log DEBUG `opened conn thread=...` por abertura,
+`[OPEN]` no probe): **`boot-maintenance`**, **`entity-watcher`**, **`asyncio_0`**, `MainThread`.
+
+Correcao: o braco observa o estado NO INSTANTE em que o dispose regressa (`_lifespan()` embrulha
+`archive_db.close_connections`, que a app chama por `getattr(mod, fn)`), onde `_conn is None` e `_conns == []` SAO
+propriedade; o que ficar vivo depois e' nomeado por `last_open_thread()`. Se o loop de shutdown for removido, o
+snapshot nao existe e `_last()` levanta — o braco continua a poder ficar VERMELHO.
+
+### 2 — a flag `auto_install_extension` revertia por uma sonda de ffmpeg em voo
+
+Medido com um probe que embrulha `SettingsManager.save`:
+`[LEAK] thread=ffmpeg-probe auto_install False -> True file=settings.json base=set`, stack
+`_run_ffmpeg_probe -> _autofill_ffmpeg_if_needed -> self.save(updated)`.
+A sonda lia `self._settings`, e cometia um payload inteiro FORA do `self._lock`: um `POST /api/settings` que ja
+tinha gravado `False` era sobrescrito quando a sonda (de um modulo anterior, ainda a correr `_find_ffmpeg`) fechava
+o ciclo. E' um defeito de producao, nao do braco.
+
+Correcao em `backend/services/settings.py`: ler+compor+gravar sob UM `self._lock`, com `_vodrip_base` re-carimbado
+ao estado de onde o payload foi derivado (para o merge CAS atribuir cada chave). Prova: mesma fatia de 3 ficheiros
+que logava a reversao -> **0 revertidas** (`[LEAK]` so' a transicao esperada do proprio POST, e no ficheiro temp do
+pid, nunca no `settings.json` real). `test_settings_*` (14 testes) verdes.
+
+### 3 — `test_no_console_children`: 7 passed
+
+`2bf9c029` (spawn por `hidden_exec.hidden_kwargs`). Re-checado a 12 %: 7 `testcase`, 0 `failure`. A minha edicao
+seguinte no mesmo ficheiro (`scripts/suite-gate.py`, ver #4) manteve `hidden_kwargs` e o censo continua verde.
+
+### 4 — `LRU-UNBOUNDED` em `archive_embed.py:100`: o achado era verdadeiro, e o resto do censo tambem
+
+`@functools.lru_cache(maxsize=None)` e' cache de processo sem tecto — a regra do `tools/perf_offenders.py` esta
+certa; a entrada no registry era uma excepcao sem NUMERO no `bound` (o proprio `_doc` exige um). Correcao no
+codigo: `maxsize=_MODEL_ROOTS_CACHE_SIZE = 8` (2x o conjunto alcancavel de 4 strings de config) e a entrada
+`LRU-UNBOUNDED|backend/services/archive_embed.py|_resolve_model_roots` **removida** do
+`tools/perf_offenders_allow.json` (senao fica STALE).
+
+Feito isso, o censo passou a falhar noutra linha — `SPAWN-NO-TIMEOUT scripts/suite-gate.py:78 main()` — porque o
+meu proprio fix de #3 nao declara parede nenhuma. Correcao: `timeout=43200` como keyword REAL da chamada (dentro
+do dict de `hidden_kwargs` o censo nao o ve) e `TimeoutExpired` -> exit 5 com mensagem. 12 h e' >7x a corrida
+inteira mais lenta do censo (967 s a 20 %); nao trunca corrida honesta, impede e' o pendurado.
+
+`py -3 tools/perf_offenders.py` -> `FINDINGS: 34 (accepted: 34, UNREGISTERED: 0, stale registry entries: 0)` /
+`VERDICT: PASS`; `test_perf_offender_gate.py` 3 passed a 12 %.
+
+### 5 — prazo de 5 s debaixo de tecto: o braco dizia a hora sem dizer a partilha
+
+O `SHARE` de `backend/tests/cpu_share.py` e' medido UMA vez no import: na corrida vermelha ele estava >= 0.60 na
+colecta, e a 10.45 s o processo ja' estava esfomeado. Medido agora com a mesma funcao, 5 amostras de 0.30 s, dentro
+da gaiola:
+
+```
+--cpu 12 : 0.625, 0.729, 0.572, 0.520, 0.469   mediana 0.572  ->  prazo 5 s vira 8.7 s
+--cpu 20 : 0.469, 0.362, 0.417, 0.156, 0.104   mediana 0.362  ->  prazo 5 s vira 13.8 s
+in-gate  : [SHARE] first=0.625 second=0.520 third=0.051        (a cauda importa)
+```
+
+(A 12 % o `SHARE` de import mediu 0.21 e o pytestmark saltou 13 bracos com o numero no motivo — o guarda do modulo
+funciona; o que nao funcionava era o prazo dentro dos bracos que chegavam a correr.)
+
+Correcao: `_wall_budget(5.0)` mede `cpu_share(0.15)` NO MOMENTO da afirmacao e escala o prazo
+(`5 / max(min(share, 1), 0.10)`, piso 0.10 = 50 s, dentro do relogio de 180 s do `pytest.ini`). A propriedade
+("o filho morre, o supervisor confirma, ha' uma linha de log") fica intacta; so' o prazo deixa de mentir. Aplicado
+ao vermelho/verde R4 e ao stop graciosos. 13 arms verdes a 20 %.
+
+### 6 — o ffmpeg da WinGet TEM `-readrate`; a sonda e' que podia mentir
+
+A mao: `ffmpeg -h full | grep -i readrate` ->
+`-readrate <speed>   read input at specified rate`, versao `8.1.1-full_build-www.gyan.dev`; e dentro da gaiola o
+probe real mediu `[READRATE] ff=...WinGet\Links\ffmpeg.exe ok=True elapsed=0.15s` (0.16 s a 12 %). Nao ha' gap de
+capacidade.
+
+Havia, isso sim, um defeito: uma sonda que FALHA (spawn transitorio/timeout) gravava `False` no
+`_READRATE_SUPPORT` para o resto do processo — e um `False` em cache desliga em silencio o tecto de leitura que a
+sonda existe para manter ligado (~160x realtime medido a 2026-11-07). Correcao em
+`backend/services/archive_transcribe.py`: falha de sonda responde `False` para ESTA chamada e NAO e' cacheada.
+
+### Ficheiros
+
+`backend/services/settings.py` · `backend/services/archive_db.py` · `backend/services/archive_transcribe.py` ·
+`backend/tests/test_app_lifespan_dispose.py` · `backend/tests/test_pressure_guard.py` · `scripts/suite-gate.py` ·
+`tools/perf_offenders_allow.json` · este recibo.
+
+Nada foi enfraquecido: nenhum skip virou passe, nenhuma propriedade caiu, o filho real continua filho real em #5 e a
+negativa de capacidade continua a existir em #6 (so' deixa de ser cacheada a partir de uma falha).

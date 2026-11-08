@@ -97,7 +97,16 @@ def _cache_inputs() -> tuple[str, str, str, str]:
     )
 
 
-@functools.lru_cache(maxsize=None)
+# maxsize is a NUMBER, not None: `lru_cache(maxsize=None)` is an unbounded
+# process cache, and tools/perf_offenders.py refuses that shape by rule
+# (LRU-UNBOUNDED — the finding it reported at this line). The key space is 4
+# config strings, so 8 is ~2x the reachable set: it keeps the memo that removes
+# the 1.1-1.8 s drive probe from the semantic-request path and cannot grow with
+# anything a caller controls.
+_MODEL_ROOTS_CACHE_SIZE = 8
+
+
+@functools.lru_cache(maxsize=_MODEL_ROOTS_CACHE_SIZE)
 def _resolve_model_roots(
     whisper_env: str, cache_env: str, whisper_setting: str, cache_setting: str
 ) -> tuple[Path, Path]:

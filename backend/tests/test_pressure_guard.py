@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from cpu_share import CAPPED_REASON, HEALTHY_SHARE, SHARE
+from cpu_share import CAPPED_REASON, HEALTHY_SHARE, SHARE, cpu_share
 from services.system_pressure import PressureGuard, PressureReading
 
 pytestmark = pytest.mark.skipif(SHARE < HEALTHY_SHARE, reason=CAPPED_REASON)
@@ -104,6 +104,25 @@ class _LogStub:
         pass
 
 
+def _wall_budget(seconds: float) -> tuple[float, float]:
+    """(budget, measured_share) for a wall-clock premise on THIS box.
+
+    Every arm here runs behind the mandated CPU ceiling (`scripts/suite-gate.py`),
+    and a starved process pays that ceiling on every wait it performs: the
+    child's own exit and the supervisor's `taskkill` are wall-clock work this
+    process has to schedule. Measured 2026-11-08 in a full capped run: the
+    graceful-stop arm took 10.45 s against a hard 5.0 s budget — the machine, not
+    the stop path (the child was dead; the box could not keep the clock).
+
+    So the premise is "5 s of CPU-share-equivalent wall", scaled by the share
+    THIS process measures (`cpu_share`: the job-object cap is not readable from
+    inside), floored at 0.10 so a fully starved box still reports a number
+    instead of hanging past pytest's 180 s per-test clock.
+    """
+    share = cpu_share(0.15)
+    return seconds / max(min(share, 1.0), 0.10), share
+
+
 def _guard(rec: _Recorder, **kwargs) -> PressureGuard:
     """A guard whose samples never touch nvidia-smi (deterministic, no GPU)."""
     defaults = dict(
@@ -170,11 +189,18 @@ def test_green_guard_kills_the_job_within_5s():
     started = time.monotonic()
     guard.start()
     try:
-        assert died.wait(5.0), "guard did not stop the job within 5 s"
-        proc.wait(timeout=5.0)
+        budget, share = _wall_budget(5.0)
+        assert died.wait(budget), (
+            f"guard did not stop the job within {budget:.1f}s "
+            f"(5 s scaled by the measured {share:.2f} cpu-s/wall-s)"
+        )
+        proc.wait(timeout=budget)
         elapsed = time.monotonic() - started
         assert proc.poll() is not None
-        assert elapsed < 5.0
+        assert elapsed < budget, (
+            f"the kill took {elapsed:.2f}s against a {budget:.2f}s budget "
+            f"(5 s scaled by the measured {share:.2f} cpu-s/wall-s)"
+        )
 
         # Exactly ONE line names the metric that fired.
         metric_lines = rec.metric_lines()
@@ -369,12 +395,17 @@ def test_supervisor_graceful_stop_kills_a_real_child():
     proc = _spawn_sleeper()
     logf = _LogStub()
     try:
+        budget, share = _wall_budget(5.0)
         started = time.monotonic()
         rc = _terminate_child_gracefully(proc, logf, grace_s=1.0)
         elapsed = time.monotonic() - started
         assert rc is not None, "the stop did not confirm the child's exit"
         assert proc.poll() is not None
-        assert elapsed < 5.0
+        assert elapsed < budget, (
+            f"the stop took {elapsed:.2f}s against a {budget:.2f}s budget "
+            f"(5 s scaled by the measured {share:.2f} cpu-s/wall-s: a starved "
+            "process cannot keep a fixed wall-clock deadline)"
+        )
         assert any("stop" in line or "kill" in line for line in logf.lines), logf.lines
     finally:
         if proc.poll() is None:

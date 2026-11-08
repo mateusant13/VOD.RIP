@@ -8,10 +8,6 @@
     "Owner directive 2026-11-08: offenders in general, not the one case seen."
   ],
   "accepted": {
-    "LRU-UNBOUNDED|backend/services/archive_embed.py|_resolve_model_roots": {
-      "why": "cache key is 4 config strings (env + settings), not user data: at most a handful of distinct keys",
-      "bound": "key space = (whisper_env x cache_env x whisper_setting x cache_setting) reachable values"
-    },
     "LRU-UNBOUNDED|backend/services/caption_translate.py|_resolve_translate_dir": {
       "why": "cache key is one env override string; distinct keys <= number of env values ever set",
       "bound": "key space = distinct VODRIP translate-dir env values (1 per process in practice)"

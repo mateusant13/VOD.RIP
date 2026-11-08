@@ -70,12 +70,36 @@ def main(argv: list[str]) -> int:
     env = dict(**__import__("os").environ)
     env.setdefault("PYTHONPATH", str(watcher))
     env["PYTHONUNBUFFERED"] = "1"
+    # The ceiling is the WALL, and it is a number: the child runs to completion
+    # by design (it is the suite), so the timeout is not there to cut a long run
+    # — it is there so a wedged one reports instead of hanging forever (the same
+    # reason backend/pytest.ini carries `timeout = 180` per test). 12 h is >7x
+    # the slowest censused full run (967 s at a 20 % ceiling), so it cannot
+    # truncate an honest one, and tools/perf_offenders.py (SPAWN-NO-TIMEOUT)
+    # refuses a spawn that declares no wall at all.
+    RUN_CEILING_S = 43200
     # hidden_kwargs: a console child spawned from a console-less parent makes
     # Windows allocate a NEW console and Windows Terminal paints it on the
     # owner's screen. The repo's own census (test_no_console_children) caught this
     # file doing it with a bare creationflags=, which its AST check does not read
     # as proof. The flag set is the only guard - `detached` is not.
-    return subprocess.call(cmd, **hidden_kwargs({"cwd": str(REPO), "env": env}))
+    try:
+        # timeout= is a REAL keyword of the call, not a key inside the
+        # hidden_kwargs dict: the census reads the AST, and an option buried in
+        # a dict literal is invisible to it (SPAWN-NO-TIMEOUT fired on the
+        # first shape and not on this one).
+        return subprocess.call(
+            cmd,
+            timeout=RUN_CEILING_S,
+            **hidden_kwargs({"cwd": str(REPO), "env": env}),
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            "suite-gate: the suite did not finish in %ds — killed (a run that "
+            "long is wedged, and reporting beats hanging)" % RUN_CEILING_S,
+            file=sys.stderr,
+        )
+        return 5
 
 
 if __name__ == "__main__":
