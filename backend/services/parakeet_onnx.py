@@ -297,14 +297,34 @@ def model_present(model_dir: Optional[Path] = None) -> bool:
 # Audio
 # ---------------------------------------------------------------------------
 
-def read_audio(path: str | Path) -> np.ndarray:
-    """Mono float32 PCM at 16 kHz (ffmpeg on PATH, plain PCM wav as fallback)."""
+# Whole-file decode into RAM is O(4 bytes x sample rate x duration): a 39 h VOD
+# would be ~9 GB of float32. Bounded by default — the callers that genuinely want
+# a longer window pass max_seconds — and the ffmpeg call gets a wall timeout so a
+# wedged decode cannot block its caller forever (perf_offenders UNPACED-MEDIA /
+# SPAWN-NO-TIMEOUT, measured 2026-11-08).
+READ_AUDIO_MAX_SECONDS = 3600.0
+READ_AUDIO_TIMEOUT_S = 600.0
+
+
+def read_audio(path: str | Path, max_seconds: float = READ_AUDIO_MAX_SECONDS) -> np.ndarray:
+    """Mono float32 PCM at 16 kHz (ffmpeg on PATH, plain PCM wav as fallback).
+
+    Reads at most ``max_seconds`` of audio, so peak RAM is
+    ``4 x 16000 x max_seconds`` (230 MB at the default hour) instead of the
+    whole file whatever its length.
+    """
     path = Path(path)
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
-        command = [ffmpeg, "-v", "error", "-i", str(path), "-f", "f32le",
-                   "-acodec", "pcm_f32le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-"]
-        done = hidden_spawn.run(command, check=True, capture_output=True)
+        bound = max(1.0, float(max_seconds))
+        command = [ffmpeg, "-v", "error", "-t", f"{bound:.3f}", "-i", str(path),
+                   "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "1",
+                   "-ar", str(SAMPLE_RATE), "-"]
+        # -t BEFORE -i bounds the INPUT read; the array then cannot exceed bound.
+        done = hidden_spawn.run(
+            command, check=True, capture_output=True,
+            timeout=min(READ_AUDIO_TIMEOUT_S, bound + 60.0),
+        )
         return np.frombuffer(done.stdout, dtype=np.float32).copy()
     with wave.open(str(path), "rb") as handle:
         if handle.getsampwidth() != 2:
@@ -694,7 +714,9 @@ class _CudaMissingInAuto(ProviderUnavailable):
 
 def transcribe_file(path: str | Path, providers: Any = "auto",
                     timestamps: str = "segment",
-                    model_dir: Optional[Path] = None) -> dict:
+                    model_dir: Optional[Path] = None,
+                    max_seconds: float = READ_AUDIO_MAX_SECONDS) -> dict:
     """Convenience wrapper: decode one media file and transcribe it."""
     model = ParakeetOnnx(model_dir=model_dir, providers=providers)
-    return model.transcribe(read_audio(path), timestamps=timestamps)
+    return model.transcribe(read_audio(path, max_seconds=max_seconds),
+                            timestamps=timestamps)

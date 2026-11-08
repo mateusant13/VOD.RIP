@@ -310,8 +310,11 @@ def _resource_watchdog(
                      f"for {_WATCHDOG_KILL_THRESHOLD} consecutive checks")
                 try:
                     if os.name == "nt":
+                        # A hung taskkill must not wedge the watchdog that
+                        # exists to un-wedge the child (perf_offenders
+                        # SPAWN-NO-TIMEOUT, 2026-11-08).
                         hidden_spawn.run(["taskkill", "/PID", str(proc.pid), "/F", "/T"],
-                                         capture_output=True, check=False)
+                                         capture_output=True, check=False, timeout=15)
                     else:
                         os.kill(proc.pid, 9)
                 except Exception:
@@ -980,7 +983,7 @@ def _kill_child_tree(proc: subprocess.Popen, logf) -> Optional[int]:
     try:
         if os.name == "nt":
             hidden_spawn.run(["taskkill", "/PID", str(pid), "/F", "/T"],
-                             capture_output=True, check=False)
+                             capture_output=True, check=False, timeout=15)
         else:
             os.kill(pid, 9)
     except Exception as exc:  # noqa: BLE001

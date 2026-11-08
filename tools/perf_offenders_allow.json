@@ -1,0 +1,92 @@
+{
+  "_doc": [
+    "Registry of performance-offender findings that are ACCEPTED, each with the",
+    "reason it is bounded and the ceiling that bounds it. tools/perf_offenders.py",
+    "fails on (a) a finding with no entry here, and (b) an entry with no matching",
+    "finding (STALE) — so this file cannot rot into decoration. Keys are",
+    "'RULE|path|function'. Add an entry only with a NUMBER in `bound`.",
+    "Owner directive 2026-11-08: offenders in general, not the one case seen."
+  ],
+  "accepted": {
+    "LRU-UNBOUNDED|backend/services/archive_embed.py|_resolve_model_roots": {
+      "why": "cache key is 4 config strings (env + settings), not user data: at most a handful of distinct keys",
+      "bound": "key space = (whisper_env x cache_env x whisper_setting x cache_setting) reachable values"
+    },
+    "LRU-UNBOUNDED|backend/services/caption_translate.py|_resolve_translate_dir": {
+      "why": "cache key is one env override string; distinct keys <= number of env values ever set",
+      "bound": "key space = distinct VODRIP translate-dir env values (1 per process in practice)"
+    },
+    "MODEL-PER-CALL|backend/services/parakeet_onnx.py|_plan_with_probe": {
+      "why": "one-shot CUDA capability probe: loads a tiny graph, deletes the session, returns a plan that is cached by the caller",
+      "bound": "1 probe session per resolved plan (plans are memoised in _PROBE_CACHE / the caller's plan)"
+    },
+    "SPAWN-NO-TIMEOUT|backend/run.py|main": {
+      "why": "the app's own launcher hands the console to run.py; its exit code IS the process result",
+      "bound": "interactive CLI: the user owns the lifetime"
+    },
+    "SPAWN-NO-TIMEOUT|backend/services/hidden_spawn.py|run": {
+      "why": "this IS the spawn funnel: it forwards every kwarg, including the caller's timeout",
+      "bound": "caller-supplied timeout (enforced by perf_offenders at each callsite)"
+    },
+    "SPAWN-NO-TIMEOUT|backend/services/hidden_spawn.py|call": {
+      "why": "spawn funnel wrapper; forwards timeout",
+      "bound": "caller-supplied timeout"
+    },
+    "SPAWN-NO-TIMEOUT|backend/services/hidden_spawn.py|check_call": {
+      "why": "spawn funnel wrapper; forwards timeout",
+      "bound": "caller-supplied timeout"
+    },
+    "SPAWN-NO-TIMEOUT|backend/services/hidden_spawn.py|check_output": {
+      "why": "spawn funnel wrapper; forwards timeout",
+      "bound": "caller-supplied timeout"
+    },
+    "SPAWN-PER-TICK|backend/dev_server.py|main": {
+      "why": "dev-only supervisor for `dev_server.py`; not on the app's production path",
+      "bound": "crash counter + backoff; exits with the child"
+    },
+    "SPAWN-PER-TICK|backend/routers/cookie_bridge.py|_open_extension_manager": {
+      "why": "loop enumerates browser candidates and launches at most ONE, returning on the first success",
+      "bound": "1 browser launch per request, <= len(_EXT_MANAGER_URLS) attempts"
+    },
+    "SPAWN-PER-TICK|backend/services/server_lifecycle.py|_kill_pid_windows": {
+      "why": "one taskkill per pid of a caller-supplied list at shutdown",
+      "bound": "len(pid list), each with a 15 s timeout"
+    },
+    "SPAWN-PER-TICK|backend/worker_server.py|_resource_watchdog": {
+      "why": "taskkill only when the child's RSS is over the cap for N consecutive checks",
+      "bound": "_WATCHDOG_KILL_THRESHOLD checks, then one kill with a 15 s timeout"
+    },
+    "SPAWN-PER-TICK|backend/worker_server.py|main": {
+      "why": "the archive supervisor's respawn loop — this is the design; the ceiling is the backoff",
+      "bound": "consumer-wait backoff (CONSUMER_WAIT_MAX_S), crash-loop cooldown, worker-gave-up marker 900 s"
+    },
+    "UNBOUNDED-WALK|backend/services/disk_detect.py|_copy_tree_verified": {
+      "why": "copies a user-chosen model/tool tree BY DESIGN; the walk IS the work",
+      "bound": "source tree size (one copy pass per requested migration)"
+    },
+    "UNBOUNDED-WALK|backend/services/photon_asr.py|_iter_blobs": {
+      "why": "enumerates the model blob directory, which holds a fixed number of model files",
+      "bound": "files in the model dir (single-digit per model)"
+    },
+    "UNBOUNDED-WALK|backend/services/prefetch_cache.py|_dir_size": {
+      "why": "cache-size accounting on the project's own cache root",
+      "bound": "files in the prefetch cache root"
+    },
+    "UNBOUNDED-WALK|backend/services/updater.py|_apply_macos_zip": {
+      "why": "applies an update archive on macOS; the walk IS the install step",
+      "bound": "entries of the downloaded update zip"
+    },
+    "UNBOUNDED-WALK|backend/services/ytdlp_cache.py|_dir_size": {
+      "why": "yt-dlp cache-size accounting on the project's own cache root",
+      "bound": "files in the yt-dlp cache root"
+    },
+    "UNBOUNDED-WALK|backend/services/ytdlp_ffmpeg.py|_find_ffmpeg": {
+      "why": "locates a ffmpeg binary under the winget package root once per process",
+      "bound": "winget package dirs (memoised after the first hit)"
+    },
+    "UNPACED-MEDIA|backend/services/ytdlp_download.py|_ytdlp_stock_ffmpeg_cmd": {
+      "why": "yt-dlp's own stock ffmpeg argv for postprocessing a LOCAL file; the network pull is bounded by download_bestaudio's ratelimit and the download manager's throttle_kib",
+      "bound": "background pulls: capacity_budget.background_download_kib() (4096 KiB/s measured default); interactive pulls: caller's throttle_kib"
+    }
+  }
+}
