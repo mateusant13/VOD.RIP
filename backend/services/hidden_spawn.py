@@ -69,50 +69,7 @@ def kwargs(**overrides: Any) -> dict[str, Any]:
 # the last handle closes, and that handle closes when THIS process dies by any means.
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 _JobObjectExtendedLimitInformation = 9
-_JobObjectCpuRateControlInformation = 15
-JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x1
-JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP = 0x4
 _job_handle: Any = None
-
-
-class _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(ctypes.Structure):
-    # Windows SDK: DWORD ControlFlags + a union of {CpuRate | Weight | MinRate/MaxRate}
-    # = 8 bytes. Anything larger is rejected with ERROR_BAD_LENGTH (24), measured.
-    _fields_ = [
-        ("ControlFlags", ctypes.c_uint32),
-        ("CpuRate", ctypes.c_uint32),      # hundredths of a percent: 4000 = 40 %
-    ]
-
-
-def _cpu_cap_percent() -> int:
-    """The CPU share this app's children may take, from the environment.
-
-    Owner order 2026-11-08 (via the watcher DM): *"o teto tem que vir do lado
-    que gasta"* — a project's processes are protected by the house governor, so
-    the ceiling has to be self-imposed. 40 % of the box is the default; ``0``
-    disables the cap entirely (old behaviour).
-    """
-    import os
-
-    raw = (os.environ.get("VODRIP_JOB_CPU_PERCENT") or "40").strip()
-    try:
-        return max(0, min(100, int(float(raw))))
-    except ValueError:
-        return 40
-
-
-def _apply_cpu_cap(kernel32: Any, job: Any) -> None:
-    """Hard-cap the job's CPU share (children inherit it)."""
-    percent = _cpu_cap_percent()
-    if percent <= 0:
-        return
-    info = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION()
-    info.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
-    info.CpuRate = percent * 100
-    kernel32.SetInformationJobObject(
-        ctypes.c_void_p(job), _JobObjectCpuRateControlInformation,
-        ctypes.byref(info), ctypes.sizeof(info),
-    )
 
 
 class _IO_COUNTERS(ctypes.Structure):
@@ -178,10 +135,6 @@ def _job() -> Any:
         if not ok:
             _job_handle = False
             return None
-        try:
-            _apply_cpu_cap(kernel32, handle)
-        except Exception:  # noqa: BLE001 — a missing cap must not break spawning
-            pass
         _job_handle = kernel32
         _job_handle._vodrip_job = handle  # type: ignore[attr-defined]
         return _job_handle

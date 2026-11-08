@@ -1335,13 +1335,7 @@ def download_bestaudio(
             progress_hook(d)
 
     hooks.append(_hook)
-    # Background pull: the transcribe child runs while the owner works, so the
-    # transfer gets a measured ceiling instead of the CDN's full rate (the same
-    # class the ffmpeg HLS fetch fixed on 2026-11-07; measured 8.3 MB/s of
-    # background traffic was enough to put this box's disk at 67 ms/op).
-    _bg_kib = capacity_budget.background_download_kib()
     opts = {
-        "ratelimit": _bg_kib * 1024 if _bg_kib > 0 else None,
         "format": _AUDIO_ONLY_FORMAT_SPEC,
         "quiet": True,
         "no_warnings": True,

@@ -96,10 +96,6 @@
       "why": "same funnel, forwards timeout",
       "bound": "caller-supplied timeout"
     },
-    "SPAWN-NO-TIMEOUT|tools/capped.py|main": {
-      "why": "the launcher's NON-Windows fallback branch; on win32 the capped branch above runs the child inside the Job Object with no subprocess.call",
-      "bound": "only reached when sys.platform != 'win32' (this repo's tooling runs on win32)"
-    },
     "SPAWN-NO-TIMEOUT|tools/perf_probe.py|cmd_spy": {
       "why": "the timeout is passed through hidden_kwargs({'timeout': args.seconds + 90}); the detector cannot see a dict-built kwarg",
       "bound": "args.seconds + 90 s (the sample window plus a teardown margin)"
@@ -120,8 +116,24 @@
       "why": "a token TABLE the rule reads ('ffmpeg', '-i'), not a command that is ever spawned",
       "bound": "n/a - string constants in the detector"
     },
+    "QUEUE-UNBOUNDED|backend/routers/downloads.py|download_stream": {
+      "why": "owner decision 2026-11-08 (verbatim: 'tira os caps que apenas sao os mais sem sentido'): a bounded queue with drop-oldest could discard the TERMINAL event and leave the UI loading forever; the SSE generator drains it",
+      "bound": "one queue per open SSE connection, released when the stream ends"
+    },
+    "QUEUE-UNBOUNDED|backend/routers/live.py|subscribe": {
+      "why": "owner decision 2026-11-08: dropping the oldest rows loses chat the viewer is reading; the consumer is that viewer's own socket",
+      "bound": "one queue per subscribed viewer, dropped on unsubscribe"
+    },
+    "UNPACED-MEDIA|backend/services/parakeet_onnx.py|read_audio": {
+      "why": "decodes the WHOLE file on purpose: a -t ceiling truncated long VOD audio and produced an incomplete transcript (owner removed it)",
+      "bound": "media duration x 64 kbps (audio-only source); caller passes a local file"
+    },
+    "SPAWN-NO-TIMEOUT|backend/services/parakeet_onnx.py|read_audio": {
+      "why": "the ffmpeg wall timeout was removed together with the truncation cap; a completed decode is the requirement",
+      "bound": "bounded by the media file's own duration"
+    },
     "SPAWN-PER-TICK|tools/perf_probe.py|cmd_ab": {
-      "why": "an A,B,B,A benchmark: four runs of a user-supplied command, by design; the ceiling is --timeout per run",
+      "why": "an A,B,B,A benchmark: four runs of a user-supplied command by design",
       "bound": "len(order) = 4 runs, each with --timeout (default 1800 s)"
     }
   }

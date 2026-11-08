@@ -1130,11 +1130,6 @@ _CHAT_FANOUT_LOCK = threading.Lock()
 _CHAT_FANOUT: "dict[tuple[str, str], _ChatFanout]" = {}
 
 
-# A viewer's chat queue is a live tail, not a log: bounded so a stalled socket
-# cannot grow RAM without limit; the oldest rows are dropped first.
-CHAT_QUEUE_MAX = 128
-
-
 class _ChatFanout:
     """Ref-counted fan-out of one shared ChatSink to many viewer queues.
 
@@ -1151,20 +1146,6 @@ class _ChatFanout:
         self._sink = None  # built lazily on first subscriber
         self._sink_lock = threading.Lock()
 
-        def _offer(q, rows) -> None:
-            # A slow viewer's queue drops its OLDEST rows rather than growing
-            # without bound (chat is a live tail; the newest rows are the
-            # useful ones) — perf_offenders QUEUE-UNBOUNDED, 2026-11-08.
-            while True:
-                try:
-                    q.put_nowait(rows)
-                    return
-                except asyncio.QueueFull:
-                    try:
-                        q.get_nowait()
-                    except asyncio.QueueEmpty:
-                        continue
-
         def _broadcast(rows) -> int:
             # Runs on the sink's flush thread — hop to the loop, then fan
             # the batch out to every subscriber queue. Returning len(rows)
@@ -1173,7 +1154,7 @@ class _ChatFanout:
                 targets = tuple(self._subscribers)
             if targets:
                 self.loop.call_soon_threadsafe(
-                    lambda: [_offer(q, rows) for q in targets]
+                    lambda: [q.put_nowait(rows) for q in targets]
                 )
             return len(rows)
 
@@ -1189,7 +1170,7 @@ class _ChatFanout:
         self._refcount += 1
 
     def subscribe(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=CHAT_QUEUE_MAX)
+        q: asyncio.Queue = asyncio.Queue()
         with self._sink_lock:
             self._subscribers.add(q)
         return q

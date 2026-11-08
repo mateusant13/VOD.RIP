@@ -618,3 +618,25 @@ reaches that branch), `perf_probe.cmd_spy` (timeout via `hidden_kwargs`), `lawch
 `perf_offenders.analyse_tree` (the census itself, 156 files), `perf_probe.cmd_ab` (four fixed runs).
 
 Result: `FINDINGS: 31 (accepted: 31, UNREGISTERED: 0, stale 0) VERDICT: PASS`, `--selftest` 26 arms.
+
+## 16. Owner correction (2026-11-08, verbatim): *"tira os caps que apenas sao os mais 'sem sentido'. os outros, permita"*
+
+A cap earns its place only if it removes a failure **without** removing a capability. Re-classified:
+
+**REMOVED — they cost the product, not the box:**
+
+| cap | why it was senseless |
+|---|---|
+| `read_audio` `-t 3600` | truncated audio past one hour → the transcript was silently incomplete. Data loss dressed as a memory bound. |
+| downloads SSE queue `maxsize=256` with drop-oldest | could discard the **terminal** event → the UI stops at "loading" with no completion. This class of bound is a hang generator. |
+| viewer chat queue `maxsize=128` with drop-oldest | dropped rows the viewer was reading. |
+| job-object CPU **HARD_CAP 40 %** on every spawned child | throttled the product's own preview mux / HLS fetch / download. The job object stays for `KILL_ON_JOB_CLOSE`, which is correctness. |
+| `background_download_kib` = 4096 KiB/s ceiling | throttled the owner's own downloads for a background niceness the owner never asked for. |
+| `tools/capped.py` + npm-script wiring | a second way to run the suite that nobody asked for; deleted with its test. |
+
+**KEPT — bounded by construction, no capability lost:** sidecar queue 1024 (backpressure, not loss),
+32 warm / 4 backfill task ceilings (fan-out), `taskkill` / handshake timeouts, the static offender gate,
+the `+X` pass instrumentation.
+
+Registry entries for the reverted sites record the owner decision and the remaining bound.
+Gate: `FINDINGS 34 / accepted 34 / UNREGISTERED 0 / stale 0 · PASS`; `test_hidden_spawn_job` 5 passed.

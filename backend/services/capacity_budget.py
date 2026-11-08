@@ -121,30 +121,3 @@ def background_fetch_pace() -> float:
         allowed_bytes_s = headroom_mb_s * 1024 * 1024 * BACKGROUND_WRITE_SHARE
         pace = min(pace, allowed_bytes_s / FLAC_BYTES_PER_AUDIO_SEC)
     return max(FLOOR_RTFX, min(CEILING_RTFX, pace))
-
-
-# A background transfer's ceiling, in KiB/s. Interactive downloads (the user
-# asked for the file) are NOT paced — only the archive/ASR pulls that run while
-# the owner works. Measured 2026-11-08 by the box's own watcher: a background
-# pull at 8.3 MB/s was enough to put disk latency at 67 ms/op.
-DEFAULT_BACKGROUND_DOWNLOAD_KIB = 4096
-
-
-def background_download_kib() -> int:
-    """KiB/s ceiling for a BACKGROUND media transfer on this box.
-
-    Derived from the same measured write throughput the fetch pace uses, but far
-    below it: the interactive threshold is a LATENCY bound, not a throughput one,
-    so the share here is 1/64 of the sequential rate (a 260 MB/s volume accepts
-    ~4 MB/s of background transfer without the owner's work queueing behind it).
-    """
-    explicit = os.environ.get("VODRIP_BACKGROUND_DOWNLOAD_KIB", "").strip()
-    if explicit:
-        try:
-            return max(0, int(float(explicit)))
-        except ValueError:
-            logger.warning("VODRIP_BACKGROUND_DOWNLOAD_KIB=%r is not a number", explicit)
-    headroom = measure_disk_write_mb_s()
-    if headroom <= 0:
-        return DEFAULT_BACKGROUND_DOWNLOAD_KIB
-    return int(min(DEFAULT_BACKGROUND_DOWNLOAD_KIB, headroom * 1024 / 64))
