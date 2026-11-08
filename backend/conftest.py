@@ -115,13 +115,24 @@ def _cheapen_test_process() -> str:
         "NUMEXPR_NUM_THREADS",
     ):
         os.environ.setdefault(var, "2")
-    if os.environ.get("VODRIP_TEST_CAGE", "").strip() == "0":
+    knob = (os.environ.get("VODRIP_TEST_CAGE", "") or "").strip().lower()
+    if knob in ("0", "off"):
         return "off"
     level = "idle"
     try:
         import psutil
 
-        if _owner_is_at_the_machine():
+        # `VODRIP_TEST_CAGE=below` asks for BELOW_NORMAL even while the owner is
+        # at the keyboard: still yields to every interactive thread, but does not
+        # get starved to a crawl. Measured 2026-11-08: the full backend suite
+        # took 863 s uncaged and over 2 700 s at IDLE with the owner present, so
+        # the landing gate needs this rung -- a ceiling that makes the gate
+        # unusable is the same as no gate, it just moves the pressure to people
+        # who then bypass it.
+        if knob == "below":
+            level = "below-normal"
+            psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        elif _owner_is_at_the_machine():
             # He is HERE. A test suite is the least important thing on the box.
             level = "interactive"
             psutil.Process().nice(psutil.IDLE_PRIORITY_CLASS)
