@@ -1586,3 +1586,41 @@ defeito do caminho que acusa. As duas famílias:
    `archive_twitch.py` e exige que o espião registe o `INSERT`: **um filtro que só subtrai é indistinguível de um
    filtro que subtrai tudo**. A primeira versão do controlo falhou pela razão honesta — um lambda escrito no
    ficheiro do teste é uma moldura estrangeira — e isso ficou escrito no comentário. **23 passed**, e 3 para o par.
+
+## §201 — o "stutter" acusava o servidor de terminal; os criadores de processos estão noutros panes
+
+Dois DMs (`dm-45872aa473951c941708`, `dm-04d949780599e4b8d393`, `dm-b48b55e5e6e4cc65fadf`) acusaram
+`herdr.exe(15064)`. O par medido que a ordem exige, corrido nesta pane:
+
+```
+python -m watcher profile 15064 --seconds 8
+  PROFILE pid=15064 (herdr.exe) window=8.41s cpu=45.9% of one core = 0.46 cores
+          = 2.3% of the machine (20 logical cores) threads_seen=65
+          tid 18888 1.22s · 18844 0.72s · 7456 0.61s · 9812 0.38s · 27860 0.30s
+python -m watcher perf
+  stalls atribuídos na janela: python.exe(7144), MsMpEng.exe(5464), msedge.exe(36144)
+  (gaps 10 s / 17.8 s / 32.8 s). herdr.exe não aparece como fonte de stall.
+```
+
+`15064` é o **servidor de terminal desta pane** (cadeia `python 62136 <- py <- bun <- omp <- pwsh <- herdr
+15064`), com 65 threads e 2,3 % da máquina: é o que um host de panes custa a servir cinco sessões. O sinal que
+realmente nomeia produtor é `creation=60.947/s`, e esse foi medido à parte, em duas janelas de 10 s com psutil
+(`3.5/s` e `4.1/s` no momento da medição), agrupando cada pid novo pelo pai:
+
+| pai | comando | filhos / 10 s |
+|---|---|---|
+| `python.exe(42396)` | `scripts/perf-controller/scenario500/scenario.py --self-test` | `superharness-rebase/scripts/h…`, `codeintel health` (+ conhost cada) |
+| `node.exe(56520)` | `H:\!gravador\src\supervisor.mjs` | conhost.exe |
+| `cmd.exe(56504)` | `I:\!manager\scripts\defender-exclusion-…` | bash.exe + conhost.exe |
+| `python.exe(53016)` | `python -m watcher perf` | conhost.exe |
+| `bun.exe(46408)` | runners de subagente do omp (×3) | python.exe |
+| `chrome.exe(8980)` / `msedge.exe(36896)` | `--user-data-dir=C:\ChromeD…` / `--headless=new` | 9 / 8 browsers |
+
+Nenhum destes é filho de `15064`. E `conhost.exe` como filho de `python`/`node`/`cmd` é a classe VISÍVEL ao dono:
+cada um é **uma consola pintada no ecrã** por um spawn sem `CREATE_NO_WINDOW` — cinco numa janela de 10 s.
+O caminho correcto é DM ao pane dono de `H:\!gravador`, `G:\superharness-rebase` e `I:\!manager`, que é o que
+foi feito; **não** se fecha nem se mata pane (ordem de 2026-11-07).
+
+Tecto declarado desta pane, e continua: **uma** suíte pytest, `python -m watcher run --cpu 20` (20 % de um core,
+herdado pelos filhos), agora serializada em-repo por `.vodrip-pytest-suite.lock`; nenhum subagente despachado
+porque cada correcção de hoje foi de um ficheiro, com o seu braço RED próprio.
