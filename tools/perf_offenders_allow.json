@@ -135,6 +135,10 @@
     "SPAWN-PER-TICK|tools/perf_probe.py|cmd_ab": {
       "why": "an A,B,B,A benchmark: four runs of a user-supplied command by design",
       "bound": "len(order) = 4 runs, each with --timeout (default 1800 s)"
+    },
+    "TASK-PER-TICK|backend/routers/preview.py|preview_warm_batch": {
+      "why": "the tasks are the batch's Twitch VOD playable-resolves, not one task per URL unbounded: the intake is already cut at _TWITCH_WARM_MAX_TASKS, each task only awaits the shared executor (it does no work of its own), and every task removes itself from _TWITCH_WARM_TASKS on completion. The caller is the background warm batch, never a person, and the click it feeds reads the playback cache instead of waiting here.",
+      "bound": "<= 32 admitted URLs per request (_TWITCH_WARM_MAX_TASKS), of which at most 2 resolves run at once (_TWITCH_WARM_POOL max_workers=2, ~1.5 s each), and the task set holds only live tasks: each is discarded in its done callback"
     }
   }
 }

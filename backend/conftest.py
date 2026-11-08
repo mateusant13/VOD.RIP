@@ -33,6 +33,116 @@ pytest_plugins = ["tests.impact_plugin"]
 import pytest
 import os
 
+
+def _owner_is_at_the_machine(max_idle_ms: int = 60_000) -> bool:
+    """True when the interactive session has had input in the last minute.
+
+    This is the whole point of the cage below: a test run started while the
+    owner is typing must yield to him, and one started while the box is idle
+    may use more of it. `GetLastInputInfo` is the OS's own record of the last
+    keystroke/mouse event, so it needs no coupling to the app.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+        info = LASTINPUTINFO()
+        info.cbSize = ctypes.sizeof(LASTINPUTINFO)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+            return False
+        idle_ms = (
+            ctypes.windll.kernel32.GetTickCount() - info.dwTime
+        ) & 0xFFFFFFFF
+        return idle_ms < max_idle_ms
+    except Exception:
+        return False
+
+
+def _apply_ecoqos() -> None:
+    """Ask Windows to park this process's threads on E-cores / low clocks.
+
+    `PROCESS_POWER_THROTTLING_EXECUTION_SPEED` is what makes a background
+    process stop competing with the owner's foreground work for the same
+    cores; it is best-effort (older builds reject it) and never load-bearing.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class POWER_THROTTLING(ctypes.Structure):
+            _fields_ = [
+                ("Version", wintypes.ULONG),
+                ("ControlMask", wintypes.ULONG),
+                ("StateMask", wintypes.ULONG),
+            ]
+
+        state = POWER_THROTTLING(1, 0x1, 0x1)  # v1, EXECUTION_SPEED, on
+        ctypes.windll.kernel32.SetProcessInformation(
+            ctypes.windll.kernel32.GetCurrentProcess(),
+            4,  # ProcessPowerThrottling
+            ctypes.byref(state),
+            ctypes.sizeof(state),
+        )
+    except Exception:
+        pass
+
+
+def _cheapen_test_process() -> str:
+    """Make THIS test process cheap before a single test module is imported.
+
+    The owner's order (2026-11-07, "é pra tu mandar otimizar, nao parar") and
+    the stutter DMs since are about one thing: heavy verification run on his
+    box at his machine, uncaged, because nobody remembers a flag. A rule in
+    AGENTS.md cannot hold that line -- the launch is what decides, so the cage
+    lives in the ONE file every pytest run in this repo imports, before numpy
+    or torch can pick a thread count.
+
+    Order matters: `OMP_NUM_THREADS` and friends are read ONCE, when the BLAS
+    library loads, so setting them here (import-time) is the only place that
+    works for every suite. Returns the applied level for the banner.
+    """
+    for var in (
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        os.environ.setdefault(var, "2")
+    if os.environ.get("VODRIP_TEST_CAGE", "").strip() == "0":
+        return "off"
+    level = "idle"
+    try:
+        import psutil
+
+        if _owner_is_at_the_machine():
+            # He is HERE. A test suite is the least important thing on the box.
+            level = "interactive"
+            psutil.Process().nice(psutil.IDLE_PRIORITY_CLASS)
+        else:
+            psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        _apply_ecoqos()
+    except Exception:
+        return "failed"
+    return level
+
+
+# BANNER: printed only when the run is NOT caged, so a human/agent sees the
+# one command that would have caged it -- never per-test noise.
+_TEST_CAGE = _cheapen_test_process()
+if _TEST_CAGE == "failed":
+    print(
+        "conftest: test-process cage FAILED (psutil?) — run heavy suites as "
+        "`py -3 -m watcher run --cpu 40 -- py -3 -m pytest ...` (I:/!watcher)",
+        flush=True,
+    )
+
 # archive_db's module-level self-check (25-40s DB-backed invariants on the
 # REAL archive) is gated behind VODRIP_ARCHIVE_SELFCHECK=1 — pytest keeps it
 # on; the app boots with it off.
