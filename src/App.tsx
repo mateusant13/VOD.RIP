@@ -2246,6 +2246,11 @@ export default function App() {
   // so slice(0, limit) reliably selects the most recent entries.
   const YOUTUBE_WARM_VOD_LIMIT = 5;
 
+  // How many channels the Channels-tab boot wave may warm. Rows past the first
+  // screen are covered by viewport (YouTube) and hover (Twitch VOD) warming, so
+  // walking the whole library only bought a queue that outlived the click.
+  const WARM_BOOT_CHANNEL_LIMIT = 3;
+
   // Warm YouTube extract cache while user reads the page (no UI update until Extract Info).
   useEffect(() => {
     const trimmed = url.trim();
@@ -5285,7 +5290,16 @@ export default function App() {
     // applied here: warming grid rows nobody is looking at must never race the
     // thing the owner just clicked. The effect re-arms when the preview closes.
     if (previewOpen || livePopups.length > 0) return;
-    const channels = savedChannels;
+    // WHAT THE USER CAN SEE, NOT THE WHOLE LIBRARY. This queue used to walk
+    // every saved channel x 2 kinds x PER_KIND, so 45 channels produced up to
+    // 270 URLs: batches of 4 every 100 ms for ~7 s, i.e. the owner's own log
+    // flood on opening the app and a chain still running when he clicked - the
+    // measured cost of that race (2026-10-27) is the click's POST sitting
+    // 432-713 ms behind warm traffic that nobody asked for. The rows below the
+    // fold are covered by the two mechanisms that already exist: YouTube rows
+    // warm on viewport intersection (bindYoutubeChannelScrollWarm) and Twitch
+    // VODs warm on the row hover that precedes the click (350 ms).
+    const channels = savedChannels.slice(0, WARM_BOOT_CHANNEL_LIMIT);
     if (!channels.length) return;
     const PER_KIND = 3;
     const STAGGER_MS = 100;

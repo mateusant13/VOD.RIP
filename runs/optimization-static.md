@@ -640,3 +640,26 @@ the `+X` pass instrumentation.
 
 Registry entries for the reverted sites record the owner decision and the remaining bound.
 Gate: `FINDINGS 34 / accepted 34 / UNREGISTERED 0 / stale 0 · PASS`; `test_hidden_spawn_job` 5 passed.
+
+## 17. Owner report: *"acabei de abrir o localhost, fui num canal, cliquei em preview, e ta carregando infinito"*
+
+Measured before touching anything, against the live dev stack (API pid 48760 on :7897, vite on :5173):
+
+- `node scripts/verify-live-preview-3s.mjs` — `startup 1988`, `live#1 1956`, `live#2 1904`,
+  `live:hover 1078`, `vod 3273 ms` (**FAIL**, over the 3 000 budget), `live#1:hold 20000 PLAYED THROUGH`.
+  Host at measurement: **cpu 85-98 % of 20, 17-19 busy, disk latency 76 ms** — the arms were paying for
+  someone else's CPU as much as for the product.
+- The API answered `GET /api/previews/status` in 0.15 s, `/api/channels/live-status` in 0.04 s, so the
+  server was alive; the stall is on the click's own chain, not the app's boot.
+- `/api/live/{platform}` needs `login=`/`slug=`/`handle=` (a 400 without them) — not the hang.
+
+**Cause of the flood he watched:** the Channels-tab warm effect walked **every** saved channel x 2 kinds
+x 3 VODs — 45 channels produced up to **270 URLs**, sent in batches of 4 every 100 ms: a ~7 s chain of
+`/api/preview/warm/batch` requests on mount, i.e. exactly the log he saw, and still running when he
+clicked. This tree had already measured that race (2026-10-27: the click's POST sat 432-713 ms behind
+warm traffic).
+
+**Fix:** the boot wave is now bounded to `WARM_BOOT_CHANNEL_LIMIT = 3` channels (`src/App.tsx`). The rows
+below the fold keep the two mechanisms that already existed — YouTube rows warm on viewport intersection
+(`bindYoutubeChannelScrollWarm`) and Twitch VODs warm on the 350 ms hover that precedes a click — so the
+bound removes traffic, not coverage. `tsc --noEmit` clean, `vitest src/App*` 20 passed.
