@@ -257,11 +257,38 @@ export class TwitchAdBlockLoader {
       callbacks.onTimeout?.({ trequest: performance.now(), tfirst: 0, tload: 0, loaded: 0, total: 0 }, context, null);
     }, timeoutMs);
     fetch(url, { signal: this.controller.signal, credentials: 'same-origin' })
+      // THE STATUS MUST REACH THE PLAYER. This used to throw a bare
+      // `Error("HTTP 409")`, which hls.js cannot attribute to a response:
+      // `data.response.code` stayed undefined, `App`'s 409 recovery never ran,
+      // and the pLoader was re-entered at ~50 manifest fetches per second.
+      // Measured 2026-11-08 on the owner's screen: 1 435 x
+      // `409 /api/preview/hls/<sid>/master.m3u8` in 15 s and a spinner that
+      // never ended - the owner's "youtube keeps loading forever". A
+      // progressive session answers that master with 409 by design, so the
+      // caller needs the code to switch the source instead of retrying.
       .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          const err = new Error(`HTTP ${res.status}`);
+          callbacks.onError(
+            {
+              type: 'networkError',
+              details: 'manifestLoadError',
+              fatal: context.type === 'manifest',
+              url,
+              loader: this,
+              response: { code: res.status, text: res.statusText, url },
+              networkDetails: { code: res.status, text: res.statusText, url },
+              error: err,
+            },
+            context,
+            { code: res.status, text: res.statusText, url },
+          );
+          return null;
+        }
         return res.text();
       })
       .then((data) => {
+        if (data === null) { window.clearTimeout(timer); return; }
         window.clearTimeout(timer);
         const hadAds = data.includes(AD_SIGNIFIER);
         let served = stripTwitchAdSegments(data);

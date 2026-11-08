@@ -730,3 +730,51 @@ owner's own browser (owner order: *"para de abrir a porra do novo chrome"*, *"us
 `--parallel 5` measures five concurrent tiles in the single app window. Exit 2 on a missed click,
 3 when the instrument (not the product) failed. It exists because every earlier probe of this tree
 was green while his click spun: the probes created fresh sessions, his click reused a warm one.
+
+## 19. "YOUTUBE KEEPS LOADING FOREVER" — the mechanism, and the close
+
+Owner, 2026-11-08: *"youtube aparentemente é o unico que fica carregando pra sempre. o resto kick e
+twitch funciona."* and *"É PRA TU FECHAR OQ TU NAO CONSEGUI."*
+
+**The loop, captured with a stack hook in the live page** (`window.fetch` patched from the page,
+attached to the owner's own browser):
+
+```
+at TwitchAdBlockLoader.load (src/twitchAdBlock.ts:115)
+at PlaylistLoader.load (hls.js) -> onManifestLoading -> _Hls.emit -> _Hls.trigger ...
+```
+
+`ChannelExplorePopup` installs the **Twitch ad-stripping pLoader for every platform**. On a YouTube
+preview the session is `progressive`, so `/api/preview/hls/<sid>/master.m3u8` answers
+**409 "Preview session is progressive - use stream.mp4"** by design. The pLoader turned that into a
+bare `throw new Error("HTTP 409")` — **no `response.code`**, so the app's 409 recovery could never
+see it — and the popup's `onError` answered a fatal network error with
+`loadSource(playbackUrl)` **immediately, with no backoff and no cap**.
+
+Measured on his screen, YouTube row `titiltei` / `ch_mrafykd6`:
+
+| attempt | `409 master.m3u8` in 15 s | first frame |
+|---|---|---|
+| before | **1 435** | never (spinner) |
+| after gating the loader to Twitch | **1 622** | never |
+| after the 409 → `stream.mp4` switch | **1** | **1 037 ms** |
+
+**Changes:**
+
+- `src/twitchAdBlock.ts` — a non-2xx now goes through `callbacks.onError` **with** `response.code`
+  and `networkDetails`, instead of a bare throw that hls.js cannot attribute.
+- `src/ChannelExplorePopup.tsx` — the ad-stripping loader is installed **only for Twitch**
+  (`platform === 'twitch'`); a `409` on our own master switches the source to
+  `stream.mp4` (`kind: 'progressive'`) **once per attach**, with no re-read of the session body
+  (that re-read raced the flip and burned the one switch); other network fatals get a **bounded**
+  reload budget of 3, then the error UI.
+- `src/App.tsx` — same 409 → `stream.mp4` switch on the main player's fatal path.
+
+**Verified after the change, in his window, clicks only:**
+
+| gesture | result |
+|---|---|
+| CANAIS → titiltei (YouTube) → PREVIEW | **1 037 ms**, 1 × 409, then `206 stream.mp4` |
+| CANAIS → kingsman265_twitch → PREVIEW | **1 410 ms**, `200 master.m3u8` → `200` segments |
+| `vitest run src/twitchAdBlock src/previewPlayerUtils.test.ts src/ChannelExplorePopup.test.tsx` | **81 passed (3 files)** |
+| `tsc --noEmit` | clean |

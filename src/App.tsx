@@ -125,6 +125,7 @@ import SettingsTab from './components/SettingsTab';
 import BotGateBanner from './components/BotGateBanner';
 import CookieInstallOffer from './components/CookieInstallOffer';
 import { isFirstTime as isFirstTimeFlag } from './lib/firstTime';
+import { directApiUrl } from './lib/directApi';
 import { PanelResizeHandles, type ResizeEdge } from './explorePopupUtils';
 import { shouldIgnorePlayerKeyEvent } from './keyboardUtils';
 import { apiGet, apiGetShared, apiPost, apiDelete } from './hooks/useApiClient';
@@ -2699,7 +2700,17 @@ export default function App() {
         playlistLoadPolicy: dashSegTimeline
           ? { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 30000, timeoutRetry: { maxNumRetry: 1, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 2, retryDelayMs: 500, maxRetryDelayMs: 2000 } } }
           : { default: { maxTimeToFirstByteMs: 3000, maxLoadTimeMs: 6000, timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 300, maxRetryDelayMs: 2000 } } },
-        ...twitchAdBlockHlsConfig({
+        // THE AD-STRIPPING LOADER IS TWITCH-ONLY. It rewrites Twitch
+        // playlists and rotates Twitch ad breaks; on any other platform it is
+        // a plain pLoader with the rewriting off — and it was still installed
+        // for YouTube, where it swallowed the manifest's HTTP status (a thrown
+        // `Error("HTTP 409")` carries no `response.code`) and re-fetched the
+        // master ~50x/s. Measured 2026-11-08 on the owner's screen: 1 435
+        // `409 .../master.m3u8` in 15 s on a YouTube preview whose session was
+        // progressive, i.e. a route that can never answer — the owner's
+        // "youtube keeps loading forever". Off-Twitch the stock loader reports
+        // the 409 and the recovery below can switch the source.
+        ...(detectUrlPlatform(previewPageUrl) === 'twitch' ? twitchAdBlockHlsConfig({
           // vaft midroll rotation: on repeated ad-tainted refreshes the
           // backend swaps the live session's usher master in place (404 for
           // non-Twitch / non-usher sessions — the pLoader keeps stripping).
@@ -2710,7 +2721,7 @@ export default function App() {
             requestRotation: (sid) =>
               apiPost<{ ok?: boolean; master_url?: string }>(`/api/preview/live/rotate/${sid}`, {}),
           }),
-        }),
+        }) : {}),
         ...(previewIsLiveRef.current ? {
           liveSyncDuration: 3,
           liveMaxLatencyDuration: 10,
@@ -2782,6 +2793,10 @@ export default function App() {
       // `hls_fatal` / `hls_recovered_after_fatal` bracket it, per fatal, with the
       // count so a retry storm is visible instead of averaging away.
       let fatalCount = 0;
+      // One 409→progressive switch per attach. The effect re-runs with the new
+      // source, so this is per-preview-instance, not per-session: a second 409
+      // after the switch must NOT stack a second switch.
+      let flippedToProgressive = false;
       // The recovery mark is attached per fatal; without a handle it outlives the
       // effect (`cleanup()` cannot remove an anonymous listener) and the NEXT
       // preview's `playing` would report a recovery for a session that never
@@ -2823,6 +2838,34 @@ export default function App() {
         const ownedByCurrentSession = isCurrentPreviewRequest(failedUrl, previewSessionIdRef.current);
         if ((status === 404 || status === 410) && !ownedByCurrentSession) {
           // Not ours: ignore it here so a foreign body cannot kill this preview.
+          return;
+        }
+        // A 409 ON OUR OWN MASTER MEANS "THIS SESSION IS PROGRESSIVE — USE
+        // stream.mp4", AND hls.js RETRIES IT FOREVER.
+        //
+        // Measured 2026-11-08 on the owner's screen (YouTube channel row
+        // `titiltei`): 26 consecutive `409 /api/preview/hls/<sid>/master.m3u8`
+        // in 500 ms while the player showed the spinner, and the owner's report
+        // is exactly "youtube keeps loading forever, kick and twitch work".
+        // The create body said `kind=hls`; the session flipped to progressive a
+        // moment later and nothing re-read the body, so the HLS branch stayed
+        // bound to a route that can never answer. Switch the source once.
+        // `response.url` is empty on some transport-level failures, so the
+        // ownership test is the SID we are already bound to: the only route in
+        // this app that answers 409 on a manifest is
+        // `/api/preview/hls/<sid>/master.m3u8` for a progressive session.
+        if (status === 409 && sid && sid === previewSessionIdRef.current) {
+          if (flippedToProgressive) return; // already switching; do not stack
+          previewTimingRef.current?.mark('session_flipped_progressive', 'hls 409 -> stream.mp4');
+          flippedToProgressive = true;
+          hlsPlayer.destroy();
+          previewHlsRef.current = null;
+          // NO RE-READ: the 409 IS the instruction ("this session is progressive
+          // - use stream.mp4"). Asking the body back raced the flip and burned
+          // the single switch this handler allows.
+          setPreviewPlayback((p) => (p
+            ? { ...p, url: directApiUrl(`/api/preview/hls/${sid}/stream.mp4`), kind: 'progressive' }
+            : p));
           return;
         }
         if (!data.fatal) return;

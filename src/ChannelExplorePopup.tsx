@@ -6,6 +6,7 @@ import Hls from 'hls.js';
 import { createTwitchAdRotationHandler, twitchAdBlockHlsConfig } from './twitchAdBlock';
 import { Play, Pause, X, Volume2, VolumeX, Maximize2, Minimize2, Download, Loader2, RefreshCw, Search, AlertCircle, MessageSquare, Sparkles, ChevronDown } from 'lucide-react';
 import { apiGet, apiPost, apiDelete } from './hooks/useApiClient';
+import { directApiUrl } from './lib/directApi';
 import { archiveVideoIdFromUrl } from './archiveScope';
 import TwitchClipPopup from './components/TwitchClipPopup';
 import { useI18n } from './i18n';
@@ -1431,6 +1432,10 @@ function ChannelExplorePopupInner({
       bufferingClearRef.current = bufferingHandle.clearStall;
       detachBuffering = bufferingHandle.detach;
       const { url: playbackUrl, kind: playbackKind } = playback;
+      // Per-attach: one 409->progressive switch, and a bounded reload budget for
+      // any other manifest-level network fatal (see onError below).
+      let flippedToProgressive = false;
+      let networkReloads = 0;
 
     setLoading(true);
     setBuffering(false);
@@ -1584,7 +1589,11 @@ function ChannelExplorePopupInner({
         capLevelToPlayerSize: platform !== 'youtube',
         fragLoadingTimeOut: dashSegTimeline ? 90000 : 20000,
         manifestLoadingTimeOut: 10000,
-        ...twitchAdBlockHlsConfig({ onAdRotation }),
+        // THE AD-STRIPPING LOADER IS TWITCH-ONLY. It rewrites Twitch playlists
+        // and rotates Twitch ad breaks; off-Twitch it is a plain pLoader that
+        // swallowed the manifest's HTTP status (a thrown Error carries no
+        // `response.code`), so the 409 recovery below could not see it.
+        ...(platform === 'twitch' ? twitchAdBlockHlsConfig({ onAdRotation }) : {}),
         startPosition: trimTimelineRef.current ? 0 : (pendingSeekSecRef.current ?? 0),
         // START AT THE LOWEST LEVEL.
         //
@@ -1660,9 +1669,43 @@ function ChannelExplorePopupInner({
           }
         },
         onError: (data, hlsPlayer) => {
+          // A 409 ON OUR OWN MASTER MEANS "THIS SESSION IS PROGRESSIVE — USE
+          // stream.mp4". It is not a transient network error, and the branch
+          // below used to re-loadSource() it with no backoff and no cap:
+          // measured 2026-11-08 on the owner's screen, 1 435-1 622 consecutive
+          // `409 .../master.m3u8` in 15 s while the spinner never ended — the
+          // owner's "youtube keeps loading forever, kick and twitch work".
+          // Switch the source instead of retrying a route that cannot answer.
+          const code = (data as { response?: { code?: number } })?.response?.code;
+          if (code === 409 && sessionIdRef.current) {
+            if (flippedToProgressive) return;
+            flippedToProgressive = true;
+            const sid = sessionIdRef.current;
+            hlsPlayer.destroy();
+            hlsRef.current = null;
+            // NO RE-READ. The 409 IS the instruction: that route exists only to
+            // tell a client "this session is progressive, use stream.mp4". Asking
+            // the body back was a race - the body said `hls` while the master
+            // route already refused it - and it cost the one switch we allow.
+            setPlayback((p) => (p
+              ? { ...p, url: directApiUrl(`/api/preview/hls/${sid}/stream.mp4`), kind: 'progressive' }
+              : p));
+            return;
+          }
           if (!data.fatal) return;
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
+              // BOUNDED. An uncapped reload on a manifest that answers the same
+              // error is a spin, not a retry.
+              if (networkReloads >= 3) {
+                setError('Playback failed — try again');
+                setLoading(false);
+                markPreviewError('playback');
+                hlsPlayer.destroy();
+                hlsRef.current = null;
+                break;
+              }
+              networkReloads += 1;
               // startLoad() alone is a no-op after a fatal manifest error (levels
               // empty) — re-loadSource forces a fresh manifest fetch.
               hlsPlayer.hls.loadSource(playbackUrl);
