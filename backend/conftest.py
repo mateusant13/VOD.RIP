@@ -604,7 +604,10 @@ def _clear_module_level_resolve_caches():
 # The owner's rule is also one heavy job at a time, so serialising is the
 # intended shape, not a workaround.
 _SUITE_LOCK = Path(tempfile.gettempdir()) / ".vodrip-pytest-suite.lock"
-_SUITE_LOCK_WAIT_S = 600.0
+# Shorten with VODRIP_PYTEST_SUITE_WAIT_S for a probe that touches no scratch
+# while a full run holds the lock: it still WAITS and still says so, it just does
+# not sit behind the whole suite.
+_SUITE_LOCK_WAIT_S = float(os.environ.get("VODRIP_PYTEST_SUITE_WAIT_S", 600.0))
 _suite_lock_held = False
 
 
