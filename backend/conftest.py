@@ -171,6 +171,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
 import time
 import warnings
 from pathlib import Path
@@ -525,12 +526,14 @@ def _reap_vodrip_scratch():
     to a private dir, and the scratch this session created is under the root
     captured at import. (See _TEMP_ROOT_AT_IMPORT.)
     """
+    _acquire_suite_lock()  # one pytest session per temp root (see the block below)
     _wipe_vodrip_scratch(min_age_s=_STALE_MIN_AGE_S,
                          root=_TEMP_ROOT_AT_IMPORT)  # stale from dead procs
     yield
     _close_scratch_db_handles()
     _wipe_vodrip_scratch(min_age_s=0.0,
                          root=_TEMP_ROOT_AT_IMPORT)  # this session's own
+    _release_suite_lock()
 
 
 def pytest_collection_modifyitems(config, items):
@@ -588,3 +591,179 @@ def _clear_module_level_resolve_caches():
         live_capture.clear_youtube_live_memo()
     except Exception:  # pragma: no cover
         pass
+
+
+# --- one pytest session per temp root ----------------------------------------
+# The session teardown wipes every scratch dir under the temp root, which is
+# correct for ONE session and destroys another one's live dirs. Measured
+# 2026-11-08 with two suites running at once: test_archive_enrich_v2 raised
+# FileNotFoundError on 'G:\\watcher-state\\cache\\tmp\\archive-enrich-v2-*/transcribe-1.mp4'
+# -- mkdtemp(prefix="archive-enrich-v2-") at MODULE IMPORT lands under the temp
+# root, and the OTHER session's end-of-session wipe deleted it mid-test. Green
+# alone, red in company: three of the eight failures in that slice were this.
+# The owner's rule is also one heavy job at a time, so serialising is the
+# intended shape, not a workaround.
+_SUITE_LOCK = Path(tempfile.gettempdir()) / ".vodrip-pytest-suite.lock"
+_SUITE_LOCK_WAIT_S = 600.0
+_suite_lock_held = False
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when `pid` names a LIVE process. NEVER os.kill on Windows.
+
+    `os.kill(pid, 0)` is not a liveness test on Windows: CPython routes it to
+    TerminateProcess, so a "is the lock holder alive?" question would KILL the
+    holder -- and a recycled pid makes that an innocent process, including the
+    owner's running app. (backend/services/photon_asr.py:863 documents the same
+    trap.) Two tests raised SystemError from it; the tests were the symptom.
+    """
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            k32 = ctypes.windll.kernel32
+            handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False  # gone, or not ours to ask about
+            try:
+                code = ctypes.c_ulong()
+                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return False
+                return code.value == STILL_ACTIVE
+            finally:
+                k32.CloseHandle(handle)
+        except (ImportError, OSError, AttributeError, ValueError):
+            return True  # cannot ask: assume alive, never steal a live lock
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _acquire_suite_lock(wait_s: float | None = None) -> bool:
+    """Take the box-wide suite lock, or give up after `wait_s` and say so.
+
+    Never fails a run: a stuck lock must not become a stuck gate (AGENTS.md, "a
+    gate that cannot print a verdict is not a gate"). It waits because the other
+    session's wipe is seconds away, then proceeds with its own scratch anyway.
+    """
+    global _suite_lock_held
+    deadline = time.monotonic() + (_SUITE_LOCK_WAIT_S if wait_s is None else wait_s)
+    announced = False
+    while True:
+        try:
+            fd = os.open(_SUITE_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            holder = 0
+            try:
+                holder = int((_SUITE_LOCK.read_text() or "0").split()[0])
+            except (OSError, ValueError, IndexError):
+                holder = 0
+            if holder and not _pid_alive(holder):
+                try:
+                    _SUITE_LOCK.unlink()  # a killed session's stale lock
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                print("conftest: another pytest session (pid %s) still holds %s "
+                      "after %ss; running anyway -- its teardown can wipe this "
+                      "session's scratch dirs" % (holder or "?", _SUITE_LOCK,
+                                                  int(wait_s or _SUITE_LOCK_WAIT_S)))
+                return False
+            if not announced:
+                print("conftest: waiting for the other pytest session (pid %s) "
+                      "to finish; one suite at a time on this box" % (holder or "?"))
+                announced = True
+            time.sleep(2.0)
+            continue
+        else:
+            with os.fdopen(fd, "w") as fh:
+                fh.write("%d %d\n" % (os.getpid(), int(time.time())))
+            _suite_lock_held = True
+            return True
+
+
+def _release_suite_lock() -> None:
+    global _suite_lock_held
+    if not _suite_lock_held:
+        return
+    _suite_lock_held = False
+    try:
+        _SUITE_LOCK.unlink()
+    except OSError:
+        pass
+
+
+# A listener watchdog is a process-lifetime daemon thread whose ONLY action is
+# `os._exit(1)` (backend/run.py::_start_listener_watchdog). A test that starts
+# one and walks away does not just leak a thread: `_fast_watchdog` in
+# tests/test_run_listener_watchdog.py monkeypatches the grace, the interval, the
+# strike count AND `os._exit`, so when monkeypatch restores them the leaked
+# thread reads the REAL values back and calls the REAL `os._exit(1)` inside the
+# pytest process. MEASURED 2026-11-08: `pytest backend/tests` died silently
+# (exit code 1, no traceback, no summary) at 57-84 % of the run, three times,
+# always ~75 s after that module ran: the run never reaches a summary because
+# the leak ends the process, not the test.
+#
+# The guard is mechanical and repo-wide: any test that leaves a NEW
+# `listener-watchdog` thread still ABLE to exit the process fails, naming
+# itself, and every watchdog is disarmed so it cannot kill a later test (or the
+# session). `run.py` exposes `_stop_listener_watchdogs()` for it and attaches the
+# stop Event to the thread; the handle `_start_listener_watchdog` returns is the
+# intended, per-call fix.
+def _listener_watchdogs() -> set:
+    return {t for t in threading.enumerate() if t.name == "listener-watchdog"}
+
+
+def _watchdog_is_disarmed(thread) -> bool:
+    """True when the watchdog can no longer end this process.
+
+    The Event is attached to the thread by `run._start_listener_watchdog`; a
+    thread without one is from a build that handed the caller no handle, which
+    is the defect itself. Liveness is deliberately NOT the test: a disarmed
+    thread may still be unwinding a probe, and its stop flag already forbids the
+    `os._exit` — a stopped-and-still-unwinding watchdog is harmless.
+    """
+    stop = getattr(thread, "stop_event", None)
+    return stop is not None and stop.is_set()
+
+
+def _disarm_every_listener_watchdog() -> int:
+    """Stop every watchdog started by every imported copy of run.py."""
+    stopped = 0
+    for module in list(sys.modules.values()):
+        stop_all = getattr(module, "_stop_listener_watchdogs", None)
+        if not callable(stop_all):
+            continue
+        try:
+            stopped += int(stop_all() or 0)
+        except Exception:  # noqa: BLE001 — the guard must never mask the test
+            pass
+    return stopped
+
+
+@pytest.fixture(autouse=True)
+def _no_listener_watchdog_outlives_its_test():
+    before = _listener_watchdogs()
+    yield
+    leaked = [t for t in _listener_watchdogs() - before if not _watchdog_is_disarmed(t)]
+    if not leaked:
+        return
+    stopped = _disarm_every_listener_watchdog()
+    pytest.fail(
+        "this test left %d listener-watchdog thread(s) able to exit the process "
+        "(disarmed %d now): run._start_listener_watchdog returns the Event that "
+        "stops the thread — set it in a finally/fixture. A live watchdog reads "
+        "the real _WATCHDOG_* values after monkeypatch restores them and calls "
+        "the real os._exit(1) ~75 s later, which kills the whole pytest process "
+        "with exit code 1 and no summary (measured 2026-11-08)."
+        % (len(leaked), stopped)
+    )

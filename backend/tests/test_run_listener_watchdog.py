@@ -28,11 +28,43 @@ that used to be invisible.
 """
 from __future__ import annotations
 
+import pathlib
 import socket
+import subprocess
+import sys
 import threading
 import time
 
+import pytest
+
 import run
+
+BACKEND = pathlib.Path(__file__).resolve().parents[1]
+
+#: Stop handles for the watchdogs THIS test started. A listener watchdog is a
+#: process-lifetime daemon thread whose only action is `os._exit(1)`; a test that
+#: starts one and walks away leaves a fuse burning past monkeypatch's undo, and
+#: `_fast_watchdog` above deliberately makes that fuse SHORT (20 ms interval,
+#: 2 strikes). MEASURED 2026-11-08: that leak killed the whole backend suite at
+#: 57-84 % of the run -- silent, exit code 1, no traceback, no summary -- the
+#: moment the real `_WATCHDOG_*` values and the real `os._exit` came back.
+_STOPS: list[threading.Event] = []
+
+
+def _start_watchdog(host: str, port: int, owned: threading.Event) -> threading.Event:
+    """Start a watchdog and remember the handle that disarms it."""
+    stop = run._start_listener_watchdog(host, port, owned)
+    if stop is not None:  # pre-fix builds returned None; the tests below pin that
+        _STOPS.append(stop)
+    return stop
+
+
+@pytest.fixture(autouse=True)
+def _disarm_watchdogs_this_test_started():
+    _STOPS.clear()
+    yield
+    while _STOPS:
+        _STOPS.pop().set()
 
 
 def _dead_port() -> int:
@@ -129,7 +161,7 @@ def test_it_exits_when_the_listener_disappears(monkeypatch):
     exited = _fast_watchdog(monkeypatch)
     port, sock = _live_port()
 
-    run._start_listener_watchdog("127.0.0.1", port, _owned())
+    _start_watchdog("127.0.0.1", port, _owned())
     # Give it a few 20 ms intervals to arm against the live listener.
     time.sleep(0.2)
     assert not exited.is_set(), "a healthy listener must never trigger an exit"
@@ -151,7 +183,7 @@ def test_it_never_fires_before_the_listener_has_ever_answered(monkeypatch):
     """
     exited = _fast_watchdog(monkeypatch)
 
-    run._start_listener_watchdog("127.0.0.1", _dead_port(), _owned())
+    _start_watchdog("127.0.0.1", _dead_port(), _owned())
 
     assert not exited.wait(0.5)
 
@@ -171,7 +203,7 @@ def test_an_unowned_listener_never_arms_the_watchdog(monkeypatch):
     port, sock = _live_port()
     not_owned = threading.Event()
     try:
-        run._start_listener_watchdog("127.0.0.1", port, not_owned)
+        _start_watchdog("127.0.0.1", port, not_owned)
         assert not exited.wait(0.3), (
             "a listener this process does not own must never arm the watchdog"
         )
@@ -188,7 +220,7 @@ def test_it_stays_alive_while_the_listener_answers(monkeypatch):
     exited = _fast_watchdog(monkeypatch)
     port, sock = _live_port()
     try:
-        run._start_listener_watchdog("127.0.0.1", port, _owned())
+        _start_watchdog("127.0.0.1", port, _owned())
         assert not exited.wait(0.5), "a healthy listener must never trigger an exit"
     finally:
         sock.close()
@@ -198,7 +230,7 @@ def test_the_kill_switch_is_honoured(monkeypatch):
     exited = _fast_watchdog(monkeypatch)
     monkeypatch.setenv("VODRIP_NO_LISTENER_WATCHDOG", "1")
 
-    run._start_listener_watchdog("127.0.0.1", _dead_port(), _owned())
+    _start_watchdog("127.0.0.1", _dead_port(), _owned())
 
     assert not exited.wait(0.5)
 
@@ -234,3 +266,122 @@ def test_probe_rejects_a_listener_that_accepts_but_never_answers(monkeypatch):
 def test_probe_rejects_a_port_nothing_listens_on(monkeypatch):
     monkeypatch.setattr(run, "_WATCHDOG_PROBE_TIMEOUT_SEC", 0.25)
     assert run._probe_listener("127.0.0.1", _dead_port()) is False
+
+
+# ---------------------------------------------------------------------------
+# The watchdog thread must be disarmable, and must never outlive its owner.
+#
+# MEASURED 2026-11-08: `pytest backend/tests` died silently (exit code 1, no
+# traceback, no pytest summary) at 57-84 % of the run, three times, always
+# ~75 s after this module ran. Cause: `test_it_stays_alive_while_the_listener_answers`
+# leaves the REAL watchdog thread armed on a port the test closes, while
+# `_fast_watchdog` has monkeypatched `_WATCHDOG_GRACE_SEC=0`, `_WATCHDOG_INTERVAL_SEC=0.02`,
+# `_WATCHDOG_STRIKES=2` and `os._exit`. monkeypatch puts all four back when the
+# test ends, so the leaked thread reads the REAL 60 s grace / 5 s interval /
+# 3 strikes back and calls the REAL `os._exit(1)` inside the pytest process:
+#
+#     backend/run.py:468  os._exit(1)   <- the only silent exit-1 path in the tree
+#     run.py:455          if strikes >= _WATCHDOG_STRIKES:
+#
+# There was no way to stop it: `_start_listener_watchdog` returned None, so the
+# thread could only ever end the process. These two tests pin the fix.
+
+CHILD_SCRIPT = '''\
+import socket, sys, threading, time
+
+sys.path.insert(0, {backend!r})
+import run
+
+# Exactly the knobs tests/test_run_listener_watchdog.py::_fast_watchdog sets.
+run._WATCHDOG_GRACE_SEC = 0.0
+run._WATCHDOG_INTERVAL_SEC = 0.02
+run._WATCHDOG_STRIKES = 2
+run._WATCHDOG_PROBE_TIMEOUT_SEC = 0.25
+
+srv = socket.socket()
+srv.bind(("127.0.0.1", 0))
+srv.listen(8)
+srv.settimeout(0.05)
+port = srv.getsockname()[1]
+stop_serving = threading.Event()
+
+
+def serve():
+    while not stop_serving.is_set():
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            continue
+        with conn:
+            try:
+                conn.recv(1024)
+                conn.sendall(b"HTTP/1.0 200 OK\\r\\nConnection: close\\r\\n\\r\\nok")
+            except OSError:
+                pass
+
+
+threading.Thread(target=serve, daemon=True).start()
+owned = threading.Event()
+owned.set()
+stop = run._start_listener_watchdog("127.0.0.1", port, owned)
+time.sleep(0.3)          # arm against the live listener, like the test does
+stop_serving.set()
+srv.close()
+
+# monkeypatch undo: the real values come back, but the fuse is kept short so the
+# oracle answers in ~0.3 s instead of ~75 s. Same code path, same exit call.
+run._WATCHDOG_GRACE_SEC = 0.0
+run._WATCHDOG_INTERVAL_SEC = 0.1
+run._WATCHDOG_STRIKES = 3
+
+if stop is None:
+    print("NO-STOP-HANDLE", flush=True)
+else:
+    stop.set()
+time.sleep(2.0)
+print("SURVIVED", flush=True)
+'''
+
+
+def test_a_started_watchdog_hands_back_the_handle_that_disarms_it(monkeypatch):
+    """A thread whose only action is exiting the process must be stopable."""
+    _fast_watchdog(monkeypatch)
+    port, sock = _live_port()
+    before = {t for t in threading.enumerate() if t.name == "listener-watchdog"}
+    try:
+        stop = _start_watchdog("127.0.0.1", port, _owned())
+        assert isinstance(stop, threading.Event), (
+            "run._start_listener_watchdog returned %r — with no stop handle the "
+            "caller can only wait for a thread that ends the process" % (stop,)
+        )
+        time.sleep(0.2)  # let it arm against the live listener
+        sock.close()
+        stop.set()
+        time.sleep(0.3)  # 15x the 20 ms test interval
+    finally:
+        sock.close()
+    survivors = [
+        t for t in threading.enumerate()
+        if t.name == "listener-watchdog" and t not in before
+    ]
+    assert not survivors, "a stopped watchdog is still running: %r" % (survivors,)
+
+
+def test_a_stopped_watchdog_cannot_end_the_process(tmp_path):
+    """The measured death, as an oracle: the child must SURVIVE its own watchdog.
+
+    Before the fix the child had no handle to set, the leaked thread read the
+    real `_WATCHDOG_STRIKES`/`os._exit` back and the process vanished with exit
+    code 1 and no diagnostics — the same shape that killed the full suite.
+    """
+    script = tmp_path / "leaked_watchdog_child.py"
+    script.write_text(CHILD_SCRIPT.format(backend=str(BACKEND)), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True, text=True, timeout=120, cwd=str(BACKEND),
+    )
+    assert proc.returncode == 0, (
+        "the child died with code %r instead of surviving a watchdog it stopped: "
+        "stdout=%r stderr=%r" % (proc.returncode, proc.stdout[-800:], proc.stderr[-800:])
+    )
+    assert "SURVIVED" in proc.stdout, (proc.stdout, proc.stderr)

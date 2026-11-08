@@ -370,8 +370,50 @@ def _serve_bound_socket(config, sock: socket.socket, owned: threading.Event) -> 
     _OwnedServer(config).run(sockets=[sock])
 
 
-def _start_listener_watchdog(host: str, port: int, owned: threading.Event) -> None:
+# Every listener watchdog this process started, with the Event that disarms it.
+# Bounded by the number of times a caller starts one (once per server boot), and
+# drained by `_stop_listener_watchdogs` — the handle conftest's leak guard uses
+# so a thread that outlived its owner cannot end the process it landed in.
+_watchdogs_lock = threading.Lock()
+_watchdogs: list[threading.Thread] = []
+_watchdog_stops: list[threading.Event] = []
+
+
+def _stop_listener_watchdogs() -> int:
+    """Disarm every listener watchdog this process started. Returns the count.
+
+    Setting the Event is what stops the loop; the join is bounded and
+    best-effort because a thread may be inside a 12 s probe, and the caller
+    (test teardown, shutdown) must not block on it. The Event is already set at
+    that point, so the probe's result can no longer reach `os._exit`.
+    """
+    with _watchdogs_lock:
+        stops = list(_watchdog_stops)
+        threads = list(_watchdogs)
+        _watchdog_stops.clear()
+        _watchdogs.clear()
+    for stop in stops:
+        stop.set()
+    for thread in threads:
+        if thread.is_alive():
+            thread.join(timeout=0.25)
+    return len(stops)
+
+
+def _start_listener_watchdog(
+    host: str, port: int, owned: threading.Event
+) -> threading.Event:
     """Exit this process once it stops owning its listening socket.
+
+    Returns the Event that STOPS this watchdog. That handle is not a
+    convenience: the thread's only action is `os._exit(1)`, so a caller with no
+    way to disarm it has started a fuse it cannot put out. MEASURED 2026-11-08:
+    tests/test_run_listener_watchdog.py monkeypatched the grace, the interval,
+    the strikes and `os._exit`, started a watchdog, closed its listener, and
+    walked away; monkeypatch restored the real values and the leaked thread
+    called the REAL `os._exit(1)` inside the pytest process about 75 s later —
+    `pytest backend/tests` died silently (exit code 1, no traceback, no
+    summary) at 57-84 % of the run, three times.
 
     Uvicorn's accept loop can die on Windows without stopping the process. The
     real signature, captured 2026-10-20 from the dev log:
@@ -399,8 +441,10 @@ def _start_listener_watchdog(host: str, port: int, owned: threading.Event) -> No
     perfectly alive to a connect-only probe). Three misses 5 s apart cannot be
     a reload blip.
     """
+    stop = threading.Event()
     if os.environ.get("VODRIP_NO_LISTENER_WATCHDOG") == "1":
-        return
+        stop.set()  # already stopped: nothing was started, nothing can fire
+        return stop
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
 
     def _probe() -> bool:
@@ -424,8 +468,7 @@ def _start_listener_watchdog(host: str, port: int, owned: threading.Event) -> No
         # set by `_serve_bound_socket` only once uvicorn's accept loop exists, so
         # nothing that answers the port before then can arm or strike us.
         armed = False
-        while True:
-            time.sleep(_WATCHDOG_INTERVAL_SEC)
+        while not stop.wait(_WATCHDOG_INTERVAL_SEC):
             if not owned.is_set():
                 continue
             if not armed:
@@ -461,13 +504,26 @@ def _start_listener_watchdog(host: str, port: int, owned: threading.Event) -> No
                     port,
                     strikes,
                 )
+                if stop.is_set():
+                    # Disarmed between the probe and the kill: the owner has
+                    # taken this process's fate out of the watchdog's hands.
+                    return
                 sys.stdout.flush()
                 sys.stderr.flush()
                 # os._exit, not sys.exit: the accept loop is already broken and a
                 # graceful shutdown would wait on the same dead loop.
                 os._exit(1)
 
-    threading.Thread(target=_watch, name="listener-watchdog", daemon=True).start()
+    thread = threading.Thread(target=_watch, name="listener-watchdog", daemon=True)
+    # The Event travels WITH the thread so a guard outside this module can tell
+    # a watchdog that was disarmed (fuse out, thread unwinding) from one that is
+    # still able to end the process. conftest's leak guard reads this attribute.
+    thread.stop_event = stop  # type: ignore[attr-defined]
+    with _watchdogs_lock:
+        _watchdog_stops.append(stop)
+        _watchdogs.append(thread)
+    thread.start()
+    return stop
 
 
 def _install_logging() -> None:
