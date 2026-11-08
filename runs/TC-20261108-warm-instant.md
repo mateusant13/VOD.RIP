@@ -2097,3 +2097,31 @@ my own first instinct — routing the tests' plain spawns through `hidden_spawn`
 | `test_archive_transcribe_download.py::test_fetch_heartbeat_watchdog_refreshes_job_mid_fetch` (`'Proc' object has no attribute 'stdout'`) | **RED standalone too** (`3 passed, 1 failed`, 5.2 s) — that file is **another lane's uncommitted WIP** (`git status`), untouched here; the red is inherited, not mine |
 
 The BEFORE run (rc=1) predates the JUnit verdict of `§207`; the reds it carried were that section's six.
+
+## §210 — `archive.db` (H:/VOD.RIP-data): atribuição por tabela, medida (contagem de linhas; bytes NÃO atribuídos)
+
+Pendência #23 do quadro. Medido agora, só leitura (`mode=ro`, URI), sem tocar no ficheiro:
+
+```
+H:/VOD.RIP-data/archive.db   11.33 GiB
+33 tabelas; linhas por tabela (top 14):
+  25 459 338  messages            (e o gémeo FTS: messages_fts + messages_fts_docsize, mesmo número)
+   5 829 516  transcripts         (idem: transcripts_fts + transcripts_fts_docsize)
+   1 961 817  transcript_embeddings
+   1 340 694  messages_vocab
+     278 837  transcripts_vocab
+      92 952  messages_fts_data
+      42 563  transcripts_fts_data
+      24 695  messages_fts_idx
+      20 171  videos
+      15 265  entity_hits
+```
+
+**Bytes por tabela: NÃO PROVADOS.** `SELECT ... FROM dbstat` devolve `no such table: dbstat` nesta build do
+sqlite (a extensão não está compilada no `sqlite3` do Python 3.11 desta caixa), e o `sqlite3_analyzer` não está
+instalado. O que fica medido é a contagem de linhas; o que falta é o peso. `CANNOT-MEASURE` declarado, com o
+comando tentado colado, em vez de uma estimativa apresentada como facto.
+
+O que as contagens já decidem: `messages` (25.5 M) com o seu índice FTS é o candidato dominante, e
+`transcript_embeddings` (1.96 M × 384/1536 floats) é o segundo. Retenção e inserção sem limite são o eixo do fix,
+e a decisão fica para quando houver bytes por tabela — via uma build do sqlite com dbstat ou `sqlite3_analyzer`.
