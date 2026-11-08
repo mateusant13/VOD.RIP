@@ -36,6 +36,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from hidden_exec import hidden_kwargs  # noqa: E402
+
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_CPU = 20
 
@@ -67,7 +70,12 @@ def main(argv: list[str]) -> int:
     env = dict(**__import__("os").environ)
     env.setdefault("PYTHONPATH", str(watcher))
     env["PYTHONUNBUFFERED"] = "1"
-    return subprocess.call(cmd, cwd=str(REPO), env=env)
+    # hidden_kwargs: a console child spawned from a console-less parent makes
+    # Windows allocate a NEW console and Windows Terminal paints it on the
+    # owner's screen. The repo's own census (test_no_console_children) caught this
+    # file doing it with a bare creationflags=, which its AST check does not read
+    # as proof. The flag set is the only guard - `detached` is not.
+    return subprocess.call(cmd, **hidden_kwargs({"cwd": str(REPO), "env": env}))
 
 
 if __name__ == "__main__":
