@@ -21,6 +21,7 @@ than replaced, so ``CREATE_NEW_PROCESS_GROUP`` keeps working.
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
 from typing import Any
@@ -69,7 +70,39 @@ def kwargs(**overrides: Any) -> dict[str, Any]:
 # the last handle closes, and that handle closes when THIS process dies by any means.
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 _JobObjectExtendedLimitInformation = 9
+# The machine-cost ceiling the owner ordered (2026-11-07: "é pra tu mandar
+# otimizar, nao parar"): every process this tree spawns runs inside this job, and
+# the job may use at most this share of the WHOLE machine. It is a COST ceiling,
+# never a work cap - the child still finishes its queue, it just cannot take the
+# box while doing it. CpuRate is in hundredths of a percent (10000 = 100%).
+_JobObjectCpuRateControlInformation = 15
+JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x1
+JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP = 0x4
+# 40% of a 20-core box is 8 cores: enough that a transcribe pass is not slowed in
+# any way the owner would notice, and small enough that the interactive session
+# always has the rest. Set VODRIP_BG_CPU_PERCENT=0 to disable (a test harness
+# measuring throughput needs the whole machine; production never does).
+_DEFAULT_BG_CPU_PERCENT = 40
 _job_handle: Any = None
+
+
+class _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("ControlFlags", ctypes.c_uint32),
+        ("CpuRate", ctypes.c_uint32),
+    ]
+
+
+def _cpu_ceiling_percent() -> int:
+    """The job's ceiling as a percent of the machine (0 = no ceiling)."""
+    raw = (os.environ.get("VODRIP_BG_CPU_PERCENT", "") or "").strip()
+    if not raw:
+        return _DEFAULT_BG_CPU_PERCENT
+    try:
+        value = int(float(raw))
+    except ValueError:
+        return _DEFAULT_BG_CPU_PERCENT
+    return max(0, min(100, value))
 
 
 class _IO_COUNTERS(ctypes.Structure):
@@ -135,6 +168,25 @@ def _job() -> Any:
         if not ok:
             _job_handle = False
             return None
+        # The COST ceiling, attached to the same job so it travels with every
+        # child this process ever spawns. Set AFTER the extended limits: a
+        # single SetInformationJobObject call replaces one class only, so both
+        # survive. Failure here must not lose the kill-on-close guarantee, so it
+        # is silent and independent.
+        pct = _cpu_ceiling_percent()
+        if pct:
+            rate = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION()
+            rate.ControlFlags = (
+                JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+            )
+            rate.CpuRate = pct * 100
+            kernel32.SetInformationJobObject(
+                ctypes.c_void_p(handle),
+                _JobObjectCpuRateControlInformation,
+                ctypes.byref(rate),
+                ctypes.sizeof(rate),
+            )
         _job_handle = kernel32
         _job_handle._vodrip_job = handle  # type: ignore[attr-defined]
         return _job_handle
@@ -160,6 +212,40 @@ def adopt(proc: Any) -> Any:
 
 def run(args, **kw: Any):
     return subprocess.run(args, **kwargs(**kw))
+
+
+# The supervisor's machine-session mutex, named in ONE place because two
+# processes need it: worker_server claims it, background_server probes it
+# before paying a boot that would only exit at that same guard.
+WORKER_SERVER_MUTEX = r"Local\VOD.RIP.worker-server"
+
+
+def mutex_exists(name: str) -> bool:
+    """True when the named machine-session mutex already exists.
+
+    A PROBE, never a claim: it opens the object instead of creating it. A
+    caller that used ``CreateMutexW`` to ask this question would END UP HOLDING
+    a handle, keeping the object alive and making the real owner look alive
+    forever (measured shape: `background_server` asking "is a supervisor up?").
+
+    Used to skip a spawn that would only exit at its own guard. Anything
+    unmeasurable answers False, so a broken probe never blocks real work.
+    """
+    if not _windows():
+        return False
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenMutexW.restype = ctypes.c_void_p
+        kernel32.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        SYNCHRONIZE = 0x00100000
+        handle = kernel32.OpenMutexW(SYNCHRONIZE, 0, name)
+        if not handle:
+            return False
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        return True
+    except Exception:  # noqa: BLE001 - a guard must never break a spawn
+        return False
 
 
 def Popen(args, **kw: Any):  # noqa: N802 - mirrors subprocess.Popen

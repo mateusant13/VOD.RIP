@@ -74,3 +74,49 @@ def test_a_spawned_child_is_a_member_of_the_job():
     finally:
         proc.kill()
         proc.wait(timeout=15)
+
+
+def _cpu_rate(job) -> tuple[int, int]:
+    from services import hidden_spawn
+
+    k32 = _kernel32()
+    info = hidden_spawn._JOBOBJECT_CPU_RATE_CONTROL_INFORMATION()
+    ok = k32.QueryInformationJobObject(
+        ctypes.c_void_p(job._vodrip_job),  # noqa: SLF001
+        15,  # JobObjectCpuRateControlInformation
+        ctypes.byref(info),
+        ctypes.sizeof(info),
+        None,
+    )
+    assert ok, f"QueryInformationJobObject(cpu rate) failed (err {ctypes.get_last_error()})"
+    return info.ControlFlags, info.CpuRate
+
+
+def test_the_job_carries_the_declared_cpu_ceiling(monkeypatch):
+    """The cost ceiling the owner ordered must be ON the job, not in a comment.
+
+    A ceiling that is declared and never attached is exactly how this tree kept
+    being the stutter's top producer with a docstring claiming otherwise.
+    """
+    from services import hidden_spawn
+
+    monkeypatch.delenv("VODRIP_BG_CPU_PERCENT", raising=False)
+    monkeypatch.setattr(hidden_spawn, "_job_handle", None, raising=False)
+    job = hidden_spawn._job()
+    assert job is not None
+    flags, rate = _cpu_rate(job)
+    assert flags & hidden_spawn.JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, flags
+    assert flags & hidden_spawn.JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, flags
+    assert rate == hidden_spawn._DEFAULT_BG_CPU_PERCENT * 100, rate
+
+
+def test_zero_disables_the_ceiling(monkeypatch):
+    """A harness measuring raw throughput needs the machine; 0 must really mean 0."""
+    from services import hidden_spawn
+
+    monkeypatch.setenv("VODRIP_BG_CPU_PERCENT", "0")
+    monkeypatch.setattr(hidden_spawn, "_job_handle", None, raising=False)
+    job = hidden_spawn._job()
+    assert job is not None
+    flags, _rate = _cpu_rate(job)
+    assert not (flags & hidden_spawn.JOB_OBJECT_CPU_RATE_CONTROL_ENABLE), flags
