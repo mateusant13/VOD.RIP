@@ -569,3 +569,29 @@ It reuses the single ceiling implementation in the repo (`services/hidden_spawn`
 * `python -m pytest` invoked directly (not via npm) is not capped; only the npm scripts are. A shell
   alias is not a gate — if this must hold for every invocation, the ceiling belongs in `conftest.py`
   at import time, and that needs a measurement of its effect on the suite's own wall time first.
+
+## 14. The daemon's passes now name their own cost (closing §12.5's CANNOT-MEASURE)
+
+The DM asked for the **file:line** that produced 9.8 MB/s. `backend/logs/background.log` could not
+answer because the periodic passes were silent — a burst that cannot name its own pass is unfixable.
+`backend/background_server.py` now runs each periodic pass through `_measured_pass(name, fn)`, which
+logs:
+
+```
+pass hygiene+retention: 3.1s read +42.0 MB write +0.4 MB (13.68 MB/s combined)
+```
+
+`_io_snapshot()` reads the process's own `psutil` counters, and when the host cannot measure them the
+line says `(io CANNOT-MEASURE)` — never zero. Proof of the counter (not of the verdict):
+
+```
+pass synthetic-read-24MB: 0.0s read +24.0 MB write +0.0 MB (1600.00 MB/s combined)
+```
+
+Pinned by `backend/tests/test_background_pass_metrics.py` (a 12 MB read must report ≥ 11 MB; an
+unmeasurable host must say CANNOT-MEASURE). The next DM about this daemon is answered by a log line —
+`grep "pass " backend/logs/background.log` — instead of a guess.
+
+Still open, deliberately: the passes started by `archive_scheduler`, `archive_watchdog` and
+`entity_watch` run on their own threads and log their own work; wrapping their `start()` would measure
+nothing. Their cadence is unchanged.

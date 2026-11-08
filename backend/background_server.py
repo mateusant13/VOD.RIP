@@ -144,6 +144,45 @@ def _stop_services() -> None:
     _STARTED.clear()
 
 
+def _io_snapshot() -> tuple[float, float] | None:
+    """(read_bytes, write_bytes) for this process, or None when unmeasurable."""
+    try:
+        import psutil  # noqa: PLC0415 - optional dependency at runtime
+
+        io = psutil.Process().io_counters()
+        return float(io.read_bytes), float(io.write_bytes)
+    except Exception:  # noqa: BLE001 - a counter must never break the daemon
+        return None
+
+
+def _measured_pass(name: str, fn) -> None:
+    """Run one periodic pass and LOG what it cost, in bytes and seconds.
+
+    The watcher DM of 2026-11-08 named this daemon as a 9.8 MB/s producer and
+    asked for the file:line that produced it. Nothing in the log could answer:
+    the passes were silent. A burst that cannot name its own pass is unfixable,
+    so every pass now states its wall time and its own read/write delta — the
+    next DM is answered by a log line instead of a guess.
+    """
+    before = _io_snapshot()
+    started = time.monotonic()
+    try:
+        fn()
+    finally:
+        elapsed = time.monotonic() - started
+        after = _io_snapshot()
+        if before is None or after is None:
+            _log.info("pass %s: %.1fs (io CANNOT-MEASURE)", name, elapsed)
+        else:
+            read_mb = (after[0] - before[0]) / 1e6
+            write_mb = (after[1] - before[1]) / 1e6
+            _log.info(
+                "pass %s: %.1fs read +%.1f MB write +%.1f MB (%.2f MB/s combined)",
+                name, elapsed, read_mb, write_mb,
+                (read_mb + write_mb) / elapsed if elapsed > 0 else 0.0,
+            )
+
+
 def _run_hygiene() -> None:
     """Periodic disk hygiene + VOD retention (mirror of the app's
     boot-maintenance daemon; best-effort, never fatal)."""
@@ -277,7 +316,7 @@ def main() -> int:
             _start_services()
             _maybe_spawn_worker()
             if time.monotonic() - last_hygiene >= HYGIENE_EVERY_S:
-                _run_hygiene()
+                _measured_pass("hygiene+retention", _run_hygiene)
                 last_hygiene = time.monotonic()
             time.sleep(TICK_S)
     except KeyboardInterrupt:
