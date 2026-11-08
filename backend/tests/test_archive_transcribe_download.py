@@ -97,7 +97,11 @@ def test_fetch_heartbeat_watchdog_refreshes_job_mid_fetch(scratch_db, monkeypatc
         def fake_run(cmd, **kwargs):
             time.sleep(0.15)  # a throttled CDN — sp.run blocks for 150 ms
             pathlib.Path(cmd[-1]).write_bytes(b"\x00" * 64)  # the out wav
-            return type("Proc", (), {"returncode": 0, "stderr": b""})()
+            # stdout carries the empty nvidia-smi compute-apps answer: the fetch
+            # path asks the GPU-hold probe while the download runs, and a double
+            # without `.stdout` is an AttributeError, not a fake (measured in the
+            # full run: "'Proc' object has no attribute 'stdout'").
+            return type("Proc", (), {"returncode": 0, "stderr": b"", "stdout": ""})()
 
         monkeypatch.setattr(at.sp, "run", fake_run)
         # Backdate the heartbeat: the watchdog (not the claim-time stamp)
@@ -108,7 +112,7 @@ def test_fetch_heartbeat_watchdog_refreshes_job_mid_fetch(scratch_db, monkeypatc
             (stale, stale, job_id),
         )
 
-        at._fetch_remote_audio_wav("twitch", "hb-0001", "cellbit", tmp_path / "a.wav")
+        at._fetch_remote_audio("twitch", "hb-0001", "cellbit", tmp_path / "a.flac")
 
         row = archive_db.query(
             "SELECT heartbeat FROM archive_jobs WHERE id=?", (job_id,)
@@ -216,7 +220,7 @@ def test_whisper_fallback_reuses_downloaded_audio(scratch_db, monkeypatch):
         fetch_outdirs.append(out_wav.parent)
         out_wav.write_bytes(b"\x00" * 64)
 
-    monkeypatch.setattr(at, "_fetch_remote_audio_wav", fake_fetch)
+    monkeypatch.setattr(at, "_fetch_remote_audio", fake_fetch)
     monkeypatch.setattr(at, "_should_shard", lambda path, ffmpeg_bin=None: False)
     monkeypatch.setattr(at, "_job_engine", lambda language: "parakeet")
     monkeypatch.setattr(at, "_resolve_job_language", lambda p, v: None)

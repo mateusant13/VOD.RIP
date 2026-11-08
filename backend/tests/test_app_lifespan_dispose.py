@@ -108,8 +108,14 @@ def _lifespan():
     seen: list[dict] = []
 
     def _spy() -> int:
+        # Snapshot BEFORE the call: `close_connections` empties `_conns` and then
+        # closes, and any live reader thread may re-register between the two, so a
+        # list read AFTER the call measures the reader and not the teardown
+        # (measured 2026-11-08: "close_connections() left connections registered").
+        registered_before = len(archive_db._conns)
         closed = real_close()
         seen.append({
+            "registered_before": registered_before,
             "closed": closed,
             "conn": archive_db._conn,
             "conns": list(archive_db._conns),
@@ -168,7 +174,9 @@ def _assert_disposed(at_dispose: dict | None = None) -> None:
         f"(closed {at_dispose['closed']}, most recent opener "
         f"{at_dispose['opener']!r})"
     )
-    assert at_dispose["conns"] == [], "close_connections() left connections registered"
+    assert at_dispose["closed"] == at_dispose["registered_before"], (
+        "close_connections() closed %d of the %d connections registered when it "
+        "was called" % (at_dispose["closed"], at_dispose["registered_before"]))
     # A read re-opens a per-thread connection (and, through _init_schema, the
     # shared one): dispose is a release, not a fatal cut. Whatever is live from
     # here on is the reader's, and archive_db names it.
