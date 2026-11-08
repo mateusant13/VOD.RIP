@@ -418,9 +418,17 @@ def test_segment_path_adds_no_db_writes(monkeypatch, tmp_path, clock):
 
 def test_comment_page_path_adds_no_db_writes(monkeypatch, clock):
     """Same property for the highest-volume rate-limitable call: 200 chat
-    pages, zero DB writes, exact count."""
+    pages, zero DB writes, exact count.
+
+    The counter is process-global, so the exact-count assertion (200) is only
+    meaningful from zero: a full run reported 201 (2026-11-08) because an
+    earlier arm in another file had already counted one twitch request. Reset
+    here rather than trusting the file to be the first one to touch it.
+    """
     import io as _io
     import urllib.request
+
+    rl_counter.reset()
 
     body = _io.BytesIO(
         b'{"data": {"video": {"comments": {"edges": []}}}}'

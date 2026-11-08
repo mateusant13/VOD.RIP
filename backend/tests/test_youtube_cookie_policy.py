@@ -23,6 +23,11 @@ def _empty_cookie_environment(tmp_path, monkeypatch):
     from services import youtube_auth, youtube_session
 
     monkeypatch.setattr(youtube_auth, "_cookie_cache_dir", lambda: tmp_path / "no-cache")
+    # The scan also falls back to the BRIDGE export ("Falls back to the bridge
+    # export ... when no browser cache is fresh"), so an empty cache dir alone
+    # still let a cookie path through: measured in the next full run, the
+    # KeyError came back. The lookup itself is what must answer "nothing".
+    monkeypatch.setattr(youtube_auth, "find_fresh_cookie_cache", lambda: None)
     monkeypatch.setattr(youtube_session, "_bridge_youtube_session", lambda: None)
 
 
