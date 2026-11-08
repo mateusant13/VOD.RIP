@@ -9,6 +9,7 @@ queued jobs waited — every dispatcher logging "another consumer owns the queue
 `app._boot_maintenance`, i.e. once per app boot, so the starvation lasted until
 a restart.
 """
+import threading
 import time
 
 import pytest
@@ -19,6 +20,12 @@ from services import archive_transcribe as at
 def test_the_idle_path_reaps_orphans_but_not_once_per_poll(monkeypatch):
     calls = []
 
+    # The worker's stop flag is PROCESS-GLOBAL by design (a real shutdown latches
+    # it), so a test that inherits an already-set flag returns from _run_worker
+    # before its first pass ever reaps — measured as this test failing only in a
+    # full-suite run while green in its own file. The test owns its own Event
+    # instead of assuming the module's is clear.
+    monkeypatch.setattr(at, "_WORKER_STOP", threading.Event())
     monkeypatch.setattr(at, "_last_reap_at", 0.0)
     monkeypatch.setattr(
         at.archive_db, "reap_orphaned_running_jobs",
