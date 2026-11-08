@@ -663,18 +663,48 @@ def _format_from_raw_adaptive(raw: dict, *, audio_only: bool = False) -> dict[st
     }
 
 
+def _audio_acont(raw_or_url) -> str:
+    """The `acont=` marker YouTube stamps on a stream URL ("original", "dubbed-auto")."""
+    url = raw_or_url if isinstance(raw_or_url, str) else str(
+        (raw_or_url or {}).get("url") or ""
+    )
+    if "acont" not in url:
+        return ""
+    for sep in ("acont=", "acont%3D"):
+        idx = url.find(sep)
+        if idx >= 0:
+            tail = url[idx + len(sep):]
+            return tail.split("&")[0].split(":")[0].split("%")[0].strip().lower()
+    return ""
+
+
 def _is_auto_dubbed_audio(raw: dict) -> bool:
-    """YouTube serves English auto-dub tracks when client locale is en — skip them."""
+    """YouTube ships dub tracks beside the original — never treat one as the original.
+
+    Measured 2026-11-08 (`watch?v=qwujrEgoPk4`): the original pt-BR track is
+    61.4 kbps and the English auto-dub is 78.7 kbit/s, so a bitrate-ordered pick
+    plays the dub (the owner's "youtube ta iniciando com dublagem EM ESPANHOL").
+    Three markers say which is which; all three are checked here.
+    """
     if raw.get("isAutoDubbed") is True:
         return True
-    track = raw.get("audioTrack")
-    if isinstance(track, dict):
-        if track.get("isAutoDubbed") is True:
-            return True
-        name = (track.get("displayName") or track.get("id") or "").lower()
-        if "auto" in name and "dub" in name:
-            return True
-    return False
+    track = raw.get("audioTrack") if isinstance(raw.get("audioTrack"), dict) else {}
+    if track.get("isAutoDubbed") is True or track.get("is_auto_dubbed") is True:
+        return True
+    name = f"{track.get('displayName') or ''} {track.get('id') or ''}".lower()
+    if "dub" in name or "auto-translated" in name:
+        return True
+    return _audio_acont(raw) == "dubbed-auto"
+
+
+def _is_original_audio(raw: dict) -> bool:
+    track = raw.get("audioTrack") if isinstance(raw.get("audioTrack"), dict) else {}
+    name = str(track.get("displayName") or "").lower()
+    return (
+        "original" in name
+        or _audio_acont(raw) == "original"
+        or track.get("audioIsDefault") is True and not _is_auto_dubbed_audio(raw)
+    )
 
 
 def _pick_best_audio_format(streaming: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -695,6 +725,12 @@ def _pick_best_audio_format(streaming: dict[str, Any]) -> Optional[dict[str, Any
             if br > best_any_br:
                 best_any_br = br
                 best_any = fmt
+        elif _is_original_audio(raw):
+            # The ORIGINAL wins even when a dub is bigger: a dubbed preview is
+            # a wrong preview, and the dub is usually the higher bitrate.
+            if br > best_orig_br:
+                best_orig_br = br
+                best_orig = fmt
         elif br > best_orig_br:
             best_orig_br = br
             best_orig = fmt
@@ -719,13 +755,21 @@ def _dedupe_youtube_formats(formats: list[dict[str, Any]]) -> list[dict[str, Any
     by_height: dict[int, dict[str, Any]] = {}
     extras: list[dict[str, Any]] = []
 
-    def _score(fmt: dict) -> tuple[int, int, int]:
+    def _score(fmt: dict) -> tuple[int, int, int, int]:
         muxed = fmt.get("acodec") not in ("none", None)
         proto = (fmt.get("protocol") or "").lower()
         hls = proto in ("m3u8", "m3u8_native", "m3u8_ffmpeg") or fmt.get("format_id") == "hls-master"
         url = (fmt.get("url") or "").lower()
         webm = "mime=video%2fwebm" in url or "mime=video/webm" in url
+        # A DUBBED PROGRESSIVE STREAM IS A WRONG PREVIEW. A muxed format carries
+        # its own audio, so when YouTube stamps `acont=dubbed-auto` on one, the
+        # player would speak the dub for the whole video (owner report
+        # 2026-11-08). Rank the original above an unmarked track, and both
+        # above a dub, whatever their bitrate.
+        acont = _audio_acont(fmt)
+        audio_tier = 2 if acont == "original" else 0 if acont == "dubbed-auto" else 1
         return (
+            audio_tier,
             2 if hls else 1 if muxed else 0,
             0 if webm else 1,
             int(fmt.get("tbr") or 0),

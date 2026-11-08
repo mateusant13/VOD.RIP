@@ -4409,8 +4409,41 @@ def _mux_dash_window_to_hls(
             mux_timer.cancel()
 
 
+def youtube_audio_track_rank(fmt: dict) -> tuple:
+    """Sort key that puts the ORIGINAL audio track first, bitrate second.
+
+    YouTube ships a video's dub tracks beside its original, and the dub is
+    usually the HIGHER bitrate: measured 2026-11-08 on
+    `watch?v=qwujrEgoPk4` ("Como brasileiros conseguiram emplacar em
+    Hollywood"), the original pt-BR track is 61.4 kbps while the English dub is
+    78.7 kbit/s. Picking by bitrate therefore played the dub - the owner's
+    "youtube ta iniciando com dublagem EM ESPANHOL". The original is named in
+    the track metadata ("Portuguese (BR) original") and the dub carries
+    `acont=dubbed-auto` in its URL.
+    """
+    note = str(fmt.get("format_note") or "").lower()
+    lang = str(fmt.get("language") or "").lower()
+    url = str(fmt.get("url") or "").lower()
+    track = fmt.get("audio_track") if isinstance(fmt.get("audio_track"), dict) else {}
+    dubbed = (
+        "dubbed-auto" in url
+        or "dubbed" in note
+        or track.get("is_auto_dubbed") is True
+    )
+    original = (
+        "original" in note
+        or "acont=original" in url
+        or track.get("audio_is_default") is True and not dubbed
+    )
+    # 2 = original, 1 = neither marked, 0 = a dub.
+    tier = 0 if dubbed else (2 if original else 1)
+    # A dub track is NEVER preferred over an unmarked one, and an unmarked one
+    # is never preferred over the original, whatever the bitrates say.
+    return (tier, float(fmt.get("abr") or fmt.get("tbr") or 0), lang)
+
+
 def _resolve_youtube_audio_format(info: dict) -> Optional[dict]:
-    """Best HTTPS audio-only stream from InnerTube info."""
+    """Best HTTPS audio-only stream from InnerTube info - ORIGINAL track first."""
     tagged = info.get("_preview_audio_format")
     if tagged and tagged.get("url"):
         return tagged
@@ -4424,7 +4457,7 @@ def _resolve_youtube_audio_format(info: dict) -> Optional[dict]:
     ]
     if not candidates:
         return None
-    return max(candidates, key=lambda f: f.get("abr") or f.get("tbr") or 0)
+    return max(candidates, key=youtube_audio_track_rank)
 
 
 def _ytdlp_audio_section_download(

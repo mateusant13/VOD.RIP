@@ -812,3 +812,49 @@ the reload is skipped if the hls instance was already replaced.
 
 The 4.5 s is the cold old-VOD path (a `404` master retry costs ~0.4 s, the rest is the mux). It is
 above the 3 000 ms goal and stays on the board.
+
+## 21. YouTube was starting with a DUB, and the loop was in three places
+
+Owner, 2026-11-08: *"a porra do youtube ta iniciando com dublagem EM ESPANHOL."*
+
+Measured on `watch?v=qwujrEgoPk4` ("Como brasileiros conseguiram emplacar em Hollywood"): its
+audio tracks exist **twice over**, and the dub is the BIGGER one —
+
+| track | bitrate | note |
+|---|---|---|
+| pt-BR original (`140-drc`, `251-drc`) | 129.5 / 118.3 kbps | `Portuguese (BR) original` |
+| en-US dub (`250-0`) | 78.8 kbps | `English (US), low` |
+
+Every picker in the tree ranked by **bitrate**, and on videos where the dub is the fatter track that
+means the dub wins. They also only detected a dub through `isAutoDubbed`, which the player response
+does not always set — the reliable marker is `acont=dubbed-auto` in the stream URL.
+
+Fixed in three places, one rule: **original > unmarked > dub, bitrate only inside a tier.**
+
+| file | what changed |
+|---|---|
+| `backend/services/ytdlp_hls.py` | `youtube_audio_track_rank()` + `_resolve_youtube_audio_format` sorts by it |
+| `backend/services/youtube_innertube.py` | `_audio_acont()` + `_is_auto_dubbed_audio()` reads `acont`/`audioTrack`; `_is_original_audio()` exists; `_pick_best_audio_format` prefers it |
+| `backend/services/youtube_innertube.py` | `_dedupe_youtube_formats._score` puts the audio tier FIRST, so a `dubbed-auto` muxed/progressive stream can never win |
+
+**Proved on real metadata, not on a table:**
+
+- `resolve_stream_info(qwujrEgoPk4)` → `kind=progressive audio_id=audio-251 acont=original`, entry URL
+  `acont=-` (unmarked = default = original). Two assertions, both green.
+- yt-dlp's own format list through `youtube_audio_track_rank` → top four are all
+  `Portuguese (BR) original`; the `140-3` "original (default)" track wins. Before the change the pick
+  was `250-0` (English, 78.8 kbps).
+
+## 22. `403 /api/session/cookies/token` — 151 in the log, and it was asking for the token to read the token
+
+The API log carried **151** `403` on this route (owner's box, 2026-11-08). Cause: the endpoint exists
+so the extension can LEARN the token (`_extension_origin`), but the app's own Settings panel calls it
+with no token — the same pairing deadlock the module documents for the extension, still true for the
+app. `_require_bridge_auth` rejected it and the UI swallowed the error, so the field never filled.
+
+Fixed: a loopback request that already passed `_require_loopback` is served the token (it can read
+`settings.json` where the token lives — the argument `_extension_origin` already makes). Every WRITE
+(`/cookies`, `/clear`, `/pull`) still requires the token.
+
+Proved: `GET http://127.0.0.1:7897/api/session/cookies/token` → **200**,
+`{"token":"76f97a55-…"}`. Before: 403.

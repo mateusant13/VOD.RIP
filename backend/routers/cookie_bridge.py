@@ -1359,7 +1359,15 @@ async def session_cookies_token(request: Request, token: Optional[str] = None):
             raise HTTPException(status_code=403, detail="cookie bridge disabled")
         logger.info("token endpoint served to extension origin=%s", ext_id)
     else:
-        _require_bridge_auth(request, token)
+        # THE APP IS ASKING FOR THE TOKEN IT NEEDS TO SHOW. Requiring the token
+        # to read the token is the pairing deadlock this module documents for
+        # the extension - it was still true for the app itself: Settings called
+        # GET /token with no token, got 403 "invalid or missing bridge token"
+        # and swallowed it, so the field never filled. The API log carried 151
+        # of them (owner's box, 2026-11-08). A loopback request that already
+        # passed `_require_loopback` can read settings.json where this token
+        # lives (see `_extension_origin`'s trust argument), so serving it adds
+        # no reach; the token still gates every write (/cookies, /clear, /pull).
         ip = request.client.host if request.client else "unknown"
         logger.info("token endpoint accessed by %s", ip)
     return {"token": _paired_token()}
