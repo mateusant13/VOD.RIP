@@ -787,3 +787,28 @@ tabs. What the change does to Kick is only this: the pLoader it used to receive 
 for Kick playlists (`stripTwitchAdSegments` returns the input unchanged when there is no
 `#EXT-X-DATERANGE` ad signifier), so Kick now runs hls.js's stock playlist loader. The Twitch arm
 still gets the loader and still measured 1 410 ms.
+
+## 20. My own regression: the retry cap that killed old VODs
+
+Owner, 2026-11-08: *"youtube carregando bem agora, mas videos 'antigos' nao carregam direito, e ainda
+assim para e da erro de playback failed try again dps de alguns segundos."*
+
+**Cause, mine:** `ChannelExplorePopup`'s fatal network path got `if (networkReloads >= 3) -> error`.
+A window-HLS VOD legitimately needs several `loadSource()` reloads while its mux fills and its
+segment URLs go stale — measured in this same run: the master answered `404` and then `200` on the
+first retry. Three was reached inside two seconds, so the preview died exactly as he described.
+
+**Fix:** the cap is now a **30 s time budget** with a growing delay (250 ms × n, capped at 2 s), and
+the reload is skipped if the hls instance was already replaced.
+
+**Measured after the fix** (his window, YouTube channel `titiltei`, an old VOD row):
+
+| | result |
+|---|---|
+| master | `404` then `200` (one reload, as designed) |
+| first frame | **4 469 ms** |
+| after 8 s | `currentTime` 9.66 s → **17.67 s**, readyState 4, paused=false |
+| error UI | **none** |
+
+The 4.5 s is the cold old-VOD path (a `404` master retry costs ~0.4 s, the rest is the mux). It is
+above the 3 000 ms goal and stays on the board.

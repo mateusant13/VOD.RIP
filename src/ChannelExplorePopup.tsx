@@ -1436,6 +1436,7 @@ function ChannelExplorePopupInner({
       // any other manifest-level network fatal (see onError below).
       let flippedToProgressive = false;
       let networkReloads = 0;
+      const reloadStartedAt = performance.now();
 
     setLoading(true);
     setBuffering(false);
@@ -1694,10 +1695,16 @@ function ChannelExplorePopupInner({
           }
           if (!data.fatal) return;
           switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
-              // BOUNDED. An uncapped reload on a manifest that answers the same
-              // error is a spin, not a retry.
-              if (networkReloads >= 3) {
+            case Hls.ErrorTypes.NETWORK_ERROR: {
+              // BOUNDED BY TIME, NOT BY COUNT. A manifest that answers the same
+              // error forever is a spin (the 409 loop above), but a window-HLS
+              // VOD legitimately needs several reloads while its mux fills and
+              // its segment URLs go stale - a count of 3 killed those previews
+              // in a couple of seconds ("plays a moment, then playback failed",
+              // owner report 2026-11-08). Ride it out for 30 s with a growing
+              // delay between attempts, and only then surface the error.
+              const waitedMs = performance.now() - reloadStartedAt;
+              if (waitedMs > 30_000) {
                 setError('Playback failed — try again');
                 setLoading(false);
                 markPreviewError('playback');
@@ -1706,11 +1713,17 @@ function ChannelExplorePopupInner({
                 break;
               }
               networkReloads += 1;
-              // startLoad() alone is a no-op after a fatal manifest error (levels
-              // empty) — re-loadSource forces a fresh manifest fetch.
-              hlsPlayer.hls.loadSource(playbackUrl);
-              hlsPlayer.hls.startLoad();
+              const delay = Math.min(250 * networkReloads, 2_000);
+              window.setTimeout(() => {
+                // The instance may have been replaced (a new source, a close).
+                if (hlsRef.current !== hlsPlayer.hls) return;
+                // startLoad() alone is a no-op after a fatal manifest error
+                // (levels empty) - re-loadSource forces a fresh manifest fetch.
+                hlsPlayer.hls.loadSource(playbackUrl);
+                hlsPlayer.hls.startLoad();
+              }, delay);
               break;
+            }
             case Hls.ErrorTypes.MEDIA_ERROR:
               hlsPlayer.hls.recoverMediaError();
               break;
