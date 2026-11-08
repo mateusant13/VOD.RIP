@@ -1,10 +1,10 @@
 {
  "lane": "vodrip",
  "harness": "pi",
- "authoritative_record": "runs/TC-20261027-preview-3s.md",
- "section": 187,
- "commit": "5bdf40fd",
- "verdict": "§187. Second pass on the same orders (nothing stopped, everything bounded). (a) tools/capped.py: one implementation of the CPU ceiling for THIS repo's heavy work, wired into package.json test:unit/build/build-copy/typecheck; measured 6 identical ffmpeg encodes 13.8 s at 0.6% of the box via the launcher vs 5.1 s at 14.7% without; exit code = child's, 126 refuses when no Job Object exists. (b) The daemon's periodic passes now log their own bytes and wall time ('pass hygiene+retention: 3.1s read +42.0 MB ...'), CANNOT-MEASURE instead of 0 when counters are unavailable - the next attribution DM is answered by a log line (closes §12.5's open item). (c) The offender gate's population widened to tools/ + scripts/ and exposed three defects in the DETECTOR itself (ast.walk read as a directory walk; iterdir/scandir read as unbounded; a substring test matching the file's own comment), all fixed, plus two real tool offenders (100 Hz drain poll -> 50 ms; perf_probe --cmd had no ceiling -> --timeout 1800 as a literal kwarg). Gate state: FINDINGS 31 / accepted 31 / UNREGISTERED 0 / stale 0, selftest 26 arms. Receipt §13-§15.",
+ "authoritative_record": "runs/TC-20261108-warm-instant.md",
+ "section": 193,
+ "commit": "ad71059f (+ today's work UNCOMMITTED: backend + src)",
+ "verdict": "§191-193. CUSTO do agente na caixa do dono, fechado em codigo (queixa dele 2026-11-08: \"por que tu fica causando queda de performance... e voce por padrao nao faz um codigo decente que impede do babysitting\"): 62 DMs do watcher nomeiam vodrip/sotto. (1) `backend/conftest.py` caga todo pytest no import (threads=2, IDLE com o dono ao teclado / BELOW_NORMAL idle, EcoQoS) — hook 0.000 s, preco medido 22.26 s caged vs 8.31 s uncaged nos mesmos 2 testes; regua `VODRIP_TEST_CAGE=below|idle|off` (82fae340) porque o IDLE tornava a suite completa impraticavel (>52 min contra 863 s; corrida cancelada, nao reportada). (2) `backend/pytest.ini` timeout=120. (3) `hidden_spawn.py` poe `JobObjectCpuRateControlInformation` (ENABLE|HARD_CAP, VODRIP_BG_CPU_PERCENT=40 % por omissao) no job de TODOS os filhos: medido 8 filhos a 19 % de um core com tecto de 1 % vs 169 % sem tecto. (4) Lanes landadas: a804647d, 5ce2f5cd, 3a16131a, e728f489, 82fae340; frontend inteiro 94 ficheiros/1 381 testes verdes, `warm or kick` 247 passed, portao de ofensores 3 passed, tecto do job 4 passed, tsc rc=0. || ANTERIOR: §190. (a) O gate que faltava na onda do Kick: `wave` era uma afirmacao sem prova — `PreviewBatchWarmRequest` passou a `extra=\"forbid\"` (chave trocada = 422 `extra_forbidden`, provado no TestClient sobre a rota real: `wav`->422, `wave`->200, ausente->200 wave=False), + 2 testes de servidor (o flag chega a `_kick_wave_admit`) + 1 de cliente (`postWarmBatch` poe `wave` no corpo, com controlo RED a se",
  "claimed_at": "2026-11-07T21:30Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
  "phase": "bend-landed",
@@ -282,5 +282,5 @@
   "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
   "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)"
  },
- "updated_at": "2026-11-07T16:57:29-03:00"
+ "updated_at": "2026-11-08T11:42:27"
 }
