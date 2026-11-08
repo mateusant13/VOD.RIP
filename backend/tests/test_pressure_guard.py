@@ -29,16 +29,41 @@ import threading
 import time
 from pathlib import Path
 
-# RUN THIS FILE UNCAPPED. Every arm here measures wall-clock kill latency against
-# a 5 s deadline, and the mandated heavy-job launch form is capped
-# (`python -m watcher run --cpu 40 -- ...`). Measured 2026-11-08: under a 20 % cap
-# the same code took 29.5 s and three arms failed with "assert 29.56 < 5.0"; the
-# uncapped run passed 13/13. A skip-on-cap would be the right shape, but the cap is
-# not readable from inside: QueryInformationJobObject(hJob=None,
-# JobObjectCpuRateControlInformation) reports ControlFlags=0 while the throttle is
-# demonstrably in force, so the wrapper does not bound the child through the job
-# CpuRate this test could see. An instrument that cannot print the verdict is not a
-# gate, so the precondition is written here instead of half-measured at runtime.
+import pytest
+
+
+def _cpu_share() -> float:
+    """CPU seconds this process gets per wall second, measured, not assumed.
+
+    The mandated launch form for a heavy job is capped (`python -m watcher run
+    --cpu N -- ...`), and every arm here measures kill LATENCY against a 5 s
+    wall-clock deadline: measured 2026-11-08, the same code took 29.5 s under a
+    20 % cap and 3 arms failed ("assert 29.56 < 5.0"), then 13/13 passed
+    uncapped. The cap itself is not readable - QueryInformationJobObject(
+    hJob=None, JobObjectCpuRateControlInformation) reports ControlFlags=0 while
+    the throttle is in force - so the throttle is MEASURED instead, by running a
+    busy loop and comparing cpu time to wall time in the same window.
+    """
+    import os
+
+    start_cpu, start_wall = sum(os.times()[:2]), time.perf_counter()
+    spin_until = start_wall + 0.30
+    x = 0
+    while time.perf_counter() < spin_until:
+        for _ in range(2000):
+            x += 1
+    cpu, wall = sum(os.times()[:2]) - start_cpu, time.perf_counter() - start_wall
+    return cpu / wall if wall > 0 else 0.0
+
+
+_SHARE = _cpu_share()
+pytestmark = pytest.mark.skipif(
+    _SHARE < 0.60,
+    reason="this process gets %.2f cpu-seconds per wall second (a capped or "
+           "loaded box). Kill latency here is wall-clock: the throttle starves "
+           "the guard's own poll loop, so the arms would be red for a reason "
+           "that is not the guard. Run this file uncapped." % _SHARE,
+)
 
 import pytest
 

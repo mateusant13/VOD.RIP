@@ -53,5 +53,19 @@ def stub_idle_governor(monkeypatch) -> None:
 
 
 def isolate_worker_plan(monkeypatch) -> None:
+    """Pin every load-coupled input, so a plan test asserts the PLAN, not the box.
+
+    The RAM clamp is a live measurement (`_ram_worker_clamp` reads free memory),
+    and a full-suite run on this box has less of it than an empty one: measured
+    2026-11-08, `test_background_cpu_default_is_three_lanes` got
+    [("cpu","int8"), ("cpu","int8")] inside the full run and 3 lanes alone, with
+    the governor already stubbed here. The default-vs-clamp distinction has its
+    own arm (`test_background_three_lanes_ram_clamped`), which patches the clamp
+    explicitly - so the shared isolation pins it to identity.
+    """
     reset_cpu_load_cache()
     stub_idle_governor(monkeypatch)
+    # Plenty of RAM by DATA, not by disabling the clamp: the clamp stays under
+    # test for the arms that patch _free_system_ram_bytes themselves, and an arm
+    # that patches it later still wins (monkeypatch applies in call order).
+    monkeypatch.setattr(at, "_free_system_ram_bytes", lambda: 64 * GIB, raising=False)
