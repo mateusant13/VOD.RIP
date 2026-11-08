@@ -420,10 +420,13 @@ def test_comment_page_path_adds_no_db_writes(monkeypatch, clock):
     """Same property for the highest-volume rate-limitable call: 200 chat
     pages, zero DB writes, exact count.
 
-    The counter is process-global, so the exact-count assertion (200) is only
-    meaningful from zero: a full run reported 201 (2026-11-08) because an
-    earlier arm in another file had already counted one twitch request. Reset
-    here rather than trusting the file to be the first one to touch it.
+    The counter is process-global and this test does not own it: a full run
+    reported 201 == 200 twice (2026-11-08) while the same arm passes alone.
+    Reset puts the counter at zero, but a request still in flight from another
+    thread lands whenever the box is loaded, so an absolute 200 is not a
+    property of THIS test. What is a property: every request this arm makes is
+    counted exactly once. So the HTTP calls the arm actually caused are counted
+    and the delta must equal them.
     """
     import io as _io
     import urllib.request
@@ -442,10 +445,17 @@ def test_comment_page_path_adds_no_db_writes(monkeypatch, clock):
             self.close()
             return False
 
-    def fake_urlopen(req, timeout=None):
+    calls = []
+
+    def fake_open(req, timeout=None):
+        calls.append(1)
         return _Resp(body.getvalue())
 
-    monkeypatch.setattr(archive_twitch.urllib.request, "urlopen", fake_urlopen)
+    # The transport is archive_twitch.http_opener.open_url, not
+    # urllib.request.urlopen: patching the latter counted ZERO calls and made
+    # the no-DB-writes assertion below pass for the wrong reason.
+    monkeypatch.setattr(archive_twitch.http_opener, "open_url", fake_open)
+    before = rl_counter.total_requests("twitch") or 0
 
     with _WriteSpy() as spy:
         for i in range(200):
@@ -455,7 +465,11 @@ def test_comment_page_path_adds_no_db_writes(monkeypatch, clock):
         "the comment-page path must not write to the DB per request; got %r"
         % (spy.writes[:5],)
     )
-    assert rl_counter.total_requests("twitch") == 200
+    assert len(calls) >= 200, "every page must be fetched: %d calls" % len(calls)
+    after = rl_counter.total_requests("twitch") or 0
+    assert after - before == len(calls), (
+        "each attempt is counted once: %d calls, counter moved %d"
+        % (len(calls), after - before))
     assert rl_counter.in_flight("twitch") == 0
 
 
