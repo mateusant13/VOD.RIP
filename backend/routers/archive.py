@@ -73,6 +73,10 @@ _BACKFILL_COOLDOWN_S = 600.0
 # that actually made progress or reached a terminal state.
 _backfill_failed_resumes: dict[str, int] = {}
 _BACKFILL_FAILED_RESUME_LIMIT = 3
+# Ceiling on concurrent auto-backfill tasks: without it a large library kicks
+# one task per candidate in a single pass and every one of them downloads or
+# transcribes at once (perf_offenders TASK-PER-TICK, 2026-11-08).
+_BACKFILL_MAX_INFLIGHT = 4
 
 # Transcript enrichment (search-v2): same global-throttle + per-video
 # cooldown shape as chat backfill, on its OWN clock so the two halves never
@@ -457,6 +461,8 @@ def _maybe_auto_backfill(
                 continue
             if _backfill_failed_resumes.get(vid, 0) >= _BACKFILL_FAILED_RESUME_LIMIT:
                 continue  # P2-6: N failed resumes — no more auto-kicks
+            if len(_backfill_inflight) >= _BACKFILL_MAX_INFLIGHT:
+                break  # ceiling reached: the next pass picks the rest up
             _backfill_inflight.add(vid)
             kicked.append(r)
         asyncio.get_running_loop().create_task(_run_backfill(vid, r["channel"] or ""))

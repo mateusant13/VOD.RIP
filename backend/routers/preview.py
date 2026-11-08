@@ -650,6 +650,11 @@ _TWITCH_WARM_TASKS: set = set()
 # sleep up to rate_budget.MAX_AUTO_WAIT_S (30 s) inside the worker; a shared
 # pool would let one paced VOD warm hold a slot a click needed.
 _TWITCH_WARM_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="twitch-warm")
+# At most this many twitch batch-warm tasks may exist at once. The pool above
+# can only run 2; queueing an unbounded list of tasks for it just holds the URL
+# strings AND delays every later warm behind a stale backlog
+# (perf_offenders TASK-PER-TICK, 2026-11-08).
+_TWITCH_WARM_MAX_TASKS = 32
 
 
 def _is_twitch_vod_url(url: str) -> bool:
@@ -692,7 +697,7 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
 
         # NOT awaited: the resolve costs ~1.5 s and the caller is a background
         # batch, not a person. It lands in the playback cache the click reads.
-        for u in twitch_urls:
+        for u in twitch_urls[:_TWITCH_WARM_MAX_TASKS]:
             task = asyncio.create_task(_warm_twitch(u))
             _TWITCH_WARM_TASKS.add(task)
             task.add_done_callback(_TWITCH_WARM_TASKS.discard)

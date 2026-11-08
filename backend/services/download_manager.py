@@ -107,6 +107,30 @@ def _stall_tick(
     return True
 
 
+SSE_QUEUE_MAX = 256
+
+
+def _offer(queue, event) -> None:
+    """Put an SSE event without letting a stalled viewer grow RAM.
+
+    The queue is a *view* of cumulative progress, not a log: the newest event
+    supersedes the oldest, so when a slow client is behind we drop its oldest
+    entry instead of blocking the download thread or growing without bound
+    (perf_offenders QUEUE-UNBOUNDED, 2026-11-08).
+    """
+    while True:
+        try:
+            queue.put_nowait(event)
+            return
+        except Exception as exc:  # asyncio.QueueFull, queue.Full
+            if type(exc).__name__ not in {"QueueFull", "Full"}:
+                raise
+            try:
+                queue.get_nowait()
+            except Exception:  # noqa: BLE001 - empty again: retry the put
+                continue
+
+
 class DownloadManager:
     def __init__(self, max_workers: int = 4):
         self._downloads: Dict[str, DownloadState] = {}
@@ -1308,7 +1332,7 @@ class DownloadManager:
                 )
         for event_type, data in snapshot:
             try:
-                queue.put_nowait({"type": event_type, "data": data})
+                _offer(queue, {"type": event_type, "data": data})
             # survival guarantee for SSE notification
             except Exception:
                 logger.debug("download_manager: swallowed in a best-effort path", exc_info=True)
@@ -1349,7 +1373,7 @@ class DownloadManager:
             queues = list(self._sse_queues.get(download_id, []))
         for q in queues:
             try:
-                q.put_nowait({"type": event_type, "data": data})
+                _offer(q, {"type": event_type, "data": data})
             # survival guarantee for SSE notification
             except Exception:
                 logger.debug("download_manager: swallowed in a best-effort path", exc_info=True)

@@ -34,6 +34,15 @@ Rules (each has a violation and a clean fixture in --selftest):
   UNPACED-MEDIA        an ffmpeg argv that reads a stream with no -readrate/-t/
                        -re/-ss — the unbounded-pull class (measured 207x realtime).
   FULLFILE-READ        read_text/read_bytes on a non-constant path.
+  QUEUE-UNBOUNDED      queue.Queue()/asyncio.Queue() with no maxsize — a producer
+                       with no backpressure grows RAM until the box swaps.
+  TASK-PER-TICK        asyncio.create_task/ensure_future inside a loop — a task
+                       storm with no bound.
+  ASYNC-BLOCKING      time.sleep / requests / urlopen inside an `async def` —
+                       blocks the event loop, so EVERY concurrent request stalls.
+  UNBOUNDED-ACCUM      a stream read accumulated in a loop into a local with no
+                       size cap — the "the whole file/response in RAM" class
+                       (measured: a 39 h VOD decoded to ~9 GB of float32).
   NO-CONSOLE           subprocess.Popen/run that can flash a console (owner's
                        process-launch prohibition).
 """
@@ -198,6 +207,158 @@ def analyse_tree(root: Path, census: Census, include_tests: bool = False) -> Non
             _analyse_function(fn, rel, src, census)
 
 
+STREAM_MARKERS = {
+    "iter_content", "iter_lines", "read", "readinto", "recv", "recvfrom",
+    "read1", "readall", "stdout", "stderr",
+}
+
+
+def _is_stream_read(node: ast.Call, loop: ast.For | ast.While) -> bool:
+    """Does this call pull bytes from a stream (response/pipe/socket)?"""
+    name = _call_name(node)
+    tail = name.rsplit(".", 1)[-1]
+    if tail in {"read", "readinto", "read1", "readall", "recv", "recvfrom"}:
+        return True
+    if tail in {"iter_content", "iter_lines", "stream"}:
+        return True
+    # `for chunk in resp.iter_content(...)` / `for line in proc.stdout`
+    if isinstance(loop, ast.For) and loop.iter is node:
+        return tail in STREAM_MARKERS
+    return False
+
+
+def _stream_names(loop: ast.For | ast.While) -> set[str]:
+    """Names holding bytes freshly read from a stream inside this loop."""
+    names: set[str] = set()
+    if isinstance(loop, ast.For) and _is_stream_read(loop.iter, loop):
+        tgt = loop.target
+        if isinstance(tgt, ast.Name):
+            names.add(tgt.id)
+        else:  # `for a, b in ...`
+            names |= {n.id for n in ast.walk(tgt) if isinstance(n, ast.Name)}
+    for node in ast.walk(loop):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
+            if _is_stream_read(node.value, loop):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for t in targets:
+                    if isinstance(t, ast.Name):
+                        names.add(t.id)
+    return names
+
+
+HASH_CTORS = ("sha1", "sha256", "sha512", "md5", "blake2", "hashlib", "new")
+SIZE_ATTRS = ("size", "nbytes", "shape", "length", "itemsize")
+
+
+def _accum_targets(loop: ast.For | ast.While, fn) -> set[str]:
+    """Locals that GROW with the stream's own bytes.
+
+    Deliberately narrow, because the interesting distinction is what a loop
+    accumulates:
+      * `acc += chunk` where `chunk` came from the stream        -> RAM, flagged
+      * `digest.update(chunk)` / `digest += <hash>`              -> 32 bytes, not
+      * `fout.write(chunk)`                                       -> disk, not
+    """
+    stream = _stream_names(loop)
+    if not stream:
+        return set()
+    grown: set[str] = set()
+    for node in ast.walk(loop):
+        if not (isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add)
+                and isinstance(node.target, ast.Name)):
+            continue
+        value_names = {n.id for n in ast.walk(node.value) if isinstance(n, ast.Name)}
+        if not (value_names & stream):
+            continue
+        # `copied += len(buf)` / `pos += part.size` grow a COUNTER, not the buffer
+        if any(isinstance(c, ast.Call) and _call_name(c).rsplit(".", 1)[-1] == "len"
+               for c in ast.walk(node.value)):
+            continue
+        if any(isinstance(a, ast.Attribute) and a.attr in SIZE_ATTRS
+               for a in ast.walk(node.value)):
+            continue
+        # a hash object grows by a fixed digest, never by the chunk
+        if _initialised_from_hash(fn, node.target.id):
+            continue
+        # written straight to a file/socket in the same loop = streaming out
+        if any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+               and c.func.attr == "write"
+               and not (isinstance(c.func.value, ast.Name) and c.func.value.id == node.target.id)
+               for stmt in loop.body for c in ast.walk(stmt)):
+            pass
+        if any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+               and c.func.attr == "write" and isinstance(c.func.value, ast.Name)
+               and c.func.value.id == node.target.id
+               for stmt in loop.body for c in ast.walk(stmt)):
+            continue  # the accumulator IS a sink being written to
+        grown.add(node.target.id)
+    return grown
+
+
+def _initialised_from_hash(fn, name: str) -> bool:
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name
+                                                for t in node.targets):
+            if isinstance(node.value, ast.Call):
+                cname = _call_name(node.value).lower()
+                if any(m in cname for m in HASH_CTORS):
+                    return True
+    return False
+
+
+def _accum_capped(loop: ast.For | ast.While, fn, names: set[str]) -> bool:
+    """Any len()/size guard on those names anywhere in the function?"""
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Compare):
+            for side in [node.left, *node.comparators]:
+                if isinstance(side, ast.Name) and side.id in names:
+                    return True
+                for x in ast.walk(side):
+                    if isinstance(x, ast.Name) and x.id in names:
+                        return True
+        if isinstance(node, ast.Call):
+            tail = _call_name(node).rsplit(".", 1)[-1]
+            if tail in {"min", "take", "islice"}:
+                if any(isinstance(y, ast.Name) and y.id in names for y in ast.walk(node)):
+                    return True
+    return False
+
+
+def _walk_own_scope(fn):
+    """Nodes of ``fn`` excluding nested defs/lambdas (their body is not this
+    function's execution context — a `time.sleep` in a thread target defined
+    INSIDE an async def does not block the event loop)."""
+    stack = list(fn.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                                  ast.ClassDef)):
+                continue
+            stack.append(child)
+
+
+def _loop_has_ceiling(loop: ast.For | ast.While, fn) -> bool:
+    """A ceiling on how many iterations can spawn: a slice, or a len() compare.
+
+    `for u in urls[:32]` and `if len(inflight) >= MAX: break` both bound the
+    population; a bare `for u in urls` does not.
+    """
+    if isinstance(loop, ast.For) and isinstance(loop.iter, ast.Subscript):
+        return isinstance(loop.iter.slice, ast.Slice)
+    for node in ast.walk(loop):
+        if isinstance(node, ast.Compare):
+            for side in [node.left, *node.comparators]:
+                if isinstance(side, ast.Call) and _call_name(side).rsplit(".", 1)[-1] == "len":
+                    return True
+        if isinstance(node, ast.Break):
+            # `break` alone is not a ceiling, but every capped loop above writes
+            # one; require the len() compare to be there too (checked above).
+            continue
+    return False
+
+
 def _analyse_function(fn, rel: str, src: str, census: Census) -> None:
     body = fn.body
     # --- ffmpeg argv (list literals, so not a Call): one verdict per function --
@@ -228,6 +389,12 @@ def _analyse_function(fn, rel: str, src: str, census: Census) -> None:
                     census.add("HOT-SLEEP", rel, node.lineno, fn.name,
                                f"sleep({value:g}s) inside a loop (floor {HOT_SLEEP_FLOOR_S:g}s)",
                                "high")
+            if isinstance(node, ast.Call) and _is_stream_read(node, loop):
+                _targets = _accum_targets(loop, fn)
+                if _targets and not _accum_capped(loop, fn, _targets):
+                    census.add("UNBOUNDED-ACCUM", rel, node.lineno, fn.name,
+                               f"stream read accumulated into {', '.join(sorted(_targets))} "
+                               "with no size cap", "high")
             if isinstance(node, ast.Call) and _is_spawn(node, src):
                 _t = _call_name(node).rsplit(".", 1)[-1]
                 if _t in {"run", "call", "check_output", "check_call"} and "timeout" not in _kwargs(node):
@@ -236,11 +403,20 @@ def _analyse_function(fn, rel: str, src: str, census: Census) -> None:
                 census.add("SPAWN-PER-TICK", rel, node.lineno, fn.name,
                            f"{_call_name(node)} inside a loop — respawn every tick", "high")
 
-    for node in ast.walk(fn):
+    is_async = isinstance(fn, ast.AsyncFunctionDef)
+    scoped = list(_walk_own_scope(fn)) if is_async else None
+    for node in (scoped if is_async else ast.walk(fn)):
         if not isinstance(node, ast.Call):
             continue
         name = _call_name(node)
         tail = name.rsplit(".", 1)[-1]
+
+        if is_async and (
+            (tail == "sleep" and name.startswith("time."))
+            or name.startswith(("requests.", "urllib.request.urlopen", "urllib2.urlopen"))
+        ):
+            census.add("ASYNC-BLOCKING", rel, node.lineno, fn.name,
+                       f"{name}() inside async def — blocks the event loop", "high")
         kw = _kwargs(node)
 
         waiting_spawn = tail in {"run", "call", "check_output", "check_call"}
@@ -254,6 +430,25 @@ def _analyse_function(fn, rel: str, src: str, census: Census) -> None:
             if not parent_loop:
                 census.add("SPAWN-NO-TIMEOUT", rel, node.lineno, fn.name,
                            f"{name} with no timeout=", "warn")
+
+        if tail == "Queue" and "maxsize" not in kw:
+            census.add("QUEUE-UNBOUNDED", rel, node.lineno, fn.name,
+                       f"{name}() with no maxsize — no backpressure", "high")
+
+        if tail in {"create_task", "ensure_future"}:
+            parent_loop = any(
+                isinstance(pp, (ast.While, ast.For)) and node in ast.walk(pp)
+                for pp in ast.walk(fn)
+            )
+            if parent_loop:
+                bounded = any(
+                    isinstance(pp, (ast.While, ast.For)) and node in ast.walk(pp)
+                    and _loop_has_ceiling(pp, fn)
+                    for pp in ast.walk(fn)
+                )
+                if not bounded:
+                    census.add("TASK-PER-TICK", rel, node.lineno, fn.name,
+                               f"{name} inside a loop with no ceiling — task storm", "high")
 
         if tail == "ThreadPoolExecutor" and "max_workers" not in kw:
             census.add("POOL-NO-CAP", rel, node.lineno, fn.name,
@@ -328,6 +523,24 @@ FIXTURES: dict[str, tuple[str, str]] = {
         'from functools import lru_cache\n@lru_cache(maxsize=None)\ndef f(x):\n    return x\n',
         'from functools import lru_cache\n@lru_cache(maxsize=64)\ndef f(x):\n    return x\n',
     ),
+    "ASYNC-BLOCKING": (
+        'import time\nasync def f():\n    time.sleep(1)\n',
+        'import asyncio\nasync def f():\n    await asyncio.sleep(1)\n',
+    ),
+    "QUEUE-UNBOUNDED": (
+        'import queue\ndef f():\n    return queue.Queue()\n',
+        'import queue\ndef f():\n    return queue.Queue(maxsize=8)\n',
+    ),
+    "TASK-PER-TICK": (
+        'import asyncio\ndef f(urls):\n    for u in urls:\n        asyncio.create_task(g(u))\n',
+        'import asyncio\ndef f(urls):\n    for u in urls[:8]:\n        asyncio.create_task(g(u))\n',
+    ),
+    "UNBOUNDED-ACCUM": (
+        'def f(resp):\n    buf = b""\n    while True:\n'
+        '        chunk = resp.read(4096)\n        buf += chunk\n',
+        'MAX = 1_000_000\ndef f(resp):\n    buf = b""\n    while len(buf) < MAX:\n'
+        '        buf += resp.read(4096)\n',
+    ),
     "UNPACED-MEDIA": (
         'def f():\n    return ["ffmpeg", "-i", "https://x", "out.flac"]\n',
         'def f():\n    return ["ffmpeg", "-readrate", "8", "-i", "https://x", "out.flac"]\n',
@@ -354,7 +567,8 @@ def selftest() -> int:
         for label, text, expect in (("violation", bad, True), ("clean", good, False)):
             census = Census()
             tree = ast.parse(text)
-            for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+            for fn in [n for n in ast.walk(tree)
+                       if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
                 _analyse_function(fn, "<fixture>", text, census)
             fired = any(f.rule == rule for f in census.findings)
             if fired != expect:

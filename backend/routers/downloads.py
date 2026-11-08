@@ -427,7 +427,10 @@ async def delete_download_history(download_id: str):
 
 @router.get("/api/download/{download_id}/stream")
 async def download_stream(download_id: str, request: Request):
-    queue: asyncio.Queue = asyncio.Queue()
+    # Bounded: a stalled viewer must not grow the queue without limit; the
+    # download manager drops its oldest progress row when this is full
+    # (perf_offenders QUEUE-UNBOUNDED, 2026-11-08).
+    queue: asyncio.Queue = asyncio.Queue(maxsize=download_mgr.SSE_QUEUE_MAX)
     download_mgr.register_sse(download_id, queue)
 
     async def stream():

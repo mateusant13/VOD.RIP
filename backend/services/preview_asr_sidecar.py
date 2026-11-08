@@ -308,7 +308,11 @@ class _Sidecar:
             return proc
 
     def _register(self, rid: str) -> "queue.Queue[dict]":
-        q: "queue.Queue[dict]" = queue.Queue()
+        # Bounded so a consumer that stops draining applies BACKPRESSURE to the
+        # sidecar's stdout reader thread instead of growing this queue without
+        # limit (perf_offenders QUEUE-UNBOUNDED, 2026-11-08). 1024 messages is
+        # far above any single roundtrip's response fan-out.
+        q: "queue.Queue[dict]" = queue.Queue(maxsize=1024)
         with self._state_lock:
             self._pending[rid] = q
         return q
