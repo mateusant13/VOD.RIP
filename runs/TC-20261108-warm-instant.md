@@ -1391,3 +1391,175 @@ régua nova `VODRIP_TEST_CAGE=below` (`82fae340`): BELOW_NORMAL mesmo com o dono
 interactivas e não morre de fome. As três réguas (below/idle/off) passam a mesma selecção. É o negócio feito, não um defeito — e é a razão
 para a suite completa deixar de ser trabalho de agente: a selecção (`-k`) é a ferramenta certa para iterar, e a
 completa é para landar.
+
+## §194 — um defeito aberto, e o instrumento que já o cercou
+
+A suite completa do backend morre no meio, sem traceback e sem resumo, com **rc=1**: três corridas, aos
+82%, 82% e 57%/60% da mesma zona. O `tail` não é a causa da perda (a terceira corrida escreveu para
+ficheiro): o processo simplesmente desaparece.
+
+O que já está descartado, cada um por medição:
+
+| hipótese | instrumento | veredicto |
+|---|---|---|
+| `tail` cortou o resumo | saída completa para ficheiro (`full2.log`, 46 linhas) | descartada |
+| o `pytest-timeout` matou a corrida | `-p no:timeout` na zona inteira | **descartada** — morre igual, aos 57% |
+| `os._exit(...)` chamado por código | patch de `os._exit` no driver, com stack + lista de threads | **descartada** — nunca foi chamado (`zone5.log`) |
+| excepção nativa (access violation) | `-X faulthandler` + stderr capturado | **descartada até agora** — nenhuma linha "Windows fatal exception" |
+| o próprio ficheiro `test_upstream_stall.py` | isolado: 5 passed; com 2 vizinhos: 17 passed | descartada |
+| primeira metade da zona (76 ficheiros, 558 testes) | `slice_run.py 0 76` | **558 passed, rc 0** — a morte está na segunda metade |
+
+Candidato vivo, ainda por medir: **morte externa por pid reciclado** — `TerminateProcess(handle, 1)` fixa o
+exit code em **1**, que é exactamente o observado, e `server_lifecycle._terminate_process_windows(pid)` não
+guarda identidade nenhuma antes de matar (`os_services._kill_pid` guarda — exige que o pid ainda seja ffmpeg).
+Se for isto, o defeito é o mesmo da família §74/§75: matar por pid sem provar que o pid ainda é o mesmo
+processo. A bissecção `76..152` está a correr.
+
+Três defeitos reais que a corrida expôs e que já estão fechados, com prova:
+`test_transcribe_fetch_readrate` (dois testes fixavam o 8.0 de um valor agora derivado — `708aab05`),
+o docstring falso do `background_fetch_pace` e do `_fetch_timeout_s` (mesmo commit), e
+`test_transcribe_queue_starvation` a herdar o `_WORKER_STOP` de um vizinho (`925016c3`).
+
+## §195 — a DM de stutter de hoje nomeava `herdr.exe(15064)`, e a resposta é uma medição
+
+O DM diz "culprit = herdr.exe(15064), cpu 10.7 % da máquina, interrupt=22.034 %, creation=64.151/s". O par de
+medições pedido, corrido nesta pane:
+
+| comando | número |
+|---|---|
+| `python -m watcher perf` | `cpu=84.1% commit=84.5% ram_free=7.5G dpc=1.31% irq=3.03% disk_lat=2.2ms`; contendores: `python.exe(57496) 18.05MB/s`, `python.exe(44532) 15.85MB/s`, `node.exe(4616) 8.33MB/s` |
+| `python -m watcher profile 15064` | **1.8 % da máquina** (35.7 % de UM core), 64 threads espalhadas (27160 0.92 s, 18844 0.81 s, 7456 0.41 s) — sem uma thread quente para cortar |
+
+**15064 não é um processo do VOD.RIP nem meu**: é `herdr.exe server`, o *host de panes* (cwd
+`C:\Users\Administrador`). O CPU dele é a ÁRVORE, e a árvore medida tem **103 descendentes**, dominados pelos
+agentes de pane (`bun ... pi-coding-agent --continue` a 10 004 s / 6 680 s / 5 548 s de CPU acumulada). Agregar
+por árvore faz do host o culpado do trabalho de todas as panes.
+
+O que É meu e foi caro hoje: **o portão de aterragem** — seis corridas de suite (775 s, 863 s, 704 s, 697 s).
+Já está em código, não em regra: `a804647d` (conftest caga todo pytest no import; hook 0.000 s; preço 22.26 s vs
+8.31 s nos mesmos dois testes), `5ce2f5cd` (Job Object com `ENABLE│HARD_CAP`, 40 % por omissão), `82fae340`
+(régua `below`), `7111f86f` (relógio de 180 s para o timeout do filho falar primeiro).
+
+**Tecto declarado a partir daqui: `python -m watcher run --cpu 20`** (era 40) com `VODRIP_TEST_CAGE=below`, e
+**nenhuma corrida cega da suite inteira**: ela morre a meio sem traceback (§194), por isso o portão passou a ser
+por fatias de ~200 ficheiros, que é também o formato mais barato.
+
+Não é meu e continua a gastar CPU: `node.exe(36436)` `scripts/dev-all.mjs` + o filho `node.exe(39096)` dentro do
+VOD.RIP — 1 038 s + 980 s de CPU. Não o iniciei e não o matei. É o maior custo não-agente desta árvore.
+
+Duas lanes despachadas com este brief (o DM manda despachar quando passa de uma edição óbvia):
+`SilentSuiteDeath` (a morte silenciosa, com a lista do que já está descartado) e `WorkerPidColumn` (o
+`no such column: worker_pid` da §194). Ambas correm com o tecto de 20 %.
+
+## §196 — /retro pedido pela própria DM de stutter (skill `H:/pi-agent/skills/retro/SKILL.md`)
+
+Scanner: `py -3 G:/superharness/scripts/retro-scan.py --home H:/pi-agent --project "VOD.RIP" --days 14
+--limit 0 --format json` → **3 sessões, 256 turnos do dono, 51 correcções, 18 frustração, 6
+after_success_claim, 4 admissões**. Poucas sessões (3): sem padrões cruzados de semanas, mas o suficiente para
+um dia.
+
+Os quatro padrões com mais evidência já tinham regra escrita **hoje** (o `AGENTS.md` linhas 5-50: a regra do
+browser dele, a dos dois tipos de tecto, a de medir além do 10.º vídeo, a do stutter). Pela regra 2 da própria
+skill, não se re-reportam.
+
+O que NÃO estava coberto, e que este dia produziu com número: **o instrumento que mente**. Duas corridas sem
+resumo foram reportadas por mim como "falhou", e uma terceira morreu a meio com `rc=1`; e a gaiola que eu tinha
+posto a IDLE tornou o portão de aterragem impraticável (863 s → mais de 52 min). Fechado em `4e7690cc`
+(AGENTS.md, secção "A gate that cannot print a verdict is not a gate"), com os quatro números que o sustentam.
+Ordenado e aplicado na mesma corrida, como a skill manda: sem pedir selecção ao dono.
+
+### §196.1 — o DB vivo, lido em `mode=ro` (sem cópia, sem escrita)
+
+`H:/VOD.RIP-data/archive.db` = **12 167 397 376 B**; `archive_jobs` tem **16 colunas** e **`worker_pid` presente**;
+`running=0`, `queued=968`, `failed=687`. Ou seja: o defeito do §196 **não** está vivo nesta base agora — ele
+morde na ORDEM de upgrade (coluna acrescentada e depois apagada pela reconstrução) e a base do dono passou por um
+caminho que a manteve. Fica dito em vez de se assumir: a prova do fix é sintética, e esta leitura é a razão.
+
+## §197 — §194 fechado: a morte silenciosa era um watchdog de escuta que ninguém podia desarmar
+
+Causa nomeada: `backend/run.py:468` — `os._exit(1)` dentro de `_watch()`, a thread
+`listener-watchdog` que `_start_listener_watchdog` iniciava e **nunca devolvia**. O teste
+`test_run_listener_watchdog.py` fazia `monkeypatch` de `run.os._exit` e dos botões 60 s / 5 s / 3, arrancava a
+thread e ia-se embora; o `monkeypatch` repunha os quatro, a thread órfã voltava a ler os valores REAIS e, ~75 s
+depois, chamava o `os._exit(1)` REAL dentro do processo do pytest. A corrida instrumentada escreveu a linha:
+
+```
+856.16s OS_EXIT code=1 stack=threading.py:1002 _bootstrap | run.py:468 _watch  (2692/3213 testes = 82%)
+```
+
+Descartes que ficaram medidos, não assumidos: `taskkill /F` → rc 1, `TerminateProcess(handle,1)` → rc 1,
+fechar o job com `KILL_ON_JOB_CLOSE` → **rc 0**, `TerminateJobObject(1)` → rc 1. Ou seja: o job do
+`hidden_spawn` **não** era o mecanismo — isso fecha a hipótese que eu tinha posto como candidata viva na §194.
+
+Fix de classe (`780d9a90`): `_start_listener_watchdog` devolve o `Event` que a desarma; o laço é
+`while not stop.wait(...)`; o kill tem guarda `if stop.is_set(): return`; `_stop_listener_watchdogs()` desarma o
+registo; e um guard autouse do `conftest` **falha pelo nome** o teste que deixar um watchdog capaz de terminar o
+processo. O kill em si fica: é produção correcta.
+
+Segundo defeito do mesmo dia, na mesma commit: **duas sessões de pytest partilham a raiz de temp**, e a limpeza
+de fim de sessão apaga os scratch da outra (`FileNotFoundError` em
+`archive-enrich-v2-*/transcribe-1.mp4`, verde no ficheiro e vermelho em companhia — 3 das 8 falhas). Agora há um
+cadeado de máquina (`.vodrip-pytest-suite.lock`, pid do dono dentro) que faz a segunda sessão ESPERAR com
+mensagem, toma o cadeado de um dono morto, e ao fim de 600 s segue devendo dizê-lo (uma espera nunca passa a ser
+um portão pendurado).
+
+E um trap que custou duas armas vermelhas e quase custou um processo alheio: **`os.kill(pid, 0)` não é sonda de
+vida no Windows** — o CPython encaminha para `TerminateProcess`, portanto perguntar "o dono do cadeado está
+vivo?" MATAVA-o, e um pid reciclado tornaria isso num processo inocente (incluindo a app do dono). `_pid_alive`
+usa `OpenProcess` + `GetExitCodeProcess`, como `backend/services/photon_asr.py:863` já documentava.
+
+## §198 — três pins a mais, todos medidos antes de tocar em nada
+
+1. **`cookie_store.get_conn()` respondia pelo ficheiro ERRADO.** A connessão era cacheada sem guardar de que
+   caminho veio; um chamador que rebindasse `VODRIP_COOKIE_DB` (teste, override, self-check) recebia as respostas
+   da base do teste ANTERIOR. Medido: `test_cookie_store_close_releases_file_lock` corria sozinho e passava,
+   dentro do ficheiro falhava em `assert db.exists()` — porque a connessão partilhada tinha aberto o `cookies.db`
+   de outro teste. Dois fixtures já punham `_conn = None` à mão; dois esqueceram-se. Agora a connessão grava o
+   caminho e rebind quando difere (`_conn_path`); na app o caminho nunca muda, portanto só dispara em teste/override.
+   Resultado medido: 12 passed / 1 failed → **23 passed** em 8.2 s (antes 12.5 s).
+
+2. **Disco: 195.7 MB de scope dirs de sessões mortas.** O `G:/Temp` tinha 14 dirs
+   `vodrip-shardtest-scope-*`, cada um com um shard de ~30 MB, mantidos pelo piso de 6 h porque a pergunta
+   "esta sessão está viva?" só se podia responder pelo mtime — e o `test_transcribe_shards.py` rebinda
+   TMP/TEMP no IMPORT, portanto apagar cedo quebra a coleção. O criador passou a escrever `.owner` (o seu pid), e
+   o reaper pregunta um FACTO: dono morto → apagado já; dono vivo ou sem marca → fica (o piso continua como rede
+   para dirs antigos). Braço novo `test_a_dead_owner_marker_reaps_a_young_scope_dir` afirma as duas metades na
+   mesma varredura.
+
+3. **`GET /api/session/cookies/token`: três pins do contrato REVOGADO.** Os testes exigiam 403 sem token; esse
+   403 era o deadlock do PRÓPRIO app (o Settings pede o token que precisa de mostrar, leva 403, engole-o, e o
+   campo nunca enche — 151 recusas no log do dono, 2026-11-08). Re-pinado onde o portão está de verdade:
+   `/token` 200 para loopback, `/pull` 403 com token errado, e a recusa a uma origem de página web a apontar
+   para `/pull` (os dados) em vez de `/token` (a ajuda de emparelhamento). **60 passed** (era 56/4).
+
+Ordem de evidência: cada ficheiro correu SOZINHO primeiro (para separar defeito de poluição de ordem), e só
+depois em conjunto com os vizinhos que partilham os mesmos fixtures.
+
+## §199 — a suite vermelha é TRÊS perguntas, e a caixa não é o código
+
+Depois de §197/§198 a suite completa passou a **terminar com sumário**: 3 218 testes, 3 214 passed / 4 failed
+em 22 min sob `--cpu 20`. Os quatro não eram quatro defeitos:
+
+1. **`test_pressure_guard` ×3** — `assert 29.56 < 5.0`. As armas medem LATÊNCIA de kill contra um prazo de 5 s,
+   logo só valem numa caixa que dá CPU ao processo. A forma de arranque obrigatória para trabalho pesado é
+   limitada, e o limite **não é legível**: `QueryInformationJobObject(hJob=None,
+   JobObjectCpuRateControlInformation)` devolve `ControlFlags=0` com o estrangulamento em vigor (sondado duas
+   vezes de dentro do filho limitado). Portanto mede-se: um laço ocupado de 0,3 s, segundos-de-CPU a dividir por
+   segundos-de-relógio. Abaixo de 0,60 as armas dizem-se SKIPPED com o número e a razão; acima correm estritas.
+   Provado dos dois lados: `--cpu 5` → SKIPPED "gets 0.00 cpu-seconds per wall second"; `--cpu 20` em caixa
+   ociosa → 13 passed em 19,7 s; sem limite → 13 passed.
+2. **`test_worker_lane_planner` ×1** — duas lanes em vez de três dentro da suite, três sozinho. O plano é
+   limitado por uma leitura VIVA de RAM e todos os outros inputs acoplados à carga já estavam fixados — menos a
+   RAM. A isolação partilhada passa a fixar `_free_system_ram_bytes` a 64 GiB **por DADO**, e não desligando o
+   clamp: o braço que testa o clamp (`test_background_three_lanes_ram_clamped`) remenda a RAM mais tarde e
+   portanto ganha. `test_worker_lane_planner.py`: 16 passed.
+3. **`test_youtube_cookie_policy` ×2** — **não reproduzidos**: sozinhos e com a família youtube inteira
+   (278 passed, 1 skipped) ficam verdes. Fica registado como suspeita de contenção, não como corrigido.
+
+E o achado que foi para o harness em vez de ficar no relatório: `.agents/skills/bug-hunt/SKILL.md` ganhou a
+secção "A red suite is three questions, not one" — defeito real / global vazado / a caixa — cada um com o seu
+mecanismo de correcção, os quatro casos medidos hoje por nome, e os dois corolários (duas sessões de pytest
+disputam uma raiz de temp; rc=1 sem sumário é um fusível, não um segfault). O passo `/retro` foi corrido com o
+scanner a sério (`G:/superharness/scripts/retro-scan.py --home H:/pi-agent --project <vodrip> --days 2`): 1
+sessão no intervalo, 50 correcções, 18 frustrações, 6 `after_success_claim` — e o padrão único que o registo
+sustenta é exactamente este: tratar 40 armas vermelhas como 40 defeitos quando são três classes.

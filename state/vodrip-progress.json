@@ -2,9 +2,9 @@
  "lane": "vodrip",
  "harness": "pi",
  "authoritative_record": "runs/TC-20261108-warm-instant.md",
- "section": 193,
+ "section": 199,
  "commit": "ad71059f (+ today's work UNCOMMITTED: backend + src)",
- "verdict": "§191-193. CUSTO do agente na caixa do dono, fechado em codigo (queixa dele 2026-11-08: \"por que tu fica causando queda de performance... e voce por padrao nao faz um codigo decente que impede do babysitting\"): 62 DMs do watcher nomeiam vodrip/sotto. (1) `backend/conftest.py` caga todo pytest no import (threads=2, IDLE com o dono ao teclado / BELOW_NORMAL idle, EcoQoS) — hook 0.000 s, preco medido 22.26 s caged vs 8.31 s uncaged nos mesmos 2 testes; regua `VODRIP_TEST_CAGE=below|idle|off` (82fae340) porque o IDLE tornava a suite completa impraticavel (>52 min contra 863 s; corrida cancelada, nao reportada). (2) `backend/pytest.ini` timeout=120. (3) `hidden_spawn.py` poe `JobObjectCpuRateControlInformation` (ENABLE|HARD_CAP, VODRIP_BG_CPU_PERCENT=40 % por omissao) no job de TODOS os filhos: medido 8 filhos a 19 % de um core com tecto de 1 % vs 169 % sem tecto. (4) Lanes landadas: a804647d, 5ce2f5cd, 3a16131a, e728f489, 82fae340; frontend inteiro 94 ficheiros/1 381 testes verdes, `warm or kick` 247 passed, portao de ofensores 3 passed, tecto do job 4 passed, tsc rc=0. || ANTERIOR: §190. (a) O gate que faltava na onda do Kick: `wave` era uma afirmacao sem prova — `PreviewBatchWarmRequest` passou a `extra=\"forbid\"` (chave trocada = 422 `extra_forbidden`, provado no TestClient sobre a rota real: `wav`->422, `wave`->200, ausente->200 wave=False), + 2 testes de servidor (o flag chega a `_kick_wave_admit`) + 1 de cliente (`postWarmBatch` poe `wave` no corpo, com controlo RED a se",
+ "verdict": "§197. A morte silenciosa da suite FECHADA: causa = `run.py:468` `os._exit(1)` numa thread `listener-watchdog` que `_start_listener_watchdog` nunca devolvia; o teste fazia monkeypatch de `os._exit` e dos botões, a thread órfã voltava aos valores reais e matava o pytest ~75 s depois (linha instrumentada: OS_EXIT code=1 run.py:468 _watch @ 856 s, 2692/3213 = 82 %). Descartes medidos: job KILL_ON_JOB_CLOSE -> rc 0. Fix 780d9a90: Event devolvido + kill com guarda + `_stop_listener_watchdogs()` + guard autouse que falha o teste que deixar um watchdog. Mesma commit: cadeado de suite (duas sessões apagavam o scratch uma da outra) e `_pid_alive` sem `os.kill(pid,0)` (no Windows isso TERMINA o processo). || ANTERIOR: §194-196. (a) PORTÃO por fatias, porque a suite inteira morre a meio sem traceback (rc=1): primeira metade 1950 testes -> 8 failed, 1942 passed a 20 % de tecto, e COMPLETOU; segunda metade -> 704 passed, 1 falha. Nenhuma corrida completa desde o §193. (b) DM d",
  "claimed_at": "2026-11-07T21:30Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
  "phase": "bend-landed",
@@ -282,5 +282,6 @@
   "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
   "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)"
  },
- "updated_at": "2026-11-08T11:42:27"
+ "updated_at": "2026-11-08T11:42:27",
+ "test_suite": "backend/tests: 3218 testes, ultimo run completo com sumario 3214 passed / 4 failed sob --cpu 20 (22 min); os 4 explicados em runs/TC-20261108-warm-instant.md §199 (3 = throttle medido, 1 = clamp de RAM vivo, 2 nao reproduzidos com a familia inteira). Suite agora serializada por cadeado (780d9a90)."
 }
