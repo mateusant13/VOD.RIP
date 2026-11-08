@@ -1,0 +1,66 @@
+"""Run the backend suite behind a declared CPU ceiling. The ceiling is a NUMBER here.
+
+Why this file exists (measured 2026-11-08, owner order on stutter DMs): six full
+suite runs in one day each put ~1.9 cores on the box and 14.5 MB/s on the I:
+volume (busy 407 %, 205 ms per operation), and the owner's own interactive work
+was behind it. The DM that arrived accused the pane HOST (`herdr.exe`), which
+`python -m watcher profile` measured at 21.9 % of ONE core = 1.1 % of the
+machine: the host was not the producer, the suite running under it was.
+
+So the launch line stops living in a chat message. Every gate run goes through
+`python -m watcher run --cpu <ceiling> --`, which puts the whole tree in a Windows
+Job Object whose cap the children inherit - measured: a pytest spawned by a
+capped job is inside the cap (JobObjectCpuRateControlInformation in force, and
+`run` returns the child's own exit code).
+
+Usage:
+    py -3 scripts/suite-gate.py                # whole backend, ceiling 12 %
+    py -3 scripts/suite-gate.py backend/tests/test_x.py ...   # a slice, same ceiling
+    py -3 scripts/suite-gate.py --cpu 20  ...  # an explicit ceiling, for a reason
+
+A slice is the DEFAULT answer for a re-check: re-running the whole suite to prove
+one edited file is exactly the cost this file exists to remove.
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+DEFAULT_CPU = 12
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(add_help=True)
+    ap.add_argument("--cpu", type=int, default=DEFAULT_CPU,
+                    help="percent of the machine, inherited by every child")
+    ap.add_argument("--watcher", default="I:/!watcher",
+                    help="the watcher checkout that carries `run --cpu`")
+    ap.add_argument("targets", nargs="*", help="pytest targets (default: backend/tests)")
+    args = ap.parse_args(argv)
+
+    inner = [sys.executable, "-m", "pytest", *(args.targets or ["backend/tests"]),
+             "-q", "--no-header", "-rf"]
+    watcher = Path(args.watcher)
+    if (watcher / "watcher" / "__main__.py").exists():
+        cmd = [sys.executable, "-m", "watcher", "run", "--cpu", str(args.cpu), "--", *inner]
+        where = str(watcher)
+    else:
+        # No cage available: say so loudly instead of running the suite uncapped
+        # and pretending the ceiling was honoured.
+        print("suite-gate: %s not found; refusing to run UNCAPPED" % watcher, file=sys.stderr)
+        return 4
+
+    print("suite-gate: ceiling %d%% of the machine, %d target(s): %s"
+          % (args.cpu, len(args.targets or ["backend/tests"]),
+             " ".join(args.targets or ["backend/tests"])))
+    env = dict(**__import__("os").environ)
+    env.setdefault("PYTHONPATH", str(watcher))
+    env["PYTHONUNBUFFERED"] = "1"
+    return subprocess.call(cmd, cwd=str(REPO), env=env)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
