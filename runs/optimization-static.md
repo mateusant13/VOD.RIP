@@ -663,3 +663,29 @@ warm traffic).
 below the fold keep the two mechanisms that already existed — YouTube rows warm on viewport intersection
 (`bindYoutubeChannelScrollWarm`) and Twitch VODs warm on the 350 ms hover that precedes a click — so the
 bound removes traffic, not coverage. `tsc --noEmit` clean, `vitest src/App*` 20 passed.
+
+### 17.1 What the flood and the "infinite" click actually were — three measurements
+
+| probe (live stack, build of 2026-11-07) | result |
+|---|---|
+| `POST /api/preview/session` for the same Twitch VOD, direct | **0.16 s**, `kind=hls`, no resolve error |
+| `url:card` arm — the owner's gesture, real Chromium | **475 ms to playing** (`net: live 437, vod 265, batch 116, session 83`) |
+| `live#1 / live#2 / startup` arms | 1 831 / 1 297 / 1 827 ms |
+| host during all of it | 78-98 % of 20 cores, 16-19 busy (another lane plus my own probes) |
+
+So the shipped decision core plays. What the owner was paying for was **contention plus a warm queue
+that outlived the click** (§17), and — critically — there was **no record** of his own click: every
+`PREVIEW_TIMING` line went to a terminal only.
+
+### 17.2 The record now exists
+
+`backend/services/preview_timing.py` appends every event (server **and** client surfaces) to
+`state/preview-timing.jsonl`, rotated at 2 MB, best-effort so it can never break a preview. Verified
+against the live server (uvicorn reload picked the change up): a posted client event landed as
+
+```json
+{"ts":"2026-11-08T02:12:07","platform":"twitch","surface":"server","event":"session_created","server_ms":163,"sid":"035e54bc","detail":"kind=hls dash_window=False"}
+```
+
+Next occurrence: `tail state/preview-timing.jsonl` names the stage (create / resolve / first-segment /
+client timeout) and its milliseconds instead of a spinner with no evidence.

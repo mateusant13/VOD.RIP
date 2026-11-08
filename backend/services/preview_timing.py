@@ -1,10 +1,44 @@
-"""Structured preview timing — logs to npm run dev / uvicorn console."""
+"""Structured preview timing — logs to npm run dev / uvicorn console.
+
+The console is not a record: a dev server started from a terminal loses every
+line the moment the window scrolls away, so the owner's "clicked preview, stuck
+forever" report had nothing to read (measured 2026-11-08: three independent
+probes showed the same build playing a live preview in 1.8 s and a VOD click in
+475 ms, and there was no way to see WHICH request his own click paid). Every
+event is therefore also appended, one JSON object per line, to
+``state/preview-timing.jsonl`` (rotated at 2 MB), so the next report is answered
+by a file instead of by a reproduction attempt.
+"""
 from __future__ import annotations
 
+import json
 import logging
+import os
+import pathlib
 import sys
 import threading
+import time
 from typing import Optional
+
+_TIMING_LEDGER = pathlib.Path(__file__).resolve().parent.parent.parent / "state" / "preview-timing.jsonl"
+_TIMING_LEDGER_MAX_BYTES = 2 * 1024 * 1024
+_TIMING_LEDGER_LOCK = threading.Lock()
+
+
+def _append_ledger(record: dict) -> None:
+    """Append one line; best effort, never raises into a request path."""
+    try:
+        with _TIMING_LEDGER_LOCK:
+            _TIMING_LEDGER.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if _TIMING_LEDGER.stat().st_size > _TIMING_LEDGER_MAX_BYTES:
+                    os.replace(_TIMING_LEDGER, _TIMING_LEDGER.with_suffix(".jsonl.1"))
+            except FileNotFoundError:
+                pass
+            with _TIMING_LEDGER.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 - a measurement must never break a preview
+        logger.debug("preview_timing: ledger append swallowed", exc_info=True)
 
 logger = logging.getLogger("VOD.RIP.preview_timing")
 
@@ -147,6 +181,17 @@ def log_preview_timing(
     if (event or "").strip().lower() == "vod_warm_miss":
         note_vod_warm_miss(detail)
     line = " ".join(parts)
+    _append_ledger({
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "platform": platform,
+        "surface": surface or "main",
+        "event": event,
+        "open_ms": None if open_ms is None else round(open_ms),
+        "seek_ms": None if seek_ms is None else round(seek_ms),
+        "server_ms": None if server_ms is None else round(server_ms),
+        "sid": sid,
+        "detail": detail,
+    })
     logger.info(line)
     # Mirror to inherited stdout ONLY when the logger will not emit. The mirror
     # existed because a uvicorn dev config swallowed child loggers, but with
