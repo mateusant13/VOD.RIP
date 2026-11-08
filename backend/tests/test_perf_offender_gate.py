@@ -61,3 +61,28 @@ def test_a_new_unregistered_offender_fails_the_gate(tmp_path):
     done = _run("--root", str(tmp_path))
     assert done.returncode != 0, "gate passed a spawn with no timeout: " + done.stdout
     assert "UNREGISTERED" in done.stdout
+
+
+def test_sse_queue_drops_oldest_and_stays_bounded():
+    """The download SSE queue must not grow with a stalled viewer.
+
+    Driven through the real producer helper, not a mock: fill the queue to its
+    ceiling, push one more, and the OLDEST row must be gone while the newest
+    is present and the size stayed at the ceiling.
+    """
+    import asyncio
+
+    from services import download_manager as dm
+
+    async def scenario():
+        q: asyncio.Queue = asyncio.Queue(maxsize=dm.SSE_QUEUE_MAX)
+        for i in range(dm.SSE_QUEUE_MAX):
+            dm._offer(q, {"type": "progress", "data": i})
+        assert q.qsize() == dm.SSE_QUEUE_MAX
+        dm._offer(q, {"type": "progress", "data": "newest"})
+        assert q.qsize() == dm.SSE_QUEUE_MAX, "a stalled viewer grew the queue"
+        rows = [q.get_nowait() for _ in range(q.qsize())]
+        assert rows[-1]["data"] == "newest"
+        assert rows[0]["data"] == 1, "the oldest row must be the one dropped"
+
+    asyncio.run(scenario())
