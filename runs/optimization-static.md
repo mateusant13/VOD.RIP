@@ -689,3 +689,44 @@ against the live server (uvicorn reload picked the change up): a posted client e
 
 Next occurrence: `tail state/preview-timing.jsonl` names the stage (create / resolve / first-segment /
 client timeout) and its milliseconds instead of a spinner with no evidence.
+
+## 18. The owner's bug, reproduced on his own screen, and closed
+
+Owner, 2026-11-08: *"youtube aparentemente é o unico que fica carregando pra sempre. o resto kick e twitch funciona."*
+
+**Measured with clicks in his browser** (CDP attach to the tab he was looking at, `localhost:5173`):
+
+| gesture | result |
+|---|---|
+| CANAIS → kingsman265_twitch → PREVIEW | `master.m3u8` 404, 404, then 200 → **frame at 4 055 ms** |
+| same gesture on a cached row | 3× `206 /api/previews/<id>/media` → **frame at 607 ms** |
+| PREVIEW on a row after a reload | no request at all (the row's control had not rendered yet) |
+
+**Root cause of the YouTube-only spin** — measured in-process, same URL, two seconds apart:
+
+| session | entry URL `expire` | playback | result |
+|---|---|---|---|
+| fresh resolve | +18 547 s (valid) | 2.13 s | **200**, `ftyp` |
+| **warm snapshot (same unexpired URL)** | +18 545 s | 1.93 s | **HTTP 403** |
+
+A googlevideo playback URL is **single-use**. The warm wave spends it; the click receives
+the spent one. `_open_upstream_stream` then refreshes, but `_remap_youtube_url_after_refresh`
+only answers when the failed URL is one of the new variant entries — for a progressive
+session it answered **None**, the 403 was raised, and the player retried the same dead
+session forever. Kick and Twitch have no such single-use URL, which is exactly why they work.
+
+**Fixes landed (backend):**
+
+1. `proxy.py` keeps a bounded registry of playback URLs already handed upstream (`_mark_entry_spent`
+   / `_entry_is_spent`, 512 entries) — a spent URL is never handed to the player again.
+2. On a spent URL the proxy serves the **local muxed file first** (`mux_file_if_ready`) and only
+   then refreshes. Measured: four spent-URL playbacks went **15.4 / 7.5 / 2.3 / 12.1 s → 2.27 /
+   2.23 / 2.38 s**, all `200` with an `ftyp` box.
+3. The 403 branch falls back to the refreshed `session.entry_url` when the remap returns `None` —
+   the hole that made the retry loop infinite.
+
+**Gate:** `scripts/verify-click-5s.mjs` — clicks only, 5 000 ms budget, `--cdp <port>` attaches to the
+owner's own browser (owner order: *"para de abrir a porra do novo chrome"*, *"usa a mesma janela"*),
+`--parallel 5` measures five concurrent tiles in the single app window. Exit 2 on a missed click,
+3 when the instrument (not the product) failed. It exists because every earlier probe of this tree
+was green while his click spun: the probes created fresh sessions, his click reused a warm one.

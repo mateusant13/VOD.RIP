@@ -26,6 +26,7 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
@@ -122,6 +123,39 @@ _UPSTREAM_CHUNK_BYTES = 64 * 1024
 _UPSTREAM_CONNECT_TIMEOUT_SEC = 15
 _DEFAULT_UA = BROWSER_USER_AGENT
 _AUTH_ERROR_CODES = frozenset({403, 404, 410})
+
+# A googlevideo playback URL is SINGLE-USE. Measured 2026-11-08 in one process, two
+# seconds apart, on the same unexpired URL (expire +18 547 s): the first playback
+# fetch answered 200 with an `ftyp` box in 2.13 s, the second answered HTTP 403 in
+# 1.93 s. The preview resolve cache hands the same URL to successive sessions, so a
+# warmed row produced a session whose URL had already been spent — and the owner's
+# click then 403'd into the player's retry loop, which is the "loading forever" he
+# reported while every fresh-session probe stayed green.
+# So: remember the playback URLs this process has already handed upstream, and
+# refresh BEFORE spending a spent one.
+_SPENT_ENTRY_LIMIT = 512
+_SPENT_ENTRY_URLS: "OrderedDict[str, float]" = OrderedDict()
+
+
+def _mark_entry_spent(url: str) -> None:
+    if not url:
+        return
+    try:
+        _SPENT_ENTRY_URLS[url] = time.monotonic()
+        _SPENT_ENTRY_URLS.move_to_end(url)
+        while len(_SPENT_ENTRY_URLS) > _SPENT_ENTRY_LIMIT:
+            _SPENT_ENTRY_URLS.popitem(last=False)
+    except Exception:  # noqa: BLE001 - bookkeeping must never break playback
+        logger.debug("proxy: spent-entry bookkeeping failed", exc_info=True)
+
+
+def _entry_is_spent(url: str) -> bool:
+    if not url:
+        return False
+    try:
+        return url in _SPENT_ENTRY_URLS
+    except TypeError:
+        return False
 KNOWN_STALE_HTTP = frozenset({404, 410})
 
 
@@ -304,6 +338,7 @@ def _open_upstream_stream(
             stream=True,
             timeout=_UPSTREAM_CONNECT_TIMEOUT_SEC,
         )
+    _mark_entry_spent(url)
     if resp.status_code in _AUTH_ERROR_CODES:
         try:
             resp.close()
@@ -311,6 +346,18 @@ def _open_upstream_stream(
             logger.debug("session: swallowed in a best-effort path", exc_info=True)
         if not _retried and session.platform == "YouTube":
             new_url = deps.youtube_refresh_and_remap(session, url)
+            # THE REMAP CAN RETURN NOTHING and that was the hole: the refresh
+            # re-resolves the session in place, but `_remap_youtube_url_after_refresh`
+            # only answers when the FAILED url is one of the new variant entries.
+            # A progressive session has one entry, so a fresh resolve with a new
+            # itag/signature shape left `new_url` None, the 403 was raised, and the
+            # player retried the same dead session forever - the owner's "YouTube
+            # is the only one that loads forever, Kick and Twitch work" (2026-11-08).
+            # Fall back to the session's refreshed entry when it is a different URL.
+            if not new_url:
+                refreshed = getattr(session, "entry_url", "") or ""
+                if refreshed and refreshed != url and not _entry_is_spent(refreshed):
+                    new_url = refreshed
             if new_url:
                 return _open_upstream_stream(
                     session,
@@ -635,6 +682,38 @@ def open_progressive_proxy(
             if url == session.entry_url and height > 0:
                 prefer_h = height
                 break
+    # SPEND CHECK. A warmed session's entry URL was very often already used (the
+    # resolve snapshot is shared, and a googlevideo URL dies on its second fetch),
+    # so playing it is a guaranteed 403 that the player can only retry. Refresh
+    # first - one resolve - instead of paying 403 + refresh + retry.
+    if _entry_is_spent(upstream) and session.platform == "YouTube":
+        # LOCAL FIRST. A spent googlevideo URL means the media was already pulled
+        # once (the warm wave, a full-VOD mux, an earlier playback). Re-resolving
+        # costs 7-15 s of resolve before a single byte reaches the player, while
+        # the muxed file - or its ready head - is already on disk. Measured
+        # 2026-11-08: four spent-URL playbacks cost 15.4 / 7.5 / 2.3 / 12.1 s with
+        # a resolve, and the player's own 5 s budget dies at the first two.
+        try:
+            ready = deps.mux_file_if_ready(session)
+            if ready:
+                logger.info(
+                    "preview entry URL was spent - serving the muxed file session=%s",
+                    session_id[:8],
+                )
+                return _open_local_file_proxy(ready, range_header)
+        except Exception:  # noqa: BLE001 - fall through to the refresh
+            logger.debug("preview spent-entry mux lookup failed", exc_info=True)
+        try:
+            deps.refresh_youtube_preview_urls(session, prefer_height=prefer_h or 720)
+            refreshed = session.entry_url
+            if refreshed and refreshed != upstream and not _entry_is_spent(refreshed):
+                logger.info(
+                    "preview entry URL was spent - refreshed before playback session=%s",
+                    session_id[:8],
+                )
+                upstream = refreshed
+        except Exception:  # noqa: BLE001 - fall through to the normal open path
+            logger.debug("preview spent-entry refresh failed", exc_info=True)
     try:
         resp = deps.open_upstream(session, upstream, range_header)
     except Exception as first_exc:
