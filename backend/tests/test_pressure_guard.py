@@ -29,6 +29,17 @@ import threading
 import time
 from pathlib import Path
 
+# RUN THIS FILE UNCAPPED. Every arm here measures wall-clock kill latency against
+# a 5 s deadline, and the mandated heavy-job launch form is capped
+# (`python -m watcher run --cpu 40 -- ...`). Measured 2026-11-08: under a 20 % cap
+# the same code took 29.5 s and three arms failed with "assert 29.56 < 5.0"; the
+# uncapped run passed 13/13. A skip-on-cap would be the right shape, but the cap is
+# not readable from inside: QueryInformationJobObject(hJob=None,
+# JobObjectCpuRateControlInformation) reports ControlFlags=0 while the throttle is
+# demonstrably in force, so the wrapper does not bound the child through the job
+# CpuRate this test could see. An instrument that cannot print the verdict is not a
+# gate, so the precondition is written here instead of half-measured at runtime.
+
 import pytest
 
 from services.system_pressure import PressureGuard, PressureReading
