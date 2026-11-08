@@ -1650,3 +1650,23 @@ inventário está pinado em 14 e o gate detecta estado de prova adulterado. O es
 liga as leis à função de produção e corre verde (12/12). O orçamento de 3000 ms continua a ser do falsificador
 (`scripts/verify-live-preview-3s.mjs`); as leis cobrem só o núcleo de decisão — é a divisão que o
 `BEND_PROOFS_REFERENCE.md` exige.
+
+## §203 — os DOIS projectos estão Bend-verdes (corrido daqui, não lido de um relatório)
+
+A metade de `H:\sotto` também fechou desde o último instantâneo (quando `LAWS.bend` nem fazia parse por causa de
+`Rows.live`). Verificado nesta sessão, com os comandos e a saída:
+
+```
+vodrip  bend bend_core/LAWS.bend             -> 14 TODOs   (14 leis como claims abertos)
+vodrip  bend bend_core/PROOF.bend --verdict  -> ALL PROOFS CHECK
+vodrip  bash tools/bend_verify.sh            -> == gate green ==  (inventário pinado em 14, 2 tamper probes)
+vodrip  vitest src/previewRetryLaw.test.ts   -> 12 passed
+sotto   bend bend_core/LAWS.bend             -> 28 TODOs   (agora PARSEIA)
+sotto   bend bend_core/PROOF.bend --verdict  -> ALL PROOFS CHECK
+sotto   bash tools/bend_verify.sh            -> == gate green ==  (inventário pinado em 28, 2 tamper probes)
+```
+
+O `Location:` de cada controlo negativo nomeia a SUA lei nos dois projectos, o inventário está pinado em 14 e 28
+respectivamente, e os dois gates detectam estado de prova adulterado. O orçamento de 3000 ms e os dois oráculos
+de sincronização do sotto continuam a ser dos falsificadores — as leis cobrem o núcleo de decisão puro, que é a
+divisão exigida pelo `BEND_PROOFS_REFERENCE.md`.
