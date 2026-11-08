@@ -741,6 +741,7 @@ def _init_schema() -> None:
         _ensure_jobs_heartbeat_column(_conn)
         _ensure_jobs_retry_columns(_conn)
         _ensure_jobs_work_heartbeat_column(_conn)
+        _ensure_jobs_worker_pid_column(_conn)
         _ensure_jobs_status_paused(_conn)
         _ensure_rate_limit_events(_conn)
         _ensure_youtube_channel_outcomes_table(_conn)
@@ -1522,7 +1523,8 @@ def _ensure_jobs_status_paused(conn: sqlite3.Connection) -> None:
     _ensure_jobs_kind_events / _ensure_jobs_priority / _ensure_jobs_kind_chat
     before it. Runs LAST, after every additive column migration, so the
     rebuild DDL is the final shape (priority + heartbeat + the retry-queue
-    columns included) and the copy is driven by PRAGMA table_info: a legacy
+    columns + worker_pid included) and the copy is driven by PRAGMA
+    table_info: a legacy
     DB that predates ANY of those columns copies only the ones it has, and
     the missing ones fall back to their column DEFAULT. That keeps a real
     user DB (485 MB, rows mid-queue) readable across the upgrade instead of
@@ -1562,15 +1564,21 @@ def _ensure_jobs_status_paused(conn: sqlite3.Connection) -> None:
              attempts     INTEGER NOT NULL DEFAULT 0,
              max_attempts INTEGER NOT NULL DEFAULT 3,
              next_retry_at TEXT,
-             work_heartbeat TEXT
+             work_heartbeat TEXT,
+             worker_pid   INTEGER
            )"""
     )
     # Copy only the columns this DB actually has; anything absent takes the
     # new table's DEFAULT (attempts 0 / max_attempts 3 / next_retry_at NULL).
+    # worker_pid is added by _ensure_jobs_worker_pid_column just BEFORE this
+    # migration in the init chain, so on a DB that upgrades across both
+    # changes it already exists here: dropping it (this rebuild used to omit
+    # it) left every claim raising 'no such column: worker_pid'.
     target = [
         "id", "kind", "platform", "video_id", "status", "progress", "error",
         "priority", "created_at", "updated_at", "heartbeat",
         "attempts", "max_attempts", "next_retry_at", "work_heartbeat",
+        "worker_pid",
     ]
     cols = [c for c in target if c in existing]
     conn.execute(
@@ -1644,6 +1652,27 @@ def _ensure_jobs_work_heartbeat_column(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(archive_jobs)")}
     if "work_heartbeat" not in cols:
         conn.execute("ALTER TABLE archive_jobs ADD COLUMN work_heartbeat TEXT")
+
+
+def _ensure_jobs_worker_pid_column(conn: sqlite3.Connection) -> None:
+    """Idempotent migration: add archive_jobs.worker_pid (the claiming process).
+
+    A timestamp cannot say WHO owns a 'running' row, and every timestamp-based
+    verdict was wrong on this box: `heartbeat` is refreshed for free by watchdogs
+    (so a wedged row looked alive), and `error` survives a re-claim (so a live
+    row looked wedged). The claiming process's pid is the one fact that decides
+    the question without a clock: if that pid is gone, nothing is working on the
+    row, whatever the timestamps say. Measured 2026-11-08: the dev stack reloads
+    every ~20-40 s, so a killed executor is the NORMAL case, and with
+    transcribe_concurrency=1 one orphaned row shut 943 queued jobs out.
+
+    NULL for rows claimed before this column existed; those fall back to the
+    coarse window (see requeue_dead_owner_jobs). Additive only; the PRAGMA guard
+    makes repeated calls no-ops.
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(archive_jobs)")}
+    if "worker_pid" not in cols:
+        conn.execute("ALTER TABLE archive_jobs ADD COLUMN worker_pid INTEGER")
 
 
 # Columns of rate_limit_events declared in SCHEMA, in order. A later lane
@@ -3963,6 +3992,102 @@ def reap_orphaned_running_jobs(lease_sec: int = ORPHANED_JOB_LEASE_SEC) -> int:
         (now, now, cutoff),
     )
     return int(cur.rowcount or 0)
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when `pid` is a live process. Unmeasurable answers True.
+
+    Conservative on purpose: "alive" means a row is never stolen from an
+    executor we cannot rule out, and the coarse window below still heals it.
+    """
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
+        if not handle:
+            # Access denied (a live process we may not query) or gone; the
+            # WIN32 error separates them.
+            return ctypes.get_last_error() == 5
+        try:
+            code = ctypes.c_uint32(0)
+            if not kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+                return True
+            return code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+# A 'running' row claimed BEFORE worker_pid existed cannot be judged by its
+# owner, so it is judged by evidence instead: an error string left on a running
+# row means the last thing written to it was not a claim (claims clear it), and
+# no live phase is silent for this long (the audio-fetch watchdog refreshes the
+# row every 5 min — archive_transcribe._FETCH_HEARTBEAT_INTERVAL_S).
+LEGACY_ORPHAN_SILENCE_S = 600
+
+
+def requeue_dead_owner_jobs() -> int:
+    """Release 'running' rows whose owning PROCESS is gone, before the cap counts them.
+
+    The defect this closes (measured 2026-11-08, archive.db 12.16 GB):
+    `transcribe-twitch-2922637503` sat 'running' with an error and a heartbeat
+    8+ min old while `transcribe_concurrency=1` shut out 943 queued rows, and
+    the consumer itself was alive and stamping the tag heartbeat. Neither
+    existing guard could see it — the 45 min reclaim only fires on a NEW claim
+    (the cap is what prevents the claim), and the 2 h boot reaper only runs at
+    boot. The claiming pid is the fact that settles it.
+
+    Requeued, never failed: the job did not fail, its executor died. No attempt
+    is charged here (the reclaim budget is charged when the row is relaunched
+    by the ordinary claim path). Returns rows released.
+    """
+    try:
+        rows = query(
+            "SELECT id, worker_pid, COALESCE(heartbeat, updated_at) AS seen, error "
+            "FROM archive_jobs WHERE status = 'running'"
+        )
+    except Exception:
+        return 0
+    from datetime import datetime, timedelta, timezone
+
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(seconds=LEGACY_ORPHAN_SILENCE_S)
+    ).isoformat(timespec="seconds")
+    released = 0
+    for row in rows:
+        dead = False
+        if row["worker_pid"]:
+            dead = not _pid_alive(int(row["worker_pid"]))
+        else:
+            # Legacy claim (no pid recorded): only the noisy evidence above.
+            dead = bool(row["error"]) and str(row["seen"] or "") < cutoff
+        if not dead:
+            continue
+        now = _now_iso()
+        cur = execute(
+            "UPDATE archive_jobs SET status='queued', updated_at=?, heartbeat=?, "
+            "work_heartbeat=NULL, worker_pid=NULL, next_retry_at=NULL, progress=0, "
+            "error='requeued: owning process is gone (pid not alive)' "
+            "WHERE id=? AND status='running'",
+            (now, now, row["id"]),
+        )
+        released += int(cur.rowcount or 0)
+    return released
 
 
 def set_job_priority(job_id: str, priority: int) -> bool:

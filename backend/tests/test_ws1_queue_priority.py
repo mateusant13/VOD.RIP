@@ -122,6 +122,20 @@ def test_fresh_db_has_priority_column_and_index():
     )
 
 
+def _reboot_schema() -> None:
+    """Run the REAL boot migration chain over the current scratch DB.
+
+    A legacy DB converges through archive_db's own init path rather than a
+    hand-picked subset of the ``_ensure_*`` migrations: a subset drifts
+    silently (this file's rebuilds forgot ``_ensure_jobs_worker_pid_column``
+    while ``_claim_next_job`` writes ``worker_pid``), so the property is
+    "boot leaves the table in the shape production SQL needs", not "these N
+    calls ran".
+    """
+    archive_db._schema_ready = False
+    archive_db._ensure_schema_ready()
+
+
 def test_legacy_db_migration_adds_priority():
     """A pre-priority archive_jobs (current kind CHECK, no priority column)
     converges to the new shape with legacy rows defaulting to 0."""
@@ -147,17 +161,15 @@ def test_legacy_db_migration_adds_priority():
             "VALUES ('legacy-1', 'transcribe', 'youtube', 'legacy-vid', 'queued', 0, "
             "'2026-08-01T00:00:00+00:00', '2026-08-01T00:00:00+00:00')"
         )
-    archive_db._ensure_jobs_priority(conn)
-    archive_db._ensure_jobs_retry_columns(conn)
-    archive_db._ensure_jobs_work_heartbeat_column(conn)
-    conn.commit()
+    _reboot_schema()
 
     rows = archive_db.query("PRAGMA table_info(archive_jobs)")
     cols = {r["name"]: r for r in rows}
     assert "priority" in cols, "migration must add archive_jobs.priority"
-    for retry_col in ("attempts", "max_attempts", "next_retry_at", "work_heartbeat"):
-        assert retry_col in cols, (
-            f"the rebuilds must not drop {retry_col} — _claim_next_job's WHERE "
+    for required in ("attempts", "max_attempts", "next_retry_at", "work_heartbeat",
+                     "heartbeat", "worker_pid"):
+        assert required in cols, (
+            f"the rebuilds must not drop {required} — _claim_next_job's WHERE "
             "and update_job's SET both reference it"
         )
     assert cols["priority"]["notnull"] == 1 and cols["priority"]["dflt_value"] == "0"
@@ -174,18 +186,19 @@ def test_legacy_db_migration_adds_priority():
     archive_db.enqueue_job("legacy-2", "transcribe", "youtube", "legacy-vid2")
     assert _priority_of("legacy-2") == 0
 
-    # idempotent: a second run is a no-op
-    archive_db._ensure_jobs_priority(conn)
-    conn.commit()
+    # idempotent: a second boot is a no-op
+    _reboot_schema()
     assert "priority" in {
         r["name"] for r in archive_db.query("PRAGMA table_info(archive_jobs)")
     }
+    assert _priority_of("legacy-2") == 0
 
 
 def test_ancient_legacy_db_survives_both_rebuilds():
     """A pre-events, pre-priority table (kind CHECK without 'events') goes
-    through _ensure_jobs_kind_events THEN _ensure_jobs_priority — the exact
-    init-chain order on the oldest DBs — and converges in two rebuilds."""
+    through the whole boot chain — _ensure_jobs_kind_events THEN
+    _ensure_jobs_priority, ... THEN _ensure_jobs_status_paused last — and
+    converges."""
     conn = archive_db.get_conn()
     with conn:
         conn.execute("DROP TABLE archive_jobs")
@@ -208,11 +221,7 @@ def test_ancient_legacy_db_survives_both_rebuilds():
             "VALUES ('ancient-1', 'transcribe', 'youtube', 'ancient-vid', 'queued', 0, "
             "'2026-08-01T00:00:00+00:00', '2026-08-01T00:00:00+00:00')"
         )
-    archive_db._ensure_jobs_kind_events(conn)
-    archive_db._ensure_jobs_priority(conn)
-    archive_db._ensure_jobs_retry_columns(conn)
-    archive_db._ensure_jobs_work_heartbeat_column(conn)
-    conn.commit()
+    _reboot_schema()
 
     rows = archive_db.query("PRAGMA table_info(archive_jobs)")
     cols = {r["name"]: r for r in rows}
@@ -222,6 +231,70 @@ def test_ancient_legacy_db_survives_both_rebuilds():
     # the widened kind CHECK survived too: 'events' rows are accepted
     archive_db.enqueue_job("ancient-events", "events", "youtube", "ancient-vid")
     assert _priority_of("ancient-events") == 0
+
+
+def test_paused_rebuild_carries_worker_pid():
+    """A DB that predates BOTH ``paused`` and ``worker_pid`` is rebuilt LAST by
+    _ensure_jobs_status_paused; the claim path writes worker_pid, so that
+    rebuild must carry it forward.
+
+    This is the regression that killed the queue: the rebuild's DDL/copy list
+    dropped the column that _ensure_jobs_worker_pid_column had just added, so
+    every _claim_next_job call raised 'no such column: worker_pid' on any DB
+    upgraded across both changes.
+    """
+    conn = archive_db.get_conn()
+    with conn:
+        conn.execute("DROP TABLE archive_jobs")
+        conn.execute(
+            """CREATE TABLE archive_jobs (
+                 id             TEXT PRIMARY KEY,
+                 kind           TEXT NOT NULL CHECK (kind IN ('ingest','chat','transcribe','events')),
+                 platform       TEXT NOT NULL,
+                 video_id       TEXT NOT NULL,
+                 status         TEXT NOT NULL DEFAULT 'queued'
+                                CHECK (status IN ('queued','running','done','failed')),
+                 progress       REAL NOT NULL DEFAULT 0,
+                 error          TEXT,
+                 priority       INTEGER NOT NULL DEFAULT 0,
+                 created_at     TEXT NOT NULL,
+                 updated_at     TEXT NOT NULL,
+                 heartbeat      TEXT,
+                 attempts       INTEGER NOT NULL DEFAULT 0,
+                 max_attempts   INTEGER NOT NULL DEFAULT 3,
+                 next_retry_at  TEXT,
+                 work_heartbeat TEXT
+               )"""
+        )
+        conn.execute(
+            "INSERT INTO archive_jobs (id, kind, platform, video_id, status, progress, "
+            "priority, created_at, updated_at) "
+            "VALUES ('mid-1', 'transcribe', 'youtube', 'mid-vid', 'queued', 0, 0, "
+            "'2026-08-01T00:00:00+00:00', '2026-08-01T00:00:00+00:00')"
+        )
+    _reboot_schema()
+
+    cols = {r["name"] for r in archive_db.query("PRAGMA table_info(archive_jobs)")}
+    assert "paused" in archive_db.query(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='archive_jobs'"
+    )[0]["sql"], "the boot chain must widen the status CHECK"
+    assert "worker_pid" in cols, (
+        "_ensure_jobs_status_paused must copy worker_pid: _claim_next_job "
+        "writes it (archive_transcribe.py) and requeue_dead_owner_jobs reads "
+        "it, so a rebuild that drops it breaks every claim"
+    )
+    assert archive_db.query("SELECT * FROM archive_jobs WHERE id='mid-1'")[0][
+        "priority"] == 0
+
+    # the property that matters: after the migration the claim path runs
+    claimed = _claim_next_job()
+    assert claimed is not None and claimed["id"] == "mid-1", (
+        f"a migrated legacy DB must be claimable, got {claimed and claimed['id']}"
+    )
+    assert archive_db.query(
+        "SELECT worker_pid FROM archive_jobs WHERE id='mid-1'"
+    )[0]["worker_pid"] == os.getpid()
+    archive_db.execute("DELETE FROM archive_jobs")
 
 
 # --- 2. enqueue_job priority threading + dedupe ------------------------------
