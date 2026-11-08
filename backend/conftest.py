@@ -315,6 +315,27 @@ def _wipe_vodrip_scratch(min_age_s: float, root: Path | None = None) -> ScratchR
         if name.startswith(_WORKER_OWNED_PREFIXES):
             continue  # worker-owned, transient while a job runs
         if name.startswith(_LIVE_NAMESPACE_PREFIXES) and age_s < _STALE_MIN_AGE_S:
+            # A young scope dir is kept because its session MIGHT be live - but
+            # that was a guess on mtime alone, and a killed session left 14 dirs /
+            # 195.7 MB held to this floor (measured 2026-11-08 on G:/Temp). The
+            # creator writes `.owner` (its pid) so the question becomes a fact:
+            # a dead owner is reaped NOW, a live one is still kept.
+            marker = p / ".owner"
+            if marker.is_file():
+                try:
+                    owner = int(marker.read_text(encoding="ascii").strip() or "0")
+                except (OSError, ValueError):
+                    owner = 0
+                if owner and not _pid_alive(owner):
+                    try:
+                        _remove_scratch_node(p)
+                        removed.append("%s (dead owner %d)" % (name, owner))
+                    except OSError:
+                        if os.path.lexists(p):
+                            kept_young.append(name)  # still locked: next run
+                        else:
+                            removed.append("%s (dead owner %d)" % (name, owner))
+                    continue
             # A LIVE temp root another process is using right now — never reap
             # on a min_age_s=0 sweep. test_transcribe_shards.py:46-49 rebinds
             # tempfile.tempdir onto a vodrip-shardtest-scope-* dir at IMPORT,

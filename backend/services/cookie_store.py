@@ -241,6 +241,7 @@ def migrate_legacy_cookie_db(path: Path) -> bool:
 
 _lock = threading.RLock()
 _conn: Optional[sqlite3.Connection] = None
+_conn_path: Optional[Path] = None   # the file `_conn` actually opened
 _schema_ready = False
 # Every connection this module hands out. A TEST fixture rebinds the store by
 # assigning ``_conn = None`` (e.g. tests/test_cookie_bridge.py:26) to force the
@@ -256,10 +257,26 @@ _conns: list[sqlite3.Connection] = []
 def get_conn() -> sqlite3.Connection:
     """Shared WAL connection, schema initialized on first use (same pattern
     as archive_db — two module-level connections to one WAL file are safe)."""
-    global _conn, _schema_ready
+    global _conn, _schema_ready, _conn_path
     with _lock:
+        path = _db_path()
+        if _conn is not None and _conn_path != path:
+            # The cached connection answers for a DIFFERENT file than the one
+            # this call names. In the app the path never moves, so this only
+            # fires when something rebinds it (a test, VODRIP_COOKIE_DB, the
+            # self-check) - and answering from the old file is not a stale
+            # cache, it is the wrong database: measured 2026-11-08, an arm that
+            # set the env and called counts() asserted `db.exists()` and failed
+            # because the shared connection had opened the PREVIOUS test's file.
+            # Rebinding here is cheaper than every caller remembering
+            # `cookie_store._conn = None` (two fixtures already forgot).
+            try:
+                _conn.close()
+            except sqlite3.Error:
+                pass
+            _conn = None
+            _schema_ready = False
         if _conn is None:
-            path = _db_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             migrate_legacy_cookie_db(path)
             # check_same_thread=False: download workers + ASGI request threads
@@ -272,6 +289,7 @@ def get_conn() -> sqlite3.Connection:
             conn.execute("PRAGMA busy_timeout=10000")
             conn.execute("PRAGMA synchronous=NORMAL")
             _conn = conn
+            _conn_path = path
             _conns.append(conn)
         if not _schema_ready:
             # Schema init lives here (once): the connect branch above used to

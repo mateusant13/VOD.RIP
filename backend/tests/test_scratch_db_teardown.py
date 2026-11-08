@@ -370,3 +370,49 @@ def test_kept_young_warning_reports_the_floor_that_actually_applied(tmp_path):
 
     with pytest.warns(UserWarning, match="staleness floor"):
         _ct._wipe_vodrip_scratch(min_age_s=0.0, root=sandbox)
+
+
+def test_a_dead_owner_marker_reaps_a_young_scope_dir(tmp_path):
+    """The `.owner` marker turns "is this session alive?" from a guess into a fact.
+
+    Without it, a killed session's scope dir is held to the full 6 h staleness
+    floor: measured 2026-11-08 on G:/Temp, 14 dirs / 195.7 MB, each holding a
+    ~30 MB shard from a run that had already died. test_transcribe_shards.py now
+    writes its pid into the dir at creation, so a reaper can reclaim exactly the
+    dirs whose owner is gone and never touch a live one.
+    """
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+
+    dead_pid = _reaped_pid()
+    abandoned = sandbox / (_ct._LIVE_NAMESPACE_PREFIXES[0] + "abandoned")
+    abandoned.mkdir()
+    (abandoned / ".owner").write_text(str(dead_pid), encoding="ascii")
+    (abandoned / "shard.bin").write_bytes(b"0" * 1024)   # young: no utime
+
+    live = sandbox / (_ct._LIVE_NAMESPACE_PREFIXES[0] + "live")
+    live.mkdir()
+    (live / ".owner").write_text(str(os.getpid()), encoding="ascii")
+    (live / "shard.bin").write_bytes(b"0" * 1024)
+
+    _ct._wipe_vodrip_scratch(min_age_s=_ct._STALE_MIN_AGE_S, root=sandbox)
+
+    assert not abandoned.exists(), (
+        "a young scope dir whose recorded owner is dead is a leak, not a live "
+        "session: the 6 h floor exists for LIVE dirs only"
+    )
+    assert live.exists(), (
+        "the running session's own scope dir must survive the same sweep - "
+        "deleting it mid-collection is the FileNotFoundError this guard prevents"
+    )
+
+
+def _reaped_pid() -> int:
+    """A pid that is certainly not running (spawned hidden, already waited)."""
+    import sys
+
+    from services import hidden_spawn
+
+    proc = hidden_spawn.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid

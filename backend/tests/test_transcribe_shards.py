@@ -42,9 +42,12 @@ import tempfile
 # vodrip-shards-* dir made the leak-check flaky. Pointing TMP/TEMP (inherited
 # by the subprocesses) + tempfile.tempdir at a private dir makes all four
 # leak checks hermetic. (pytest's tmp_* land here too — harmless.)
-os.environ["TMP"] = os.environ["TEMP"] = str(
-    pathlib.Path(tempfile.mkdtemp(prefix="vodrip-shardtest-scope-"))
-)
+_SCOPE = pathlib.Path(tempfile.mkdtemp(prefix="vodrip-shardtest-scope-"))
+# Tell the suite's reaper WHO owns this dir. Without the marker it is kept for
+# the whole 6 h staleness floor after the session dies (measured 2026-11-08:
+# 14 such dirs / 195.7 MB on G:/Temp), and a killed session never reaps itself.
+(_SCOPE / ".owner").write_text(str(os.getpid()), encoding="ascii")
+os.environ["TMP"] = os.environ["TEMP"] = str(_SCOPE)
 tempfile.tempdir = os.environ["TMP"]
 _TMP = pathlib.Path(tempfile.mkdtemp(prefix="vodrip-shardtest-"))
 os.environ["VODRIP_ARCHIVE_DB"] = str(_TMP / "archive.db")
