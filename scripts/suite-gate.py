@@ -14,12 +14,20 @@ capped job is inside the cap (JobObjectCpuRateControlInformation in force, and
 `run` returns the child's own exit code).
 
 Usage:
-    py -3 scripts/suite-gate.py                # whole backend, ceiling 12 %
+    py -3 scripts/suite-gate.py                # whole backend, ceiling 20 %
     py -3 scripts/suite-gate.py backend/tests/test_x.py ...   # a slice, same ceiling
-    py -3 scripts/suite-gate.py --cpu 20  ...  # an explicit ceiling, for a reason
+    py -3 scripts/suite-gate.py --cpu 12  ...  # a lower ceiling, when the owner is working
 
 A slice is the DEFAULT answer for a re-check: re-running the whole suite to prove
 one edited file is exactly the cost this file exists to remove.
+
+WHY 20 AND NOT LOWER (measured 2026-11-08, two full capped runs): at 12 % of the
+box the suite goes red on arms that measure wall-clock latency, because a starved
+process cannot keep a sub-second deadline - that is the machine, not the code, and
+a gate that reports it loses its authority. 20 % of 20 logical cores is four cores:
+still a ceiling the owner's interactive work never queues behind (the earlier
+20 % run put the suite at 1.9 cores and the box stayed responsive), and high enough
+that the timing arms mean what they measure.
 """
 from __future__ import annotations
 
@@ -29,7 +37,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_CPU = 12
+DEFAULT_CPU = 20
 
 
 def main(argv: list[str]) -> int:
