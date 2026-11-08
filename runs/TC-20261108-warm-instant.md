@@ -1920,3 +1920,177 @@ errors=0 skipped=0 in 123.803s` **com veredicto JUnit**. Antes da mudança, a me
 
 Nota de honestidade sobre o `123.803s`: o ficheiro corre em 3.6 s; o resto foi uma espera de lock de uma sessão
 anterior minha. Foi essa espera, agora limitada, que produzia o "silent death".
+
+## §208 — §206's number, settled: the suite's creation rate, before and after
+
+§206 already carries the second stutter DM; this section is the follow-through the ticket asked for under that
+number. §207 named the fleet as the producer of the *interactive* stutter; this one is about the suite's own
+creation rate, measured with one instrument, before and after.
+
+### The instrument
+
+`scripts/spawn-census.py` (commit `99bfed3a`). It polls `psutil.Process(root).children(recursive=True)` every
+50 ms and counts every PID it has never seen as one creation; it launches nothing of its own (the workload is the
+command after `--`, spawned through `hidden_exec.hidden_kwargs`), paints no console, needs no admin, and does not
+invent a number when it cannot read a parent: **the count happens first, the attribution is best-effort**.
+
+```
+py -3 scripts/spawn-census.py --run --interval 0.05 --json runs/spawn-census-{before,after}.json \
+      -- py -3 scripts/suite-gate.py backend/tests
+```
+
+Caveat, stated because it bounds every number below: a child that lives shorter than 50 ms between two polls is
+never seen. The count is therefore a FLOOR, and both runs share it.
+
+### BEFORE — the whole backend suite under the ceiling launcher
+
+```
+creations/s peak : 10   (busiest second 1030)
+mean creations/s : 0.20 over 1291.6 s    (13006 samples)
+total creations  : 253
+top parents by count:
+    107  python.exe :: python -m pytest backend/tests -q --no-header -rf
+     62  System Idle Process ::                                    <- parent already dead at read time
+     10  powershell.exe :: ... Get-PhysicalDisk ...
+      8  nvidia-smi.exe :: --query-gpu=utilization.gpu,memory.total,memory.free ...
+      7  python.exe :: -c import ctypes, os, sys, threading, time  <- the wedge child, test_asr_stall_supervisor
+      4  python.exe :: ...\backend\scripts\...
+      4  python.exe :: -m pytest --impact tests/_impact_scratch/... <- the nested runs of test_impact_selfcheck
+      3  node.exe :: scripts/write-asr-runtime-manifest.mjs
+      3  nvidia-smi.exe :: --query-compute-apps=pid,used_gpu_memory ...
+top CHILDREN by cmdline (what was actually created):
+     81  conhost.exe :: \??\C:\WINDOWS\system32\conhost.exe 0x4
+     62  ?  (metadata lost: the parent was already gone)
+     22  nvidia-smi.exe --query-gpu=utilization...
+     10  powershell.exe ... Get-PhysicalDisk ...
+      7  python -c import ctypes ...            <- real kill arms
+      6  python -u -m services.preview_asr_worker
+      5  nvidia-smi.exe --query-compute-apps...
+      4  ffmpeg.exe -hide_banner -encoders
+      3  python -m pytest --impact ...
+workload rc: 1 (the reds of §207, inherited — see below)
+```
+
+### Where the 253 actually are
+
+| family | creations | what it is | cut? |
+|---|---|---|---|
+| `conhost.exe` | 81 (32 %) | one per **hidden** spawn: `CREATE_NO_WINDOW` gives the child its OWN console | **NO — it is a law** |
+| telemetry (`nvidia-smi` 27 + `powershell` 13) | 40 + their conhosts | `services/resource_governor.py:324`, `services/gpu_detect.py:44,125,273,294`, `services/disk_detect.py:306`, `services/os_services.py:139` — TTL-cached probes of the host the tests happen to run on | no (production caching, not a test spawn) |
+| one-interpreter-per-arm pids | 8 (4 children + 4 conhosts) | `backend/tests/conftest.py` + 4 call sites | **YES — landed** |
+| real children that ARE the property | 30 | see the KEPT table | no |
+| orphans whose parent was gone before the read | 62 | short-lived children; the instrument cannot attribute what no longer exists | n/a |
+
+### The cut: four arms that only needed a NUMBER now share one session child
+
+The four arms (dead owner row, dead lock holder, dead `.owner` marker, a live foreign consumer) differ in the
+**data** they write, never in the child's existence — exactly the "reuse across arms that differ only in data"
+case. Two session-scoped fixtures replace four per-arm interpreters:
+
+- `backend/tests/conftest.py:137` `dead_pid` — one child, already reaped, for the whole session;
+- `backend/tests/conftest.py:147` `live_foreign_pid` — one live child kept for the session, killed at its end;
+- call sites: `backend/tests/test_scratch_db_teardown.py:375`, `backend/tests/test_suite_lock.py:44`
+  (its own `_reaped_pid` helper deleted), `backend/tests/test_transcribe_queue_starvation.py:70`
+  (its `_dead_pid` helper deleted), `backend/tests/test_dead_owner_and_fetch_timeout.py:55`;
+- the three per-file `SpawnPopen(...)` helpers and their function-level `import sys` are gone with them.
+
+4 children (+1 conhost each) → 2 children (+2 conhosts): 8 creations → 4, on every full run.
+
+### The cut I measured, refused, and REVERTED (recorded so nobody re-derives it)
+
+Tempting and wrong: "route the tests' own `subprocess.run` through `hidden_spawn` so they stop allocating
+consoles". I converted twelve test files before measuring the premise. The premise is FALSE on this box:
+
+```
+5 children of a console-less parent, same probe, same census:
+  plain  subprocess.run  -> total creations  7   (1 conhost for the whole family)
+  hidden hidden_spawn    -> total creations 12   (6 conhosts: one per child)
+```
+
+`CREATE_NO_WINDOW` does not remove the console, it **allocates a private one**, so every hidden spawn costs
+TWO creations, while a plain child of a process that already owns a (hidden) console costs ONE and inherits
+silently. The 81 `conhost.exe` rows are the invoice for `scripts/lib/hidden_exec.py`'s and
+`backend/services/hidden_spawn.py`'s flags — the flags the law at `backend/tests/test_hidden_spawn.py:37`
+requires unconditionally because of the 4.09 s window flash measured on 2026-11-07. Turning that law into a
+predicate ("flags only when the parent owns no console") would delete ~30 % of the suite's creations, and it is
+the OWNER's decision, not a perf lane's: it trades a measured window flash for a measured creation count.
+The twelve converted files were reverted byte-identical (`git checkout --` on the explicit paths); `git status`
+shows none of them.
+
+### KEPT, per site, with the reason
+
+| site | why the spawn stays |
+|---|---|
+| `backend/tests/test_asr_stall_supervisor.py:_spawn` (7) | the child IS the property: a stalled supervisor is killed and the kill is observed |
+| `backend/tests/test_pressure_guard.py` (kill arms) | a real `TerminateProcess` on a real child; a stub would assert nothing |
+| `backend/tests/test_preview_asr_sidecar_e2e.py:62` (6) | a live `services.preview_asr_worker` spoken to over real pipes — the pipe protocol is the subject |
+| `backend/tests/test_impact_selfcheck.py:105` (4 nested pytest) | the pytest run IS the subject: the plugin must work inside a real pytest |
+| `backend/tests/test_archive_search_cache_lock.py:43`, `test_lock_lint.py:35`, `test_perf_offender_gate.py:35` | the linter/gate under test is a real program; a fake would test the fake |
+| `taskkill` arms | killing a real wedged pid is the assertion |
+| telemetry probes | production TTL-cached behaviour; the suite is not the place to change what the app does |
+
+### AFTER — the same command, the same workload, the same instrument
+
+```
+creations/s peak : 14   (busiest second 732)
+mean creations/s : 0.25 over 971.4 s
+total creations  : 239
+top parents: 109 pytest, 37 orphans, 15 nvidia-smi, 7 powershell, 7 wedge `-c`, 4 backend\scripts, 4 conhost
+top children: 90 conhost.exe, 37 "?", 24 nvidia-smi, 8 wedge `-c`, 7 powershell, 6 nvidia-smi compute-apps,
+              3 nested pytest, 3 preview_asr_worker
+workload rc: 1
+```
+
+| | before | after |
+|---|---|---|
+| total creations, one full run | **253** | **239** (−5.5 %) |
+| mean creations/s | 0.20 | 0.25 |
+| peak creations/s | 10 (s 1030) | 14 (s 732) |
+| seconds watched | 1291.6 | 971.4 |
+
+**Read those honestly, not as a win.** The two runs are the same workload but not the same box state: the BEFORE run
+shared the machine with another lane's slice (1291.6 s), the AFTER run had it alone (971.4 s). Total fell 14, of
+which only 4 are mine; the rest is telemetry/orphan variance (nvidia-smi 27→30, powershell 13→7, orphans 62→37).
+The PEAK **rose** and the rise is not my change either: with per-creation records now in the JSON, second 732 is
+**three `services.preview_asr_worker` children started in the same second** by
+`backend/tests/test_preview_asr_sidecar_e2e.py:161` — `test_replies_are_correlated_by_id_over_a_real_pipe` gives
+each of its 3 threads its OWN child (the comment at :175 says why: a shared child's `recv()` would read another
+thread's reply, so sharing would hang or assert on the wrong response). Ten more rows in that second are orphans
+whose parent was already gone. A storm like that is a property, not a leak.
+
+### Verdict
+
+**The per-arm pid cut is landed and green; it buys 4 creations of 239 (1.7 %) and it cannot move the peak.** The
+suite's creation budget, measured, is:
+
+- **32 % — the conhost invoice of the anti-paint law** (`CREATE_NO_WINDOW` = one private console per hidden
+  spawn). Only the owner can spend that: the flags exist because of a measured 4.09 s window flash over a game, and
+  `backend/tests/test_hidden_spawn.py:37` asserts them unconditionally. **The lever, exactly:** make
+  `hidden_exec.hidden_kwargs` / `hidden_spawn.kwargs` pass the flags only when the parent owns no console
+  (`GetConsoleCP() == 0`). Measured cost/benefit on the same probe: 5 children, 7 creations plain versus 12 hidden.
+  On the suite's population that is ~81 creations of 239.
+- **16 % — host telemetry** (`nvidia-smi` 30 + `powershell` 7) from TTL-cached probes
+  (`services/resource_governor.py:324`, `services/gpu_detect.py:273,294`, `services/detect/disk_detect.py:306`,
+  `services/os_services.py:139`). Cutting it means changing what the app does between requests; not a perf lane's call.
+- **~12 % — real children that ARE the property** (wedge kills, sidecars, linters, nested pytest). Kept, per site,
+  in the table above.
+- **~5 % — one-interpreter-per-arm pids.** Cut to session scope here.
+
+What was actually wrong on my side, and is now fixed: four arms booted an interpreter each just to learn a pid, and
+my own first instinct — routing the tests' plain spawns through `hidden_spawn` — would have made the number
+**worse**, which the 7-versus-12 probe caught before it landed.
+
+### Reds of the AFTER run, so nobody reads them as this section's
+
+`6 failed, 4 skipped`, rc=1, from `G:\Temp\suite-gate-45796.xml`:
+
+| red | standalone verdict |
+|---|---|
+| `test_archive_enrich_v2.py::test_transcribe_enqueue_not_gated_on_worker_live` | **PASSES alone** (74 passed with the search-filters file) — merged-run ordering |
+| `test_archive_enrich_v2.py::test_transcribe_skips_covered_and_recently_failed` | same slice, PASSES alone |
+| `test_archive_enrich_v2.py::test_endpoint_archive_smart_enrich_gate` | same slice, PASSES alone |
+| `test_archive_search_filters.py::test_migration_adds_kind_column_and_backfills` | same slice, PASSES alone |
+| `test_archive_search_filters.py::test_fts_migrated_to_external_content` | same slice, PASSES alone |
+| `test_archive_transcribe_download.py::test_fetch_heartbeat_watchdog_refreshes_job_mid_fetch` (`'Proc' object has no attribute 'stdout'`) | **RED standalone too** (`3 passed, 1 failed`, 5.2 s) — that file is **another lane's uncommitted WIP** (`git status`), untouched here; the red is inherited, not mine |
+
+The BEFORE run (rc=1) predates the JUnit verdict of `§207`; the reds it carried were that section's six.

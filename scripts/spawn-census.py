@@ -111,6 +111,7 @@ def census(root: psutil.Process, interval: float, seconds: float, grace: float,
     parent_counts: Counter[tuple[str, str]] = Counter()  # (name, cmdline) -> creations
     child_cmds: Counter[tuple[str, str]] = Counter()     # (name, cmdline) -> creations
     family: dict[str, Counter[str]] = defaultdict(Counter)
+    records: list[dict] = []  # per-creation: when, which pid, whose parent
 
     root_gone_at: float | None = None
     samples = 0
@@ -144,6 +145,8 @@ def census(root: psutil.Process, interval: float, seconds: float, grace: float,
             except psutil.Error:
                 name, cmd, ppid = "?", "", 0
             meta[pid] = (name, cmd, ppid)
+            records.append({"t": bucket, "pid": pid, "name": name,
+                            "cmdline": cmd[:200], "ppid": ppid})
             try:
                 pname, pcmd = meta.get(ppid, (None, None))[:2]
                 if pname is None:
@@ -179,6 +182,7 @@ def census(root: psutil.Process, interval: float, seconds: float, grace: float,
             for (name, cmd), n in child_cmds.most_common(25)
         ],
         "series": [[sec, n] for sec, n in sorted(buckets.items())],
+        "records": records,
         "families": {
             parent: dict(children.most_common(5)) for parent, children in
             sorted(family.items(), key=lambda kv: -sum(kv[1].values()))[:10]
