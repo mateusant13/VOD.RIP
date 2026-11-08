@@ -651,11 +651,21 @@ async def test_pull_rejects_wrong_token(client):
 
 
 
-async def test_token_requires_bridge_auth(client):
+async def test_token_serves_the_loopback_app_without_a_token(client):
+    """GET /token is readable by the app itself; every WRITE still needs the token.
+
+    The old contract here was "403 without the token", and it was the pairing
+    deadlock for the app rather than a protection: Settings asked for the token
+    it needs to display, got 403, swallowed it, and the field never filled - 151
+    refusals in the owner's API log (2026-11-08). A loopback caller has already
+    passed `_require_loopback` and can read settings.json, where this token
+    lives, so serving it adds no reach. The gate that matters is pinned directly
+    below on /pull and /cookies.
+    """
     await _pair_with_token(client, "tok-1")
     resp = await client.get("/api/session/cookies/token")
-    assert resp.status_code == 403
-    assert resp.json()["detail"] == "invalid or missing bridge token"
+    assert resp.status_code == 200
+    assert resp.json()["token"] == "tok-1"
 
 
 async def test_token_accepts_header_token(client):
@@ -668,13 +678,15 @@ async def test_token_accepts_header_token(client):
     assert resp.json()["token"] == "tok-1"
 
 
-async def test_token_rejects_wrong_token(client):
+async def test_pull_rejects_a_wrong_token(client):
+    """The cookie DATA stays gated: a wrong token must not read the store."""
     await _pair_with_token(client, "tok-1")
     resp = await client.get(
-        "/api/session/cookies/token",
-        params={"token": "wrong"},
+        "/api/session/cookies/pull",
+        params={"platform": "kick", "token": "wrong"},
     )
     assert resp.status_code == 403
+    assert resp.json()["detail"] == "invalid or missing bridge token"
 
 
 async def test_pull_blocked_when_disabled(client):
@@ -867,8 +879,12 @@ async def test_token_endpoint_serves_extension_origin(client):
     assert ok.status_code == 200
     assert ok.json()["token"] == "tok-1"
 
+    # A web page origin is not an extension, and it still cannot READ the store:
+    # /token is the pairing aid (loopback), /pull is the data.
     denied = await client.get(
-        "/api/session/cookies/token", headers={"Origin": "http://localhost:5173"}
+        "/api/session/cookies/pull",
+        params={"platform": "kick"},
+        headers={"Origin": "http://localhost:5173"},
     )
     assert denied.status_code == 403
 
