@@ -39,6 +39,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HIDDEN_PY = ROOT / "scripts" / "lib" / "hidden_exec.py"
+# The offender census carries its OWN fixtures as string literals - the programs
+# that MUST fire a rule and the ones that MUST NOT (`FIXTURES` in
+# tools/perf_offenders.py). They are data describing a bad spawn, never a spawn
+# this repo makes, so scanning them here reports the detector for doing its job.
+# The file is still covered by every OTHER scanner above; only the
+# string-literal law scanner skips it.
+FIXTURE_CARRIER = ROOT / "tools" / "perf_offenders.py"
 
 # Programs whose start allocates a console window when the parent has none.
 CONSOLE_PROGRAMS = {
@@ -230,7 +237,7 @@ def test_no_unhidden_spawn_inside_a_law_template():
     """Laws are written as strings and run as processes; they need the flags too."""
     offenders: list[str] = []
     for path in _py_files():
-        if path == HIDDEN_PY:
+        if path in (HIDDEN_PY, FIXTURE_CARRIER):
             continue
         offenders.extend(find_embedded_unhidden_spawns(path))
     assert not offenders, (
