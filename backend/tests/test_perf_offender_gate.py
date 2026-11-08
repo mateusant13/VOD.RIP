@@ -11,6 +11,7 @@ Without (2) the gate is an unfailable check — the exact thing
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -19,7 +20,8 @@ REPO = Path(__file__).resolve().parents[2]
 GATE = REPO / "tools" / "perf_offenders.py"
 
 # A violation the rules DO recognise: a spawn with no timeout.
-UNREGISTERED_OFFENDER = """import subprocess
+UNREGISTERED_OFFENDER = """import re
+import subprocess
 
 
 def freshly_added():
@@ -37,7 +39,14 @@ def _run(*args: str) -> subprocess.CompletedProcess:
 def test_selftest_arms_pass():
     done = _run("--selftest")
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "18 fixture arms" in done.stdout
+    # Every rule carries a must-fire and a must-not-fire arm, plus the four
+    # registry arms. Parse the numbers instead of pinning a literal that rots
+    # the moment a rule is added.
+    m = re.search(r"(\d+) rules, (\d+) fixture arms", done.stdout)
+    assert m, done.stdout
+    rules, arms = int(m.group(1)), int(m.group(2))
+    assert rules >= 8, done.stdout
+    assert arms == rules * 2 + 4, done.stdout
 
 
 def test_repository_is_clean():
