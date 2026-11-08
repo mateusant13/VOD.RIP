@@ -791,3 +791,35 @@ def _no_listener_watchdog_outlives_its_test():
         "with exit code 1 and no summary (measured 2026-11-08)."
         % (len(leaked), stopped)
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_global_gate_outlives_its_test():
+    """A test that trips a global cooldown must not leave it armed for others.
+
+    `kick_gate` and `yt_gate` are PROCESS-WIDE fuses: one test classifies a 403
+    as a Cloudflare event and arms a 35 s freeze, and every later test that
+    touches Kick or reads a platform's presence inherits it. Measured 2026-11-08
+    in a full run (3 210 passed): `test_kick_requests_carry_bridge_cookies` died
+    with `KickGateError: frozen for 35s`, and `test_cookie_auto_import.py::
+    test_nothing_to_do_makes_no_request_at_all` reported `ok=False` because a
+    GATED platform is force-refreshed by `_stale_or_gated` -- the same fuse seen
+    from a different file, three files apart from the test that set it. Both are
+    green in their own file, which is what a leaked fuse looks like.
+
+    Cleared AFTER each test, not before: the test that trips it keeps its own
+    behaviour (several arms pin the cooldown), and the next one starts clean.
+    """
+    yield
+    for module_name, clearer in (
+        ("services.kick_gate", "clear_kick_gate"),
+        ("services.yt_gate", "clear_youtube_gate"),
+    ):
+        module = sys.modules.get(module_name)
+        fn = getattr(module, clearer, None) if module else None
+        if fn is None:
+            continue
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - teardown must not mask the result
+            pass
