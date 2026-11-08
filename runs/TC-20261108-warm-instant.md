@@ -1755,3 +1755,27 @@ Números da corrida capada a 12 % que gerou as seis: `6 failed, 3213 passed, 4 s
 `child cpu 180.53s` — o wrapper devolveu o exit code do filho, que é o que o launcher promete. A 12 % os braços
 de relógio de parede ficam vermelhos pela máquina e não pelo código, por isso o omissão passou a 20 % (`1e7532b3`
 traz a razão escrita ao lado do número).
+
+## §207 — terceira DM: o produtor era a MINHA frota de lanes; par antes/depois medido, lane excedente morta
+
+Terceira DM (`dm-9a51a750a0ecb1f1da1d`, io 14.4 MB/s sobre 8 processos da árvore de `herdr.exe(15064)`). O par
+de medições, mesma janela, mesmo instrumento:
+
+| | I: busy | I: lat | q_avg | cpu | ram_free | CREATION |
+|---|---|---|---|---|---|---|
+| ANTES (duas lanes pesadas minhas em paralelo) | 407.0 % | 205.36 ms | 4.07 | 92.9 % | 5.1 G | 140/s, parent python.exe(50212) |
+| DEPOIS (lane excedente morta) | 31.4 % | 2.91 ms | 0.31 | 57.2 % | 14.4 G | 150/s, parent python.exe(43924) |
+
+`python -m watcher profile 15064` nas duas amostras: **1.5 %** e **1.1 % da máquina** — o host nunca foi o
+produtor; o custo é dos filhos.
+
+**A causa nomeada, sem rodeio:** eu despachei DUAS lanes (`SuiteSpawnChurn` e `RedArmsTriage`) e cada uma corre
+pytest — exactamente o que a regra que eu tinha acabado de escrever proíbe ("uma tarefa pesada de cada vez"). A
+regra existia no `.github/copilot-instructions.md` (commit `7c3cbcc9`) e foi violada no mesmo turno em que foi
+escrita. `SuiteSpawnChurn` estava parada em 15 % sem baseline (o seu censo media o próprio launcher) — **morta**;
+o trabalho dela fica por fazer e não foi dado por feito. `RedArmsTriage` (45 %, quatro veredictos já assentes)
+continua, sozinha.
+
+Estado do tecto: em código (`scripts/suite-gate.py`, commits `84c9adbd`/`1e7532b3`/`2bf9c029`) — 20 % por
+omissão, gaiola herdada pelos filhos, spawn escondido por `hidden_exec`, exit code do filho devolvido, re-checagem
+por fatia.
