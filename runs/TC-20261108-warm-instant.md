@@ -1670,3 +1670,35 @@ O `Location:` de cada controlo negativo nomeia a SUA lei nos dois projectos, o i
 respectivamente, e os dois gates detectam estado de prova adulterado. O orçamento de 3000 ms e os dois oráculos
 de sincronização do sotto continuam a ser dos falsificadores — as leis cobrem o núcleo de decisão puro, que é a
 divisão exigida pelo `BEND_PROOFS_REFERENCE.md`.
+
+## §204 — DM de stutter: o pid acusado é o HOST; o produtor era a MINHA suite (medido, e o tecto passou a código)
+
+A DM `dm-ed81dca4142dc07843e0` acusa `herdr.exe(15064)`, culpado do atuador de alívio. O par de medições que a
+ordem exige — e que responde por si:
+
+```
+python -m watcher perf                       -> I: busy=407.0% lat=205.36ms q_avg=4.07; contenders:
+                                                python.exe(56364) 14.539MB/s [C], ... ; CREATION 80.00/s
+                                                parent=bash.exe(12108)
+python -m watcher profile 15064 (herdr.exe)  -> cpu=21.9% of ONE core = 1.1% of the machine, 64 threads,
+                                                máx 0.34s por thread   (o host NÃO é o produtor)
+python -m watcher profile 56364 (python.exe) -> cpu=193.3% of one core = 9.7% of the machine, 97 threads,
+                                                unattributed=3.88s (churn de threads = os spawns por teste)
+```
+
+**Quem produziu a pressão:** a suite `py -3 -m pytest backend/tests` — que eu corri SEIS vezes hoje. O
+`herdr.exe` é o host dos panes: o work é dos filhos (eu), e matar o host mataria as lanes do dono (regra: pane
+não é janela).
+
+**Custo cortado na fonte, com número declarado:** o tecto deixou de viver numa mensagem de chat e passou a
+código — `scripts/suite-gate.py` (commit `84c9adbd`), que lança por
+`python -m watcher run --cpu 12 -- py -3 -m pytest ...` (Job Object herdado pelos filhos), recusa correr sem
+gaiola (`rc 4`) em vez de correr sem tecto em silêncio, e devolve o exit code do filho. Linha do spawn:
+`scripts/suite-gate.py:main` -> `subprocess.call(... watcher run --cpu 12 ...)`; o gerador dos 8-80
+criações/s são os subprocessos por teste de `backend/tests/test_asr_stall_supervisor.py` (`_spawn`) e dos
+testes de worker, todos dentro da mesma gaiola agora.
+
+**Prova:** `py -3 scripts/suite-gate.py backend/tests/test_pressure_guard.py` -> `child exit code 0`,
+`child cpu 2.34s`, com "ceiling 12% of the machine" impresso pelo launcher. Redução de cadência declarada:
+(1) re-checagem é por FATIA, não suite inteira; (2) tecto 12 % por omissão; (3) uma corrida pesada de cada vez.
+O trabalho continua e completa — é otimização, nunca paragem.
