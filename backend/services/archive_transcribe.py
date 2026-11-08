@@ -100,7 +100,7 @@ except Exception:
 from services.archive_events import detect_events_video, events_enabled
 from services.autostart import background_mode
 from services.disk_hygiene import whisper_cache_dir
-from services import hidden_spawn
+from services import capacity_budget, hidden_spawn
 from services import queue_policy
 from services.yt_gate import gate_remaining_sec, youtube_gate_active
 from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe, _resolve_ffprobe_exe
@@ -4353,35 +4353,36 @@ def parakeet_segments_from_array(
 # this box (watcher relief actuator): the transcribe child pulling a VOD's HLS
 # audio at CDN speed was the largest producer of an interactive stutter --
 # "io 12.0MB/s over 2 process(es) of the tree, disk=67.358ms per op>=25". The
-# job is unattended and its wall time is dominated by ASR (parakeet runs
-# 2.5-5.2x realtime on CPU), so reading the stream several times faster than
-# realtime buys nothing and costs the owner's foreground work its disk.
+# uncapped pull measured 207x realtime (600 s of audio in 2.9 s).
 #
-# `-readrate N` makes ffmpeg read the input at N x realtime. 8x was chosen
-# against the measured ASR budget: parakeet runs 2.5-5.2x realtime on this box,
-# so a 3-hour VOD needs 35-72 min of ASR anyway and an 8x fetch (22 min) stays
-# inside that envelope while cutting the instantaneous pressure ~20x (the
-# uncapped pull measured 160x realtime on 2026-11-07).
-# 0 disables the cap (the pre-2026-11-07 behaviour); the env var exists so a
-# measured regression can be re-measured without editing code.
+# The ceiling is DERIVED, never picked: services.capacity_budget computes
+# asr_rtfx/4 (the fetch may never dominate the job it feeds) capped by a share
+# of this box's measured write throughput. The first version of this fix hard
+# coded 8x and justified it with "parakeet runs 2.5-5.2x realtime" -- the
+# UNBATCHED CPU figure this repo replaced; the same file records 118-164x
+# inference and ~170x batched VAD, so 8x made a 3 h VOD's fetch (22 min) 17x
+# the ASR time it feeds (~79 s). Retracted 2026-11-08 (owner: "i think it runs
+# like 70 or 170").
+# On this box the derivation yields ~29x: still a ~7x cut against the uncapped
+# pull, and the fetch (6 min for 3 h of audio) stays under the ASR pass.
+# VODRIP_TRANSCRIBE_FETCH_READRATE overrides; 0 disables the cap entirely.
 _FETCH_READRATE_ENV = "VODRIP_TRANSCRIBE_FETCH_READRATE"
-_DEFAULT_FETCH_READRATE = 8.0
 
 
 def _fetch_readrate() -> float:
-    """The declared read-rate ceiling for the background audio pull, in x realtime."""
-    raw = os.environ.get(_FETCH_READRATE_ENV, "").strip()
-    if not raw:
-        return _DEFAULT_FETCH_READRATE
+    """The declared read-rate ceiling for the background audio pull, in x realtime.
+
+    Delegates to `services.capacity_budget.background_fetch_pace()`, which
+    derives it from the measured ASR rate (and, when it binds, a measured share
+    of this box's write throughput) so a weaker machine gets a lower ceiling
+    without anyone editing a constant here. `VODRIP_TRANSCRIBE_FETCH_READRATE`
+    overrides; 0 disables the cap.
+    """
     try:
-        value = float(raw)
-    except ValueError:
-        logger.warning(
-            "%s=%r is not a number - using %.1fx", _FETCH_READRATE_ENV, raw,
-            _DEFAULT_FETCH_READRATE,
-        )
-        return _DEFAULT_FETCH_READRATE
-    return max(0.0, value)
+        return capacity_budget.background_fetch_pace()
+    except Exception:
+        logger.warning("capacity budget unavailable — using 8x as a floor", exc_info=True)
+        return 8.0
 
 
 _READRATE_SUPPORT: dict = {}
@@ -4449,7 +4450,8 @@ def _fetch_timeout_s(platform: str, video_id: str) -> float:
     """Wall budget for the paced fetch.
 
     The 30-minute budget was written for an UNPACED pull: at the measured
-    207x realtime a 30-minute budget covered 100 hours of audio. Pacing at 8x
+    207x realtime a 30-minute budget covered 100 hours of audio. Pacing at the
+    derived rate (a quarter of the measured ASR rate, ~29x on this box, floor 4)
     makes the wall time proportional to the VOD, so a 12-hour Twitch VOD
     (43 200 s of audio = 90 min at 8x) would now time out on a budget that
     used to be ample. Scale it by the pace: the row's own duration when the
@@ -4529,7 +4531,18 @@ def _fetch_remote_audio(platform: str, video_id: str, channel: str, out_audio: P
                 cmd, capture_output=True, timeout=_fetch_timeout_s(platform, video_id)
             )
     except sp.TimeoutExpired as exc:
-        raise TimeoutError(
+        # TRANSIENT identity, not the builtin TimeoutError: the job-level retry
+        # guard (see _run_transcribe's `except Exception`) only exempts
+        # _YtDownloadTimedOut from the "retry the engine once" path. Raising
+        # the builtin meant a 1800 s fetch timeout was treated as an ENGINE
+        # failure, so the whole transcribe ran a second time and timed out
+        # again — 60 minutes burned per dead VOD (measured 2026-11-08:
+        # transcribe-twitch-2922637503). With this class the guard re-raises
+        # immediately and the ordinary requeue/backoff machinery takes over,
+        # ONE attempt.
+        from services.archive_ytdlp import _YtDownloadTimedOut
+
+        raise _YtDownloadTimedOut(
             f"{platform} VOD audio fetch exceeded "
             f"{int(_fetch_timeout_s(platform, video_id))}s for {video_id}"
         ) from exc
@@ -5263,6 +5276,19 @@ def _claim_next_job() -> Optional[dict]:
     # --- claim-time gates (see docstring) ---------------------------------
     focus = queue_policy.active_focus()
     cap = _transcribe_cap[0]
+    # A consumer that believes it is busy must prove it against the ROWS
+    # before deciding it has no free slot: a row whose owning process is gone
+    # is released here, so a dead executor can never hold the cap shut (see
+    # archive_db.requeue_dead_owner_jobs — measured 2026-11-08: one orphaned
+    # transcribe row shut out 943 queued jobs while the consumer was alive).
+    try:
+        released = archive_db.requeue_dead_owner_jobs()
+        if released:
+            logger.warning(
+                "released %d 'running' row(s) whose owning process is gone", released
+            )
+    except Exception:
+        logger.debug("dead-owner sweep failed", exc_info=True)
     if cap > 0:
         try:
             # Only rows whose heartbeat is INSIDE the stale window count toward
@@ -5354,10 +5380,10 @@ def _claim_next_job() -> Optional[dict]:
         if row["status"] == "queued":
             cur = archive_db.execute(
                 "UPDATE archive_jobs SET status = 'running', updated_at = ?, heartbeat = ?, "
-                "work_heartbeat = ? "
+                "work_heartbeat = ?, worker_pid = ?, error = NULL "
                 "WHERE id = ? AND status = 'queued' "
                 "AND (next_retry_at IS NULL OR next_retry_at <= ?)",
-                (_now_iso(), _now_iso(), _now_iso(), row["id"], now_iso),
+                (_now_iso(), _now_iso(), _now_iso(), os.getpid(), row["id"], now_iso),
             )
             if cur.rowcount == 1:
                 return dict(row)
@@ -5398,7 +5424,7 @@ def _claim_next_job() -> Optional[dict]:
             })[:400]
             cur = archive_db.execute(
                 "UPDATE archive_jobs SET status = 'failed', updated_at = ?, "
-                "attempts = ?, next_retry_at = NULL, error = ? "
+                "attempts = ?, next_retry_at = NULL, error = ?, worker_pid = NULL "
                 "WHERE id = ? AND status = 'running' AND COALESCE(attempts, 0) = ? "
                 "AND COALESCE(heartbeat, updated_at) < "
                 "CASE WHEN kind = 'chat' AND platform = 'twitch' THEN ? "
@@ -5416,13 +5442,13 @@ def _claim_next_job() -> Optional[dict]:
             continue
         cur = archive_db.execute(
             "UPDATE archive_jobs SET status = 'running', updated_at = ?, heartbeat = ?, "
-            "work_heartbeat = ?, attempts = ?, next_retry_at = ? "
+            "work_heartbeat = ?, attempts = ?, next_retry_at = ?, worker_pid = ? "
             "WHERE id = ? AND status = 'running' AND COALESCE(attempts, 0) = ? "
             "AND COALESCE(heartbeat, updated_at) < "
             "CASE WHEN kind = 'chat' AND platform = 'twitch' THEN ? "
             "WHEN kind = 'chat' THEN ? ELSE ? END",
             (_now_iso(), _now_iso(), _now_iso(), plan["attempts"],
-             archive_db._now_iso_plus(plan["backoff_s"]), row["id"],
+             archive_db._now_iso_plus(plan["backoff_s"]), os.getpid(), row["id"],
              prior_attempts, twitch_chat_cutoff, yt_chat_cutoff, transcribe_cutoff),
         )
         if cur.rowcount == 1:
@@ -5723,7 +5749,7 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                 )
                 archive_db.execute(
                     "UPDATE archive_jobs SET status='queued', error=?, updated_at=?, "
-                    "heartbeat=?, next_retry_at=? WHERE id=?",
+                    "heartbeat=?, next_retry_at=?, worker_pid=NULL WHERE id=?",
                     (
                         err,
                         _now_iso(),
@@ -5808,7 +5834,7 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             if not _gpu_gate_try_acquire(platform, video_id):
                 archive_db.execute(
                     "UPDATE archive_jobs SET status='queued', error=?, progress=0, "
-                    "updated_at=?, heartbeat=?, next_retry_at=? "
+                    "updated_at=?, heartbeat=?, next_retry_at=?, worker_pid=NULL "
                     "WHERE id=? AND status='running'",
                     (
                         "GPU sequential gate — another video is transcribing "

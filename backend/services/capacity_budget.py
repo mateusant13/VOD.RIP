@@ -103,9 +103,12 @@ def asr_rtfx() -> float:
 def background_fetch_pace() -> float:
     """The read-rate ceiling (x realtime) the background audio pull may use.
 
-    Returns 0.0 when the disk probe could not run AND no explicit rate was
-    configured — the caller must then treat the pace as UNMEASURED (it may use
-    its own conservative default) rather than silently reading at full speed.
+    Always returns a POSITIVE ceiling clipped to [FLOOR_RTFX, CEILING_RTFX], so an
+    unreadable disk probe can only make the pace slower, never remove the cap: a
+    fallback to "unpaced" is exactly the ~160x realtime pull that caused the
+    interactive stutter this function exists to prevent. Only an explicit
+    VODRIP_TRANSCRIBE_FETCH_READRATE of 0 returns 0.0, and that is a deliberate
+    opt-out, not a measurement failure.
     """
     explicit = os.environ.get("VODRIP_TRANSCRIBE_FETCH_READRATE", "").strip()
     if explicit:

@@ -8,10 +8,17 @@ on a real Twitch VOD (600 s of audio in under 4 s), which is ~20x more read
 pressure than the job needs: the ASR it feeds runs at 2.5-5.2x realtime, so the
 fetch only has to arrive faster than the decoder consumes it.
 
-The cap is `-readrate <n>` on ffmpeg's INPUT (before `-i`), default 8x realtime,
-overridable with VODRIP_TRANSCRIBE_FETCH_READRATE; 0 restores the pre-fix
-behaviour. The PREVIEW slice path (`_fetch_remote_audio_slice`, interactive) is
-deliberately NOT paced — it is bounded by `-t` instead.
+The cap is `-readrate <n>` on ffmpeg's INPUT (before `-i`). The number is
+DERIVED, not a constant: `capacity_budget.background_fetch_pace()` takes a quarter
+of the measured ASR rate (118x on this box), binds it by a measured share of the
+box's write throughput, and clips it to [FLOOR_RTFX, CEILING_RTFX]. The tests below
+assert the PROPERTIES (a cap exists, it is inside its own declared band, a bad
+override cannot disable it) and never the current number — a derived value that
+changes with a measurement is not a constant to pin, and pinning it is how the
+suite went red for a default that was never an interface.
+`VODRIP_TRANSCRIBE_FETCH_READRATE` overrides; 0 restores the pre-fix behaviour.
+The PREVIEW slice path (`_fetch_remote_audio_slice`, interactive) is deliberately
+NOT paced — it is bounded by `-t` instead.
 """
 from pathlib import Path
 
@@ -32,11 +39,18 @@ def _cmd(monkeypatch, rate=None):
     )
 
 
-def test_the_default_cap_is_eight_times_realtime(monkeypatch):
+def test_the_default_cap_is_the_derived_pace_inside_its_band(monkeypatch):
+    from services import capacity_budget
+
     cmd = _cmd(monkeypatch)
-    assert at._fetch_readrate() == 8.0
+    rate = at._fetch_readrate()
+    assert rate > 0, "the default must cap the pull, not leave it uncapped"
+    assert capacity_budget.FLOOR_RTFX <= rate <= capacity_budget.CEILING_RTFX, (
+        f"the derived pace {rate} escaped its declared band "
+        f"[{capacity_budget.FLOOR_RTFX}, {capacity_budget.CEILING_RTFX}]"
+    )
     i = cmd.index("-readrate")
-    assert cmd[i + 1] == "8"
+    assert cmd[i + 1] == f"{rate:g}", "the argv must carry the number that was derived"
     # It is an INPUT option: it must precede -i or ffmpeg rejects it.
     assert i < cmd.index("-i")
 
@@ -50,8 +64,16 @@ def test_zero_disables_the_cap_and_restores_the_pre_fix_argv(monkeypatch):
 def test_the_rate_is_configurable_and_a_bad_value_falls_back_loudly(monkeypatch, caplog):
     cmd = _cmd(monkeypatch, "2.5")
     assert cmd[cmd.index("-readrate") + 1] == "2.5"
+    # The default has to be measured with NO override in the environment: the
+    # call above left 2.5 behind, and reading it here would compare the bad-value
+    # argv against the override it just replaced.
+    _cmd(monkeypatch)  # rate=None clears the env var
+    default_rate = at._fetch_readrate()
     cmd = _cmd(monkeypatch, "not-a-number")
-    assert cmd[cmd.index("-readrate") + 1] == "8", "a bad env value must not disable the cap"
+    assert cmd[cmd.index("-readrate") + 1] == f"{default_rate:g}", (
+        "a bad env value must fall back to the derived pace, never disable the cap"
+    )
+    assert "not a number" in caplog.text, "the fallback must say so in the log"
 
 
 def test_a_negative_rate_reads_as_disabled(monkeypatch):
