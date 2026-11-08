@@ -57,7 +57,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 ALLOW_PATH = Path(__file__).with_name("perf_offenders_allow.json")
-TARGET_DIRS = [REPO / "backend"]
+TARGET_DIRS = [REPO / "backend", REPO / "tools", REPO / "scripts"]
 
 # --- thresholds (each is a NUMBER, because a rule without one cannot be gated) --
 HOT_SLEEP_FLOOR_S = 0.05          # below this, a loop is a spin
@@ -131,16 +131,14 @@ SPAWN_ATTRS = {
 }
 
 
-def _is_spawn(call: ast.Call, src: str) -> bool:
+def _is_spawn(call: ast.Call, src: str, from_subprocess: frozenset[str] = frozenset()) -> bool:
     name = _call_name(call)
     if name in SPAWN_ATTRS:
         return True
-    # `from subprocess import run` style: a bare name imported from subprocess.
-    if name in {"run", "Popen", "call", "check_output", "check_call"} and (
-        "from subprocess import run" in src or "from subprocess import Popen" in src
-    ):
-        return True
-    return False
+    # `from subprocess import run` style: a bare name ACTUALLY imported from
+    # subprocess. (A substring test on the source matched this file's own
+    # comment about the pattern — measured 2026-11-08.)
+    return name in from_subprocess
 
 
 def _loop_body_has_blocking(body: list[ast.stmt]) -> bool:
@@ -198,13 +196,19 @@ def analyse_tree(root: Path, census: Census, include_tests: bool = False) -> Non
         except SyntaxError:
             census.add("UNPARSED", str(path), 0, "", "file does not parse", "cannot-measure")
             continue
+        from_subprocess = frozenset(
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == "subprocess"
+            for alias in node.names
+        )
         try:
             rel = str(path.resolve().relative_to(REPO)).replace("\\", "/")
         except ValueError:  # a --root outside the repo (tests, fixtures)
             rel = str(path.resolve()).replace("\\", "/")
         src = path.read_text(encoding="utf-8", errors="replace")
         for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
-            _analyse_function(fn, rel, src, census)
+            _analyse_function(fn, rel, src, census, from_subprocess)
 
 
 STREAM_MARKERS = {
@@ -359,7 +363,8 @@ def _loop_has_ceiling(loop: ast.For | ast.While, fn) -> bool:
     return False
 
 
-def _analyse_function(fn, rel: str, src: str, census: Census) -> None:
+def _analyse_function(fn, rel: str, src: str, census: Census,
+                      from_subprocess: frozenset[str] = frozenset()) -> None:
     body = fn.body
     # --- ffmpeg argv (list literals, so not a Call): one verdict per function --
     toks = [n.value for n in ast.walk(fn)
@@ -395,7 +400,7 @@ def _analyse_function(fn, rel: str, src: str, census: Census) -> None:
                     census.add("UNBOUNDED-ACCUM", rel, node.lineno, fn.name,
                                f"stream read accumulated into {', '.join(sorted(_targets))} "
                                "with no size cap", "high")
-            if isinstance(node, ast.Call) and _is_spawn(node, src):
+            if isinstance(node, ast.Call) and _is_spawn(node, src, from_subprocess):
                 _t = _call_name(node).rsplit(".", 1)[-1]
                 if _t in {"run", "call", "check_output", "check_call"} and "timeout" not in _kwargs(node):
                     census.add("SPAWN-NO-TIMEOUT", rel, node.lineno, fn.name,
@@ -420,7 +425,7 @@ def _analyse_function(fn, rel: str, src: str, census: Census) -> None:
         kw = _kwargs(node)
 
         waiting_spawn = tail in {"run", "call", "check_output", "check_call"}
-        if _is_spawn(node, src) and waiting_spawn and "timeout" not in kw:
+        if _is_spawn(node, src, from_subprocess) and waiting_spawn and "timeout" not in kw:
             # Outside a loop: still unbounded, lower severity (the caller may
             # rely on the child exiting on its own).
             parent_loop = any(
@@ -454,9 +459,12 @@ def _analyse_function(fn, rel: str, src: str, census: Census) -> None:
             census.add("POOL-NO-CAP", rel, node.lineno, fn.name,
                        "ThreadPoolExecutor() without max_workers", "high")
 
-        if tail in {"rglob", "walk"} or (
-            tail == "walk" and name.startswith(("os.", "path.", "Path."))
-        ) or (tail in {"glob", "iglob"} and "**" in src[max(0, node.lineno * 0):] and False):
+        # RECURSIVE filesystem walks only. `ast.walk`/`xml.walk` are not
+        # directory reads (the gate flagged its own calls), and a one-directory
+        # enumeration (`iterdir`, `scandir`, a non-** glob) is bounded by that
+        # directory's own entry count — the normal way to list a folder, not an
+        # offender (measured 2026-11-08: 28 such sites, all owned cache roots).
+        if tail in {"rglob", "iglob"} or (tail == "walk" and not name.startswith(("ast.", "xml."))):
             if not _walk_has_counter(body):
                 census.add("UNBOUNDED-WALK", rel, node.lineno, fn.name,
                            f"{name} with no entry counter in {fn.name}()", "warn")
@@ -569,7 +577,10 @@ def selftest() -> int:
             tree = ast.parse(text)
             for fn in [n for n in ast.walk(tree)
                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
-                _analyse_function(fn, "<fixture>", text, census)
+                mine = frozenset(a.name for n in ast.walk(tree)
+                                 if isinstance(n, ast.ImportFrom) and n.module == "subprocess"
+                                 for a in n.names)
+                _analyse_function(fn, "<fixture>", text, census, mine)
             fired = any(f.rule == rule for f in census.findings)
             if fired != expect:
                 failures.append(f"{rule}/{label}: fired={fired} expected={expect}")

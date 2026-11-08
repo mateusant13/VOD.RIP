@@ -87,6 +87,42 @@
     "UNPACED-MEDIA|backend/services/ytdlp_download.py|_ytdlp_stock_ffmpeg_cmd": {
       "why": "yt-dlp's own stock ffmpeg argv for postprocessing a LOCAL file; the network pull is bounded by download_bestaudio's ratelimit and the download manager's throttle_kib",
       "bound": "background pulls: capacity_budget.background_download_kib() (4096 KiB/s measured default); interactive pulls: caller's throttle_kib"
+    },
+    "SPAWN-NO-TIMEOUT|scripts/lib/hidden_exec.py|run": {
+      "why": "the scripts/ spawn funnel: forwards every kwarg including the caller's timeout",
+      "bound": "caller-supplied timeout (perf_offenders enforces it at each callsite)"
+    },
+    "SPAWN-NO-TIMEOUT|scripts/lib/hidden_exec.py|check_output": {
+      "why": "same funnel, forwards timeout",
+      "bound": "caller-supplied timeout"
+    },
+    "SPAWN-NO-TIMEOUT|tools/capped.py|main": {
+      "why": "the launcher's NON-Windows fallback branch; on win32 the capped branch above runs the child inside the Job Object with no subprocess.call",
+      "bound": "only reached when sys.platform != 'win32' (this repo's tooling runs on win32)"
+    },
+    "SPAWN-NO-TIMEOUT|tools/perf_probe.py|cmd_spy": {
+      "why": "the timeout is passed through hidden_kwargs({'timeout': args.seconds + 90}); the detector cannot see a dict-built kwarg",
+      "bound": "args.seconds + 90 s (the sample window plus a teardown margin)"
+    },
+    "UNBOUNDED-WALK|scripts/laws/lawchecks.py|iter_source_files": {
+      "why": "walks the repo's own source tree with node_modules/dist/.git pruned; the walk IS the work of a source checker",
+      "bound": "source files under the repo, <= 3 top-level trees pruned"
+    },
+    "UNBOUNDED-WALK|tools/delta_minimize.py|positive_report_commit": {
+      "why": "rglob('.tmp-*') inside ONE output directory to assert a temp file did not survive",
+      "bound": "entries of a single output dir (writing sites create <= 2 temp files per run)"
+    },
+    "UNBOUNDED-WALK|tools/perf_offenders.py|analyse_tree": {
+      "why": "the census itself: rglob('*.py') over the scanned roots with tests/node_modules pruned",
+      "bound": "python files under backend/ + tools/ + scripts/ (156 today)"
+    },
+    "UNPACED-MEDIA|tools/perf_offenders.py|_ffmpeg_argv": {
+      "why": "a token TABLE the rule reads ('ffmpeg', '-i'), not a command that is ever spawned",
+      "bound": "n/a - string constants in the detector"
+    },
+    "SPAWN-PER-TICK|tools/perf_probe.py|cmd_ab": {
+      "why": "an A,B,B,A benchmark: four runs of a user-supplied command, by design; the ceiling is --timeout per run",
+      "bound": "len(order) = 4 runs, each with --timeout (default 1800 s)"
     }
   }
 }

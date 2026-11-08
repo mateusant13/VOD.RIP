@@ -654,7 +654,10 @@ def _run_bounded(argv, timeout: float, first_output_timeout: float, workdir):
     drain_deadline = time.monotonic() + DRAIN_TIMEOUT_S
     while (time.monotonic() < drain_deadline
            and any(reader.is_alive() for reader in readers)):
-        time.sleep(0.01)
+        # 50 ms, not 10: a drain poll at 100 Hz is a spin on a box that is
+        # already busy, and the deadline above is the real bound
+        # (perf_offenders HOT-SLEEP floor, 2026-11-08).
+        time.sleep(0.05)
     stalled = any(reader.is_alive() for reader in readers)
 
     with lock:

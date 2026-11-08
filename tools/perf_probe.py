@@ -222,12 +222,18 @@ def cmd_ab(args) -> int:
     order = ["A", "B", "B", "A"]
     results: dict[str, list[tuple[float, float]]] = {"A": [], "B": []}
     cmds = {"A": args.cmd[0], "B": args.cmd[1]}
+    # A benchmark command that hangs must not wedge the tool (perf_offenders
+    # SPAWN-NO-TIMEOUT); --timeout overrides, 0 means no ceiling.
+    _timeout = float(getattr(args, "timeout", 1800.0) or 0) or None
     for which in order:
         cpu0, wall0 = time.process_time(), time.time()
         # shell=True keeps the documented CLI ("--cmd 'node x.mjs'"), and
         # CREATE_NO_WINDOW hides the cmd.exe that shell=True starts - without it
         # that cmd.exe is a console program and therefore a window.
-        rc = subprocess.run(cmds[which], shell=True, **hidden_kwargs({})).returncode
+        # timeout as a literal kwarg, not inside the dict: a detector (and a
+        # reader) must see the ceiling without evaluating hidden_kwargs
+        rc = subprocess.run(cmds[which], shell=True, timeout=_timeout,
+                            **hidden_kwargs({})).returncode
         results[which].append(((time.process_time() - cpu0) * 1000, (time.time() - wall0) * 1000))
         print(f"{which} rc={rc} cpu={(results[which][-1][0]):.0f} ms wall={results[which][-1][1]:.0f} ms")
     for which in ("A", "B"):
@@ -278,6 +284,8 @@ def main(argv: list[str]) -> int:
 
     s = sub.add_parser("ab", help="A,B,B,A comparison of two commands")
     s.add_argument("--cmd", action="append", required=True, metavar="SHELL")
+    s.add_argument("--timeout", type=float, default=1800.0,
+                   help="wall ceiling per run in seconds (0 = no ceiling)")
     s.set_defaults(fn=cmd_ab)
 
     s = sub.add_parser("report", help="print the ledger")

@@ -595,3 +595,26 @@ unmeasurable host must say CANNOT-MEASURE). The next DM about this daemon is ans
 Still open, deliberately: the passes started by `archive_scheduler`, `archive_watchdog` and
 `entity_watch` run on their own threads and log their own work; wrapping their `start()` would measure
 nothing. Their cadence is unchanged.
+
+## 15. The gate's population widened to `tools/` and `scripts/` — and it caught itself
+
+`TARGET_DIRS` was `backend/` only; the DM's class list covers *our* tooling too (a suite, a gate run, a
+build). Widening it surfaced 35 findings and, in the process, three defects **in the detector**:
+
+| detector defect | measured | fix |
+|---|---|---|
+| `ast.walk` counted as a directory walk | the gate flagged its own `_accum_capped` / `selftest` | recursive filesystem walks only (`rglob`, `os.walk`, `**` globs); `ast.*`/`xml.*` excluded |
+| a one-directory listing counted as unbounded | 28 backend sites, all `iterdir`/`scandir` on owned cache roots | `iterdir`/`scandir`/non-`**` globs are bounded by that directory's entries — no longer findings |
+| substring test for `from subprocess import run` | matched this file's own COMMENT about the pattern, so `census = run(...)` read as a process spawn | the module's real `ImportFrom` set is parsed and passed to the rule |
+
+Fixed at source (not registered): `tools/delta_minimize.py` drained a dead pipe at 100 Hz → 50 ms
+(`HOT-SLEEP` floor); `tools/perf_probe.py --cmd A B` had no ceiling → `--timeout` (default 1800 s),
+passed as a literal kwarg so a reader and the detector both see it.
+
+Registered with a number, because they are bounded by construction: `scripts/lib/hidden_exec.{run,
+check_output}` (the scripts' funnel, forwards the caller's timeout), `tools/capped.py main` (win32 never
+reaches that branch), `perf_probe.cmd_spy` (timeout via `hidden_kwargs`), `lawchecks.iter_source_files`
+(repo source walk, three trees pruned), `delta_minimize.positive_report_commit` (one output dir),
+`perf_offenders.analyse_tree` (the census itself, 156 files), `perf_probe.cmd_ab` (four fixed runs).
+
+Result: `FINDINGS: 31 (accepted: 31, UNREGISTERED: 0, stale 0) VERDICT: PASS`, `--selftest` 26 arms.
