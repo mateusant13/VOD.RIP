@@ -34,10 +34,20 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from hidden_exec import hidden_kwargs  # noqa: E402
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when `pid` is a live process. `os.kill` is never used on Windows."""
+    try:
+        import psutil
+        return psutil.pid_exists(pid) and psutil.Process(pid).status() != "zombie"
+    except Exception:  # noqa: BLE001 - cannot ask: assume alive, never steal a live lock
+        return True
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_CPU = 20
@@ -56,7 +66,6 @@ def main(argv: list[str]) -> int:
     # 2026-11-08, `watcher run` does not relay the child's stdout through every
     # harness, so a run could finish with no counts visible here. The exit code
     # alone cannot say WHICH arms fell.
-    import tempfile
     report = Path(tempfile.gettempdir()) / ("suite-gate-%d.xml" % __import__("os").getpid())
     inner = [sys.executable, "-m", "pytest", *(args.targets or ["backend/tests"]),
              "-q", "--no-header", "-rf", "--junitxml=%s" % report]
@@ -70,6 +79,23 @@ def main(argv: list[str]) -> int:
         print("suite-gate: %s not found; refusing to run UNCAPPED" % watcher, file=sys.stderr)
         return 4
 
+    # ONE heavy job at a time is this file's whole point, so it is enforced where
+    # the second session is STARTED and not inside a fixture 90 s later: the repo's
+    # conftest takes `.vodrip-pytest-suite.lock`, and a second session that waited
+    # on it inside a fixture was killed by pytest.ini's 180 s per-test deadline
+    # (measured 2026-11-08: exit 1, no summary, three runs spent). A live holder
+    # means a suite is already running; refuse, name it, and let the caller choose.
+    lock = Path(tempfile.gettempdir()) / ".vodrip-pytest-suite.lock"
+    if lock.exists():
+        try:
+            holder = int(lock.read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            holder = 0
+        if holder and _pid_alive(holder):
+            print("suite-gate: REFUSED - a pytest session (pid %d) already holds %s. "
+                  "One heavy job at a time; wait for it or slice your run."
+                  % (holder, lock), file=sys.stderr)
+            return 6
     print("suite-gate: ceiling %d%% of the machine, %d target(s): %s"
           % (args.cpu, len(args.targets or ["backend/tests"]),
              " ".join(args.targets or ["backend/tests"])))

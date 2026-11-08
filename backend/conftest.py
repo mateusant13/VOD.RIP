@@ -628,7 +628,12 @@ _SUITE_LOCK = Path(tempfile.gettempdir()) / ".vodrip-pytest-suite.lock"
 # Shorten with VODRIP_PYTEST_SUITE_WAIT_S for a probe that touches no scratch
 # while a full run holds the lock: it still WAITS and still says so, it just does
 # not sit behind the whole suite.
-_SUITE_LOCK_WAIT_S = float(os.environ.get("VODRIP_PYTEST_SUITE_WAIT_S", 600.0))
+# 120 s, NOT 600: measured 2026-11-08, two overlapping sessions made the second one
+# wait inside a fixture while pytest.ini's `timeout = 180` fired, and the run died
+# silently (exit 1, no summary). A wait that cannot finish before the per-test
+# deadline is not a wait, it is a silent death - so the wait gives up first and
+# prints its message (the run continues on its own scratch).
+_SUITE_LOCK_WAIT_S = float(os.environ.get("VODRIP_PYTEST_SUITE_WAIT_S", 120.0))
 _suite_lock_held = False
 
 
