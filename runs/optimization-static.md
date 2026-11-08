@@ -777,4 +777,13 @@ Measured on his screen, YouTube row `titiltei` / `ch_mrafykd6`:
 | CANAIS → titiltei (YouTube) → PREVIEW | **1 037 ms**, 1 × 409, then `206 stream.mp4` |
 | CANAIS → kingsman265_twitch → PREVIEW | **1 410 ms**, `200 master.m3u8` → `200` segments |
 | `vitest run src/twitchAdBlock src/previewPlayerUtils.test.ts src/ChannelExplorePopup.test.tsx` | **81 passed (3 files)** |
+| `vitest run` (whole suite) | **93 files / 1 371 tests passed**, 273 s |
 | `tsc --noEmit` | clean |
+| `vite build` + copy to `backend/static` | built, 1 523 kB main chunk |
+
+**Kick post-change: UNMEASURED.** The app tab in the owner's browser is closed (his open tabs are
+YouTube and `twitch.tv/1worst`), and the standing order forbids opening another Chrome window or
+tabs. What the change does to Kick is only this: the pLoader it used to receive was a pass-through
+for Kick playlists (`stripTwitchAdSegments` returns the input unchanged when there is no
+`#EXT-X-DATERANGE` ad signifier), so Kick now runs hls.js's stock playlist loader. The Twitch arm
+still gets the loader and still measured 1 410 ms.
