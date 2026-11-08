@@ -1886,3 +1886,37 @@ sonda existe para manter ligado (~160x realtime medido a 2026-11-07). Correcao e
 
 Nada foi enfraquecido: nenhum skip virou passe, nenhuma propriedade caiu, o filho real continua filho real em #5 e a
 negativa de capacidade continua a existir em #6 (so' deixa de ser cacheada a partir de uma falha).
+
+## §208 — a "morte silenciosa" (rc=1, sem traceback) era o LOCK da suite a esperar 600 s dentro de um deadline de 180 s
+
+Fechado com a causa medida, não com uma hipótese. Sintoma: corridas que terminavam `exit 1` sem resumo e sem
+JUnit (`exit 1 (no JUnit report at G:\Temp\suite-gate-*.xml)`), gastas três vezes hoje.
+
+Causa, lida na pilha que o wrapper finalmente mostrou:
+
+```
+File "backend/conftest.py", line 550, in _reap_vodrip_scratch
+    _acquire_suite_lock()  # one pytest session per temp root
+File "backend/conftest.py", line 709, in _acquire_suite_lock
+    time.sleep(2.0)
++++++++++++++++++++++++++++ Timeout +++++++++++++++++++++++++++
+```
+
+`conftest` toma `.vodrip-pytest-suite.lock` para correr UMA suite de cada vez, e esperava até
+`VODRIP_PYTEST_SUITE_WAIT_S` (600 s por omissão). `backend/pytest.ini` tem `timeout = 180` por teste, e a espera
+acontece DENTRO de uma fixture — a segunda sessão era morta a meio da espera: sem traceback, sem resumo, exit 1.
+Uma espera que não cabe no deadline não é espera, é morte silenciosa; e a linha "waiting for the other session"
+ia para um stdout que o launcher não retransmite.
+
+Corrigido nos dois sítios que decidem:
+- `backend/conftest.py`: a espera passa a **120 s** (abaixo dos 180 s), por isso desiste primeiro e a corrida
+  continua na sua própria scratch — a mensagem aparece no log em vez de ser cortada;
+- `scripts/suite-gate.py`: **recusa** arrancar quando o lock está na mão de um pid vivo (`exit 6`, nomeando-o).
+  "Uma tarefa pesada de cada vez" é o motivo de o ficheiro existir, logo é imposto onde a segunda sessão nasce.
+
+Prova: `scripts/suite-gate.py backend/tests/test_no_console_children.py` -> `exit 0 — passed=7 failed=0
+errors=0 skipped=0 in 123.803s` **com veredicto JUnit**. Antes da mudança, a mesma forma devolvia
+`exit 1 (no JUnit report ...)`. Commit `9275d3cf`.
+
+Nota de honestidade sobre o `123.803s`: o ficheiro corre em 3.6 s; o resto foi uma espera de lock de uma sessão
+anterior minha. Foi essa espera, agora limitada, que produzia o "silent death".
