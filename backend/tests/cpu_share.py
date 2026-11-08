@@ -17,7 +17,12 @@ from __future__ import annotations
 import os
 import time
 
-HEALTHY_SHARE = 0.60
+# 0.25, not 0.60: measured inside the cage (2026-11-08), a run at the default
+# 20 % ceiling gets a share of ~0.36-0.47, and a 0.60 threshold SKIPPED the whole
+# module there - a skip counted as a pass is exactly the suppression this helper
+# must not become. At 0.25 only a genuinely starved box (--cpu 5 measured 0.05)
+# reports itself skipped; the ordinary capped run RUNS its arms.
+HEALTHY_SHARE = 0.25
 
 
 def cpu_share(seconds: float = 0.30) -> float:
@@ -39,3 +44,23 @@ CAPPED_REASON = (
     "red for a reason that is not the code under test. Run this file uncapped."
     % SHARE
 )
+
+def require_cpu(floor: float = HEALTHY_SHARE) -> float:
+    """Measure the share AT TEST TIME and skip only if the box is truly starved.
+
+    The module-level constant cannot decide this: measured 2026-11-08, the same
+    file read 0.728 in a fresh capped process and 0.00 when imported by pytest
+    inside the SAME cage (the job's accounting is not warm at import, and the
+    import itself is CPU-heavy). A skip decided at import therefore suppressed 13
+    real arms on a box that could run them - a skip counted as a pass. Called from
+    the arm itself, after the collector and the fixtures are done, the number is
+    real.
+    """
+    share = cpu_share(0.15)
+    if share < floor:
+        import pytest
+        pytest.skip(
+            "this process gets %.2f cpu-seconds per wall second (floor %.2f): the "
+            "arm's premise is that it gets CPU, so the measurement would be about "
+            "the box. Re-run uncapped." % (share, floor))
+    return share

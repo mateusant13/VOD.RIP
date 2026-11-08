@@ -52,8 +52,14 @@ def main(argv: list[str]) -> int:
     ap.add_argument("targets", nargs="*", help="pytest targets (default: backend/tests)")
     args = ap.parse_args(argv)
 
+    # A JUnit XML is the VERDICT, because stdout is not guaranteed: measured
+    # 2026-11-08, `watcher run` does not relay the child's stdout through every
+    # harness, so a run could finish with no counts visible here. The exit code
+    # alone cannot say WHICH arms fell.
+    import tempfile
+    report = Path(tempfile.gettempdir()) / ("suite-gate-%d.xml" % __import__("os").getpid())
     inner = [sys.executable, "-m", "pytest", *(args.targets or ["backend/tests"]),
-             "-q", "--no-header", "-rf"]
+             "-q", "--no-header", "-rf", "--junitxml=%s" % report]
     watcher = Path(args.watcher)
     if (watcher / "watcher" / "__main__.py").exists():
         cmd = [sys.executable, "-m", "watcher", "run", "--cpu", str(args.cpu), "--", *inner]
@@ -88,11 +94,13 @@ def main(argv: list[str]) -> int:
         # hidden_kwargs dict: the census reads the AST, and an option buried in
         # a dict literal is invisible to it (SPAWN-NO-TIMEOUT fired on the
         # first shape and not on this one).
-        return subprocess.call(
+        rc = subprocess.call(
             cmd,
             timeout=RUN_CEILING_S,
             **hidden_kwargs({"cwd": str(REPO), "env": env}),
         )
+        _summarise(report, rc)
+        return rc
     except subprocess.TimeoutExpired:
         print(
             "suite-gate: the suite did not finish in %ds — killed (a run that "
@@ -100,6 +108,34 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 5
+
+
+def _summarise(report: Path, rc: int) -> None:
+    """Print the counts and the failing ids from the JUnit XML, not from stdout."""
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.parse(str(report)).getroot()
+    except Exception:  # noqa: BLE001 - a missing report must not mask the exit code
+        print("suite-gate: exit %d (no JUnit report at %s)" % (rc, report))
+        return
+    suite = root if root.tag == "testsuite" else root.find("testsuite")
+    if suite is None:
+        print("suite-gate: exit %d (empty report)" % rc)
+        return
+    counts = "passed=%s failed=%s errors=%s skipped=%s in %ss" % (
+        int(suite.get("tests", 0)) - int(suite.get("failures", 0))
+        - int(suite.get("errors", 0)) - int(suite.get("skipped", 0)),
+        suite.get("failures", 0), suite.get("errors", 0),
+        suite.get("skipped", 0), suite.get("time", "?"))
+    print("suite-gate: exit %d — %s" % (rc, counts))
+    for case in root.iter("testcase"):
+        bad = case.find("failure")
+        if bad is None:
+            bad = case.find("error")
+        if bad is not None:
+            first = (bad.get("message") or "").strip().splitlines()
+            print("  RED %s::%s — %s"
+                  % (case.get("classname"), case.get("name"), first[0][:140] if first else ""))
 
 
 if __name__ == "__main__":

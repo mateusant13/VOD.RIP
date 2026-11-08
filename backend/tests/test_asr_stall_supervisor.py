@@ -132,7 +132,7 @@ if mode == "quiet":
 sys.exit(2)
 '''
 
-from cpu_share import CAPPED_REASON, HEALTHY_SHARE, SHARE  # noqa: E402
+from cpu_share import require_cpu  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -376,15 +376,15 @@ def test_stall_kill_and_release_together_leave_a_recoverable_job(logf):
 
 # --- 4. healthy workers are never killed ---------------------------------
 
-@pytest.mark.skipif(
-    SHARE < HEALTHY_SHARE,
-    reason="the premise of this arm is that the busy child BURNS CPU so the "
-           "watchdog counts it as progress; on a throttled box that premise is "
-           "false and the arm would report a kill that says nothing about the "
-           "watchdog. " + CAPPED_REASON,
-)
 def test_busy_healthy_child_is_not_killed(logf):
-    """A working child advances its heartbeat and burns CPU: healthy."""
+    """A working child advances its heartbeat and burns CPU: healthy.
+
+    The premise (the busy child BURNS CPU, so the watchdog counts it as progress)
+    is checked PER ARM, never at import: an import-time share read 0.00 inside a
+    cage that later measured 0.728, and a skip decided there suppressed the arm
+    for no reason.
+    """
+    require_cpu()
     job = _make_running_job("transcribe-test-busy")
     proc = _spawn("busy", {"VODRIP_TEST_JOB_ID": job, "VODRIP_TEST_BUSY_S": "9"})
     stop = threading.Event()

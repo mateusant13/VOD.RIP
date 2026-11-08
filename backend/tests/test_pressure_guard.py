@@ -31,10 +31,9 @@ from pathlib import Path
 
 import pytest
 
-from cpu_share import CAPPED_REASON, HEALTHY_SHARE, SHARE, cpu_share
+from cpu_share import cpu_share, require_cpu
 from services.system_pressure import PressureGuard, PressureReading
 
-pytestmark = pytest.mark.skipif(SHARE < HEALTHY_SHARE, reason=CAPPED_REASON)
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -148,6 +147,7 @@ def test_red_job_survives_without_the_guard():
     This is what the owner measured for 7 h. It is also the control that makes
     the GREEN test meaningful: the subprocess does not die on its own.
     """
+    require_cpu()  # a wall-clock arm: skip only if the box is starved
     proc = _spawn_sleeper()
     try:
         time.sleep(5.0)
@@ -167,6 +167,7 @@ def test_green_guard_kills_the_job_within_5s():
     still acts on. A stutter reading alone never kills a job any more (see
     `test_a_stutter_reading_never_stops_the_worker`).
     """
+    require_cpu()  # a wall-clock arm: skip only if the box is starved
     rec = _Recorder()
     proc = _spawn_sleeper()
     died = threading.Event()
@@ -356,6 +357,7 @@ def test_a_new_squeeze_restarts_the_clear_clock():
 
 def test_supervisor_holds_the_respawn_until_clear():
     """The exact gate `worker_server.main()` uses before spawning a child."""
+    require_cpu()  # a wall-clock arm: skip only if the box is starved
     from worker_server import _await_pressure_clear
 
     rec = _Recorder()
@@ -390,6 +392,7 @@ def test_supervisor_holds_the_respawn_until_clear():
 
 def test_supervisor_graceful_stop_kills_a_real_child():
     """The production stop path: ask, then kill. It must actually work."""
+    require_cpu()  # a wall-clock arm: skip only if the box is starved
     from worker_server import _terminate_child_gracefully
 
     proc = _spawn_sleeper()
@@ -415,6 +418,7 @@ def test_supervisor_graceful_stop_kills_a_real_child():
 
 def test_once_pass_has_a_hard_time_ceiling():
     """R1: `--once` cannot be unbounded — the ceiling is a real, read env knob."""
+    require_cpu()  # a wall-clock arm: skip only if the box is starved
     from services import archive_transcribe
 
     assert archive_transcribe._once_max_seconds() > 0
