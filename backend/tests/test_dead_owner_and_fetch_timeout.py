@@ -6,6 +6,7 @@
    while a live consumer stamped the tag heartbeat; only a NEW claim could
    reclaim it, and the cap is what prevented the claim.
 """
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -279,3 +280,106 @@ def test_importing_the_events_module_does_not_import_numpy():
     )
     assert proc.returncode == 0, proc.stderr[-800:]
 
+
+
+def test_a_row_parks_after_k_stalls_and_stops_blocking_the_queue(monkeypatch, tmp_path):
+    """After `k` stalls a row is PARKED hours out, so it cannot block the queue.
+
+    MEASURED DEFECT (2026-11-09): 1 285 rows queued, 1 running, 0 done per
+    hour. One trickling pull owned the only fetch slot and the generic failure
+    path requeued it on the 60 s-doubling curve, so the same dead row kept
+    coming back to the head of the queue. `k = _STALL_PARK_AFTER` (3): the
+    first stalls back off 15 min, the third parks the row `_STALL_PARK_S`
+    (6 h) out — and the claim returns the NEXT row instead.
+
+    RED before the fix: the third stall spent `max_attempts` and landed
+    'failed' with `next_retry_at = NULL` (and there was no stall counter at
+    all), so the park-with-hours-out contract did not exist.
+    """
+    import os
+
+    from services import archive_db
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    archive_db.execute("DELETE FROM archive_jobs")
+    archive_db.execute("DELETE FROM user_focus")
+    archive_db.execute(
+        "INSERT INTO archive_jobs (id, kind, platform, video_id, status, attempts,"
+        " max_attempts, priority, created_at, updated_at) VALUES"
+        " ('proof-park-a','transcribe','twitch','parkvid-a','running',0,3,100,?,?)",
+        (now, now),
+    )
+    archive_db.execute(
+        "INSERT INTO archive_jobs (id, kind, platform, video_id, status, attempts,"
+        " max_attempts, priority, created_at, updated_at) VALUES"
+        " ('proof-park-b','transcribe','twitch','parkvid-b','queued',0,3,90,?,?)",
+        (now, now),
+    )
+    try:
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(archive_transcribe, "_job_engine", lambda *_a, **_k: "parakeet")
+        monkeypatch.setattr(
+            archive_transcribe, "_prefetch_next_row", lambda *_a, **_k: None,
+            raising=False,
+        )
+        monkeypatch.setattr(
+            archive_transcribe, "_resolve_remote_playback",
+            lambda *_a, **_k: ("http://fake/x.m3u8", {}),
+        )
+        monkeypatch.setattr(
+            archive_transcribe, "_video_duration_sec", lambda *_a, **_k: 0.0
+        )
+        monkeypatch.setattr(
+            archive_transcribe, "_fetch_audio_cmd", lambda *a, **k: ["ffmpeg"]
+        )
+        monkeypatch.setattr(
+            archive_transcribe, "_run_fetch_child",
+            lambda *a, **k: (_ for _ in ()).throw(
+                archive_transcribe._FetchStalled(["ffmpeg"], 120.0)
+            ),
+        )
+        # The cap is a claim-time gate set by run_worker; this test drives the
+        # claim directly and wants the default (no cap).
+        monkeypatch.setattr(archive_transcribe, "_transcribe_cap", [0])
+
+        job = {"id": "proof-park-a", "kind": "transcribe", "platform": "twitch",
+               "video_id": "parkvid-a"}
+        k = getattr(archive_transcribe, "_STALL_PARK_AFTER", 3)
+        for stall in range(1, k + 1):
+            # Simulate the claim: the row is queued between rounds.
+            archive_db.execute(
+                "UPDATE archive_jobs SET status='running', next_retry_at=NULL "
+                "WHERE id='proof-park-a'"
+            )
+            archive_transcribe._process_job(dict(job))
+            row = archive_db.query(
+                "SELECT * FROM archive_jobs WHERE id='proof-park-a'"
+            )[0]
+            assert int(row["attempts"]) == stall, dict(row)
+            assert row["status"] == "queued", dict(row)
+            assert row["next_retry_at"], dict(row)
+            if "stall_count" in row.keys():
+                assert int(row["stall_count"] or 0) == stall, dict(row)
+            if stall < k:
+                assert "parked" not in (row["error"] or ""), dict(row)
+
+        parked = archive_db.query(
+            "SELECT * FROM archive_jobs WHERE id='proof-park-a'"
+        )[0]
+        assert parked["status"] == "queued", dict(parked)
+        assert "parked after 3 stalls" in (parked["error"] or ""), dict(parked)
+        parked_at = datetime.fromisoformat(parked["next_retry_at"])
+        hours_out = (parked_at - datetime.now(timezone.utc)).total_seconds() / 3600.0
+        assert hours_out > 1.0, (
+            f"the parked row is due in {hours_out:.2f}h — it can still block the "
+            f"queue: {dict(parked)}"
+        )
+
+        # THE PROPERTY: the parked row cannot block the claim.
+        claimed = archive_transcribe._claim_next_job()
+        assert claimed is not None, "the queue stalled on the parked row"
+        assert claimed["id"] == "proof-park-b", (
+            f"the claim returned {claimed['id']!r} while proof-park-a was parked"
+        )
+    finally:
+        archive_db.execute("DELETE FROM archive_jobs")

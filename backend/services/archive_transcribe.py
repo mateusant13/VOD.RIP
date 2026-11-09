@@ -1319,6 +1319,135 @@ def _governor_download_release() -> None:
         logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
 
+# --- fetch look-ahead (depth 1) --------------------------------------------
+# The job cap (queue_policy.transcribe_job_concurrency, live 1) bounds DECODE,
+# not the network. With one row running, the worker's only fetch is that row's,
+# so 1 285 rows queue behind one trickling CDN stream while the decode lane
+# idles (MEASURED 2026-11-09: running 1 / queued 1 285 / 0 done per hour; the
+# live ffmpeg wrote 0.16 MB/s and owned the slot). This look-ahead downloads
+# the NEXT claimable CDN row's audio into its stable per-video scratch dir while
+# the current row is in its fetch/ASR phase; the claim then finds `audio.flac`
+# on disk (or joins the in-flight future) and decodes immediately.
+#
+# CEILING: concurrent fetches <= _PREFETCH_DEPTH + 1 (the running job's own
+# pull), i.e. 2. Each pull is paced by `-readrate 12` (~235 KB/s declared,
+# ~160 KB/s measured) and the download governor's AIMD semaphore (2..8) still
+# gates the pool, so the look-ahead costs one more BOUNDED stream, never an
+# unpaced one. The box measured 36 % busy, and archive children run
+# BELOW_NORMAL (hidden_spawn.background_flags), so the second stream yields to
+# the API and to interactive work.
+_PREFETCH_DEPTH = 1
+_prefetch_lock = threading.Lock()
+_prefetch_inflight: dict[tuple[str, str], Future] = {}
+
+
+def _prefetch_key(platform: str, video_id: str) -> tuple[str, str]:
+    return (str(platform), str(video_id))
+
+
+def _prefetch_take(platform: str, video_id: str) -> Optional[Future]:
+    """Pop the in-flight look-ahead for THIS row, if one exists.
+
+    Popping (not peeking) is deliberate: the claim owns the await, and a second
+    claim of the same row must not consume a future whose result another
+    executor already took. The pool thread also pops in its own finally, so
+    both sides use pop(key, None)."""
+    with _prefetch_lock:
+        return _prefetch_inflight.pop(_prefetch_key(platform, video_id), None)
+
+
+def _prefetch_start(platform: str, video_id: str) -> Optional[Future]:
+    """Submit one look-ahead pull for a row nobody has claimed yet.
+
+    Returns the future, or None when the depth is full, the row is already
+    being fetched, or the download governor refuses a second stream. The
+    future's result is the scratch stash ({"wav", "dir"}) a joining claim
+    adopts; its exception is re-raised to that claim and logged otherwise, so
+    an unclaimed look-ahead can never raise into the worker loop."""
+    key = _prefetch_key(platform, video_id)
+    with _prefetch_lock:
+        if key in _prefetch_inflight:
+            return _prefetch_inflight[key]
+        if len(_prefetch_inflight) >= _PREFETCH_DEPTH:
+            return None
+    if not _governor_download_acquire(timeout=5.0):
+        return None
+    stash: dict = {}
+
+    def _pull() -> dict:
+        try:
+            _prefetch_twitch_kick_audio(platform, video_id, stash)
+            return stash
+        finally:
+            with _prefetch_lock:
+                _prefetch_inflight.pop(key, None)
+            _governor_download_release()
+
+    with _prefetch_lock:
+        if len(_prefetch_inflight) >= _PREFETCH_DEPTH:
+            _governor_download_release()   # lost the race to another submit
+            return None
+        future = _get_download_pool().submit(_pull)
+        _prefetch_inflight[key] = future
+
+    def _settle(fut: Future) -> None:
+        # A cancelled look-ahead never entered _pull, so its finally cannot
+        # release the governor this submission acquired — do it here.
+        if fut.cancelled():
+            _governor_download_release()
+            return
+        # Retrieve the exception NOW: a look-ahead nobody claims would
+        # otherwise log "Future exception was never retrieved" at GC. The
+        # verdict itself is logged once, at debug — the claimed job is the
+        # place a failure becomes a row outcome.
+        try:
+            fut.exception()
+        except Exception:  # noqa: BLE001 - cancelled or already retrieved
+            return
+
+    future.add_done_callback(_settle)
+    return future
+
+
+def _prefetch_next_row(platform: str, video_id: str) -> None:
+    """Start the depth-1 look-ahead for the next claimable CDN row.
+
+    Same ordering as `_claim_next_job` (priority DESC, shortest-first,
+    created_at ASC) and the same claim-time gates (user focus), but READ-ONLY:
+    the row is not claimed, so the job cap is untouched and the row keeps its
+    queue position. Only Twitch/Kick rows that will actually fetch are
+    candidates — a local archive needs no pull, and the YouTube lane's fetch is
+    yt-dlp with a different resume/credentials contract, so it stays serial.
+    """
+    try:
+        focus = queue_policy.active_focus()
+        rows = archive_db.query(
+            """SELECT platform, video_id FROM archive_jobs
+               WHERE kind='transcribe' AND status='queued'
+                 AND platform IN ('twitch','kick')
+                 AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                 AND NOT (platform = ? AND video_id = ?)
+               ORDER BY priority DESC, COALESCE(
+                 (SELECT duration_sec FROM videos
+                    WHERE videos.platform = archive_jobs.platform
+                      AND videos.video_id = archive_jobs.video_id),
+                 99999) ASC, created_at ASC
+               LIMIT 8""",
+            (_now_iso(), platform, video_id),
+        )
+    except Exception:
+        logger.debug("prefetch look-ahead query failed", exc_info=True)
+        return
+    for row in rows:
+        p, v = str(row["platform"]), str(row["video_id"])
+        if focus is not None and (p, v) != (str(focus[0]), str(focus[1])):
+            continue
+        if _has_local_archive(p, v):
+            continue
+        if _prefetch_start(p, v) is not None:
+            return
+
+
 def _prefetch_youtube_audio(
     video_id: str, audio_stash: dict, job_id: Optional[str] = None,
 ) -> Path:
@@ -4403,18 +4532,39 @@ _FETCH_RW_TIMEOUT_US = 30_000_000
 # finish it. 580 queued transcribe rows are above that length right now.
 #
 # What actually ends an attempt, in order:
-#   * STALL: no new byte in the part file for `_FETCH_STALL_S` -> dead. 120 s
-#     is 4x ffmpeg's own `-rw_timeout` (30 s), so a socket that dies is
-#     reported by ffmpeg itself (its stderr names the URL) before this fires,
-#     and a merely slow segment never trips it. A pull that keeps arriving
-#     never dies here, however long the VOD is.
+#   * STALL: less than `_FETCH_STALL_FLOOR_BPS` of new audio across
+#     `_FETCH_STALL_WINDOW_S` -> dead. The window (120 s) is 4x ffmpeg's own
+#     `-rw_timeout` (30 s), so a socket that dies is reported by ffmpeg itself
+#     (its stderr names the URL) before this fires. The FLOOR is the half
+#     `-rw_timeout` cannot see: a CDN that answers every request with a
+#     trickle grows the part file by a few bytes, so "the file did not grow"
+#     never fires, and the pull owns the fetch slot until its ceiling
+#     (MEASURED 2026-11-09: one row running 30 h, 1 285 queued, 0 done/hour,
+#     249 MB of part on disk = 2.3 KB/s averaged over the 30 h).
+#     The floor is ONE media-second per wall-clock second (19 600 B/s of
+#     FLAC): a pull slower than realtime cannot hand back a transcript while
+#     the VOD is still fresh, and the queue — not the row — pays for it. The
+#     healthy deliveries measured on this box are 5.53x (108 KB/s) to 12x
+#     (~235 KB/s), so a healthy pull is 5.5x above the floor; the stalled row
+#     was 8.5x below it.
 #   * CEILING: `_fetch_timeout_s` — a hard per-attempt bound so a pull that
 #     dribbles one byte every 100 s cannot run forever. Derived from the row's
 #     own duration and the DECLARED pace, times `_FETCH_CEILING_SLACK`: 3x
 #     covers the measured 12 -> 5.53 delivery gap (2.17x) with margin.
 # Between them, the wall budget follows the pull instead of predicting it.
-_FETCH_STALL_S = 120.0
+_FETCH_STALL_WINDOW_S = 120.0
+_FETCH_STALL_FLOOR_BPS = _FETCH_BYTES_PER_MEDIA_SEC
 _FETCH_CEILING_SLACK = 3.0
+# How many STALLS one row may spend before it is parked out of the claim order.
+# A stall charges an attempt (it IS a spent attempt), but it is not a verdict
+# about the video, so `max_attempts` is not what ends it: the first stalls get
+# a 15-minute backoff and at the threshold the row is parked `_STALL_PARK_S`
+# (6 h) out, so the newest VODs — the ones the product shows warm first — drain
+# ahead of a dead one instead of queueing behind it (1 285 rows queued, 0
+# done/hour on 2026-11-09).
+_STALL_PARK_AFTER = 3
+_STALL_BACKOFF_S = 15 * 60.0
+_STALL_PARK_S = 6 * 3600.0
 # Watchdog cadence while the pull runs. 5 s is 1/24 of the stall window: fine
 # enough that a dead pull is reaped promptly, coarse enough to cost nothing.
 _FETCH_POLL_S = 5.0
@@ -4772,7 +4922,7 @@ def _fetch_timeout_s(platform: str, video_id: str) -> float:
     """HARD CEILING for ONE attempt of the paced fetch, in seconds.
 
     This is not a prediction of how long the pull will take — the pull is
-    ended by the STALL watchdog (`_FETCH_STALL_S`) the moment it stops
+    ended by the STALL watchdog (`_FETCH_STALL_WINDOW_S`) the moment it stops
     arriving, and it RESUMES from the audio already on disk, so an attempt
     that hits this ceiling costs only the part it wrote. The ceiling exists so
     a pull that dribbles a byte every 100 s cannot run forever.
@@ -5056,12 +5206,16 @@ def _run_fetch_child(
 
     TWO BOUNDS, and only one of them is a clock:
 
-    * *stall_s* (default `_FETCH_STALL_S`) — the pull is dead when *watch_path*
-      has not GROWN for that long. This is the bound a progressing pull never
-      hits, which is the whole point: the old single budget was a PREDICTION of
-      the wall time (duration/12 + 300) and the pull delivers 5.53x against a
-      declared 12x, so every row above 3 080 s was killed while it was still
-      making progress.
+    * *stall_s* (default `_FETCH_STALL_WINDOW_S`) — the pull is dead when
+      *watch_path* delivered less than `_FETCH_STALL_FLOOR_BPS` across that
+      window. The FLOOR is load-bearing: "did not grow at all" misses the CDN
+      that answers every request with a trickle, which grows the part file by
+      a few bytes forever and used to own the fetch slot until its ceiling
+      (see the constants block). This is the bound a healthy pull never hits:
+      the old single budget was a PREDICTION of the wall time
+      (duration/12 + 300) and the pull delivers 5.53x against a declared 12x,
+      so every row above 3 080 s was killed while it was still making
+      progress.
     * *timeout_s* — the hard ceiling (`_fetch_timeout_s`), so a pull that
       dribbles one byte every 100 s cannot run forever.
 
@@ -5109,20 +5263,25 @@ def _run_fetch_child(
 
     reader = threading.Thread(target=_drain, name="fetch-drain", daemon=True)
     reader.start()
-    stall = _FETCH_STALL_S if stall_s is None else float(stall_s)
+    stall = _FETCH_STALL_WINDOW_S if stall_s is None else float(stall_s)
     tick = min(_FETCH_POLL_S, max(0.05, stall / 4.0))
-    started = last_growth = time.monotonic()
-    last_size = _size()
+    started = time.monotonic()
+    window_at = started
+    window_size = _size()
     killed: Optional[sp.TimeoutExpired] = None
     while proc.poll() is None:
         time.sleep(tick)
         now = time.monotonic()
         size = _size()
-        if size > last_size:
-            last_size, last_growth = size, now
-        if now - last_growth > stall:
-            killed = _FetchStalled(cmd, now - last_growth)
-            break
+        if now - window_at >= stall:
+            # A window closed. Judge the RATE across it, not whether the file
+            # moved: a trickle of a few bytes passes a "did it grow" test and
+            # holds the only fetch slot (see _FETCH_STALL_FLOOR_BPS).
+            elapsed = now - window_at
+            if (size - window_size) < _FETCH_STALL_FLOOR_BPS * elapsed:
+                killed = _FetchStalled(cmd, elapsed)
+                break
+            window_size, window_at = size, now
         if now - started > timeout_s:
             killed = sp.TimeoutExpired(cmd, timeout_s)
             break
@@ -5149,7 +5308,7 @@ def _fetch_remote_audio(
     Kick: the channel videos API resolves the VOD m3u8 (kick_api_service.
     get_video_info_api) — Kick HLS has no audio-only variant, so ffmpeg
     discards the video track (-vn). Both are bounded by the STALL watchdog
-    (`_FETCH_STALL_S`) and the hard ceiling (`_fetch_timeout_s`). ffmpeg
+    (`_FETCH_STALL_WINDOW_S`) and the hard ceiling (`_fetch_timeout_s`). ffmpeg
     headers mirror the live-captions rule: Twitch edge CDNs 403 an Origin
     header on segment fetches (the usher master needs it, the nauth-signed
     segments must not carry it).
@@ -5292,10 +5451,17 @@ def _fetch_into_parts(
         else:
             reason = f"hit its {int(exc.timeout)}s ceiling"
         kept = _fetch_resume_offset(outdir)[0]
-        raise _YtDownloadTimedOut(
+        verdict = _YtDownloadTimedOut(
             f"{platform} VOD audio fetch {reason} for {video_id}; "
             f"{kept:.0f}s of audio kept on disk for the next attempt"
-        ) from exc
+        )
+        # The job needs to tell a STALL from a CEILING without parsing the
+        # message: a stall is charged to `stall_count` and parked (see
+        # _park_stalled_attempt), while a ceiling is an ordinary failed
+        # attempt. Set on the instance so the class hierarchy the retry guard
+        # already exempts (_YtDownloadTimedOut) is unchanged.
+        verdict.stalled = isinstance(exc, _FetchStalled)
+        raise verdict from exc
     finally:
         watchdog_stop.set()
         watchdog.join(timeout=2.0)
@@ -6617,6 +6783,64 @@ def _park_lane_unavailable(job_id: str, error: str) -> None:
     archive_db.update_job(job_id, status="failed", error=error[:400])
 
 
+def _park_stalled_attempt(job_id: str, message: str) -> bool:
+    """Charge ONE stall to the row; park it out of the claim order at the threshold.
+
+    A stall IS a spent attempt (`attempts + 1`), so the row's history stays
+    honest — but the retry it earns is the STALL backoff (`_STALL_BACKOFF_S`,
+    15 min), not the 60-second curve that would put the same dead row back at
+    the head of a 1 285-row queue. At `_STALL_PARK_AFTER` the row is parked
+    `_STALL_PARK_S` (6 h) out, so the newest VODs — the ones the product shows
+    warm first — drain ahead of it. The park, not `max_attempts`, is what
+    bounds a stalling row: a stall is not a verdict about the video (the CDN
+    may recover), so the terminal budget must not be what ends it. The partial
+    audio stays on disk (the scratch dir IS the resume cache) and `progress`
+    is left alone, so the UI still shows how much was pulled.
+
+    Deliberately a raw compare-and-set, not archive_db.update_job: that
+    function applies the generic failure classification (terminal markers,
+    rate/gate delay, `max_attempts` parking) to a condition none of those
+    describe.
+
+    Returns True when the row moved (the caller then returns without the
+    ordinary failure path), False when the DB refused and the caller must fall
+    back to it.
+    """
+    try:
+        rows = archive_db.query(
+            "SELECT COALESCE(stall_count, 0) AS n, COALESCE(attempts, 0) AS a "
+            "FROM archive_jobs WHERE id=?",
+            (job_id,),
+        )
+        stalls = int(rows[0]["n"] or 0) + 1 if rows else 1
+        attempts = int(rows[0]["a"] or 0) + 1 if rows else 1
+        if stalls >= _STALL_PARK_AFTER:
+            delay, label = _STALL_PARK_S, f"parked after {stalls} stalls"
+        else:
+            delay, label = _STALL_BACKOFF_S, f"stall {stalls}/{_STALL_PARK_AFTER}"
+        now = _now_iso()
+        cur = archive_db.execute(
+            "UPDATE archive_jobs SET status='queued', stall_count=?, attempts=?, "
+            "next_retry_at=?, error=?, updated_at=?, heartbeat=?, "
+            "work_heartbeat=?, worker_pid=NULL "
+            "WHERE id=? AND status='running'",
+            (stalls, attempts, archive_db._now_iso_plus(delay),
+             f"{label}: {message}"[:400], now, now, now, job_id),
+        )
+        moved = bool(getattr(cur, "rowcount", 0))
+    except Exception:
+        logger.debug("stall park failed for %s — falling back", job_id, exc_info=True)
+        return False
+    if moved:
+        logger.warning(
+            "transcribe job %s %s (%d/%d stalls, attempt %d): %s",
+            job_id,
+            "PARKED" if stalls >= _STALL_PARK_AFTER else "backing off",
+            stalls, _STALL_PARK_AFTER, attempts, message[:200],
+        )
+    return moved
+
+
 def _process_job(job: dict, *, multi: bool = False) -> dict:
     """Run one claimed job; never raises — failures land in archive_jobs.error.
 
@@ -6759,6 +6983,10 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
         # with other jobs' downloads (single GPU lane benefits most —
         # sequential downloads become parallel).
         _prefetch_future: Optional[Future] = None
+        # The download governor is released exactly once, by _resolve_prefetch.
+        # A job that JOINS a look-ahead future holds no governor (the pool
+        # thread that started the pull does), so it starts out released.
+        _download_governor_released = False
         if job.get("kind") == "transcribe" and not audio_stash.get("wav"):
             if platform == "youtube":
                 _governor_download_acquire(timeout=60.0)
@@ -6766,11 +6994,24 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                     _prefetch_youtube_audio, video_id, audio_stash, job_id,
                 )
             elif platform in ("twitch", "kick") and not _has_local_archive(platform, video_id):
-                _governor_download_acquire(timeout=60.0)
-                _prefetch_future = _get_download_pool().submit(
-                    _prefetch_twitch_kick_audio, platform, video_id, audio_stash,
-                    job_id,
-                )
+                joined = _prefetch_take(platform, video_id)
+                if joined is not None:
+                    # This row's audio is ALREADY being pulled by the previous
+                    # job's look-ahead: join it instead of starting a second
+                    # ffmpeg (the per-video fetch lock would refuse one).
+                    _prefetch_future = joined
+                    _download_governor_released = True
+                else:
+                    _governor_download_acquire(timeout=60.0)
+                    _prefetch_future = _get_download_pool().submit(
+                        _prefetch_twitch_kick_audio, platform, video_id, audio_stash,
+                        job_id,
+                    )
+                # DEPTH-1 LOOK-AHEAD: the NEXT claimable row's audio starts
+                # downloading now, while THIS row is in its fetch/ASR phase.
+                # The job cap still claims one VOD at a time; this only moves
+                # the network wait off the decode lane's critical path.
+                _prefetch_next_row(platform, video_id)
 
         # GPU sequential gate: one video at a time on the GPU. A GPU-pinned
         # thread finding another video active (or a live-caption session
@@ -6815,10 +7056,14 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                     job_id, platform, video_id,
                 )
                 # Cancel the in-flight prefetch so it does not hold a
-                # download-pool thread after this job requeues.
+                # download-pool thread after this job requeues. A JOINED
+                # look-ahead is released by the pool thread that owns the
+                # governor, never by this job (see the prefetch block).
                 if _prefetch_future is not None:
                     _prefetch_future.cancel()
-                    _governor_download_release()
+                    if not _download_governor_released:
+                        _governor_download_release()
+                        _download_governor_released = True
                 if audio_stash.get("dir"):
                     shutil.rmtree(str(audio_stash.pop("dir")), ignore_errors=True)
                 return {
@@ -6859,8 +7104,6 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
         # 2.31 GB of FLAC). The download functions stash the audio path +
         # owner dir here; the retry call finds the stash and the job-level
         # finally releases whatever is left.
-
-        _download_governor_released = False  # guard against double-release on retry
 
         def _resolve_prefetch() -> None:
             """Await the ONE audio fetch this job makes, and let its failure
@@ -6921,7 +7164,7 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                     while True:
                         remaining = deadline - time.monotonic()
                         try:
-                            _prefetch_future.result(
+                            fetched = _prefetch_future.result(
                                 timeout=max(0.05, min(_PREFETCH_POLL_S, remaining))
                             )
                             break
@@ -6930,7 +7173,7 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                                 # Surface the fetch's OWN verdict (the pool
                                 # thread's exception) instead of a timeout the
                                 # caller would requeue as if the pull were slow.
-                                _prefetch_future.result()
+                                fetched = _prefetch_future.result()
                                 break
                             if remaining <= 0:
                                 # The pool thread is still downloading. Raise
@@ -6953,6 +7196,12 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                                 logger.debug(
                                     "prefetch heartbeat failed", exc_info=True
                                 )
+                    # A JOINED look-ahead returns the scratch stash it filled
+                    # (its pool thread could not see this job's dict). The
+                    # job's OWN submission writes into `audio_stash` directly
+                    # and returns a Path, so this is a no-op for it.
+                    if isinstance(fetched, dict):
+                        audio_stash.update(fetched)
             finally:
                 if not _download_governor_released:
                     _governor_download_release()
@@ -7142,6 +7391,17 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             "error": str(exc),
         }
     except Exception as exc:  # job-level failure — worker keeps going
+        # A STALL is charged to `stall_count`, not to the terminal attempt
+        # budget, and parks the row out of the claim order at the threshold
+        # (see _park_stalled_attempt). Checked BEFORE the generic failure path
+        # because update_job would spend an attempt on a condition that is not
+        # a verdict about the video.
+        if getattr(exc, "stalled", False) and _park_stalled_attempt(job_id, str(exc)):
+            return {
+                "job_id": job_id,
+                "parked": "stalled",
+                "error": str(exc)[:400],
+            }
         try:
             from yt_dlp.utils import DownloadError
             is_expected = isinstance(exc, (DownloadError, _YoutubeTransientFetch))

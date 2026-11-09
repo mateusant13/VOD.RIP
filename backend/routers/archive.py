@@ -1962,6 +1962,58 @@ def _ensure_deep_jobs_table() -> None:
     except sqlite3.Error as exc:
         logger.debug("deep_jobs age_parked migration failed: %s", exc)
     _deep_jobs_tables_ok.add(path)
+    # A fresh process must not inherit an earlier process's 'running' cursors
+    # as if a thread owned them — the same lazy point the table is created at
+    # (see _deep_reap_stale_caption_cursors).
+    _deep_reap_stale_caption_cursors()
+
+
+# This process's own start, the reference point the restart-safe caption
+# reaper compares a cursor's `updated_at` against. A cursor touched inside this
+# process's lifetime can still have a live pump thread; one whose last write
+# PREDATES this process cannot — the thread that wrote it is gone.
+_ARCHIVE_ROUTER_STARTED_AT = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _deep_reap_stale_caption_cursors() -> int:
+    """Close `kind='caption'` cursors whose pump thread died with an earlier process.
+
+    RESTART-SAFE predicate: `updated_at` < this process's start. A live pump
+    rewrites its row at the end of every pass and every `_DEEP_CURSOR_EVERY`
+    videos inside one, so a cursor owned by a running thread always carries an
+    `updated_at` inside the process lifetime and is LEFT ALONE. The row keeps
+    `scanned`/`cursor` (the pump resumes from `cursor`, not from `status`), and
+    a cursor that already reached its total is closed as 'done' — the repo's
+    resumable vocabulary for a stopped deep row is 'interrupted', so no new
+    status value is introduced.
+
+    MEASURED 2026-11-09 on the live archive: 15 of 16 caption cursors were
+    'running' with an `updated_at` older than the process; six sat at
+    scanned == total, and ten froze inside the same 33 minutes (one process
+    death, not ten per-channel failures). `_deep_mark_orphaned` deliberately
+    refuses this family, and the reason it gives — a live cursor is owned by a
+    pump thread — is exactly what the timestamp predicate now proves.
+
+    Idempotent: a second call matches nothing. The caller must have created the
+    table (`_ensure_deep_jobs_table` is the only caller, right after DDL).
+    """
+    try:
+        cur = archive_db.execute(
+            "UPDATE deep_jobs SET status = CASE "
+            "WHEN total > 0 AND scanned >= total THEN 'done' ELSE 'interrupted' END "
+            "WHERE kind='caption' AND status='running' AND updated_at < ?",
+            (_ARCHIVE_ROUTER_STARTED_AT,),
+        )
+        reaped = int(getattr(cur, "rowcount", 0) or 0)
+    except sqlite3.Error as exc:
+        logger.debug("caption cursor reap failed: %s", exc)
+        return 0
+    if reaped:
+        logger.info(
+            "closed %d orphaned caption-ingest cursor(s) from an earlier process",
+            reaped,
+        )
+    return reaped
 
 
 def _deep_jobs_put(row: dict) -> None:
@@ -2170,7 +2222,12 @@ def _run_channel_caption_ingest(
         _deep_jobs_put({
             "id": f"caption-{norm}", "kind": "caption",
             "handle": handle, "handle_norm": norm, "query": "",
-            "status": "running", "scanned": idx, "total": len(videos),
+            # A pass that reached the end of the enumerated scope CLOSES the
+            # cursor instead of leaving it 'running' (MEASURED 2026-11-09: six
+            # live cursors sat at scanned == total, finished and never
+            # closed). A budget-limited pass keeps 'running': more is due.
+            "status": "done" if idx >= len(videos) else "running",
+            "scanned": idx, "total": len(videos),
             "cursor": idx, "truncated": int(bool(truncated)),
             "no_transcript": no_transcript, "error": None,
         })

@@ -22,10 +22,12 @@ Four properties, one test each:
 from __future__ import annotations
 
 import ast
+import os
 import subprocess as sp
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -133,6 +135,11 @@ def test_progressing_pull_is_not_killed_at_the_old_predicted_budget():
     the interpreter's own start (0.3-1 s on a 40 %-capped box) cannot be
     mistaken for a stall. Measured flake: with a 0.6 s window the same test
     failed inside `suite-gate --cpu 40` while passing on an idle box.
+
+    The RATE is above the declared floor on purpose: 16 KB per 0.25 s is
+    64 KB/s, 3.3x `_FETCH_STALL_FLOOR_BPS` (19 608 B/s, one media-second per
+    second). A writer below the floor IS a stall now — that is the point of
+    `test_a_trickling_pull_is_killed_by_the_stall_floor`.
     """
     tmp = Path(tempfile.mkdtemp(prefix="vodrip-fetch-progress-"))
     watched = tmp / "part-0001.flac"
@@ -143,7 +150,7 @@ def test_progressing_pull_is_not_killed_at_the_old_predicted_budget():
         f"p={str(watched)!r}\n"
         "f=open(p,'ab')\n"
         "for _ in range(24):\n"
-        "    f.write(b'x'*1024); f.flush(); time.sleep(0.25)\n",
+        "    f.write(b'x'*16384); f.flush(); time.sleep(0.25)\n",
     ]
     # 6 s of steady arrival against a 2.5 s stall window: the pull must live.
     started = time.monotonic()
@@ -246,3 +253,120 @@ def test_the_kill_verdict_is_transient_and_names_what_was_kept(monkeypatch, tmp_
         f"the verdict must say the audio survived the kill: {message}"
     )
     assert (outdir / "part-0001.flac").is_file(), "the kept audio was deleted"
+
+
+def test_a_trickling_pull_is_killed_by_the_stall_floor():
+    """(c) A pull that GROWS by a few bytes is still a STALL.
+
+    RED before the fix: the watchdog only compared sizes, so ANY growth
+    refreshed its window and a CDN answering every request with a trickle held
+    the only fetch slot until the whole-attempt ceiling. MEASURED 2026-11-09:
+    the live ffmpeg wrote 0.16 MB/s while the row sat 'running' for 30 h and
+    1 285 rows queued behind it.
+
+    The trickle here writes 1 byte every 0.1 s (10 B/s) against a 1.2 s window
+    and a 256 B/s floor: it can never reach the floor, and the window is 4x
+    the poll tick so the interpreter's own start cannot be mistaken for the
+    stall.
+    """
+    tmp = Path(tempfile.mkdtemp(prefix="vodrip-fetch-trickle-"))
+    watched = tmp / "part-0001.flac"
+    trickle = [
+        sys.executable, "-c",
+        "import sys,time\n"
+        f"f=open({str(watched)!r},'ab')\n"
+        "for _ in range(60):\n"
+        "    f.write(b'x'); f.flush(); time.sleep(0.1)\n",
+    ]
+    started = time.monotonic()
+    with pytest.raises(at._FetchStalled) as excinfo:
+        at._run_fetch_child(trickle, 600.0, watch_path=watched, stall_s=1.2)
+    elapsed = time.monotonic() - started
+    assert elapsed < 10.0, (
+        f"a trickling pull held the fetch slot for {elapsed:.1f}s — the stall "
+        "floor did not fire"
+    )
+    assert isinstance(excinfo.value, sp.TimeoutExpired), (
+        "every `except TimeoutExpired` (the job retry guard) must still catch it"
+    )
+    assert watched.stat().st_size > 0, "the partial must survive the kill"
+
+
+def test_a_stall_aborts_the_attempt_and_the_row_keeps_its_partial(monkeypatch, tmp_path):
+    """(c) The STALL WINDOW, asserted on the row: aborted, partial kept,
+    attempts+1, next_retry_at set.
+
+    RED before the fix: the same trickle survived to the whole-attempt ceiling,
+    so the row's error said "hit its 8s ceiling" (or nothing at all) instead of
+    a stall verdict — the trickle owned the only fetch slot.
+
+    Driven through `_process_job` (the scheduler's job body), not by reading
+    source: the observable is the archive_jobs row and the audio already on
+    disk. The part on disk is a REAL FLAC (a previous attempt's prefix), which
+    is what the resume path measures — the trickling attempt appends its own
+    part, and the stall must leave the prefix in place.
+    """
+    from services import archive_db
+
+    job_id = "proof-stall-row"
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    archive_db.execute("DELETE FROM archive_jobs WHERE id=?", (job_id,))
+    archive_db.execute(
+        "INSERT INTO archive_jobs (id, kind, platform, video_id, status, attempts,"
+        " max_attempts, created_at, updated_at, heartbeat, work_heartbeat, worker_pid)"
+        " VALUES (?,?,?,?,'running',0,3,?,?,?,?,?)",
+        (job_id, "transcribe", "twitch", "stallvid", now, now, now, now, os.getpid()),
+    )
+    try:
+        # Hermetic seams: no network, no ASR lane, no look-ahead for other
+        # rows the shared test DB may still hold.
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(at, "_job_engine", lambda *_a, **_k: "parakeet")
+        monkeypatch.setattr(at, "_prefetch_next_row", lambda *_a, **_k: None, raising=False)
+        monkeypatch.setattr(
+            at, "_resolve_remote_playback", lambda *_a, **_k: ("http://fake/x.m3u8", {})
+        )
+        monkeypatch.setattr(at, "_video_duration_sec", lambda *_a, **_k: 0.0)
+        monkeypatch.setattr(at, "_FETCH_STALL_WINDOW_S", 2.5, raising=False)
+        monkeypatch.setattr(at, "_fetch_timeout_s", lambda *_a, **_k: 8.0)
+        trickle = (
+            "import sys,time\n"
+            "f=open(sys.argv[1],'ab')\n"
+            "for _ in range(200):\n"
+            "    f.write(b'x'); f.flush(); time.sleep(0.1)\n"
+        )
+        monkeypatch.setattr(
+            at, "_fetch_audio_cmd",
+            lambda ffmpeg, url, headers, out_audio, start_s=0.0: [
+                sys.executable, "-c", trickle, str(out_audio)
+            ],
+        )
+
+        # The prefix a previous attempt already pulled: 6 s of real audio.
+        outdir = tmp_path / "vodrip-transcribe-twitch-stallvid"
+        outdir.mkdir(parents=True, exist_ok=True)
+        prefix = _make_flac(outdir / "part-0001.flac", 6.0)
+
+        at._process_job(
+            {"id": job_id, "kind": "transcribe", "platform": "twitch",
+             "video_id": "stallvid"}
+        )
+
+        row = archive_db.query(
+            "SELECT * FROM archive_jobs WHERE id=?", (job_id,)
+        )[0]
+        assert "stalled" in (row["error"] or ""), dict(row)
+        assert int(row["attempts"]) == 1, f"the stall did not charge an attempt: {dict(row)}"
+        assert row["next_retry_at"], f"the stall set no backoff: {dict(row)}"
+        stalls = row["stall_count"] if "stall_count" in row.keys() else 0
+        assert int(stalls or 0) == 1, dict(row)
+        assert row["status"] == "queued", dict(row)
+
+        assert prefix.is_file(), (
+            "the partial audio was deleted — the next attempt would restart "
+            "from zero"
+        )
+        kept = at._flac_seconds(prefix)
+        assert kept > 5.0, f"the kept prefix is not usable audio ({kept:.1f}s)"
+    finally:
+        archive_db.execute("DELETE FROM archive_jobs WHERE id=?", (job_id,))

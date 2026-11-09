@@ -283,3 +283,106 @@ def test_caption_pump_new_video_at_tail_is_reached(fast_pace, monkeypatch):
     # b, a, and x are all still uncovered -> fetches exactly those three.
     assert calls == ["b", "a", "x"]
     assert stats2["processed"] == 3
+
+# --- restart-safe caption-cursor reaper (finding T-A) -----------------------
+#
+# MEASURED 2026-11-09 on the live archive: 15 of 16 caption-ingest cursors were
+# 'running' with an `updated_at` older than the process. Six sat at
+# scanned == total (finished, never closed) and ten froze inside the same 33
+# minutes (one process death, not ten failures). `_deep_mark_orphaned` refuses
+# this family on purpose — a LIVE cursor is owned by a pump thread — so the
+# predicate has to be the process's own start, not "status == running".
+
+def _put_caption_cursor(cid: str, *, scanned: int, total: int, cursor: int) -> None:
+    archive._deep_jobs_put({
+        "id": cid, "kind": "caption", "handle": cid, "handle_norm": cid,
+        "query": "", "status": "running", "scanned": scanned, "total": total,
+        "cursor": cursor, "truncated": 0, "no_transcript": 0, "error": None,
+    })
+
+
+def _age_cursor(cid: str, seconds_ago: float) -> str:
+    from datetime import datetime, timedelta, timezone
+
+    from services import archive_db
+
+    stamp = (
+        datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)
+    ).isoformat(timespec="seconds")
+    archive_db.execute("UPDATE deep_jobs SET updated_at=? WHERE id=?", (stamp, cid))
+    return stamp
+
+
+def test_a_caption_cursor_older_than_the_process_is_reaped_keeping_its_cursor():
+    """A stale 'running' cursor has no thread: flip it, keep scanned/cursor."""
+    from services import archive_db
+
+    _put_caption_cursor("caption-stale", scanned=42, total=100, cursor=42)
+    _age_cursor("caption-stale", 3 * 24 * 3600)
+
+    reaped = archive._deep_reap_stale_caption_cursors()
+
+    row = archive_db.query(
+        "SELECT status, scanned, cursor FROM deep_jobs WHERE id='caption-stale'"
+    )[0]
+    assert reaped >= 1, "the stale cursor was not reaped"
+    assert row["status"] == "interrupted", dict(row)
+    assert int(row["scanned"]) == 42, dict(row)
+    assert int(row["cursor"]) == 42, dict(row)
+
+
+def test_a_finished_caption_cursor_older_than_the_process_is_closed_done():
+    """Six live cursors sat at scanned == total, finished and never closed."""
+    from services import archive_db
+
+    _put_caption_cursor("caption-finished", scanned=100, total=100, cursor=100)
+    _age_cursor("caption-finished", 3 * 24 * 3600)
+
+    archive._deep_reap_stale_caption_cursors()
+
+    row = archive_db.query(
+        "SELECT status, scanned, total, cursor FROM deep_jobs WHERE id='caption-finished'"
+    )[0]
+    assert row["status"] == "done", dict(row)
+    assert int(row["scanned"]) == 100 and int(row["total"]) == 100, dict(row)
+
+
+def test_a_live_caption_cursor_is_left_alone():
+    """A cursor updated INSIDE this process's lifetime may have a pump thread.
+
+    This is the guard the old refusal protected: the reaper must not touch it,
+    and it must not touch a `kind='deep'` row either (that family has its own
+    `_deep_mark_orphaned`).
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from services import archive_db
+
+    _put_caption_cursor("caption-live", scanned=7, total=50, cursor=7)
+    # Strictly after this process's start, which is what a live pump writes.
+    live = (
+        datetime.now(timezone.utc) + timedelta(seconds=1)
+    ).isoformat(timespec="seconds")
+    archive_db.execute(
+        "UPDATE deep_jobs SET updated_at=? WHERE id='caption-live'", (live,)
+    )
+    archive_db.execute(
+        "INSERT INTO deep_jobs (id, kind, handle, handle_norm, query, status,"
+        " scanned, total, cursor, truncated, no_transcript, started_at, updated_at)"
+        " VALUES ('deep-stale','deep','h','h','q','running',1,2,1,0,0,?,?)",
+        (live, "2026-01-01T00:00:00+00:00"),
+    )
+
+    archive._deep_reap_stale_caption_cursors()
+
+    row = archive_db.query(
+        "SELECT status, scanned, cursor FROM deep_jobs WHERE id='caption-live'"
+    )[0]
+    assert row["status"] == "running", (
+        f"the reaper flipped a LIVE caption cursor: {dict(row)}"
+    )
+    assert int(row["scanned"]) == 7 and int(row["cursor"]) == 7, dict(row)
+    deep = archive_db.query("SELECT status FROM deep_jobs WHERE id='deep-stale'")[0]
+    assert deep["status"] == "running", (
+        "the caption reaper must not touch the kind='deep' family"
+    )

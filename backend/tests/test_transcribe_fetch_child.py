@@ -21,8 +21,10 @@ from __future__ import annotations
 import ast
 import ctypes
 import sys
+import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -169,3 +171,116 @@ def test_await_budget_matches_the_child_budget(monkeypatch):
     assert all(
         "_fetch_timeout_s" in ast.unparse(n.value) for n in deadline_assigns
     ), "the prefetch deadline must come from _fetch_timeout_s, not a constant"
+
+
+def test_the_next_rows_fetch_runs_while_the_running_rows_pull_stalls(monkeypatch, tmp_path):
+    """The fetch slot is no longer owned by ONE trickling stream.
+
+    MEASURED DEFECT (2026-11-09): `VODRIP_TRANSCRIBE_WORKERS` bounds DECODE, but
+    with the job cap at 1 the worker's only fetch was the running row's, so
+    1 285 rows queued behind one trickling CDN pull while the decode lane
+    idled. The fix is a depth-1 look-ahead: while row N is in its fetch/ASR
+    phase, row N+1's audio downloads into its own stable scratch dir.
+
+    RED before the fix: row B's fetch never started until A's finished — the
+    assertion below timed out with `started == ['lookahead-a']`.
+
+    Driven through `_process_job` (the scheduler's job body) with a
+    `_run_fetch_child` that blocks for A, so "B started while A is still
+    blocked" is the observable. The CEILING is asserted too: depth 1 means two
+    concurrent fetches, never three.
+    """
+    import threading
+    import time
+    from concurrent.futures import wait
+
+    from services import archive_db
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    # The look-ahead peeks the REAL queue, so the test needs a known one.
+    archive_db.execute("DELETE FROM archive_jobs")
+    archive_db.execute("DELETE FROM user_focus")
+    rows = [
+        ("lookahead-a", "twitch", 100),
+        ("lookahead-b", "twitch", 90),
+        ("lookahead-c", "twitch", 80),
+    ]
+    for vid, platform, prio in rows:
+        archive_db.execute(
+            "INSERT INTO archive_jobs (id, kind, platform, video_id, status,"
+            " priority, created_at, updated_at) VALUES (?,?,?,?,'queued',?,?,?)",
+            (f"proof-{vid}", "transcribe", platform, vid, prio, now, now),
+        )
+
+    started: list = []
+    started_lock = threading.Lock()
+    a_started = threading.Event()
+    release_a = threading.Event()
+    release_b = threading.Event()
+
+    def fake_fetch_child(cmd, timeout_s, watch_path=None, stall_s=None):
+        vid = cmd[1]
+        with started_lock:
+            started.append(vid)
+        if vid == "lookahead-a":
+            a_started.set()
+            release_a.wait(30)
+        elif vid == "lookahead-b":
+            release_b.wait(30)
+        raise at._FetchStalled(cmd, 120.0)
+
+    try:
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(at, "_job_engine", lambda *_a, **_k: "parakeet")
+        monkeypatch.setattr(at, "_governor_download_acquire", lambda *a, **k: True)
+        monkeypatch.setattr(at, "_governor_download_release", lambda *a, **k: None)
+        monkeypatch.setattr(
+            at, "_resolve_remote_playback", lambda _p, v, _c: (f"http://fake/{v}", {})
+        )
+        monkeypatch.setattr(
+            at, "_fetch_audio_cmd",
+            lambda ffmpeg, url, headers, out_audio, start_s=0.0: [
+                "fake-fetch", url.rsplit("/", 1)[-1]
+            ],
+        )
+        monkeypatch.setattr(at, "_run_fetch_child", fake_fetch_child)
+
+        thread = threading.Thread(
+            target=at._process_job,
+            args=({"id": "proof-lookahead-a", "kind": "transcribe",
+                   "platform": "twitch", "video_id": "lookahead-a"},),
+            daemon=True,
+        )
+        thread.start()
+        assert a_started.wait(15.0), "row A's fetch never started"
+
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            with started_lock:
+                if "lookahead-b" in started:
+                    break
+            time.sleep(0.05)
+        with started_lock:
+            assert "lookahead-b" in started, (
+                "row B's fetch did not start while row A's pull was still "
+                f"blocked — the next row waits behind one stream (started={started})"
+            )
+            # CEILING: depth 1 -> the running job's pull + ONE look-ahead.
+            time.sleep(1.0)
+            assert "lookahead-c" not in started, (
+                f"the look-ahead ran deeper than 1 (started={started})"
+            )
+
+        with at._prefetch_lock:
+            b_future = at._prefetch_inflight.get(("twitch", "lookahead-b"))
+        assert b_future is not None, "the look-ahead future was not registered"
+    finally:
+        release_a.set()
+        release_b.set()
+        try:
+            thread.join(30.0)
+        except Exception:
+            pass
+        if "b_future" in locals() and b_future is not None:
+            wait([b_future], timeout=15.0)
+        archive_db.execute("DELETE FROM archive_jobs")
