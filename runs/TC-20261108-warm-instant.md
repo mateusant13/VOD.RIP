@@ -2517,3 +2517,41 @@ o conserto é esperar o poll de mux em vez de abrir um master que o backend já 
 | 613 ms | 1 289 ms | 3 390 ms | 3 390 ms | **37 / 38** |
 
 O clique que passou dos 3 s é YouTube (`3390 ms`, sessão `de3ef583`) — a mesma classe acima.
+
+## §219 — a caminhada de perfis por canal (e o que o contador de leituras NÃO prova)
+
+### O que o stack nomeou
+
+`py-spy dump` durante um pico do boot do servidor (45 canais a aquecer):
+
+    Thread 41804 (active) live-transport-warm:
+        _walk (<frozen os>:368/419) <- _walk <- _walk <- _walk
+        _find_files (yt_dlp\cookies.py:1133) <- _newest (cookies.py:1126)
+
+`yt_dlp.cookies._find_files` faz um `os.walk` **recursivo** da raiz de perfis à procura do ficheiro de
+cookies, e `_cookie_browser_candidates` oferece quatro candidatos (firefox, o default detectado, edge,
+chrome, brave). Numa onda de 45 canais isso é a árvore de perfis percorrida ~180 vezes. O cache que já
+existia (`_BROWSER_FAIL_UNTIL`) só regista **excepções**; "percorreu bem e não tem cookies do YouTube"
+não é excepção, portanto era essa a metade que repetia.
+
+Conserto: `_export_browser_once()` — memo por processo (TTL 5 min) **e single-flight** (um lock em volta
+da caminhada, para os outros 44 threads esperarem em vez de repetirem). Slice
+`backend/tests -k 'youtube_auth or cookie'` → **170 passed, 1 skipped**.
+
+### O que o contador NÃO prova — corrigir uma afirmação minha
+
+Eu tinha escrito ao watcher que os **182 473 / 767 667 read ops/s** eram o `chardet` e depois a caminhada
+de perfis. Medido depois do conserto, com o mesmo instrumento: os picos **continuam**
+(160 887 · 523 955 · 360 332 ops/s) e, dentro deles, os threads activos são só de rede:
+
+    40584 (active) ytchat-youtube-sVfLiV4YD0 :: ssl_wrap_socket <- _ssl_wrap_socket_and_match_hostname <- connect
+    46280 (active) twitch-probe-warm-kingsman265_twitch :: ssl_wrap_socket <- ... <- connect
+
+Ou seja: `psutil.Process.io_counters().read_count` no Windows conta **também** as leituras de socket, e
+um punhado de conexões TLS activas produz centenas de milhares de `read` por segundo a poucos bytes cada.
+O número **não** é um instrumento de leitura de disco, e citá-lo como se fosse foi um erro meu — o
+instrumento certo para o efeito no disco é a latência de disco do `watcher perf`, e para CPU é o py-spy.
+
+O que fica de pé, medido: o boot deste servidor usa **2.36-2.68 núcleos** durante a onda de aquecimento
+de 45 canais (confirmação: pico 235.9 % num sample de 3 s após o memo, 267.7 % antes). É o custo da
+própria onda (rede + TLS + uma instância de yt-dlp por canal), não um laço infinito.

@@ -151,6 +151,43 @@ def export_browser_cookies_to_cache(browser: str) -> Optional[str]:
     return str(out)
 
 
+# ONE WALK PER BROWSER PER WINDOW, NOT ONE PER CHANNEL.
+#
+# `export_browser_cookies_to_cache` -> `yt_dlp.cookies.extract_cookies_from_browser`
+# -> `_find_files` does a RECURSIVE `os.walk` of the whole profile root hunting for
+# the cookie DB name, and it does it for every candidate browser. `_cookie_browser_candidates`
+# offers four (firefox, the detected default, edge, chrome, brave), so a boot wave
+# of 45 channels walked those trees ~180 times.
+#
+# Measured 2026-11-08 on this box (py-spy dump on the dev server during boot):
+#
+#     Thread 41804 (active) live-transport-warm:
+#         _walk (frozen os:368/419) <- _walk <- _walk <- _walk
+#         _find_files (yt_dlp\cookies.py:1133) <- _newest (cookies.py:1126)
+#
+# while the process held 141 047 - 767 667 read syscalls/s at 0.36-7.3 MB/s and
+# 267 % of a core, and the watcher billed the box for `interrupt`. The walk is
+# cached by our own memo below AND single-flighted, so the other 44 threads wait
+# for the first walk instead of repeating it. A browser that exported nothing is
+# remembered too — that is the case that repeated, because `_BROWSER_FAIL_UNTIL`
+# only records exceptions, and "walked fine, has no youtube cookies" is not one.
+_BROWSER_EXPORT_MEMO: dict[str, tuple[float, Optional[str]]] = {}
+_BROWSER_EXPORT_LOCK = threading.Lock()
+_BROWSER_EXPORT_TTL_SEC = 5 * 60
+
+
+def _export_browser_once(browser: str) -> Optional[str]:
+    """`export_browser_cookies_to_cache` with a per-process memo and one walker."""
+    now = time.time()
+    with _BROWSER_EXPORT_LOCK:
+        hit = _BROWSER_EXPORT_MEMO.get(browser)
+        if hit is not None and now < hit[0]:
+            return hit[1]
+        path = export_browser_cookies_to_cache(browser)
+        _BROWSER_EXPORT_MEMO[browser] = (now + _BROWSER_EXPORT_TTL_SEC, path)
+        return path
+
+
 def refresh_youtube_cookie_cache(
     *,
     auto_auth: bool = True,
@@ -162,7 +199,7 @@ def refresh_youtube_cookie_cache(
         if time.time() < _BROWSER_FAIL_UNTIL.get(browser, 0):
             continue
         try:
-            path = export_browser_cookies_to_cache(browser)
+            path = _export_browser_once(browser)
             if path:
                 return path
         except Exception as exc:
