@@ -5105,12 +5105,18 @@ def _flac_seconds(path: Path) -> float:
 
     0.0 means "nothing usable here" (missing, unreadable, header-only).
     """
+    cached = _flac_seconds_cached(path)
+    if cached is not None:
+        return cached
     ffmpeg = _resolve_ffmpeg_exe()
     if not ffmpeg or not path.is_file():
         return 0.0
     try:
         proc = hidden_spawn.run(
-            [ffmpeg, "-nostdin", "-v", "quiet", "-i", str(path),
+            # -threads 1: this is a disk read, not a decode worth a core. The
+            # default (one thread per logical core, 20 here) bought nothing and
+            # put a full-core burst behind a probe that is IO bound.
+            [ffmpeg, "-nostdin", "-v", "quiet", "-threads", "1", "-i", str(path),
              "-f", "null", "-", "-progress", "pipe:1"],
             capture_output=True, text=True, timeout=900,
         )
@@ -5124,7 +5130,47 @@ def _flac_seconds(path: Path) -> float:
             seconds = max(seconds, int(line.split("=", 1)[1]) / 1_000_000.0)
         except ValueError:
             continue          # "out_time_us=N/A" on an empty file
+    _flac_seconds_store(path, seconds)
     return seconds
+
+
+def _flac_seconds_sidecar(path: Path) -> Path:
+    return path.with_name(path.name + ".secs")
+
+
+def _flac_seconds_cached(path: Path) -> "float | None":
+    """The stored measurement for THIS exact file, or None.
+
+    WHY (stutter DMs dm-55255b12d28d264f5849 / dm-387edd8dd4e0c3d74d0f,
+    2026-11-09, measured on this box): a full decode of a VOD's FLAC parts ran
+    at 38-52 MB/s for seconds at a time, repeatedly, because `_flac_seconds` is
+    called once per part here AND once per part again in
+    `_finalize_fetch_parts`, and every resume attempt repeats the whole scan.
+    The measurement is a pure function of the bytes on disk, so the same
+    (size, mtime) can never measure differently; re-decoding it is exactly the
+    "stop re-doing work (per-file cache/resume)" the owner ordered.
+
+    A missing/changed sidecar falls through to the decode — the cache can only
+    ever ADD a hit for an unchanged file, never invent a length."""
+    try:
+        st = path.stat()
+        raw = _flac_seconds_sidecar(path).read_text(encoding="utf-8").strip()
+        size_s, mtime_s, seconds_s = raw.split(":")
+        if int(size_s) == st.st_size and int(mtime_s) == st.st_mtime_ns:
+            return float(seconds_s)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _flac_seconds_store(path: Path, seconds: float) -> None:
+    try:
+        st = path.stat()
+        _flac_seconds_sidecar(path).write_text(
+            f"{st.st_size}:{st.st_mtime_ns}:{seconds}", encoding="utf-8"
+        )
+    except OSError:
+        logger.debug("could not store the FLAC length cache for %s", path, exc_info=True)
 
 
 def _fetch_resume_offset(outdir: Path) -> tuple[float, int]:

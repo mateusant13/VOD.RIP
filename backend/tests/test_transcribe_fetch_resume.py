@@ -370,3 +370,55 @@ def test_a_stall_aborts_the_attempt_and_the_row_keeps_its_partial(monkeypatch, t
         assert kept > 5.0, f"the kept prefix is not usable audio ({kept:.1f}s)"
     finally:
         archive_db.execute("DELETE FROM archive_jobs WHERE id=?", (job_id,))
+
+
+def _make_flac(path: Path, seconds: float) -> None:
+    ffmpeg = at._resolve_ffmpeg_exe()
+    sp.run([ffmpeg, "-y", "-v", "error", "-f", "lavfi",
+            "-i", f"sine=frequency=440:duration={seconds}", *FLAC_ARGS, str(path)],
+           check=True, capture_output=True)
+
+
+def test_flac_length_is_measured_once_per_file(tmp_path, monkeypatch):
+    """The stutter of 2026-11-09 was a FULL DECODE of the audio parts.
+
+    Measured on this box (stutter DMs dm-55255b12d28d264f5849 and
+    dm-387edd8dd4e0c3d74d0f, ``io 24.4`` and ``32.4 MB/s`` over the
+    worker_server tree): ``ffmpeg -f null -`` reading
+    ``part-0001.flac`` at 38-52 MB/s for seconds at a time, repeatedly,
+    because ``_flac_seconds`` runs once per part in ``_fetch_resume_offset``
+    AND once per part again in ``_finalize_fetch_parts``, on every attempt.
+    On a 262.9 MB part the decode took 7 515 ms; the cached answer took
+    0.50 ms for the identical length.
+
+    The cache is keyed on (size, mtime_ns) of the file, so it may only ever
+    ADD a hit for an unchanged file. The second half of this test proves the
+    entitlement is spent when the file changes.
+    """
+    part = tmp_path / "part-0001.flac"
+    _make_flac(part, 4.0)
+
+    calls = {"n": 0}
+    real_run = at.hidden_spawn.run
+
+    def _counting_run(argv, **kwargs):
+        if "-f" in argv and "null" in argv:
+            calls["n"] += 1
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(at.hidden_spawn, "run", _counting_run)
+
+    first = at._flac_seconds(part)
+    assert first == pytest.approx(4.0, abs=0.3), first
+    assert calls["n"] == 1, "the first measurement must come from the decode"
+    assert part.with_name(part.name + ".secs").is_file(), "no sidecar was written"
+
+    second = at._flac_seconds(part)
+    assert second == first, "the cached answer changed the measured length"
+    assert calls["n"] == 1, "an unchanged file was decoded again"
+
+    # A changed file must NOT inherit the old length.
+    part.write_bytes(part.read_bytes()[: part.stat().st_size // 2])
+    third = at._flac_seconds(part)
+    assert calls["n"] == 2, "a changed file must be re-measured"
+    assert third < first, f"a truncated part still measured {third:.2f}s"

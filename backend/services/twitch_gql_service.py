@@ -299,20 +299,23 @@ def _clip_progressive_formats(video_qualities: List[dict]) -> List[Dict[str, Any
     return out
 
 
-def _fetch_clip_node(url_or_slug: str) -> Dict[str, Any]:
+def _fetch_clip_node(url_or_slug: str, source: str = "user") -> Dict[str, Any]:
     slug = _extract_clip_slug(url_or_slug)
     if not slug:
         raise ValueError(f"Not a Twitch clip URL or slug: {url_or_slug}")
-    data = _gql_request(CLIP_INFO_QUERY, {"slug": slug})
+    data = _gql_request(CLIP_INFO_QUERY, {"slug": slug}, source=source)
     node = data.get("clip")
     if not node:
         raise RuntimeError(f"Twitch clip not found: {slug}")
     return node
 
 
-def get_clip_info_sync(url_or_slug: str) -> Dict[str, Any]:
-    """Return Twitch clip metadata via GQL (~0.3-1s, no yt-dlp)."""
-    node = _fetch_clip_node(url_or_slug)
+def get_clip_info_sync(url_or_slug: str, source: str = "user") -> Dict[str, Any]:
+    """Return Twitch clip metadata via GQL (~0.3-1s, no yt-dlp).
+
+    *source* defaults to "user" for the same reason as `get_video_info_sync`:
+    this is a single clip a person is waiting on, never bulk background work."""
+    node = _fetch_clip_node(url_or_slug, source=source)
     slug = str(node.get("slug") or _extract_clip_slug(url_or_slug) or "")
     broadcaster = node.get("broadcaster") or {}
     login = broadcaster.get("login") or broadcaster.get("displayName")
@@ -1428,13 +1431,24 @@ def _attach_playback_estimate(payload: Dict[str, Any], vid: str) -> None:
     )
 
 
-def get_video_info_sync(url_or_id: str) -> Dict[str, Any]:
-    """Return metadata for a single Twitch VOD."""
+def get_video_info_sync(url_or_id: str, source: str = "user") -> Dict[str, Any]:
+    """Return metadata for a single Twitch VOD.
+
+    *source* is the rate-budget pool this call belongs to. It defaults to
+    "user" because every caller of this function is a person waiting on one
+    video (the download route's queue metadata, /api/info), and a USER draw is
+    never paced (`rate_budget.acquire`: an unrecognised source is coerced to
+    "auto" and AUTO waits). MEASURED 2026-11-09 (DM dm-c0abb0e5aebbaeae51f6):
+    a 10-POST burst answered 4 fast, stalled 2 473 -> 4 977 ms, then again
+    5 317 -> 7 833 and 8 141 -> 10 648 — three stalls of 2.50 / 2.52 / 2.51 s,
+    i.e. exactly `_QUEUE_META_TIMEOUT_SEC` (routers/downloads.py:49). The POSTs
+    were draining the AUTO pool and then sleeping in `_governor_admit`, so the
+    submission paid 2.5 s and returned NO metadata."""
     vid = _extract_video_id(url_or_id)
     if not vid:
         raise ValueError(f"Not a Twitch VOD URL or id: {url_or_id}")
 
-    data = _gql_request(VIDEO_INFO_QUERY, {"id": vid})
+    data = _gql_request(VIDEO_INFO_QUERY, {"id": vid}, source=source)
     node = data.get("video")
     if not node:
         raise RuntimeError(f"Twitch video not found: {vid}")
