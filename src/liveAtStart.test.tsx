@@ -84,6 +84,13 @@ function installLiveTap({ live }: { live: boolean }) {
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem('vodrip_saved_channels', JSON.stringify(CHANNELS));
+  // PRECONDITION (2026-11-09): the strip is the live-preview plugin's surface,
+  // so App renders it only while the plugin is on — exactly like the player,
+  // which LivePlayerPopup has gated since 1b98e9d6. Without this the profile
+  // resolves `defaultOn: false` and every arm below would be measuring the
+  // absence of the surface rather than its content. The negative arm at the
+  // bottom pins the other side of that gate.
+  localStorage.setItem('vodrip.plugins', JSON.stringify({ 'live-preview': true }));
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -226,6 +233,26 @@ describe('live content on startup, before the Channels tab', () => {
     expect(tap.batch).toBeGreaterThanOrEqual(1);
     // If this element existed regardless of state, the positive arm would be
     // meaningless. It must be absent when nothing is live.
+    expect(screen.queryByTestId('live-now-strip')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: live-preview OFF means no strip at all', async () => {
+    // The defect this pins, measured 2026-11-09 on the real app: the profile had
+    // `plugin_live_preview: false` and the strip still painted three LIVE tiles.
+    // Every click opened EnablePluginPrompt, so no <video> ever entered the DOM
+    // (`tmp/probe_live_flag.mjs` -> `first_frame_ms null`; falsifier live arms
+    // `NO MEDIA`). A tile whose click cannot produce a player is the greyed-out
+    // button the plugin model forbids, so the surface must be absent instead.
+    localStorage.setItem('vodrip.plugins', JSON.stringify({ 'live-preview': false }));
+    const tap = installLiveTap({ live: true });
+    render(<App />);
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    // The statuses DID land — the absence below is the plugin gate, not a poll
+    // that never ran (otherwise this arm would pass for the wrong reason).
+    expect(tap.batch).toBeGreaterThanOrEqual(1);
     expect(screen.queryByTestId('live-now-strip')).toBeNull();
   });
 });

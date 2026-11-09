@@ -88,6 +88,10 @@ function installTap() {
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem('vodrip_saved_channels', JSON.stringify(CHANNELS));
+  // The strip is the live-preview plugin's surface (App renders it only while
+  // that plugin is on, 2026-11-09) — seed the plugin so this test keeps
+  // measuring the deferral instead of the surface's absence.
+  localStorage.setItem('vodrip.plugins', JSON.stringify({ 'live-preview': true }));
 });
 afterEach(() => {
   vi.unstubAllGlobals();

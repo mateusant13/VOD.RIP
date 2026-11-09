@@ -328,6 +328,22 @@ export default function App() {
   /** Subscribes so the tab bar re-renders the moment the plugin is switched
    *  off in Settings (tabsForPlugins itself reads the same store). */
   const channelsPluginOn = usePlugin('channels');
+  /**
+   * The live strip is the live-preview plugin's surface — its own blurb is
+   * "vê de relance quem está ao vivo E abre a prévia na hora" — so it follows
+   * the plugin like every other surface does (LivePlayerPopup already gates
+   * the player the same way, commit 1b98e9d6: "turning a plugin off takes its
+   * whole surface off the screen").
+   *
+   * MEASURED 2026-11-09, and this is the defect it closes: the strip was added
+   * ungated on 2026-10-27, so a profile with `plugin_live_preview: false` still
+   * painted three LIVE tiles; every click landed on EnablePluginPrompt and no
+   * <video> ever entered the DOM (`tmp/probe_live_flag.mjs` ->
+   * `first_frame_ms null`, falsifier live arms `NO MEDIA`). A tile that cannot
+   * open a player is the "greyed-out button" the plugin model forbids, so with
+   * the plugin off the strip is not on screen at all.
+   */
+  const livePreviewPluginOn = usePlugin('live-preview');
   // presence heartbeat: foreground 80% / background 40%
   useEffect(() => {
     let hb: number | null = null;
@@ -6337,8 +6353,11 @@ export default function App() {
   // - so entries 4-6 were never warmed and each tick also leaked a promise that
   // could never settle. The chain is keyed on the URLs themselves instead.
   useEffect(() => {
+    // No strip, no tiles to warm: with the plugin off this chain would create
+    // six backend live sessions nobody can click (each one holds a session
+    // until its TTL). Same gate as the render below.
     const entries =
-      tab === 'channels'
+      tab === 'channels' || !livePreviewPluginOn
         ? []
         : liveNowChannels
             .flatMap((c) => c.entries as unknown as ChannelLiveStatus['live'])
@@ -6382,7 +6401,7 @@ export default function App() {
         await warmLiveTile(entry);
       }
     })();
-  }, [liveNowChannels, tab, warmLiveTile]);
+  }, [liveNowChannels, tab, warmLiveTile, livePreviewPluginOn]);
 
   // The chain outlives individual renders, so its stop signal is the unmount.
   useEffect(
@@ -7262,7 +7281,7 @@ export default function App() {
         )}
 
         {/* ═══════════════ LIVE NOW — the start view, before Channels ═══════════════ */}
-        {tab !== 'channels' && liveNowChannels.length > 0 && (
+        {livePreviewPluginOn && tab !== 'channels' && liveNowChannels.length > 0 && (
           <LiveNowStrip
             channels={liveNowChannels}
             onHover={(_channel, entry) => {

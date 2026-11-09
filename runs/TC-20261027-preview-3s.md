@@ -13493,3 +13493,60 @@ So two separate facts:
 
 Lane `LiveTileNoPlayer` owns it with the three probes as its instrument; acceptance is `first_frame_ms` numeric and
 the three live arms under 3 000 ms.
+
+### 90.4 RESOLVED: the click was fine — the `live-preview` plugin was OFF, and the strip was painted anyway
+
+Root cause (lane `LiveTileNoPlayer`, measured 2026-11-09): the strip was added **ungated** on 2026-10-27
+(`src/LiveNowStrip.tsx`, commit 32473d1e) while the player it opens has been gated on the `live-preview` plugin since
+1b98e9d6 ("Turning a plugin off now takes its whole surface off the screen"). The profile's real settings had the
+plugin **off**:
+
+```
+GET /api/plugins                -> live-preview enabled:false   (settingsKey plugin_live_preview)
+%APPDATA%/VOD.RIP/settings.json -> plugins.plugin_live_preview = False
+```
+
+So every tile click mounted `LivePlayerPopup`'s `EnablePluginPrompt` (`src/components/LivePlayerPopup.tsx:324`) and no
+`<video>` ever entered the DOM. The click path itself was never broken: `entry.url` IS on the strip's entry (the
+batch payload carries it — `curl /api/channels/live-status` shows `url` per live entry), so `openLivePreview`
+(`App.tsx:5967`) never hit its `if (!entry?.url) return;` early return, and no page error was raised.
+
+RED, the pre-fix state (same instrument, exit 0):
+
+```
+tmp/probe_live_flag.mjs   overlays 0   clickErr null   first_frame_ms null
+```
+
+The fix has two halves, and only the second one is code:
+
+1. **SETTINGS (the profile's state):** `POST /api/plugins {"id":"live-preview","enabled":true}` — now
+   `plugin_live_preview: true` in `settings.json`. The plugin is also what gates the backend boot warm
+   (`backend/app.py:1004 _live_preview_enabled`), i.e. the <3 s lever; with it off the live path is cold by design.
+2. **CODE:** the strip follows the plugin like every other surface does. `src/App.tsx:346`
+   `livePreviewPluginOn = usePlugin('live-preview')`; the render (`:7284`) and the strip's warm chain (`:6360`, dep at
+   `:6404`) are gated on it, so a plugin-off profile paints **no tile** instead of a tile whose click cannot play.
+
+GREEN, same instruments, after (1)+(2):
+
+```
+tmp/probe_live_flag.mjs                       first_frame_ms 770     (:5173)
+tmp/probe_live_flag.mjs                       first_frame_ms 2275    (:7897, rebuilt + copy-static)
+scripts/verify-live-preview-3s.mjs --arms live  (:5173, VODRIP_PIN_LIVE=evyh_gepiak)
+  startup 1555 ms | live#1 1699 ms | live#2 1118 ms | live:hover 916 ms | vod 837 ms
+  limit 3000 ms | attempted 6 | failed 0 | exit 0 | supervisor_restarts=0 | class passed-in-stalled-window
+npx vitest run src/liveAtStart.test.tsx src/startupPaintBeforeSettings.test.tsx   8/8 passed, exit 0
+npx tsc --noEmit -p tsconfig.json                                                exit 0
+```
+
+`src/liveAtStart.test.tsx` gained the other side of the gate: `live-preview` OFF ⇒ no strip at all (with
+`tap.batch >= 1`, so the absence is the plugin and not a poll that never ran).
+
+**:7897 OPEN.** Two falsifier runs against the rebuilt bundle both came back `CLASS-INVALID` at 96-98 % of 20 cores,
+another lane's `ffmpeg` at 186-322 % (arms: live#2 3554 ms; then startup 3886 ms + live:hover NO MEDIA + live#2
+1162 ms). The build's click path IS proven (`first_frame_ms 2275`, zero page errors); its 3 s budget needs a quiet box.
+
+**Found on the same surface, not fixed here:** the strip and `ChannelLiveStatus['live'][number]` both declare
+`viewer_count`, but the backend emits `viewers` (`backend/routers/live.py:536/547/564`) — the viewer label is dead on
+the strip and in `SelectedChannelPanel`. Renaming it touches the persisted live-status shape (`channelUtils.ts:1279`),
+so it is a separate ticket.
+
