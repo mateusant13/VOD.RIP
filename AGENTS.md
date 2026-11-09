@@ -107,6 +107,20 @@ storm competes with the tests); and when a subagent is given backend files, tell
 side of this storm is fixed (`background_server._singleton_mutex_held`, 3 488 ms → 106 ms per refused
 spawn), so the remaining cost is the reloads themselves.
 
+## Storage: how many bytes this project generated, and on WHICH disk (owner order 2026-11-08)
+
+A worktree, a clone, a model cache or a build cache lives OUTSIDE the repo, so a `du` of this
+directory never sees it. One command answers it, by evidence (`git worktree list --porcelain` plus
+every `.git` FILE on any mounted volume whose `gitdir:` points into the project):
+
+```
+python I:/!watcher/tools/artifact-census.py --project "C:/Users/Administrador/Desktop/Nova pasta (3)/TESTE/VOD.RIP"
+python I:/!watcher/tools/artifact-census.py --project <root> --budget-gib 40 --gate
+```
+
+Name-only matches print as UNPROVEN and are never summed, and a cut walk refuses a budget verdict.
+Measured context for this repo: 60 registered worktrees (AGENTS.md §storage above), all on `I:`.
+
 ## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
 `docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,
 sha256 in that file). Read it, then `docs/bend/BEND_PROOFS_REFERENCE.md`, then
