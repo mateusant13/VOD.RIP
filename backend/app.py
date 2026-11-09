@@ -381,6 +381,20 @@ async def _app_lifespan(_app: FastAPI):
     # best-effort and/or age-guarded, so racing the first requests is safe;
     # the scheduler and worker already run post-ready as daemon threads.
     def _boot_maintenance() -> None:
+        # THE FIRST DOWNLOAD POST PAID 1345 ms OF COLD START (measured on the live
+        # API, 2026-11-09, millisecond-identical across two arms). The cost is not
+        # the network: `_gql_headers()` reads and decrypts the cookie bridge on its
+        # FIRST call — measured 4831 ms at a 60 % ceiling on this box and 1 ms on
+        # the call after (twitch_gql_service.py:909), and `utils.fetch_queue_meta`
+        # reaches it inside the request. One call here moves it off the click;
+        # it is best-effort, so a cookie store that is not ready just skips.
+        try:
+            from services.twitch_gql_service import _gql_headers
+
+            _gql_headers()
+        except Exception:
+            logger.debug("gql header warm skipped", exc_info=True)
+
         # Startup disk hygiene — sweep orphaned temp/preview/selfcheck files
         # (best-effort, never fatal; age-guarded so live session dirs survive).
         try:
