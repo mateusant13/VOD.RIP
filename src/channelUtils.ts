@@ -1222,7 +1222,7 @@ export type StoredLiveEntry = {
  title: string;
  url: string;
  type: string;
- viewer_count?: number;
+ viewers?: number;
 };
 
 export type StoredChannelLiveStatus = {
@@ -1276,7 +1276,7 @@ export function persistChannelLiveStatuses(
  title: e.title || '',
  url: e.url || '',
  type: e.type || 'hls',
- viewer_count: e.viewer_count,
+ viewers: e.viewers,
  })),
  fetched_at: status.fetched_at || Date.now(),
  };

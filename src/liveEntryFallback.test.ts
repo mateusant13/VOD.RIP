@@ -50,11 +50,11 @@ describe('nextLiveEntry', () => {
 
   it('accepts structurally compatible richer entries (App LiveEntry shape)', () => {
     const entries = [
-      { url: 'u1', platform: 'kick', title: 't1', headers: {}, is_live: true, type: 'stream', viewer_count: 42 },
+      { url: 'u1', platform: 'kick', title: 't1', headers: {}, is_live: true, type: 'stream', viewers: 42 },
       { url: 'u2', platform: 'twitch', title: 't2', headers: {}, is_live: true, type: 'stream' },
     ];
     const next = nextLiveEntry(entries, 0);
     expect(next?.url).toBe('u2');
-    expect((next as { viewer_count?: number } | null)?.viewer_count).toBeUndefined();
+    expect((next as { viewers?: number } | null)?.viewers).toBeUndefined();
   });
 });

@@ -49,7 +49,7 @@ export interface LiveEntry {
   headers: Record<string, string>;
   type: string;
   thumbnail_url?: string;
-  viewer_count?: number;
+  viewers?: number;
   started_at?: string;
   preview_url?: string;
   preview_height?: number;
@@ -415,8 +415,8 @@ export default function SelectedChannelPanel({
               <span className="text-[9px] font-bold text-red-400 shrink-0">{t('● LIVE')}</span>
               <span className="text-[10px] text-zinc-300 truncate">{selectedChannelFirstLiveEntry.title}</span>
               <span className="text-[9px] text-zinc-500 shrink-0 ml-auto">{t('LIVE')}</span>
-              {selectedChannelFirstLiveEntry.viewer_count != null && (
-                <span className="text-[9px] text-zinc-500 shrink-0">{selectedChannelFirstLiveEntry.viewer_count}w</span>
+              {selectedChannelFirstLiveEntry.viewers != null && (
+                <span className="text-[9px] text-zinc-500 shrink-0">{selectedChannelFirstLiveEntry.viewers}w</span>
               )}
             </div>
           )}
@@ -473,8 +473,8 @@ export default function SelectedChannelPanel({
               <span className="text-[9px] font-bold text-red-400 shrink-0">{t('● LIVE')}</span>
               <span className="text-[10px] text-zinc-300 truncate">{selectedChannelFirstLiveEntry.title}</span>
               <span className="text-[9px] text-zinc-500 shrink-0 ml-auto">{t('LIVE')}</span>
-              {selectedChannelFirstLiveEntry.viewer_count != null && (
-                <span className="text-[9px] text-zinc-500 shrink-0">{selectedChannelFirstLiveEntry.viewer_count}w</span>
+              {selectedChannelFirstLiveEntry.viewers != null && (
+                <span className="text-[9px] text-zinc-500 shrink-0">{selectedChannelFirstLiveEntry.viewers}w</span>
               )}
             </div>
           )}

@@ -22,7 +22,11 @@ export interface LiveNowEntry {
   title: string;
   url: string;
   thumbnail_url?: string;
-  viewer_count?: number;
+  /** The API calls it `viewers` (backend/routers/live.py:536/547/564) — the strip
+   *  read `viewer_count` and therefore never painted a count at all until
+   *  2026-11-09, when the two names were reconciled here rather than in a
+   *  second copy of the field. */
+  viewers?: number;
   started_at?: string;
 }
 
@@ -78,7 +82,7 @@ export default function LiveNowStrip({ channels, onOpen, onHover }: LiveNowStrip
       <div className="flex gap-1.5 overflow-x-auto pb-0.5">
         {channels.map((channel) => {
           const entry = channel.entries[0];
-          const viewers = viewerLabel(entry.viewer_count);
+          const viewers = viewerLabel(entry.viewers);
           return (
             <button
               key={channel.channelId}

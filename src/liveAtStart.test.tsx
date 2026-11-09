@@ -43,7 +43,7 @@ const LIVE_ENTRY = {
   url: 'https://www.twitch.tv/chan0',
   headers: {},
   type: 'live',
-  viewer_count: 1234,
+  viewers: 1234,
 };
 
 /** Answers the batch live-status call with an optional live entry for chan 0. */

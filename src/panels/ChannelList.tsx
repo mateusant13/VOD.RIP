@@ -31,7 +31,7 @@ export interface ChannelLiveStatus {
     headers: Record<string, string>;
     type: string;
     thumbnail_url?: string;
-    viewer_count?: number;
+    viewers?: number;
     started_at?: string;
     /** Small rendition + its audio, when the platform signs one per quality
      *  (YouTube live). The popup opens on it: a preview's first frame is a
