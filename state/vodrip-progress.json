@@ -2,7 +2,7 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261108-warm-instant.md",
-  "section": 228,
+  "section": 229,
   "commit": "a337de6d",
   "verdict": "§218. O clique quente, medido braço a braço com URL: o master de uma sessão quente era 404 até o resolve; o chardet varria cinco corpos de playlist (15.7% das amostras py-spy, 182473 reads/s) e foi substituído por um leitor único; a caixa do player é medida antes do teardown e a espera cai a 1 frame quando já há medida. Gate RED 24/24 contra 400 ms, melhor braço 644 ms (Kick) / 673 ms (Twitch) / 660 ms (YouTube); ledger da app: p50 613 ms, p90 1289 ms, 37/38 cliques sob os 3000 ms do objectivo do dono. Classe aberta e nomeada: create YouTube que responde kind=hls com segment_buffer_ready=False (mux frio) — braços de 3227 e 3846 ms.",
   "claimed_at": "2026-11-07T21:30Z",
@@ -109,7 +109,9 @@
     "preview_suites_after_§172": "42 passed over test_live_replay/test_master_open_rung/test_playlist_ttfb_bound/test_preview_cold_resolve",
     "falsifier_184": "3 runs: 2 green, 1 with a single vod outlier (3134 ms) right after the wave probe",
     "kick_gate_status": "4 passed (info video, info clip, preview session, control); red before the fix",
-    "tsc": "clean"
+    "tsc": "clean",
+    "snapshot_unusable_guard": "backend/tests/test_unusable_warm_snapshot.py 2 passed, watched RED (raise removed -> 'DID NOT RAISE UnusableWarmSnapshot'); snapshot slice 29 passed",
+    "gate_after_229": "node scripts/verify-live-preview-3s.mjs --arms startup,live,vod: startup 1414, live#1 855, live#2 265, live:hover 615, vod 883 - 0 arms lost to a dead session (was 7 of 8); the only failure is live#1:hold, unchanged by this fix (browser drops the live edge at the 30 s window)"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
@@ -273,9 +275,10 @@
   },
   "sections": {
     "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
-    "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)"
+    "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)",
+    "229": "um snapshot morno que nao serve master nao e mais registrado: 7 de 8 linhas YouTube quentes mediam first_frame=none em 20 s porque o master respondia 404 'no upstream master yet'; agora o snapshot e recusado (UnusableWarmSnapshot), invalidado e o clique paga um resolve de verdade - os 4 bracos YouTube passaram a pintar (live#1 855 ms, live#2 265 ms, live:hover 615 ms, vod 883 ms)"
   },
-  "updated_at": "2026-11-09T03:45:36.477162Z",
+  "updated_at": "2026-11-09T04:24:16.883057Z",
   "test_suite": "3218 testes. Runs: 3214/4 (§197-199) -> 3215/3 (§200: 2 liam o appdata real, 1 spy process-wide) -> confirmacao final a correr. Suite serializada por cadeado; scratch com dono por pid.",
   "transcribe_audit": {
     "coverage": {

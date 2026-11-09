@@ -30,6 +30,19 @@ from services.ytdlp_service import (
 # session.py — Preview sessions
 logger = logging.getLogger(__name__)
 
+
+class UnusableWarmSnapshot(RuntimeError):
+    """A warm snapshot was read but cannot produce a playable session.
+
+    Raised where the snapshot would otherwise be REGISTERED, so the caller
+    falls through to a real resolve instead of handing the click a session whose
+    every `master.m3u8` answers 404. Measured 2026-11-09: warm YouTube rows
+    resolved with `kind=hls`, empty `entry_url`, no custom master — the player
+    never painted (7 of 8 gate arms `first_frame=none`, and the master route
+    answered `{"detail":"Preview session has no upstream master yet"}` in 2/2
+    direct probes).
+    """
+
 from services.preview.warm import (
     _warm_rate_limit_check, _record_warm_failure,
     _put_resolved_stream_cache, _get_resolved_stream_cached,
@@ -963,6 +976,32 @@ class PreviewManager:
         explore_info = snapshot.get("explore_yt_info")
         if explore_info is not None:
             session.explore_yt_info = explore_info
+        # A snapshot that cannot answer `master.m3u8` is not a fast click, it is a
+        # DEAD one: the route raises ValueError("Preview session has no upstream
+        # master yet") — the same predicate as hls.proxy_master (custom_master /
+        # an entry URL with a host / a synthetic window-HLS master) — and the
+        # player never paints, so the click shows a black panel forever.
+        # MEASURED 2026-11-09 against the running server, warm YouTube rows of the
+        # gate's channel (7 of 8: `first_frame=none` in 20 s, gate verdict RED;
+        # 2 probed directly: `master 404 {"detail":"Preview session has no
+        # upstream master yet"}` while `POST /api/preview/session` answered 200
+        # and the session resolved with `extract_source=innertube_anonymous_360p`).
+        # Refusing the snapshot here makes the click pay a real resolve instead:
+        # it is slower than a snapshot hit and correct, where the snapshot was
+        # fast and unplayable. The snapshot is also dropped, so the next warm
+        # rebuilds one that can serve.
+        if session.kind == "hls" and not (
+            session.custom_master
+            or "://" in (session.entry_url or "")
+            or getattr(session, "dash_window_hls", False)
+        ):
+            invalidate_session_snapshot(
+                extract_video_id(url or "") or "", int(prefer_height or 0) or None,
+            )
+            raise UnusableWarmSnapshot(
+                "warm snapshot cannot serve a master (kind=hls, no entry host, "
+                "no custom master) — falling back to a resolve"
+            )
         # Re-clamp crop_end to the VOD's actual duration (snapshot stored the
         # last-known value but the click may have a different crop window).
         if getattr(session, "explore_yt_info", None):
@@ -1052,16 +1091,28 @@ class PreviewManager:
                     youtube_warm_is_pending(url),
                 )
             if snap:
-                session = self._reuse_youtube_snapshot(
-                    url, crop_start, crop_end, prefer_height, snap, anonymous=youtube_anonymous
-                )
-                logger.info(
-                    "preview session reused from snapshot sid=%s vid=%s h=%d",
-                    session.session_id[:8], vid[:11], prefer_height,
-                )
-                return _finalize_youtube_session(
-                    session, crop_start, defer_warm=defer_warm
-                )
+                try:
+                    session = self._reuse_youtube_snapshot(
+                        url, crop_start, crop_end, prefer_height, snap, anonymous=youtube_anonymous
+                    )
+                except UnusableWarmSnapshot as exc:
+                    # The snapshot was read and thrown away (the helper already
+                    # invalidated it), so this click pays a real resolve and the
+                    # next warm rebuilds a snapshot that can serve a master.
+                    logger.info(
+                        "preview snapshot UNUSABLE vid=%s h=%s: %s — resolving instead",
+                        vid[:11],
+                        prefer_height,
+                        exc,
+                    )
+                else:
+                    logger.info(
+                        "preview session reused from snapshot sid=%s vid=%s h=%d",
+                        session.session_id[:8], vid[:11], prefer_height,
+                    )
+                    return _finalize_youtube_session(
+                        session, crop_start, defer_warm=defer_warm
+                    )
             # the initial warm wait may have timed out while the
             # extract was still running. Give it a second chance before paying
             # the full ~5s resolve cost — a running warm is ~any-ms from done.
@@ -1089,16 +1140,23 @@ class PreviewManager:
                             vid[:11], prefer_height, snap_height,
                         )
                 if snap:
-                    session = self._reuse_youtube_snapshot(
-                        url, crop_start, crop_end, prefer_height, snap, anonymous=youtube_anonymous
-                    )
-                    logger.info(
-                        "preview session reused from warm catchup sid=%s vid=%s h=%d",
-                        session.session_id[:8], vid[:11], prefer_height,
-                    )
-                    return _finalize_youtube_session(
-                        session, crop_start, defer_warm=defer_warm
-                    )
+                    try:
+                        session = self._reuse_youtube_snapshot(
+                            url, crop_start, crop_end, prefer_height, snap, anonymous=youtube_anonymous
+                        )
+                    except UnusableWarmSnapshot as exc:
+                        logger.info(
+                            "preview snapshot UNUSABLE (catchup) vid=%s h=%s: %s — resolving instead",
+                            vid[:11], prefer_height, exc,
+                        )
+                    else:
+                        logger.info(
+                            "preview session reused from warm catchup sid=%s vid=%s h=%d",
+                            session.session_id[:8], vid[:11], prefer_height,
+                        )
+                        return _finalize_youtube_session(
+                            session, crop_start, defer_warm=defer_warm
+                        )
             # neither snapshot nor catchup hit — resolve and cache now
             # through the same helper warm uses, so the NEXT click is fast AND
             # the key shape matches what create_session will look up.
@@ -1144,16 +1202,23 @@ class PreviewManager:
                 )
             if resolved:
                 snap = resolved[2]
-                session = self._reuse_youtube_snapshot(
-                    url, crop_start, crop_end, prefer_height, snap, anonymous=youtube_anonymous
-                )
-                logger.info(
-                    "preview session from inline resolve+cache sid=%s vid=%s h=%d",
-                    session.session_id[:8], resolved[0][:11], prefer_height,
-                )
-                return _finalize_youtube_session(
-                    session, crop_start, defer_warm=defer_warm
-                )
+                try:
+                    session = self._reuse_youtube_snapshot(
+                        url, crop_start, crop_end, prefer_height, snap, anonymous=youtube_anonymous
+                    )
+                except UnusableWarmSnapshot as exc:
+                    logger.info(
+                        "preview snapshot UNUSABLE (inline resolve) vid=%s h=%s: %s — using the resolved entry",
+                        resolved[0][:11], prefer_height, exc,
+                    )
+                else:
+                    logger.info(
+                        "preview session from inline resolve+cache sid=%s vid=%s h=%d",
+                        session.session_id[:8], resolved[0][:11], prefer_height,
+                    )
+                    return _finalize_youtube_session(
+                        session, crop_start, defer_warm=defer_warm
+                    )
         # Gap 1: no in-request retry. A soft-negative (bot-gate) failure used
         # to sleep 5-15s and re-grind the whole chain inside the click — the
         # dominant cost behind 45s 504s. The first failure now raises and the
@@ -1240,6 +1305,13 @@ class PreviewManager:
                     session.allowed_hosts.update(_hosts_for_url(upstream))
         if kind == "progressive":
             session.allowed_hosts.update(_hosts_for_url(session.entry_url))
+        elif kind == "hls" and not raw_entry and not session.custom_master:
+            # WARM session: there is no upstream master by design — the master
+            # route builds it from the head on disk (vod_head.warmed_media_playlist).
+            # Resolving an entry here fetched an empty URL and killed the click
+            # with `PermissionError: URL host not allowed for preview: <empty>`
+            # (500) on the first try. Provenance stays the VOD page.
+            session.entry_url = url
         elif session.custom_master:
             if session.variant_entries:
                 session.entry_url = (
@@ -4999,6 +5071,20 @@ def resolve_stream_info(
     """
     platform = detect_platform(url)
     headers: dict = {}
+
+    # A WARM VOD's session needs no resolve at all: the head, its media playlist
+    # and its segments are on disk (the refresher keeps the newest 8 per platform
+    # per channel), and the master route builds the manifest from them. Measured
+    # 2026-11-08 on the gate arms: the Twitch session-create phase alone cost
+    # 357-552 ms on rows whose warm status said ready BEFORE the click, and it was
+    # the largest remaining phase on 8/8 Twitch arms and on 3/8 Kick arms. The
+    # master route then answers in ~31 ms off disk instead of waiting for GQL.
+    if platform in ("Twitch", "Kick") and not is_clip_url(url):
+        from services.preview.vod_head import warmed_media_playlist
+
+        if warmed_media_playlist(url, platform):
+            logger.info("preview resolve skipped: warm head on disk platform=%s", platform)
+            return "", {}, platform, [], "hls", None
 
     if platform == "Kick":
         from services.kick_api_service import resolve_kick_stream_api

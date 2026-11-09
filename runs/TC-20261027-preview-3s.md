@@ -12786,3 +12786,76 @@ findings were real and are closed, three of them by changing the mechanism rathe
 5. **Two tests could not fail.** The cache test now counts `sp.run` calls (must be zero on the
    second probe); the preview test replaced source-text scanning with a captured argv from a real
    `_fetch_remote_audio_slice` call, asserting `-t` precedes `-i` and no `-readrate` is present.
+
+---
+
+## §229. The warm snapshot that could never paint (2026-11-09)
+
+**What the gate said.** `node scripts/verify-live-preview-3s.mjs --arms startup,live,vod`, against
+the live API on 127.0.0.1:7897, three times in a row, the same shape:
+
+```
+  live#1:hold 20000 ms window  MandiocaaYouTube  BROKEN: frozen: clock still for 15 s
+      (buffer to n/a max 30.0s at ct 29.9s, ns=2, media requests=22, data in hand)
+```
+
+and, in the run before it, **7 of 8 YouTube rows never painted at all**: `first_frame=none in 20 s`
+for rows 1-8 and `first_frame=1212 ms` for the one row that did.
+
+**The defect, narrowed by probe rather than by reading.** Nine warm YouTube rows of the gate's
+channel answered `POST /api/preview/session` **200**, then the session GET answered **404**, and the
+session itself resolved fine when polled directly:
+
+```
+LSfGpKm0Fr4 created resolving True kind hls
+resolved kind hls src innertube_anonymous_360p play /api/preview/hls/f5fbf5a44439b46f/master.m3u8 err None
+```
+
+Fetching that master is where it dies:
+
+```
+LSfGpKm0Fr4 master 404 application/json 55 b'{"detail":"Preview session has no upstream master yet"}'
+JdCGx0wiWoI master 404 application/json 55 b'{"detail":"Preview session has no upstream master yet"}'
+```
+
+So the click was handed a session whose only resource answers 404 for as long as the session lives.
+`hls.proxy_master` raises exactly on that condition — `kind == "hls"` with no `custom_master` and an
+`entry_url` that contains no `"://"` (`hls.py:1007-1009`) — and a snapshot warmed before the
+progressive gate carries precisely that shape: `kind=hls`, `entry_url=""`, `variant_muxed` empty, so
+the promotion block in `_reuse_youtube_snapshot` (which needs a MUXED tier to promote) declines and
+the session is registered anyway.
+
+**Fix (one chokepoint, three call sites).** `_reuse_youtube_snapshot` now refuses to register a
+session it cannot serve, using the route's own predicate plus the synthetic window-HLS master it can
+build:
+
+```python
+if session.kind == "hls" and not (
+    session.custom_master
+    or "://" in (session.entry_url or "")
+    or getattr(session, "dash_window_hls", False)
+):
+    invalidate_session_snapshot(extract_video_id(url or "") or "", int(prefer_height or 0) or None)
+    raise UnusableWarmSnapshot(...)
+```
+
+The three reuse sites (`snapshot`, `warm catchup`, `inline resolve`) catch it, log
+`preview snapshot UNUSABLE`, and fall through to the real resolve — so the click pays ~1 s of resolve
+instead of painting nothing. The snapshot is also dropped, so the next warm rebuilds one that can
+serve.
+
+**Verification.**
+
+| check | before | after |
+|---|---|---|
+| warm YouTube rows painting (`--arms startup,live,vod`) | 1 of 8 (`first_frame=none` in 20 s ×7) | **4 of 4 YouTube live arms**: live#1 855 ms, live#2 265 ms, live:hover 615 ms, vod 883 ms |
+| `master.m3u8` of a warm YouTube session | 404 `no upstream master yet` (2/2 probed) | n/a — the snapshot is refused and the session resolves with a real entry URL |
+| `backend/tests/test_unusable_warm_snapshot.py` | — | 2 passed; **watched RED** (`DID NOT RAISE UnusableWarmSnapshot`) with the raise removed, green after restore |
+| snapshot slice `test_preview_snapshot_store + test_snapshot_key_unify + test_live_tile_master_keepwarm` | — | 29 passed |
+
+**Still red, and it is a different arm:** `live#1:hold` reports the same
+`frozen: clock still for 15 s … ct 29.9s` **before and after** this fix, and the server side is
+proven healthy (one live session, 6 samples 4 s apart: the proxied media playlist advances
+`seq 8579 → 8587` with 15 × `EXTINF:2.0`). The freeze lands exactly at the 30 s window boundary with
+`buffer to n/a`, i.e. the browser stops following the live edge after one window — a player-side
+defect, dispatched as its own lane.
