@@ -13727,3 +13727,35 @@ Load-matched A/B, box load printed by the gate (63.1 % vs 58.1 % busy):
 The 400 ms internal bar is still missed and the gate's ATTRIB names the reason: `session-create`, i.e. the
 network/session path, not CPU scheduling. A priority class cannot buy that, and the honest next lever is the one
 §91.4's instrument now protects — a quiet tree, or removing the session round trip itself.
+
+### 91.7 The gate after the priority classes: 20/24 missed, but the shape of the floor changed
+
+Ran `node scripts/verify-warm-instant.mjs --per-platform 8 --phase --allow-busy` at box load **36.8 % CPU busy**
+(before the priority work the same gate ran at 93 % and missed 24/24; the run before that missed 21/24).
+**EXIT 2, `RED: 20/24 warm arm(s) missed a budget`**, 249.5 s.
+
+| platform | best arm | worst arm | typical | note |
+|---|---|---|---|---|
+| kick | 342 ms | **1476 ms** (r6) | 322-896 ms | r7 `playlist-network(279ms)-despite-ready` |
+| twitch | 329 ms | 1002 ms (r7) | 329-953 ms | no outlier above budget |
+| youtube | 330 ms | **13385 ms** (r1, `master-retries(12442ms)`) | 455-13385 ms | r4 `ready F` |
+
+The three best arms' full phase lines, which name where the remaining time is:
+
+```
+row 2 kick    session  56ms@114ms | master 39ms@186ms | seg0 36ms@229ms | meta 286ms | canplay 327ms | frame 322ms
+row 4 twitch  session  80ms@ 98ms | master 11ms@270ms | seg0 10ms@284ms | meta 278ms | canplay 294ms | frame 329ms
+row 7 youtube session  48ms@ 94ms | prog   31ms@146ms | meta 311ms | canplay 320ms | frame 330ms
+```
+
+Read as one shape: **~95-115 ms pass before the first request leaves the browser** (the click handler reaches the
+network a tenth of a second late), **48-80 ms go into `POST /api/preview/session`** for a row whose playlist and
+segment are already on disk, and only **~40-50 ms** are the browser's meta->canplay->frame. That is the whole
+320-330 ms floor, and none of it is network latency on the wire.
+
+Two outliers are a different failure: youtube row 1 retried the master for **12.4 s** on a row the status route
+already calls warm (`before r=true s=10`), and kick row 6 took 1476 ms. A warm row that retries is worse than a
+cold one, and the gate must not accept it.
+
+Lane `WarmClickNoRoundTrip` was dispatched against exactly these three chunks; it reports in
+`runs/TC-20261109-warm-click-no-roundtrip.md`.
