@@ -234,26 +234,50 @@ def _run_hygiene() -> None:
         _log.debug("retention failed", exc_info=True)
 
 
-def _singleton_mutex_held() -> bool:
+_MUTEX_HANDLE = None  # keeps the named mutex object ALIVE for this process
+
+
+def _singleton_mutex_held(name: str = MUTEX_NAME) -> bool:
     """True when another background daemon holds the machine-session mutex.
 
     Same rationale as worker_server: the heartbeat guard is DB-scoped and
     tests isolate on scratch DBs, so daemons pile up across trees/processes
     (observed 30+ instances). Named mutex is session-scoped; the kernel
-    releases the handle on exit/crash."""
+    releases the handle on exit/crash.
+
+    MEASURED 2026-11-09 (stutter DMs dm-0301186701 / dm-14b5cf2e, io 8.7-9.7 MB/s
+    with `creation` in the signal set): this guard did NOT refuse anything. Two
+    separate defects, both silent:
+
+    1. `kernel32.GetLastError()` read through a plain `ctypes.windll` handle does
+       not reliably report CreateMutexW's result — ctypes calls Win32 itself, and
+       the last-error slot it reads is not the one the API sets here. The ONLY
+       correct read is a WinDLL loaded with `use_last_error=True` plus
+       `ctypes.get_last_error()`.
+    2. The returned handle was DISCARDED. CPython then closes it, the named
+       object loses its last handle the moment this function returns, and every
+       later spawn sees "no owner" — so even a working error check would have
+       found nothing. The handle is now held at module scope for the process
+       lifetime.
+
+    Cost of the bug, measured: a losing spawn paid the FULL app import —
+    `py -3 background_server.py` exited 0 in 3 488 ms and printed the app's own
+    import banner ("cobalt-canon: ok"), and background.log shows ten
+    "background daemon starting" lines in one minute, one per dev reload."""
+    global _MUTEX_HANDLE
     if os.name != "nt":
         return False
     try:
         import ctypes
         from ctypes import wintypes
 
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateMutexW.restype = wintypes.HANDLE
         kernel32.CreateMutexW.argtypes = [
             wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR,
         ]
-        kernel32.CreateMutexW(None, False, MUTEX_NAME)
-        return kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+        _MUTEX_HANDLE = kernel32.CreateMutexW(None, False, name)
+        return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
     except Exception:
         return False
 
