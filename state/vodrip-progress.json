@@ -2,9 +2,9 @@
  "lane": "vodrip",
  "harness": "pi",
  "authoritative_record": "runs/TC-20261108-warm-instant.md",
- "section": 213,
- "commit": "c44c9ab0",
- "verdict": "§213. STUTTER respondido com medicao: tres produtores de UMA classe em H:/!gravador (orfao do sweep 44872, duplicata da lane 30108, orfao scan.py com 3.41 GB de commit). Par antes/depois com `python -m watcher perf`: disk_lat 18.3ms -> 0.8ms, stall_gap 19ms -> 0ms, e o sweep sobrevivente continuou a trabalhar (400/14284 quadros). Conserto de classe despachado (lane GravadorSweepCage). Composer do DM agora nomeia o projecto do movedor de bytes (I:/!watcher 3b7163b, 2 bracos de teste). Falsificador do dono re-corrido em build corrente: 6 bracos, pior 1342 ms, exit 0.",
+ "section": 214,
+ "commit": "4cca1f08",
+ "verdict": "§214. STUTTER nº8 atribuido a esta lane (grep recursivo sem tecto) e o que ele expos: herdr-dm --body-file (I:/!watcher 9a4014a, 40 testes) e o refresher deixando de enterrar linhas quando o gate do Kick recusa. Causa medida no ledger real: 63 falhas Kick vs 12 sucessos, 8 KickGateError no MESMO segundo, todas em dead com 1 h de cooldown -> cobertura Kick 2/33 (6%). Conserto com prova deterministica RED->GREEN e medicao ao vivo: 8 capturas, 0 falhas, 2/33 -> 10/33 numa passagem a 30% de tecto. Cobertura Twitch 229/267 (86%).",
  "claimed_at": "2026-11-07T21:30Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
  "phase": "bend-landed",
@@ -228,7 +228,7 @@
    }
   }
  },
- "updated": "2026-11-09T01:16:32.114714Z",
+ "updated": "2026-11-09T01:33:34.445843Z",
  "bend": {
   "laws": 17,
   "controls": 2,
@@ -267,7 +267,7 @@
   "§169 all three PyInstaller specs now noarchive=False with the measured probe (16/0 vs 305/290); ASR premiss corrected; daemon CPU re-measured at 1.21 % lifetime / 0.000 CPU-s per 3 s",
   "§177 platform matrix + the live paste that had no answer"
  ],
- "warm_cache_live_state": "2026-11-05: H:\\VOD.RIP-data\\kd_preview has 4 entries, full_mux_cache ABSENT, prog_head empty, sessions.json empty - zero warm cache on the box",
+ "warm_cache_live_state": "plan 300 linhas em 39 canais (Twitch 269, Kick 40, deduped 8); cobertura por head_is_fresh: Twitch 229/267 (86%), Kick 2/33 (6%) ANTES do conserto do gate -> 10/33 depois de UMA passagem com tecto; YouTube tem caminho proprio (prog_head), fora deste plano por desenho",
  "notes": {
   "optimization-audit": "runs/optimization-audit.md - merged PS01-PS30 + R01-R20, 7 FIXED, 1 REFUTED (R09), 4 CORROBORATED, rest OPEN ordered by budget impact"
  },
@@ -275,6 +275,6 @@
   "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
   "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)"
  },
- "updated_at": "2026-11-09T01:16:32.114714Z",
+ "updated_at": "2026-11-09T01:33:34.445843Z",
  "test_suite": "3218 testes. Runs: 3214/4 (§197-199) -> 3215/3 (§200: 2 liam o appdata real, 1 spy process-wide) -> confirmacao final a correr. Suite serializada por cadeado; scratch com dono por pid."
 }

@@ -2331,3 +2331,24 @@ tiver de varrer passa por `watcher run --cpu N --cwd <repo> -- …`. Medido agor
 | YouTube | 0 | — | caminho próprio (`prog_head`), fora deste plano por desenho |
 
 19 de 41 células (canal, plataforma) não estavam completas; as de Kick são todas as mesmas — o gate fechado.
+
+### §214.1 — o conserto do gate, medido ao vivo: Kick 2/33 → 10/33 numa passagem com tecto
+
+Uma passagem **só de Kick** com o conserto carregado (`tmp/prove_kick_recovery.py`, estado isolado,
+`watcher run --cpu 30`, orçamento 180 s, `max_rows=8`):
+
+```json
+{"kick_rows": 33, "warm_before": 2, "warm_after": 10, "captured": 8, "failed": 0,
+ "gate_closed_skipped": 0, "dead_skipped": 0, "by_platform": {"Twitch": 0, "Kick": 8},
+ "network_calls": 8, "ms": 120125}
+```
+
+Leitura: antes do conserto a mesma passagem gastava as linhas de Kick em `KickGateError` e as enterrava
+(`dead_skipped=67` na passagem real); agora 8 capturas reais, **zero** falhas, **zero** enterros, e a
+cobertura sai de 2/33 para 10/33 (o resto é ritmo do governor de rate, não defeito). Tecto declarado: 30 %
+da máquina, 120 s de parede.
+
+O braço de prova (`prove_warm_refresher gate`) ficou determinístico: linhas sintéticas com título,
+duração e data distintos (quatro falsas iguais dedupavam para UMA via `same_warm_stream`, medido
+`gate_closed_skipped=1` em vez de 4) e estado de rascunho apagado por braço (o `dead` de 1 h do braço RED
+era lido como resultado do GREEN). Vermelho: `{0, failed:4, dead:4} FAIL` → verde: `{4, 0, 0} PASS`.
