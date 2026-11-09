@@ -2422,3 +2422,48 @@ segundo a 0,37 MB/s** (2 bytes por syscall) e 87,5 % de um núcleo **sem nada a 
 que o watcher cobra. Conserto: `_body_text(resp)` decodifica UTF-8 direto de `resp.content`, sem varrer o corpo.
 O `chardet` só existe para adivinhar codificação de texto desconhecido; uma playlist HLS e um JSON da
 InnerTube são UTF-8 por especificação.
+
+## §217 — a classe do `chardet` (cinco chamadas, não uma) e o frame a 80 ms do teardown
+
+### 1. O `chardet` não era um sítio, era uma classe
+
+O conserto do §216 tocava `youtube_innertube`. Medido hoje no MESMO servidor: o mesmo
+`requests.Response.text` estava em mais quatro pontos, e todos no caminho do clique:
+
+| ficheiro | o que lê | quantas vezes por preview |
+|---|---|---|
+| `services/ytdlp_hls.py:1901` | playlist de mídia (resolve) | 1 |
+| `services/ytdlp_hls.py:1969` | playlist de mídia (parse) | 1 |
+| `services/live_capture.py:218` | master Usher (Twitch live) | 1 |
+| `services/live_capture.py:232` | playlist de anúncio (`stitched`) | 1 |
+| `services/size_estimate.py` | master, playlist de mídia, master→melhor | 3 |
+
+Corpo de playlist HLS é UTF-8 **por especificação** (RFC 8216 §3), então adivinhar a
+codificação é trabalho puro a menos. Um leitor só agora serve os cinco:
+`services/http_body.py::body_text(resp)` decodifica `resp.content` direto. Slice:
+`backend/tests -k 'innertube or ytdlp_hls or live_capture or size_estimate or hls'` →
+**97 passed, 1 skipped** (commit `1dbb40e6`).
+
+### 2. O frame esperava 80 ms por uma caixa que ele mesmo ia usar
+
+A linha de fase do gate dizia, em linha quente:
+
+    session 191ms@153ms[...session] | master 17ms@375ms | seg0 39ms@399ms ...
+
+Ou seja: **o POST só saía do browser 153 ms depois do clique**, e o servidor registrava
+`session_created server_ms=78` para o mesmo pedido. Os 100 ms restantes estavam dentro do
+próprio handler: `destroyPreviewPlayer()` roda ANTES de `awaitPlayerBox(...)`, que então
+não encontrava `previewContainerRef` (desmontado), caía no `requestAnimationFrame` e pagava
+o seu limite inteiro de **80 ms** — para medir a caixa que o player novo ia ocupar, isto é,
+a mesma caixa do player antigo. Conserto: a caixa é medida antes do teardown
+(`src/App.tsx`, `awaitPlayerBox` movido para cima de `destroyPreviewPlayer`), com o
+comentário a dizer por que na ordem anterior isso custava um orçamento inteiro.
+
+### 3. O que continua vermelho, com o número na mão
+
+Medido no build anterior (gate4, 24 braços): melhores braços **frame 678 ms (Twitch #2)** e
+**736 ms (Kick #2)**, típico 750-960 ms, pior 4676 ms (um master que voltou 404 três vezes).
+Contra o orçamento de 400 ms: **RED 24/24**. A atribuição por braço, que antes não existia,
+mostra as quatro parcelas: 100-330 ms de trabalho do CLIENTE antes de o POST sair, 100-440 ms
+de POST (com 78-100 ms de resolve do servidor), 10-300 ms de segmentos, e o resto no pipeline
+de mídia (`canplay`→`frame` custa 130-300 ms).

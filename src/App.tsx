@@ -2063,6 +2063,35 @@ export default function App() {
     // YouTube deliberately uses the app's proxied <video>/HLS pipeline too.
     // An iframe can display native YouTube overlays regardless of controls=0 and
     // has unreliable desktop fullscreen, so it must never be the preview surface.
+    // THE CAP IS MEASURED BEFORE THE TEARDOWN. `destroyPreviewPlayer()` below
+    // unmounts the player container, so on a warm re-open the lookup fell through
+    // to the bounded frame wait and paid its whole 80 ms bound before the POST
+    // could leave — measured 2026-11-08 in the gate's own phase line: `session
+    // 191ms@153ms` (the create POST did not start until 102-330 ms after the
+    // click) while the server's resolve was 78 ms. The new player occupies the
+    // same panel box the old one did, so reading it first is both cheaper and
+    // more accurate. COLD opens still need this: before React commits the panel
+    // both refs are null and the cap fell back to 720 while the player rendered
+    // into a 636x353 box, so the ask stopped matching the tier hls.js opens and
+    // the backend warmed a rung the player never requested (measured 2026-10-28:
+    // 430 KB / ~0.5 s on every cold preview). One bounded frame makes the ask
+    // equal the cap.
+    const capHost = await awaitPlayerBox(
+      () => previewContainerRef.current ?? previewPanelRef.current,
+      { timeoutMs: 80 },
+    );
+    // The click path's own hops, so a slow open can be attributed instead of
+    // guessed at: `player_box` is the pre-POST frame wait (measured 2026-10-30
+    // as ~1.1 s of the 3.7 s the client saw while the box was at cpu=70%) and
+    // `session_created` is the POST plus its parse.
+    timing.mark('player_box');
+    const playerCap = measurePlayerHeightCap(capHost, previewVideoAspectRef.current);
+    const previewPreferHeight = initialPreviewPreferHeight(clipPreview, playerCap, {
+      youtube: youtubePreview,
+      variantHeights: videoInfo?.qualities
+        ? parseQualityHeights(videoInfo.qualities)
+        : undefined,
+    });
     try {
       const oldSid = previewSessionId;
       destroyPreviewPlayer();
@@ -2072,27 +2101,6 @@ export default function App() {
         // on it. The old session TTLs out anyway if the delete is slow.
         void apiDelete(`/api/preview/session/${oldSid}`).catch(() => {});
       }
-      // COLD opens measure before React commits the panel, so both refs are null
-      // and the cap fell back to 720 while the player rendered into a 636x353 box
-      // - the ask stopped matching the tier hls.js opens, so the backend warmed a
-      // rung the player never requested (measured 2026-10-28: 430 KB / ~0.5 s on
-      // every cold preview). One bounded frame makes the ask equal the cap.
-      const capHost = await awaitPlayerBox(
-        () => previewContainerRef.current ?? previewPanelRef.current,
-        { timeoutMs: 80 },
-      );
-      // The click path's own hops, so a slow open can be attributed instead of
-      // guessed at: `player_box` is the pre-POST frame wait (measured 2026-10-30
-      // as ~1.1 s of the 3.7 s the client saw while the box was at cpu=70%) and
-      // `session_created` is the POST plus its parse.
-      timing.mark('player_box');
-      const playerCap = measurePlayerHeightCap(capHost, previewVideoAspectRef.current);
-      const previewPreferHeight = initialPreviewPreferHeight(clipPreview, playerCap, {
-        youtube: youtubePreview,
-        variantHeights: videoInfo?.qualities
-          ? parseQualityHeights(videoInfo.qualities)
-          : undefined,
-      });
       let qualityLabels = videoInfo?.qualities;
       // CLIP QUALITY LABELS DO NOT DEPEND ON THE SESSION. This used to be a
       // second await AFTER the create answered, so a clip preview paid the two
