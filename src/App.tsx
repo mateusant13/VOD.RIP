@@ -102,6 +102,8 @@ import {
   shouldWaitForPreviewMux,
   previewPlaylistPollMaxMs,
   type PreviewLevelOption,
+  PREVIEW_INTENT_EVENT,
+  PREVIEW_INTENT_YIELD_MS,
 } from './previewPlayerUtils';
 import { PreviewTiming, waitVideoPlayable, notePreviewGesture } from './previewTiming';
 import { createPlaybackStallWatchdog } from './playbackStallWatchdog';
@@ -5514,6 +5516,37 @@ export default function App() {
     );
     return () => window.clearTimeout(id);
   }, [runIncrementalChannelSync, previewOpen, livePopups.length]);
+
+  // THE CLICK MUST NOT QUEUE BEHIND THE GRID BEING FILLED.
+  //
+  // `previewOpen` above yields the channel wave, but it becomes true only when
+  // the POPUP MOUNTS - long after the click's own request is already queued.
+  // Measured 2026-11-09 with the warm gate's new `held` cell (the requests in
+  // flight at click time, by name and age):
+  //   `held 3: fetch /api/channel/videos?...content=vods&...force= (11 510 ms) ;
+  //            fetch /api/channel/clips?...url=gaveta (11 507 ms) ; ...`
+  // and the click's own session request sat `q=292-629 ms` in the browser while
+  // the server answered in 12-42 ms. Three sockets of the origin's six were held
+  // by channel fetches that had been outstanding for 8-28 SECONDS.
+  //
+  // So the wave yields at the earliest gesture - `pointerdown`, which
+  // `startEarlyPreviewSession` fires before `click` - and resumes after a bound
+  // (1 500 ms) whether or not a popup ever appears, so a pointer that lands and
+  // drags away cannot leave the grid half-filled for the rest of the session.
+  useEffect(() => {
+    const onIntent = (): void => {
+      if (!waveYieldEnabled()) return;
+      waveYieldRef.current = true;
+      waveAbortRef.current?.abort();
+      window.setTimeout(() => {
+        waveYieldRef.current = false;
+        waveAbortRef.current = new AbortController();
+        waveResumeRef.current?.();
+      }, PREVIEW_INTENT_YIELD_MS);
+    };
+    window.addEventListener(PREVIEW_INTENT_EVENT, onIntent);
+    return () => window.removeEventListener(PREVIEW_INTENT_EVENT, onIntent);
+  }, []);
 
   // Opening the Channels tab still syncs immediately - a late tab switch must
   // not wait out the startup delay, and the shared guard above makes the two

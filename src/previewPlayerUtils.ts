@@ -9,6 +9,23 @@ import { noteChannelRowVodWarmMiss } from './previewTiming';
 
 /** Warm response cache — skip recently-warmed URLs to avoid redundant POSTs. */
 const _warmCache = new Map<string, number>();
+
+/**
+ * The earliest preview gesture, as a window event.
+ *
+ * `pointerdown` fires before `click`, so the session request can leave before
+ * the popup mounts (`startEarlyPreviewSession`). This App-level listener exists
+ * for the OTHER thing the click needs: the origin's connection budget. The
+ * background channel wave holds up to six sockets to `/api`, and at click time
+ * three of them were measured holding requests that had been outstanding for
+ * 8-28 s, which is why the click's own request sat `q=292-629 ms` while the
+ * server answered in 12-42 ms. `previewOpen` yields the wave, but it only
+ * becomes true when the popup mounts - too late for that request.
+ */
+export const PREVIEW_INTENT_EVENT = 'vodrip:preview-intent';
+
+/** How long a gesture may keep the background wave yielded without a popup. */
+export const PREVIEW_INTENT_YIELD_MS = 1_500;
 // 10 min (was 2 min): the 120s TTL re-fired the channel-rail warm every
 // ~2 min (observed `extract ok` storm), and the backend extract cache
 // (now 128 slots) keeps those entries alive — 2-min re-warm was pure churn.
@@ -251,6 +268,9 @@ export function startEarlyPreviewSession(opts: {
   // before the popup mounts", which no gate cell reports.
   const lane = probe ? 'probe' : 'post';
   try { performance.mark('preview-early-session'); } catch { /* diagnostics */ }
+  // Free the origin's sockets BEFORE this request joins the queue: the channel
+  // wave's fetches can be 8-28 s old at this instant (see PREVIEW_INTENT_EVENT).
+  try { window.dispatchEvent(new Event(PREVIEW_INTENT_EVENT)); } catch { /* no window */ }
   const promise = (probe
     ? fetchWarmPreviewSession(url, opts.preferHeight)
       .then((warm) => warm ?? createPreviewSessionWithRetry(body))

@@ -21,6 +21,9 @@ import {
 
 const IS_DEV_UI = import.meta.env.DEV;
 
+/** Per-try ceiling for a SILENT/background channel fetch (see `apiSignal` below). */
+const BACKGROUND_FETCH_TIMEOUT_MS = 20_000;
+
 // An aborted wave request is NOT a channel error: the yield aborts on purpose
 // to free browser sockets for the preview, and painting "The user aborted a
 // request" into the channel's error strip would be a new lie in place of an old
@@ -138,7 +141,23 @@ export function useChannelRefresh({
     // yt-dlp extraction returns: an abort is the only way to give the browser
     // back the socket it is holding (measured 2026-11-07 - the click waited
     // behind 6 of them and took 3 307 ms at a 3-wide wave).
-    const apiSignal = opts?.signal ? { signal: opts.signal } : undefined;
+    //
+    // A BACKGROUND fetch also needs its own ceiling. `apiFetch` bounds each try
+    // at 60 s and retries twice, so a channel fetch that hangs can hold a socket
+    // for three minutes; measured 2026-11-09 with the warm gate's `held` cell,
+    // three of the origin's six sockets were occupied by channel fetches that
+    // were 11 510 / 20 807 / 28 845 ms old when the click landed, and the click's
+    // own request then waited `q=292-629 ms`. 20 s a try is generous for a
+    // silent grid refresh (its answer is rendered whenever it arrives) and cuts
+    // the worst case from 180 s to 60 s.
+    const silentFetch = (opts?.silent ?? false) || incremental;
+    const apiSignal = (() => {
+      const parts: AbortSignal[] = [];
+      if (opts?.signal) parts.push(opts.signal);
+      if (silentFetch) parts.push(AbortSignal.timeout(BACKGROUND_FETCH_TIMEOUT_MS));
+      if (!parts.length) return undefined;
+      return { signal: parts.length === 1 ? parts[0] : AbortSignal.any(parts) };
+    })();
     // Show-more fetch: page N>1 of the current mode. Unlike a full refresh it
     // must not reset visible limits, prune cached rows, or show the spinner.
     const requestedPage = opts?.page ?? 1;
