@@ -13133,3 +13133,75 @@ Two guards came out of those four rows, both measured:
 Second falsifier run on the same build, with the endpoint live: `startup 1446 · live#1 2405 ·
 live#1:hold PLAYED THROUGH · live#2 1501 · live:hover 1386 · vod 816` — rc 0, `ui=built 2026-11-09
 05:11 current`, host cpu 75 % of 20, class `passed-in-stalled-window`.
+
+## §88 — the clip session's LENGTH, off the click (2026-11-09)
+
+**Finding.** Measured through the API (§87 recorded it): `POST /api/preview/session` answered
+`duration_sec=0.0` for a real 37 s Twitch clip and a real 7 s clip, while the app's own
+`/api/channel/clips` row carried both durations. Nothing on the preview path asked the clip helpers,
+so the player's duration sync had nothing to hold.
+
+**Correction to §87's second finding.** `platform=null` was **not** a defect: `PreviewSessionResponse`
+carries no `platform` field at all (`preview.py:355-390`). The session's own `platform` is set at
+create for a Twitch clip. Two findings were recorded; one was a misread of a field that does not
+exist, and it is withdrawn here rather than left to be "fixed" later.
+
+**Fix.** `backend/routers/preview.py:_kickoff_clip_metadata` — for a clip URL whose length is unknown,
+one background call to `get_clip_info_sync` (twitch GQL / kick API) on `INFO_EXECUTOR` after the
+response body is composed. The click is untouched: create 141 / 157 ms measured, versus 89-92 ms in
+§87 (same order; both well inside 3 s).
+
+**The trap this fix walked into, and the arm that catches it.** The first version set
+`duration_sec` on the session. Python accepted the attribute, the session really held 37.0 s, and
+`GET /api/preview/session/{id}` still answered `duration_sec: 0.0` — because the body is built from
+`session.vod_duration` (`session.py:3004`, `preview.py:360`). The permanent arm therefore asserts on
+the **API body**, never on an attribute.
+
+**Verification (real network, no mocks):**
+```
+py -3 -m watcher run --cpu 25 -- py -3 -m pytest backend/tests/test_clip_metadata_e2e_real.py -q -m real
+  → 1 passed in 10.25s, child exit code 0     (create 157 ms, duration_sec 0.0 → 37.0 s)
+py -3 -m watcher run --cpu 30 -- py -3 -m pytest backend/tests/test_clip_metadata_fill.py -q
+  → 4 passed, child exit code 0               (real lookup allowed, non-clip refused, failure swallowed, known length not overwritten)
+```
+
+## §88.1 — a failed transcribe attempt owned a directory forever
+
+**Found by** a stutter DM naming this lane's `worker_server.py` tree, then measured on disk:
+`G:/Temp` held **171 `vodrip-transcribe-*` directories for 12 distinct video ids** (up to 14 attempts
+per VOD), 19 empty, 271 files, with partial `audio.flac` up to 40 MB each.
+
+**Cause.** `backend/services/archive_transcribe.py:_prefetch_twitch_kick_audio` created its scratch with
+`tempfile.mkdtemp(...)` per attempt and its `except` re-raised **without reclaiming it**. Every retry
+(`KickGateError: Kick requests frozen for 52s` is in `backend/logs/worker.log`) added one directory.
+
+**Fix.** `shutil.rmtree(outdir, ignore_errors=True)` before the re-raise. The YouTube sibling
+deliberately keeps its directory — yt-dlp resumes `.part` files, so deleting would pay the bytes
+twice — and that asymmetry is now written next to both branches.
+
+**Arms.** `backend/tests/test_transcribe_scratch_reclaim.py`: a failed fetch must leave no directory
+(the test records the directories IT created, because the harness' temp root is shared), a successful
+one must keep its own. `2 passed`, `child exit code 0`.
+
+**Commit.** `e9ade74d` (also carries the sibling lane's `--once` grace window on the same file).
+
+## §88.2 — the machine's own instrument was broken, and two DMs said so
+
+Two stutter DMs arrived in this window. Both were answered with receipts
+(`I:/!watcher/state/herdr-inbox/reply-dm-*.md`), and two defects in the instrument were fixed rather
+than argued with:
+
+1. **`py -3 -m watcher run --cpu N -- …` was dead on this box for every lane** —
+   `watcher/config.py:260 ValueError: perf: unknown key(s) ['stutter_relief_*_mbps']`, because the keys
+   had landed in `Thresholds`, `config/watcher.toml` and the loader kwargs but not in `PerfSettings`
+   (the dataclass `_PERF_KEYS` derives from). Fixed in `watcher/models.py`; class closed by
+   `tests/test_config_defaults.py::test_every_perf_key_in_the_shipped_toml_is_a_PerfSettings_field`
+   (watched RED against the pre-fix field set).
+2. **The DM named a shared host or a tree while printing box-wide numbers.** `disk`, `creation` and
+   `memory` are machine-wide, like `interrupt`; only the subject's io/cpu number is the tree's. All are
+   now labelled in the body (`watcher/herdr_notify.py`), together with the sibling lane's carrier-pid
+   attribution, in commit `b2de8b6` (`47 passed` for notify+config under the ceiling).
+
+**Not claimed:** the second DM's `78.5 MB/s` cannot be attributed to one code path from the DM alone —
+every member of that tree measured `<1 MB/s` minutes later, and the only live ffmpeg runs at
+`-readrate 29.5` (~0.5 MB/s ceiling). Recorded as `[INFERENCE]` in the reply.
