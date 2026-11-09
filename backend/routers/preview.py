@@ -269,6 +269,67 @@ def _preview_caps_warm(session) -> None:
 _RESPONSE_BUILD_SLOW_MS = 200.0
 
 
+def _kickoff_clip_metadata(session, url: str) -> None:
+    """Fill a CLIP session's LENGTH and PLATFORM off the request path.
+
+    Measured 2026-11-09 through this API, real Twitch clips of the channel `gaules`:
+    `POST /api/preview/session` answered `duration_sec=0.0` and `platform=null` for a
+    37 s clip and for a 7 s clip, while the app's own `/api/channel/clips` knew both
+    durations. Nothing on the preview path ever asks the clip helpers, so the player's
+    duration sync had nothing to hold and the session did not know which platform it
+    was serving.
+
+    The lookup is a network call (0.3-1 s per the helper's own docstring), so it must
+    never ride the create — the create is the click, and it answers in 89-92 ms. It
+    fills the session in the background instead; `GET /api/preview/session/{id}`
+    reports the filled values from the next read on (that route exists precisely for
+    "the resolve landed, give me the real body").
+    """
+    try:
+        if float(getattr(session, "vod_duration", 0.0) or 0.0) > 0.5:
+            return
+        low = (url or "").lower().split("?")[0]
+        if "/clip/" not in low and "clips.twitch.tv/" not in low and "/clips/" not in low:
+            return
+        from deps import INFO_EXECUTOR
+
+        is_kick = "kick.com" in low
+
+        def _run() -> None:
+            try:
+                if is_kick:
+                    from services.kick_api_service import get_clip_info_sync as _clip_info
+                else:
+                    from services.twitch_gql_service import get_clip_info_sync as _clip_info
+                info = _clip_info(url) or {}
+                try:
+                    seconds = float(info.get("duration") or 0.0)
+                except (TypeError, ValueError):
+                    seconds = 0.0
+                # THE FIELD THE API READS IS `vod_duration` (session.py:3004, and the
+                # response body is built from it at preview.py:360). Writing a
+                # `duration_sec` attribute instead was a phantom: Python accepted it,
+                # `getattr(session, "duration_sec")` at session.py:3276 read it back, and
+                # the create/snapshot bodies still answered duration 0.0 - measured
+                # 2026-11-09 by driving the real app: the object held 37.0 s while
+                # `GET /api/preview/session/{id}` answered `duration_sec: 0.0`.
+                if seconds > 0.5 and float(getattr(session, "vod_duration", 0.0) or 0.0) <= 0.5:
+                    session.vod_duration = seconds
+                platform = info.get("platform")
+                if platform and not getattr(session, "platform", None):
+                    session.platform = platform
+                logger.info(
+                    "clip metadata filled sid=%s dur=%.1fs platform=%s",
+                    getattr(session, "session_id", "?"), seconds, platform,
+                )
+            except Exception:  # noqa: BLE001 - metadata never fails a preview
+                logger.debug("clip metadata lookup failed url=%s", (url or "")[:80], exc_info=True)
+
+        INFO_EXECUTOR.submit(_run)
+    except Exception:  # noqa: BLE001 - metadata never fails a preview
+        logger.debug("clip metadata kickoff skipped", exc_info=True)
+
+
 def _preview_session_response(session, resolve_ms: float = 0.0) -> PreviewSessionResponse:
     master = f"/api/preview/hls/{session.session_id}/master.m3u8"
     if session.kind == "progressive":
@@ -1478,6 +1539,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
                 session.session_id,
                 preview_url[:80],
             )
+        _kickoff_clip_metadata(session, preview_url)
         return response
     except HTTPException:
         # Already-shaped responses (e.g. the 504 create hard-timeout) must not

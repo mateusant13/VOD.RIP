@@ -1354,6 +1354,11 @@ def _prefetch_youtube_audio(
         audio_stash["dir"] = outdir
         return path
     except Exception as exc:
+        # NO rmtree HERE, unlike the Twitch/Kick sibling: yt-dlp resumes its
+        # `.part` file on the next attempt (continue-by-default), so this
+        # directory IS the resume cache and deleting it would pay the same bytes
+        # twice. ffmpeg cannot resume an HLS fetch, which is why that path
+        # deletes its own scratch on failure.
         if _is_permanent_download_error(exc):
             archive_db.mark_video_transcript_kind("youtube", video_id, "blocked")
         if _is_gate_error(exc):
@@ -1385,6 +1390,14 @@ def _prefetch_twitch_kick_audio(
         audio_stash["dir"] = outdir
         return audio
     except Exception as exc:
+        # A FAILED ATTEMPT OWNS NOTHING. MEASURED 2026-11-09 (stutter DM
+        # dm-243cd451ea29b83305ea named this tree): `G:/Temp` held 171
+        # `vodrip-transcribe-*` directories for 12 distinct video ids - up to 14
+        # attempts per VOD, each with its own partial `audio.flac` (up to 40 MB)
+        # that nothing reclaimed, because this `raise` left the directory behind.
+        # ffmpeg cannot resume an HLS fetch, so the failed attempt's scratch has
+        # no value: deleting it makes a retry cost one attempt, not one directory.
+        shutil.rmtree(outdir, ignore_errors=True)
         if _is_remote_permanent_error(exc):
             archive_db.mark_video_transcript_kind(platform, video_id, "blocked")
         raise
@@ -1403,6 +1416,37 @@ def _idle_close_seconds() -> float:
 
 
 ONCE_MAX_ENV = "VODRIP_TRANSCRIBE_ONCE_MAX_SEC"
+ONCE_GRACE_ENV = "VODRIP_TRANSCRIBE_ONCE_GRACE_SEC"
+
+# What ONE child process pays before its first inference, MEASURED 2026-11-09
+# with psutil io_counters on a real `--once` pass (runs/TC-20261109-transcribe-read.md):
+# 1 653.6 MB of process reads = torch/torchaudio/panns_inference import for the
+# events stage (~1.1 GB) + parakeet weights (416.5 MB on disk, three .onnx) +
+# the interpreter/import graph; 3.5 GB of PHYSICAL reads (G: models 1 972 MB,
+# C:/H: 1 501 MB) with a 343 MB/s burst over ~25 s. Every LATER job in the SAME
+# process reads ~0 — the recognizer is cached in _shared_models. This number is
+# the reason a pass must not end while work can still arrive: re-spawning the
+# child re-pays the whole bill (measured per job: 1 653.6 MB -> 826.8 MB at two
+# jobs per pass, -> 0 as jobs per pass grows).
+CHILD_FIRST_INFERENCE_READ_MB = 1653.6
+
+# How long an `--once` pass that HAS done work keeps polling for claimable work
+# before it exits. Bounded on purpose: the child holds ~2.5 GB RSS (torch +
+# panns + parakeet) while it waits, so it is a GRACE, not an idle daemon — the
+# supervisor's own empty-queue backoff (worker_server.IDLE_BACKOFF_MAX_S = 300)
+# and the pass ceiling (_once_max_seconds, 3600) still bound the process. A row
+# that is mid-backoff (Kick gate 60 s, _retry_delay_sec) becomes claimable
+# inside this window, which is exactly the case that used to cost a fresh
+# 1 653.6 MB load per job.
+DEFAULT_ONCE_GRACE_SEC = 120.0
+
+
+def _once_grace_seconds() -> float:
+    """Idle grace before a work-doing `--once` pass gives up (0 = old exit)."""
+    try:
+        return max(0.0, float(os.environ.get(ONCE_GRACE_ENV, "") or DEFAULT_ONCE_GRACE_SEC))
+    except ValueError:
+        return DEFAULT_ONCE_GRACE_SEC
 
 
 def _once_max_seconds() -> float:
@@ -6885,6 +6929,14 @@ def _run_worker(
         # keeps producing new work.
         once_seen: set = set()
         once_deadline = time.monotonic() + _once_max_seconds() if once else None
+        # When this pass last HELD work. A pass that has loaded the ASR graph
+        # must not give that up because of a momentary gap (a requeued row in
+        # its backoff, a gate cooldown): the next spawn re-reads
+        # CHILD_FIRST_INFERENCE_READ_MB all over again. A pass that never
+        # claimed anything keeps the old behaviour (exit at once) — it has no
+        # model to keep, and _has_any_job_row already filtered the empty queue.
+        once_grace = _once_grace_seconds() if once else 0.0
+        last_work_at: list = [None]
 
         def _refill() -> None:
             while len(pending) < budget:
@@ -6933,6 +6985,7 @@ def _run_worker(
                         )
                         return
                     once_seen.add(key)
+                last_work_at[0] = time.monotonic()
                 pending[pool.submit(_process_job, job, multi=multi)] = job
 
         _refill()
@@ -6989,16 +7042,29 @@ def _run_worker(
                     _refill()
             if not pending:
                 if once:
-                    break
-                # Nothing claimable: either the queue is empty, or its head is
-                # a 'running' row whose executor vanished. Only the boot path
-                # reaped those (app._boot_maintenance), so a worker that dies
-                # mid-job starved every later job until the next app restart —
-                # measured 2026-11-07: a row frozen at 01:16:04 held the queue
-                # for 45+ min while four jobs waited and every dispatcher
-                # reported "another consumer owns the queue". This loop is the
-                # queue owner, so it polices its own dead predecessors; the
-                # 2h lease keeps a healthy long job untouched.
+                    held = last_work_at[0]
+                    if held is None:
+                        break  # claimed nothing: no model to keep
+                    idle_s = time.monotonic() - held
+                    if idle_s >= once_grace:
+                        logger.info(
+                            "archive transcribe: --once pass done with work and idle "
+                            "%.0fs (grace %.0fs) — ending the pass instead of paying "
+                            "%.0f MB of model reads on the next spawn",
+                            idle_s, once_grace, CHILD_FIRST_INFERENCE_READ_MB,
+                        )
+                        break
+                # Nothing claimable RIGHT NOW: either the queue is empty, or its
+                # head is a 'running' row whose executor vanished. Only the boot
+                # path reaped those (app._boot_maintenance), so a worker that
+                # dies mid-job starved every later job until the next app
+                # restart — measured 2026-11-07: a row frozen at 01:16:04 held
+                # the queue for 45+ min while four jobs waited and every
+                # dispatcher reported "another consumer owns the queue". This
+                # loop is the queue owner, so it polices its own dead
+                # predecessors; the 2h lease keeps a healthy long job untouched.
+                # During an `--once` grace this is also what un-blocks a pass
+                # that is only waiting on an orphan's stale row.
                 if time.monotonic() - _last_reap_at >= _REAP_INTERVAL_S:
                     _last_reap_at = time.monotonic()
                     try:
@@ -7024,15 +7090,22 @@ def _run_worker(
                 except Exception:
                     logger.exception("worker future crashed")  # belt & braces
                     result = None
+                last_work_at[0] = time.monotonic()  # the grace starts at the END of work
                 _refill()
                 # --once must not spin on a requeued job: the YouTube
                 # bot-gate cooldown requeues the same row until the
                 # freeze lifts, so the queue is NOT drained. Exit 0 and
-                # let the next invocation retry later.
-                if once and isinstance(result, dict) and result.get("requeued"):
+                # let the next invocation retry later — but only when the
+                # refill above claimed nothing: returning with `pending`
+                # non-empty abandons work this pass already claimed
+                # (pool.shutdown(wait=False) below does not run it).
+                if (
+                    once
+                    and not pending
+                    and isinstance(result, dict)
+                    and result.get("requeued")
+                ):
                     return
-            if once and not pending:
-                break
     finally:
         _transcribe_cap[0] = _prev_transcribe_cap
         if max_workers is None:
