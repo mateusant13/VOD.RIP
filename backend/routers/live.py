@@ -245,7 +245,12 @@ def check_live_status(
     if plat == "kick":
         if not slug:
             raise HTTPException(422, "slug query parameter required for Kick")
-        info = kick_live_info(slug)
+        # USER origin: this call IS the click (the strip's badge is cached; an
+        # uncached channel asked here is one the user is opening), so it gets
+        # the short retry ladder instead of the background one — measured
+        # 2026-11-09, 21 855 ms vs 452 ms on the same ladder for two live
+        # channels (kick_api_service._USER_MAX_ATTEMPTS).
+        info = kick_live_info(slug, origin="user")
     elif plat == "twitch":
         if not login:
             raise HTTPException(422, "login query parameter required for Twitch")

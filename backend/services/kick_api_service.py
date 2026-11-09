@@ -70,6 +70,14 @@ def _bridge_cookie_jar() -> Optional[Dict[str, str]]:
 # Exponential backoff on transient failures: start 1s, double, cap at 30s
 # (same constants as archive_twitch's GQL 429 backoff).
 _BACKOFF_START_SEC = 1.0
+# A CLICK gets a short ladder. MEASURED 2026-11-09 on a genuinely live Kick
+# channel: `GET /api/live/kick?slug=totallynotmu1` answered in 21 855 ms while
+# the same call for two other live channels answered in 452-517 ms, and the
+# session that followed took 4 ms. Eight attempts of 15 s with a doubling
+# backoff is the right ladder for a BACKGROUND sweep and the worst possible one
+# for the click that is waiting to paint: past ~3 s the user has already seen a
+# spinner, so a second attempt is the only one that can still help.
+_USER_MAX_ATTEMPTS = 2
 _BACKOFF_MAX_SEC = 30.0
 _BACKOFF_MAX_ATTEMPTS = 8
 
@@ -143,8 +151,10 @@ def _get_json(
     from curl_cffi import requests
 
     url = f"{_BASE}{path}"
+    # A user-origin call is a click: cap the ladder (see _USER_MAX_ATTEMPTS).
+    max_attempts = _USER_MAX_ATTEMPTS if origin == "user" else _BACKOFF_MAX_ATTEMPTS
     backoff = _BACKOFF_START_SEC
-    for attempt in range(1, _BACKOFF_MAX_ATTEMPTS + 1):
+    for attempt in range(1, max_attempts + 1):
         if kick_gate.kick_gate_active():
             # Fail fast while frozen — no point hammering Cloudflare. The
             # archive download path requeues (never fails) gated jobs.
@@ -168,7 +178,7 @@ def _get_json(
                     timeout=timeout,
                 )
         except Exception as exc:  # noqa: BLE001 — curl_cffi transport errors (timeout/DNS/conn) are transient
-            if attempt >= _BACKOFF_MAX_ATTEMPTS or not kick_gate.classify_transient_kick_error(exc):
+            if attempt >= max_attempts or not kick_gate.classify_transient_kick_error(exc):
                 raise
             time.sleep(backoff)
             backoff = min(backoff * 2.0, _BACKOFF_MAX_SEC)
@@ -228,19 +238,19 @@ def _get_json(
             raise KickGateError(f"Kick request blocked (Cloudflare/403): {path}")
         if resp.status_code == 429:
             note_limit("kick", kind=f"api {path}", status=429, source=origin)
-            if attempt >= _BACKOFF_MAX_ATTEMPTS:
+            if attempt >= max_attempts:
                 kick_gate.note_kick_gate_event(
                     f"429 rate-limited on {path}", kind="http_429",
                     surface="metadata", origin=origin,
                 )
                 raise KickRateLimitError(
-                    f"Kick rate-limited (429) after {_BACKOFF_MAX_ATTEMPTS} attempts: {path}"
+                    f"Kick rate-limited (429) after {max_attempts} attempts: {path}"
                 )
             time.sleep(backoff)
             backoff = min(backoff * 2.0, _BACKOFF_MAX_SEC)
             continue
         if resp.status_code >= 500:
-            if attempt >= _BACKOFF_MAX_ATTEMPTS:
+            if attempt >= max_attempts:
                 resp.raise_for_status()  # terminal — curl_cffi HTTPError
             time.sleep(backoff)
             backoff = min(backoff * 2.0, _BACKOFF_MAX_SEC)

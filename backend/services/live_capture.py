@@ -58,7 +58,7 @@ def _kick_blocked_cooldown_sec(exc: BaseException) -> Optional[int]:
     return max(0, int(round(kick_gate.gate_remaining_sec())))
 
 
-def kick_live_info(slug: str) -> Optional[dict]:
+def kick_live_info(slug: str, *, origin: str = "auto") -> Optional[dict]:
     """Live-stream metadata dict, a blocked payload, or None if offline.
 
     Keys of a live dict: url, headers, title, viewers, platform.
@@ -67,7 +67,7 @@ def kick_live_info(slug: str) -> Optional[dict]:
     genuinely offline channel.
     """
     try:
-        ch = _get_kick_channel(f"https://kick.com/{slug}")
+        ch = _get_kick_channel(f"https://kick.com/{slug}", origin=origin)
     except Exception as exc:
         cooldown = _kick_blocked_cooldown_sec(exc)
         if cooldown is None:
