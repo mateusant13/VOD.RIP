@@ -43,8 +43,13 @@ def test_a_queued_preflight_is_not_joined():
     started = time.monotonic()
     try:
         assert warm_mod._try_adopt_preflight_mux(_session(url)) is False
+        # ...and the queued job is told to stand down, so the two muxes are one.
+        assert key in _state._PREFLIGHT_MUX_ABANDONED, (
+            "the click took the mux but left the queued preflight armed: two ffmpeg runs for one row"
+        )
     finally:
         _clear(key)
+        _state._PREFLIGHT_MUX_ABANDONED.discard(key)
     elapsed = time.monotonic() - started
     assert elapsed < 0.6, f"a queued preflight held the click {elapsed:.2f}s (join budget is 2.0s)"
 

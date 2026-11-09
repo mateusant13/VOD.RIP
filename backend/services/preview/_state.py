@@ -70,6 +70,11 @@ _PREFLIGHT_MUX_INFLIGHT: Dict[str, threading.Event] = {}
 # which never pay this mux, opened at 371-1006 ms; the join was waiting on a
 # preflight that had not started. This event tells the two apart.
 _PREFLIGHT_MUX_STARTED: Dict[str, threading.Event] = {}
+# ABANDONED preflights: a click that found its preflight still queued takes the
+# work itself, so the queued job must NOT run when its turn comes — two ffmpeg
+# muxes for one row is the load the conflict is about (measured 2026-11-09: the
+# click muxed on the interactive lane while the queued preflight muxed again).
+_PREFLIGHT_MUX_ABANDONED: "set[str]" = set()
 _PREFLIGHT_MUX_LOCK = threading.Lock()
 
 # --- Cold create dedup (Gap 1) ---

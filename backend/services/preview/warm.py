@@ -36,6 +36,7 @@ from services.preview._state import (
     _full_warm_queued,
     _MAX_WARM_FAILURES,
     _PREFLIGHT_MUX_INFLIGHT,
+    _PREFLIGHT_MUX_ABANDONED,
     _PREFLIGHT_MUX_STARTED,
     _PREFLIGHT_MUX_LOCK,
     _PRINTED_COOLDOWN,
@@ -210,6 +211,11 @@ def _try_adopt_preflight_mux(session: PreviewSession) -> bool:
                 "preflight mux not started vid=%s h=%d after %.2fs — muxing on the interactive lane",
                 vid[:11], height, _PREFLIGHT_JOIN_PROBE,
             )
+            # ... and tell the queued job not to run: this click is doing its mux,
+            # and a second ffmpeg for the same row would add the very load the
+            # short probe was meant to avoid.
+            with _PREFLIGHT_MUX_LOCK:
+                _PREFLIGHT_MUX_ABANDONED.add(f"{vid}:{height}")
             pending = None
         if pending is not None:
             joined = pending.wait(timeout=_PREFLIGHT_JOIN_WAIT)
@@ -259,6 +265,14 @@ def kickoff_youtube_preflight_mux(
     def _run() -> None:
         from services.preview.session import MuxJob
         from deps import WARM_WORK_SEMAPHORE
+        with _PREFLIGHT_MUX_LOCK:
+            if key in _PREFLIGHT_MUX_ABANDONED:
+                # An interactive click already took this row's mux.
+                _PREFLIGHT_MUX_ABANDONED.discard(key)
+                _PREFLIGHT_MUX_INFLIGHT.pop(key, None)
+                _PREFLIGHT_MUX_STARTED.pop(key, None)
+                done.set()
+                return
         try:
             # PUBLISH "I have the worker" before the first byte of work: a click
             # that joins a preflight which has not started is waiting behind the
@@ -273,6 +287,7 @@ def kickoff_youtube_preflight_mux(
             with _PREFLIGHT_MUX_LOCK:
                 _PREFLIGHT_MUX_INFLIGHT.pop(key, None)
                 _PREFLIGHT_MUX_STARTED.pop(key, None)
+                _PREFLIGHT_MUX_ABANDONED.discard(key)
             done.set()
 
     from deps import GESTURE_WARM_EXECUTOR
