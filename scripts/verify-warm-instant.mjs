@@ -673,6 +673,7 @@ try {
   // ── negative control: the 9th newest row of each platform ─────────────────
   let controlExpectedFailures = 0;
   let controlUnexpectedPasses = 0;
+  let controlWarmRows = 0;
   for (const arm of controls) {
     const statusText = arm.status?.skipped
       ? 'ready=skipped seconds=skipped'
@@ -688,9 +689,23 @@ try {
     if (measured.measured !== false) {
       if (failed) controlExpectedFailures += 1; else controlUnexpectedPasses += 1;
     }
+    // A control whose STATUS says warm is not proof the gate can fail for
+    // coldness: it only proves the FRAME budget can fail. Measured 2026-11-09 —
+    // all three controls reported `ready=true seconds=10` (the 9th row is inside
+    // the warm wave) and were labelled `EXPECTED-FAIL (gate can fail)`, which
+    // read as a coldness control that had never been cold. Split the two, and
+    // say so out loud instead of borrowing the stronger claim.
+    const label = measured.measured === false
+      ? 'NOT-MEASURED (instrument fault)'
+      : statusCold
+        ? 'EXPECTED-FAIL (cold row: status)'
+        : coldTiming
+          ? 'EXPECTED-FAIL (NOT cold — status says warm; only the FRAME budget failed)'
+          : 'UNEXPECTED-PASS (this row was not cold)';
+    if (!statusCold && measured.measured !== false) controlWarmRows += 1;
     if (measured.measured === false) fault(`control ${arm.platform}#${arm.ordinal}: ${measured.note}`);
     console.log(
-      `CONTROL row ${arm.ordinal} | ${arm.platform} | ${statusText} first_frame=${measured.firstFrame === null ? 'none' : measured.firstFrame + ' ms'} | stalls=${measured.stalls?.total ?? 'n/a'} -> ${measured.measured === false ? 'NOT-MEASURED (instrument fault)' : (failed ? 'EXPECTED-FAIL (gate can fail)' : 'UNEXPECTED-PASS (this row was not cold)')}`
+      `CONTROL row ${arm.ordinal} | ${arm.platform} | ${statusText} first_frame=${measured.firstFrame === null ? 'none' : measured.firstFrame + ' ms'} | stalls=${measured.stalls?.total ?? 'n/a'} -> ${label}`
     );
   }
   if (CONTROL && controls.length === 0) {
@@ -708,6 +723,9 @@ try {
   if (NO_STATUS) log('RED: status arm skipped — the warm proof is missing');
   if (CONTROL && controls.length > 0) {
     log(`control: ${controlExpectedFailures} cold row(s) failed the budget as expected, ${controlUnexpectedPasses} unexpected pass(es)`);
+    if (controlWarmRows > 0) {
+      log(`control: ${controlWarmRows}/${controls.length} row(s) were ALREADY WARM (the 9th row is inside the wave) — for those the only thing the control proves is that the frame budget can fail, not that a cold row is slow`);
+    }
   }
   log(`arm budgets: ready=true seconds>=${MIN_SECONDS} first_frame<=${FIRST_BUDGET} ms stalls=0 in ${STALL_WINDOW} ms (readyState<3 > ${STALL_READY_MS} ms)`);
   console.log(green ? 'VERDICT: GREEN' : 'VERDICT: RED');

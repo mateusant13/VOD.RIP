@@ -2159,11 +2159,24 @@ export default function App() {
       if (previewExtractSourceRef.current) {
         console.info('[VOD.RIP preview] extract_source=', previewExtractSourceRef.current);
       }
-      const clipInfo = await clipInfoPromise;
+      // CLIP QUALITIES ARE A MENU LABEL, NOT A GATE. This used to `await` the
+      // `/api/info/clip` leg here, before the stage attached — measured
+      // 2026-11-09 on a real Twitch clip card: `GET /api/info/clip` 4 742 ms
+      // while the session create answered in 82 ms and the first bytes in
+      // 201 ms, so the whole 4.7 s was a quality-label fetch blocking playback.
+      // The labels only relabel the quality menu (they never pick a level:
+      // `res.variant_heights` does), so they land when they land.
+      void clipInfoPromise.then((info) => {
+        if (!info?.qualities?.length) return;
+        if (previewLoadedUrlRef.current !== trimmedUrl) return; // superseded
+        setPreviewPlayback((prev) =>
+          prev ? { ...prev, qualityLabels: info.qualities } : prev,
+        );
+        if (previewSessionMetaRef.current) {
+          previewSessionMetaRef.current.qualityLabels = info.qualities;
+        }
+      });
       if (bailIfSuperseded()) return false;
-      if (clipInfo?.qualities?.length) {
-        qualityLabels = clipInfo.qualities;
-      }
       const mergedQualityLabels = qualityLabels?.length
         ? qualityLabels
         : (res.quality_labels?.length ? res.quality_labels : undefined);

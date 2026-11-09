@@ -1358,6 +1358,11 @@ def _prefetch_youtube_audio(
             archive_db.mark_video_transcript_kind("youtube", video_id, "blocked")
         if _is_gate_error(exc):
             raise _YoutubeGateRequeue(str(exc)[:400]) from exc
+        # A network-shaped fetch failure must REACH the retry machinery
+        # without the "DownloadError" marker archive_db.update_job reads as
+        # terminal — see _YoutubeTransientFetch.
+        if _is_transient_download_error(exc):
+            raise _transient_fetch_error(exc) from exc
         raise
 
 
@@ -2152,10 +2157,17 @@ def _parakeet_threads(plan: Optional[Any] = None) -> int:
 class _AsrRoutingError(Exception):
     """Base: a transcribe job cannot run on the only ASR engine (parakeet).
 
-    Both subclasses are TERMINAL job failures: _process_job catches them,
-    logs one warning line (no traceback) and lands the job 'failed' with the
-    message (which carries the 'ASR unsupported' / 'ASR unavailable' marker
-    archive_db.update_job treats as terminal — no backoff requeue)."""
+    The two subclasses are treated DIFFERENTLY on purpose, because they are
+    different kinds of verdict:
+      * _AsrUnsupportedLanguage — a verdict about the MEDIA (its language is
+        outside parakeet's coverage). The attempt is spent and the job lands
+        'failed' with the 'ASR unsupported' marker archive_db.update_job
+        treats as terminal: no backoff requeue.
+      * _AsrLaneUnavailable — a verdict about THIS MACHINE's install, which
+        clears on its own. The job is parked 'failed' with the 'ASR
+        unavailable' message but WITHOUT spending an attempt, so the
+        scheduler re-queues it and it drains the moment a lane exists (see
+        _park_lane_unavailable)."""
 
 
 class _AsrUnsupportedLanguage(_AsrRoutingError):
@@ -4243,6 +4255,11 @@ def _transcribe_youtube_captionless(
                     ) from exc
                 if _is_gate_error(exc):
                     raise _YoutubeGateRequeue(str(exc)[:400]) from exc
+                # Same contract as _prefetch_youtube_audio: a network-shaped
+                # failure is retried, and the retry only survives if the
+                # "DownloadError" marker never reaches archive_jobs.error.
+                if _is_transient_download_error(exc):
+                    raise _transient_fetch_error(exc) from exc
                 raise
             logger.info("youtube %s audio downloaded for ASR: %s", video_id, path)
             if audio_stash is not None:
@@ -5808,6 +5825,76 @@ class _YoutubeGateRequeue(Exception):
     once the freeze lifts — same contract as the claim-time gate check."""
 
 
+class _YoutubeTransientFetch(Exception):
+    """A yt-dlp audio fetch failure that is NOT a verdict about the video.
+
+    archive_db.update_job parks ANY error whose text carries
+    ``DownloadError`` as terminal (no backoff requeue). That marker is right
+    for a members-only / deleted / DRM / no-audio-format video — which
+    ``_is_permanent_download_error`` names and
+    ``mark_video_transcript_kind('blocked')`` records. For every OTHER
+    yt-dlp failure the two fetch sites deliberately re-raise so the retry
+    machinery runs: a network blip, an HTTP 403 on a signed CDN URL past its
+    signature window, a 5xx, a reset connection. Letting the raw exception
+    through stamped its CLASS NAME into archive_jobs.error, so the transient
+    half of the same failure class was parked as a final verdict on its
+    first attempt (measured 2026-11-09 on the live archive: 3 transcribe
+    jobs parked with "DownloadError: ... unable to download video data: HTTP
+    Error 403: Forbidden").
+
+    The wrapper carries no terminal marker, so update_job requeues the row
+    on the normal exponential backoff curve."""
+
+
+# Evidence that a yt-dlp audio failure is TRANSIENT (worth another attempt
+# with backoff), never a verdict about the video. Positive by design: a
+# marker NOT in this list keeps today's terminal treatment, so an
+# unclassified yt-dlp message can never turn a permanent verdict into a
+# retry loop. `_is_permanent_download_error` still runs FIRST at both fetch
+# sites, so a members-only / age-gated / deleted video is parked before this
+# list is ever consulted.
+_TRANSIENT_DOWNLOAD_MARKERS = (
+    "unable to download video data",   # the generic yt-dlp transfer failure
+    "http error 4",
+    "http error 5",
+    "requested url returned error",
+    "connection reset",
+    "connection aborted",
+    "connection refused",
+    "read timed out",
+    "the read operation timed out",
+    "timed out",
+    "temporary failure in name resolution",
+    "urlopen error",
+    "sslerror",
+    "incompleteread",
+    "giving up after",
+)
+
+
+def _is_transient_download_error(exc: BaseException) -> bool:
+    """True when a yt-dlp FETCH failure is network-shaped, not a verdict.
+
+    Pure string test (no DB, no network) so the two fetch sites and their
+    tests agree. Deliberately narrow — see _TRANSIENT_DOWNLOAD_MARKERS."""
+    msg = f"{type(exc).__name__}: {exc}".lower()
+    return any(marker in msg for marker in _TRANSIENT_DOWNLOAD_MARKERS)
+
+
+def _transient_fetch_error(exc: BaseException) -> _YoutubeTransientFetch:
+    """Build the retry-able wrapper for a network-shaped fetch failure.
+
+    The message must carry the REASON and none of the tokens
+    archive_db.update_job parks on. The obvious `f"{type(exc).__name__}:
+    {exc}"` does not qualify: for yt-dlp's failure the class name IS
+    "DownloadError", so copying it would re-create the exact defect this
+    wrapper exists to avoid (the wrapper is then parked on its FIRST
+    attempt, which is what the live rows measured). The class-name token is
+    dropped, the yt-dlp reason text is kept verbatim."""
+    reason = str(exc).replace("DownloadError", "yt-dlp")
+    return _YoutubeTransientFetch(f"transient audio fetch failure: {reason}"[:400])
+
+
 def _youtube_transcribe_verdict(
     platform: str, video_id: str, *, subtitles_first: Optional[bool] = None,
     force_transcribe: Optional[bool] = None,
@@ -5837,14 +5924,53 @@ def _youtube_transcribe_verdict(
     )
 
 
+def _video_original_language(platform: str, video_id: str) -> Optional[str]:
+    """videos.original_language for ONE video — the platform's own statement
+    about THIS video's audio track language (YouTube's default audio track),
+    or None.
+
+    Read DEFENSIVELY like archive_db.channel_original_languages: the column
+    is a WS-4 addition, so an older DB (or a build without the migration)
+    answers None instead of raising. Only YouTube populates it; a Twitch/Kick
+    row is always None and this clue never fires there."""
+    try:
+        rows = archive_db.query(
+            "SELECT original_language FROM videos WHERE platform = ? AND video_id = ?",
+            (platform, video_id),
+        )
+    except Exception:
+        return None
+    if not rows:
+        return None
+    return (rows[0]["original_language"] or None)
+
+
 def _resolve_job_language(platform: str, video_id: str) -> Optional[str]:
-    """ASR language for one transcribe job: override > channel > default.
+    """ASR language for one transcribe job: override > video clue > channel > default.
 
     Precedence (WS-3): per-channel override in settings
-    (channel_asr_languages) > persisted channel language
-    (videos.channel_language, fed by platform clues + transcript
-    aggregation) > default ASR language setting (asr_language) > auto
-    detect (None). 'auto'/'' at any level falls through to the next."""
+    (channel_asr_languages) > the VIDEO's own original_language >
+    persisted channel language (videos.channel_language, fed by platform
+    clues + transcript aggregation) > default ASR language setting
+    (asr_language) > auto detect (None). 'auto'/'' at any level falls
+    through to the next.
+
+    WHY the per-video clue sits above the stored channel stamp: they are the
+    same column family, but they are not the same claim. original_language is
+    what the platform says about THIS video's audio track; channel_language is
+    a channel-level heuristic that one wrong platform clue pins for the whole
+    channel, and it is what the ASR language and every new transcripts.lang row
+    were being resolved from. Measured 2026-11-09 on the live archive: 3 706
+    videos carry original_language='pt' with channel_language='en'; in a
+    40-video sample of that set the transcript TEXT is Portuguese in 35
+    (87.5 %) and English in 2 — the channel stamp is the wrong side. The
+    reverse set (original_language='en', channel_language='pt', 93 videos) is
+    a wash (17 EN / 10 PT / 13 indeterminate in a 40-video sample), so the
+    decisive direction is the one this ordering fixes.
+
+    Gate impact of the reorder, measured on the live queue the same day: of the
+    20 queued/running transcribe jobs carrying an original_language, 0 carry
+    one outside parakeet's coverage — no job changes its gate verdict."""
     from services.channel_language import normalize_language
 
     channel = archive_db.video_channel(platform, video_id)
@@ -5861,6 +5987,9 @@ def _resolve_job_language(platform: str, video_id: str) -> Optional[str]:
         hint = normalize_language(lang)
         if hint:
             return hint
+    video_clue = normalize_language(_video_original_language(platform, video_id))
+    if video_clue:
+        return video_clue
     stored = archive_db.video_channel_language(platform, video_id)
     if stored:
         return normalize_language(stored)
@@ -5886,6 +6015,33 @@ def _resolve_job_language(platform: str, video_id: str) -> Optional[str]:
         if hint:
             return hint
     return None
+
+
+def _park_lane_unavailable(job_id: str, error: str) -> None:
+    """Park a LANE verdict as 'failed' WITHOUT spending the attempt budget.
+
+    The row keeps its attempts and next_retry_at, so the scheduler's
+    stale-failed pass (`attempts < max_attempts`) re-queues it and the job
+    drains as soon as the lane exists — the promise the routing-failure
+    handler used to make without any mechanism behind it (see the handler).
+    Deliberately a raw compare-and-set, not archive_db.update_job: that
+    function increments attempts on every 'failed' write, which is exactly
+    what parked these rows forever.
+
+    A DB failure falls back to update_job (attempt charged) rather than
+    losing the verdict: the message has to reach the operator."""
+    stamp = _now_iso()
+    try:
+        cur = archive_db.execute(
+            "UPDATE archive_jobs SET status = 'failed', error = ?, updated_at = ?, "
+            "heartbeat = ? WHERE id = ? AND status = 'running'",
+            (error[:400], stamp, stamp, job_id),
+        )
+        if getattr(cur, "rowcount", 1):
+            return
+    except Exception:
+        logger.debug("lane park failed for %s — falling back", job_id, exc_info=True)
+    archive_db.update_job(job_id, status="failed", error=error[:400])
 
 
 def _process_job(job: dict, *, multi: bool = False) -> dict:
@@ -6263,7 +6419,12 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                 from services.archive_ytdlp import _YtDownloadTimedOut as _DLTimeout
             except Exception:
                 _DLTimeout = None  # pragma: no cover — archive_ytdlp is importable
-            if isinstance(exc, (FileNotFoundError, _DLError)):
+            if isinstance(exc, (FileNotFoundError, _DLError, _YoutubeTransientFetch,
+                                _YoutubeGateRequeue)):
+                # Fetch-phase verdicts (missing file, permanent download
+                # failure, a transient network fetch already classified,
+                # the bot gate) are never engine failures — retrying would
+                # re-run the download of the same video.
                 raise
             if _DLTimeout is not None and isinstance(exc, _DLTimeout):
                 raise
@@ -6312,16 +6473,34 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             if stats.get("segments", 0) >= 50:
                 archive_db.optimize_fts()
         return stats
-    except _AsrRoutingError as exc:
-        # Clean routing failure — unsupported language or engine/lane
-        # unavailable. ONE warning line, no traceback; the job lands
-        # 'failed' immediately (the message carries the 'ASR unsupported' /
-        # 'ASR unavailable' marker archive_db.update_job treats as
-        # terminal — no backoff requeue; the scheduler's hourly requeue
-        # still re-runs the job up to 3 attempts, so a later engine
-        # install re-drains the row).
+    except _AsrUnsupportedLanguage as exc:
+        # A KNOWN language outside parakeet's 26-language coverage: a verdict
+        # about the MEDIA, so the attempt is spent and the row parks. The
+        # message carries the 'ASR unsupported' marker archive_db.update_job
+        # treats as terminal, so there is no backoff requeue.
         logger.warning("transcribe job %s routing failure: %s", job_id, exc)
         archive_db.update_job(job_id, status="failed", error=str(exc)[:400])
+        return {"job_id": job_id, "error": str(exc)}
+    except _AsrLaneUnavailable as exc:
+        # An UNAVAILABLE LANE is a property of this machine's install — no
+        # sherpa-onnx, VODRIP_PARAAKEET=0, free VRAM under the parakeet floor
+        # — not a verdict about the video, and it clears without the job
+        # changing (install the wheel, close the other GPU app). Charging the
+        # attempt budget to it was a dead end: update_job marks 'ASR
+        # unavailable' terminal AND increments attempts, so the row reached
+        # max_attempts and NOTHING could revive it — no path in this build
+        # resets a transcribe job's attempts (only _enqueue_chat_job does,
+        # for chat), and the enqueue path refuses a row that already exists,
+        # so even a fresh search cannot resurrect it. The old comment here
+        # promised "the scheduler's hourly drain picks it back up ... after
+        # attempts reset"; that reset does not exist. This parks the row the
+        # same way the operator expects to see it (status + message) but
+        # leaves attempts/next_retry_at untouched, so the scheduler's
+        # stale-failed pass re-queues it and the job runs the moment a lane
+        # exists. The retry is nearly free: _job_engine is evaluated BEFORE
+        # any fetch, so a re-run costs one engine probe, not a download.
+        logger.warning("transcribe job %s routing failure (lane): %s", job_id, exc)
+        _park_lane_unavailable(job_id, str(exc))
         return {"job_id": job_id, "error": str(exc)}
     except FileNotFoundError as exc:
         # Archive file evicted/swept (or never written) — the job can never
@@ -6340,12 +6519,12 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
     except Exception as exc:  # job-level failure — worker keeps going
         try:
             from yt_dlp.utils import DownloadError
-            is_expected = isinstance(exc, DownloadError)
+            is_expected = isinstance(exc, (DownloadError, _YoutubeTransientFetch))
         except Exception:
-            is_expected = False
+            is_expected = isinstance(exc, _YoutubeTransientFetch)
         if is_expected:
-            # Age-gated / deleted / geo-blocked videos are expected yt-dlp
-            # failures — one clean line, no traceback spam.
+            # Age-gated / deleted / geo-blocked / network-transient videos are
+            # expected yt-dlp failures — one clean line, no traceback spam.
             logger.warning("transcribe job %s failed (yt-dlp): %s", job_id, exc)
         else:
             logger.exception("transcribe job %s failed", job_id)
