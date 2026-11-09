@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""The warm plan's INPUT: channel VOD lists refreshed instead of trusted.
+
+Measured defect (2026-11-09) these tests pin:
+  * the plan read `settings.saved_channels[].vodVideos` — whatever the client
+    last fetched — so 262 expired Twitch VODs (dated 2026-08-08 … 2026-11-04)
+    occupied 34 of 300 plan rows and held a 1 h cooldown each; and `lubu` had
+    170 Twitch rows / 0 Kick rows while `kick.com/lubu` answered 10 VODs.
+  * a channel whose list never named a platform could never plan it.
+
+Every arm is offline: the platform fetch is the ONE injected seam
+(`_fetch_vod_list`), and the settings write is the second (`persist`).
+"""
+import datetime
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+os.environ.setdefault("VODRIP_NO_DAEMONS", "1")
+
+from services.preview import warm_refresher as WR  # noqa: E402
+
+DAY = 86400.0
+NOW = 1_800_000_000.0  # fixed clock: every arm states its own "now"
+
+
+def _kvid(n) -> str:
+    """A Kick VOD id: `vod_identity` only accepts the uuid shape."""
+    return f"{int(n):08x}-0000-4000-8000-{int(n):012x}"
+
+
+def _row(platform, vid, days_old, duration=3600, title=None):
+    """A client-shaped `vodVideos` row, dated `days_old` days before NOW."""
+    created = datetime.datetime.utcfromtimestamp(NOW - days_old * DAY).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    if platform == "Twitch":
+        assert str(vid).isdigit(), "a Twitch vid is numeric (vod_identity)"
+        url = f"https://www.twitch.tv/videos/{vid}"
+    else:
+        url = f"https://kick.com/chan?video={vid}"
+    return {
+        "id": str(vid),
+        "platform": platform,
+        "title": title or f"stream {vid}",
+        "duration": duration,
+        "created_at": created,
+        "url": url,
+        "content_kind": "vod",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _scratch_state(tmp_path, monkeypatch):
+    """State file goes to the test's own dir (never the owner's kd_preview)."""
+    monkeypatch.setenv("VODRIP_VOD_WARM_STATE", str(tmp_path / "state.json"))
+
+
+def _capture_persist():
+    written = []
+
+    def persist(channels):
+        written.append(json.loads(json.dumps(channels)))
+
+    return written, persist
+
+
+# --- (a) an expired row is not planned --------------------------------------
+
+def test_expired_row_is_not_planned():
+    """A Twitch row past the 60 d retention is dropped, not warmed and retried."""
+    channels = [{
+        "id": "c1", "displayName": "chan",
+        "vodVideos": [
+            _row("Twitch", 101, days_old=5),     # playable
+            _row("Twitch", 102, days_old=90),    # provably gone (measured 2026-08-08)
+            _row("Twitch", 103, days_old=61),    # just past the window
+        ],
+    }]
+    plan = WR.build_plan(channels, now=NOW)
+    planned = {r["vid"] for r in plan["rows"]}
+    assert planned == {"101"}, f"expired rows entered the plan: {sorted(planned)}"
+    assert plan["stats"]["expired"] == 2, plan["stats"]
+
+
+def test_undated_row_is_still_planned():
+    """Pruning needs a DATE; a row with no date is kept (the platform answered it)."""
+    row = _row("Twitch", 201, days_old=1)
+    row["created_at"] = None
+    plan = WR.build_plan([{"id": "c1", "vodVideos": [row]}], now=NOW)
+    assert [r["vid"] for r in plan["rows"]] == ["201"]
+
+
+def test_retention_window_is_per_platform():
+    """90 d is inside Kick's window and outside Twitch's."""
+    plan = WR.build_plan([{
+        "id": "c1",
+        "vodVideos": [
+            _row("Kick", _kvid(301), days_old=80),
+            _row("Twitch", 302, days_old=80),
+        ],
+    }], now=NOW)
+    assert {r["vid"] for r in plan["rows"]} == {_kvid(301)}
+
+
+# --- (b) a stale list is refreshed once per threshold -----------------------
+
+def test_stale_list_refreshes_once_per_threshold():
+    calls = []
+
+    def fetch(platform, slug, limit):
+        calls.append((platform, slug, limit))
+        vid = (900 + len(calls)) if platform == "Twitch" else _kvid(900 + len(calls))
+        return [_row(platform, vid, days_old=1)]
+
+    channels = [{"id": "c1", "displayName": "chan", "twitchSlug": "chan",
+                 "vodVideos": [_row("Twitch", 501, days_old=3)]}]
+    written, persist = _capture_persist()
+
+    first = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist, now=NOW)
+    assert first["fetch_calls"] == 2, first          # Twitch + Kick fallback slug
+    assert first["wrote_channels"] == 1
+    assert len(written) == 1
+    ids = {str(r["id"]) for r in written[0][0]["vodVideos"]}
+    assert ids == {"901", _kvid(902)}, (
+        f"refreshed rows are not what got written: {sorted(ids)}"
+    )
+
+    # 60 s later the list is NOT stale: zero fetches, zero writes.
+    second = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist,
+                                     now=NOW + 60)
+    assert second["fetch_calls"] == 0
+    assert second["skipped_fresh"] == 2
+    assert len(written) == 1, "a fresh list was persisted again"
+
+    # Past the threshold it refreshes again.
+    third = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist,
+                                     now=NOW + WR.LIST_REFRESH_AFTER_SEC + 1)
+    assert third["fetch_calls"] == 2
+    assert len(written) == 2
+
+
+def test_refresh_discovers_a_platform_the_list_never_had():
+    """`lubu`: 170 Twitch rows, 0 Kick rows — the Kick list must be discovered."""
+    calls = []
+
+    def fetch(platform, slug, limit):
+        calls.append((platform, slug))
+        if platform == "Kick":
+            return [_row("Kick", _kvid(700 + i), days_old=1) for i in range(3)]
+        return [_row("Twitch", 800 + i, days_old=1) for i in range(2)]
+
+    channels = [{"id": "lubu", "displayName": "lubu / lubumr",
+                 "twitchSlug": "lubu", "youtubeSlug": "lubumr",
+                 "vodVideos": [_row("Twitch", 600 + i, days_old=2) for i in range(5)]}]
+    written, persist = _capture_persist()
+    summary = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist, now=NOW)
+    assert calls == [("Twitch", "lubu"), ("Kick", "lubu")], calls
+    assert "lubu|Kick" in summary["refreshed"], summary
+
+    vods = written[0][0]["vodVideos"]
+    assert sum(1 for r in vods if r["platform"] == "Kick") == 3, (
+        "the Kick rows the channel never had are still missing"
+    )
+    # The Twitch slice was refreshed too (it was stale as well) — and no
+    # duplicate of the old rows survived.
+    assert sum(1 for r in vods if r["platform"] == "Twitch") == 2, vods
+
+    plan = WR.build_plan(written[0], now=NOW)
+    per = {}
+    for r in plan["rows"]:
+        per[r["platform"]] = per.get(r["platform"], 0) + 1
+    assert per == {"Twitch": 2, "Kick": 3}, per
+
+
+# --- (c) a failed fetch touches nothing ------------------------------------
+
+def test_failed_fetch_leaves_vod_videos_and_dead_map_untouched():
+    def fetch(platform, slug, limit):
+        return None  # the platform refused / timed out
+
+    original = [_row("Twitch", 801, days_old=2)]
+    channels = [{"id": "c1", "displayName": "chan", "twitchSlug": "chan",
+                 "vodVideos": json.loads(json.dumps(original))}]
+    written, persist = _capture_persist()
+
+    summary = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist, now=NOW)
+    assert summary["fetch_calls"] == 2
+    assert summary["failed"] == ["c1|Twitch", "c1|Kick"]
+    assert summary["wrote_channels"] == 0
+    assert written == [], "a failed fetch wrote vodVideos"
+    assert channels[0]["vodVideos"] == original
+
+    state = WR.load_state()
+    assert not state.get("dead"), f"a failed LIST marked rows dead: {state.get('dead')}"
+    assert state["lists"]["c1|Twitch"] == NOW, "the attempt was not stamped"
+
+
+def test_empty_answer_never_overwrites_a_good_list():
+    """An empty list is not a failure, and it is not a reason to delete rows."""
+    def fetch(platform, slug, limit):
+        return []
+
+    channels = [{"id": "c1", "twitchSlug": "chan",
+                 "vodVideos": [_row("Twitch", 901, days_old=2)]}]
+    written, persist = _capture_persist()
+    summary = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist, now=NOW)
+    assert summary["wrote_channels"] == 0
+    assert written == []
+
+
+# --- (d) the pass stays bounded to N channels ------------------------------
+
+def test_pass_is_bounded_to_max_channels_and_resumes():
+    fetched = []
+
+    def fetch(platform, slug, limit):
+        fetched.append(slug)
+        vid = (1000 + len(fetched)) if platform == "Twitch" else _kvid(1000 + len(fetched))
+        return [_row(platform, vid, days_old=1)]
+
+    channels = [
+        {"id": f"c{i}", "twitchSlug": f"slug{i}",
+         "vodVideos": [_row("Twitch", 7000 + i, days_old=30)]}
+        for i in range(5)
+    ]
+    _, persist = _capture_persist()
+
+    first = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist,
+                                     max_channels=2, now=NOW)
+    assert first["channels"] == 2, first
+    assert len(fetched) == 4, f"bound N=2 channels fetched {len(fetched)} lists"
+    assert first["skipped_bound"] == 3
+
+    # The next tick picks up where this one stopped (oldest-list-first).
+    second = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist,
+                                      max_channels=2, now=NOW + 60)
+    assert second["channels"] == 2, second
+    assert second["skipped_bound"] == 1
+    third = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist,
+                                     max_channels=2, now=NOW + 120)
+    assert third["channels"] == 1, third
+    assert sorted(set(fetched)) == [f"slug{i}" for i in range(5)]
+
+
+# --- the seam is the route's own service function --------------------------
+
+def test_default_fetch_uses_the_channel_route_service_functions(monkeypatch):
+    """The refresh must not grow a second fetch path: assert the default seam
+    calls `kick_api_service.list_channel_videos_sync` /
+    `twitch_gql_service.list_channel_videos_sync` — the two functions
+    `routers/channels.py::channel_videos` calls."""
+    from services import kick_api_service, twitch_gql_service
+
+    seen = []
+
+    def kick(url, limit, **kw):
+        seen.append(("kick", url, limit))
+        return [{"id": _kvid(1), "title": "t",
+                 "url": f"https://kick.com/x?video={_kvid(1)}",
+                 "thumbnail": "thumb", "duration": 60, "duration_string": "1m",
+                 "created_at": "2026-11-01T00:00:00Z", "views": 1, "channel": "x"}]
+
+    def twitch(login, limit, **kw):
+        seen.append(("twitch", login, limit))
+        return [{"id": "12345", "platform": "Twitch", "title": "t",
+                 "duration": 60, "duration_string": "1m",
+                 "created_at": "2026-11-01T00:00:00Z", "views": 1,
+                 "thumbnail_url": "thumb", "url": "https://www.twitch.tv/videos/12345"}]
+
+    monkeypatch.setattr(kick_api_service, "list_channel_videos_sync", kick)
+    monkeypatch.setattr(twitch_gql_service, "list_channel_videos_sync", twitch)
+
+    written, persist = _capture_persist()
+    channels = [{"id": "someone", "displayName": "someone", "kickSlug": "someone"}]
+    # No `fetch=` injection: this arm exercises the DEFAULT seam, so replacing it
+    # with anything but the route's own service calls turns this test RED.
+    WR.refresh_channel_lists(channels, persist=persist, now=NOW)
+    assert seen == [("twitch", "someone", 16),
+                    ("kick", "https://kick.com/someone/videos", 16)], seen
+    assert written[0][0]["vodVideos"], written
+    assert len(written[0][0]["vodVideos"]) == 2, written
+
+    kick_rows = WR._fetch_vod_list("Kick", "someone", 16)
+    twitch_rows = WR._fetch_vod_list("Twitch", "someone", 16)
+    assert kick_rows[0]["platform"] == "Kick" and kick_rows[0]["thumbnail_url"] == "thumb"
+    assert twitch_rows[0]["platform"] == "Twitch"
+    assert kick_rows[0]["content_kind"] == "vod"
+
+
+def test_default_persist_writes_settings(monkeypatch):
+    """Default `persist` is a settings write (the UI reads the same list)."""
+    from deps import settings_mgr
+
+    calls = []
+
+    def fake_save(obj):
+        calls.append(obj)
+        return obj
+
+    monkeypatch.setattr(settings_mgr, "save", fake_save)
+
+    def fetch(platform, slug, limit):
+        return [_row("Kick", _kvid(1301), days_old=1)]
+
+    channels = [{"id": "p1", "displayName": "p", "kickSlug": "p", "vodVideos": []}]
+    saved = list(getattr(settings_mgr.get(), "saved_channels", None) or [])
+    monkeypatch.setattr(
+        WR, "_settings_saved_channels",
+        lambda: json.loads(json.dumps([dict(ch) for ch in channels])),
+    )
+    summary = WR.refresh_channel_lists(saved_channels=None, fetch=fetch, now=NOW)
+
+    # `save` was patched above, so the real settings object was never replaced.
+    assert list(getattr(settings_mgr.get(), "saved_channels", None) or []) == saved
+    assert summary["persisted"] is True
+    assert calls and calls[0].saved_channels[0]["vodVideos"][0]["platform"] == "Kick"
+
+
+# --- the plan reaches 8 per platform when the list has 8 -------------------
+
+def test_plan_covers_eight_per_platform_from_a_refreshed_list():
+    def fetch(platform, slug, limit):
+        rows = []
+        for i in range(limit):
+            vid = (2000 + i) if platform == "Twitch" else _kvid(2000 + i)
+            rows.append(_row(platform, vid, days_old=1 + i))
+        return rows
+
+    channels = [{"id": "full", "displayName": "full",
+                 "kickSlug": "full", "twitchSlug": "full", "vodVideos": []}]
+    written, persist = _capture_persist()
+    WR.refresh_channel_lists(channels, fetch=fetch, persist=persist, now=NOW)
+    plan = WR.build_plan(written[0], now=NOW)
+    per = {}
+    for row in plan["rows"]:
+        per[row["platform"]] = per.get(row["platform"], 0) + 1
+    assert per == {"Twitch": WR.PLAN_PER_PLATFORM, "Kick": WR.PLAN_PER_PLATFORM}, per
+
+
+# --- still-recording VODs: not dead, not recaptured, no planned slot -------
+
+def test_in_progress_row_does_not_take_a_planned_slot():
+    """A live channel's 8 completed VODs must be planned around the recording row."""
+    rows = [_row("Twitch", 3000, days_old=0)]                 # still recording
+    rows += [_row("Twitch", 3001 + i, days_old=1 + i) for i in range(9)]
+    plan = WR.build_plan([{"id": "live", "vodVideos": rows}], now=NOW,
+                         skip_keys={"twitch_3000"})
+    vids = [r["vid"] for r in plan["rows"]]
+    assert "3000" not in vids, vids
+    assert len(vids) == WR.PLAN_PER_PLATFORM, vids
+    assert plan["stats"]["in_progress"] == 1
+
+
+def _patch_pass_network(monkeypatch, still_recording, captured):
+    from services import rate_budget
+    from services.preview import vod_head as VH
+
+    monkeypatch.setattr(VH, "head_age_sec", lambda p, v: 10 ** 9)
+    monkeypatch.setattr(
+        VH, "playlist_age_sec",
+        lambda p, v: None if v in still_recording else 0.0,
+    )
+    monkeypatch.setattr(VH, "vod_head_status", lambda url, plat: {"bytes": 1000})
+    monkeypatch.setattr(WR, "_capture", lambda row: (
+        captured.append(row["key"]) or {"ok": True, "error": "", "ms": 1}))
+    monkeypatch.setattr(rate_budget, "in_backoff", lambda platform: False)
+    monkeypatch.setattr(rate_budget, "backoff_seconds", lambda platform, src: 0.0)
+    import services.user_activity as UA
+
+    monkeypatch.setattr(UA, "wait_until_idle", lambda **kw: True)
+
+
+def test_in_progress_capture_is_not_dead_and_is_not_recaptured(monkeypatch):
+    """Head stored + playlist refused = STILL RECORDING: short cooldown, no dead."""
+    live = "3100"
+    rows = [_row("Twitch", live, days_old=0)]
+    rows += [_row("Twitch", 3101 + i, days_old=2 + i) for i in range(3)]
+    channels = [{"id": "live", "displayName": "live", "vodVideos": rows}]
+    captured = []
+    _patch_pass_network(monkeypatch, {live}, captured)
+
+    first = WR.run_pass(saved_channels=channels, resolve_phase=False, budget_s=30)
+    assert first["in_progress"] == 1, first
+    assert first["failed"] == 0
+    assert first["captured"] == 3
+    state = WR.load_state()
+    assert f"twitch_{live}" not in (state.get("dead") or {}), (
+        f"a still-recording row was marked dead: {state.get('dead')}"
+    )
+    assert f"twitch_{live}" in (state.get("in_progress") or {})
+
+    # Next tick: the row is not planned (so no slot, no capture) and the state
+    # still holds it for the cooldown.
+    captured.clear()
+    second = WR.run_pass(saved_channels=channels, resolve_phase=False, budget_s=30)
+    assert f"twitch_{live}" not in captured, "the recording row was re-captured"
+    assert second["plan_in_progress"] == 1, second
+    assert second["dead_skipped"] == 0
+
+    # After the cooldown it is tried again (the stream may have ended).
+    import time as _time
+
+    state = WR.load_state()
+    state["in_progress"][f"twitch_{live}"] = _time.time() - WR.IN_PROGRESS_COOLDOWN_SEC - 1
+    WR._save_state({"in_progress": state["in_progress"]})
+    captured.clear()
+    WR.run_pass(saved_channels=channels, resolve_phase=False, budget_s=30)
+    assert f"twitch_{live}" in captured, "the row was never retried after the cooldown"
+
+
+def test_unchanged_platform_answer_does_not_rewrite_settings():
+    """The owner's settings file is 4.81 MB: a tick that learns nothing new must
+    not pay a write for it."""
+    rows = [_row("Twitch", 4100 + i, days_old=1 + i) for i in range(3)]
+
+    def fetch(platform, slug, limit):
+        if platform == "Kick":
+            return None
+        return json.loads(json.dumps(rows))
+
+    channels = [{"id": "same", "displayName": "same", "twitchSlug": "same",
+                 "vodVideos": json.loads(json.dumps(rows))}]
+    written, persist = _capture_persist()
+    summary = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist,
+                                       force=True, now=NOW)
+    assert summary["refreshed"] == ["same|Twitch"], summary
+    assert summary["unchanged_channels"] == 1, summary
+    assert summary["wrote_channels"] == 0
+    assert written == [], "an unchanged list was written back"
+    assert summary["persisted"] is False
+
+    # A NEW row on the platform is written (the skip is not a freeze).
+    def fetch_new(platform, slug, limit):
+        if platform == "Kick":
+            return None
+        return [_row("Twitch", 4200, days_old=0)] + json.loads(json.dumps(rows))
+
+    summary = WR.refresh_channel_lists(channels, fetch=fetch_new, persist=persist,
+                                       force=True, now=NOW + 1)
+    assert summary["wrote_channels"] == 1 and len(written) == 1, summary
+    assert str(written[0][0]["vodVideos"][0]["id"]) == "4200", written[0][0]["vodVideos"][0]

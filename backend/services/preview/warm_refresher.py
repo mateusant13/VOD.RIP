@@ -5,8 +5,24 @@ channel, the first 5-8 s of media must already be on disk, so the first frame is
 instant. Until this module the warmth was GESTURE-driven — hover (`/warm/vod`),
 channel open (`/warm/vod?wave=1`), grid load (`/warm/batch`) — so it followed
 the mouse and died with the tab. This pass keeps it instead, from the list the
-client already fetched (`settings.saved_channels[].vodVideos`), on a timer, and
-resumes across restarts.
+client fetched into `settings.saved_channels[].vodVideos` — refreshed from each
+platform first (`refresh_channel_lists`) when that list went stale — on a timer,
+and resumes across restarts.
+
+WHY THE LIST IS REFRESHED, NOT JUST READ
+----------------------------------------
+Measured 2026-11-09: the saved list is whatever the client last fetched, so it
+carried 262 expired Twitch VODs (rows dated 2026-08-08 … 2026-11-04, every one
+`TwitchVodUnavailable` and holding a slot for an hour of cooldown at a time),
+34 of 300 plan rows permanently red — and it MISSED whole platforms: `lubu` had
+170 Twitch rows and 0 Kick rows while `GET /api/channel/videos?url=https://kick.com/lubu`
+returned 10 Kick VODs in 2026 ms. "Newest 8 per platform per channel" is
+unreachable from a list that has no rows for one of the platforms, so the pass
+refreshes a stale list from the platform (same `list_channel_videos_sync` the
+channel route calls), writes it back for the UI too, and drops rows that are
+OLDER than the platform's own retention (`PLATFORM_VOD_RETENTION_DAYS`) instead
+of retrying them every hour. Bounded to `LIST_REFRESH_MAX_PER_PASS` channels per
+tick, oldest-list-first.
 
 THE PACING, MEASURED ON THIS BOX (2026-11-08)
 ---------------------------------------------
@@ -19,10 +35,11 @@ resolve runs with `origin="auto"`, so it draws from the AUTO pool and can never
 spend the USER reservation a click draws from. Kick's 21.4 s is not a network
 cost — the JSON GET is 390-422 ms — it is the AUTO pool at the learned floor
 (`primed ceilings from history: {'kick': 4.0}` => 0.70 x 4 = 2.8 rpm). That is
-why the PLAN matters more than the pacer: the Kick plan is 40 rows (only 5 saved
-channels carry Kick rows in their `vodVideos`), so a full Kick sweep costs
-40 x ~23 s ~= 15 min of wall clock, 2.5% of a 6 h budget. Warming "720 heads"
-would cost 3 h; warming the rows a person can actually click costs minutes.
+why the PLAN matters more than the pacer: the Kick plan was 40 rows when only 5
+saved channels carried Kick rows in their `vodVideos` (a full Kick sweep ~15 min
+of wall clock, 2.5% of a 6 h budget); with the list refresh in place every
+channel that HAS a Kick archive contributes up to 8 rows, so the coverage is what
+the platform actually offers rather than what the client happened to fetch.
 
 Disk (same measurement): Twitch head 0.68 MB mean / 0.64 median / 4.32 max plus
 0.13 MB playlist; Kick 0.36 MB plus 0.19 MB. At the table's rates the refresher
@@ -79,7 +96,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from services.preview._state import preview_root
 
@@ -107,6 +124,47 @@ TICK_SEC = 300.0
 START_DELAY_SEC = 90.0
 # How long a row that failed (dead VOD, 404, budget refusal) is left alone.
 FAILED_COOLDOWN_SEC = 3600.0
+
+# --- channel VOD-list refresh (the plan's INPUT, not its rows) ---------------
+# The plan used to be built from whatever list the CLIENT last fetched, so an
+# expired row (measured: 262 `TwitchVodUnavailable` captures, rows dated
+# 2026-08-08) held a slot for an hour at a time and a channel whose list was
+# never refetched on one platform (measured: `lubu` carried 170 Twitch rows and
+# 0 Kick rows while the platform returned 10 Kick VODs in 2026 ms) could never
+# plan that platform at all. The list is therefore refreshed from the platform.
+#
+# A list is "stale" 6 h after the last attempt. The bound is the HEAD clock, not
+# the platforms' retention: Twitch keeps a VOD ~60 d for partners and less for
+# affiliates, Kick's own list is the authority, so retention only says which
+# rows are PROVABLY gone (`PLATFORM_VOD_RETENTION_DAYS`); what the plan needs is
+# the newest clickable row, and a head is recaptured every
+# HEAD_REFRESH_AFTER_SEC (6 h) anyway — a list older than the head budget cannot
+# describe a row the capture pass would already have rotated.
+LIST_REFRESH_AFTER_SEC = HEAD_REFRESH_AFTER_SEC
+# Bounded per pass: one channel fetch measured ~2 s of network (10 Kick VODs in
+# 2026 ms through /api/channel/videos) and the box is under a stutter watch, so
+# four channels (≤ 3 fetches each) keeps a pass under ~25 s of network and
+# cycles the 45 saved channels in about a dozen ticks. Oldest-list-first, so a
+# channel that has never been refreshed goes before one refreshed an hour ago.
+LIST_REFRESH_MAX_PER_PASS = 4
+# Rows asked from the platform: the plan wants PLAN_PER_PLATFORM per platform,
+# and the extra headroom absorbs shorts/dedupe drops without a second fetch.
+LIST_REFRESH_FETCH_LIMIT = PLAN_PER_PLATFORM * 2
+# An IN-PROGRESS VOD — the row the channel is still recording — can never be
+# warm: `vod_head._store_playlist` refuses a body without `#EXT-X-ENDLIST` by
+# design (vod_head.py:523-528), so `head_is_fresh` stays False while the stream
+# runs and the row is re-captured on every tick. Measured 2026-11-09: 4 of the 8
+# newest Twitch rows on one channel were such rows (`2923631744`, title == the
+# channel's live title), and a click on one paid `session_resolved` 1328 ms /
+# `canplay` 2161 ms. They get this cooldown instead of the dead map's hour, and
+# they do NOT hold a slot among the planned 8.
+IN_PROGRESS_COOLDOWN_SEC = 1800.0
+# Retention each platform applies to its own VODs. Twitch: 60 d for partners,
+# less for affiliates/non-partners. Kick: 90 d (its list is the authority, so
+# this window is only used to DROP rows that are provably gone — never to add
+# any). A row older than this is excluded from the plan instead of being retried
+# every hour and marked dead.
+PLATFORM_VOD_RETENTION_DAYS: Dict[str, float] = {"Twitch": 60.0, "Kick": 90.0}
 # The wait between captures yields to the owner rather than blocking on him.
 IDLE_QUIET_SEC = 5.0
 IDLE_WAIT_SEC = 60.0
@@ -220,17 +278,285 @@ def _is_warmable_row(row: Dict[str, Any]) -> bool:
     return kind in _WARMABLE_KINDS
 
 
+# --- refreshing a channel's VOD list (network; runs BEFORE planning) ---------
+
+def _platform_slug(chan: Dict[str, Any], platform: str) -> str:
+    """The slug this channel is known by on `platform`, or "" when unknown.
+
+    Explicit field first (`kickSlug` / `twitchSlug`), then the other platform's
+    slug — the same fallback `routers/channels.py::channel_videos` applies to
+    every platform (`kick_ch = kick_slug or default_slug`). This is what lets a
+    channel saved only by its Twitch login (`lubu`) still discover its Kick
+    list, which the measured state had 0 rows for while the platform returned 10.
+    """
+    explicit = str(chan.get("kickSlug" if platform == "Kick" else "twitchSlug") or "").strip()
+    if explicit:
+        return explicit
+    return str(chan.get("twitchSlug" if platform == "Kick" else "kickSlug") or "").strip()
+
+
+def _fetch_vod_list(platform: str, slug: str, limit: int) -> Optional[List[dict]]:
+    """One platform VOD list, through the SAME service function the channel
+    route uses (`routers/channels.py::channel_videos` -> `list_channel_videos_sync`).
+
+    Returns the client-shaped rows, or None when the FETCH failed — an empty
+    list means the platform answered and had nothing, which is a different
+    fact and must never overwrite a good list with nothing.
+    """
+    try:
+        if platform == "Kick":
+            from services.kick_api_service import list_channel_videos_sync
+
+            vids = list_channel_videos_sync(
+                f"https://kick.com/{slug}/videos", limit, origin="background"
+            )
+            return [{
+                "id": v["id"],
+                "platform": "Kick",
+                "title": v.get("title") or "Untitled",
+                "duration": v.get("duration"),
+                "duration_string": v.get("duration_string"),
+                "created_at": v.get("created_at"),
+                "views": v.get("views"),
+                "thumbnail_url": v.get("thumbnail"),
+                "url": v.get("url") or f"https://kick.com/{slug}/videos/{v['id']}",
+                "channel": v.get("channel") or slug,
+                "content_kind": "vod",
+            } for v in vids]
+        from services.twitch_gql_service import list_channel_videos_sync as twitch_list
+
+        vids = twitch_list(slug, limit, source="background")
+        return [{
+            "id": v["id"],
+            "platform": "Twitch",
+            "title": v.get("title") or "Untitled",
+            "duration": v.get("duration"),
+            "duration_string": v.get("duration_string"),
+            "created_at": v.get("created_at"),
+            "views": v.get("views"),
+            "thumbnail_url": v.get("thumbnail_url"),
+            "url": v.get("url") or f"https://www.twitch.tv/videos/{v['id']}",
+            "channel": v.get("channel") or slug,
+            "content_kind": "vod",
+        } for v in vids]
+    except Exception as exc:  # noqa: BLE001 - a list refresh must never raise
+        logger.info(
+            "vod warm refresh: %s list fetch failed for %s: %s", platform, slug, exc
+        )
+        return None
+
+
+def _settings_saved_channels() -> List[dict]:
+    from deps import settings_mgr
+
+    return list(getattr(settings_mgr.get(), "saved_channels", None) or [])
+
+
+def _persist_saved_channels(channels: List[dict]) -> None:
+    """Write the refreshed lists back so the UI plans from them too.
+
+    Same write the settings route performs: a `get()` snapshot, one field
+    replaced, `save()` (CAS merge) — so a concurrent settings edit is not
+    clobbered and `saved_channels` stays whole-object last-writer-wins.
+    """
+    from deps import settings_mgr
+
+    current = settings_mgr.get()
+    updated = current.model_copy(update={"saved_channels": channels})
+    updated._vodrip_base = current.model_copy(deep=True)
+    settings_mgr.save(updated)
+
+
+def _list_signature(rows: Sequence[dict]) -> tuple:
+    """Identity of a `vodVideos` list, for "did the platform tell us anything new".
+
+    Measured: the owner's settings file is 4.81 MB, so a save is not free and
+    this pass would otherwise rewrite it on EVERY tick (45 channels cycling
+    through a 6 h staleness window means a patch is almost always pending, i.e.
+    ~1.4 GB/day of churn for nothing). A channel whose platform answer matches
+    the rows already saved is NOT rewritten — the attempt is still stamped, so
+    the staleness clock still moves.
+    """
+    return tuple(
+        (
+            str((r or {}).get("platform") or ""),
+            str((r or {}).get("url") or ""),
+            str((r or {}).get("created_at") or ""),
+        )
+        for r in rows or []
+    )
+
+
+def refresh_channel_lists(
+    saved_channels: Optional[Sequence[dict]] = None,
+    *,
+    fetch: Optional[Callable[[str, str, int], Optional[List[dict]]]] = None,
+    persist: Optional[Callable[[List[dict]], None]] = None,
+    max_channels: int = LIST_REFRESH_MAX_PER_PASS,
+    force: bool = False,
+    now: Optional[float] = None,
+    stop: Optional[threading.Event] = None,
+) -> Dict[str, Any]:
+    """Refresh stale channel VOD lists from the platforms. Never raises.
+
+    Bounded to `max_channels` CHANNELS per call (oldest-list-first, so the
+    cursor is implicit in the state file and resumable across ticks). Rows for a
+    platform are written back only when that platform ANSWERED with at least one
+    row: a failed fetch (None) leaves `vodVideos` untouched for that platform,
+    and every attempt — success or not — stamps `lists[<channel>|<Platform>]` so
+    a channel that keeps failing is retried once per `LIST_REFRESH_AFTER_SEC`
+    instead of eating the bound on every tick.
+
+    `saved_channels` injected => the caller owns persistence (no settings
+    write) unless `persist` is given; production calls with no arguments.
+    """
+    now = time.time() if now is None else float(now)
+    fetch = fetch or _fetch_vod_list
+    if saved_channels is None:
+        saved: List[dict] = _settings_saved_channels()
+        default_persist: Optional[Callable[[List[dict]], None]] = _persist_saved_channels
+    else:
+        saved = [ch for ch in saved_channels if isinstance(ch, dict)]
+        default_persist = None
+    write_back = persist if persist is not None else default_persist
+
+    attempts = dict((load_state().get("lists") or {}))
+    summary: Dict[str, Any] = {
+        "channels": 0,
+        "fetch_calls": 0,
+        "refreshed": [],
+        "failed": [],
+        "empty": [],
+        "skipped_fresh": 0,
+        "skipped_bound": 0,
+        "no_slug": 0,
+        "wrote_channels": 0,
+        "unchanged_channels": 0,
+        "persisted": False,
+    }
+
+    pending: List[Tuple[float, str, Dict[str, Any], List[Tuple[str, str]]]] = []
+    for chan in saved:
+        cid = str(chan.get("id") or chan.get("displayName") or "").strip()
+        if not cid:
+            continue
+        stale: List[Tuple[str, str]] = []
+        for plat in _PLATFORM_ORDER:
+            slug = _platform_slug(chan, plat)
+            if not slug:
+                summary["no_slug"] += 1
+                continue
+            last = float(attempts.get(f"{cid}|{plat}") or 0.0)
+            if not force and last and now - last < LIST_REFRESH_AFTER_SEC:
+                summary["skipped_fresh"] += 1
+                continue
+            stale.append((plat, slug))
+        if stale:
+            oldest = min(float(attempts.get(f"{cid}|{p}") or 0.0) for p, _ in stale)
+            pending.append((oldest, cid, chan, stale))
+
+    pending.sort(key=lambda item: item[0])
+    bound = max(0, int(max_channels))
+    summary["skipped_bound"] = max(0, len(pending) - bound)
+    pending = pending[:bound]
+
+    patched: Dict[str, dict] = {}
+    for _oldest, cid, chan, stale in pending:
+        if stop is not None and stop.is_set():
+            break
+        summary["channels"] += 1
+        freshened: Dict[str, List[dict]] = {}
+        for plat, slug in stale:
+            summary["fetch_calls"] += 1
+            rows = fetch(plat, slug, LIST_REFRESH_FETCH_LIMIT)
+            attempts[f"{cid}|{plat}"] = now
+            if rows:
+                freshened[plat] = list(rows)
+                summary["refreshed"].append(f"{cid}|{plat}")
+            elif rows is None:
+                summary["failed"].append(f"{cid}|{plat}")
+            else:
+                # The platform ANSWERED with nothing — not a fetch failure, and
+                # still not a reason to delete rows the client already has.
+                summary["empty"].append(f"{cid}|{plat}")
+        if not freshened:
+            # Nothing was written for this channel: `vodVideos` stays exactly as
+            # the client left it and no row is marked dead.
+            continue
+        merged = [
+            row for row in (chan.get("vodVideos") or [])
+            if _platform_name((row or {}).get("platform")) not in freshened
+        ]
+        for plat in _PLATFORM_ORDER:
+            merged.extend(freshened.get(plat) or [])
+        merged.sort(key=_started_ts, reverse=True)
+        if _list_signature(merged) == _list_signature(chan.get("vodVideos") or []):
+            # The platform answered with exactly the rows already saved: the
+            # attempt stamp above is all this tick needed (see _list_signature).
+            summary["unchanged_channels"] += 1
+            continue
+        new_chan = dict(chan)
+        new_chan["vodVideos"] = merged
+        patched[cid] = new_chan
+        summary["wrote_channels"] += 1
+
+    if patched and write_back is not None:
+        out: List[dict] = []
+        for chan in saved:
+            cid = str(chan.get("id") or chan.get("displayName") or "").strip()
+            out.append(patched.get(cid, chan))
+        try:
+            write_back(out)
+            summary["persisted"] = True
+        except Exception:  # noqa: BLE001 - a settings write must not fail the pass
+            logger.info("vod warm refresh: list persist failed", exc_info=True)
+
+    _save_state({"lists": attempts, "updated": now})
+    return summary
+
+
 # --- the plan (zero network) -------------------------------------------------
 
-def build_plan(saved_channels: Optional[Sequence[dict]] = None) -> Dict[str, Any]:
+def _past_retention(row: Dict[str, Any], platform: str, now_s: float) -> bool:
+    """True when the platform itself no longer serves this row.
+
+    Pure date arithmetic, no network: a Twitch VOD older than 60 d (or a Kick
+    VOD older than 90 d) cannot be played, so planning it burns a slot on a row
+    that will be marked dead for the next `FAILED_COOLDOWN_SEC` and is retried
+    every hour forever. An UNDATED row is never pruned (the platform answered
+    it; the date is what is missing, not the row).
+    """
+    days = PLATFORM_VOD_RETENTION_DAYS.get(platform)
+    if not days:
+        return False
+    started_ms = _started_ts(row)
+    if started_ms == float("-inf"):
+        return False
+    return (now_s - started_ms / 1000.0) > days * 86400.0
+
+
+def build_plan(
+    saved_channels: Optional[Sequence[dict]] = None,
+    *,
+    now: Optional[float] = None,
+    skip_keys: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
     """Rows to keep warm: newest `PLAN_PER_PLATFORM` per platform, deduped.
 
-    Reads `settings.saved_channels[].vodVideos` — the rows the CLIENT already
-    fetched and the same list its own planner warms — so planning costs one
-    settings read and no request at all. Returns
+    Reads `settings.saved_channels[].vodVideos` — the rows the CLIENT fetched,
+    refreshed first by `refresh_channel_lists` when they went stale — so
+    planning costs one settings read and no request at all. Returns
     `{rows, stats, plan_id}` where each row is
     `{platform, vid, url, key, channel, title, duration, created_at}`.
+
+    `skip_keys` are rows the pass knows it cannot warm (`twitch_2923631744` is
+    still recording): they are NOT planned AND do not consume one of the
+    `PLAN_PER_PLATFORM` slots, so a channel that is live right now still gets its
+    8 completed VODs. The argument is a pure parameter (the caller reads it from
+    the pass state); this function stays side-effect free.
     """
+    now_s = time.time() if now is None else float(now)
+    skip = set(skip_keys or ())
     if saved_channels is None:
         try:
             from deps import settings_mgr
@@ -247,6 +573,8 @@ def build_plan(saved_channels: Optional[Sequence[dict]] = None) -> Dict[str, Any
         "planned": 0,
         "deduped": 0,
         "skipped": 0,
+        "expired": 0,
+        "in_progress": 0,
         "unsupported": 0,
     }
     from services.preview.vod_head import vod_identity
@@ -262,6 +590,9 @@ def build_plan(saved_channels: Optional[Sequence[dict]] = None) -> Dict[str, Any
             if not _is_warmable_row(row):
                 stats["skipped"] += 1
                 continue
+            if _past_retention(row, plat, now_s):
+                stats["expired"] += 1
+                continue
             by_platform.setdefault(plat, []).append(row)
         if not by_platform:
             continue
@@ -269,11 +600,12 @@ def build_plan(saved_channels: Optional[Sequence[dict]] = None) -> Dict[str, Any
 
         accepted: List[Dict[str, Any]] = []
         for plat in _PLATFORM_ORDER:
-            newest = sorted(
+            newest: List[Dict[str, Any]] = []
+            for row in sorted(
                 by_platform.get(plat) or [], key=_started_ts, reverse=True
-            )[:PLAN_PER_PLATFORM]
-            stats["candidates"][plat] += len(newest)
-            for row in newest:
+            ):
+                if len(newest) >= PLAN_PER_PLATFORM:
+                    break
                 if any(same_warm_stream(a, row) for a in accepted):
                     stats["deduped"] += 1
                     continue
@@ -282,11 +614,17 @@ def build_plan(saved_channels: Optional[Sequence[dict]] = None) -> Dict[str, Any
                 if not ident:
                     stats["unsupported"] += 1
                     continue
+                key = f"{ident[0].lower()}_{ident[1]}"
+                if key in skip:
+                    # Still recording: cannot be warmed, and must not use up a
+                    # slot the next completed VOD would fill.
+                    stats["in_progress"] += 1
+                    continue
                 entry = {
                     "platform": ident[0],
                     "vid": ident[1],
                     "url": url,
-                    "key": f"{ident[0].lower()}_{ident[1]}",
+                    "key": key,
                     "channel": name,
                     "title": row.get("title"),
                     "duration": row.get("duration"),
@@ -294,6 +632,8 @@ def build_plan(saved_channels: Optional[Sequence[dict]] = None) -> Dict[str, Any
                 }
                 accepted.append(entry)
                 rows.append(entry)
+                newest.append(entry)
+            stats["candidates"][plat] += len(newest)
 
     stats["planned"] = len(rows)
     plan_id = hashlib.sha1(
@@ -345,11 +685,21 @@ def load_state() -> Dict[str, Any]:
 
 
 def _save_state(state: Dict[str, Any]) -> None:
+    """Merge `state` into the on-disk dict (keys given win, absent keys survive).
+
+    The pass writes `done`/`dead` on every capture and the list refresh writes
+    `lists`; a wholesale replace would make each writer erase the other's key
+    (a refreshed list would be re-fetched every tick, exactly the bound the
+    refresh exists to enforce). Single-threaded by `_pass_lock`, so the
+    read-merge-write needs no lock of its own.
+    """
     try:
         path = _state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        merged = load_state()
+        merged.update(state)
         tmp = path.with_suffix(".part")
-        tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
         import os
 
         os.replace(tmp, path)
@@ -361,6 +711,14 @@ def _prune_dead(dead: Dict[str, float], now: float) -> Dict[str, float]:
     return {
         key: ts for key, ts in (dead or {}).items()
         if isinstance(ts, (int, float)) and now - ts < FAILED_COOLDOWN_SEC
+    }
+
+
+def _prune_in_progress(entries: Dict[str, float], now: float) -> Dict[str, float]:
+    """Rows known to be STILL RECORDING, within their (30 min) cooldown."""
+    return {
+        key: ts for key, ts in (entries or {}).items()
+        if isinstance(ts, (int, float)) and now - ts < IN_PROGRESS_COOLDOWN_SEC
     }
 
 
@@ -454,8 +812,14 @@ def run_pass(
     saved_channels: Optional[Sequence[dict]] = None,
     resolve_phase: Optional[bool] = None,
     max_rows: Optional[int] = None,
+    refresh_lists: bool = True,
 ) -> Dict[str, Any]:
     """One bounded, resumable slice of the refresh. Never raises.
+
+    The channel VOD lists are refreshed FIRST (`refresh_channel_lists`, bounded
+    to `LIST_REFRESH_MAX_PER_PASS` channels) because the plan can only be as
+    fresh as the list it reads. `saved_channels` injected => the caller owns the
+    list (the refresh is skipped; plan that list as given).
 
     Returns the pass summary (also stored in `_last_pass` and logged as ONE line
     so the pace is observable instead of invisible).
@@ -468,10 +832,17 @@ def run_pass(
         from services.preview.vod_head import vod_head_status
         from services.user_activity import wait_until_idle
 
-        plan = build_plan(saved_channels)
-        rows = plan["rows"]
+        list_refresh: Dict[str, Any] = {}
+        if refresh_lists and saved_channels is None:
+            list_refresh = refresh_channel_lists(stop=stop)
         now = time.time()
         state = load_state()
+        # Still-recording rows learned by an earlier pass: excluded from the plan
+        # AND from the per-platform 8, so a live channel's completed VODs fill
+        # the slots (see IN_PROGRESS_COOLDOWN_SEC).
+        in_progress = _prune_in_progress(state.get("in_progress") or {}, now)
+        plan = build_plan(saved_channels, now=now, skip_keys=set(in_progress))
+        rows = plan["rows"]
         done = set(state.get("done") or [])
         dead = _prune_dead(state.get("dead") or {}, now)
         # Platforms whose gate refused DURING this pass: a refusal is the
@@ -481,6 +852,18 @@ def run_pass(
         stats = {
             "plan": len(rows),
             "plan_id": plan["plan_id"],
+            "list_refresh": {
+                "channels": list_refresh.get("channels", 0),
+                "fetch_calls": list_refresh.get("fetch_calls", 0),
+                "wrote_channels": list_refresh.get("wrote_channels", 0),
+                "failed": len(list_refresh.get("failed") or []),
+                "skipped_bound": list_refresh.get("skipped_bound", 0),
+                "persisted": bool(list_refresh.get("persisted")),
+            },
+            "plan_expired": plan["stats"].get("expired", 0),
+            "plan_in_progress": plan["stats"].get("in_progress", 0),
+            "in_progress": 0,
+            "in_progress_skipped": 0,
             "fresh_skipped": 0,
             "done_skipped": 0,
             "dead_skipped": 0,
@@ -526,6 +909,13 @@ def run_pass(
             if key in dead:
                 stats["dead_skipped"] += 1
                 continue
+            if key in in_progress:
+                # Still recording (measured 2026-11-09: 4 of 8 newest Twitch rows
+                # on a live channel). Its head may be on disk but its playlist can
+                # never be stored, so a capture here buys nothing and the row is
+                # NOT dead -- it becomes warmable the moment the stream ends.
+                stats["in_progress_skipped"] += 1
+                continue
             fresh, _age = head_is_fresh(row["platform"], row["vid"])
             if fresh:
                 # The whole point of idempotence: a warm row costs a stat and a
@@ -555,6 +945,39 @@ def run_pass(
             stats["network_calls"] += 1
             result = _capture(row)
             if result["ok"]:
+                # Head bytes on disk. The OTHER half of a warm is the playlist:
+                # `vod_head._store_playlist` refuses a body without
+                # `#EXT-X-ENDLIST`, which is exactly a VOD that is STILL
+                # RECORDING. Such a row can never satisfy `head_is_fresh`, so
+                # re-capturing it is a no-op forever — give it the short
+                # in-progress cooldown, do NOT mark it dead, and do NOT add it to
+                # `done` (it becomes a normal row when the stream ends).
+                from services.preview.vod_head import playlist_age_sec
+
+                if playlist_age_sec(row["platform"], row["vid"]) is None:
+                    stats["in_progress"] += 1
+                    in_progress[key] = time.time()
+                    _ledger({
+                        "event": "capture", "platform": row["platform"],
+                        "vid": row["vid"], "channel": row["channel"], "ok": True,
+                        "in_progress": True, "ms": result["ms"],
+                        "wait_s": round(wait_s, 1),
+                    })
+                    logger.info(
+                        "vod warm refresh: %s %s (%s) is still recording — "
+                        "skipped for %.0f min, not dead",
+                        row["platform"], row["vid"], row["channel"],
+                        IN_PROGRESS_COOLDOWN_SEC / 60.0,
+                    )
+                    _save_state({
+                        "done": sorted(done),
+                        "dead": dead,
+                        "in_progress": in_progress,
+                        "plan_id": plan["plan_id"],
+                        "pass_started": state.get("pass_started") or now,
+                        "updated": time.time(),
+                    })
+                    continue
                 stats["captured"] += 1
                 stats["by_platform"][row["platform"]] += 1
                 done.add(key)
@@ -610,6 +1033,7 @@ def run_pass(
                     _save_state({
                         "done": sorted(done),
                         "dead": dead,
+                        "in_progress": in_progress,
                         "plan_id": plan["plan_id"],
                         "pass_started": state.get("pass_started") or now,
                         "updated": time.time(),
@@ -630,6 +1054,7 @@ def run_pass(
             _save_state({
                 "done": sorted(done),
                 "dead": dead,
+                "in_progress": in_progress,
                 "plan_id": plan["plan_id"],
                 "pass_started": state.get("pass_started") or now,
                 "updated": time.time(),
@@ -641,6 +1066,7 @@ def run_pass(
         _save_state({
             "done": sorted(done),
             "dead": dead,
+            "in_progress": in_progress,
             "plan_id": plan["plan_id"],
             "pass_started": state.get("pass_started") or now,
             "updated": time.time(),
@@ -680,18 +1106,24 @@ def run_pass(
         stats["pass_complete"] = cursor >= len(rows)
         if stats["pass_complete"]:
             done.clear()
-            _save_state({"done": [], "dead": dead, "plan_id": "", "updated": time.time()})
+            _save_state({"done": [], "dead": dead, "in_progress": in_progress,
+                         "plan_id": "", "updated": time.time()})
         stats["ms"] = int((time.monotonic() - started) * 1000)
         stats["cursor"] = cursor
         logger.info(
             "vod warm refresh: %.1fs plan=%d (tw=%d kick=%d) floor=%.0fs "
-            "fresh_skipped=%d captured=%d failed=%d yielded=%d "
+            "lists=%d/%d wrote=%d list_failed=%d list_bound=%d expired=%d "
+            "in_progress=%d/%d fresh_skipped=%d captured=%d failed=%d yielded=%d "
             "backoff_skipped=%d budget_stopped=%d gate_closed=%d dead_skipped=%d "
             "network_calls=%d resolve_calls=%d resolve_refreshed=%d wrote=%.1f MB cursor=%d/%d "
             "resumed=%d id=%s",
             stats["ms"] / 1000.0, stats["plan"],
             plan["stats"]["candidates"]["Twitch"], plan["stats"]["candidates"]["Kick"],
             HEAD_REFRESH_AFTER_SEC,
+            stats["list_refresh"]["channels"], stats["list_refresh"]["fetch_calls"],
+            stats["list_refresh"]["wrote_channels"], stats["list_refresh"]["failed"],
+            stats["list_refresh"]["skipped_bound"], stats["plan_expired"],
+            stats["plan_in_progress"], stats["in_progress"],
             stats["fresh_skipped"], stats["captured"], stats["failed"],
             stats["yielded"], stats["backoff_skipped"], stats["budget_stopped"],
             stats["gate_closed_skipped"], stats["dead_skipped"],
@@ -810,6 +1242,11 @@ def status() -> Dict[str, Any]:
             "tick_s": TICK_SEC,
             "pass_budget_s": PASS_BUDGET_SEC,
             "failed_cooldown_s": FAILED_COOLDOWN_SEC,
+            "in_progress_cooldown_s": IN_PROGRESS_COOLDOWN_SEC,
+            "list_refresh_after_s": LIST_REFRESH_AFTER_SEC,
+            "list_refresh_max_per_pass": LIST_REFRESH_MAX_PER_PASS,
+            "list_refresh_fetch_limit": LIST_REFRESH_FETCH_LIMIT,
+            "vod_retention_days": dict(PLATFORM_VOD_RETENTION_DAYS),
         },
     }
 
