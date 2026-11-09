@@ -113,7 +113,7 @@ async function measureArm(row, withPhase) {
         .filter((p) => !p.hasAttribute('data-warm-gate-old'));
       const pop = pops[pops.length - 1];
       const v = pop ? pop.querySelector('video') : null;
-      if (withPhase && v && window.__warmGatePhase && !window.__warmGatePhase.rvfcQueued
+      if (v && window.__warmGatePhase && !window.__warmGatePhase.rvfcQueued
         && typeof v.requestVideoFrameCallback === 'function') {
         window.__warmGatePhase.rvfcQueued = true;
         v.requestVideoFrameCallback(() => {
@@ -173,8 +173,19 @@ async function measureArm(row, withPhase) {
   }, { windowMs: STALL_WINDOW, readyMs: STALL_READY_MS });
 
   const phase = withPhase ? await collectPhase() : null;
+  // THE PAINTED FRAME IS THE OWNER'S NUMBER. `firstFrame` above is a poll:
+  // `readyState>=2 && currentTime>0.05` sampled every 20 ms, so it carries up
+  // to 20 ms of quantisation plus the ~50 ms of media that must play before
+  // currentTime crosses 0.05 — measured 60-70 ms of instrument on every arm
+  // (inspection, 2026-11-09). `requestVideoFrameCallback` fires when the
+  // compositor presents a frame, which is the thing the owner sees, so the
+  // verdict uses it whenever the element offers it and falls back to the poll.
+  const painted = await page.evaluate(() => {
+    const p = window.__warmGatePhase || null;
+    return p && typeof p.rvfc === 'number' ? p.rvfc : null;
+  }).catch(() => null);
   await closeNewestPopup();
-  return { firstFrame, stalls, phase };
+  return { firstFrame, painted, stalls, phase };
 }
 
 /**
@@ -566,10 +577,10 @@ try {
         };
       }
       last = await measureArm(row, withPhase);
-      samples.push({ rep, firstFrame: last.firstFrame, stalls: last.stalls?.total ?? null });
-      console.log(`rep ${arm.ordinal}.${rep} | ${arm.platform} | first_frame=${last.firstFrame ?? 'none'} ms | stalls=${last.stalls?.total ?? 'n/a'}`);
+      samples.push({ rep, firstFrame: last.firstFrame, painted: last.painted, stalls: last.stalls?.total ?? null });
+      console.log(`rep ${arm.ordinal}.${rep} | ${arm.platform} | first_frame=${last.firstFrame ?? 'none'} ms painted=${last.painted ?? 'n/a'} ms | stalls=${last.stalls?.total ?? 'n/a'}`);
     }
-    const frames = samples.map((r) => r.firstFrame).filter((n) => typeof n === 'number');
+    const frames = samples.map((r) => r.painted ?? r.firstFrame).filter((n) => typeof n === 'number');
     if (!frames.length) {
       return { ...last, firstFrame: null, measured: false, note: `no frame in ${REPS} reps` };
     }
@@ -622,7 +633,10 @@ try {
     const measured = await measureArmSafe(arm, PHASE);
     const after = PHASE ? await fetchWarmStatus(arm.url).catch((err) => ({ error: String(err) })) : null;
 
-    const first = measured.firstFrame;
+    // THE JUDGED NUMBER IS THE PAINT when the element reports one (see
+    // measureArm): the poll's `currentTime>0.05` carries ~60-70 ms of
+    // instrument. `first` stays for the printed line so both halves are visible.
+    const first = measured.painted ?? measured.firstFrame;
     const stalls = measured.stalls?.total ?? null;
     const timingOk = first !== null && first <= FIRST_BUDGET;
     const stallOk = measured.stalls != null && stalls === 0;

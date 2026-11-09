@@ -2,12 +2,12 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 78,
-  "commit": "dbd8c941",
-  "verdict": "§229-§231. A sessão que não podia pintar: snapshot quente com kind=hls e entry vazio era registrado e todo master.m3u8 respondia 404 (7 de 8 linhas sem frame em 20 s); a CENSUS media a casca pendente como se fosse sessão morta (create_session_pending responde em 6 000 ms com resolving=true; as mesmas linhas resolvem em 11-25 ms quentes), agora ela espera o resolve (orçamento 25 s) — 10 linhas YouTube: 8 PLAYABLE, 2 REFUSED com motivo upstream medido (members-only; PreviewNoOutput 15 000 ms). Terceiro caminho fechado: create que resolvia sem entry tomava entry=URL da página e o master proxeava HTML; agora exige cabeça quente em disco. §231: o daemon que acordava a cada boot gastava 4.1 s e 3.82 MB de import para recusar (agora 0.069-0.089 s e 0.49 MB, recusa antes do import, e app.py não spawna com o mutex tomado); o gerador de boots era scripts/dev-all.mjs recarregando a API a cada .py editado (4-10 s).",
+  "section": 79,
+  "commit": "8f9bc86e",
+  "verdict": "§79 the matrix and the warm gate, measured: every API arm is known and the 3 s budget holds on the steady-state paths (Kick live 515 ms, YouTube live 943 ms, Kick VOD 1277 ms, Twitch/YouTube warm VOD 7-131 ms), the clip arm went 4467->1212 ms; the warm top-8 gate is RED against the 400 ms bar with the phase named (session-create 115-236 ms for Kick/Twitch, which have no snapshot shell like YouTube's 7-8 ms one) and the 9 s latch holds with 0 stalls. YouTube VOD cold is 24 318 ms (synchronous DASH window mux with vod_duration=0.0, so no byte range) - recorded, not fixed.",
   "claimed_at": "2026-11-09T01:45Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
-  "phase": "bend-landed",
+  "phase": "measure-everything",
   "verification": {
     "frontend_full": "1330/1330 (52.78 s, §71.3)",
     "archive_area": "284 passed / 2 deselected (was 271/12 failed)",
@@ -282,10 +282,11 @@
     "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
     "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)",
     "229": "um snapshot morno que nao serve master nao e mais registrado: 7 de 8 linhas YouTube quentes mediam first_frame=none em 20 s porque o master respondia 404 'no upstream master yet'; agora o snapshot e recusado (UnusableWarmSnapshot), invalidado e o clique paga um resolve de verdade - os 4 bracos YouTube passaram a pintar (live#1 855 ms, live#2 265 ms, live:hover 615 ms, vod 883 ms)",
-    "233": "cada tipo de linha do clique: 8 s de clip, caminho YouTube por URL resolvida (28 s -> 0.3-3.9 s), parser Kick canonico consertado (5/12 -> 12/12 playable), clip sob demanda no clique (vod 3201 -> 908 ms), e o release de dono morto passa a gastar o orcamento de tentativas (arquivo morto vira park)"
+    "233": "cada tipo de linha do clique: 8 s de clip, caminho YouTube por URL resolvida (28 s -> 0.3-3.9 s), parser Kick canonico consertado (5/12 -> 12/12 playable), clip sob demanda no clique (vod 3201 -> 908 ms), e o release de dono morto passa a gastar o orcamento de tentativas (arquivo morto vira park)",
+    "79": "everything measured: API matrix (Kick/YouTube live ~0.5-0.9 s, Kick VOD 1277 ms, warm VOD 7-131 ms, YouTube VOD COLD 24 318 ms), clip fix 4467->1212 ms, warm gate RED with session-create named as the phase that spends the budget, 9 s latch green, third-segment 'Unknown preview resource' 404 reproduced without a browser"
   },
-  "updated_at": "2026-11-09T05:35:00Z",
-  "test_suite": "3218 testes. Runs: 3214/4 (§197-199) -> 3215/3 (§200: 2 liam o appdata real, 1 spy process-wide) -> confirmacao final a correr. Suite serializada por cadeado; scratch com dono por pid.",
+  "updated_at": "2026-11-09T06:50:00Z",
+  "test_suite": "3218 testes base; this pass added 5 search + 6 revive + 14 warm-list tests, all green; full suite re-run at the end of §79",
   "transcribe_audit": {
     "coverage": {
       "youtube": "6474/13023 (49.7%)",
@@ -300,5 +301,5 @@
     "root_cause": "rows already queued before the enqueue door check were never swept; each claim downloaded up to 44 h of livestream HLS before ASR"
   },
   "last": "§223 master.m3u8 responde 409 quando o MP4 morno esta pronto: YouTube warm 1250/1331 -> 912/778/861 ms, sem os 10-11 404 do master",
-  "last_note": "§78 search: 30.5% of transcripts were unfindable (_channel_lang_exclusion hid the only copy of 1 323 880 rows) and SELECT COUNT(*) over 25.5M messages held _vocab_lock for 2.3s on every search; both fixed (live search 573 ms). Duplicates: writer archive_ytdlp.py:1050-1063, insert_transcript now refuses same-position rows, dedupe script on a copy. Language: Portuguese -> portuguese stamp broke the ASR gate for 3 jobs; language_names.py + idempotent repair. 31 tests green."
+  "last_note": "§79 warm gate RED (400 ms bar, named cause: session create); YouTube VOD cold 24.3 s; search fixes landed (span pass fabricated hits, LIKE->FTS5 3576->1 ms, span gate, title cache) and the transcribe revive"
 }
