@@ -443,6 +443,61 @@ def phase_pool() -> int:
     return 0 if ok else 1
 
 
+# --- (d) a FROZEN GATE is the platform's answer, not the row's ---------------
+
+def phase_gate() -> int:
+    """A gate refusal must NOT mark rows dead, and must stop touching that platform.
+
+    Measured defect (2026-11-08, live ledger `vod-warm-refresh.jsonl`): 63 Kick
+    failures vs 12 successes, EIGHT of them `KickGateError` in the SAME second,
+    every one written to `dead` with a one-hour cooldown and never retried until
+    it expired -- Kick warm coverage sat at 2/33 (6 %) while the heads on disk
+    aged past the 6 h floor. A shut gate is the platform saying "not now"; the
+    rows must stay retryable and the pass must skip the rest of that platform.
+    """
+    _isolated()
+    # The scratch state must start EMPTY: a `dead` entry written by an earlier
+    # arm carries a one-hour cooldown, and the next arm would then read that
+    # arm's burial as its own result (measured: the RED arm's 2 dead rows made
+    # the restored GREEN arm report dead_kick_after=2 and FAIL).
+    try:
+        Path(STATE).unlink()
+    except FileNotFoundError:
+        pass
+    from services.preview import warm_refresher as wr
+
+    kick = [r for r in _plan_rows() if r["platform"] == "Kick"][:4]
+    if len(kick) < 3:
+        print("GATE-PROOF NOT POSSIBLE: fewer than 3 Kick rows in the plan")
+        return 2
+    real_capture = wr._capture
+    wr._capture = lambda row: {"ok": False, "error": "KickGateError", "ms": 0}
+    try:
+        stats = wr.run_pass(
+            saved_channels=_as_channels(kick), budget_s=60, resolve_phase=False
+        )
+    finally:
+        wr._capture = real_capture
+    state = wr.load_state()
+    dead = state.get("dead") or {}
+    dead_kick = [k for k in dead if k.startswith("kick_")]
+    print(json.dumps({
+        "rows": len(kick),
+        "gate_closed_skipped": stats.get("gate_closed_skipped"),
+        "failed": stats.get("failed"),
+        "captured": stats.get("captured"),
+        "dead_kick_after": len(dead_kick),
+    }, indent=1))
+    ok = (
+        stats.get("gate_closed_skipped", 0) >= 1          # the refusal was counted
+        and stats.get("failed", 1) == 0                    # … and not as a row failure
+        and stats.get("captured", 1) == 0
+        and not dead_kick                                  # … and no row was buried
+    )
+    print("GATE-PROOF", "PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
 def main() -> int:
     phase = (sys.argv[1] if len(sys.argv) > 1 else "skip").strip()
     return {
@@ -452,6 +507,7 @@ def main() -> int:
         "yield": phase_yield,
         "survive": phase_survive,
         "pool": phase_pool,
+        "gate": phase_gate,
     }.get(phase, lambda: print("unknown phase") or 2)()
 
 

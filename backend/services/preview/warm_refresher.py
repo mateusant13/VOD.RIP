@@ -474,12 +474,17 @@ def run_pass(
         state = load_state()
         done = set(state.get("done") or [])
         dead = _prune_dead(state.get("dead") or {}, now)
+        # Platforms whose gate refused DURING this pass: a refusal is the
+        # platform's answer, not the row's, so the rest of that platform's rows
+        # are skipped without being marked dead (see the row loop).
+        gate_closed: set = set()
         stats = {
             "plan": len(rows),
             "plan_id": plan["plan_id"],
             "fresh_skipped": 0,
             "done_skipped": 0,
             "dead_skipped": 0,
+            "gate_closed_skipped": 0,
             "captured": 0,
             "failed": 0,
             "yielded": 0,
@@ -508,6 +513,15 @@ def run_pass(
             key = row["key"]
             if key in done:
                 stats["done_skipped"] += 1
+                continue
+            if row["platform"].lower() in gate_closed:
+                # MEASURED 2026-11-08: a frozen Kick gate answered EIGHT rows in
+                # the same second, each one marked `dead` with a 1 h cooldown and
+                # none of them retried -- Kick warm coverage sat at 2/33 (6 %)
+                # while the heads on disk aged past the 6 h floor. A gate
+                # refusal is the PLATFORM's answer, not the row's, exactly like
+                # the disk-budget refusal below: the rows stay retryable.
+                stats["gate_closed_skipped"] += 1
                 continue
             if key in dead:
                 stats["dead_skipped"] += 1
@@ -570,6 +584,37 @@ def run_pass(
                         row["platform"], row["vid"],
                     )
                     break
+                if str(result.get("error") or "").endswith("GateError"):
+                    # A GATE refusal is the PLATFORM's answer, not the row's, for
+                    # the same reason the budget refusal above is the tier's.
+                    # Measured 2026-11-08 in `vod-warm-refresh.jsonl`: 63 Kick
+                    # failures vs 12 successes, eight of them in the SAME second
+                    # `KickGateError`, every one marked dead with a 1 h cooldown
+                    # and never retried until it expired -- Kick warm coverage
+                    # 2/33 (6 %) while the heads on disk aged past the 6 h floor.
+                    platform_l = row["platform"].lower()
+                    if platform_l not in gate_closed:
+                        gate_closed.add(platform_l)
+                        logger.info(
+                            "vod warm refresh: %s gate closed (%s) — the rest of this "
+                            "platform's rows are skipped, none marked dead",
+                            row["platform"], result.get("error"),
+                        )
+                    stats["gate_closed_skipped"] += 1
+                    _ledger({
+                        "event": "capture", "platform": row["platform"],
+                        "vid": row["vid"], "channel": row["channel"], "ok": False,
+                        "ms": result["ms"], "error": result.get("error"),
+                        "wait_s": round(wait_s, 1),
+                    })
+                    _save_state({
+                        "done": sorted(done),
+                        "dead": dead,
+                        "plan_id": plan["plan_id"],
+                        "pass_started": state.get("pass_started") or now,
+                        "updated": time.time(),
+                    })
+                    continue
                 stats["failed"] += 1
                 dead[key] = time.time()
                 _ledger({
@@ -641,7 +686,7 @@ def run_pass(
         logger.info(
             "vod warm refresh: %.1fs plan=%d (tw=%d kick=%d) floor=%.0fs "
             "fresh_skipped=%d captured=%d failed=%d yielded=%d "
-            "backoff_skipped=%d budget_stopped=%d "
+            "backoff_skipped=%d budget_stopped=%d gate_closed=%d dead_skipped=%d "
             "network_calls=%d resolve_calls=%d resolve_refreshed=%d wrote=%.1f MB cursor=%d/%d "
             "resumed=%d id=%s",
             stats["ms"] / 1000.0, stats["plan"],
@@ -649,6 +694,7 @@ def run_pass(
             HEAD_REFRESH_AFTER_SEC,
             stats["fresh_skipped"], stats["captured"], stats["failed"],
             stats["yielded"], stats["backoff_skipped"], stats["budget_stopped"],
+            stats["gate_closed_skipped"], stats["dead_skipped"],
             stats["network_calls"],
             stats["resolve_calls"], stats["resolve_refreshed"],
             stats["bytes"] / 1e6, cursor, len(rows),
