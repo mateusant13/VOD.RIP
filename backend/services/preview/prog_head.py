@@ -627,23 +627,19 @@ def kickoff_youtube_prog_head_warm(
     GESTURE_WARM_EXECUTOR.submit(_run)
 
 
-def _youtube_prog_head_warm(
-    url: str, vid: str, prefer_height: int, deps: ProgHeadDeps
-) -> bool:
-    try:
-        _raw, headers, _platform, variant_formats, kind, yt_info = (
-            deps.resolve_stream_info(url, prefer_height=prefer_height)
-        )
-    except Exception as exc:
-        from services.ytdlp_hls import _youtube_soft_neg_error
+def _prog_tier(
+    url: str, prefer_height: int, deps: ProgHeadDeps, *, force_fresh: bool = False
+):
+    """The progressive tier to head-capture, or None when this video has none.
 
-        if _youtube_soft_neg_error(exc):
-            global _warm_bot_gate_pause_until
-            if time.monotonic() >= _warm_bot_gate_pause_until:
-                _warm_bot_gate_pause_until = time.monotonic() + _FULL_WARM_BACKOFF_SEC
-                logger.warning(f"YouTube bot-gate detected; warm paused {int(_FULL_WARM_BACKOFF_SEC // 3600)}h")
-        logger.debug("prog head warm resolve failed %s: %s", vid, exc)
-        return False
+    Returns ``(prog_url, picked_fmt, picked_height, info_duration, headers)``.
+    Resolve exceptions propagate: the caller owns the bot-gate bookkeeping.
+    """
+    _raw, headers, _platform, _variant_formats, _kind, yt_info = (
+        deps.resolve_stream_info(
+            url, prefer_height=prefer_height, force_fresh=force_fresh
+        )
+    )
     from services.youtube_innertube import _dedupe_youtube_formats
 
     merged = _dedupe_youtube_formats((yt_info or {}).get("formats") or [])
@@ -651,16 +647,18 @@ def _youtube_prog_head_warm(
     if not muxed:
         logger.info(
             "prog head warm: %s no muxed tier (info=%s merged=%d)",
-            vid, "yes" if yt_info else "no", len(merged),
+            _vid_of(url), "yes" if yt_info else "no", len(merged),
         )
-        return False
+        return None
     prog_url = deps.pick_variant_by_height(
         [(int(f.get("height") or 0), f.get("url") or "") for f in muxed],
         prefer_height,
     )
     if not prog_url:
-        logger.info("prog head warm: %s no prog url at h=%d", vid, prefer_height)
-        return False
+        logger.info(
+            "prog head warm: %s no prog url at h=%d", _vid_of(url), prefer_height
+        )
+        return None
     # Key the cache by the PICKED tier's real height, not the requested one:
     # _try_prog_head_proxy looks up by session_active_height (the tier actually
     # being played). Keying by request (360) while the only muxed tier is 640
@@ -673,43 +671,140 @@ def _youtube_prog_head_warm(
         (f for f in muxed if (f.get("url") or "") == prog_url), {}
     )
     info_duration = float((yt_info or {}).get("duration") or 0)
-    mux_hdrs = deps.merge_cookies(headers or {}, url)
-    # Pre-fetch budget gate. The planned head is known from the picked tier's
-    # declared rate (the exact target is recomputed from `total` once the
-    # response header arrives), so a full tier refuses BEFORE any byte goes on
-    # the wire. Eviction runs first inside `_budget_allows`.
-    planned = _head_bytes_target(
-        0, _head_bytes_per_sec(picked_fmt, 0, info_duration)
-    )
-    if not _budget_allows(
-        _prog_head_dir(), _PROG_HEAD_MAX_BYTES, "prog head", planned
-    ):
-        _note_budget_refusal(vid)
-        logger.warning(
-            "prog head warm: refusing to grow the cache — budget full for %s "
-            "h=%d (%d B needed)",
-            vid, picked_height or prefer_height, planned,
-        )
-        return False
-    bin_path, meta_path = _prog_head_paths(vid, picked_height or prefer_height)
-    tmp = bin_path.with_suffix(".part")
-    try:
-        from curl_cffi import requests as cffi_requests
+    return prog_url, picked_fmt, picked_height, info_duration, headers
 
-        _prog_head_dir().mkdir(parents=True, exist_ok=True)
-        # Open-ended range: how much of it we keep is decided by the box walk
-        # below, not by a fixed byte count (see _PROG_HEAD_MAX_FILE_BYTES).
-        resp = cffi_requests.get(
-            prog_url,
-            headers={**mux_hdrs, "Range": "bytes=0-"},
-            impersonate="chrome",
-            stream=True,
-            timeout=(10, 30),
+
+def _upstream_shape(url: str) -> str:
+    """Host, expiry and the IP the signature is bound to — for a FAILED fetch.
+
+    MEASURED 2026-11-09: three rows of the newest 8 answered `HTTP 403` on the head
+    fetch while the SAME video resolved fine and the same URL answered 206 from a
+    standalone curl_cffi call with the app's own headers. A googlevideo URL carries
+    `expire=` and `ip=` in its sparams, so a 403 is either "this signature expired"
+    or "this signature was minted for another egress"; without those two facts on
+    the log line the only report the owner can get is "403", which cannot be acted
+    on. Nothing secret is printed: the host, the expiry and the address.
+    """
+    try:
+        from urllib.parse import parse_qs, urlparse
+
+        parsed = urlparse(url or "")
+        query = parse_qs(parsed.query)
+        expire = (query.get("expire") or [""])[0]
+        bound_ip = (query.get("ip") or [""])[0]
+        return f"host={parsed.netloc} expire={expire or '-'} ip={bound_ip or '-'}"
+    except Exception:  # noqa: BLE001 - a log helper must never raise
+        return "host=? expire=? ip=?"
+
+
+def _vid_of(url: str) -> str:
+    from services.youtube_innertube import extract_video_id
+
+    return extract_video_id(url or "") or (url or "")[:11]
+
+
+#: Statuses that mean "the signature on this URL is dead", not "this video has
+#: no progressive tier": the SAME video whose session resolve just succeeded can
+#: still hand back a progressive URL from a cached resolve whose googlevideo
+#: signature expired, and the head then 403s once and is never rebuilt.
+_STALE_SIGNATURE_STATUS = frozenset({401, 403, 410})
+
+
+def _youtube_prog_head_warm(
+    url: str, vid: str, prefer_height: int, deps: ProgHeadDeps
+) -> bool:
+    tier = None
+    resp = None
+    for attempt in (1, 2):
+        try:
+            tier = _prog_tier(
+                url, prefer_height, deps, force_fresh=attempt > 1
+            )
+        except Exception as exc:
+            from services.ytdlp_hls import _youtube_soft_neg_error
+
+            if _youtube_soft_neg_error(exc):
+                global _warm_bot_gate_pause_until
+                if time.monotonic() >= _warm_bot_gate_pause_until:
+                    _warm_bot_gate_pause_until = (
+                        time.monotonic() + _FULL_WARM_BACKOFF_SEC
+                    )
+                    logger.warning(f"YouTube bot-gate detected; warm paused {int(_FULL_WARM_BACKOFF_SEC // 3600)}h")
+            logger.debug("prog head warm resolve failed %s: %s", vid, exc)
+            return False
+        if tier is None:
+            return False
+        prog_url, picked_fmt, picked_height, info_duration, headers = tier
+        mux_hdrs = deps.merge_cookies(headers or {}, url)
+        # Pre-fetch budget gate. The planned head is known from the picked tier's
+        # declared rate (the exact target is recomputed from `total` once the
+        # response header arrives), so a full tier refuses BEFORE any byte goes on
+        # the wire. Eviction runs first inside `_budget_allows`.
+        planned = _head_bytes_target(
+            0, _head_bytes_per_sec(picked_fmt, 0, info_duration)
+        )
+        if not _budget_allows(
+            _prog_head_dir(), _PROG_HEAD_MAX_BYTES, "prog head", planned
+        ):
+            _note_budget_refusal(vid)
+            logger.warning(
+                "prog head warm: refusing to grow the cache — budget full for %s "
+                "h=%d (%d B needed)",
+                vid, picked_height or prefer_height, planned,
+            )
+            return False
+        bin_path, meta_path = _prog_head_paths(vid, picked_height or prefer_height)
+        tmp = bin_path.with_suffix(".part")
+        try:
+            from curl_cffi import requests as cffi_requests
+
+            _prog_head_dir().mkdir(parents=True, exist_ok=True)
+            # Open-ended range: how much of it we keep is decided by the box walk
+            # below, not by a fixed byte count (see _PROG_HEAD_MAX_FILE_BYTES).
+            resp = cffi_requests.get(
+                prog_url,
+                headers={**mux_hdrs, "Range": "bytes=0-"},
+                impersonate="chrome",
+                stream=True,
+                timeout=(10, 30),
+            )
+        except Exception:
+            logger.info(
+                "prog head warm: %s upstream request failed (attempt %d of 2)",
+                vid, attempt, exc_info=True,
+            )
+            return False
+        if resp.status_code in (200, 206):
+            break
+        logger.info(
+            "prog head warm: %s upstream HTTP %s (attempt %d of 2) %s",
+            vid, resp.status_code, attempt, _upstream_shape(prog_url),
         )
         try:
-            if resp.status_code not in (200, 206):
-                logger.info("prog head warm: %s upstream HTTP %s", vid, resp.status_code)
-                return False
+            resp.close()
+        except OSError:
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
+        # MEASURED 2026-11-09 (`gaveta`, 3 of the newest 8): the session snapshot
+        # built fine and the HEAD of the same video answered `upstream HTTP 403`,
+        # because the progressive URL came from a cached resolve whose signature
+        # had died while the session's own resolve was fresh. One attempt, no
+        # retry, so the row stayed `ready=False` for the life of the cache and the
+        # gate read it as a cold click. A dead signature is not "no tier": drop
+        # every resolve cache layer and try ONCE more with a fresh resolve.
+        if attempt == 2 or resp.status_code not in _STALE_SIGNATURE_STATUS:
+            return False
+        from services.preview.warm import _invalidate_youtube_resolve_caches
+
+        _invalidate_youtube_resolve_caches(url, prefer_height)
+        logger.info(
+            "prog head warm: %s signature rejected (HTTP %s) — resolve cache "
+            "dropped, re-resolving once",
+            vid, resp.status_code,
+        )
+    if resp is None:  # pragma: no cover - the loop returns on every other path
+        return False
+    try:
+        try:
             total = deps.total_from_content_range(
                 resp.headers.get("Content-Range", "")
             ) or 0
