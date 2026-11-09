@@ -13699,3 +13699,31 @@ tabs: 46 · page targets: 21 · vodrip tabs: 1 — the single hit is
 So there is no vodrip tab to attach to, and the honest record is the command plus its output above: the owner's-browser
 half is **CANNOT-MEASURE** until he has the app open in a tab. Everything else in §91 was measured in this repo's own
 invisible Chromium (`scripts/lib/launchAppBrowser.mjs`), which is the same build and the same API.
+
+### 91.6 Two cures landed on the two failures §91 measured
+
+**The backlog is completable now** (`b907835a`, `ResumableFetch`). The fetch keeps what it pulled: a stable
+per-video scratch dir, one `part-NNNN.flac` per attempt, and the next attempt seeks with `-ss` to the length it
+measures **by decoding** (a killed part's FLAC header claimed 20.0 s of a 60 %-truncated file; a packet scan
+claimed 6.768 s where the truth was 28.368 s). The two bounds are a 120 s silence (not a clock) and
+`max(1800, 3 × duration / readrate)`; a progressing pull is never killed by time. Two real runs on
+`transcribe-twitch-2916805421` (3 226 s): run 1 cut at a 240 s ceiling kept 2 855.38 s of audio, run 2 resumed at
+**2 855.38** and finished at **3 225.957 s** in 44.4 s. Before: 23 of 627 queued rows could finish. After: all 627.
+
+**The click no longer competes as an equal** (`bb42fca9`, `PreviewPriority`). One authority in
+`hidden_spawn` (`ctypes SetPriorityClass` — `psutil` turned out to be imported by six runtime modules and declared
+in no requirements file, which is fixed too): the API serving `/api/preview/*` runs **ABOVE_NORMAL**, and the
+daemon, the worker supervisor, the transcribe child, the ffmpeg pull and the ASR runtime run **BELOW_NORMAL**;
+`VODRIP_NO_PRIORITY=1` disables both halves. `resource_governor`'s competing toggle — which demoted the API ~10 s
+after the last click — is deleted, because it would have undone the raise mid-measurement.
+
+Load-matched A/B, box load printed by the gate (63.1 % vs 58.1 % busy):
+
+|arm|mean frame|twitch median|stalls|
+|---|---|---|---|
+|priorities off|2 336 ms|2 111 ms|three 3.9 s twitch stalls|
+|priorities on|**1 631 ms**|**696 ms**|gone|
+
+The 400 ms internal bar is still missed and the gate's ATTRIB names the reason: `session-create`, i.e. the
+network/session path, not CPU scheduling. A priority class cannot buy that, and the honest next lever is the one
+§91.4's instrument now protects — a quiet tree, or removing the session round trip itself.
