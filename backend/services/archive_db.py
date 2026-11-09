@@ -682,6 +682,15 @@ def _init_schema() -> None:
         # dir moves). Retire every path-keyed memo, exactly like the
         # rowcount/vocab caches, so nothing survives across the swap.
         _bump_search_gen()
+        # The tally cache is keyed by (platform, channel) and holds an aggregate
+        # read from THIS file; a rebound path can be a different archive. Local
+        # import: channel_language imports this module.
+        try:
+            from services.channel_language import reset_tally_cache
+
+            reset_tally_cache()
+        except Exception:  # noqa: BLE001 - a rebind must never fail on a cache reset
+            pass
         _migrate_db_to_data_dir(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         _conn = _open_conn(path)
@@ -1103,13 +1112,24 @@ def _repair_channel_language_names(conn: sqlite3.Connection) -> None:
         "SELECT DISTINCT lower(channel_language) FROM videos "
         "WHERE channel_language IS NOT NULL"
     ).fetchall()
+    touched = 0
     for (value,) in rows:
         code = display_name_to_code(value)
         if code and code != value:
-            conn.execute(
+            touched += conn.execute(
                 "UPDATE videos SET channel_language = ? WHERE lower(channel_language) = ?",
                 (code, value),
-            )
+            ).rowcount
+    # COMMIT — the repair must be durable, not just visible on this connection.
+    # `query()` reads on a PER-THREAD connection (see _get_read_conn), so an
+    # uncommitted rewrite is invisible to every caller that reads back through
+    # `query` while the write connection still holds the transaction; measured
+    # 2026-11-09 by the WS-3 test that sets 'portuguese' and asserts the stored
+    # shape is 'pt' — it read the old value back through `query`. The open path
+    # happened to commit right after, which is why this never showed in
+    # production.
+    if touched:
+        conn.commit()
 
 
 def _ensure_original_columns(conn: sqlite3.Connection) -> None:
@@ -2278,10 +2298,46 @@ def upsert_channel_videos_bulk(videos: list[dict], chunk: int = 500) -> int:
     rows = [_channel_video_row(v, _now_iso()) for v in videos]
     if not rows:
         return 0
+    moved: set[tuple[str, str]] = set()
     with _lock:
         with get_conn() as conn:
             for i in range(0, len(rows), chunk):
-                conn.executemany(_CHANNEL_VIDEO_UPSERT_SQL, rows[i : i + chunk])
+                part = rows[i : i + chunk]
+                # A POST-CHANNEL CHANGE re-homes rows (`channel=excluded.channel`,
+                # i.e. a slug rename): the OLD channel's cached transcript tally
+                # then counts rows that left it. Read the stored owner for this
+                # batch (PK lookup, the same index the upsert uses) and collect
+                # the pairs that actually move; invalidating the new owner alone
+                # leaves the old one stale for TALLY_TTL_SEC.
+                plat = part[0]["platform"]
+                ids = [r["video_id"] for r in part]
+                try:
+                    marks = ",".join("?" * len(ids))
+                    stored = {
+                        r["video_id"]: r["channel"]
+                        for r in conn.execute(
+                            f"SELECT video_id, channel FROM videos"
+                            f" WHERE platform = ? AND video_id IN ({marks})",
+                            [plat, *ids],
+                        )
+                    }
+                except Exception:  # noqa: BLE001 - a rename check must not block the write
+                    stored = {}
+                if stored:
+                    for r in part:
+                        old = stored.get(r["video_id"])
+                        if old and old != r["channel"]:
+                            moved.add((plat, old))
+                            moved.add((plat, r["channel"]))
+                conn.executemany(_CHANNEL_VIDEO_UPSERT_SQL, part)
+    if moved:
+        try:
+            from services.channel_language import invalidate_tally
+
+            for plat, chan in moved:
+                invalidate_tally(plat, chan)
+        except Exception:  # noqa: BLE001 - an upsert must not fail on a cache drop
+            pass
     # _bump_content_ref retires the search memo for EVERY table (it calls
     # _bump_search_gen() with no table), so the batch writer needs no second
     # bump — and this is what lets the folded-title cache key on the videos
@@ -2540,28 +2596,19 @@ def channel_language_tally(platform: str, channel: str) -> list[dict]:
                     "videos": int(r["videos"]),
                 }
             else:
-                # A language's videos may straddle two chunks; `videos` is a
-                # DISTINCT count across the whole channel, so it is recomputed
-                # below rather than summed.
+                # `videos` is exact per chunk, and the chunks partition UNIQUE
+                # ids (`videos` PK is (platform, video_id)), so no video can
+                # appear in two chunks and the sum IS the channel-wide distinct
+                # count. The second "exact" pass this used to run was redundant
+                # AND unbounded: it bound one variable per channel video, so a
+                # channel with more than SQLite's MAX_VARIABLE_NUMBER videos
+                # (32 766 measured on this build) raised `too many SQL
+                # variables` inside a request that has no handler — a 500 on
+                # the channel page. Measured 2026-11-09 by review: the extra
+                # pass was 53 % of a 2 554 ms cold tally for zero change in the
+                # answer.
                 slot["segments"] += int(r["segments"])
                 slot["videos"] += int(r["videos"])
-    if len(tally) and len(vids) > 500:
-        # Only when chunking could have double-counted a video does the exact
-        # DISTINCT count need one more pass; a single chunk is already exact.
-        exact = {
-            r["language"]: int(r["videos"])
-            for r in query(
-                f"""SELECT lang AS language, COUNT(DISTINCT video_id) AS videos
-                      FROM transcripts INDEXED BY idx_transcripts_video
-                     WHERE platform = ? AND video_id IN ({",".join("?" * len(vids))})
-                       AND lang IS NOT NULL AND lang != ''
-                     GROUP BY lang""",
-                [platform, *vids],
-            )
-        }
-        for lang, n in exact.items():
-            if lang in tally:
-                tally[lang]["videos"] = n
     return sorted(tally.values(), key=lambda r: -r["segments"])
 
 
@@ -3458,7 +3505,36 @@ def insert_transcript(
         # that bumps the search generation. Without this a memoised search
         # would keep serving hits from before the insert.
         _bump_search_gen("transcripts")
+        # ...and the channel-language tally is memoised too, on the same rows.
+        invalidate_tally_for_video(platform, video_id)
     return count
+
+
+def invalidate_tally_for_video(platform: str, video_id: str) -> None:
+    """Drop the channel's cached transcript tally after a transcript write.
+
+    The tally aggregates `transcripts` per channel, so ANY writer of that table
+    changes it. `insert_transcripts` and `archive_ytdlp._wipe_media_rows` write
+    on a raw connection (batch insert / one transaction), so they never pass
+    through `execute()`; without this the distribution served to the UI keeps
+    the pre-write segments for TALLY_TTL_SEC (300 s). Cost is one indexed
+    lookup of the video's channel, paid only by a write that changed rows."""
+    try:
+        rows = query(
+            "SELECT channel FROM videos WHERE platform = ? AND video_id = ?",
+            (platform, video_id),
+        )
+    except Exception:  # noqa: BLE001 - a cache drop must never fail a write
+        return
+    channel = rows[0]["channel"] if rows else None
+    if not channel:
+        return
+    try:
+        from services.channel_language import invalidate_tally
+
+        invalidate_tally(platform, channel)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def delete_transcripts(platform: str, video_id: str) -> int:
@@ -3470,6 +3546,7 @@ def delete_transcripts(platform: str, video_id: str) -> int:
     if cur.rowcount:
         _bump_content_ref("transcripts")
         _bump_content_ref("transcripts_fts")
+        invalidate_tally_for_video(platform, video_id)
     return cur.rowcount
 
 
@@ -3553,6 +3630,10 @@ def set_transcript_lang(platform: str, video_id: str, lang: Optional[str]) -> in
             (platform, video_id),
         )
         _reopen_embed_queue()
+        # The re-stamp IS a tally change: this video's segments move from the
+        # old language to the new one, and the cached distribution would show
+        # the correction nowhere for TALLY_TTL_SEC.
+        invalidate_tally_for_video(platform, video_id)
     return cur.rowcount
 
 
@@ -3764,7 +3845,7 @@ def delete_video(platform: str, video_id: str) -> Optional[str]:
     The file is unlinked only when no other row points at it. Returns the
     released path, or None when no such row existed."""
     rows = query(
-        "SELECT archive_path FROM videos WHERE platform = ? AND video_id = ?",
+        "SELECT archive_path, channel FROM videos WHERE platform = ? AND video_id = ?",
         (platform, video_id),
     )
     if not rows:
@@ -3774,6 +3855,17 @@ def delete_video(platform: str, video_id: str) -> Optional[str]:
         "DELETE FROM videos WHERE platform = ? AND video_id = ?",
         (platform, video_id),
     )
+    # The channel's cached transcript tally counts the rows of a video that no
+    # longer exists; without this the deleted video's segments stay in the
+    # distribution (and in the derived confidence) for TALLY_TTL_SEC.
+    channel = rows[0]["channel"]
+    if channel:
+        try:
+            from services.channel_language import invalidate_tally
+
+            invalidate_tally(platform, channel)
+        except Exception:  # noqa: BLE001 - a delete must not fail on a cache drop
+            pass
     if path:
         release_archive_path(path)
     return path

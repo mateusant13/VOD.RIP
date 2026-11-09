@@ -1564,8 +1564,14 @@ def _clear_video_data(video_id: str) -> None:
             conn.execute(
                 "DELETE FROM messages WHERE platform=? AND video_id=?", (PLATFORM, video_id)
             )
-        conn.execute("DELETE FROM transcripts WHERE platform=? AND video_id=?", (PLATFORM, video_id))
+        cur = conn.execute(
+            "DELETE FROM transcripts WHERE platform=? AND video_id=?", (PLATFORM, video_id)
+        )
         conn.execute("DELETE FROM video_aliases WHERE platform=? AND video_id=?", (PLATFORM, video_id))
+        if cur.rowcount:
+            # Raw connection (one transaction for the whole wipe), so the
+            # channel-language tally memo has to be dropped by hand.
+            archive_db.invalidate_tally_for_video(PLATFORM, video_id)
 
 
 def list_channel_videos(channel_url: str, *, tab: str = "streams", limit: int = 3) -> list[dict]:

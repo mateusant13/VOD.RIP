@@ -36,12 +36,189 @@ def _wants_real_archive_copy() -> bool:
 
 
 _TMP = pathlib.Path(tempfile.mkdtemp(prefix="vodrip-ws3-lang-"))
-_REAL_DB = pathlib.Path(os.environ.get("APPDATA", "")) / "VOD.RIP" / "archive.db"
+# WHICH archive.db IS THE REAL ONE. This used to be %APPDATA%\VOD.RIP\archive.db
+# alone; since the data disk moved, that path is a 24 KB STUB left behind by the
+# migration while the archive the app actually serves is the one on the data
+# disk (H:\VOD.RIP-data\archive.db, 12.2 GB measured 2026-11-09). The old
+# constant made three "real-data" tests here fail against an empty copy
+# (`language: None`, `set()`). Pick the candidate that actually holds rows:
+# the explicit override first, then the data-dir locations, then appdata, and
+# never a file too small to be an archive.
+def _real_archive_candidates() -> list[pathlib.Path]:
+    out: list[pathlib.Path] = []
+    for key in ("VODRIP_ARCHIVE_DB",):
+        val = os.environ.get(key, "").strip()
+        if val:
+            out.append(pathlib.Path(val))
+    for key in ("VODRIP_DATA_DIR", "VODRIP_APP_DATA"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            out.append(pathlib.Path(val) / "archive.db")
+    try:
+        import json
+
+        settings = (
+            pathlib.Path(os.environ.get("APPDATA", "")) / "VOD.RIP" / "settings.json"
+        )
+        if settings.exists():
+            data_dir = str(
+                (json.loads(settings.read_text(encoding="utf-8")) or {}).get("data_dir")
+                or ""
+            ).strip()
+            if data_dir:
+                out.append(pathlib.Path(data_dir) / "archive.db")
+    except Exception:  # noqa: BLE001 - a settings read must not break collection
+        pass
+    out.append(pathlib.Path(os.environ.get("APPDATA", "")) / "VOD.RIP" / "archive.db")
+    return out
+
+
+_MIN_ARCHIVE_BYTES = 1_000_000  # a migrated-away stub is 24 KB; any real archive is GBs
+
+
+def _pick_real_archive() -> pathlib.Path:
+    best: pathlib.Path | None = None
+    for cand in _real_archive_candidates():
+        try:
+            if cand.exists() and cand.stat().st_size >= _MIN_ARCHIVE_BYTES:
+                if best is None or cand.stat().st_size > best.stat().st_size:
+                    best = cand
+        except OSError:
+            continue
+    return best or (pathlib.Path(os.environ.get("APPDATA", "")) / "VOD.RIP" / "archive.db")
+
+
+_REAL_DB = _pick_real_archive()
 _DB_COPY = _TMP / "archive.db"
-if _REAL_DB.exists() and _wants_real_archive_copy():
-    shutil.copy2(_REAL_DB, _DB_COPY)
-else:  # fallback: brand-new empty DB (CI / default collection)
-    _DB_COPY.touch()
+_COPY_TABLES = ("videos", "transcripts", "channel_snapshots")
+# A SAMPLE, NOT A CENSUS. The real archive moved to the data disk and grew to
+# 12.2 GB; one channel alone is 1 249 videos / 1 028 925 transcript rows
+# (measured 2026-11-09), which is 272 MB and ~50 s of I/O to copy per test
+# session. These tests assert a language DISTRIBUTION (pt wins, source is the
+# tally, confidence >= 0.65), so the newest 400 videos of the channel carry the
+# same evidence at a quarter of the cost. Nothing here counts rows.
+_COPY_MAX_VIDEOS = 400
+
+
+def _bounded_copy(src: pathlib.Path, dst: pathlib.Path, channel: str) -> bool:
+    """Copy ONE channel's rows — and only the three tables these tests read.
+
+    A `shutil.copy2` of the real file is no longer acceptable: the archive moved
+    to the data disk and is 12.2 GB (measured 2026-11-09), so the "copy" this
+    test used to perform read the whole volume — on the box the owner is typing
+    against — to produce 29 167 rows. These tests only touch one channel (the
+    others are synthesized), so the copy carries exactly that.
+
+    The SCHEMA is not copied wholesale: the archive carries FTS5 virtual tables,
+    and re-creating `messages_fts` in the target makes SQLite build its shadow
+    tables, which then collide with the rows copied afterwards (`fts5: error
+    creating shadow table messages_fts_data: table ... already exists`). Only
+    the tables these tests read are created, from their own `CREATE` text.
+
+    Returns False when the source has no such channel: nothing real to copy, and
+    the caller falls back to an empty DB (the "real" tests then say so).
+    """
+    import sqlite3
+
+    # THE TARGET SCHEMA IS THE APP'S OWN. A hand-copied `sqlite_master` produced
+    # a file that answered `PRAGMA quick_check: ok` and then raised "database
+    # disk image is malformed" on the first big UPDATE through the app's
+    # connection — the archive's live schema carries migrations and index forms
+    # that a naive copy reproduces subtly differently. `SCHEMA` is the same text
+    # every real open runs, so the copy cannot differ from what the app expects.
+    try:
+        from services import archive_db as _schema_src
+    except Exception:  # noqa: BLE001 - collection-time import must not explode
+        return False
+    dst_conn = sqlite3.connect(str(dst), uri=True)
+    src_conn = None
+    try:
+        try:
+            dst_conn.execute(
+                "ATTACH DATABASE ? AS src", (f"file:{src.as_posix()}?mode=ro",)
+            )
+        except sqlite3.Error:
+            return False
+        try:
+            n_videos = dst_conn.execute(
+                "SELECT count(*) FROM src.videos WHERE lower(channel) = lower(?)",
+                (channel,),
+            ).fetchone()[0]
+        except sqlite3.Error:
+            return False
+        if not n_videos:
+            return False
+        dst_conn.executescript(_schema_src.SCHEMA)
+        for table in _COPY_TABLES:
+            try:
+                src_cols = [
+                    r[1] for r in dst_conn.execute(f"PRAGMA src.table_info({table})")
+                ]
+                dst_cols = {
+                    r[1] for r in dst_conn.execute(f"PRAGMA main.table_info({table})")
+                }
+            except sqlite3.Error:
+                continue
+            # The live archive can be AHEAD of `SCHEMA` (a migration added a
+            # column at runtime: `videos.duration_string` measured 2026-11-09).
+            # Copy the intersection; the app's own migrations re-add the rest.
+            cols = [c for c in src_cols if c in dst_cols]
+            if not cols:
+                continue
+            if "channel" in cols:
+                where, args = "lower(channel) = lower(?)", (channel,)
+            elif "video_id" in cols:
+                where, args = (
+                    "video_id IN (SELECT video_id FROM videos"
+                    " WHERE lower(channel) = lower(?))",
+                    (channel,),
+                )
+            elif table == "channel_snapshots":
+                where, args = "1 = 1", ()  # one row per channel, no channel column
+            else:
+                continue
+            limit = (
+                f" ORDER BY started_at DESC LIMIT {_COPY_MAX_VIDEOS}"
+                if table == "videos"
+                else ""
+            )
+            try:
+                dst_conn.execute(
+                    f"INSERT INTO {table} ({','.join(cols)})"
+                    f" SELECT {','.join(cols)} FROM src.{table} WHERE {where}{limit}",
+                    args,
+                )
+            except sqlite3.Error:
+                continue
+        dst_conn.commit()
+        # FTS5 EXTERNAL-CONTENT TABLES MUST BE REBUILT, not copied. `transcripts`
+        # carries `transcripts_fts` (content='transcripts', content_rowid='id');
+        # its shadow index is empty while the content table has rows, and the
+        # FIRST UPDATE through the app then raises "database disk image is
+        # malformed" from inside FTS5 — measured 2026-11-09 on exactly this
+        # fixture, with `PRAGMA integrity_check` answering ok.
+        for (name,) in dst_conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE"
+            " '%USING fts5%' AND sql LIKE '%content=%'"
+        ).fetchall():
+            try:
+                dst_conn.execute(f"INSERT INTO {name}({name}) VALUES('rebuild')")
+            except sqlite3.Error:
+                continue
+        dst_conn.commit()
+        return True
+    finally:
+        try:
+            dst_conn.execute("DETACH DATABASE src")
+        except sqlite3.Error:
+            pass
+        dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
+
+
+_WANT_REAL_COPY = _REAL_DB.exists() and _wants_real_archive_copy()
+_DB_COPY.touch()  # the fixture fills it: the schema must be the APP's own
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -57,6 +234,15 @@ def _point_env_at_copy() -> None:
     module-level env writes — the copy would be lost and tests would bind a
     foreign scratch DB (order-dependent failure in the full suite)."""
     prev = {k: os.environ.get(k) for k in ("VODRIP_ARCHIVE_DB", "VODRIP_APP_DATA")}
+    # BUILD THE COPY HERE, not at collection: `_bounded_copy` creates the target
+    # from `archive_db.SCHEMA`, and archive_db must not be imported before the
+    # env is pointed at the scratch dir (module-level env writes are overwritten
+    # by later-collected modules).
+    if _WANT_REAL_COPY and _DB_COPY.stat().st_size <= 0:
+        try:
+            _bounded_copy(_REAL_DB, _DB_COPY, "titiltei")
+        except Exception:  # noqa: BLE001 - a fixture failure is a test failure, not a crash
+            pass
     os.environ["VODRIP_ARCHIVE_DB"] = str(_DB_COPY)
     os.environ["VODRIP_APP_DATA"] = str(_TMP)
     yield
@@ -260,6 +446,112 @@ def test_search_hits_carry_channel_language() -> None:
     assert all(h.get("channel_language") in (None, "pt", "en", "es") for h in hits)
 
 
+def test_tally_501_videos_straddling_chunks_is_exact() -> None:
+    """The chunked tally is exact BECAUSE the chunks partition unique video ids.
+
+    The old code ran a second "exact" pass when `len(vids) > 500`; it bound one
+    variable per channel video and would raise `too many SQL variables` past
+    SQLite's limit. This fixture is the branch that never executed before: 501
+    videos, two languages, one chunk boundary at 500 (251 pt + 250 en, so both
+    languages have rows on BOTH sides of it).
+    """
+    from services.channel_language import _tally_cached, reset_tally_cache
+
+    reset_tally_cache()
+    plat, chan = "youtube", "chunkboundary"
+    for i in range(501):
+        lang = "pt" if i < 251 else "en"
+        vid = f"chunk-{i}"
+        _db.upsert_channel_video({
+            "platform": plat, "video_id": vid, "channel": chan,
+            "title": f"chunk {i}", "kind": "vod",
+            "started_at": "2026-01-01T00:00:00+00:00",
+        })
+        _db.insert_transcript(
+            plat, vid,
+            [{"seg_idx": 0, "start_sec": 0.0, "end_sec": 1.0, "text": f"c{i}"}],
+            lang=lang,
+        )
+    rows = _tally_cached(plat, chan)
+    got = {r["language"]: (r["segments"], r["videos"]) for r in rows}
+    assert got == {"pt": (251, 251), "en": (250, 250)}, got
+    reset_tally_cache()
+
+
+def test_tally_cache_survives_a_platform_clue_and_dies_on_a_delete() -> None:
+    """The cache dependency set, pinned: a clue write must NOT drop it (that
+    invalidate fired on every channel fetch and made the cache useless), and a
+    video delete MUST drop it (its segment rows leave the distribution)."""
+    from services.channel_language import _tally_cached, reset_tally_cache
+
+    reset_tally_cache()
+    plat, chan = "twitch", "titiltei"
+    first = _tally_cached(plat, chan)
+    assert first, "the real-data copy must carry titiltei transcripts"
+    persist_platform_clue(plat, chan, "Portuguese")
+    assert _tally_cached(plat, chan) == first, (
+        "a platform clue changes videos.channel_language, which the tally never "
+        "reads — dropping the cache here is what made every channel page cold"
+    )
+    # The cached distribution is handed out as a COPY: the aggregator sorts and
+    # annotates what it gets, and an in-place edit must not survive into the
+    # next reader for the rest of the TTL.
+    handed = _tally_cached(plat, chan)
+    handed.append({"language": "xx", "segments": 10**9, "videos": 10**9})
+    assert _tally_cached(plat, chan) == first, (
+        "a caller mutated the cached tally; the next reader must not see it"
+    )
+    victim = _db.query(
+        "SELECT video_id FROM videos WHERE platform = ? AND lower(channel) = lower(?)"
+        " AND EXISTS (SELECT 1 FROM transcripts t WHERE t.platform = videos.platform"
+        " AND t.video_id = videos.video_id) LIMIT 1",
+        (plat, chan),
+    )
+    assert victim, "need one transcribed video to delete"
+    _db.delete_video(plat, victim[0]["video_id"])
+    assert _tally_cached(plat, chan) != first, (
+        "a deleted video's segments must not stay in the cached distribution"
+    )
+    reset_tally_cache()
+
+
+def test_transcript_write_drops_the_cached_tally() -> None:
+    """`insert_transcript` / `delete_transcripts` write on a raw connection.
+
+    They never pass through `execute()`, so the tally memo has to be dropped by
+    the writer itself: without it a channel page keeps serving the pre-write
+    distribution for TALLY_TTL_SEC (300 s) after a transcription lands."""
+    from services.channel_language import _tally_cached, reset_tally_cache
+
+    reset_tally_cache()
+    plat, chan = "twitch", "titiltei"
+    before = _tally_cached(plat, chan)
+    assert before, "the real-data copy must carry titiltei transcripts"
+    vid = _db.query(
+        "SELECT video_id FROM videos WHERE platform = ? AND lower(channel) = lower(?)"
+        " AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.platform = videos.platform"
+        " AND t.video_id = videos.video_id) LIMIT 1",
+        (plat, chan),
+    )
+    assert vid, "need one untranscribed video of the channel"
+    video_id = vid[0]["video_id"]
+    added = _db.insert_transcript(
+        plat,
+        video_id,
+        [{"seg_idx": 0, "start_sec": 0.0, "end_sec": 4.0, "text": "hello there"}],
+        lang="en",
+    )
+    assert added == 1, added
+    after = _tally_cached(plat, chan)
+    assert after != before, (
+        "a transcript landed but the cached tally still describes the rows "
+        "before the write"
+    )
+    assert any(r["language"] == "en" for r in after), after
+    _db.delete_transcripts(plat, video_id)
+    reset_tally_cache()
+
+
 def main() -> None:
     os.environ["VODRIP_ARCHIVE_DB"] = str(_DB_COPY)
     os.environ["VODRIP_APP_DATA"] = str(_TMP)
@@ -276,6 +568,9 @@ def main() -> None:
         test_on_transcribe_done_throttled,
         test_ws4_defensive_column,
         test_search_hits_carry_channel_language,
+        test_tally_501_videos_straddling_chunks_is_exact,
+        test_tally_cache_survives_a_platform_clue_and_dies_on_a_delete,
+        test_transcript_write_drops_the_cached_tally,
     ):
         fn()
         print(f"PASS {fn.__name__}")

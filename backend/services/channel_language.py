@@ -66,34 +66,65 @@ _last_run: dict[tuple[str, str], float] = {}
 # table dozens of times for the same answer, which never changes between two
 # pages a second apart.
 #
-# The cache below serves the SAME value for TALLY_TTL_SEC and is cleared by
-# `on_transcribe_done` (new evidence) and `persist_platform_clue` (a fresh
-# platform clue), so nothing waits on a stale tally that matters.
+# The cache below serves the SAME value for TALLY_TTL_SEC. It holds ONLY the
+# transcript aggregate ({language, segments, videos} over `transcripts.lang`),
+# so the writes that matter are the ones that add, delete or re-stamp transcript
+# rows: `on_transcribe_done` (after the re-stamp), `delete_video`, and a caption
+# ingest. It is NOT invalidated by a platform clue: `persist_platform_clue`
+# writes `videos.channel_language`, a column this aggregate never reads — the
+# review of that commit measured the consequence (an invalidate on every
+# channel-list fetch that returned a clue, i.e. the cache almost never hit, and
+# the 2.5 s cold tally on the browse path that caused).
 TALLY_TTL_SEC = 300.0
 _TALLY_MAX_ENTRIES = 512
 _tally_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 
+# The tally query compares with SQLite's `lower()`, which folds ASCII only.
+# Keying on Python's `str.lower()` would split ("Émile" vs "émile") or merge
+# ("Émile" vs "émile" under Unicode) differently from the SQL, so the key uses
+# the SAME fold the query does.
+_ASCII_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _tally_key(platform: str, channel: str) -> tuple[str, str]:
+    return (platform, (channel or "").translate(_ASCII_FOLD))
+
 
 def _tally_cached(platform: str, channel: str) -> list[dict]:
-    key = (platform, channel.lower())
+    key = _tally_key(platform, channel)
     now = time.monotonic()
     with _lock:
         hit = _tally_cache.get(key)
         if hit is not None and now - hit[0] < TALLY_TTL_SEC:
-            return hit[1]
+            # A COPY, not the cached list: callers sort/prune the distribution
+            # they get back (the aggregator adds shares and the API shapes it
+            # for JSON), and one in-place edit would poison every later read
+            # for the rest of the TTL. The row set is one entry per language.
+            return [dict(r) for r in hit[1]]
     rows = archive_db.channel_language_tally(platform, channel)
     with _lock:
         if len(_tally_cache) >= _TALLY_MAX_ENTRIES:
             # oldest-inserted out; the tally is a hint, not a ledger.
             _tally_cache.pop(next(iter(_tally_cache)), None)
-        _tally_cache[key] = (time.monotonic(), rows)
+        _tally_cache[key] = (time.monotonic(), [dict(r) for r in rows])
     return rows
 
 
 def invalidate_tally(platform: str, channel: str) -> None:
-    """Drop one channel's cached tally (new transcript or platform clue)."""
+    """Drop one channel's cached tally (new, deleted or re-stamped transcripts)."""
     with _lock:
-        _tally_cache.pop((platform, channel.lower()), None)
+        _tally_cache.pop(_tally_key(platform, channel), None)
+
+
+def reset_tally_cache() -> None:
+    """Retire every cached tally — a different archive file is a different answer.
+
+    `archive_db` retires its path-keyed memos when the DB path rebinds (test
+    suites rebind VODRIP_ARCHIVE_DB and point at a swapped archive copy); a tally
+    computed from one file must not be served for another.
+    """
+    with _lock:
+        _tally_cache.clear()
 
 
 def normalize_language(code: Any) -> Optional[str]:
@@ -246,8 +277,13 @@ def persist_platform_clue(platform: str, channel: str, clue: Any) -> Optional[st
     lang = normalize_language(clue)
     if lang:
         archive_db.set_channel_language(platform, channel, lang)
-        # A fresh platform clue changes what the tally's confidence means.
-        invalidate_tally(platform, channel)
+        # NO invalidate_tally HERE. The cached value is the transcript aggregate
+        # (transcripts.lang); this write touches videos.channel_language, which
+        # the aggregate never reads, and the stored decision is re-read live on
+        # every aggregation (`_stored_evidence`). Invalidating here fired on
+        # every channel-list fetch that returned a clue — measured 2026-11-09 by
+        # review of the cache commit: the 5-min cache almost never hit on the
+        # browse path and each miss cost the 2.5 s cold tally.
     return lang
 
 
@@ -304,6 +340,11 @@ def on_transcribe_done(
         det = normalize_language(detected_lang)
         if det and det != lang:
             touched = archive_db.set_transcript_lang(platform, video_id, lang)
+            # `persist_aggregated` above re-cached the tally it had just read;
+            # the re-stamp then rewrote the transcript rows that tally was made
+            # of, so the cached copy describes the rows as they were BEFORE the
+            # re-stamp and would serve that distribution for TALLY_TTL_SEC.
+            invalidate_tally(platform, channel)
             logger.info(
                 "channel language %s/%s is %s but whisper detected %s — "
                 "re-stamped %d transcript rows",
