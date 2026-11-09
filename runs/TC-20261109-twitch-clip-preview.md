@@ -192,3 +192,36 @@ case that then also paid `master-retries`.
 Second consequence, and it kills a planned lever: **the warm head is 160p**, and
 the first frame still lands at 558-1 216 ms. Resolution of the first variant is
 therefore not the cost; the demux/decoder warm-up is, whatever the pixels.
+
+### §228.3 The 2 087 ms arm: NOT REPRODUCED (and what it was not)
+
+The arm that blew the hard budget (`kick 5b83a497`, `session 2087ms@266ms`,
+`master x2(last=6445ms)`, `ATTRIB: master-retries(3632ms)`) was probed directly.
+
+* Same URL, session created from the API: `session_created 78 ms`,
+  `session_resolved 438 ms`, `master.m3u8` 200, and the whole media playlist
+  walked `seg0`…`seg5` = **200 for all six**.
+* Three back-to-back creates on a sibling URL: **1154 / 297 / 299 ms**, each
+  with `session_created 78 ms` on the server (§228.2).
+* `vod_head_status` is not the culprit: `ready` is only true when
+  `_vod_head_meta` finds the body file, the meta file, a size above
+  `_VOD_HEAD_MIN_BYTES` **and** an mtime inside `_VOD_HEAD_TTL_SEC`. A status
+  that says ready cannot be pointing at an evicted file.
+
+So the arm is an outlier under machine contention (that run overlapped two
+`ffmpeg.exe` heavy jobs and a scheduled-task scanner at 494 MB/s, §227.4), not a
+cold resolve and not a stale index. `PREVIEW_EXECUTOR` has 12 workers and the
+gate opens 8 rows at once, so starvation was not the mechanism either. Recorded
+as NOT-REPRODUCED rather than "fixed": nothing was changed for it, and a
+re-measure on a calm box is what would tell whether it recurs.
+
+## §228.4 What is still open, precisely
+
+* **#41 (400 ms ceiling)** — the frame's cost is `meta` (demux of the first
+  segment) + decoder warm-up: 250-900 ms measured after the bytes arrive in
+  100-300 ms. The warm head is **160p**, so resolution is not the lever. A
+  candidate that has NOT been measured yet: serve the warm first seconds as a
+  progressive MP4 (`stream.mp4`, the path clips already use) instead of TS
+  segments, so the element's native demuxer replaces hls.js's TS parse. That
+  needs its own `--reps 5` A/B before any claim.
+* **#39** — needs the owner's tab on 9222 (or his authorization to navigate one).
