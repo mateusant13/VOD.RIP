@@ -3,7 +3,7 @@
  "harness": "pi",
  "authoritative_record": "runs/TC-20261027-preview-3s.md",
  "section": 90,
- "commit": "de1de248",
+ "commit": "3d10df06",
  "verdict": "§79 the matrix and the warm gate, measured: every API arm is known and the 3 s budget holds on the steady-state paths (Kick live 515 ms, YouTube live 943 ms, Kick VOD 1277 ms, Twitch/YouTube warm VOD 7-131 ms), the clip arm went 4467->1212 ms; the warm top-8 gate is RED against the 400 ms bar with the phase named (session-create 115-236 ms for Kick/Twitch, which have no snapshot shell like YouTube's 7-8 ms one) and the 9 s latch holds with 0 stalls. YouTube VOD cold is 24 318 ms (synchronous DASH window mux with vod_duration=0.0, so no byte range) - recorded, not fixed. | §9-§12: a warm Twitch/Kick create no longer fetches the VOD page (181-236 ms -> 21 ms, and duration_sec became real: 18 343.266 s); search closed 4 defects incl. a full 5.8M-row scan (3 576 ms -> 1 ms) and a span pass that fabricated cross-platform hits; 72 spent transcribe rows are revivable; the warm plan is fed by a refreshed platform list (planned 273 -> 306).",
  "claimed_at": "2026-11-09T01:45Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -128,7 +128,11 @@
   "clip_card_after_§90": "tmp/probe_clip_card.mjs FIRST_FRAME none -> 2 426 / 2 293 ms (rs=4, src=blob:); matrix --url=<kick clip> exit 0 with url:card 2 325 ms PASS; pre-fix RED both halves (5 backend failed, 1 vitest failed) -> 5 passed / 46 passed",
   "preview_servability_agreement": "backend/tests/test_preview_master_servability.py 6 passed, incl. the new ready=>master-200 test (the predicate and the request the client makes, in one test)",
   "dismiss_overlays_fix": "tmp/probe_overlay.mjs: overlays before 1, dismissed true, after 0 (the first-run dialog blocked every arm for 30 s and the gate read it as RED)",
-  "stutter_dm_4f73964d": "watcher perf: tick stalls 1 019-3 596 ms on ffmpeg.exe 51356/52944/60712; api 48600 after: 48.1% of one core = 2.4% of machine, 0 children, 43 chrome.exe on the box with 0 carrying our profile; producer file:line app.py:216 (no detach) + archive_transcribe.py:4491/4740 (ffmpeg), ceiling archive_transcribe.py:173 (40% of logical = 8 of 20)"
+  "stutter_dm_4f73964d": "watcher perf: tick stalls 1 019-3 596 ms on ffmpeg.exe 51356/52944/60712; api 48600 after: 48.1% of one core = 2.4% of machine, 0 children, 43 chrome.exe on the box with 0 carrying our profile; producer file:line app.py:216 (no detach) + archive_transcribe.py:4491/4740 (ffmpeg), ceiling archive_transcribe.py:173 (40% of logical = 8 of 20)",
+  "falsifier_final_20261109": "node scripts/verify-live-preview-3s.mjs -> exit 0, 6 attempted / 0 failed / 0 skipped: startup 2 056, live#1 1 520, live#1:hold 20 000 PLAYED THROUGH, live#2 1 411, live:hover 916, vod 913 ms; host cpu 96% of 20, governor mood=emergency; class passed-in-stalled-window",
+  "live_plugin_gate": "root cause of the live NO MEDIA: the profile had plugin_live_preview OFF while the strip painted ungated and the popup rendered an EnablePluginPrompt. Fixed (App.tsx:346/6360/6404/7284 + a negative-control test), plugin enabled, and the falsifier now checks GET api/plugins for live arms: disabled -> NO-VERDICT naming the plugin (measured both directions)",
+  "viewer_counts": "the strip read 'viewer_count' while the backend emits 'viewers' -> no count ever painted; client renamed at 6 read sites, measured 60/16/299 on the tiles in real Chromium",
+  "falsifier_built_20261109": "built bundle on :7897 -> exit 0, 6 attempted / 0 failed: startup 275, live#1 1080, live#1:hold 20000 PLAYED THROUGH, live#2 780, live:hover 1042, vod 1273 ms; host cpu 95% of 20, gate=GREEN, governor mood=emergency, class passed-in-stalled-window"
  },
  "open_non_claims": [
   "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
@@ -302,9 +306,10 @@
   "11": "transcriptions: 33% coverage, 460 spent rows, 72 revivable, 3 terminal classes fixed",
   "12": "preview slice: 4 order-dependent failures that pass alone; stash incident documented, files restored, stash kept",
   "89": "o muro do YouTube e' POR CLIENTE (IOS/ANDROID/VISIONOS respondem, a familia WEB recusa) e o que recusava o clique era o cooldown armado por uma passagem de fundo (344 ms sem UMA request) - consertado com origem do congelamento + orcamento de 8 s para o clique + live_status persistido no snapshot; a perna YouTube do aquecimento da frota passa a existir (8 por canal, tecto 96, nada enquanto congelado) com a lei 25",
-  "90": "o clip do Kick volta a pintar (2 325 ms), o 'playlist_ready=true + master 404' fecha nas duas metades, o warm gate volta a MEDIR (dois defeitos de instrumento: overlay de primeira execucao e painel esvaziado entre reps), e a DM de stutter respondida com o produtor por file:line"
+  "90": "o clip do Kick volta a pintar (2 325 ms), o 'playlist_ready=true + master 404' fecha nas duas metades, o warm gate volta a MEDIR (dois defeitos de instrumento: overlay de primeira execucao e painel esvaziado entre reps), e a DM de stutter respondida com o produtor por file:line",
+  "90.4": "as armas live eram o PLUGIN: a strip pintava sem gate e o popup recusava montar; o gate agora pergunta ao api/plugins antes de clicar (NO-VERDICT com o nome do plugin, medido nos dois sentidos) e o falsificador completo ficou 6/6 abaixo de 3000 ms a 96% de carga"
  },
- "updated_at": "2026-11-09T13:55:00Z",
+ "updated_at": "2026-11-09T14:55:00Z",
  "test_suite": "3218 base + 5 search + 6 revive + 14 warm-list + 3 growing-probe tests, all green in isolation; full suite 4 RED that pass alone (order/load dependent, §12)",
  "transcribe_audit": {
   "coverage": {
@@ -319,7 +324,7 @@
   "parked_legacy_live_placeholders": 284,
   "root_cause": "rows already queued before the enqueue door check were never swept; each claim downloaded up to 44 h of livestream HLS before ASR"
  },
- "last": "§90 clip do Kick no card 2.3 s (era readyState 0 por 40 s); warm gate mede de novo (693/702/822 ms medianos, todos ready=true); servability agreement test (6 passed)",
+ "last": "§90.5 contrato medido no bundle enviado (:7897): 6/6 armas abaixo de 3000 ms, startup 275 ms, pior arma 1273 ms (2.4x de folga) a 95% de carga; contadores de espectadores voltaram a pintar (60/16/299)",
  "last_note": "§79 warm gate RED (400 ms bar, named cause: session create); YouTube VOD cold 24.3 s; search fixes landed (span pass fabricated hits, LIKE->FTS5 3576->1 ms, span gate, title cache) and the transcribe revive",
  "done_summary": "twitch clip 4467->1212 ms | warm create page fetch removed (21/51-58 ms) | search span prefilter 3576->1 ms, FTS5 29.7->5.3 s | spent transcribe rows revivable (72 qualify) | warm plan refreshed from the platform list (273->306 rows) | YouTube mux given fmt+vod_duration so the range can engage | armed-gate rung served (youtube previews back: frame 1514 ms where it was 39x404/19 s) | LAW FAMILY 8 proven, gate green 21 laws | poster measured 148-273 ms on every row | cold youtube 646-712 ms",
  "blocked": "warm gate RED on its 400 ms bar: frames 600-1514 ms, remaining slice is the client half (master retried 9x over 995 ms until the session goes progressive)",

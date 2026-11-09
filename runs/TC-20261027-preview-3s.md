@@ -13583,3 +13583,22 @@ class: passed-in-stalled-window (the budget held; product latency at that load u
 
 So: every measured arm of the owner's contract is under 3 000 ms **on a box at 96 % with the governor in
 emergency**, from a fresh click, including the 20 s hold that proves the live edge does not drop.
+
+### 90.5 The contract, on the SHIPPED bundle (port 7897, `ui=built 2026-11-09 14:18`)
+
+```
+startup    275 ms   live#1 1 080 ms   live#1:hold 20 000 ms PLAYED THROUGH
+live#2     780 ms   live:hover 1 042 ms   vod 1 273 ms
+attempted 6 | failed 0 | skipped 0 | invalid 0 | no-verdict 0 | child exit code 0
+host cpu 95 % of 20 (19 busy) | disk-latency 6.9 ms | gate=GREEN
+governor mood=emergency peak_gap 11 394 ms | class passed-in-stalled-window
+```
+
+Worst arm is 1 273 ms against a 3 000 ms limit — 2.4x headroom — with the machine saturated and the
+governor in emergency. Both halves of the owner's sentence are measured: the default view paints a live
+strip **before** any tab is opened (`startup` 275 ms), and every kind of preview (live click, live hover,
+20 s hold, VOD row) reaches playing media well inside three seconds.
+
+Viewer counts, previously never painted at all, now read `60 / 16 / 299` on the tiles
+(`tmp/probe_viewers.mjs`, real Chromium) — the client had been reading `viewer_count` from a payload that
+calls it `viewers`.

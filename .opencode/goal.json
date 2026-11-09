@@ -25,7 +25,12 @@
   "2026-11-09 §89: the YouTube wall is PER CLIENT, not per IP (tmp/yt_client_probe.py: IOS/ANDROID/ANDROID_VR/VISIONOS playable with the app's own cookies, WEB/WEB_SAFARI/WEB_EMBEDDED/TVHTML5/MWEB refuse). The click was refused by a COOLDOWN armed by a background pass (344 ms all_fallbacks_exhausted, zero requests); yt_gate now remembers the arming origin and a user attempt gets one bounded 8 s resolve, and live_status survives the disk snapshot round-trip. Measured by me: bXmj5_duK_s / vabEP21RLdU / XCRwkYCcqjA create 21-32 ms with ftypmp42 bodies.",
   "2026-11-09 §89.4-89.5: the fleet now warms YouTube too — build_plan skipped it by design and no prog_head pass existed; measured coverage across 5 channels (newest 8 per platform) went Twitch 12/15, Kick 9/20, YouTube 8/27 (47%) -> Twitch 20/20, Kick 15/16, YouTube 26/37 (84%) after the leg landed.",
   "2026-11-09 Bend: 25 laws now (family 10 = the YouTube warm leg: youtube_leg_plan + a_frozen_platform_never_starts_a_youtube_warm, mirrored by 3 arms in backend/tests/test_warm_batch_law.py). bash tools/bend_verify.sh -> gate green, inventory pinned at 25, both tamper probes detected, exit 0; py -3 tools/bend_proof_ledger.py -> exit 0 (126.8 s).",
-  "2026-11-09 §89.6-89.7 matrix through the falsifier, two pins per launch: twitch live 1871/1051, Twitch VOD card 2548, Kick VOD card 484, YouTube video 1934, YouTube live 2661 — every measured pin under 3000 ms, exit 0. Kick clip in the URL card still paints nothing (§40, lane on it); a YouTube video YouTube itself refuses costs the monitor's 15 s."
+  "2026-11-09 §89.6-89.7 matrix through the falsifier, two pins per launch: twitch live 1871/1051, Twitch VOD card 2548, Kick VOD card 484, YouTube video 1934, YouTube live 2661 — every measured pin under 3000 ms, exit 0. Kick clip in the URL card still paints nothing (§40, lane on it); a YouTube video YouTube itself refuses costs the monitor's 15 s.",
+  "2026-11-09 §90.4: the falsifier is GREEN end to end on the current build — exit 0, 6 attempted / 0 failed: startup 2 056, live#1 1 520, live#1:hold 20 000 PLAYED THROUGH, live#2 1 411, live:hover 916, vod 913 ms — at host cpu 96% of 20 with the governor in emergency (class: passed-in-stalled-window).",
+  "2026-11-09 §90.3-90.4: the live arms' NO MEDIA was NOT a product regression in the click path — the strip painted ungated while the live-preview plugin was off, so the popup rendered an EnablePluginPrompt. Strip and warm chain gated on the plugin, plugin enabled, and the falsifier now asks GET /api/plugins before a live arm (disabled -> NO-VERDICT naming the plugin; measured in both directions).",
+  "2026-11-09 §90: two instrument defects closed with measurements — the first-run dialog blocked every warm arm for 30 s (gate printed RED; overlay probe 1 -> 0 after the fix) and closing the player emptied the channel panel between reps (22/24 arms unmeasured; after the fix every arm measured, medians kick 693 / twitch 702 / youtube 822 ms).",
+  "2026-11-09: viewer counts paint again on the strip (60 / 16 / 299 measured in real Chromium) — the client read `viewer_count` while the backend emits `viewers`.",
+  "2026-11-09 §90.5: the SHIPPED bundle (ui=built 2026-11-09 14:18, port 7897) is green end to end — exit 0, 6/6 arms: startup 275, live#1 1 080, live#1:hold 20 000 PLAYED THROUGH, live#2 780, live:hover 1 042, vod 1 273 ms — at host cpu 95 % of 20, gate=GREEN, governor mood=emergency. Worst arm 1 273 ms vs the 3 000 ms limit: 2.4x headroom."
  ],
  "done_when": [
   "node scripts/verify-live-preview-3s.mjs",
@@ -34,6 +39,6 @@
   "py -3 -m pytest backend/tests/test_preview_selection_law.py -q",
   "npx vitest run src/previewRetryLaw.test.ts"
  ],
- "updated": "2026-11-09T13:45:00Z",
+ "updated": "2026-11-09T14:55:00Z",
  "tokensUsed": 3091566
 }
