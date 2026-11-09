@@ -26,7 +26,12 @@
  *
  * Exit 0 only when every measured arm is under the limit; 1 otherwise.
  */
-import { spawnSync } from 'node:child_process';
+// `spawnSync` straight from node:child_process leaves `windowsHide` FALSE, so
+// this runner's child (a console image) painted its own window for the whole
+// matrix. `scripts/lib/hidden-exec.mjs` is the one place that sets the flag —
+// measured 2026-11-09 by the audit that found this call site while every other
+// spawn in `scripts/` already went through the helper.
+import { hiddenSpawnSync } from './lib/hidden-exec.mjs';
 import path from 'node:path';
 
 const FALSIFIER = path.join('scripts', 'verify-live-preview-3s.mjs');
@@ -73,7 +78,7 @@ for (const { kind, target } of targets) {
   const label = kind === 'live' ? `live:${target}` : `url:${target.slice(0, 48)}`;
   process.stderr.write(`\n=== ${label} ===\n`);
 
-  const run = spawnSync(process.execPath, [FALSIFIER], {
+  const run = hiddenSpawnSync(process.execPath, [FALSIFIER], {
     env,
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
