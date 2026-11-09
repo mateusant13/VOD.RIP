@@ -45,9 +45,26 @@ export async function dismissOverlays(page) {
   for (let i = 0; i < 6; i++) {
     const overlay = page.locator('div.fixed.inset-0').first();
     if ((await overlay.count()) === 0) return true;
-    const btn = overlay.locator('button').filter({ hasText: /fechar|ok|entendi|got it|continue|continuar|aceitar|permitir|close|×/i }).first();
+    /* THE FIRST-RUN MODAL IS NOT ON THE BUTTON LIST, AND IT BLOCKS EVERY ARM.
+     *
+     * MEASURED 2026-11-09 (warm-instant gate, exit 3 "instrument fault"): a fresh
+     * profile renders the onboarding dialog (`fixed inset-0 ... bg-black/70`) whose
+     * buttons are "Só o essencial" / "Tudo" / "Salvar e continuar" - none of which
+     * matched this list, so the dialog stayed and `<div class="flex flex-col gap-2">
+     * ... intercepts pointer events` blocked the CANAIS click for the full 30 s.
+     * The gate could not measure a single arm, which reads exactly like a RED.
+     * Match the modal's own words, and fall back to ANY button inside it before
+     * giving up on Escape (a dialog with no labelled close still has a primary).
+     */
+    const btn = overlay.locator('button').filter({
+      hasText: /fechar|ok|entendi|got it|continue|continuar|aceitar|permitir|close|salvar|save|começar|comecar|iniciar|start|tudo|essencial|×/i,
+    }).first();
     if ((await btn.count()) > 0) { await btn.click({ timeout: 3000 }).catch(() => {}); }
-    else { await page.keyboard.press('Escape').catch(() => {}); }
+    else {
+      const anyBtn = overlay.locator('button').first();
+      if ((await anyBtn.count()) > 0) { await anyBtn.click({ timeout: 3000 }).catch(() => {}); }
+      else { await page.keyboard.press('Escape').catch(() => {}); }
+    }
     await page.waitForTimeout(300);
   }
   return (await page.locator('div.fixed.inset-0').count()) === 0;

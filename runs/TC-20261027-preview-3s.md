@@ -13338,3 +13338,23 @@ tmp/yt_client_probe.py xcU-KZFptYQ
 So the video is not ours to fix — but the APP spends 15 s of spinner to learn what the ladder
 knew in 141 ms, and then 404s. Recorded as the next work item (fail fast with the platform's own
 reason instead of letting the media monitor time out); not fixed in this section.
+
+### 89.8 The warm-instant gate could not measure: the first-run dialog blocked every arm
+
+`node scripts/verify-warm-instant.mjs --channel ch_mrafykd6 --reps 3` exited **3 (instrument fault)** with
+
+```
+<button ...>CANAIS</button>
+  retrying click action ... <div class="flex flex-col gap-2"> ... from
+  <div class="fixed inset-0 flex items-center justify-center bg-black/70">
+  subtree intercepts pointer events     (30 x, then the gate gave up)
+```
+
+`dismissOverlays` (`scripts/lib/launchAppBrowser.mjs:44`) matched `fechar|ok|entendi|...|continuar` — the
+onboarding dialog's own buttons are **"Só o essencial" / "Tudo" / "Salvar e continuar"**, so nothing matched,
+nothing was clicked, and a fresh profile's modal stood in front of every arm for the full 30 s. An instrument
+fault that reads exactly like a RED.
+
+Fixed in the same file: the list now carries `salvar|save|começar|iniciar|start|tudo|essencial` and, before
+falling back to Escape, it clicks ANY button inside the overlay (a dialog without a labelled close still has a
+primary). Verified: `tmp/probe_overlay.mjs` -> `overlays before 1 dismissed true after 0`, exit 0.
