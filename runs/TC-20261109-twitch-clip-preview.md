@@ -93,3 +93,38 @@ The standing latency gate re-ran once and refused its own numbers:
 instrument working as designed — a latency claim taken inside a critic window
 is not a claim. The clip probe above is load-immune (it asserts content, not
 time), which is why it could run inside the same window.
+
+## §227.5 The 12-cell matrix: one command, real pins
+
+The matrix is the owner's own list (kick/twitch/youtube × live/vod/video/clip),
+and it needs pins that exist in this box's archive, not invented ones. These
+were read out of `/api/archive/videos` on 2026-11-09 (`content_kind` in
+`live|vod|video|short`, where `short` is the clip cell for YouTube; Kick and
+Twitch clips use the clip/parent URLs below):
+
+| platform | cell  | pin |
+|----------|-------|-----|
+| kick     | live  | live strip tile (gate's own `live#`/`live:hover` arms) |
+| kick     | vod   | `https://kick.com/sorrisolol/videos/87f48a31-6d93-4235-9748-d14ffbe43aa5` |
+| kick     | clip  | `https://kick.com/<slug>/clips/clip_<id>` |
+| twitch   | live  | live strip tile (`kingsman265_twitch` is live most nights) |
+| twitch   | vod   | `https://www.twitch.tv/videos/2923631744` |
+| twitch   | clip  | `https://clips.twitch.tv/ColorfulBlindingEmuPicoMause-2ZWixeGOPIGpLrTL` |
+| youtube  | live  | `https://www.youtube.com/watch?v=sVfLiVU8YD0` (when live) |
+| youtube  | video | `https://www.youtube.com/watch?v=LSfGpKm0Fr4` |
+| youtube  | short | `https://www.youtube.com/shorts/OIdyl7UN7fc` |
+
+Run one platform per launch, comma-separated pins, medians over reps:
+
+```
+VODRIP_URL_PIN="<vod>,<clip-or-short>" \
+VODRIP_PIN_LIVE="<channel>" \
+node scripts/verify-live-preview-3s.mjs          # per platform
+node scripts/verify-warm-instant.mjs --reps 5 --phase
+```
+
+`VODRIP_URL_PIN=a,b` measures both pins in ONE launch (`url:card:1`,
+`url:card:2`). The budget is judged on the MEDIAN (`--reps`), never on a single
+sample: the same build measured 774 ms and 1 133 ms on the same arm (§226).
+A run that prints `measurement class: CLASS-INVALID` is not evidence — the
+governor reported a critic window during it (§227.4).
