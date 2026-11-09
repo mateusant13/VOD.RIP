@@ -40,3 +40,40 @@ from __future__ import annotations
 AUDIO_ONLY_FORMAT_SPEC = "bestaudio/best[vcodec=none][acodec!=none]"
 
 __all__ = ["AUDIO_ONLY_FORMAT_SPEC"]
+
+
+#: Audio codecs an audio-only download may ask for, and the extension each one
+#: writes. `copy` is the ONLY lossless choice and it is a STREAM COPY, not a
+#: re-encode: yt-dlp's FFmpegExtractAudioPP does `-c:a copy` when the source is
+#: AAC and the target is m4a (`if filecodec == 'aac' and target_format in
+#: ('m4a', 'best')`, read from the installed yt-dlp 2026.07.04). Twitch and
+#: YouTube both serve AAC, so `copy` adds no generation at all.
+#:
+#: WHY THIS EXISTS (owner's lane, DM dm-f0946df38bc56d2e511f, 2026-11-09): the
+#: only path was mp3 192k, i.e. decode the AAC and re-encode it lossily — a
+#: second generation that a source-separation research corpus cannot undo.
+AUDIO_CODEC_EXT = {"mp3": "mp3", "flac": "flac", "copy": "m4a"}
+AUDIO_CODECS = tuple(AUDIO_CODEC_EXT)
+
+
+def audio_output_ext(audio_only: bool, audio_codec: "str | None") -> str:
+    """Extension an audio-only download writes; 'mp4' for a video download."""
+    if not audio_only:
+        return "mp4"
+    codec = (audio_codec or "mp3").strip().lower()
+    return AUDIO_CODEC_EXT.get(codec, "mp3")
+
+
+def audio_postprocessor(audio_codec: "str | None") -> dict:
+    """yt-dlp FFmpegExtractAudio options for the requested codec.
+
+    `copy` maps to m4a, where FFmpegExtractAudioPP takes its stream-copy branch
+    for an AAC source; `flac` is lossless at the container level (it decodes the
+    AAC once and stores the samples exactly, so it adds nothing beyond the AAC
+    the platform served). Plain `mp3` keeps the historical behaviour."""
+    codec = (audio_codec or "mp3").strip().lower()
+    if codec == "copy":
+        return {"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}
+    if codec == "flac":
+        return {"key": "FFmpegExtractAudio", "preferredcodec": "flac"}
+    return {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}

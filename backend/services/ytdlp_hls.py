@@ -58,7 +58,7 @@ from services import rl_counter
 from services import ytdlp_env  # noqa: F401 ÔÇö YTDLP_NO_PLUGINS before yt-dlp import
 from services import ytdlp_guard
 from services.http_body import body_text
-from services.audio_format import AUDIO_ONLY_FORMAT_SPEC
+from services.audio_format import AUDIO_ONLY_FORMAT_SPEC, audio_postprocessor
 from services import hidden_spawn
 from services.ytdlp_ffmpeg import (
     MIN_VALID_OUTPUT_BYTES,
@@ -3087,24 +3087,33 @@ def download_hls_media_clip(
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def _audio_encode_args(audio_codec: Optional[str]) -> list[str]:
+    """ffmpeg args that turn a muxed clip into the requested audio-only file.
+
+    "copy" is the reason this exists: the clip we muxed already carries the
+    platform's AAC, so a stream copy writes it with NO second generation.
+    Every other codec re-encodes, which is what the old code did
+    unconditionally (libmp3lame 192k) and what a source-separation corpus
+    cannot undo.
+    """
+    codec = (audio_codec or "mp3").strip().lower()
+    if codec == "copy":
+        return ["-vn", "-c:a", "copy"]
+    if codec == "flac":
+        return ["-vn", "-c:a", "flac"]
+    return ["-vn", "-acodec", "libmp3lame", "-b:a", "192k"]
+
+
 def _extract_hls_audio(
-    video_path: str, output_path: str, ffmpeg_exe: Optional[str] = None
+    video_path: str,
+    output_path: str,
+    ffmpeg_exe: Optional[str] = None,
+    audio_codec: Optional[str] = None,
 ) -> None:
-    """Strip video track from an HLS clip mux to mp3."""
+    """Strip the video track from an HLS clip mux into the requested codec."""
     resolved = ffmpeg_exe or _resolve_ffmpeg_exe()
     _run_ffmpeg(
-        [
-            resolved,
-            "-y",
-            "-i",
-            video_path,
-            "-vn",
-            "-acodec",
-            "libmp3lame",
-            "-b:a",
-            "192k",
-            output_path,
-        ],
+        [resolved, "-y", "-i", video_path, *_audio_encode_args(audio_codec), output_path],
         cancel_event=None,
         pause_event=None,
         register_abort=None,
@@ -3135,6 +3144,7 @@ def _download_progressive_clip(
     audio_only: bool = False,
     force_copy: bool = False,
     ceiling: Optional[RateCeiling] = None,
+    audio_codec: Optional[str] = None,
 ) -> None:
     """Trim a direct MP4 URL (YouTube adaptiveFormats) via ffmpeg."""
     del prefer_height
@@ -3163,7 +3173,7 @@ def _download_progressive_clip(
         cmd += _ffmpeg_input_headers(headers or {})
     cmd += ["-ss", str(ss), "-i", media_input, "-t", str(duration)]
     if audio_only:
-        cmd += ["-vn", "-acodec", "libmp3lame", "-b:a", "192k", output_path]
+        cmd += [*_audio_encode_args(audio_codec), output_path]
     elif force_copy:
         # Muxed progressive MP4 (e.g. YouTube itag 18) is already H.264/AAC;
         # stream-copy avoids a 3× re-encode size penalty.
@@ -4611,6 +4621,7 @@ def _ytdlp_audio_section_download(
     cancel_event: Optional[threading.Event] = None,
     pause_event: Optional[threading.Event] = None,
     register_abort: Optional[Callable[[Callable[[], None]], None]] = None,
+    audio_codec: Optional[str] = None,
 ) -> None:
     """yt-dlp section + extract when DASH audio URL unavailable."""
     from yt_dlp.utils import download_range_func
@@ -4632,13 +4643,7 @@ def _ytdlp_audio_section_download(
                 # yt-dlp's per-connection socket timeout alone can't catch a
                 # trickle; throttledratelimit gives up after 5s below 100K.
                 "throttledratelimit": "100K",
-                "postprocessors": [
-                    {
-                        "key": "FFmpegExtractAudio",
-                        "preferredcodec": "mp3",
-                        "preferredquality": "192",
-                    }
-                ],
+                "postprocessors": [audio_postprocessor(audio_codec)],
             }
         )
         if progress_hook:
@@ -4678,6 +4683,7 @@ def _download_hls_clip(
     video_encoder: Optional[str] = None,
     mp4_faststart: bool = False,
     audio_only: bool = False,
+    audio_codec: Optional[str] = None,
     platform: str = "",
     origin: str = "auto",
     max_rate_bps: Optional[float] = None,
@@ -4820,6 +4826,7 @@ def _download_hls_clip(
                 cancel_event=cancel_event,
                 pause_event=pause_event,
                 register_abort=register_abort,
+                audio_codec=audio_codec,
             )
             return
 
@@ -4846,6 +4853,7 @@ def _download_hls_clip(
             audio_only=audio_only,
             force_copy=True,
             ceiling=ceiling,
+            audio_codec=audio_codec,
         )
         return
 
@@ -4879,7 +4887,7 @@ def _download_hls_clip(
             max_rate_bps=max_rate_bps,
         )
         if audio_only and temp_video:
-            _extract_hls_audio(temp_video, output_path, ffmpeg_exe)
+            _extract_hls_audio(temp_video, output_path, ffmpeg_exe, audio_codec)
     finally:
         if temp_video and os.path.isfile(temp_video):
             os.unlink(temp_video)

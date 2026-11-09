@@ -856,6 +856,7 @@ def _build_ydl_opts(
     pp_state: Optional[dict] = None,
     expected_duration: Optional[float] = None,
     audio_only: bool = False,
+    audio_codec: Optional[str] = None,
 ) -> dict:
     from services.ytdlp_ffmpeg import _ytdlp_engine_opts
 
@@ -901,11 +902,11 @@ def _build_ydl_opts(
     # extraction picks the best m3u8 variant (same as test_downloads.py).
     if audio_only:
         opts["format"] = AUDIO_ONLY_FORMAT_SPEC
-        opts["postprocessors"] = [{
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": "mp3",
-            "preferredquality": "192",
-        }]
+        # See services/audio_format.py: "copy" is a stream copy (no generation),
+        # "flac" stores the decoded AAC samples exactly, mp3 stays the default.
+        from services.audio_format import audio_postprocessor
+
+        opts["postprocessors"] = [audio_postprocessor(audio_codec)]
     elif quality and quality.lower() != "source":
         m = re.search(r"(\d+)p?", quality)
         if m:
@@ -1241,6 +1242,7 @@ def download_video_sync(
     video_encoder: Optional[str] = None,
     register_pp_state: Optional[Callable[[dict], None]] = None,
     audio_only: bool = False,
+    audio_codec: Optional[str] = None,
     max_rate_bps: Optional[float] = None,
 ) -> str:
     """Download a video or clip. Called from the download manager's worker thread.
@@ -1382,6 +1384,7 @@ def download_video_sync(
         pp_state=pp_state,
         expected_duration=expected_duration,
         audio_only=audio_only,
+        audio_codec=audio_codec,
     )
     from services.youtube_session import (
         youtube_session_from_settings,
@@ -1481,6 +1484,7 @@ def download_video_sync(
             register_temp_dir=register_temp_dir,
             mp4_faststart=mp4_faststart,
             audio_only=audio_only,
+            audio_codec=audio_codec,
             # Instrumentation: name the counter bucket the segment fetches
             # land in. detect_platform already ran for this call, and
             # rl_counter normalizes the label ('YouTube' -> 'youtube').

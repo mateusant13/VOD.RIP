@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 from typing import Any, Dict, Optional, List
 from pathlib import Path
 
@@ -29,6 +29,9 @@ class DownloadRequest(BaseModel):
     crop_start: Optional[float] = None
     crop_end: Optional[float] = None
     audio_only: bool = False
+    # Audio-only encoding: "mp3" (default, 192k re-encode) | "copy" (AAC stream
+    # copy into .m4a, ZERO loss — the option a research corpus wants) | "flac".
+    audio_codec: Optional[str] = None
     # client already fetched info — skip slow re-extract before queue insert
     title: Optional[str] = None
     channel: Optional[str] = None
@@ -43,6 +46,24 @@ class DownloadRequest(BaseModel):
     include_chat: bool = False
     chat_start_sec: Optional[float] = None
     chat_end_sec: Optional[float] = None
+
+    @field_validator("audio_codec")
+    @classmethod
+    def _known_audio_codec(cls, value: Optional[str]) -> Optional[str]:
+        """Refuse an unknown codec instead of silently writing mp3.
+
+        The alternative — a fallback — hands back a LOSSY file to a caller that
+        asked for a lossless one, and the corpus cannot tell the two apart
+        afterwards.
+        """
+        if value is None:
+            return None
+        codec = value.strip().lower()
+        from services.audio_format import AUDIO_CODECS
+
+        if codec not in AUDIO_CODECS:
+            raise ValueError(f"audio_codec must be one of {', '.join(AUDIO_CODECS)}")
+        return codec
 
 
 class DownloadState(BaseModel):

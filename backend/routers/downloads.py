@@ -217,6 +217,7 @@ async def download_video(req: DownloadRequest):
         download_func=download_func,
         download_type="audio" if req.audio_only else "video",
         audio_only=req.audio_only,
+        audio_codec=req.audio_codec,
         settings_mgr=settings_mgr,
         title=meta.get("title"),
         channel=meta.get("channel"),

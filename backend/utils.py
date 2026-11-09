@@ -247,7 +247,11 @@ def build_output_path(req, opts, meta: dict) -> str:
         if tag:
             stem = f"{stem} [{tag}]"
     stem = sanitize_filename_component(stem, fallback="video")
-    ext = "mp3" if getattr(req, "audio_only", False) else "mp4"
+    from services.audio_format import audio_output_ext
+
+    ext = audio_output_ext(
+        bool(getattr(req, "audio_only", False)), getattr(req, "audio_codec", None)
+    )
     default_path = str(base / f"{stem}.{ext}")
     return resolve_output_file_override(req, opts, default_path)
 
