@@ -1,0 +1,37 @@
+modelRoles:
+  default: commandcode-3/deepseek/deepseek-v4.1-flash
+  task: commandcode-3/deepseek/deepseek-v4.1-flash:low
+  designer: commandcode-3/deepseek/deepseek-v4.1-flash:low
+  librarian: commandcode-3/deepseek/deepseek-v4.1-flash:low
+  reviewer: commandcode-3/deepseek/deepseek-v4.1-flash:low
+  scout: commandcode-3/deepseek/deepseek-v4.1-flash:low
+  security-reviewer: commandcode-3/deepseek/deepseek-v4.1-flash:low
+  sonic: commandcode-3/deepseek/deepseek-v4.1-flash:low
+task:
+  # Owner order 2026-11-08: the provider moved to commandcode; a call may pin
+  # its model explicitly instead of inheriting an override from a dead pool.
+  perCallModel: "on"
+  perCallModelAllow:
+    - commandcode-3/deepseek/deepseek-v4.1-flash
+    - commandcode-3/deepseek/deepseek-v4.1-flash:low
+  agentModelOverrides:
+    worker_default: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    worker_reasoning: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    scout: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    beam-explorer: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    deepseek-worker: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    director: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    Explore: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    general-purpose: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    lead: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    Plan: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    planner: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    retro: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    reviewer: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    subdirector: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    worker: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    designer: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    librarian: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    security-reviewer: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    sonic: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    task: commandcode-3/deepseek/deepseek-v4.1-flash:low

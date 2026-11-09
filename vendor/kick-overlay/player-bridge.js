@@ -268,12 +268,20 @@ if (HLS_MODE) {
   // The YouTube layer keeps its tuned 30s/3-segment live buffer.
   const hlsConfig = TWITCH_HLS
     ? {
-        // A 1-segment live sync left the clean player 0.04s from the edge in
-        // the 2026-10-23 10-channel run; hls.js then stalled on the first
-        // refresh. Keep one target segment of slack so the hidden player has
-        // something to play while the next segment is fetched.
         maxBufferLength: 30,
-        liveSyncDurationCount: 2,
+        // Live sync in SECONDS, not segment durations (owner report
+        // 2026-11-07: "the live comes back several seconds behind after the
+        // swap"). `liveSyncDurationCount: 2` targeted two SEGMENT durations,
+        // which on a 15s-segment clean master parks the player ~30s behind the
+        // edge; hls.js then plays at 1x and the gap never closes. A fixed
+        // 3s target is independent of the segment duration, and
+        // maxLiveSyncPlaybackRate lets hls.js close drift by playing 1.5x for a
+        // moment instead of the old visible seek. 9s is the hard ceiling: above
+        // it hls.js seeks, which is the same correction twitch-adblock.js
+        // applies on the page side.
+        liveSyncDuration: 3,
+        liveMaxLatencyDuration: 9,
+        maxLiveSyncPlaybackRate: 1.5,
         liveBackBufferLength: 30,
         startPosition: -1,
         // The clean autoplay/android master can be LL-HLS. hls.js's low-latency
@@ -304,6 +312,7 @@ if (HLS_MODE) {
   // it stalled on the first refresh. A deliberate user seek later is not
   // overridden because the flag is only reset by a new load.
   let liveJumped = false;
+  const LIVE_TARGET_SEC = 3; // = hlsConfig.liveSyncDuration for the Twitch surface
   const jumpToLiveEdge = () => {
     if (liveJumped) return;
     try {
@@ -312,12 +321,14 @@ if (HLS_MODE) {
       if (!isFinite(end) || end <= 0) return;
       const pos = V.currentTime || 0;
       const behind = end - pos;
-      // liveSyncDurationCount 2 with 15s segments puts a healthy clean player
-      // about 30s behind the edge. The old `behind > 20` test mistook that for
-      // a DVR start and jumped to end-2, leaving only 0.4-1.2s of forward
-      // buffer on jynxzi (2026-10-24), so the 4s readiness gate never opened.
-      // Only correct a real DVR position or a player sitting on the edge.
-      if (behind > 120 || behind < 1.5) V.currentTime = Math.max(0, end - 2);
+      // Correct a DVR start, a player sitting on the edge, or one that hls.js
+      // left further behind than the hard ceiling. The old `behind > 20` test
+      // mistook a normal 30s segment-duration placement for a DVR start and
+      // jumped to end-2, leaving only 0.4-1.2s of forward buffer on jynxzi
+      // (2026-10-24). The same test is now what twitch-adblock's catch-up uses.
+      if (behind > 120 || behind < 1.5 || behind > 9) {
+        V.currentTime = Math.max(0, end - LIVE_TARGET_SEC);
+      }
       liveJumped = true;
       V.play().catch(() => { /* autoplay policy */ });
     } catch { /* not ready */ }
@@ -330,10 +341,39 @@ if (HLS_MODE) {
     if (!isFinite(dur) || dur < 0 || dur >= 1e15) dur = 0;
     let pos = V.currentTime || 0;
     if (!isFinite(pos) || pos < 0 || pos >= 1e15) pos = 0;
+    // Distance to the live edge, in the order of honesty:
+    //   1. `h.latency` — what hls.js itself measures against the edge it knows
+    //      about. The element's own seekable range is NOT that: on Twitch it
+    //      ends at the stitched ad segments still listed ahead of the live
+    //      content (measured 2026-11-08: a clean player holding 3.6s of buffer
+    //      read as 8.6s behind, `overlay-catchup` fired on every tick and the
+    //      reveal gate held it back forever), and on the native element it is
+    //      the literal sentinel 1073741824 (`native-handoff {se: 1073741824}`
+    //      in the owner's ko.adlog).
+    //   2. buffered end - pos: the newest frame actually in hand.
+    //   3. the seekable end, only when it is a real position (< 1e6 s).
     let lat = 0;
+    let latSrc = 'none';
     try {
-      if (V.seekable && V.seekable.length) lat = V.seekable.end(V.seekable.length - 1) - pos;
-    } catch { /* not ready */ }
+      const hl = typeof h.latency === 'number' ? h.latency : NaN;
+      if (isFinite(hl) && hl >= 0 && hl < 1e6) { lat = hl; latSrc = 'hls'; }
+    } catch { /* older hls.js */ }
+    if (latSrc === 'none') {
+      try {
+        if (V.buffered && V.buffered.length) {
+          const b = V.buffered.end(V.buffered.length - 1) - pos;
+          if (isFinite(b) && b >= 0) { lat = b; latSrc = 'buffered'; }
+        }
+      } catch { /* not ready */ }
+    }
+    if (latSrc === 'none') {
+      try {
+        if (V.seekable && V.seekable.length) {
+          const e = V.seekable.end(V.seekable.length - 1);
+          if (isFinite(e) && e > 0 && e < 1e6) { lat = e - pos; latSrc = 'seekable'; }
+        }
+      } catch { /* not ready */ }
+    }
     if (!isFinite(lat) || lat < 0) lat = 0;
     const levels = h.levels || [];
     let q = null;
@@ -374,6 +414,7 @@ if (HLS_MODE) {
       buffered: isFinite(buffered) ? Math.max(0, buffered) : 0,
       pos,
       lat,
+      latSrc,
       dur,
       q,
       qcount: qualities.length,
@@ -409,6 +450,12 @@ if (HLS_MODE) {
         break;
       case 'play':
         V.play().catch(() => { /* ignore */ });
+        break;
+      case 'state':
+        // On-demand sample. A background tab's heartbeat can be throttled to
+        // one message a minute, so the page pulls a fresh one when it becomes
+        // visible instead of waiting for the next tick.
+        sendSt();
         break;
       case 'pause':
         V.pause();
@@ -484,6 +531,22 @@ if (HLS_MODE) {
       }
     }
   });
+  // The heartbeat is a TIMER, and a timer inside an iframe of a background tab
+  // is throttled by Chrome (measured in the owner's ko.adlog 2026-11-08:
+  // `playing-not-healthy` samples up to 32s apart while `pos` advanced at 1x).
+  // The ad path's health gate counted ticks, so a sparse heartbeat made a
+  // healthy clean player read as "never playing" and the 12s bound stopped the
+  // overlay — the black panel he pasted with the tab in the background.
+  // Publishing from the element's own events keeps the state fresh whenever
+  // the media pipeline moves; the 200ms coalescing keeps it one message.
+  let stQueued = 0;
+  const sendStSoon = () => {
+    if (stQueued) return;
+    stQueued = setTimeout(() => { stQueued = 0; sendSt(); }, 200);
+  };
+  for (const ev of ['playing', 'timeupdate', 'progress', 'waiting', 'canplay', 'seeked', 'pause', 'volumechange']) {
+    try { V.addEventListener(ev, sendStSoon); } catch { /* not ready */ }
+  }
   setInterval(sendSt, 1000);
   // Report the first real frame immediately. The 1/s `st` heartbeat can lag
   // up to a second; the content script uses this to swap surfaces exactly when

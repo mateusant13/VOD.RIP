@@ -197,8 +197,14 @@ function resolveYtPageKick() {
     // path's `m.kick || slug`): the kick channel named like the page.
     return { slug: 'host:yt:@' + handle, m: { kick: handle }, via: 'handle' };
   }
-  if (vid) return { slug: 'host:yt:' + vid.toLowerCase(), m: { kick: vid.toLowerCase() }, via: 'videoId' };
-  if (cid) return { slug: 'host:yt:' + cid, m: { kick: cid }, via: 'ytId-fallback' };
+  // A YouTube VIDEO id and a UC channel id are not kick handles, and the tier
+  // that derived one from the other invented a channel that cannot exist: every
+  // such page then probed https://kick.com/api/v{1,2}/channels/<guessed> from
+  // the youtube.com origin, which the browser blocks ("Unsafe attempt to load
+  // URL ... from frame with URL https://www.youtube.com/watch?...", measured in
+  // the owner console 2026-11-07, two blocked requests per video). No match,
+  // no overlay -- the doctrine three lines above already says never guess
+  // another streamer's stream onto a page.
   return null;
 }
 // Diagnostics stay inside the extension's service-worker console. Only the
@@ -237,7 +243,7 @@ const NOT_CHANNEL = new Set([
 
 // Build marker for the diag stream — lets us tell which code a tab runs
 // (content scripts of pre-reload tabs survive extension reloads).
-const KO_VER = '0.8.43';
+const KO_VER = '0.8.53';
 // ONE canonical yt state object: every reset site (boot, teardown, the
 // frame-death watchdog) must agree, or a drained/live flag survives a rebuild.
 function freshYtState() {
@@ -295,13 +301,13 @@ const KO = {
   ytUnlock: false,
   twLive: false,       // sticky: Twitch channel confirmed live on this page
   twWasPlaying: false, // Twitch was playing when we paused it → resume on switch back
+  twPaused: new Set(), // the elements THIS extension paused (resume only these)
   seeking: false,
   reconnectCount: 0,
   stableSince: null, // epoch ms of the current uninterrupted Playing run (budget reset)
   pollTimer: null,
   rectTimer: null,
   spaTimer: null,
-  muted: new Set(), // twitch videos we muted (restored)
   hideTicks: 0,
   stallTicks: 0,
   lastTickT: 0,
@@ -311,17 +317,27 @@ const KO = {
 
 // ---- storage ----------------------------------------------------------------
 
-function applyVols(vols) {
-  vols = vols || {};
-  const kv = vols.kick || {};
-  const yv = vols.yt || {};
-  if (typeof kv.v === 'number') KO.kickVol = Math.max(0, Math.min(1, kv.v));
-  if (typeof kv.m === 'boolean') KO.kickMuted = kv.m;
-  if (typeof yv.v === 'number') {
-    const volume = yv.v > 1 ? yv.v / 100 : yv.v;
-    KO.ytVol = Math.max(0, Math.min(1, volume));
+// Audio intent is TAB-LOCAL and lives in ko-audio.js (persisted in that tab's
+// sessionStorage). It is deliberately absent from the shared `ko.v2` record: a
+// single shared row made one tab's mute reach every other tab through
+// storage.onChanged, which is the owner's report of 2026-11-08 ("mutar uma aba
+// e todas mutarem. e vice versa"). KO.kickMuted/kickVol/ytMuted/ytVol are only
+// the UI mirror of the arbiter's intent, refreshed by mirrorAudio().
+function mirrorAudio() {
+  const audio = window.KOAudio;
+  if (!audio) return;
+  const k = audio.intent('kick');
+  const y = audio.intent('yt');
+  if (KO.audioNative === 'page') {
+    const p = audio.intent('page');
+    KO.pageMuted = p.muted;
+    KO.pageVol = p.volume;
   }
-  if (typeof yv.m === 'boolean') KO.ytMuted = yv.m;
+  KO.kickMuted = k.muted;
+  KO.kickVol = k.volume;
+  KO.ytMuted = y.muted;
+  KO.ytVol = y.volume;
+  if (typeof updateKickVolUI === 'function') updateKickVolUI();
 }
 
 function loadState() {
@@ -333,12 +349,11 @@ function loadState() {
       KO.adblock = s.adblock === undefined ? true : !!s.adblock;
       KO.player = s.player === 'twitch' ? 'twitch' : s.player === 'youtube' ? 'youtube' : 'kick';
       // Fresh profile (nothing stored yet): never emit audio until the user
-      // chooses — an EXISTING stored mute choice is applied by applyVols and
-      // must not be clobbered here.
+      // chooses. The tab's own persisted choice is restored by ko-audio.js, so
+      // nothing here may clobber it.
       if (!o || !o[KEY]) KO.kickMuted = true;
       KO.playerPreference = KO.player;
       KO.mappings = s.mappings && typeof s.mappings === 'object' ? s.mappings : {};
-      applyVols(s.vols);
       res();
     });
   });
@@ -357,10 +372,8 @@ function saveState(persistPlayer = false) {
       mappings: KO.mappings,
       // The YouTube fallback changes KO.player for this session only.
       player: KO.playerPreference,
-      vols: {
-        kick: { v: KO.kickVol, m: KO.kickMuted },
-        yt: { v: KO.ytVol, m: KO.ytMuted },
-      },
+      // NO audio here: the mute/volume intent is per tab (ko-audio.js) and a
+      // shared row is exactly what made one tab mute every other one.
     };
     if (typeof KO.playerAt === 'number') rec.playerAt = KO.playerAt;
     chrome.storage.local.set({ [KEY]: rec }, () => {
@@ -446,7 +459,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
       KO.ytId = null;
     }
   }
-  applyVols(s.vols);
   if (pChanged) fire(apply); // hot toggle / remap / player switch — no page reload
 });
 
@@ -552,7 +564,17 @@ function updateTwLiveSticky(v) {
 // returns a stale top-level playback_url for OFFLINE channels (proven with
 // nyro — livestream:null + playback_url present → the url does not stream),
 // which used to put a dead black player over Twitch.
+// A kick channel handle: 3-25 chars, letters/digits/underscore/hyphen. Anything
+// else is not a channel, so probing kick.com for it only burns a blocked
+// cross-origin request.
+const KICK_SLUG_RE = /^[a-z0-9][a-z0-9_-]{2,24}$/i;
+function plausibleKickSlug(slug) {
+  const s = String(slug || '').trim();
+  return KICK_SLUG_RE.test(s) && !/^uc[0-9a-z_-]{22}$/i.test(s);
+}
+
 async function kickPlaybackUrl(slug) {
+  if (!plausibleKickSlug(slug)) return { live: false };
   const enc = encodeURIComponent(slug);
   const probes = [
     `https://kick.com/api/v2/channels/${enc}`,
@@ -604,11 +626,28 @@ function ytSend(o) {
   const f = document.getElementById('ko-yt');
   const token = f && f.dataset.koToken;
   if (!f || !f.contentWindow || !token) return;
+  // Before the frame's navigation commits its contentWindow still belongs to
+  // the youtube.com origin, so a post with the extension as targetOrigin is
+  // rejected and the command is dropped (owner console 2026-11-07). Queue
+  // until the frame reports in.
+  if (f.dataset.koReady !== '1') {
+    if (!KO.ytQueue) KO.ytQueue = [];
+    if (KO.ytQueue.length < 32) KO.ytQueue.push(o);
+    return;
+  }
   try {
     f.contentWindow.postMessage({ __koKick: { ...o, _koToken: token } }, PLAYER_ORIGIN);
   } catch {
     /* frame gone */
   }
+}
+
+function ytReady() {
+  const f = document.getElementById('ko-yt');
+  if (f) f.dataset.koReady = '1';
+  const q = KO.ytQueue || [];
+  KO.ytQueue = [];
+  for (const msg of q) ytSend(msg);
 }
 
 function ytCmd(cmd, arg) {
@@ -718,7 +757,11 @@ function ensureYtIframe() {
   iframe.dataset.koToken = token;
   iframe.src = chrome.runtime.getURL(`player.html?m=hls&token=${encodeURIComponent(token)}`);
   iframe.setAttribute('allow', 'autoplay; fullscreen; encrypted-media');
-  iframe.allowFullscreen = true;
+  // No `allowFullscreen`: with `allow` present the property is redundant and
+  // Chrome logs "Allow attribute will take precedence over 'allowfullscreen'"
+  // on every frame (owner console 2026-11-07).
+  KO.ytQueue = [];
+  iframe.addEventListener('load', () => { ytReady(); });
   KO.wrap.appendChild(iframe);
   // Pain 2 (0.8.6): focus is deferred to the frame's 'load' — immediately
   // after appendChild the contentWindow is still the pre-navigation context,
@@ -756,7 +799,7 @@ function enableYtUnlock() {
     KO._ytUnlockDoc = null;
     document.removeEventListener('pointerdown', unlock, true);
     if (KO.player !== 'youtube' || !KO.wrap || KO.wrap.style.display === 'none') return;
-    ytCmd('unmute');
+    if (window.KOAudio) window.KOAudio.setPolicy('yt', false); // gesture: retry audible
     ytCmd('play');
   };
   // teardown() unbinds a never-fired arm (same contract as teardownHotBar).
@@ -772,6 +815,8 @@ window.addEventListener('message', (ev) => {
   const f = document.getElementById('ko-yt');
   if (!f || ev.source !== f.contentWindow || d.__koKick._koToken !== f.dataset.koToken) return; // the yt (hls) frame only
   const m = d.__koKick;
+  // A token-valid message proves the frame has navigated; flush what was held.
+  if (f.dataset.koReady !== '1') ytReady();
   if (m.t === 'levels') {
     KO.ytState.qualities = Array.isArray(m.levels) ? m.levels : [];
     renderQualityMenu();
@@ -784,7 +829,12 @@ window.addEventListener('message', (ev) => {
       ytFirstInfo = true;
       diag('yt_ready', {});
     }
-    ytCmd('setVolume', KO.ytVol); // restore the user's last yt volume on a fresh frame
+    // A fresh frame knows nothing: drop the command cache so the arbiter
+    // re-asserts the user's state instead of trusting the frame that died.
+    if (window.KOAudio) {
+      window.KOAudio.forget('yt');
+      window.KOAudio.apply();
+    }
     ytSend({ t: 'getLevels' }); // vertical menu = the frame's REAL levels
     if (KO.pendingYtUrl) {
       ytSend({ t: 'load', url: KO.pendingYtUrl });
@@ -827,13 +877,25 @@ window.addEventListener('message', (ev) => {
     updateKickVolUI();
     renderQualityMenu();
     updateKickBar();
-    if (typeof st.volume === 'number' && st.volume >= 0 && !st.muted && KO.ytVol !== st.volume) {
-      KO.ytVol = st.volume; // remember the user's yt volume slider
-      saveState();
+    // The frame's own slider is a user gesture; a value it reports that we did
+    // not command becomes the user's intent. Never the reverse: what we sent is
+    // already in the arbiter and comes back as an echo.
+    if (typeof st.volume === 'number' && st.volume >= 0 && !st.muted) {
+      const audio = window.KOAudio;
+      const want = audio ? audio.wanted('yt') : null;
+      if (audio && want && Math.abs(want.volume - st.volume) > 0.02) {
+        audio.setIntent('yt', { volume: st.volume }, { persist: true });
+      }
     }
     if (KO.player === 'youtube') throttledYtProbe();
     if (prevLive && !KO.ytState.live && KO.player === 'youtube') throttledYtProbe();
-    if (KO.player === 'youtube' && KO.ytState.live && KO.ytState.muted) enableYtUnlock();
+    if (KO.player === 'youtube' && KO.ytState.live && KO.ytState.muted) {
+      // The frame is muted although the user wants sound: the browser refused
+      // audible autoplay. That is POLICY (never read back as intent) and the
+      // first gesture clears it.
+      if (window.KOAudio && !window.KOAudio.wanted('yt').muted) window.KOAudio.setPolicy('yt', true);
+      enableYtUnlock();
+    }
     return;
   }
   // 0.8.6 pain 2: the yt frame relays overlay keys (f / arrows) when focus
@@ -900,7 +962,6 @@ function kickFrame() {
   fr.dataset.koToken = token;
   fr.src = chrome.runtime.getURL(`player.html?token=${encodeURIComponent(token)}`);
   fr.setAttribute('allow', 'autoplay; fullscreen');
-  fr.allowFullscreen = true;
   KO.kickFrame = fr;
   KO.kickWin = null;
   KO.kickReady = false;
@@ -1016,6 +1077,12 @@ window.addEventListener('message', (ev) => {
     KO.kickWin = ev.source;
     KO.kickReady = true;
     KO.lastKickSt = Date.now();
+    // A fresh frame knows nothing: drop the command cache so the arbiter
+    // re-asserts the user's state on the new one.
+    if (window.KOAudio) {
+      window.KOAudio.forget('kick');
+      window.KOAudio.apply();
+    }
     kickSend({ t: 'getLevels' }); // vertical menu = the frame's REAL levels
     if (KO.pendingUrl) {
       kickSend({ t: 'load', url: KO.pendingUrl });
@@ -1023,8 +1090,9 @@ window.addEventListener('message', (ev) => {
       if (KO.player !== 'kick') {
         // Eager mount while youtube shows: the frame autoplays on load, so
         // park it at once (the rect loop re-asserts this if IVS wins the race).
-        kickSend({ t: 'mute', m: true });
+        // The hidden layer is muted by the arbiter, not by a command here.
         kickSend({ t: 'pause' });
+        if (window.KOAudio) window.KOAudio.apply();
       }
     }
   } else if (m.t === 'st') {
@@ -1198,52 +1266,99 @@ function enforceOverlayRendering(shown) {
   const ytPlays = !!(KO.ytState.ready && KO.ytState.playing);
   const kickMay = shown && KO.player === 'kick';
   const ytMay = shown && KO.player === 'youtube';
-  if (kickPlays && !kickMay) {
-    kickSend({ t: 'pause' }); // one rendering: hidden kick player PAUSED
-    kickSend({ t: 'mute', m: true });
-  }
-  if (ytPlays && !ytMay) {
-    ytCmd('pause');
-    ytCmd('mute');
-  }
+  if (kickPlays && !kickMay) kickSend({ t: 'pause' }); // one rendering: hidden kick player PAUSED
+  if (ytPlays && !ytMay) ytCmd('pause');
 }
 
+// ---- audio ownership (ko-audio.js) ------------------------------------------
+// This extension never writes `.muted` or sends a mute command on its own. It
+// registers the surfaces that can render the stream, says which ONE is being
+// listened to, and declares the user's intent; ko-audio.js derives the rest
+// (muted = intent || policy || not-visible). This replaced `muteWrites`,
+// `KO.muted`, `onUserVolumeChange` and every `kickSend({t:'mute'})` /
+// `ytCmd('mute')` that used to decide for itself — nine trackers, each holding
+// a frozen snapshot of the value, which is why a swap kept restoring an old
+// decision over the user's newer one.
+
+function audioBoot() {
+  const audio = window.KOAudio;
+  if (!audio) return false;
+  // The page's own <video> is a surface of its OWN per host: a decision made on
+  // Twitch must never silence the YouTube page the extension happens to be
+  // overlaying (different player, different volume scale).
+  KO.audioNative = onYtHost() ? 'page' : 'twitch';
+  audio.registerNative(KO.audioNative, {
+    elements: () => document.querySelectorAll('video'),
+    main: () => twitchVideo(),
+  });
+  audio.register('kick', {
+    write: (s) => {
+      kickSend({ t: 'mute', m: s.muted });
+      kickSend({ t: 'volume', v: s.volume });
+    },
+  });
+  audio.register('yt', {
+    write: (s) => {
+      ytCmd('mute', s.muted);
+      ytCmd('setVolume', s.volume);
+    },
+  });
+  // KO.kickMuted/kickVol/ytMuted/ytVol stay as the UI mirror of the intent
+  // store (the bar, the popup and the badge read them); they are derived, never
+  // authoritative.
+  audio.onChange(mirrorAudio);
+  mirrorAudio();
+  return true;
+}
+
+// Which surface is being LISTENED to — one answer, from the same predicate that
+// decides which layer is on screen.
+function visibleSurface() {
+  const page = KO.audioNative || 'twitch';
+  if (KO.player === 'twitch' || !KO.wrap) return page;
+  if (KO.wrap.style.display === 'none' && !KO.twDeleted) return page;
+  return KO.player === 'youtube' ? 'yt' : 'kick';
+}
+
+// The 400 ms enforcement tick: PLAYBACK ownership only. Audio follows from
+// declaring which surface is visible; there is no mute write here any more.
 function syncMute() {
   const overlaySelected = KO.player !== 'twitch' && !!KO.wrap
     && (KO.wrap.style.display !== 'none' || KO.twDeleted);
-  for (const v of document.querySelectorAll('video')) {
-    if (overlaySelected) {
-      if (!v.paused) {
-        v.pause();
-        KO.twWasPlaying = true;
-      }
-      if (!v.muted) {
-        v.muted = true;
-        KO.muted.add(v);
-      }
-    } else if (KO.muted.has(v) && v.muted) {
-      v.muted = false;
-      KO.muted.delete(v);
+  if (overlaySelected) {
+    for (const v of document.querySelectorAll('video')) {
+      if (v.paused) continue;
+      v.pause();
+      KO.twWasPlaying = true;
+      KO.twPaused.add(v); // ownership: only an element we paused is ours to resume
     }
   }
-}
-
-function unmuteAll() {
-  for (const v of KO.muted) {
-    try {
-      v.muted = false;
-    } catch {
-      /* detached */
-    }
-  }
-  KO.muted.clear();
+  if (window.KOAudio) window.KOAudio.setVisible(visibleSurface());
 }
 
 function resumeTwitchIfOurs() {
   if (!KO.twWasPlaying) return;
   KO.twWasPlaying = false;
+  // Resume ONLY the element this extension paused. KO.twWasPlaying is a
+  // document-wide flag: a secondary (PBP / preview) video paused by the
+  // overlay used to mark the whole page as ours, and the resume then started
+  // the MAIN player — which the user had paused himself (owner report
+  // 2026-11-07: "a paused Twitch tab is unpaused by the extension"). The
+  // per-element set is the ownership record; a video the user parked is not
+  // in it, so it stays parked.
   const v = twitchVideo();
-  if (v) v.play().catch(() => { /* autoplay policy */ });
+  // Prune stale entries so a detached element cannot resurrect a later resume.
+  for (const el of KO.twPaused) {
+    if (!el || !el.isConnected || !el.paused) KO.twPaused.delete(el);
+  }
+  if (!v || !KO.twPaused.has(v)) return;
+  KO.twPaused.delete(v);
+  try {
+    const p = v.play();
+    if (p && p.catch) p.catch(() => { /* autoplay policy */ });
+  } catch {
+    /* detached */
+  }
 }
 
 // Hand the page's own player back (player=twitch / overlay disabled).
@@ -1330,7 +1445,7 @@ function setKickFill(frac) {
 function updateKickVolUI() {
   if (!KO.wrap) return;
   const isYt = KO.player === 'youtube';
-  const muted = isYt ? (KO.ytState.muted || KO.ytVol === 0) : (KO.kickMuted || KO.kickVol === 0);
+  const muted = isYt ? (KO.ytMuted || KO.ytVol === 0) : (KO.kickMuted || KO.kickVol === 0);
   const v = muted ? 0 : (isYt ? KO.ytVol : KO.kickVol);
   const fillEl = KO.wrap.querySelector('#ko-volfill');
   const thumbEl = KO.wrap.querySelector('#ko-volthumb');
@@ -1513,21 +1628,15 @@ function mount() {
     qualityWrap.classList.toggle('ko-open');
     qualityBtn.setAttribute('aria-expanded', String(qualityWrap.classList.contains('ko-open')));
   });
+  // The bar is a user gesture: declare intent, let ko-audio.js write it to the
+  // layer the user hears (and persist it once).
   muteBtn.addEventListener('click', () => {
-    if (KO.player === 'youtube') {
-      const muted = !KO.ytState.muted;
-      KO.ytMuted = muted;
-      if (!muted && KO.ytVol === 0) KO.ytVol = 1;
-      ytCmd('mute', muted);
-      if (!muted) ytCmd('setVolume', KO.ytVol);
-    } else {
-      KO.kickMuted = !KO.kickMuted;
-      if (!KO.kickMuted && KO.kickVol === 0) KO.kickVol = 1;
-      kickSend({ t: 'mute', m: KO.kickMuted });
-      if (!KO.kickMuted) kickSend({ t: 'volume', v: KO.kickVol });
-    }
+    const audio = window.KOAudio;
+    const surface = KO.player === 'youtube' ? 'yt' : 'kick';
+    const cur = audio ? audio.intent(surface) : { muted: KO.player === 'youtube' ? KO.ytMuted : KO.kickMuted, volume: KO.player === 'youtube' ? KO.ytVol : KO.kickVol };
+    const muted = !cur.muted;
+    if (audio) audio.setIntent(surface, { muted, volume: !muted && cur.volume === 0 ? 1 : cur.volume }, { persist: true });
     updateKickVolUI();
-    saveState(); // remember the user's player mute choice
   });
   const volwrap = bar.querySelector('#ko-volwrap');
   const volTrack = bar.querySelector('#ko-voltrack');
@@ -1538,17 +1647,9 @@ function mount() {
   let volDrag = false;
   const setVolFrom = (e) => {
     const v = volFrac(e);
-    if (KO.player === 'youtube') {
-      KO.ytVol = v;
-      KO.ytMuted = v === 0;
-      ytCmd('setVolume', v);
-      ytCmd('mute', KO.ytMuted);
-    } else {
-      KO.kickVol = v;
-      KO.kickMuted = v === 0;
-      kickSend({ t: 'volume', v: KO.kickVol });
-      kickSend({ t: 'mute', m: KO.kickMuted });
-    }
+    const audio = window.KOAudio;
+    const surface = KO.player === 'youtube' ? 'yt' : 'kick';
+    if (audio) audio.setIntent(surface, { volume: v, muted: v === 0 });
     updateKickVolUI();
   };
   volwrap.addEventListener('pointerdown', (e) => {
@@ -1710,7 +1811,7 @@ function teardown() {
   KO.lastKickSt = 0;
   KO.twLive = false;
   KO.twWasPlaying = false;
-  unmuteAll();
+  if (window.KOAudio) window.KOAudio.setVisible(KO.audioNative || 'twitch');
 }
 
 function showWrap() {
@@ -1725,11 +1826,9 @@ function hideWrap() {
   KO.wrap.style.display = 'none';
   if (KO.kickFrame && KO.kickState && KO.kickState.state === 'Playing') {
     kickSend({ t: 'pause' }); // one rendering: hidden kick player PAUSED
-    kickSend({ t: 'mute', m: true });
   }
   if (KO.ytState.ready && KO.ytState.playing) ytCmd('pause');
-  ytCmd('mute');
-  syncMute();
+  syncMute(); // declares the page surface; the arbiter mutes both layers
 }
 
 // probe()'s wrap-hide sites: with the Twitch player deleted, hiding the wrap
@@ -1796,10 +1895,7 @@ function showKickLayer() {
   KO.wrap.classList.add('ko-kick');
   showWrap();
   if (KO.ytState.ready && KO.ytState.playing) ytCmd('pause');
-  ytCmd('mute');
   if (KO.kickFrame) {
-    kickSend({ t: 'mute', m: KO.kickMuted });
-    kickSend({ t: 'volume', v: KO.kickVol });
     kickSend({ t: 'play' });
     // Freshest edge ONLY when re-showing the layer after a hide — probe()
     // re-shows every poll and a per-poll seek would stall live playback.
@@ -1815,11 +1911,8 @@ function showYtLayer() {
   showWrap();
   if (KO.kickFrame && KO.kickState && KO.kickState.state === 'Playing') {
     kickSend({ t: 'pause' }); // one rendering: hidden kick player PAUSED
-    kickSend({ t: 'mute', m: true });
   }
   ytCmd('play');
-  ytCmd('setVolume', KO.ytVol); // the user's last yt volume follows the player switch
-  ytCmd('mute', KO.ytMuted);
   setTimeout(() => {
     // Muted autoplay fallback: unmute on the first user gesture.
     if (KO.player === 'youtube' && KO.ytState.muted) enableYtUnlock();
@@ -2315,7 +2408,7 @@ async function ensureKickEager() {
   KO.kickStreamId = k.streamId || null;
   ensureKick(k.url);
   kickSend({ t: 'pause' });
-  kickSend({ t: 'mute', m: true });
+  // The muted state of a hidden kick layer is derived (visible !== 'kick').
 }
 
 // Entry point for everything that is NOT the 20s poll (storage.onChanged
@@ -2957,6 +3050,7 @@ window.addEventListener('kick-overlay:status', () => {
 // ---- boot -------------------------------------------------------------------
 
 (async function init() {
+  audioBoot(); // surfaces + intent store must exist before the first state load
   await loadState();
   // URL-param setup (?koyt=<yt channel>&kokick=<slug>&koplayer=<player>):
   // write this channel's mapping by opening a twitch URL — no popup clicks

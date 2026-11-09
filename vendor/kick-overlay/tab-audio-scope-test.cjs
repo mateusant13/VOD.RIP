@@ -1,0 +1,219 @@
+// Per-TAB audio scope.
+//
+// Owner report 2026-11-08: "tua implementacao de MERDA na extensao faz eu mutar
+// uma aba e todas mutarem. e vice versa."
+//
+// Measured cause: the mute/volume intent lived in the shared `ko.v2` record, and
+// every tab's `chrome.storage.onChanged` fed it back into that tab's arbiter —
+// so one tab's gesture muted every other tab. The contract now is: the intent is
+// TAB-LOCAL (ko-audio.js, sessionStorage) and the shared record carries no audio
+// at all.
+//
+// This harness runs the REAL ko-audio.js in one world per simulated tab and
+// checks: (1) a gesture in tab A never reaches tab B, (2) a reload of tab A
+// restores A's own choice, (3) a fresh tab starts clean, (4) the instrument CAN
+// see coupling when a shared row is applied (positive control for the arm above),
+// (5) the source fence that keeps content.js from re-introducing the shared row,
+// with a mutation proving the fence fires.
+//
+// `node tab-audio-scope-test.cjs`
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+
+const AUDIO = fs.readFileSync(path.join(__dirname, 'ko-audio.js'), 'utf8').replace(/\r\n/g, '\n');
+const CONTENT = fs.readFileSync(path.join(__dirname, 'content.js'), 'utf8').replace(/\r\n/g, '\n');
+const TAB_KEY = 'ko.audio.v1';
+
+let checks = 0;
+let failed = 0;
+const check = (name, fn) => {
+  try {
+    fn();
+    checks++;
+    console.log('PASS ' + name);
+  } catch (e) {
+    failed++;
+    console.log('FAIL ' + name + ' :: ' + e.message);
+  }
+};
+
+// One browser tab: its own window, its own sessionStorage, its own arbiter.
+const makeTab = (seedSource) => {
+  const store = new Map(seedSource ? seedSource : []);
+  const sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  const listeners = Object.create(null);
+  const document = {
+    addEventListener: (t, f) => { (listeners[t] = listeners[t] || []).push(f); },
+    documentElement: { setAttribute() {} },
+    querySelectorAll: () => [],
+  };
+  const win = { sessionStorage };
+  // eslint-disable-next-line no-new-func
+  new Function('window', 'document', 'console', `${AUDIO}\n//# sourceURL=ko-audio-tab`)(win, document, console);
+  if (!win.KOAudio) throw new Error('ko-audio.js did not expose KOAudio');
+  return {
+    audio: win.KOAudio,
+    store,
+    snapshot: () => new Map(store),
+    gesture: (el) => {
+      el.muted = !el.muted;
+      (listeners.volumechange || []).forEach((f) => f({ target: el }));
+    },
+  };
+};
+
+const videoEl = () => ({ tagName: 'VIDEO', isConnected: true, muted: false, volume: 1 });
+
+// ---- 1. a gesture in tab A is invisible to tab B ---------------------------
+const tabA = makeTab();
+const tabB = makeTab();
+const vA = videoEl();
+const vB = videoEl();
+for (const [tab, v] of [[tabA, vA], [tabB, vB]]) {
+  tab.audio.registerNative('twitch', { elements: () => [v], main: () => v });
+  tab.audio.setVisible('twitch');
+  tab.audio.apply();
+}
+
+check('baseline: both tabs start unmuted and audible', () => {
+  assert.strictEqual(tabA.audio.intent('twitch').muted, false);
+  assert.strictEqual(tabB.audio.intent('twitch').muted, false);
+  assert.strictEqual(vA.muted, false, 'tab A native follows its own intent');
+  assert.strictEqual(vB.muted, false, 'tab B native follows its own intent');
+});
+
+tabA.gesture(vA); // the user mutes tab A
+
+check('a mute gesture in tab A mutes A only (the owner report)', () => {
+  assert.strictEqual(tabA.audio.intent('twitch').muted, true, 'tab A is muted');
+  assert.strictEqual(vA.muted, true, 'tab A native is muted');
+  assert.strictEqual(tabB.audio.intent('twitch').muted, false, 'tab B intent untouched');
+  assert.strictEqual(vB.muted, false, 'tab B native still audible');
+});
+
+check('unmuting in tab A does not unmute tab B (and vice versa)', () => {
+  tabA.gesture(vA); // unmute A
+  assert.strictEqual(tabA.audio.intent('twitch').muted, false);
+  tabB.gesture(vB); // mute B
+  assert.strictEqual(tabB.audio.intent('twitch').muted, true);
+  assert.strictEqual(tabA.audio.intent('twitch').muted, false, 'B mute never reaches A');
+  assert.strictEqual(vA.muted, false, 'A native stays audible');
+});
+
+// ---- 2. a reload of the SAME tab restores that tab's choice ----------------
+const tabC = makeTab();
+tabC.audio.setIntent('twitch', { muted: true, volume: 0.35 });
+const reloaded = makeTab(tabC.snapshot());
+check('a reload of tab A restores tab A own choice', () => {
+  assert.ok(tabC.store.has(TAB_KEY), 'the choice was persisted for this tab');
+  assert.strictEqual(reloaded.audio.intent('twitch').muted, true, 'reload restores the mute');
+  assert.strictEqual(reloaded.audio.intent('twitch').volume, 0.35, 'and its volume');
+  const fresh = makeTab();
+  assert.strictEqual(fresh.audio.intent('twitch').muted, false, 'a different tab starts at the default');
+  assert.strictEqual(fresh.audio.intent('kick').muted, true, 'the no-audio-leak default is per tab, not inherited');
+});
+
+// ---- 3. positive control: the instrument CAN see coupling ------------------
+check('positive control: feeding a shared row into a tab DOES mute it', () => {
+  const victim = makeTab();
+  victim.audio.registerNative('twitch', { elements: () => [], main: () => null });
+  // This is exactly what the pre-fix applyVols(s.vols) did in every tab.
+  victim.audio.setIntent('twitch', { muted: true, volume: 0.3 });
+  assert.strictEqual(victim.audio.intent('twitch').muted, true, 'the arm would have caught the old coupling');
+  assert.strictEqual(victim.audio.intent('twitch').volume, 0.3);
+});
+
+// ---- 3b. the UI mirror reads the arbiter, never a stored copy -------------
+// content.js keeps KO.kickMuted/kickVol/ytMuted/ytVol only as the bar's mirror;
+// mirrorAudio() derives them from the arbiter's intent and runs at boot and on
+// every intent change. Extract the shipped function and drive it.
+const mirrorSource = (() => {
+  const start = CONTENT.indexOf('function mirrorAudio() {');
+  assert.ok(start > 0, 'mirrorAudio() exists in content.js');
+  let depth = 0;
+  for (let i = CONTENT.indexOf('{', start); i < CONTENT.length; i++) {
+    if (CONTENT[i] === '{') depth++;
+    else if (CONTENT[i] === '}') {
+      depth--;
+      if (depth === 0) return CONTENT.slice(start, i + 1);
+    }
+  }
+  throw new Error('unbalanced mirrorAudio()');
+})();
+
+check('mirrorAudio copies the arbiter intent into the UI mirror', () => {
+  const KO = { audioNative: 'twitch' };
+  const intents = {
+    kick: { muted: true, volume: 0.4 },
+    yt: { muted: false, volume: 0.8 },
+    page: { muted: true, volume: 0.2 },
+  };
+  const audio = { intent: (s) => intents[s] || { muted: false, volume: 1 } };
+  let ui = 0;
+  // eslint-disable-next-line no-new-func
+  new Function('KO', 'window', 'updateKickVolUI', `${mirrorSource}; mirrorAudio();`)(KO, { KOAudio: audio }, () => { ui++; });
+  assert.deepStrictEqual(
+    { kickMuted: KO.kickMuted, kickVol: KO.kickVol, ytMuted: KO.ytMuted, ytVol: KO.ytVol },
+    { kickMuted: true, kickVol: 0.4, ytMuted: false, ytVol: 0.8 },
+    'mirror follows the arbiter',
+  );
+  assert.strictEqual(KO.pageMuted, undefined, 'the page row is not touched on a twitch page');
+  assert.strictEqual(ui, 1, 'the bar redraws exactly once');
+  KO.audioNative = 'page';
+  // eslint-disable-next-line no-new-func
+  new Function('KO', 'window', 'updateKickVolUI', `${mirrorSource}; mirrorAudio();`)(KO, { KOAudio: audio }, () => {});
+  assert.strictEqual(KO.pageMuted, true, 'the page surface mirrors its own row on a youtube host');
+  assert.strictEqual(KO.pageVol, 0.2);
+});
+
+// ---- 4. source fence ------------------------------------------------------
+const storageListenerBody = (() => {
+  const start = CONTENT.indexOf('chrome.storage.onChanged.addListener');
+  const end = CONTENT.indexOf('// ---- helpers ----', start);
+  return start >= 0 && end > start ? CONTENT.slice(start, end) : '';
+})();
+
+check('content.js shared record carries no audio field', () => {
+  const row = CONTENT.split('\n').filter((l) => /[{,]\s*vols\s*:/.test(l) || /^\s*vols\s*:/.test(l));
+  assert.strictEqual(row.length, 0, 'no `vols:` field in the ko.v2 record');
+});
+
+check('the storage listener never writes audio intent', () => {
+  assert.ok(storageListenerBody.length > 500, 'the listener body was found');
+  assert.ok(!/setIntent|KOAudio/.test(storageListenerBody), 'no intent write from storage.onChanged');
+  assert.ok(!/kickMuted\s*=|ytMuted\s*=/.test(storageListenerBody), 'no audio mirror write from storage.onChanged');
+});
+
+check('ko-audio.js does not touch chrome.storage', () => {
+  assert.ok(!AUDIO.includes('chrome.storage'), 'the arbiter is tab-local');
+  assert.ok(AUDIO.includes('sessionStorage'), 'and persists in sessionStorage');
+});
+
+// ---- 5. the fence fires on the pre-fix shape ------------------------------
+check('mutation: re-inserting the shared audio row is caught', () => {
+  const mutated = CONTENT.replace('      player: KO.playerPreference,', '      player: KO.playerPreference,\n      vols: { kick: { v: 0.2, m: true } },');
+  assert.notStrictEqual(mutated, CONTENT, 'mutation applied');
+  const row = mutated.split('\n').filter((l) => /[{,]\s*vols\s*:/.test(l) || /^\s*vols\s*:/.test(l));
+  assert.strictEqual(row.length, 1, 'the fence sees the re-inserted shared row');
+});
+
+check('mutation: applying a shared row from storage.onChanged is caught', () => {
+  const mutated = CONTENT.replace(
+    '  if (pChanged) fire(apply); // hot toggle / remap / player switch — no page reload',
+    '  window.KOAudio && window.KOAudio.setIntent("twitch", { muted: true });\n  if (pChanged) fire(apply); // hot toggle / remap / player switch — no page reload',
+  );
+  assert.notStrictEqual(mutated, CONTENT, 'mutation applied');
+  const s0 = mutated.indexOf('chrome.storage.onChanged.addListener');
+  const s1 = mutated.indexOf('// ---- helpers ----', s0);
+  const body = mutated.slice(s0, s1);
+  assert.ok(/setIntent/.test(body), 'the fence sees the intent write');
+});
+
+console.log(`\nRESULT ${failed ? 'FAIL' : 'PASS'} tab-audio-scope checks=${checks} failed=${failed}`);
+process.exit(failed ? 1 : 0);

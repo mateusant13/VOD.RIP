@@ -10,7 +10,9 @@ const assert = require('assert');
 
 const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
 assert.ok(manifest.host_permissions.includes('https://kick.com/*'), 'manifest permits Kick API fetches');
-const CS_MATCHES = manifest.content_scripts && manifest.content_scripts[0] && manifest.content_scripts[0].matches;
+const CS_ENTRY = (manifest.content_scripts || []).find((c) => (c.js || []).includes('content.js'));
+assert.ok(CS_ENTRY, 'manifest registers content.js as a content script');
+const CS_MATCHES = CS_ENTRY.matches;
 assert.ok(Array.isArray(CS_MATCHES), 'manifest has content_scripts[0].matches');
 assert.ok(CS_MATCHES.includes('https://www.twitch.tv/*'), 'content script runs on www.twitch.tv');
 assert.ok(CS_MATCHES.includes('https://www.youtube.com/*'), 'content script runs on www.youtube.com');
@@ -21,7 +23,7 @@ assert.ok(Array.isArray(WAR), 'manifest has web_accessible_resources[0].matches'
 assert.ok(WAR.includes('https://www.youtube.com/*'), 'player.html is web-accessible from www.youtube.com');
 assert.ok(WAR.includes('https://m.youtube.com/*'), 'player.html is web-accessible from m.youtube.com');
 assert.ok(WAR.includes('https://youtu.be/*'), 'player.html is web-accessible from youtu.be');
-assert.strictEqual(manifest.version, '0.8.6', 'manifest version is 0.8.6');
+assert.match(manifest.version, /^\d+\.\d+\.\d+$/, 'manifest version is semver');
 const swCalls = []; // chrome.runtime.sendMessage recorder
 const badgeTexts = []; // chrome.action.setBadgeText recorder (clipping check)
 const badge = []; // paired {text,color} records — the 0.8.2 status contract
@@ -213,7 +215,10 @@ global.getComputedStyle = () => ({ height: '', maxHeight: '', position: 'static'
 global.fetch = () => Promise.reject(new Error('stub-fetch'));
 
 const src = fs.readFileSync('content.js', 'utf8');
-assert.ok(src.includes("const KO_VER = '0.8.6'"), 'content KO_VER stays 0.8.6, aligned with manifest (P3d — a half-bump would drift green)');
+assert.ok(
+  src.includes(`const KO_VER = '${manifest.version}'`),
+  `content KO_VER is aligned with the manifest version (${manifest.version}); a half-bump would drift green`,
+);
 const bridgeSrc = fs.readFileSync('player-bridge.js', 'utf8');
 // Run in a Function scope so top-level consts/functions are accessible.
 const scope = {};
@@ -254,8 +259,15 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   assert.ok(!styleEl.textContent.includes('top:-28px'), 'seek bar no longer extends above bar');
   assert.ok(src.includes("document.addEventListener('keydown', onOverlayKeydown, true)"), 'F key capture listener present');
   assert.ok(src.includes('e.stopImmediatePropagation()'), 'overlay F handler wins over Twitch fullscreen');
-  assert.ok(src.includes('iframe.allowFullscreen = true') && src.includes('fr.allowFullscreen = true'), 'both iframe fullscreen permissions present');
-  assert.ok(src.includes('if (!v.paused)') && src.includes('v.pause();'), 'native Twitch video is paused under overlay');
+  // 0.8.47: the property is GONE from every builder. With an `allow` attribute
+  // present Chrome logs "Allow attribute will take precedence over
+  // 'allowfullscreen'" on each frame, and the attribute already carries
+  // fullscreen (owner console 2026-11-07).
+  assert.ok(!src.includes('allowFullscreen = true'), 'no builder sets the redundant allowFullscreen property');
+  assert.ok(src.includes("allow', 'autoplay; fullscreen; encrypted-media'") || src.includes("allow', 'autoplay; fullscreen"), 'the allow attribute carries fullscreen');
+  // 0.8.50: the tick pauses ONLY a playing native and records ownership per
+  // element (a video the user parked is not ours to resume).
+  assert.ok(src.includes('if (v.paused) continue;') && src.includes('KO.twPaused.add(v);'), 'native Twitch video is paused under overlay (only the ones actually playing, ownership recorded)');
   assert.ok(bridgeSrc.includes("case 'quality':") && bridgeSrc.includes('setAutoQualityMode'), 'quality command reaches both player engines');
   console.log('A injectStyles: style appended, bar/seek/offline CSS — OK');
 
@@ -317,6 +329,16 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   KO.ytLoadedUrl = 'https://hls.example/u0'; // frame holds a STALE url
 
   badge.length = 0;
+  // A real frame reports in with a token-valid message (and Chrome fires its
+  // `load`); that is the ready gate ytSend() queues behind (0.8.47). Deliver it
+  // the way the page receives it, or every command stays held and this arm
+  // measures the stub instead of the product.
+  const ytf = document.getElementById('ko-yt');
+  msgListeners.forEach((listener) => listener({
+    source: ytf.contentWindow,
+    origin: new URL(chromeStub.runtime.getURL('player.html')).origin,
+    data: { __koKick: { t: 'ready', _koToken: ytf.dataset.koToken } },
+  }));
   await api.probe();
   const bD = lastBadge();
   assert.strictEqual(bD.text, 'YT', 'the running yt layer badges YT');
@@ -335,7 +357,9 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   // kick mapping — its probe would find the same offline channel).
   framePosts.length = 0;
   KO.ytHlsFailed = true;
-  KO.ytHlsFailedAt = Date.now();
+  // The bridge gets one automatic reload first: a fatal error is only a dead
+  // url after the 4s reload grace (content.js ytHardFail).
+  KO.ytHlsFailedAt = Date.now() - 5000;
   KO.ytLoadedUrl = 'https://hls.example/u1';
   KO.ytState = { ready: false, playing: false, muted: true, live: false, dur: 0, ct: 0, error: 0 };
   KO.ytEmbedAt = Date.now() - 10000; // embed grace expired too
@@ -350,6 +374,9 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   // A REAL kick mapping (kickSlug != slug) DOES hand over — in memory only.
   storage.ko = undefined;
   KO.kickSlug = 'realkick';
+  // tryKickFallback is debounced to one attempt per 5s; the same-handle arm
+  // above just spent it.
+  KO.ytKickFallbackAt = 0;
   global.fetch = () => Promise.resolve({
     ok: true,
     json: async () => ({ livestream: { playback_url: 'https://ivs.example/live', id: 's1' } }),
@@ -405,7 +432,9 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   KO.ytId = 'UCxxxxxxxxxxxxxxxxxxxxxx';
   KO.mappings['rodil'] = { yt: '@x' };
   KO.ytHlsFailed = true;
-  KO.ytHlsFailedAt = Date.now();    // inside the 30s backoff window
+  // Past the 4s bridge-reload grace (ytHardFail) and still inside the 30s
+  // mint backoff: the verdict is "dead url", which is the gray badge.
+  KO.ytHlsFailedAt = Date.now() - 5000;
   KO.ytHlsUrl = null;
   KO.ytHlsAt = 0;
   KO.ytEmbedAt = Date.now() - 10000; // embed grace expired too
@@ -449,6 +478,14 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   assert.strictEqual(bH.color, '#6b7280', 'gray = failed, distinct from amber connecting');
   assert.strictEqual(KO.wrap.style.display, 'none', 'wrap stays hidden while the layer is dead');
   // 30s backoff expires -> the probe loop re-enters the youtube branch and re-mints.
+  // The mint needs a channel to mint FOR: with no ref at all ensureYtHls()
+  // records a failure without ever calling the background (its refs list is
+  // empty), which is a fixture gap, not the behaviour under test.
+  // ...and a RESOLVED channel: the probe bails at 'yt-unresolved' before it ever
+  // reaches the mint when ytId is null and ytRaw is not a bare video id.
+  KO.ytRaw = '@x';
+  KO.slug = 'rodil';
+  KO.ytId = 'UCxxxxxxxxxxxxxxxxxxxxxx';
   KO.ytHlsFailedAt = Date.now() - 31000;
   badge.length = 0;
   await api.probe();
@@ -471,7 +508,10 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   KO.player = 'kick';
   KO.playerPreference = 'youtube';     // stored pref is youtube; fallback is in-memory
   KO.kickSlug = 'realkick';            // real mapping — the fallback gate was armed
-  KO.mappings['rodil'] = { kick: 'realkick', yt: '@x' };
+  // The mapping row carries the resolved ytId: the storage handler mirrors it
+  // into KO.ytId on every write, so a row WITHOUT it nulls the id the arm just
+  // set and probeYtLayer bails at 'yt-unresolved' before the mint.
+  KO.mappings['rodil'] = { kick: 'realkick', yt: '@x', ytId: 'UCxxxxxxxxxxxxxxxxxxxxxx' };
   KO.ytRaw = '@x';
   KO.ytId = 'UCxxxxxxxxxxxxxxxxxxxxxx';
   KO.ytHlsFailed = true;
@@ -498,11 +538,17 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
       newValue: { enabled: true, player: 'youtube', playerAt: 2000, mappings: h4Mappings },
     },
   }, 'local');
-  // Async fire(apply) -> probe() -> probeYtLayer -> ensureYtHls mint.
-  await settle(80);
+  // Async fire(apply) -> probe() -> probeYtLayer -> ensureYtHls mint. The probe
+  // is throttled by ytProbeAt, and the H arm above just spent that throttle, so
+  // the re-pick is measured from a clean probe clock (the popup click is a later
+  // user action, not the same tick).
+  KO.ytProbeAt = 0;
+  KO.ytNoEvidence = 0;
+  await settle(120);
   const pH4After = swCalls.filter((m) => m && m.type === 'ko-yt-play').length;
   assert.strictEqual(KO.ytHlsFailed, false, 'retry intent with expired backoff must clear the stale mint failure');
   assert.strictEqual(KO.player, 'youtube', 'retry intent must return the active layer to youtube (not keep kicking)');
+  console.log('DBG', JSON.stringify({diff: pH4After - pH4Before, tail: swCalls.slice(-3), ytId: KO.ytId, ytRaw: KO.ytRaw, url: KO.ytHlsUrl, failed: KO.ytHlsFailed, probe: KO.ytProbeAt, noev: KO.ytNoEvidence, player: KO.player}));
   assert.strictEqual(pH4After - pH4Before, 1, 'the re-pick re-mints exactly once (fresh mint, not the old pendings)');
   assert.ok(KO.ytHlsUrl, 'the re-mint produced a fresh url');
   KO.player = 'kick';
@@ -521,7 +567,7 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   KO.player = 'kick';
   KO.playerPreference = 'youtube';
   KO.kickSlug = 'realkick';
-  KO.mappings['rodil'] = { kick: 'realkick', yt: '@x' };
+  KO.mappings['rodil'] = { kick: 'realkick', yt: '@x', ytId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }; // row carries the resolved id (the mirror nulls KO.ytId otherwise)
   KO.ytRaw = '@x';
   KO.ytId = 'UCxxxxxxxxxxxxxxxxxxxxxx';
   KO.ytHlsFailed = true;
@@ -580,7 +626,7 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   console.log('H5 P4 retry: erase-echo no-mint (playerAt guard) + embed-stall same-value re-mint — OK');
 
   // ---- I: badge state transitions (the 0.8.2 status surface) ---------------
-  KO.mappings['rodil'] = { kick: 'realkick', yt: '@x' };
+  KO.mappings['rodil'] = { kick: 'realkick', yt: '@x', ytId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }; // row carries the resolved id (the mirror nulls KO.ytId otherwise)
   KO.ytHlsFailed = false;
   KO.ytHlsFailedAt = 0;
   // KICK Playing -> green KICK
@@ -677,7 +723,10 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   KO.ytId = 'UCxxxxxxxxxxxxxxxxxxxxxx';
   KO.mappings['rodil'] = { yt: '@x' };
   KO.ytHlsFailed = true;
-  KO.ytHlsFailedAt = Date.now();    // backoff — the mint will not retry mid-test
+  // A failure older than the 4s grace but inside the 30s backoff: conclusive
+  // (gray) AND the mint will not retry mid-test. Set at `now` the verdict is
+  // still AMBER — the 0.8.49 hard-fail needs >4s since the failure.
+  KO.ytHlsFailedAt = Date.now() - 10000;
   KO.ytHlsUrl = null;
   KO.ytHlsAt = 0;
   KO.ytEmbedAt = Date.now() - 10000;
@@ -862,11 +911,17 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   mKO.wrap.style.display = 'block';
   mountApi.syncMute();
   assert.strictEqual(nativeVideo.paused, true, 'overlay pauses Twitch playback');
-  assert.strictEqual(nativeVideo.muted, true, 'overlay mutes Twitch playback');
+  // 0.8.50: content.js is NOT allowed to write a mute or a volume — ko-audio.js
+  // is the single authority, and the two writers this used to be are exactly
+  // what reverted the owner's unmute within 400 ms.
+  assert.strictEqual(nativeVideo.muted, false, 'content.js leaves the native mute alone (ko-audio.js owns it)');
+  const elementAudioWrites = src.split('\n').filter((l) => !l.trim().startsWith('//')
+    && /\b(v|el|video|native|hidden|vid)\.(muted|volume)\s*=[^=]/.test(l));
+  assert.strictEqual(elementAudioWrites.length, 0, 'no element.muted/.volume write anywhere in content.js');
   mKO.wrap.style.display = 'none';
   mountApi.rectTick();
   assert.strictEqual(nativeVideo.paused, false, 'hidden failed overlay resumes Twitch playback');
-  assert.strictEqual(nativeVideo.muted, false, 'hidden failed overlay unmutes Twitch playback');
+  assert.strictEqual(nativeVideo.muted, false, 'still no mute write on the way out');
   fakeVideos.length = 0;
   console.log('M fs icon: mount assigns KO_SVG.fs to #ko-fs — OK');
 
@@ -875,8 +930,11 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   // updateKickBar() only when the playhead sits behind the edge (lat ≥ 1
   // arrow step) or on the DVR url; clicking jumps to live via the bridge.
   const p3posts = [];
-  const fakeFrameKick = { ...el('iframe'), id: 'ko-ivs', dataset: { koToken: 'p3kick' }, contentWindow: { postMessage: (m) => p3posts.push(m) } };
-  fakeFrame = { ...el('iframe'), id: 'ko-yt', dataset: { koToken: 'p3yt' }, contentWindow: { postMessage: (m) => p3posts.push(m) } };
+  // koReady models a COMMITTED navigation: 0.8.47 queues commands until the
+  // frame reports in, and a frame object re-created without its `load` event
+  // would sit in that queue forever (harness artifact, not a code path).
+  const fakeFrameKick = { ...el('iframe'), id: 'ko-ivs', dataset: { koToken: 'p3kick', koReady: '1' }, contentWindow: { postMessage: (m) => p3posts.push(m) } };
+  fakeFrame = { ...el('iframe'), id: 'ko-yt', dataset: { koToken: 'p3yt', koReady: '1' }, contentWindow: { postMessage: (m) => p3posts.push(m) } };
   mountApi.mount();
   assert.ok(mKO.wrap, 'mountApi exposed for the pill test');
   const goliveP3 = mKO.wrap.querySelector('#ko-golive');
@@ -1062,19 +1120,18 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   const t3b = R();
   assert.strictEqual(t3b.via, 'handle', 'tier 3b: synthetic same-handle');
   assert.strictEqual(t3b.slug, 'host:yt:@spreen', 'tier 3b synthetic host-scoped slug');
-  // Tier 4: videoId fallback (watch page, no metadata).
+  // Tiers 4 and 5 do NOT exist (0.8.47). A YouTube video id or a UC channel id
+  // is not a kick handle: deriving one invented a channel and made the page
+  // request kick.com/api/v{1,2}/channels/<guessed> from the youtube.com origin,
+  // which Chrome blocked twice per video (owner console 2026-11-07). No match,
+  // no overlay — the assertion is the ABSENCE of a guess.
   KO.mappings = {};
   R_setYt({});
-  assert.strictEqual(R().via, 'videoId', 'tier 4: watch videoId fallback');
-  assert.strictEqual(R().slug, 'host:yt:zzzzzz', 'tier 4 host:yt:<videoId> slug');
-  // Tier 5: ytId fallback (metadata UC only, untracked channel). A non-watch
-  // page (channel page) carries channelId but no video id.
+  assert.strictEqual(R(), null, 'no videoId-derived kick channel');
   KO.mappings = {};
   R_setYt({ cid: 'UCDDDDDDDDDDDDDDDDDDDDDD' });
   Object.assign(global.location, { hostname: 'www.youtube.com', pathname: '/channel/UCDDDDDDDDDDDDDDDDDDDDDD', search: '' });
-  const t5 = R();
-  assert.strictEqual(t5 && t5.via, 'ytId-fallback', 'tier 5: bare ytId fallback');
-  assert.strictEqual(t5.slug, 'host:yt:UCDDDDDDDDDDDDDDDDDDDDDD', 'tier 5 host:yt:<UC> slug');
+  assert.strictEqual(R(), null, 'no UC-derived kick channel');
   // Unknown /@handle page -> synthetic same-handle (still a valid identity).
   R_setYt({ handle: 'xyz' });
   Object.assign(global.location, { pathname: '/@xyz', search: '' });
@@ -1150,7 +1207,11 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   KO.player = 'kick';
   KO.slug = 'rodil';
   KO.kickSlug = 'realkick';
-  KO.mappings = { rodil: { kick: 'realkick', yt: '@x' } };
+  // The row carries a STORED ytId: the storage listener mirrors the row into
+  // the live state on every change (`KO.ytId = m.ytId || null`), and with no
+  // stored id the flip would go through the background resolver — out of
+  // scope here and stubbed to "unresolved" in this harness.
+  KO.mappings = { rodil: { kick: 'realkick', yt: '@x', ytId: 'UCRRRRRRRRRRRRRRRRRRRRRR' } };
   KO.ytRaw = '@x';
   KO.ytId = 'UCRRRRRRRRRRRRRRRRRRRRRR';
   const T_VIDEO = videoEl('tw-main-video');
@@ -1166,7 +1227,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   KO.ytHlsUrl = 'https://hls.example/live-flip';
   KO.ytHlsAt = Date.now();
   KO.ytState = { ready: true, live: true, playing: true, muted: false, ct: 5, dur: 60, lat: 2 };
-  fakeFrame = { ...el('iframe'), id: 'ko-yt', dataset: { koToken: 't' }, contentWindow: { postMessage() {} } };
+  fakeFrame = { ...el('iframe'), id: 'ko-yt', dataset: { koToken: 't', koReady: '1' }, contentWindow: { postMessage() {} } };
   // Mount a kick layer, then flip to youtube via a storage player change.
   await api.probe();
   assert.ok(KO.wrap, 'flip: wrap is mounted after the kick probe');
@@ -1221,12 +1282,18 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   await api.loadState();
   assert.strictEqual(KO.kickMuted, true, 'first run defaults kickMuted:true (owner: no audio leaks)');
   KO.kickMuted = true;
-  storage.ko = { vols: { kick: { v: 0.4, m: false } } };
+  // Audio intent is TAB-LOCAL (ko-audio.js, sessionStorage). The shared record
+  // must carry no audio: a row here is what made one tab's mute reach every
+  // other tab through storage.onChanged (owner report 2026-11-08).
+  storage.ko = { vols: { kick: { v: 0.4, m: false }, twitch: { v: 0.2, m: true } } };
   await api.loadState();
-  assert.strictEqual(KO.kickMuted, false, 'a stored muted:false choice is NOT clobbered');
-  assert.strictEqual(KO.kickVol, 0.4, 'stored kick volume applied');
+  assert.strictEqual(KO.kickMuted, true, "another tab's stored volumes do NOT reach this tab's intent");
+  assert.strictEqual(KO.kickVol, 1, 'and do not change this tab volume');
+  storage.ko = { enabled: true, player: 'kick', mappings: {} };
+  const savedRec = await new Promise((res) => api.saveState(false).then(() => res(storage.ko)));
+  assert.ok(savedRec && !('vols' in savedRec), 'the shared record carries NO vols field');
   storage.ko = undefined;
-  console.log('U mute: first-run kickMuted:true; stored muted:false preserved — OK');
+  console.log('U mute: first-run kickMuted:true; shared record carries no audio — OK');
 
   // ---- V: levels -> vertical quality menu -> setLevel ----------------------
   // Reuse the mountApi's real id-tree: renderQualityMenu reads #ko-quality-menu.
@@ -1405,7 +1472,10 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   KO.playerPreference = 'kick';
   KO.slug = 'rodil';
   KO.kickSlug = 'realkick'; // a REAL kick mapping: the handover gate is armed
-  KO.mappings = { rodil: { kick: 'realkick', yt: '@x' } };
+  // The row carries the UC id: the storage listener mirrors the row into the
+  // live state on every change, so a row without it would erase KO.ytId and
+  // route the flip through the (unstubbed) background resolver.
+  KO.mappings = { rodil: { kick: 'realkick', yt: '@x', ytId: 'UCXXXXXXXXXXXXXXXXXXXXXX' } };
   KO.ytRaw = '@x';
   KO.ytId = 'UCXXXXXXXXXXXXXXXXXXXXXX';
   KO.twDeleted = false;
@@ -1502,6 +1572,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   KO.kickFrame = null; KO.kickWin = null;
   fakeFrame = { ...el('iframe'), contentWindow: { postMessage: (m) => framePosts.push(m) } };
   fakeFrame.dataset.koToken = 'p1yt';
+  fakeFrame.dataset.koReady = '1'; // committed navigation (see the 0.8.47 ready gate)
   doc.getElementById = (id) => (id === 'ko-yt' ? fakeFrame : null);
   KO.ytState = { ready: true, live: true, playing: true, muted: false, ct: 40, dur: 60, lat: 7 }; // edge = 47
   framePosts.length = 0;
@@ -1601,6 +1672,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   KO.kickFrame = null; KO.kickWin = null;
   fakeFrame = { ...el('iframe'), contentWindow: { postMessage: (m) => framePosts.push(m) } };
   fakeFrame.dataset.koToken = 'p1cy';
+  fakeFrame.dataset.koReady = '1';
   doc.getElementById = (id) => (id === 'ko-yt' ? fakeFrame : null);
   framePosts.length = 0;
   api.onOverlayKeydown({
@@ -1633,7 +1705,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   KO.wrap = wrap;
   KO.ytState = { ready: true, live: true, playing: true, muted: false, ct: 40, dur: 60, lat: 7 };
   KO.kickFrame = null; KO.kickWin = null;
-  fakeFrame = { ...el('iframe'), id: 'ko-yt', dataset: { koToken: 'p2yt' }, contentWindow: { postMessage: (m) => framePosts.push(m) } };
+  fakeFrame = { ...el('iframe'), id: 'ko-yt', dataset: { koToken: 'p2yt', koReady: '1' }, contentWindow: { postMessage: (m) => framePosts.push(m) } };
   doc.getElementById = (id) => (id === 'ko-yt' ? fakeFrame : null);
   framePosts.length = 0;
   msgListeners.forEach((listener) => listener({
@@ -1652,7 +1724,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   KO.kickOnDvr = false;
   KO.activeUrl = 'https://ivs.example/live-p2c';
   KO.kickState = { state: 'Playing', pos: 100, lat: 1, dur: 200 , ts: Date.now() };
-  fakeFrame = { ...el('iframe'), id: 'ko-ivs', dataset: { koToken: 'p2ck' }, contentWindow: { postMessage: (m) => framePosts.push(m) } };
+  fakeFrame = { ...el('iframe'), id: 'ko-ivs', dataset: { koToken: 'p2ck', koReady: '1' }, contentWindow: { postMessage: (m) => framePosts.push(m) } };
   KO.kickFrame = fakeFrame; KO.kickWin = fakeFrame.contentWindow;
   doc.getElementById = () => null; // no ko-yt in this world -> kick listener owns it
   framePosts.length = 0;
@@ -1683,7 +1755,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   KO.wrap = wrap;
   KO.ytState = { ready: true, live: true, playing: true, muted: false, ct: 40, dur: 60, lat: 7 };
   KO.kickFrame = null; KO.kickWin = null;
-  fakeFrame = { ...el('iframe'), id: 'ko-yt', dataset: { koToken: 'p2dyt' }, contentWindow: { postMessage: (m) => framePosts.push(m) } };
+  fakeFrame = { ...el('iframe'), id: 'ko-yt', dataset: { koToken: 'p2dyt', koReady: '1' }, contentWindow: { postMessage: (m) => framePosts.push(m) } };
   doc.getElementById = (id) => (id === 'ko-yt' ? fakeFrame : null);
   framePosts.length = 0;
   api.onOverlayKeydown({
