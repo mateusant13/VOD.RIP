@@ -250,3 +250,18 @@ goes.
 The gate's own summary line is `RED: 24/24 warm arm(s) missed a budget`, and
 per the standing rule that is reported as-is: no arm is claimed as meeting the
 400 ms ceiling.
+
+## §229.1 Unresolved: the YouTube cold control produced no frame at all
+
+In the `--reps 3` run, `CONTROL row 9 | youtube | ready=true seconds=6
+first_frame=none | stalls=n/a -> NOT-MEASURED (instrument fault)` on **all three
+reps**, and the gate printed `RED: instrument fault(s) above`. Two different
+things can print that (a harness capture failure, or a cold row that genuinely
+never painted), and the `fault()` note that distinguishes them is printed above
+the tail this lane captured — so it is **not resolved here**, and it is not
+recorded as a pass either. The same control was fine in the single-rep phase run
+(§228: `CONTROL row 9 | youtube | ready=true seconds=6 first_frame=519 ms`,
+`EXPECTED-FAIL` as designed), which points at something specific to that row in
+that run rather than at a standing cold-playback defect. Next lane: re-run with
+the fault line captured (`| tee`), then probe that one URL cold if the note says
+"no first frame in 20 s".
