@@ -2255,3 +2255,27 @@ O composer `watcher/herdr_notify.py` agora nomeia **o projecto do maior movedor 
 (`_owner_project()`, mapa `state/herdr/project-map.json`, raiz mais longa vence, correspondência por
 substring porque uma raiz pode ter espaços; `None` em vez de um projecto vizinho). Commit `3b7163b` em
 `I:\!watcher`, 2 braços de teste novos, arquivo inteiro verde (36 → 38).
+
+### §213.1 — o conserto de classe CHEGOU (H:\!gravador `bf3a1bd`), com os números da própria lane
+
+| o que | antes | depois |
+|---|---|---|
+| io da varredura (instrumento: `watcher perf`) | `118.16 MB/s` python + `118.72 MB/s` ffmpeg, resolução nativa | `0.16 MB/s` no braço isolado com teto; `18.35 + 13.14 MB/s` no sweep de produção (lê o mp4 de origem) |
+| decodes do mesmo acervo | dois (duas cópias a correr) | um — a segunda cópia publica o pid dono e sai com **rc 0** |
+| `mp.Pool` de `scan.py:638` | `CreateProcess` flags `[0, 0]` (sem console flag) | `CREATE_NO_WINDOW`, provado nas flags reais: 2/2 marcados, controlo 0/2 |
+| threads | `or 2` (`intervalo-nsfw.py:117`, `scan.py:47`) | `or 1`, com `NSFW_THREADS` propagado a nf/picos/onnxruntime |
+| pipe do quadro | rgb24 720x1280@15fps = 41.5 MB/s | lado maior em 320 (input real do `320n`), 16x menos pipe |
+| teto | nenhum | `vigia.py:67 TETO_CPU = 20`, aplicado em `vigia.py:424` |
+| trabalho | — | **continua a completar**: json de produção escrito às 22:14, `8819 amostras`, `dur 587.9`, `completo True`, 32 trechos |
+
+A equivalência do detector foi MEDIDA antes de mexer no pipe (6 quadros reais: tensor bit-idêntico no
+caminho de refino, `max|Δ| = 0.0`; no caminho ffmpeg o score decisivo moveu no máximo `0.045`), e o
+coalescing foi provado com dois braços vivos + um controlo negativo com o dono do lock morto (o lock é
+roubado corretamente).
+
+### §213.2 — o mapa de projectos tinha um buraco, e era este
+
+`H:\!gravador` **não estava** em `I:\!watcher\state\herdr\project-map.json`, então `_owner_project()`
+respondia `None` justamente para o produtor do incidente. Registado (o mapa é a identidade de panes, e um
+projecto que move bytes pertence lá). O braço de teste do `None` foi movido para uma raiz que não existe,
+e o de `gravador` passou a exigir a atribuição — 2/2 verdes.
