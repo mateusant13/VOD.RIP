@@ -2,9 +2,9 @@
  "lane": "vodrip",
  "harness": "pi",
  "authoritative_record": "runs/TC-20261108-warm-instant.md",
- "section": 212,
- "commit": "0d5f3430",
- "verdict": "§212. BEND: familie 6 de leis aterrada. `bash tools/bend_verify.sh` -> gate green, 17 leis, 4 controlos negativos, 7.5 s; `python tools/bend_proof_ledger.py` -> green laws=17. As tres leis novas traduzem em claim o assert de runtime `deduped + unsupported + kept.length === planned`; o espelho `src/warmScope.test.ts` foi VISTO VERMELHO (3 falhas) contra um planner sem o ramo de dedupe e verde (7/7) contra o planner real. MUDANCA AO PLANO: as duas leis `judge_join_*` foram REMOVIDAS antes do commit porque nao existe funcao de producao que as alcance (F-6) -- uma lei sobre uma decisao que nenhum codigo consulta e um modelo virado para a frente, nao uma prova.",
+ "section": 213,
+ "commit": "c44c9ab0",
+ "verdict": "§213. STUTTER respondido com medicao: tres produtores de UMA classe em H:/!gravador (orfao do sweep 44872, duplicata da lane 30108, orfao scan.py com 3.41 GB de commit). Par antes/depois com `python -m watcher perf`: disk_lat 18.3ms -> 0.8ms, stall_gap 19ms -> 0ms, e o sweep sobrevivente continuou a trabalhar (400/14284 quadros). Conserto de classe despachado (lane GravadorSweepCage). Composer do DM agora nomeia o projecto do movedor de bytes (I:/!watcher 3b7163b, 2 bracos de teste). Falsificador do dono re-corrido em build corrente: 6 bracos, pior 1342 ms, exit 0.",
  "claimed_at": "2026-11-07T21:30Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
  "phase": "bend-landed",
@@ -228,7 +228,7 @@
    }
   }
  },
- "updated": "2026-11-09T01:06:39.131223Z",
+ "updated": "2026-11-09T01:16:32.114714Z",
  "bend": {
   "laws": 17,
   "controls": 2,
@@ -244,23 +244,12 @@
   "family6": "the warm plan partitions every planned row (deduped/unsupported/kept), bound to planChannelWarmUrls by 3 mirror arms in src/warmScope.test.ts, watched failing (3 red) against a planner with the dedupe branch removed"
  },
  "green_runs": 20,
- "worst_arm_ms": 2745,
+ "worst_arm_ms": 2156,
  "note": "3x10/10 green, all arms <3000ms; full J: temp volume was the hidden tail",
  "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
  "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render",
  "open": "§177: YouTube live RESOLVE closed (cold 1838 ms, was 9058 ms / >15 s NO MEDIA). Still open, measured today (2026-11-07): (a) Kick VOD card 3423 ms when services.kick_gate is in a Cloudflare cooldown - the app's channel refresh (/api/channel/videos 1489 ms) competes with the click, 2411 ms otherwise; (b) Twitch vod arm 3246-5057 ms in runs where /api/channel/clips sat at 20-30 s (socket timeout) - not reproducible in a quiet minute (706-2260 ms).",
- "falsifier": {
-  "cmd": "node scripts/verify-live-preview-3s.mjs",
-  "exit": 0,
-  "arms": {
-   "startup": 1324,
-   "live#1": 975,
-   "live#1:hold": 20000,
-   "live#2": 506,
-   "vod": 1128
-  },
-  "host": "cpu 59% of 20 (11 busy)"
- },
+ "falsifier": "node scripts/verify-live-preview-3s.mjs -> exit 0, 6 arms under 3000 ms on a CURRENT build (ui=built 2026-11-09 01:15 current): startup 1342, live#1 1178, live#2 425, live:hover 1036, vod 408, live#1:hold 20000 PLAYED THROUGH. Class: passed-in-stalled-window (the governor was in a crit window; the budget held anyway).",
  "sections_done": [
   "§146 settings read lease",
   "§147 governor routes + skills",
@@ -286,6 +275,6 @@
   "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
   "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)"
  },
- "updated_at": "2026-11-09T01:06:39.131223Z",
+ "updated_at": "2026-11-09T01:16:32.114714Z",
  "test_suite": "3218 testes. Runs: 3214/4 (§197-199) -> 3215/3 (§200: 2 liam o appdata real, 1 spy process-wide) -> confirmacao final a correr. Suite serializada por cadeado; scratch com dono por pid."
 }
