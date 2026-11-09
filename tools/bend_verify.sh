@@ -33,6 +33,11 @@
 #        (b) a copy with one proof definition DELETED must NOT check;
 #        (c) a copy with one proof BODY EMPTIED must NOT check -- if either
 #            prints ALL PROOFS CHECK, the gate is not reading proof state.
+#   4. MIRROR COVERAGE. A law proves a statement over the MODEL; only a mirror
+#      test binds it to production. Every pinned law must be named literally by
+#      at least one mirror file (`src/*.test.ts`, `backend/tests/*law*.py`).
+#      Strength is not mechanisable -- a weak arm passes -- but "no binding at
+#      all" is, and that is the state a law added without its mirror reaches.
 #
 # Exit codes (POL-6 -- typed, never silent):
 #   0  every law checks, and every negative control fails for the right reason
@@ -45,6 +50,7 @@
 #      deleted/renamed, or a new one was added without updating the pin)
 #   6  a proof-state tamper probe misbehaved (a gutted proof still checked, the
 #      probe could not build a changed copy, or it failed for the wrong reason)
+#   7  a pinned law has NO mirror test (no production function is bound to it)
 #
 # Toolchain install: docs/EVOLUTION_TOOLCHAIN.md
 
@@ -477,6 +483,40 @@ if [ "$CLAIMS_STATUS" -eq 0 ]; then
   exit 4
 fi
 echo "PASS: LAWS.bend alone reports its laws as open claims: $(echo "$CLAIMS_OUT" | grep 'TODOs found' | head -1)"
+
+# (a3) MIRROR COVERAGE (exit 7). The kernel proves the MODEL; only a mirror
+# binds the model to production, and a law no mirror names is evidence of
+# nothing. Measured 2026-11-09: `warm_plan_dedupes_exactly_the_duplicate` HAD a
+# law-named arm that asserted only `deduped <= planned` -- it stayed green under
+# a classifier that never dedupes. Nothing mechanical can tell a strong arm from
+# a weak one; what this check refuses is the state where the binding does not
+# exist at all, which is the state a law added today reaches by default.
+#
+# Coverage is by NAME: every pinned law must appear literally in a mirror file
+# (`src/*.test.ts`, `backend/tests/*law*.py`). The paths are relative to the
+# repo root and contain no spaces; the unquoted `$MIRROR_FILES` is the file list
+# grep should read, not a word to match.
+MIRROR_FILES="$(cd "$REPO_WIN" && ls src/*.test.ts backend/tests/*law*.py 2>/dev/null)"
+if [ -z "$MIRROR_FILES" ]; then
+  echo "FAIL: no mirror files found (src/*.test.ts, backend/tests/*law*.py)."
+  exit 7
+fi
+UNMIRRORED=""
+while IFS= read -r LAW; do
+  [ -n "$LAW" ] || continue
+  # shellcheck disable=SC2086  # intentional: $MIRROR_FILES is the file list
+  if ! ( cd "$REPO_WIN" && grep -qF -- "$LAW" $MIRROR_FILES ); then
+    UNMIRRORED="$UNMIRRORED $LAW"
+  fi
+done <<EOF
+$EXPECTED_SORTED
+EOF
+if [ -n "$UNMIRRORED" ]; then
+  echo "FAIL: laws with no mirror test (no production function is bound to them):$UNMIRRORED"
+  echo "      A law proves a statement over the model. Without a mirror it says nothing about this app."
+  exit 7
+fi
+echo "PASS: every pinned law is named by a mirror test ($(printf '%s\n' $MIRROR_FILES | grep -c .) files scanned)."
 
 # (b) PROOF-STATE TAMPER PROBES. Two tampered copies, because "the proof is gone"
 # and "the proof is there but empty" are DIFFERENT edits, and a gate that claims

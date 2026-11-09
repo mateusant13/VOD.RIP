@@ -452,13 +452,12 @@ law retry_attempts_advance_on_the_same_media:
   {next_attempts(True{}, True{}, prev) == (1n + prev : Nat) : Nat}
 
 # ===========================================================================
-# LAW FAMILY 6 -- THE WARM PLAN ACCOUNTS FOR EVERY ROW, AND THE JOIN
-#                   ACCELERATES EXACTLY AT THE WARM->COLD BOUNDARY.
+# LAW FAMILY 6 -- THE WARM PLAN ACCOUNTS FOR EVERY ROW.
 #
 # THE OWNER'S PROMISE (2026-11-08): *"warm for 5-8 s until the video is truly
-# loaded cold past that"*. Two decisions carry that promise, and both are pure:
+# loaded cold past that"*. The decision that carries it is pure:
 #
-#   (a) WHICH ROWS A CHANNEL WARMS. `planChannelWarmUrls` walks every row of
+#   WHICH ROWS A CHANNEL WARMS. `planChannelWarmUrls` walks every row of
 #       a channel, keeps the newest N per platform, and then classifies each
 #       kept row into exactly one of three classes: DEDUPED (the same media is
 #       already accepted from another platform), UNSUPPORTED (the URL names no
@@ -471,18 +470,20 @@ law retry_attempts_advance_on_the_same_media:
 #       no duplicate can be warmed twice (which is the defect that costs the
 #       same download twice and starves the second click).
 #
-#   (b) WHEN THE PLAYER STOPS WAITING ON THE WARM HEAD. While the warm clip
-#       plays, the cold source is being prepared. The player ACCELERATES (it
-#       prefetches the next window and does not let the warm clip loop) exactly
-#       when the head is running low AND the cold source has not answered. If
-#       the cold half is ready the handoff happens silently; if the head is not
-#       low there is nothing to accelerate. A verdict computed the other way
-#       round is what produces the visible seam: either a stutter at the join
-#       (accelerating too late) or a cold restart of media that was already
-#       playing (accelerating when it was not needed).
+# NOT SHIPPED AS A LAW, AND WHY (F-6, recorded rather than proved). This family
+# once claimed a second decision -- WHEN THE PLAYER STOPS WAITING ON THE WARM
+# HEAD (accelerate the cold half exactly when the head is low AND the cold
+# source has not answered). Measured 2026-11-09, that decision has NO pure
+# production entry point in this tree: `grep -rn "accelerat" src --include=*.ts`
+# finds no decision function, and the choice lives inside a player effect with
+# no exported value to call. A law over a model of it would quantify over a
+# configuration no caller reaches (BEND_PROOFS_REFERENCE section 9), so it is
+# recorded here as prose; the join stays guarded by behaviour, not by a
+# theorem. Reopen this note -- do not widen the claim -- if the decision ever
+# becomes a pure exported function.
 #
 # REJECTS: the unconditioned classifier (dedupes on rank rather than on
-# identity), and the join judge that accelerates on either flag alone.
+# identity).
 # ===========================================================================
 
 type RowClass is Data:

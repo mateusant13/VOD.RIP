@@ -96,12 +96,30 @@ describe('warm scope — law family 6 mirror (partition of every planned row)', 
   const plan = planChannelWarmUrls({ id: 'ch_mrafykd6', vodVideos: ROWS });
   const plannedRows = plan.perPlatform.flatMap((p) => p.rows);
 
-  it('warm_plan_dedupes_exactly_the_duplicate: only non-kept rows are counted deduped', () => {
-    // Every row of every per-platform newest-N list is exactly one of: a
-    // duplicate (counted once in `deduped`), an unsupported URL, or a kept URL.
-    // `deduped` may therefore never exceed the number of planned rows, and the
-    // kept URLs may never repeat a media the planner already accepted.
-    expect(plan.deduped).toBeLessThanOrEqual(plannedRows.length);
+  // The 7 Kick re-uploads of YouTube streams in the planned slice: same title,
+  // length within the dedupe tolerance. Derived by hand from the fixture above
+  // (2026-11-09) so the expectation does not come from the planner's counter.
+  const KICK_DUPLICATE_IDS = [
+    'a2ff047a-ec53-454c-8ae3-f4f57000dfca',
+    '80d0d89f-ab8b-46ad-b236-e1fd6573cdfb',
+    'a3051d3e-ed3d-4fdb-b816-cf82960b717f',
+    '5fc14a55-1efd-473b-a423-4ecef500f8ab',
+    'e888b9fb-1e7c-4c1e-86bd-def269ca0ae1',
+    '4e037654-5cab-4abf-b264-43c6acfe2c9f',
+    '2a837151-fd71-4234-a4c4-828c07561dfd',
+  ];
+
+  it('warm_plan_dedupes_exactly_the_duplicate: the 7 cross-platform copies, and only those', () => {
+    // EXACT, not "at most": the law is `classify_row(dup, url).deduped == dup`,
+    // so a classifier that never dedupes (deduped = 0) or one that dedupes an
+    // extra row must break this arm. Watched red 2026-11-09: neutralising the
+    // `sameWarmVod` check in `planChannelWarmUrls` made `plan.deduped` 0 and
+    // this arm failed, while the previous `toBeLessThanOrEqual` form stayed
+    // green -- a law-named arm that cannot fail on the defect it names is not
+    // a mirror.
+    expect(plannedRows).toHaveLength(24);
+    expect(KICK_DUPLICATE_IDS).toHaveLength(7);
+    expect(plan.deduped).toBe(KICK_DUPLICATE_IDS.length);
     const keptIds = plan.urls.map((u) => u.split('/').pop());
     expect(new Set(keptIds).size).toBe(keptIds.length);
   });
@@ -109,18 +127,21 @@ describe('warm scope — law family 6 mirror (partition of every planned row)', 
   it('warm_plan_never_keeps_a_duplicate: a deduped media is absent from the URLs', () => {
     // The 7 Kick copies of YouTube streams are deduped, so none of their IDs
     // may appear in the warm URL list while the YouTube original does.
-    const kickDupes = ROWS.filter(
-      (r) => r.platform === 'Kick' && r.duration !== 49 && r.title.includes('!PIX'),
-    ).map((r) => r.id);
-    expect(kickDupes.length).toBeGreaterThan(0);
-    for (const id of kickDupes) {
+    for (const id of KICK_DUPLICATE_IDS) {
       expect(plan.urls.some((u) => u.includes(id))).toBe(false);
     }
   });
 
   it('warm_plan_keeps_exactly_the_url_that_is_not_a_duplicate: kept === !dup && isUrl', () => {
-    const kept = plan.urls.length;
-    const expected = plannedRows.length - plan.deduped - plan.unsupported;
-    expect(kept).toBe(expected);
+    // 24 planned - 7 deduped - 0 unsupported = 17 kept, and the kept list is
+    // EXACTLY the newest 8 of YouTube, the newest 8 of Twitch, and the one
+    // Kick-only row -- in platform preference order.
+    expect(plan.unsupported).toBe(0);
+    const expectedUrls = [
+      ...ROWS.slice(0, 8).map((r) => r.url),
+      ...ROWS.slice(9, 17).map((r) => r.url),
+      'https://kick.com/titiltei/videos/d2f9aacc-cc1d-45ec-938b-d09f70d1c30b',
+    ];
+    expect(plan.urls).toEqual(expectedUrls);
   });
 });

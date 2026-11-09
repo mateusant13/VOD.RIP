@@ -51,8 +51,21 @@ from hidden_exec import run as hidden_run  # noqa: E402
 LEDGER_DIR = REPO / ".bend-ledger"
 LEDGER = LEDGER_DIR / "runs.jsonl"
 GATE = REPO / "tools" / "bend_verify.sh"
-WATCHED = ("bend_core/LAWS.bend", "bend_core/PROOF.bend", "bend_core/NEGATIVE.bend", "bend_core/NEGATIVE_SELECT.bend", "bend_core/NEGATIVE_DEADLINE.bend", "bend_core/NEGATIVE_WARM.bend", "tools/bend_verify.sh")
-GATE_VERSION = "1"  # bump when a structural check is added/removed
+# Every artifact a green verdict depends on. The control files are GLOBBED, not
+# listed by hand: the gate pins the control SET (`EXPECTED_CONTROLS`, exit 3 on
+# drift), so a control cannot enter bend_core/ without the gate being updated --
+# and a hand-written list here silently omitted a new control from the hash
+# record (measured 2026-11-09: four controls existed, the list was correct only
+# by luck). The glob makes the ledger watch exactly what the gate runs.
+WATCHED = (
+    ("bend_core/LAWS.bend", "bend_core/PROOF.bend")
+    + tuple(
+        p.relative_to(REPO).as_posix()
+        for p in sorted((REPO / "bend_core").glob("NEGATIVE*.bend"))
+    )
+    + ("tools/bend_verify.sh",)
+)
+GATE_VERSION = "2"  # bump when a structural check is added/removed (v2: mirror coverage, exit 7)
 TAIL = 4000  # bytes kept from each stream
 
 
