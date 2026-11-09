@@ -3,8 +3,8 @@
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
   "section": 79,
-  "commit": "8f9bc86e",
-  "verdict": "§79 the matrix and the warm gate, measured: every API arm is known and the 3 s budget holds on the steady-state paths (Kick live 515 ms, YouTube live 943 ms, Kick VOD 1277 ms, Twitch/YouTube warm VOD 7-131 ms), the clip arm went 4467->1212 ms; the warm top-8 gate is RED against the 400 ms bar with the phase named (session-create 115-236 ms for Kick/Twitch, which have no snapshot shell like YouTube's 7-8 ms one) and the 9 s latch holds with 0 stalls. YouTube VOD cold is 24 318 ms (synchronous DASH window mux with vod_duration=0.0, so no byte range) - recorded, not fixed.",
+  "commit": "55eb7e22",
+  "verdict": "§79 the matrix and the warm gate, measured: every API arm is known and the 3 s budget holds on the steady-state paths (Kick live 515 ms, YouTube live 943 ms, Kick VOD 1277 ms, Twitch/YouTube warm VOD 7-131 ms), the clip arm went 4467->1212 ms; the warm top-8 gate is RED against the 400 ms bar with the phase named (session-create 115-236 ms for Kick/Twitch, which have no snapshot shell like YouTube's 7-8 ms one) and the 9 s latch holds with 0 stalls. YouTube VOD cold is 24 318 ms (synchronous DASH window mux with vod_duration=0.0, so no byte range) - recorded, not fixed. | §9-§12: a warm Twitch/Kick create no longer fetches the VOD page (181-236 ms -> 21 ms, and duration_sec became real: 18 343.266 s); search closed 4 defects incl. a full 5.8M-row scan (3 576 ms -> 1 ms) and a span pass that fabricated cross-platform hits; 72 spent transcribe rows are revivable; the warm plan is fed by a refreshed platform list (planned 273 -> 306).",
   "claimed_at": "2026-11-09T01:45Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "measure-everything",
@@ -283,10 +283,14 @@
     "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)",
     "229": "um snapshot morno que nao serve master nao e mais registrado: 7 de 8 linhas YouTube quentes mediam first_frame=none em 20 s porque o master respondia 404 'no upstream master yet'; agora o snapshot e recusado (UnusableWarmSnapshot), invalidado e o clique paga um resolve de verdade - os 4 bracos YouTube passaram a pintar (live#1 855 ms, live#2 265 ms, live:hover 615 ms, vod 883 ms)",
     "233": "cada tipo de linha do clique: 8 s de clip, caminho YouTube por URL resolvida (28 s -> 0.3-3.9 s), parser Kick canonico consertado (5/12 -> 12/12 playable), clip sob demanda no clique (vod 3201 -> 908 ms), e o release de dono morto passa a gastar o orcamento de tentativas (arquivo morto vira park)",
-    "79": "everything measured: API matrix (Kick/YouTube live ~0.5-0.9 s, Kick VOD 1277 ms, warm VOD 7-131 ms, YouTube VOD COLD 24 318 ms), clip fix 4467->1212 ms, warm gate RED with session-create named as the phase that spends the budget, 9 s latch green, third-segment 'Unknown preview resource' 404 reproduced without a browser"
+    "79": "everything measured: API matrix (Kick/YouTube live ~0.5-0.9 s, Kick VOD 1277 ms, warm VOD 7-131 ms, YouTube VOD COLD 24 318 ms), clip fix 4467->1212 ms, warm gate RED with session-create named as the phase that spends the budget, 9 s latch green, third-segment 'Unknown preview resource' 404 reproduced without a browser",
+    "9": "warm create paid a fetch of the VOD page; head read instead (181-236->21 ms, real duration)",
+    "10": "search audit: 4 defects closed, semantic dead (model absent), p50 6.1 s before the fixes",
+    "11": "transcriptions: 33% coverage, 460 spent rows, 72 revivable, 3 terminal classes fixed",
+    "12": "preview slice: 4 order-dependent failures that pass alone; stash incident documented, files restored, stash kept"
   },
-  "updated_at": "2026-11-09T06:50:00Z",
-  "test_suite": "3218 testes base; this pass added 5 search + 6 revive + 14 warm-list tests, all green; full suite re-run at the end of §79",
+  "updated_at": "2026-11-09T07:35:00Z",
+  "test_suite": "3218 base + 5 search + 6 revive + 14 warm-list + 3 growing-probe tests, all green in isolation; full suite 4 RED that pass alone (order/load dependent, §12)",
   "transcribe_audit": {
     "coverage": {
       "youtube": "6474/13023 (49.7%)",
