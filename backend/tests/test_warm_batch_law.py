@@ -194,3 +194,61 @@ def test_a_head_without_its_session_is_re_queued(monkeypatch):
     counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
     assert counts["queued"] == 3 and counts["already"] == 0, counts
     assert len(queued) == 3, queued
+
+
+def test_a_video_its_chain_already_failed_is_counted_dead_not_queued(monkeypatch):
+    """A row the warm would dead-skip must not be reported as `queued`.
+
+    MEASURED 2026-11-09: a 96-row YouTube plan reported `queued 20` on every
+    pass while `already` stayed at 76. Those 20 were videos yt-dlp itself calls
+    "This video is unavailable" (`extract fail reason=all_fallbacks_exhausted`
+    in tmp/vodrip-devall-api.log, then `_warm_vid_dead` for 6 h), so
+    `kickoff_youtube_batch_warm` returned without doing anything and the
+    counter lied. planned = already + dead + queued has to hold.
+    """
+    from services.preview import warm_refresher
+
+    queued: list[str] = []
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm",
+        lambda url, prefer_height=360: queued.append(url),
+    )
+    monkeypatch.setattr(
+        "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
+    )
+    monkeypatch.setattr(
+        "services.preview.session.warm_session_available", lambda url, h=360: False
+    )
+    monkeypatch.setattr(
+        "services.preview.warm._warm_vid_dead", lambda key: True
+    )
+
+    counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
+    assert counts["dead"] == 3, counts
+    assert counts["queued"] == 0, counts
+    assert queued == [], "a dead row must not be handed to the warm"
+    assert counts["planned"] == counts["already"] + counts["dead"] + counts["queued"]
+
+
+def test_the_same_row_is_queued_when_its_dead_mark_expired(monkeypatch):
+    """Negative control: with no dead mark the row is queued, so the arm above
+    is proving the dead check and not an unconditional skip."""
+    from services.preview import warm_refresher
+
+    queued: list[str] = []
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm",
+        lambda url, prefer_height=360: queued.append(url),
+    )
+    monkeypatch.setattr(
+        "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
+    )
+    monkeypatch.setattr(
+        "services.preview.session.warm_session_available", lambda url, h=360: False
+    )
+    monkeypatch.setattr("services.preview.warm._warm_vid_dead", lambda key: False)
+
+    counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
+    assert counts["queued"] == 3 and counts["dead"] == 0, counts

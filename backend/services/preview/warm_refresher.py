@@ -872,8 +872,8 @@ def warm_youtube_rows(
     stop: Optional[threading.Event] = None,
     deadline: Optional[float] = None,
 ) -> Dict[str, int]:
-    """Queue a warm per row unless the platform is frozen or the head is ready."""
-    counts = {"planned": len(rows), "queued": 0, "already": 0, "gate_frozen": 0}
+    """Queue a warm per row unless the platform is frozen, dead, or the head is ready."""
+    counts = {"planned": len(rows), "queued": 0, "already": 0, "dead": 0, "gate_frozen": 0}
     from services.yt_gate import youtube_gate_active
 
     if youtube_gate_active():
@@ -886,6 +886,7 @@ def warm_youtube_rows(
         return counts
     from services.preview.prog_head import prog_head_status
     from services.preview.session import warm_session_available
+    from services.preview.warm import _warm_vid_dead, _youtube_warm_inflight_key
 
     for row in rows:
         if stop is not None and stop.is_set():
@@ -895,6 +896,22 @@ def warm_youtube_rows(
         url = str(row.get("url") or "")
         if not url:
             continue
+        # A DEAD ROW IS NOT A QUEUED ROW. `kickoff_youtube_batch_warm` returns
+        # immediately for a video whose chain already failed (`_warm_vid_dead`
+        # holds it for 6 h), but the leg counted it as "queued" anyway - so a
+        # plan could report "queued 20" on every pass while nothing was being
+        # warmed, and `already` never converged. MEASURED 2026-11-09: the 20
+        # unwarmed rows of a 96-row YouTube plan were videos yt-dlp itself calls
+        # "This video is unavailable" (2cXqQPbZztE, 71c06noLAeM), dead-marked
+        # after `extract fail reason=all_fallbacks_exhausted`. They are counted
+        # here instead of queued, so planned = already + dead + queued.
+        try:
+            key = _youtube_warm_inflight_key(url)
+            if key and _warm_vid_dead(key):
+                counts["dead"] += 1
+                continue
+        except Exception:  # noqa: BLE001 - a status read must never break the leg
+            logger.debug("youtube warm leg: dead check failed", exc_info=True)
         try:
             # A HEAD ON DISK IS NOT A WARM CLICK. `prog_head_status.ready` says
             # the opening 6 s are cached, which is what the first frame reads;
@@ -922,8 +939,9 @@ def warm_youtube_rows(
         except Exception:  # noqa: BLE001 - best effort
             logger.debug("youtube warm leg: queue failed %s", url[:60], exc_info=True)
     logger.info(
-        "youtube warm leg: planned=%d queued=%d already=%d frozen=%d",
-        counts["planned"], counts["queued"], counts["already"], counts["gate_frozen"],
+        "youtube warm leg: planned=%d queued=%d already=%d dead=%d frozen=%d",
+        counts["planned"], counts["queued"], counts["already"], counts["dead"],
+        counts["gate_frozen"],
     )
     return counts
 
