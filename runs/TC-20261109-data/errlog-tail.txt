@@ -1,0 +1,41 @@
+path=C:\Users\Administrador\AppData\Roaming\VOD.RIP\logs\errors.jsonl total=508
+{"ts": "2026-11-09T16:25:50.486470+00:00", "kind": "http_503", "message": "GET /api/preview/hls/c6fda2892a117ef1/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:25:52.510831+00:00", "kind": "http_503", "message": "GET /api/preview/hls/c6fda2892a117ef1/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:27:11.524146+00:00", "kind": "http_409", "message": "GET /api/preview/hls/d43d1a9e0ab7b97d/master.m3u8: Preview session is progressive - use stream.mp4"}
+{"ts": "2026-11-09T16:30:12.057065+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:13.518733+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:14.132754+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:15.675450+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:16.663126+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:18.040010+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:19.166149+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:20.730409+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:22.121546+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:23.601369+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:25.212952+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:26.653722+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:28.520763+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:29.877726+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:30:31.996348+00:00", "kind": "http_503", "message": "GET /api/preview/hls/af7716b60f12556a/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:01.626017+00:00", "kind": "http_409", "message": "GET /api/preview/hls/9d1d6e8c20e5679b/master.m3u8: Preview session is progressive - use stream.mp4"}
+{"ts": "2026-11-09T16:31:01.672443+00:00", "kind": "unhandled", "message": "GET /api/preview/hls/9d1d6e8c20e5679b/stream.mp4: URL host not allowed for preview: <empty> (session=9d1d6e8c20e5679b kind=hls master='' url='')"}
+{"ts": "2026-11-09T16:31:02.868814+00:00", "kind": "unhandled", "message": "GET /api/preview/hls/9d1d6e8c20e5679b/stream.mp4: URL host not allowed for preview: <empty> (session=9d1d6e8c20e5679b kind=hls master='' url='')"}
+{"ts": "2026-11-09T16:31:05.485034+00:00", "kind": "http_404", "message": "GET /api/preview/hls/9d1d6e8c20e5679b/stream.mp4: Preview session is not progressive"}
+{"ts": "2026-11-09T16:31:17.225274+00:00", "kind": "http_409", "message": "GET /api/preview/hls/3eeedd13fdd09a67/master.m3u8: Preview session is progressive - use stream.mp4"}
+{"ts": "2026-11-09T16:31:17.269486+00:00", "kind": "unhandled", "message": "GET /api/preview/hls/3eeedd13fdd09a67/stream.mp4: URL host not allowed for preview: <empty> (session=3eeedd13fdd09a67 kind=hls master='' url='')"}
+{"ts": "2026-11-09T16:31:25.893118+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:27.245397+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:27.769043+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:29.062184+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:29.802739+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:31.097926+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:32.134720+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:33.416900+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:34.690277+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:35.990879+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:37.504431+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:39.101335+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:40.877693+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:42.164470+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:31:44.243254+00:00", "kind": "http_503", "message": "GET /api/preview/hls/a7b7c61ef2b56169/master.m3u8: Preview session has no upstream master yet — retry"}
+{"ts": "2026-11-09T16:32:11.146028+00:00", "kind": "http_409", "message": "GET /api/preview/hls/bbe5e03c0c956a10/master.m3u8: Preview session is progressive - use stream.mp4"}
