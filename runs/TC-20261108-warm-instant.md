@@ -2150,3 +2150,67 @@ Os 4 skipped são os braços que medem a share de CPU e a declaram abaixo do pis
 estrangulado (`cpu_share.require_cpu`), cada um nomeando o número — não são verdes disfarçados. As 843 s de parede
 são o custo real da suite a 20 % de tecto (antes: 967-1291 s sem tecto nenhum), e a caixa ficou livre para o
 trabalho interativo do dono durante toda a corrida.
+
+## §212 — Bend 2: a família 6 de leis vem para a frente (o plano de warm particiona todas as linhas)
+
+O dono ordenou (2026-10-29) que vodrip **use** o bundle Bend 2, não que o copie. O que faltava não era o
+porte (`docs/bend/` já é byte-idêntico ao `I:\!manager`) nem o gate (`tools/bend_verify.sh` já corria): era uma
+lei sobre a decisão que **este** trabalho novo introduziu, o plano de warm por canal.
+
+### O que é afirmado
+
+`planChannelWarmUrls` (`src/previewPlayerUtils.ts`) percorre cada linha de um canal, fica com as N mais recentes
+por plataforma, e classifica cada uma em **exactamente uma** de três classes: DEDUPED (a mesma media já aceite
+noutra plataforma), UNSUPPORTED (o URL não nomeia plataforma nenhuma) ou KEPT (vai para o endpoint de batch).
+O código já afirma isto — `console.assert(deduped + unsupported + kept.length === planned)` — mas um assert só
+cobre as entradas que alguém correu. Em Bend é uma afirmação sobre **todas**:
+
+```
+warm_plan_dedupes_exactly_the_duplicate
+warm_plan_never_keeps_a_duplicate
+warm_plan_keeps_exactly_the_url_that_is_not_a_duplicate
+```
+
+### A prova
+
+```
+bash tools/bend_verify.sh   -> gate green  (17 leis, 4 controlos negativos, 7.5 s)
+python tools/bend_proof_ledger.py -> green  laws=17
+```
+
+`NEGATIVE_WARM.bend` é o controlo: classifica um duplicado como deduped **e** como kept, o defeito que o
+assert de produção existe para apanhar, e o gate exige que ele falhe nomeando
+`Location: warm_plan_never_keeps_a_duplicate`.
+
+### O espelho, visto vermelho
+
+`src/warmScope.test.ts` ganhou três braços nomeados pelas leis, contra as 27 linhas reais do canal `ch_mrafykd6`.
+Foi **visto falhar** contra um planner com o ramo de dedupe removido — 3 falhas, a que importa é
+`warm_plan_never_keeps_a_duplicate: expected true to be false` — e verde (7/7) contra o planner real:
+
+```
+node node_modules/vitest/vitest.mjs run src/warmScope.test.ts
+  mutado: Tests 3 failed | 4 passed (7)
+  real:   Tests 7 passed (7)
+```
+
+### Duas leis removidas antes do commit, e porquê
+
+A primeira versão trazia também `judge_join_accelerates_*` (a decisão de acelerar no join warm→cold). **Foi
+removida**: não existe função de produção que a alcance. A regra F-6 do bundle exige que cada lei nomeie a
+entrada de produção que a atinge, e uma lei sobre uma decisão que nenhum código consulta é um modelo virado para
+a frente — prosa com sintaxe de prova. Fica registada aqui como o trabalho seguinte: quando o jogador passar a
+consultar essa decisão (`headLow` = o head warm a acabar, `coldReady` = a fonte cold respondeu), a família volta
+com a função que a consome no mesmo diff.
+
+### O que isto NÃO prova
+
+Nem um milissegundo. O orçamento de 3000 ms continua a ser do falsificador, e na mesma sessão a matriz de
+plataformas voltou a passar com números reais:
+
+| braço | ms | veredicto |
+|---|---|---|
+| Twitch VOD (`url:card`) | 2229 | PASS |
+| YouTube (`url:card`) | 2345 | PASS |
+| Kick (startup) | 1452 | PASS |
+| Kick (live + vod, cache de head) | 506-791 | PASS |
