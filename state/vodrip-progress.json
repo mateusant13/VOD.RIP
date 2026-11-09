@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 79,
-  "commit": "55eb7e22",
+  "section": 80,
+  "commit": "6df18151",
   "verdict": "§79 the matrix and the warm gate, measured: every API arm is known and the 3 s budget holds on the steady-state paths (Kick live 515 ms, YouTube live 943 ms, Kick VOD 1277 ms, Twitch/YouTube warm VOD 7-131 ms), the clip arm went 4467->1212 ms; the warm top-8 gate is RED against the 400 ms bar with the phase named (session-create 115-236 ms for Kick/Twitch, which have no snapshot shell like YouTube's 7-8 ms one) and the 9 s latch holds with 0 stalls. YouTube VOD cold is 24 318 ms (synchronous DASH window mux with vod_duration=0.0, so no byte range) - recorded, not fixed. | §9-§12: a warm Twitch/Kick create no longer fetches the VOD page (181-236 ms -> 21 ms, and duration_sec became real: 18 343.266 s); search closed 4 defects incl. a full 5.8M-row scan (3 576 ms -> 1 ms) and a span pass that fabricated cross-platform hits; 72 spent transcribe rows are revivable; the warm plan is fed by a refreshed platform list (planned 273 -> 306).",
   "claimed_at": "2026-11-09T01:45Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -255,7 +255,7 @@
   "note": "3x10/10 green, all arms <3000ms; full J: temp volume was the hidden tail",
   "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
   "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render",
-  "open": "§177: YouTube live RESOLVE closed (cold 1838 ms, was 9058 ms / >15 s NO MEDIA). Still open, measured today (2026-11-07): (a) Kick VOD card 3423 ms when services.kick_gate is in a Cloudflare cooldown - the app's channel refresh (/api/channel/videos 1489 ms) competes with the click, 2411 ms otherwise; (b) Twitch vod arm 3246-5057 ms in runs where /api/channel/clips sat at 20-30 s (socket timeout) - not reproducible in a quiet minute (706-2260 ms).",
+  "open": "warm gate still RED 6/9 (client half: master requested 150-330 ms after the session answers, meta->frame 60-490 ms); pre-created session for rendered rows is the structural cut",
   "falsifier": "node scripts/verify-live-preview-3s.mjs -> exit 0, 6 arms under 3000 ms on a CURRENT build (ui=built 2026-11-09 01:15 current): startup 1342, live#1 1178, live#2 425, live:hover 1036, vod 408, live#1:hold 20000 PLAYED THROUGH. Class: passed-in-stalled-window (the governor was in a crit window; the budget held anyway).",
   "sections_done": [
     "§146 settings read lease",
@@ -289,7 +289,7 @@
     "11": "transcriptions: 33% coverage, 460 spent rows, 72 revivable, 3 terminal classes fixed",
     "12": "preview slice: 4 order-dependent failures that pass alone; stash incident documented, files restored, stash kept"
   },
-  "updated_at": "2026-11-09T07:35:00Z",
+  "updated_at": "2026-11-09",
   "test_suite": "3218 base + 5 search + 6 revive + 14 warm-list + 3 growing-probe tests, all green in isolation; full suite 4 RED that pass alone (order/load dependent, §12)",
   "transcribe_audit": {
     "coverage": {
@@ -305,5 +305,7 @@
     "root_cause": "rows already queued before the enqueue door check were never swept; each claim downloaded up to 44 h of livestream HLS before ASR"
   },
   "last": "§223 master.m3u8 responde 409 quando o MP4 morno esta pronto: YouTube warm 1250/1331 -> 912/778/861 ms, sem os 10-11 404 do master",
-  "last_note": "§79 warm gate RED (400 ms bar, named cause: session create); YouTube VOD cold 24.3 s; search fixes landed (span pass fabricated hits, LIKE->FTS5 3576->1 ms, span gate, title cache) and the transcribe revive"
+  "last_note": "§79 warm gate RED (400 ms bar, named cause: session create); YouTube VOD cold 24.3 s; search fixes landed (span pass fabricated hits, LIKE->FTS5 3576->1 ms, span gate, title cache) and the transcribe revive",
+  "done_summary": "twitch clip 4467->1212 ms | warm create page fetch removed (21/51-58 ms) | search span prefilter 3576->1 ms, FTS5 29.7->5.3 s | spent transcribe rows revivable (72 qualify) | warm plan refreshed from the platform list (273->306 rows) | YouTube mux given fmt+vod_duration so the range can engage",
+  "blocked": "YouTube preview resolver DOWN on this box: every video incl. dQw4w9WgXcQ answers 'YouTube preview unavailable for this video'; cold-VOD before/after CANNOT-MEASURE today"
 }
