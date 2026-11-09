@@ -59,6 +59,13 @@ const PORT = arg('port', '5173');
 const CHANNEL = arg('channel', 'ch_mrafykd6');
 const PER_PLATFORM = Number(arg('per-platform', '8'));
 const FIRST_BUDGET = Number(arg('first-budget', '400'));
+// REPEAT, THEN JUDGE THE MEDIAN. Measured 2026-11-09 on this box: the SAME
+// build measured 774 ms and 1 133 ms on the SAME warm arm, and 619 -> 1 147 ms
+// across two runs - the run-to-run spread is bigger than every lever that was
+// left, so a single run can neither credit an improvement nor deny one. With
+// `--reps N` each arm is clicked N times and the budget is judged on the
+// MEDIAN, with every sample printed beside it.
+const REPS = Math.max(1, Number(arg('reps', '1')));
 const MIN_SECONDS = Number(arg('min-seconds', '5'));
 const STALL_WINDOW = Number(arg('stall-window', '6000'));
 const STALL_READY_MS = Number(arg('stall-ready-ms', '150'));
@@ -547,7 +554,40 @@ try {
   // A Vite dev reload (another agent editing src/) destroys the page context
   // mid-arm. That is a cost of the workspace, not a product failure: reopen the
   // channel and retry the arm ONCE. A second failure still aborts as a fault.
+  const measureArmRepeated = async (arm, withPhase) => {
+    const samples = [];
+    let last = null;
+    for (let rep = 1; rep <= REPS; rep += 1) {
+      const row = await findRow(arm);
+      if (!row) {
+        return {
+          firstFrame: null, stalls: null, measured: false,
+          note: `row never rendered (panel emptied during rep ${rep})`,
+        };
+      }
+      last = await measureArm(row, withPhase);
+      samples.push({ rep, firstFrame: last.firstFrame, stalls: last.stalls?.total ?? null });
+      console.log(`rep ${arm.ordinal}.${rep} | ${arm.platform} | first_frame=${last.firstFrame ?? 'none'} ms | stalls=${last.stalls?.total ?? 'n/a'}`);
+    }
+    const frames = samples.map((r) => r.firstFrame).filter((n) => typeof n === 'number');
+    if (!frames.length) {
+      return { ...last, firstFrame: null, measured: false, note: `no frame in ${REPS} reps` };
+    }
+    const sorted = [...frames].sort((a, b) => a - b);
+    const median = sorted.length % 2
+      ? sorted[(sorted.length - 1) / 2]
+      : Math.round((sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2);
+    return {
+      ...last,
+      firstFrame: median,
+      stalls: { total: samples.reduce((n, r) => n + (r.stalls ?? 0), 0), ...(last.stalls || {}) },
+      measured: true,
+      note: `median of ${REPS} reps: ${sorted.join('/')} ms`,
+    };
+  };
+
   const measureArmSafe = async (arm, withPhase) => {
+    if (REPS > 1) return measureArmRepeated(arm, withPhase);
     const once = async () => {
       const row = await findRow(arm);
       return row

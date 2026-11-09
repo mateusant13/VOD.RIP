@@ -2694,3 +2694,70 @@ o lock aninhado.
 
 Suites: `test_neg_cache_strike_escalation` + `test_master_progressive_ready` + `test_decode_audio_throttle`
 = **14 passed**, todos sob `watcher run --cpu 40`.
+
+## 225. Re-medição no servidor corrigido: 619-1124 ms, e a atribuição honesta do que falta
+
+`watcher run --cpu 40 -- node scripts/verify-warm-instant.mjs --phase --per-platform 2`, servidor
+reiniciado com o fix do §224 (uma única launch de Chromium, sem lane a editar `backend/`):
+
+| braço | session | master | prog | 1.º byte de mídia | meta | frame |
+|---|---|---|---|---|---|---|
+| youtube #1 | 89ms@218 | — | 41ms@320 | 320 | 793 | **1040** |
+| youtube #2 | 55ms@179 | — | 16ms@315 | 315 | 601 | **774** |
+| kick #1 | 115ms@133 | 13ms@269 | — | seg0 295 | 448 | **619** |
+| kick #2 | 113ms@177 | 16ms@306 | — | seg0 325 | 405 | **758** |
+| twitch #1 | 176ms@163 | 15ms@356 | — | seg0 376 | 441 | **628** |
+| twitch #2 | 187ms@350 | 16ms@559 | — | seg0 601 | 809 | **1124** |
+
+Controlos negativos: 3/3 vermelhos como esperado. Zero stalls em todos os 6 braços. `VERDICT: RED`
+(ceiling 400 ms).
+
+**Onde o tempo vai (medido, não inferido):**
+1. `session` 55-187 ms — POST + resolve morno;
+2. **buraco cliente entre a resposta da sessão e o 1.º pedido de mídia: 60-200 ms** (twitch #2: sessão
+   termina em 350, master só arranca em 543) — é React/attach, não rede;
+3. mídia: 16-41 ms para o 1.º byte (servidor responde bem, `prog_head`/`vod_head` em disco);
+4. **meta-primeiro-byte: 290-475 ms** — demux/decode do MP4/TS no browser até `loadedmetadata`, e o
+   `first_frame` ainda paga +130-300 ms até ao `requestVideoFrameCallback`.
+
+**Atribuição do §223 corrigida:** o braço youtube foi para `prog` direto porque o corpo da sessão já
+dizia `kind=progressive`; a rota já respondia 409 nesse estado antes da mudança. A melhoria medida é
+real, a causa não está provada — está escrito como `MECHANISM UNPROVEN` no docstring do teste.
+
+**Próximos dois alavancas nomeadas** (nenhuma delas é cap de trabalho, as duas são custo de máquina
+ou de latência de attach): (a) eliminar o buraco de 60-200 ms arrancando o pedido de mídia a partir do
+próprio handler da resposta da sessão, em vez de depois dos updates de estado do React; (b) reduzir o
+decode do primeiro frame (keyframes densos no clip morno / GOP curto) — mede-se no mesmo gate.
+
+## 226. Resultado NEGATIVO de um alavanca, e o instrumento que faltava: mediana de N repetições
+
+**Alavanca testada e REVERTIDA: pré-aquecer o socket de mídia antes do commit do React.** A ideia era
+fechar o buraco de 60-200 ms entre a resposta da sessão e o 1.º pedido de mídia, chamando o range fetch
+que `attachProgressivePreview` já faz, mas a partir do handler da sessão (`warmProgressivePreviewSocket`
+em `previewPlayerUtils.ts`, chamado em `App.tsx`/`ChannelExplorePopup.tsx`).
+
+Medido, mesmo build, mesmo servidor, mesmo gate (`--phase --per-platform 2`):
+
+| braço (frame) | sem a alavanca | com (todas as sessões) | com (só bytes locais) |
+|---|---|---|---|
+| youtube #1 | 1 040 | **2 675** | 1 133 |
+| youtube #2 | 774 | **1 133** | 809 |
+| kick #1 | 619 | 669 | 1 147 |
+| kick #2 | 758 | **432** | 1 067 |
+| twitch #1 | 628 | 1 031 | **2 203** |
+| twitch #2 | 1 124 | 776 | 720 |
+
+No braço sem restrição o youtube passou de 29 para **70** pedidos: o fetch duplicado compete com o pedido
+do próprio elemento quando o MP4 é proxyado do googlevideo. Restringir a `cached_progressive` não salvou
+o resultado (720-2 203 contra 619-1 124). **Revertido inteiro** — helper, chamadas e o teste do helper.
+O comentário no ponto de attach diz o número para a próxima lane não repetir.
+
+**O achado que fica: o instrumento não conseguia julgar.** O MESMO build mediu 774 e 1 133 ms no MESMO
+braço; 619 -> 1 147 ms entre duas corridas. A dispersão é maior do que qualquer alavanca restante, então
+uma corrida única nem credita nem recusa uma mudança. `scripts/verify-warm-instant.mjs` ganhou
+**`--reps N`**: cada braço é clicado N vezes, cada amostra é impressa (`rep a.b | platform |
+first_frame=…`), e o budget é julgado na **MEDIANA** (`median of N reps: 720/933/1133 ms`).
+Com `--reps 1` o comportamento é o de antes, exactamente.
+
+Teto continua 400 ms e a mediana ainda está acima: o que falta agora mede-se com `--reps 5` e só uma
+alavanca por vez, senão a próxima "melhoria" é ruído com nome bonito.

@@ -739,6 +739,8 @@ function ChannelExplorePopupInner({
         cachedProgressiveRef.current = res.cached_progressive === true;
         setWindowHlsMuxEndSec(res.window_hls_mux_end ?? 0);
         const resolved = resolvePreviewPlayback(vod.url, res);
+        // No pre-warm here: see the App.tsx note (measured 2026-11-09, it cost
+        // more than it saved and the run-to-run noise exceeds the effect).
         const mergedQualityLabels = clipInfo?.qualities?.length
           ? clipInfo.qualities
           : (res.quality_labels?.length ? res.quality_labels : undefined);

@@ -2278,6 +2278,14 @@ export default function App() {
       // fix is a backend field saying "kind may still change" — not a client
       // poll of the whole body on every click.
       const playback = resolvePreviewPlayback(url.trim(), res);
+      // NO PRE-WARM BEFORE THE COMMIT. Tried 2026-11-09: a ranged fetch fired
+      // from this handler, before React commits the state that attaches the
+      // element, cost MORE than it saved - uninterruptible runs measured
+      // 774 -> 1 133 ms and 1 040 -> 2 675 ms with res 29 -> 70 requests, and
+      // the restricted (local-bytes-only) arm measured 720-2 203 ms against
+      // 619-1 124 ms without it. The timing here is dominated by the browser's
+      // media pipeline and by run-to-run noise (the SAME build measured 774 and
+      // 1 133 ms on the SAME arm), so a lever cannot be credited from one run.
       setPreviewPlayback({
         ...playback,
         variantHeights: res.variant_heights ?? [],
