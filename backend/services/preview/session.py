@@ -3540,6 +3540,30 @@ _LIVE_PROBE_EXECUTOR = ThreadPoolExecutor(
 )
 
 
+# The decision a resolve makes when the YouTube bot gate is armed. Pure, so
+# `bend_core/LAWS.bend` can state it as a law and a proof can discharge it:
+#   gate_armed_never_refuses_a_playable_rung
+GATE_CONTINUE = "continue"
+GATE_SERVE_ANONYM = "serve-anonymous"
+GATE_REFUSE = "refuse"
+
+
+def gate_armed_policy(armed: bool, anon_playable: bool) -> str:
+    """What a YouTube resolve does given the gate and what it already holds.
+
+    `continue` - the gate is open, walk the normal ladder.
+    `serve-anonymous` - armed, and a playable rung is in hand: serve it. An
+    armed gate is an IP-level bot wall; the anonymous ladder is documented to
+    survive it, and the only reason its answer is normally set aside is that a
+    cookie-holder deserves a full ladder. While armed there is no ladder to
+    lose, so refusing here costs the user the whole freeze window.
+    `refuse` - armed with nothing in hand: the only honest answer.
+    """
+    if not armed:
+        return GATE_CONTINUE
+    return GATE_SERVE_ANONYM if anon_playable else GATE_REFUSE
+
+
 def _anon_answer_is_playable(info: Optional[dict]) -> bool:
     """True when the anonymous answer is not DASH-only and its URL SERVES.
 
@@ -3892,16 +3916,17 @@ def _extract_youtube_preview_info(
     from services.yt_gate import youtube_gate_active
 
     if _gate_armed:
-        # A RUNG THAT PLAYS BEATS A HALF HOUR OF NOTHING. The gate is an
-        # IP-level bot wall; the anonymous ladder is documented (above) to
-        # survive it, and the only reason its answer was set aside is that a
-        # cookie-holder deserves a full ladder. During an armed gate there is no
-        # ladder to lose, so the declined 360p rung is the preview. Without
-        # this, every YouTube click for the whole freeze window answered
-        # "YouTube preview unavailable", the client retried the master 39 times
-        # and painted no frame - measured 2026-11-09 on the warm gate, row 3:
+        # A RUNG THAT PLAYS BEATS A HALF HOUR OF NOTHING (see
+        # `gate_armed_policy`, which bend_core/LAWS.bend proves). Without this,
+        # every YouTube click for the whole freeze window answered "YouTube
+        # preview unavailable", the client retried the master 39 times and
+        # painted no frame - measured 2026-11-09 on the warm gate, row 3:
         # 39 x master.m3u8 = 404 over 19 069 ms.
-        if anon_declined is not None and _anon_answer_is_playable(anon_declined):
+        _holdable = anon_declined is not None and _anon_answer_is_playable(
+            anon_declined
+        )
+        _policy = gate_armed_policy(True, _holdable)
+        if _policy == GATE_SERVE_ANONYM:
             logger.info(
                 "preview resolve: gate armed, serving the anonymous rung vid=%s",
                 (vid or full_url)[:40],

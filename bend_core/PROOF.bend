@@ -225,3 +225,50 @@ def Laws.warm_plan_keeps_exactly_the_url_that_is_not_a_duplicate(duplicate, is_u
       {==}
     case False{} False{}:
       {==}
+
+
+# ===========================================================================
+# LAW FAMILY 8 -- THE ARMED-GATE POLICY
+# ===========================================================================
+# Four rows, both sides reduced by the kernel. `Bool.and`/`Bool.not` over a
+# symbolic binder do not reduce, so the splits are written out.
+
+# An armed gate never refuses a playable rung.
+def Laws.gate_armed_never_refuses_a_playable_rung(armed):
+  match armed:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# Serving is exactly "armed and playable".
+def Laws.gate_serves_exactly_the_armed_rung(armed, playable):
+  match armed playable:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
+
+# An open gate always continues.
+def Laws.gate_open_always_continues(playable):
+  match playable:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# Refusing is exactly "armed with nothing to serve".
+def Laws.gate_refuses_exactly_the_armed_empty_hand(armed, playable):
+  match armed playable:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}

@@ -545,3 +545,82 @@ law warm_plan_keeps_exactly_the_url_that_is_not_a_duplicate:
   for duplicate: Bool
   for is_url: Bool
   {RowClass.is_kept(classify_row(duplicate, is_url)) == Bool.and(Bool.not(duplicate), is_url) : Bool}
+
+
+# ===========================================================================
+# LAW FAMILY 8 -- THE ARMED-GATE POLICY
+# ===========================================================================
+# WHY THIS ONE EXISTS: the owner's requirement is that a click starts INSTANT,
+# warm or cold. The gate is the single state where the resolver used to answer
+# "YouTube preview unavailable" while a playable rung sat in its hand, so the
+# click cost the whole freeze window (measured 2026-11-09: 39 master.m3u8 404s
+# over 19 069 ms and no frame). The decision is a pure function of two facts the
+# resolver already knows, so it is a law and not a hope.
+
+type GatePolicy is Data:
+  GatePolicy{serves: Bool, refuses: Bool, goes: Bool}
+
+def GatePolicy.serves_the_rung(c: GatePolicy) -> Bool:
+  match c:
+    case GatePolicy{serves, refuses, goes}:
+      serves
+
+def GatePolicy.refuses(c: GatePolicy) -> Bool:
+  match c:
+    case GatePolicy{serves, refuses, goes}:
+      refuses
+
+def GatePolicy.continues(c: GatePolicy) -> Bool:
+  match c:
+    case GatePolicy{serves, refuses, goes}:
+      goes
+
+# The decision production performs (`gate_armed_policy` in session.py): with the
+# gate open the resolve walks its ladder; armed, it serves the rung it HOLDS and
+# refuses only when it holds nothing.
+def gate_armed_policy(armed: Bool, playable: Bool) -> GatePolicy:
+  match armed:
+    case True{}:
+      match playable:
+        case True{}:
+          GatePolicy{True{}, False{}, False{}}
+        case False{}:
+          GatePolicy{False{}, True{}, False{}}
+    case False{}:
+      GatePolicy{False{}, False{}, True{}}
+
+# An armed gate NEVER refuses a rung that plays.
+#
+# REJECTS: the blanket "return unavailable while armed" that cost a whole
+# freeze window of YouTube previews while a working 360p answer was in hand.
+law gate_armed_never_refuses_a_playable_rung:
+  for armed: Bool
+  {Bool.and(GatePolicy.refuses(gate_armed_policy(armed, True{})), armed) == False{} : Bool}
+
+# The resolve serves exactly when it is armed AND holds a rung (the extensional
+# pin for the implication above: F-6b).
+#
+# REJECTS: a policy that serves an unreliable rung while the gate is open (it
+# would skip the ladder that exists) or refuses while armed with one in hand.
+law gate_serves_exactly_the_armed_rung:
+  for armed: Bool
+  for playable: Bool
+  {GatePolicy.serves_the_rung(gate_armed_policy(armed, playable)) == Bool.and(armed, playable) : Bool}
+
+# With the gate OPEN the resolve always continues: the freeze is the only thing
+# that may change the answer.
+#
+# REJECTS: a policy that refuses or short-circuits on the anonymous rung while
+# no gate is armed (the ladder degradation the decline rule exists to prevent).
+law gate_open_always_continues:
+  for playable: Bool
+  {GatePolicy.continues(gate_armed_policy(False{}, playable)) == True{} : Bool}
+
+# The gate refuses exactly when it is armed with nothing in hand.
+#
+# REJECTS: refusing an armed click that has a rung (1) and continuing an armed
+# click that has none, which would spend the ladder's budget to fail anyway.
+law gate_refuses_exactly_the_armed_empty_hand:
+  for armed: Bool
+  for playable: Bool
+  {GatePolicy.refuses(gate_armed_policy(armed, playable)) == Bool.and(armed, Bool.not(playable)) : Bool}
