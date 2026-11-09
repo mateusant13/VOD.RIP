@@ -77,7 +77,10 @@ _last_run: dict[tuple[str, str], float] = {}
 # the 2.5 s cold tally on the browse path that caused).
 TALLY_TTL_SEC = 300.0
 _TALLY_MAX_ENTRIES = 512
-_tally_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
+_tally_cache: dict[tuple[str, str | None], tuple[float, list[dict]]] = {}
+# Bumped by every drop; a read that started under an older generation does not
+# store its answer (see `_tally_cached`).
+_tally_gen = 0
 
 # The tally query compares with SQLite's `lower()`, which folds ASCII only.
 # Keying on Python's `str.lower()` would split ("Émile" vs "émile") or merge
@@ -86,8 +89,14 @@ _tally_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 _ASCII_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
-def _tally_key(platform: str, channel: str) -> tuple[str, str]:
-    return (platform, (channel or "").translate(_ASCII_FOLD))
+def _tally_key(platform: str, channel: str) -> tuple[str, str | None]:
+    # None and '' are DIFFERENT queries: the SQL compares
+    # `lower(channel) = lower(?)`, so a None channel matches nothing while an
+    # empty one can match a row stored as ''. Folding None to "" served the empty
+    # answer to a caller asking about a NULL channel (and vice versa).
+    if channel is None:
+        return (platform, None)
+    return (platform, channel.translate(_ASCII_FOLD))
 
 
 def _tally_cached(platform: str, channel: str) -> list[dict]:
@@ -101,18 +110,26 @@ def _tally_cached(platform: str, channel: str) -> list[dict]:
             # for JSON), and one in-place edit would poison every later read
             # for the rest of the TTL. The row set is one entry per language.
             return [dict(r) for r in hit[1]]
+        # The generation this read started under. A write that lands WHILE the
+        # query runs must not be stored as a fresh answer: the invalidate it
+        # fired already ran, so storing here would resurrect the pre-write
+        # distribution for a full TTL with nothing left to drop it.
+        gen = _tally_gen
     rows = archive_db.channel_language_tally(platform, channel)
     with _lock:
-        if len(_tally_cache) >= _TALLY_MAX_ENTRIES:
-            # oldest-inserted out; the tally is a hint, not a ledger.
-            _tally_cache.pop(next(iter(_tally_cache)), None)
-        _tally_cache[key] = (time.monotonic(), [dict(r) for r in rows])
+        if gen == _tally_gen:
+            if len(_tally_cache) >= _TALLY_MAX_ENTRIES:
+                # oldest-inserted out; the tally is a hint, not a ledger.
+                _tally_cache.pop(next(iter(_tally_cache)), None)
+            _tally_cache[key] = (time.monotonic(), [dict(r) for r in rows])
     return rows
 
 
 def invalidate_tally(platform: str, channel: str) -> None:
     """Drop one channel's cached tally (new, deleted or re-stamped transcripts)."""
+    global _tally_gen
     with _lock:
+        _tally_gen += 1
         _tally_cache.pop(_tally_key(platform, channel), None)
 
 
@@ -123,7 +140,9 @@ def reset_tally_cache() -> None:
     suites rebind VODRIP_ARCHIVE_DB and point at a swapped archive copy); a tally
     computed from one file must not be served for another.
     """
+    global _tally_gen
     with _lock:
+        _tally_gen += 1
         _tally_cache.clear()
 
 

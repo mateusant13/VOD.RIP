@@ -2219,6 +2219,20 @@ def upsert_video(video: dict) -> None:
         "status": video.get("status", "known"),
         "updated_at": now,
     }
+    # A re-home changes the OLD channel's tally membership as well as the new
+    # one's, and `channel_language_tally` derives membership from videos.channel
+    # — so the pre-write channel has to be read before the row moves. One PK
+    # seek, only when the caller actually carries a channel.
+    prev_channel = None
+    if "channel" in video:
+        try:
+            prev = query(
+                "SELECT channel FROM videos WHERE platform = ? AND video_id = ?",
+                (row["platform"], row["video_id"]),
+            )
+            prev_channel = prev[0]["channel"] if prev else None
+        except Exception:  # noqa: BLE001 - a cache drop must not fail a write
+            prev_channel = None
     execute(
         """INSERT INTO videos (platform, video_id, channel, title, started_at,
            ended_at, duration_sec, archive_path, canonical_key, content_sha256,
@@ -2245,6 +2259,15 @@ def upsert_video(video: dict) -> None:
         {**row, "created_at": now},
     )
     _bump_content_ref("videos")
+    if prev_channel != row["channel"]:
+        for chan in {prev_channel, row["channel"]}:
+            if chan:
+                try:
+                    from services.channel_language import invalidate_tally
+
+                    invalidate_tally(row["platform"], chan)
+                except Exception:  # noqa: BLE001 - a cache drop must not fail a write
+                    pass
 
 
 _CHANNEL_VIDEO_UPSERT_SQL = """INSERT INTO videos (platform, video_id, channel, title, started_at,

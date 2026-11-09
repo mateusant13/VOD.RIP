@@ -131,7 +131,12 @@ def _bounded_copy(src: pathlib.Path, dst: pathlib.Path, channel: str) -> bool:
     except Exception:  # noqa: BLE001 - collection-time import must not explode
         return False
     dst_conn = sqlite3.connect(str(dst), uri=True)
+    # The SOURCE is the live archive of a running app: a read that lands in a
+    # writer's window raises "database is locked" instead of waiting. 5 s is far
+    # above the app's own write bursts (a channel upsert commits in ms).
+    dst_conn.execute("PRAGMA busy_timeout = 5000")
     src_conn = None
+    copied = 0
     try:
         try:
             dst_conn.execute(
@@ -183,11 +188,12 @@ def _bounded_copy(src: pathlib.Path, dst: pathlib.Path, channel: str) -> bool:
                 else ""
             )
             try:
-                dst_conn.execute(
+                cur = dst_conn.execute(
                     f"INSERT INTO {table} ({','.join(cols)})"
                     f" SELECT {','.join(cols)} FROM src.{table} WHERE {where}{limit}",
                     args,
                 )
+                copied += cur.rowcount or 0
             except sqlite3.Error:
                 continue
         dst_conn.commit()
@@ -206,7 +212,12 @@ def _bounded_copy(src: pathlib.Path, dst: pathlib.Path, channel: str) -> bool:
             except sqlite3.Error:
                 continue
         dst_conn.commit()
-        return True
+        # A SCHEMA-ONLY FILE IS NOT A COPY. Every per-table insert above swallows
+        # its own `sqlite3.Error`, so the honest verdict is the row count, not
+        # "no exception was raised": with zero rows the fixture must fall back to
+        # an empty DB and let the tests skip loudly, never pass on an archive
+        # that has no data in it.
+        return copied > 1
     finally:
         try:
             dst_conn.execute("DETACH DATABASE src")
@@ -478,6 +489,25 @@ def test_tally_501_videos_straddling_chunks_is_exact() -> None:
     reset_tally_cache()
 
 
+def _pick_real_channel() -> tuple[str, str]:
+    """The (platform, channel) pair the COPY actually carries transcripts for.
+
+    The copy is a 400-row cut of one channel across every platform, so which
+    platform survives is an accident of the archive's recency: measured
+    2026-11-09, titiltei's 400 newest were 290 kick / 93 twitch / 17 youtube and
+    only 7 of the 93 twitch videos carried transcripts. A hard-coded
+    ("twitch", "titiltei") therefore goes red on the next kick refresh without a
+    line of code changing."""
+    rows = _db.query(
+        "SELECT v.platform AS platform, v.channel AS channel, count(*) AS n"
+        " FROM videos v JOIN transcripts t"
+        " ON t.platform = v.platform AND t.video_id = v.video_id"
+        " GROUP BY v.platform, v.channel ORDER BY n DESC LIMIT 1"
+    )
+    assert rows, "the real-data copy must carry at least one transcribed video"
+    return rows[0]["platform"], rows[0]["channel"]
+
+
 def test_tally_cache_survives_a_platform_clue_and_dies_on_a_delete() -> None:
     """The cache dependency set, pinned: a clue write must NOT drop it (that
     invalidate fired on every channel fetch and made the cache useless), and a
@@ -485,7 +515,7 @@ def test_tally_cache_survives_a_platform_clue_and_dies_on_a_delete() -> None:
     from services.channel_language import _tally_cached, reset_tally_cache
 
     reset_tally_cache()
-    plat, chan = "twitch", "titiltei"
+    plat, chan = _pick_real_channel()
     first = _tally_cached(plat, chan)
     assert first, "the real-data copy must carry titiltei transcripts"
     persist_platform_clue(plat, chan, "Portuguese")
@@ -524,7 +554,7 @@ def test_transcript_write_drops_the_cached_tally() -> None:
     from services.channel_language import _tally_cached, reset_tally_cache
 
     reset_tally_cache()
-    plat, chan = "twitch", "titiltei"
+    plat, chan = _pick_real_channel()
     before = _tally_cached(plat, chan)
     assert before, "the real-data copy must carry titiltei transcripts"
     vid = _db.query(
@@ -552,6 +582,43 @@ def test_transcript_write_drops_the_cached_tally() -> None:
     reset_tally_cache()
 
 
+def test_rehome_drops_both_channels_tallies() -> None:
+    """`upsert_video` is the OTHER writer of videos.channel, and the tally derives
+    membership from that column: a re-home moves one video's segments out of the
+    old channel AND into the new one, so BOTH memos must drop. The bulk writer
+    had this; the single-row one (reachable from POST /api/archive/videos) did
+    not — measured 2026-11-09 by the lens that reviewed the cache commit."""
+    from services.channel_language import _tally_cached, reset_tally_cache
+
+    plat, chan = _pick_real_channel()
+    moved_to = chan + "-tally-rehome-target"
+    row = _db.query(
+        "SELECT v.video_id FROM videos v JOIN transcripts t"
+        " ON t.platform = v.platform AND t.video_id = v.video_id"
+        " WHERE v.platform = ? AND lower(v.channel) = lower(?) LIMIT 1",
+        (plat, chan),
+    )
+    assert row, "need one transcribed video of the real channel"
+    video_id = row[0]["video_id"]
+    reset_tally_cache()
+    old_before = _tally_cached(plat, chan)
+    new_before = _tally_cached(plat, moved_to)
+    assert old_before, "the real channel must have a tally"
+    assert new_before == [], "the target channel must start empty"
+
+    _db.upsert_video({"platform": plat, "video_id": video_id, "channel": moved_to})
+    old_after = _tally_cached(plat, chan)
+    new_after = _tally_cached(plat, moved_to)
+    assert old_after != old_before, (
+        "the re-homed video's segments are still counted for the channel it left"
+    )
+    assert new_after != new_before, (
+        "the re-homed video's segments never arrived at the channel it joined"
+    )
+    _db.upsert_video({"platform": plat, "video_id": video_id, "channel": chan})
+    reset_tally_cache()
+
+
 def main() -> None:
     os.environ["VODRIP_ARCHIVE_DB"] = str(_DB_COPY)
     os.environ["VODRIP_APP_DATA"] = str(_TMP)
@@ -571,6 +638,7 @@ def main() -> None:
         test_tally_501_videos_straddling_chunks_is_exact,
         test_tally_cache_survives_a_platform_clue_and_dies_on_a_delete,
         test_transcript_write_drops_the_cached_tally,
+        test_rehome_drops_both_channels_tallies,
     ):
         fn()
         print(f"PASS {fn.__name__}")
