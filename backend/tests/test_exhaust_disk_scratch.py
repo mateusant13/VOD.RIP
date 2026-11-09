@@ -644,3 +644,22 @@ def test_a_failing_sweep_does_not_kill_the_periodic_thread(monkeypatch):
 
     assert len(calls) >= 3, "one exception stopped every later sweep"
     assert not t.is_alive()
+
+
+def test_a_vodrip_node_that_is_not_test_scratch_is_never_reaped(monkeypatch, tmp_path):
+    """The prefix used to be a bare `vodrip-`, which made every node named
+    `vodrip-<anything>` a candidate. That already cost a 3.48 GB audio.wav
+    (2026-11-07) and it is one keystroke away from costing a worktree, a model
+    download or the owner's own directory: the sweep must match only the
+    prefixes the TESTS create.
+
+    Driven on the real reaper, not on the tuple: a node the tests never make
+    survives a sweep that has no age floor.
+    """
+    _make_dirs(tmp_path, ["vodrip-mydata", "vodrip-tests-stale"], age_sec=2 * 3600)
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    report = _ct._wipe_vodrip_scratch(min_age_s=0.0)
+    assert (tmp_path / "vodrip-mydata").exists(), (
+        "a vodrip- node that is not test scratch must survive"
+    )
+    assert report.removed == ("vodrip-tests-stale",), report

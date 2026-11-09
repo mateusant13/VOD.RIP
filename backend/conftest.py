@@ -445,7 +445,16 @@ def _wipe_vodrip_scratch(min_age_s: float, root: Path | None = None) -> ScratchR
 
 # Every scratch dir prefix tests create in the system temp dir (mkdtemp).
 _SCRATCH_PREFIXES = (
-    "vodrip-", "ai-ask-tests-", "archive-chat-group-", "archive-enrich-v2-",
+    # MEASURED DATA LOSS (2026-11-07): a bare `vodrip-` prefix reaped a 3.48 GB
+    # audio.wav under %TEMP%\vodrip-transcribe-twitch-2914020757 while this suite
+    # ran in the same temp dir. The exclusion list below was the patch for that
+    # one family; this is the class fix - the sweep matches the prefixes the
+    # TESTS actually create, so a node named `vodrip-<anything else>` (a worktree,
+    # a model, a download) is never a candidate at all.
+    "vodrip-tests-", "vodrip-shards-", "vodrip-shardcheck-", "vodrip-shardtest-",
+    "vodrip-shardtest-scope-", "vodrip-ytchat-", "vodrip-vad-",
+    "vodrip-transcript-uniq-", "vodrip-transcribe-", "vodrip-sidecar-asr-",
+    "ai-ask-tests-", "archive-chat-group-", "archive-enrich-v2-",
     "archive-jobs-api-", "archive-jobs-retry-", "archive-phonetic-",
     "archive-ranking-", "archive-robust-", "archive-search-filters-",
     "archive-semantic-", "archive-semantic-real-", "archive-spam-collapse-",
