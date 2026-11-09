@@ -466,7 +466,22 @@ def phase_gate() -> int:
         pass
     from services.preview import warm_refresher as wr
 
-    kick = [r for r in _plan_rows() if r["platform"] == "Kick"][:4]
+    # SYNTHETIC rows, not plan rows: `_capture` is patched below, so nothing is
+    # fetched, and the arm must not depend on which live heads happen to be
+    # stale (measured: once a real Kick pass warmed them, the arm skipped all
+    # four as fresh and reported gate_closed_skipped=0 -- a proof that passes or
+    # fails with the weather). These vids have no head on disk by construction.
+    kick = [{
+        "platform": "Kick",
+        "vid": f"00000000-0000-4000-8000-00000000000{n}",
+        "url": f"https://kick.com/proof/videos/00000000-0000-4000-8000-00000000000{n}",
+        "key": f"kick_00000000-0000-4000-8000-00000000000{n}",
+        # Distinct title, duration and date per row: `same_warm_stream` collapses
+        # rows that look like one broadcast, and four identical fakes deduped to
+        # ONE row (measured: gate_closed_skipped=1 instead of 4).
+        "channel": "proof", "title": f"gate proof {n}",
+        "duration": 60 + n, "created_at": f"2026-01-0{n}T00:00:00Z",
+    } for n in range(1, 5)]
     if len(kick) < 3:
         print("GATE-PROOF NOT POSSIBLE: fewer than 3 Kick rows in the plan")
         return 2
