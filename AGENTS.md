@@ -1115,3 +1115,9 @@ arm runs in this lane (measured 2026-11-09: the same 24-arm gate spread from 940
 runs while ambient went 40.8% -> 59.7%, and a Kick arm with no mux in its path took 8213 ms — the outliers
 track host load, not the code). The API matrix (session create, `/status`, poster byte range) answers most
 questions and spends no decode.
+Measure and discover from the PERSISTENT KERNEL, not with a shell per question. Measured 2026-11-09, two
+samples 20 s apart: `watcher perf` read `CREATION COLD count=5 rate=50.00/s parent=bash.exe(<my tool
+call's shell>)` and then `count=0 rate=0.00/s`; an in-process psutil sample that made zero shell calls saw
+1.0 creations/s, every one parented in ANOTHER pane. A `bash` call per question is itself a process-creation
+burst that the stutter census attributes to this lane. Use `bash` for real binaries and short fact
+pipelines; use the kernel (`eval`) for reading, sampling and computing.
