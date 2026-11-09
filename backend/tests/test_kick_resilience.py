@@ -105,6 +105,33 @@ def test_get_json_5xx_backoff_then_terminal(monkeypatch):
     assert not kick_gate.kick_gate_active(), "5xx is server-side, not a Cloudflare gate signal"
 
 
+def test_get_json_5xx_user_origin_uses_the_click_ladder(monkeypatch):
+    """A click gets at most two attempts, not the eight-attempt sweep ladder.
+
+    MEASURED 2026-11-09 on live Kick data: `GET /api/live/kick?slug=totallynotmu1`
+    answered in 21 855 ms while two other live channels answered in 452-517 ms —
+    the `>= 500` branch retried the whole 8-attempt ladder (1+2+4+8+16+30+30 s of
+    sleeps) in front of a click that is waiting to paint. Fails if `origin` stops
+    reaching the ladder (the defect's shape), which is why it is a budget test and
+    not an assertion about an argument being forwarded.
+    """
+    from services import kick_api_service as k
+
+    calls = {"n": 0}
+
+    def fake_get(url, **kwargs):
+        calls["n"] += 1
+        return _Resp(500)
+
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr("curl_cffi.requests.get", fake_get)
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz", origin="user")
+    assert calls["n"] == k._USER_MAX_ATTEMPTS == 2, (
+        "a user-origin call must not spend the background ladder on a click"
+    )
+
+
 def test_get_json_404_still_terminal_value_error(monkeypatch):
     from services import kick_api_service as k
 
