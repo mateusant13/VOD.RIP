@@ -123,6 +123,9 @@ CREATE TABLE IF NOT EXISTS videos (
 );
 CREATE INDEX IF NOT EXISTS idx_videos_channel  ON videos(channel);
 CREATE INDEX IF NOT EXISTS idx_videos_canonical ON videos(canonical_key);
+-- Case-insensitive channel lookup (see _VIDEO_INDEX_SQL): every channel-language
+-- read compares lower(videos.channel), which the plain channel index cannot serve.
+CREATE INDEX IF NOT EXISTS idx_videos_channel_lower ON videos(platform, lower(channel));
 
 CREATE TABLE IF NOT EXISTS messages (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -956,6 +959,16 @@ def _ensure_kind_column(conn: sqlite3.Connection) -> None:
 _VIDEO_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_videos_channel ON videos(channel)",
     "CREATE INDEX IF NOT EXISTS idx_videos_canonical ON videos(canonical_key)",
+    # `idx_videos_channel` cannot serve `lower(channel) = lower(?)`, and that is
+    # how EVERY channel-language read asks for a channel's rows. Measured on
+    # this box's own archive (2026-11-09, 3 channels): one
+    # `channel_language_tally` call took **7 997 / 13 145 / 15 148 ms**, i.e. a
+    # full scan of `videos` + a nested join into `transcripts` per channel, per
+    # platform, per channel page — the read burst the watcher measured at
+    # 523-884 MB/s in `backend/run.py`. The expression index makes the same
+    # comparison an index seek.
+    "CREATE INDEX IF NOT EXISTS idx_videos_channel_lower"
+    " ON videos(platform, lower(channel))",
 )
 
 # NOTE: idx_transcripts_lang is created inside _ensure_lang_column, NOT here.
@@ -2481,21 +2494,75 @@ def channel_language_tally(platform: str, channel: str) -> list[dict]:
 
     Whisper/YT-caption rows carry a per-segment lang tag (transcripts.lang);
     the tally over all of a channel's transcribed sections is the empirical
-    language distribution the aggregation heuristic uses."""
-    return [
-        dict(r)
+    language distribution the aggregation heuristic uses.
+
+    DRIVEN FROM `videos`, NOT FROM `transcripts`. The obvious form of this
+    query — `JOIN videos v ON … WHERE lower(v.channel)=lower(?)` — makes SQLite
+    scan the whole `transcripts` lang index (**5 861 707 rows** on this box) and
+    probe `videos` 5.8 M times for one channel's answer. Measured 2026-11-09:
+    one call took **7 997 / 13 145 / 15 148 ms** and read hundreds of MB, and
+    `/api/channel/videos` calls it per platform per channel while the startup
+    wave opens every saved channel — the 523-884 MB/s read burst the watcher
+    attributed to `backend/run.py`.
+    The channel's own video ids are a few hundred rows, so they are fetched
+    first and the tally is a bounded set of `idx_transcripts_video` range scans:
+    same answer, ~5 000x less work (see the measurement in the receipt).
+    """
+    vids = [
+        r["video_id"]
         for r in query(
-            """SELECT t.lang AS language, COUNT(*) AS segments,
-                      COUNT(DISTINCT t.video_id) AS videos
-               FROM transcripts t
-               JOIN videos v ON v.platform = t.platform AND v.video_id = t.video_id
-               WHERE v.platform = ? AND lower(v.channel) = lower(?)
-                 AND t.lang IS NOT NULL AND t.lang != ''
-               GROUP BY t.lang
-               ORDER BY segments DESC""",
+            "SELECT video_id FROM videos WHERE platform = ? AND lower(channel) = lower(?)",
             (platform, channel),
         )
     ]
+    if not vids:
+        return []
+    tally: dict[str, dict] = {}
+    # 500 ids per statement keeps every bind list far below SQLite's limit.
+    for i in range(0, len(vids), 500):
+        chunk = vids[i : i + 500]
+        marks = ",".join("?" * len(chunk))
+        for r in query(
+            f"""SELECT lang AS language, COUNT(*) AS segments,
+                       COUNT(DISTINCT video_id) AS videos
+                  FROM transcripts INDEXED BY idx_transcripts_video
+                 WHERE platform = ? AND video_id IN ({marks})
+                   AND lang IS NOT NULL AND lang != ''
+                 GROUP BY lang""",
+            [platform, *chunk],
+        ):
+            lang = r["language"]
+            slot = tally.get(lang)
+            if slot is None:
+                tally[lang] = {
+                    "language": lang,
+                    "segments": int(r["segments"]),
+                    "videos": int(r["videos"]),
+                }
+            else:
+                # A language's videos may straddle two chunks; `videos` is a
+                # DISTINCT count across the whole channel, so it is recomputed
+                # below rather than summed.
+                slot["segments"] += int(r["segments"])
+                slot["videos"] += int(r["videos"])
+    if len(tally) and len(vids) > 500:
+        # Only when chunking could have double-counted a video does the exact
+        # DISTINCT count need one more pass; a single chunk is already exact.
+        exact = {
+            r["language"]: int(r["videos"])
+            for r in query(
+                f"""SELECT lang AS language, COUNT(DISTINCT video_id) AS videos
+                      FROM transcripts INDEXED BY idx_transcripts_video
+                     WHERE platform = ? AND video_id IN ({",".join("?" * len(vids))})
+                       AND lang IS NOT NULL AND lang != ''
+                     GROUP BY lang""",
+                [platform, *vids],
+            )
+        }
+        for lang, n in exact.items():
+            if lang in tally:
+                tally[lang]["videos"] = n
+    return sorted(tally.values(), key=lambda r: -r["segments"])
 
 
 def channel_video_languages(platform: str, channel: str) -> list[dict]:

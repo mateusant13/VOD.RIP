@@ -54,6 +54,47 @@ REAGGREGATE_MIN_GAP_SEC = 600.0
 _lock = threading.Lock()
 _last_run: dict[tuple[str, str], float] = {}
 
+# THE TALLY IS AN AGGREGATE OVER EVERY TRANSCRIPT OF A CHANNEL, AND THE GRID
+# ASKS FOR IT ON EVERY CHANNEL PAGE.
+#
+# Measured 2026-11-09 by the watcher (psutil io_counters, 5 s window) and
+# confirmed here by py-spy: the dev API (`backend/run.py`, pid 59528) read
+# **523-884 MB/s** in bursts at 285-576 % CPU, and the stacks were
+# `channel_language_tally` -> `query` on repeat. `/api/channel/videos` calls
+# `aggregate_channel_language` once per platform per channel, and the startup
+# wave opens every saved channel - so one grid fill re-scanned the transcript
+# table dozens of times for the same answer, which never changes between two
+# pages a second apart.
+#
+# The cache below serves the SAME value for TALLY_TTL_SEC and is cleared by
+# `on_transcribe_done` (new evidence) and `persist_platform_clue` (a fresh
+# platform clue), so nothing waits on a stale tally that matters.
+TALLY_TTL_SEC = 300.0
+_TALLY_MAX_ENTRIES = 512
+_tally_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
+
+
+def _tally_cached(platform: str, channel: str) -> list[dict]:
+    key = (platform, channel.lower())
+    now = time.monotonic()
+    with _lock:
+        hit = _tally_cache.get(key)
+        if hit is not None and now - hit[0] < TALLY_TTL_SEC:
+            return hit[1]
+    rows = archive_db.channel_language_tally(platform, channel)
+    with _lock:
+        if len(_tally_cache) >= _TALLY_MAX_ENTRIES:
+            # oldest-inserted out; the tally is a hint, not a ledger.
+            _tally_cache.pop(next(iter(_tally_cache)), None)
+        _tally_cache[key] = (time.monotonic(), rows)
+    return rows
+
+
+def invalidate_tally(platform: str, channel: str) -> None:
+    """Drop one channel's cached tally (new transcript or platform clue)."""
+    with _lock:
+        _tally_cache.pop((platform, channel.lower()), None)
+
 
 def normalize_language(code: Any) -> Optional[str]:
     """Normalize a language clue/tag to its family code.
@@ -106,7 +147,7 @@ def _transcript_evidence(platform: str, channel: str) -> tuple[list[dict], int]:
 
     Returns (candidates, total_segments); [] when evidence is below the
     minimum — the tally must never decide a channel on a handful of rows."""
-    rows = archive_db.channel_language_tally(platform, channel)
+    rows = _tally_cached(platform, channel)
     total = sum(int(r.get("segments") or 0) for r in rows)
     if total < MIN_TALLY_SEGMENTS:
         return [], total
@@ -205,6 +246,8 @@ def persist_platform_clue(platform: str, channel: str, clue: Any) -> Optional[st
     lang = normalize_language(clue)
     if lang:
         archive_db.set_channel_language(platform, channel, lang)
+        # A fresh platform clue changes what the tally's confidence means.
+        invalidate_tally(platform, channel)
     return lang
 
 
@@ -244,6 +287,7 @@ def on_transcribe_done(
     channel = archive_db.video_channel(platform, video_id)
     if not channel:
         return None
+    invalidate_tally(platform, channel)
     now = time.monotonic()
     key = (platform, channel.lower())
     with _lock:
