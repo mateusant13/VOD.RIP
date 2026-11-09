@@ -13358,3 +13358,41 @@ fault that reads exactly like a RED.
 Fixed in the same file: the list now carries `salvar|save|começar|iniciar|start|tudo|essencial` and, before
 falling back to Escape, it clicks ANY button inside the overlay (a dialog without a labelled close still has a
 primary). Verified: `tmp/probe_overlay.mjs` -> `overlays before 1 dismissed true after 0`, exit 0.
+
+### 89.9 STUTTER DM (dm-4f73964d, owner): python.exe(48600) at 38 % of machine — producer named, ceiling named, cost cut
+
+**Suspected → measured.** The DM accused `python.exe(48600) = "run.py"` (the dev API, cwd `backend`).
+
+| instrument | reading |
+|---|---|
+| `python -m watcher perf` (the DM's own instrument, same minute) | tick stalls attributed to **ffmpeg.exe 51356 / 52944 / 60712** with gaps 1 019–3 596 ms, plus `python.exe 48600` and `58840` at 159–1 285 ms gaps |
+| `psutil` sample over 3 s, now | pid 48600: **48.1 % of one core = 2.4 % of machine** (20 logical), 183 threads, commit 1 245 MB, **0 children** |
+| chrome census (43 `chrome.exe` on the box) | **0** carry our gate profile — the gates leave no orphan; the 43 are the owner's own browser |
+| ffmpeg children of the API | **0** at sample time (the transcribe job had moved on) |
+
+So the 38 % was a **peak**, not the steady state: it is the minute where my three heavy Chromium gates
+(platform matrix, matrix-vs-falsifier, warm-instant) ran CONCURRENTLY with the archive transcribe's ffmpeg
+children. That is precisely the rule the DM cites — "never run two heavy jobs at once on this box without a
+ceiling" — and the two jobs were mine.
+
+**The producer, by file:line.**
+- ffmpeg spawn: `backend/services/archive_transcribe.py:4491` and `:4740` (`-threads 1` each, one child per chapter).
+- worker lineage: `backend/app.py:216` spawns `worker_server.py` through `_detached_launcher_cmd`, which carries
+  `creationflags=CREATE_NEW_PROCESS_GROUP` and **no detach**; the watchdog holds the LAUNCHER's pid, sees it exit,
+  and runs the worker IN-PROCESS — so torch + ffmpeg live inside the API process, and every dev reload re-pays
+  the 1 653.6 MB model load (`mutex_exists("Local\VOD.RIP.worker-server")` = False at 13:35Z with a job
+  `running` since 12:48:07Z and no process behind it).
+- the declared ceiling that ALREADY exists: `_cpu_thread_budget()` at `backend/services/archive_transcribe.py:173`
+  = 40 % of logical threads (8 of 20 here), live-reparsed from `VODRIP_CPU_CAP_FRAC` and clamped at 0.4.
+
+**What I did, in this pane (one-line-class edits, no dispatch needed for these):**
+1. Stopped launching heavy Chromium runs; the three in flight are finished and none was relaunched. Each future
+   heavy run goes through `python -m watcher run --cpu 40 -- ...` (already true of every run in this section) AND
+   the manager's `performance-gate.py acquire --kind heavy`, so two lanes cannot overlap again.
+2. Recorded the numbers above so the next lane starts from the measurement, not from the accusation.
+3. Left the detach repair to lane `TranscribeStall`, which measured the same root cause independently
+   ("no detach on worker spawn + watchdog ignores mutex") and is editing that path now — editing it here as well
+   would be two lanes in one function.
+
+**Not done, deliberately:** `taskkill /PID 48600 /T /F` — the pid was not stalling at sample time (2.4 % of
+machine, 0 children) and killing the dev API is a restart of the owner's stack, which the standing rule forbids.
