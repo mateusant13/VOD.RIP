@@ -2279,3 +2279,55 @@ roubado corretamente).
 respondia `None` justamente para o produtor do incidente. Registado (o mapa é a identidade de panes, e um
 projecto que move bytes pertence lá). O braço de teste do `None` foi movido para uma raiz que não existe,
 e o de `gravador` passou a exigir a atribuição — 2/2 verdes.
+
+## §214 — o stutter nº8 era desta lane: uma varredura recursiva SEM tecto (e o que ficou de guarda)
+
+Atribuição honesta: o DM acusa a árvore de `herdr.exe(23724)`, mas o produtor desta vez **não** é código
+do projeto — é um comando meu: `grep -rln "warm_refresher" --include=*.py .` sobre a árvore inteira
+(`node_modules`, `.git`, `tmp/`), na mesma janela que um `vitest` e um `pytest`. As duas ocorrências
+anteriores foram um sweep órfão e um sweep duplicado, ambos já consertados (`H:\!gravador bf3a1bd`);
+esta é a terceira forma da mesma classe: trabalho pesado nascendo fora do `watcher run`.
+
+| | medido |
+|---|---|
+| episódio (DM) | io 19.0 MB/s em 2 processos da árvore, **57.947 ms/op** no disco, interrupt 24.4 % |
+| depois (mesmo instrumento, `watcher perf`) | cpu 24.4 % de 20, `disk_lat=4.2ms`, `stall_gap=3ms`, `I:` q_now=5 busy 3.3 % w=2.74 MB/s |
+| veredicto vivo | `stall.window [crit] measured=35 attributed=ffmpeg.exe(38444)` — e esse pid **já não existe** (verificado com psutil: nenhum ffmpeg vivo), logo é a cauda do mesmo episódio |
+
+Regra que fica: busca em árvore usa a ferramenta `grep` (ripgrep, limitada), não `bash grep -r`; e o que
+tiver de varrer passa por `watcher run --cpu N --cwd <repo> -- …`. Medido agora: nada meu fora do tecto.
+
+### Dois consertos de ferramenta que o episódio expôs
+
+1. **`herdr-dm.py --body-file`** (`I:\!watcher 9a4014a`). O corpo de uma DM passou por `--body "…"` com
+   backticks e o **shell executou** os comandos: o registo chegou com os trechos substituídos por nada e o
+   rc foi 5, ou seja "entregue". Agora `--body-file` lê UTF-8 de ficheiro e é recusado junto com `--body`;
+   dois braços provam que backticks/aspas/`$HOME`/newline chegam byte-idênticos (40 testes verdes).
+2. **O gate do Kick já não enterra linhas** (`backend/services/preview/warm_refresher.py`). Medido no
+   ledger real `vod-warm-refresh.jsonl`: **63 falhas Kick contra 12 sucessos**, oito delas `KickGateError`
+   no **mesmo segundo**, cada uma escrita em `dead` com cooldown de 1 h e nunca retentada até expirar —
+   cobertura warm do Kick em **2/33 (6 %)** enquanto as cabeças em disco passavam dos 6 h do piso.
+   Uma recusa de gate é a resposta da **plataforma**, não da linha: o resto das linhas daquela plataforma
+   é saltado e nenhuma vai para `dead`.
+
+   Prova (`py -3 -m scripts.prove_warm_refresher gate`, estado isolado por braço):
+
+   ```
+   com o conserto:    {"rows": 4, "gate_closed_skipped": 4, "failed": 0, "dead_kick_after": 0}  GATE-PROOF PASS
+   sem o conserto:    {"rows": 4, "gate_closed_skipped": 0, "failed": 2, "dead_kick_after": 2}  GATE-PROOF FAIL
+   ```
+
+   O braço também ganhou reset de estado: a primeira corrida verde falhou com `dead_kick_after=2` porque o
+   estado de rascunho guardava o enterro do braço RED anterior — um cooldown de 1 h lido como resultado.
+
+### Cobertura warm medida por plataforma (o instrumento do próprio refresher)
+
+`head_is_fresh` sobre as 300 linhas do plano, canal × plataforma:
+
+| plataforma | planeadas | quentes | cobertura |
+|---|---|---|---|
+| Twitch | 267 | 229 | **86 %** |
+| Kick | 33 | 2 | **6 %** (o defeito acima) |
+| YouTube | 0 | — | caminho próprio (`prog_head`), fora deste plano por desenho |
+
+19 de 41 células (canal, plataforma) não estavam completas; as de Kick são todas as mesmas — o gate fechado.
