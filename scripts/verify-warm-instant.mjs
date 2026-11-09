@@ -128,12 +128,20 @@ async function measureArm(row, withPhase) {
     // counters patched by `installPhaseListeners`.
     const imgs = [...document.images];
     const pending = imgs.filter((i) => !i.complete);
-    const net = window.__warmGateNet || { fetch: 0, xhr: 0 };
+    const net = window.__warmGateNet || { fetch: 0, xhr: 0, inflight: new Map(), recent: [] };
+    const now = performance.now();
+    const held = [...(net.inflight || new Map()).values()]
+      .map((r) => ({ kind: r.kind, url: r.url, ageMs: Math.round(now - r.t0) }))
+      .sort((a, b) => b.ageMs - a.ageMs);
     window.__warmGateInflight = {
       imgs: imgs.length,
       pendingImgs: pending.length,
       fetch: net.fetch,
       xhr: net.xhr,
+      // The requests already running when the click landed, oldest first: this
+      // is what the click queues behind, by name.
+      held: held.slice(0, 8),
+      heldCount: held.length,
       sample: pending.slice(0, 3).map((i) => (i.currentSrc || i.src || '').slice(-48)),
     };
     window.__warmGateStart = performance.now();
@@ -401,26 +409,48 @@ async function installPhaseListeners() {
     // is queued behind exactly those. `<img>` is read straight from the DOM
     // (`complete`), fetch/XHR from these wrappers (the app's own calls and
     // hls.js's segment loads both go through them).
-    window.__warmGateNet = { fetch: 0, xhr: 0 };
+    // WHO holds the slots, not just how many. A bare counter says "18 fetches
+    // in flight" and leaves the fix to a guess; every request is tracked from
+    // its start so the click-time dump can name the ones that were already
+    // running when the click landed.
+    window.__warmGateNet = { fetch: 0, xhr: 0, inflight: new Map(), recent: [], seq: 0 };
+    const net = window.__warmGateNet;
+    const track = (kind, url) => {
+      const id = (net.seq += 1);
+      const rec = { kind, url: String(url || '?').slice(-70), t0: performance.now() };
+      net.inflight.set(id, rec);
+      return () => {
+        if (!net.inflight.has(id)) return;
+        rec.ms = Math.round(performance.now() - rec.t0);
+        net.inflight.delete(id);
+        net.recent.push(rec);
+        if (net.recent.length > 40) net.recent.shift();
+      };
+    };
     const rawFetch = window.fetch;
     window.fetch = function (...args) {
-      window.__warmGateNet.fetch += 1;
-      const done = () => { window.__warmGateNet.fetch -= 1; };
+      const a0 = args[0];
+      const url = typeof a0 === 'string' ? a0 : (a0 && a0.url) || '?';
+      net.fetch += 1;
+      const done = track('fetch', url);
+      const finish = () => { net.fetch -= 1; done(); };
       try {
-        return rawFetch.apply(this, args).finally(done);
+        return rawFetch.apply(this, args).finally(finish);
       } catch (err) {
-        done();
+        finish();
         throw err;
       }
     };
     const rawSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function (...args) {
-      window.__warmGateNet.xhr += 1;
+      net.xhr += 1;
+      const doneTrack = track('xhr', this.__warmGateUrl || 'xhr');
       let settled = false;
       const done = () => {
         if (settled) return;
         settled = true;
-        window.__warmGateNet.xhr -= 1;
+        net.xhr -= 1;
+        doneTrack();
       };
       this.addEventListener('loadend', done, { once: true });
       try {
@@ -429,6 +459,11 @@ async function installPhaseListeners() {
         done();
         throw err;
       }
+    };
+    const rawOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+      try { this.__warmGateUrl = url; } catch { /* frozen object */ }
+      return rawOpen.call(this, method, url, ...rest);
     };
     // THE POPUP HAS TWO <video> ELEMENTS. The main one plays the session; the
     // instant-preview overlay plays a LOCAL 8 s clip while the session boots.
@@ -952,7 +987,11 @@ try {
         + ` | stalls=${stalls === null ? 'n/a' : stalls} | res=${ph?.resourceCount ?? 0}`
         + ` | inflight ${ph?.inflight
           ? `img=${ph.inflight.pendingImgs}/${ph.inflight.imgs} fetch=${ph.inflight.fetch} xhr=${ph.inflight.xhr}${ph.inflight.sample?.length ? ` [${ph.inflight.sample.join(',')}]` : ''}`
-          : '—'}${attr}`
+          : '—'}`
+        // The click queues behind these by name, oldest first.
+        + `${ph?.inflight?.held?.length
+          ? ` | held ${ph.inflight.heldCount}: ${ph.inflight.held.map((h) => `${h.kind} ${h.url} (${h.ageMs}ms)`).join(' ; ')}`
+          : ''}${attr}`
       );
     } else {
       console.log(
