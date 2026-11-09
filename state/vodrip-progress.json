@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261108-warm-instant.md",
-  "section": 224,
-  "commit": "1f6ab54e",
+  "section": 227,
+  "commit": "d980dcf2",
   "verdict": "§218. O clique quente, medido braço a braço com URL: o master de uma sessão quente era 404 até o resolve; o chardet varria cinco corpos de playlist (15.7% das amostras py-spy, 182473 reads/s) e foi substituído por um leitor único; a caixa do player é medida antes do teardown e a espera cai a 1 frame quando já há medida. Gate RED 24/24 contra 400 ms, melhor braço 644 ms (Kick) / 673 ms (Twitch) / 660 ms (YouTube); ledger da app: p50 613 ms, p90 1289 ms, 37/38 cliques sob os 3000 ms do objectivo do dono. Classe aberta e nomeada: create YouTube que responde kind=hls com segment_buffer_ready=False (mux frio) — braços de 3227 e 3846 ms.",
   "claimed_at": "2026-11-07T21:30Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -275,7 +275,7 @@
     "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
     "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)"
   },
-  "updated_at": "2026-11-09T01:33:34.445843Z",
+  "updated_at": "2026-11-09T03:39:54.489032Z",
   "test_suite": "3218 testes. Runs: 3214/4 (§197-199) -> 3215/3 (§200: 2 liam o appdata real, 1 spy process-wide) -> confirmacao final a correr. Suite serializada por cadeado; scratch com dono por pid.",
   "transcribe_audit": {
     "coverage": {
