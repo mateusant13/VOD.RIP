@@ -433,7 +433,8 @@ try {
   // ONE in-page pass: every URL is read from the app itself (window.open is
   // overridden), so no filter/URL logic is re-implemented here, and a DOM
   // re-render can never invalidate a half-finished Playwright loop.
-  const enumerated = await page.evaluate(({ perPlatform }) => {
+  const CONTROL_DEPTH = 8;
+  const enumerated = await page.evaluate(({ perPlatform, CONTROL_DEPTH }) => {
     const out = [];
     const counts = {};
     const domRows = [...document.querySelectorAll('[data-vod-row]')];
@@ -441,7 +442,12 @@ try {
       const platform = (row.getAttribute('data-vod-platform') || '').trim().toLowerCase();
       if (!platform) return;
       const n = counts[platform] ?? 0;
-      if (n > perPlatform) return; // 8 warm arms + 1 control
+      // Scan DEEPER than the warm wave: the control must be a row the warm
+      // cannot have reached. Index `perPlatform` (the 9th) turned out to be
+      // inside the wave (measured 2026-11-09: all three controls answered
+      // ready=true seconds=10), so the scan keeps going and the control is the
+      // DEEPEST row read, not the first one after the warm.
+      if (n > perPlatform + CONTROL_DEPTH) return;
       const buttons = [...row.querySelectorAll('button')];
       const previewBtn = buttons.find((b) => /preview/i.test(b.textContent || ''));
       if (!previewBtn) return;
@@ -462,7 +468,7 @@ try {
       out.push({ platform, ordinal: n + 1, domIndex, url, label });
     });
     return out;
-  }, { perPlatform: PER_PLATFORM });
+  }, { perPlatform: PER_PLATFORM, CONTROL_DEPTH });
 
   const byPlatform = new Map();
   for (const item of enumerated) {
@@ -482,7 +488,16 @@ try {
     const warm = bucket.filter((i) => i.url).slice(0, PER_PLATFORM);
     if (warm.length < PER_PLATFORM) fault(`${platform}: only ${warm.length} previewable row(s), expected ${PER_PLATFORM}`);
     for (const arm of warm) arms.push(arm);
-    const control = bucket.filter((i) => i.url)[PER_PLATFORM];
+    // A NEGATIVE CONTROL THAT SITS INSIDE THE WARM PROVES NOTHING. Index
+    // PER_PLATFORM (the 9th row) is the warm wave's own tail: measured
+    // 2026-11-09, all three controls answered `ready=true seconds=10`, so the
+    // label "EXPECTED-FAIL" was borrowed from the FRAME budget and the gate had
+    // never been shown able to fail for coldness. The oldest row of the
+    // platform is outside the warm by construction (the warm takes the newest
+    // N), and it is the row the owner would actually click into a cold wait.
+    const candidates = bucket.filter((i) => i.url);
+    const control = candidates.length > PER_PLATFORM ? candidates[candidates.length - 1] : candidates[PER_PLATFORM];
+    if (control) log(`${platform}: control is row ${control.ordinal} of ${candidates.length} scanned`);
     if (CONTROL && control) controls.push(control);
   }
   if (arms.length === 0) throw new Error('enumerated zero warm arms');
