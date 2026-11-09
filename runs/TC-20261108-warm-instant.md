@@ -2382,3 +2382,43 @@ Conserto: `archive_db.park_live_placeholder_transcribe_jobs()` — parque TERMIN
 razão escrita) e uma varredura por processo dentro de `_claim_next_job`. **Aplicado ao vivo: 896 → 612 em fila**
 (495 Twitch numéricos + 85 Kick uuid + 32 YouTube continuam legítimos). Vermelho primeiro: com a varredura
 desligada o teste de claim escolhe `live-9` em vez de `real-9`; verde depois: 2 testes.
+
+## §216 — o clique quente: o master vinha de um resolve (404), e a onda de boot varria 45 canais por chardet
+
+### O defeito, reproduzido em três linhas
+
+`warm/status` de uma linha Kick totalmente quente: `ready=true seconds=10.0 playlist_cached=true`. O pedido
+seguinte, `GET /api/preview/hls/<sid>/master.m3u8`, respondeu **404 "Preview session has no upstream master
+yet" em 16 ms** — três vezes seguidas, até o resolve do Kick terminar. Ou seja: o clique **não usava o head que
+já estava no disco**; esperava por uma resolução que não precisava. O gate traduziu isso em
+`ATTRIB: master-retries(N)-despite-ready` e **24/24 braços** acima do orçamento de 400 ms (frames 629–4699 ms).
+
+Conserto em duas metades, ambas medidas:
+
+| metade | antes | depois (mesma linha, mesmo servidor) |
+|---|---|---|
+| master da sessão | 404 ×3–21, 16 ms cada, até o resolve | **200 em 15–31 ms**, variante única apontando para a playlist quente via proxy local |
+| playlist de mídia | — | **200 em 32 ms**, `#EXT-X-ENDLIST` do disco |
+| criar sessão (Twitch) | **357–552 ms** (GQL+Usher por clique) | **94 ms** — o resolve é pulado quando o head está no disco |
+| segmentos | — | 10–46 ms do disco (`resource?id=`) |
+
+### O gate depois do conserto (mesmo instrumento, mesma máquina)
+
+`node scripts/verify-warm-instant.mjs --port 7897 --phase` → **RED 24/24** ainda, mas com a atribuição
+mudada: os braços Kick/Twitch agora mostram `master [...]` **s=200** e segmentos de 10–80 ms. Os melhores
+braços caíram para **586 ms (Twitch #2)** e **633 ms (Kick #6)**; e apareceu a classe que faltava ver, porque
+antes ela estava escondida atrás do resolve:
+
+- **fome de executor**: `session-create` de **16 520 ms** (Kick #7), 3 432 ms e 2 069 ms (Twitch #8/#3) em
+  linhas que já estavam quentes — não é rede, é fila.
+- **YouTube** continua em ~1,0–1,3 s até `meta`, e o master dele responde 404 por desenho (é progressivo).
+
+### A causa medida da fome: `chardet` na onda de boot
+
+`py-spy record --pid <servidor> -d 6` e a contagem de folhas de pilha: **15,7 % de todas as amostras dentro de
+`chardet.detect`**, alcançado por `requests.models.text` → `apparent_encoding` em
+`youtube_innertube._resolve_profile` → `manifest.text`. O processo segurava **182 473 chamadas de leitura por
+segundo a 0,37 MB/s** (2 bytes por syscall) e 87,5 % de um núcleo **sem nada a fazer** — o mesmo "interrupt"
+que o watcher cobra. Conserto: `_body_text(resp)` decodifica UTF-8 direto de `resp.content`, sem varrer o corpo.
+O `chardet` só existe para adivinhar codificação de texto desconhecido; uma playlist HLS e um JSON da
+InnerTube são UTF-8 por especificação.
