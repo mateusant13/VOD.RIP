@@ -367,6 +367,12 @@ latency) move minute to minute, so a number written into the reusable instructio
 becomes a stale fact the next agent trusts. Re-run the command instead of quoting
 this paragraph.
 
+**Archive questions have ONE instrument:** `py -3 scripts/archive-census.py [transcripts|queue|--json]`
+(`--db` for another copy). Coverage per platform, the videos with no transcript and no recorded reason, and the
+`archive_jobs` ledger in a single 3.6 s read-only pass over the 12 GB `archive.db`. Do not answer those questions
+with ad-hoc queries: four separate scans in one hour were the 8.7 MB/s single-process io the watcher charged to
+this box (measured 2026-11-09). A new question is a new SUBCOMMAND of that file.
+
 ## Defects: BUG-HUNT while it is live, postmortem after it is dead
 
 **Active diagnosis stays in BUG-HUNT.** Its evidence artifacts in this repo are
