@@ -13782,3 +13782,65 @@ session exactly when its snapshot can serve it* (`create_warm_session`'s predica
 A decision the product now makes on every click belongs in `LAWS.bend` with its proof, its negative control naming the
 law in `Location:`, and a mirror bound to the real function; adding it before the predicate settles would pin a shape
 that is still moving, so it lands after the click lane reports its final predicate.
+
+### 91.9 Server-side create/ready floor for clips and a live channel (no browser in the loop)
+
+`POST /api/preview/session` then poll `GET /api/preview/session/{id}`, measured today on the running server:
+
+| URL | create | time to a server-side ready |
+|---|---|---|
+| `kick.com/titiltei/clips/clip_01M6KQJJK9…` | 87 ms | **202 ms** |
+| `www.twitch.tv/gaules/clip/BigFaithfulHawk…` | 16 ms | **18 ms** (playback cache hit) |
+| `www.twitch.tv/gaules` (LIVE channel) | 93 ms | **9 698 ms** |
+
+The two clips are far inside the owner's 3 s budget at the server. The live channel is NOT: 9.7 s to
+`playlist_ready`. Caveat that must be stated rather than smoothed over: my poll predicate was
+`playlist_ready or (master_url and duration_sec)`, and a live stream has no `duration_sec`, so the number above is
+"9 698 ms until `playlist_ready`", not necessarily "9 698 ms until a frame" — the browser arms of
+`verify-live-preview-3s.mjs` are the falsifier that decides, and they are the next measurement. What is already true:
+**the live path is the only platform row that did not answer inside the budget at the server**, so it is where the
+remaining work is, and the clip rows that the owner named explicitly are already fast cold.
+
+Kick channel URLs are refused by the create route with **400** (`https://kick.com/titiltei` is not a video URL) — the
+same shape as the Twitch-clip refusal that §91 removed. Whether a bare channel URL should create a session for the
+channel's CURRENT live stream is a product question the live strip already answers elsewhere; recorded, not changed.
+
+## §92 — the click path is empty and the frame budget is not: what remains is the session create and the decode start (2026-11-09)
+
+**§92.1 The 0-2 ms click, measured.** Lane `WarmClickNoRoundTrip` added a `performance.mark('preview-early-session')`
+inside `startEarlyPreviewSession` and a probe that drives a real hover + real click (`runs/TC-20261109-data/probe-click-lane.mjs`,
+invisible Chromium). Three runs: `__previewEarlyTiming` -> `pointerdown -> first request = 1 / 1 / 2 ms`, and the mark is
+reached once per click (so StrictMode's double effect no longer double-POSTs: `earlyClaimRef`). Before this, the same chain
+measured 94-483 ms.
+
+**§92.2 The 2 021 ms nobody had timed.** `GET /api/preview/warm/status?session=1` cost a CONSTANT 2 021 ms per call (3 calls,
+same session id) because `_finalize_youtube_session` ran `proxy_playlist(session_id, entry_url)` — a real upstream fetch —
+inside a route whose contract is "no network". `create_warm_session` now passes `disk_only=True`; in-process the same call
+answers in 7 / 3 / 3 ms, and the live route (re-read after `dev-all` reloaded) answers **18.0 ms and 7.2 ms** with
+`session_available: true`.
+
+**§92.3 The 12.4 s retry outlier is gone.** `master 6116ms@731ms[s=503] x4(last=13173ms)` came from
+`rebuild_session_master()` calling `resolve_stream_info(..., skip_warm_head=True)` — a full upstream resolve per attempt,
+against a 503 + `Retry-After: 1`. After the change no arm of 24 answered 503 (24 arms: `s=200`, `s=409`, or `—`); the
+progressive head answers `409 "progressive - use stream.mp4"` and the 503 body now carries `session`, `url` and the
+rebuild's error.
+
+**§92.4 The gate, after all of that** (`--per-platform 8 --phase --allow-busy`, `box load: 47.9% CPU busy`):
+`RED: 24/24 warm arm(s) missed a budget`, `control: 3 cold row(s) failed the budget as expected, 0 unexpected pass(es)`.
+Log `runs/TC-20261109-data/warm-gate-after-diskonly.log`. **`ready=true` and `seconds>=5` passed on 23/24 rows** (the one
+failure is a DASH-only YouTube video: `seg0..2` + `canplay 2224` + `ready F`; its 9th-row control says the same). So the
+RED is ONE budget: `first_frame <= 400 ms`, missed by every arm, with observed frames of 511, 540, 600, 604, 667, 747, 819,
+833, 908, 914, 977, 984, 1361, 1423, 1501, 1564, 1759, 2068, 2070, 2248, 2910, 3329, 6020, 7205, 12106 ms.
+
+**§92.5 What the row lines attribute, per arm.** `ATTRIB: session-create(<X>ms)-despite-ready` on 15 of 24 arms, all of
+them rows where `before r=true`: kick 358 / 757 / 356 / 5258 / 854 / 2233 / 10027 / 327 ms, twitch 5630 / 1931 / 1278 /
+249 / 260 / 293 / 169 / 418 ms. `create_warm_session` refuses Kick/Twitch by design (only YouTube has a disk shell), so the
+client falls back to `POST /api/preview/session`, which re-resolves upstream. Best arm of the run (twitch row 7):
+`session 169 ms @70 | master 87 @338 | seg0 36 @432 | meta 371 | canplay 390 | frame 511` — 292 ms burned before canplay
+and 121 ms between canplay and the first frame. Lane `FrameFloorUnder400` is on both questions.
+
+**§92.6 Instrument defects found while reading this run.** (a) The gate prints `RED: 24/24` and the per-row `ATTRIB:`
+reason but never WHICH budget each arm failed — a reader cannot tell a frame miss from a ready miss without diffing the
+row text by hand. (b) `pythonw scripts/suite-gate.py` exits 1 without writing its JUnit (reported by the lane).
+(c) `watcher stutter-audit --minutes 60` crashes with `IndexError` at `cli.py:2559` after printing the culprit table
+(reported to the watcher owner).
