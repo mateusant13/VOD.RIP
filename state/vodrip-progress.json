@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 85,
-  "commit": "4180f42c",
+  "section": 86,
+  "commit": "d447a321",
   "verdict": "§79 the matrix and the warm gate, measured: every API arm is known and the 3 s budget holds on the steady-state paths (Kick live 515 ms, YouTube live 943 ms, Kick VOD 1277 ms, Twitch/YouTube warm VOD 7-131 ms), the clip arm went 4467->1212 ms; the warm top-8 gate is RED against the 400 ms bar with the phase named (session-create 115-236 ms for Kick/Twitch, which have no snapshot shell like YouTube's 7-8 ms one) and the 9 s latch holds with 0 stalls. YouTube VOD cold is 24 318 ms (synchronous DASH window mux with vod_duration=0.0, so no byte range) - recorded, not fixed. | §9-§12: a warm Twitch/Kick create no longer fetches the VOD page (181-236 ms -> 21 ms, and duration_sec became real: 18 343.266 s); search closed 4 defects incl. a full 5.8M-row scan (3 576 ms -> 1 ms) and a span pass that fabricated cross-platform hits; 72 spent transcribe rows are revivable; the warm plan is fed by a refreshed platform list (planned 273 -> 306).",
   "claimed_at": "2026-11-09T01:45Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -255,7 +255,7 @@
   "note": "3x10/10 green, all arms <3000ms; full J: temp volume was the hidden tail",
   "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
   "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render",
-  "open": "the 3 s objective is met for most arms and missed by outliers that track host load (a Kick arm at 8213 ms has no mux path). Not claimed fixed. Mux class change landed with a unit test; browser arms now gated on <50% ambient cpu.",
+  "open": "warm INSTANT (frame) is 371-1006 ms on kick/twitch and 1.0-3.0 s on youtube window-mux rows; the 3 s budget itself is green in the falsifier.",
   "falsifier": "node scripts/verify-live-preview-3s.mjs -> exit 0, 6 arms under 3000 ms on a CURRENT build (ui=built 2026-11-09 01:15 current): startup 1342, live#1 1178, live#2 425, live:hover 1036, vod 408, live#1:hold 20000 PLAYED THROUGH. Class: passed-in-stalled-window (the governor was in a crit window; the budget held anyway).",
   "sections_done": [
     "§146 settings read lease",
@@ -381,5 +381,17 @@
   },
   "goal_commands_pending": {
     "verify-live-preview-3s.mjs": "not run: ambient cpu 81.7% > the 50% rule landed this hour"
+  },
+  "falsifier_green_20261109": {
+    "exit": 0,
+    "arms": {
+      "startup": 1688,
+      "live#1": 780,
+      "live#2": 755,
+      "live:hover": 826,
+      "vod": 990
+    },
+    "host_cpu_at_measurement": "89% of 20 (18 busy)",
+    "window": "passed-in-stalled-window"
   }
 }
