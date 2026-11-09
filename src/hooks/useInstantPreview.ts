@@ -15,10 +15,14 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { findInstantPreview, type InstantPreviewEntry } from '../instantPreview';
+import {
+  findInstantPreview,
+  requestInstantClip,
+  type InstantPreviewEntry,
+} from '../instantPreview';
 
-/** The backend clips hold the first ~4s of each VOD (PREVIEW_DURATION_SEC). */
-export const INSTANT_CLIP_SEC = 4;
+/** The backend clips hold the first 8s of each VOD (PREVIEW_DURATION_SEC). */
+export const INSTANT_CLIP_SEC = 8;
 
 export interface UseInstantPreviewOptions {
   /** Opened VOD URL (the surface's current media URL). */
@@ -52,10 +56,17 @@ export function useInstantPreview(opts: UseInstantPreviewOptions): UseInstantPre
   // URL the current overlay (if any) was armed for. Re-arms only on a NEW
   // media — an ended clip stays ended through retries/trim drags on the same URL.
   const armedUrlRef = useRef<string>('');
+  // URL already asked for an on-click clip, so a re-render never re-posts one.
+  const lazyAskedRef = useRef<string>('');
+  // Read inside the async reply: the session booting past the clip must not
+  // resurrect the overlay.
+  const remoteReadyRef = useRef(remoteReady);
+  remoteReadyRef.current = remoteReady;
 
   useEffect(() => {
     if (!active) {
       armedUrlRef.current = '';
+      lazyAskedRef.current = '';
       setMatched(null);
       setShow(false);
       return;
@@ -70,7 +81,20 @@ export function useInstantPreview(opts: UseInstantPreviewOptions): UseInstantPre
       return;
     }
     const m = findInstantPreview(url);
-    if (!m) return;
+    if (!m) {
+      // No warm clip for this row: ask for one, on the click's own budget.
+      if (lazyAskedRef.current !== url) {
+        lazyAskedRef.current = url;
+        void requestInstantClip(url).then((entry) => {
+          if (!entry || remoteReadyRef.current) return;
+          if (armedUrlRef.current === url) return;
+          armedUrlRef.current = url;
+          setMatched(entry);
+          setShow(true);
+        });
+      }
+      return;
+    }
     if (armedUrlRef.current !== url) {
       armedUrlRef.current = url;
       setMatched(m);
@@ -83,7 +107,14 @@ export function useInstantPreview(opts: UseInstantPreviewOptions): UseInstantPre
   // cost a rebuild cycle. Read-only seam for the gate and for bug reports.
   useEffect(() => {
     const w = window as unknown as { __vodripInstant?: unknown };
-    w.__vodripInstant = { active, url, matched: matched?.clip_id ?? null, show, remoteReady };
+    w.__vodripInstant = {
+      active,
+      url,
+      matched: matched?.clip_id ?? null,
+      show,
+      remoteReady,
+      lazyAsked: lazyAskedRef.current,
+    };
   }, [active, url, matched, show, remoteReady]);
 
   const onOverlayEnded = useCallback(() => setShow(false), []);

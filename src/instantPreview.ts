@@ -148,6 +148,44 @@ export function refreshInstantPreviews(force = false): Promise<void> {
   return inflight;
 }
 
+/**
+ * Ask the backend to build the clip for THIS opened VOD, right now.
+ *
+ * The pass fills ranks 0..7 on its own clock and stands down while the app is
+ * in use, so a click on a deeper row — or on a channel whose rows changed after
+ * the last pass — had no warm clip and waited the full remote session
+ * (measured 2026-11-09: the `vod` falsifier arm paid 3 201 ms on exactly that
+ * row). One bounded slice of the exact video, single-flighted server-side, so
+ * the click paints in 300-900 ms instead.
+ *
+ * Deliberately NOT abortable: `beginPreviewPriorityWindow` aborts every
+ * `backgroundSignal()` request when a preview opens, and this request exists
+ * only because a preview just opened. Any failure resolves to null and the
+ * normal loading state keeps the surface.
+ */
+export async function requestInstantClip(url: string): Promise<InstantPreviewEntry | null> {
+  const opened = normalizeUrl(url);
+  if (!opened) return null;
+  try {
+    const res = await fetch('/api/previews/clip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => null)) as { preview?: unknown } | null;
+    const raw = body?.preview as Partial<InstantPreviewEntry> | null | undefined;
+    if (!raw || typeof raw.media_url !== 'string' || !raw.media_url) return null;
+    const entry = raw as InstantPreviewEntry;
+    // Remember it: the same row re-opened must match without another round trip.
+    if (!entries.some((e) => e.clip_id && e.clip_id === entry.clip_id)) entries.push(entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
 /** Current registry (test/debug helper; consumers use findInstantPreview). */
 export function getInstantPreviews(): InstantPreviewEntry[] {
   return entries;

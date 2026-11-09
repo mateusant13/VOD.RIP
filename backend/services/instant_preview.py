@@ -37,6 +37,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -45,7 +47,12 @@ from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_DURATION_SEC = 4.0  # constant: the first 4 seconds of the VOD
+# The first seconds of the VOD, handed to the player while the real media is
+# still cold. OWNER CONTRACT (2026-11-09, verbatim): "it should be warm for 5 or
+# 8 seconds until the video is truly loaded cold past that". 4 s measured short
+# of that ask; 8 s costs one 1 MB range fetch for a muxed 360p YouTube stream
+# (`_slice_from_resolved_youtube`) and a 4 s window on the others.
+PREVIEW_DURATION_SEC = 8.0
 PREVIEW_VODS_PER_PLATFORM = 8  # owner requirement: the first 8 per platform
 PLATFORM_ORDER = ("twitch", "kick", "youtube")
 _SLUG_KEYS = {"twitch": "twitchSlug", "kick": "kickSlug", "youtube": "youtubeSlug"}
@@ -69,7 +76,10 @@ _worker_lock = threading.Lock()
 # Eviction is rank-aware: the deepest rank (8th video) goes before the newest
 # one, because the owner clicks rank 0 far more often than rank 7. Without that,
 # a pass that fills the directory would evict exactly the clips it just built.
-PREVIEW_CACHE_MAX_BYTES = 1024 * 1024 * 1024
+# 8 s clips are ~1 MB (muxed 360p) to ~5 MB (Twitch 720p); the owner's contract
+# is 8 per channel per platform over 76 channels of this archive, which lands
+# near 2 GB. Eviction stays rank-aware, so the ceiling thins the 8th rank first.
+PREVIEW_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 # Room to land a pass's worth of clips before the next sweep.
 PREVIEW_CACHE_KEEP_FREE_BYTES = 48 * 1024 * 1024
 # Downloads per pass. A full fill is ~400 clips; on this box each clip is 20-90 s
@@ -273,11 +283,153 @@ def _fetch_latest_vod(channel: dict, platform: str) -> Optional[dict]:
     return rows[0] if rows else None
 
 
+def _slice_from_resolved_youtube(
+    url: str, output_path: Path, start_sec: float, end_sec: float
+) -> bool:
+    """Trim the window from the app's OWN resolved URL — no yt-dlp extract.
+
+    MEASURED 2026-11-09 (this box, `tmp/probe_clip_real.py`): the yt-dlp path
+    paid **28 034 ms** for one 4 s 360p slice (a full extract with cookies plus
+    the n-challenge), and for DASH-only videos it failed outright with
+    `googlevideo dash clip requires local range fetch` — 4 of 10 YouTube rows
+    therefore never got an instant clip at all, which is why the owner's
+    "top 8 warm" never held on YouTube (82 of 339 clips).
+
+    The preview resolver already holds a MUXED progressive URL for the same
+    video (`_extract_youtube_preview_info`, process-cached, 1.8-2.1 s cold) and
+    the app's own range fetch takes ~1 MB in 160-200 ms. Trimming that local
+    slice produced a playable **8.01 s** clip (h264 640x360 + aac) end to end
+    in 20.7 s cold (`tmp/probe_clip_from_window.py`).
+
+    The bytes are fetched HERE and ffmpeg only copies, because ffmpeg's own
+    fetch of the same googlevideo URL answered `403 Forbidden` for 2 of 3 URLs
+    while the app's client answered 200 on all 3 (`tmp/probe_fresh_trim.py` vs
+    `tmp/probe_window_fetch.py`). Returns False when anything is unavailable so
+    the caller keeps its proven path.
+    """
+    def _decline(reason: str) -> bool:
+        logger.info("instant clip: fast path declined for %s (%s)", url, reason)
+        return False
+
+    if not output_path:
+        return _decline("no output path")
+    low = (url or "").lower()
+    if "youtube.com" not in low and "youtu.be" not in low:
+        return False
+    try:
+        from services.preview.session import _extract_youtube_preview_info
+        from services.ytdlp_hls import (
+            _fetch_googlevideo_window_local,
+            _googlevideo_byte_range,
+            _resolve_ffmpeg_exe,
+            _tmpdir,
+        )
+
+        # SOURCE ORDER, cheapest first. The warm snapshot holds a muxed
+        # progressive URL for this very video already (measured 2026-11-09:
+        # the app's range fetch on it answers ~1 MB in 172-283 ms), so a warm
+        # row costs THREE TENTHS of a second with no extract at all. Only when
+        # there is no snapshot does the resolver run (1.8-5.3 s cold).
+        media_url = ""
+        headers = {}
+        muxed = None
+        try:
+            from services.youtube_innertube import extract_video_id
+            from services.preview.warm import _get_session_snapshot
+
+            vid = extract_video_id(url) or ""
+            snap = _get_session_snapshot(vid, 360) if vid else None
+            if snap and snap.get("kind") == "progressive" and "://" in (snap.get("entry_url") or ""):
+                media_url = snap["entry_url"]
+                headers = snap.get("http_headers") or {}
+        except Exception:  # noqa: BLE001 - the resolver below is the fallback
+            media_url = ""
+        if not media_url:
+            info = _extract_youtube_preview_info(url) or {}
+            muxed = next(
+                (
+                    f
+                    for f in (info.get("formats") or [])
+                    if f.get("url")
+                    and f.get("vcodec") not in (None, "none")
+                    and f.get("acodec") not in (None, "none")
+                ),
+                None,
+            )
+            if not muxed:
+                return _decline("resolver returned no muxed progressive format")
+            media_url = muxed["url"]
+            headers = info.get("http_headers") or {}
+        span = _googlevideo_byte_range(
+            media_url, start_sec, end_sec, fmt=muxed, vod_duration=0.0
+        )
+        if not span:
+            return _decline("no byte range for the window")
+        first, last = int(span[0] or 0), int(span[1] or 0)
+        if last <= first or (last - first) > 48 * 1024 * 1024:
+            # One window of a muxed 360p stream is ~1 MB for 8 s; anything far
+            # larger means the helper could not bound it — keep the old path.
+            return _decline(f"window too large: {last - first} bytes")
+        tmpdir = _tmpdir(prefix="instant_clip_")
+        try:
+            src = os.path.join(tmpdir, "window.mp4")
+            started_at = _fetch_googlevideo_window_local(
+                media_url, start_sec, end_sec, headers, src, None
+            )
+            if not os.path.isfile(src) or os.path.getsize(src) < 16 * 1024:
+                return _decline("window fetch produced no usable file")
+            offset = max(0.0, float(start_sec) - float(started_at or 0.0))
+            length = max(0.5, float(end_sec) - float(start_sec) - offset)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            # The BYTES are already local: `-headers` is an HTTP-input option
+            # and ffmpeg refuses it on a file input ("Option headers not
+            # found", measured 2026-11-09), so the command carries no headers.
+            cmd = (
+                [_resolve_ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error"]
+                + [
+                    "-ss",
+                    f"{offset:.3f}",
+                    "-t",
+                    f"{length:.3f}",
+                    "-i",
+                    src,
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    str(output_path),
+                ]
+            )
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode != 0:
+                return _decline(
+                    "ffmpeg copy rc=%d %s" % (proc.returncode, (proc.stderr or b"")[:160])
+                )
+            if not (output_path.is_file() and output_path.stat().st_size > 0):
+                return _decline("ffmpeg wrote no output")
+            return True
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    except Exception as exc:  # noqa: BLE001 - the proven path must still run
+        return _decline(f"exception {type(exc).__name__}: {exc}")
+
+
 def _download_range(url: str, output_path: Path, start_sec: float, end_sec: float) -> None:
-    """Slice start_sec..end_sec of a VOD via the app's proven clip download
-    path (ytdlp_download.download_video_sync — the same function the
-    /api/download/clip endpoint runs: HLS section downloads with
-    download_ranges / ffmpeg trim)."""
+    """Slice start_sec..end_sec of a VOD.
+
+    YouTube first tries the app's own resolved progressive URL (a ~1 MB range
+    fetch plus a local copy, measured 0.2-0.4 s warm) and falls back to the
+    proven `download_video_sync` clip path (HLS sections with download_ranges /
+    ffmpeg trim) when that is unavailable — Twitch and Kick always take the
+    fallback, which is the cheap path for them already.
+    """
+    if _slice_from_resolved_youtube(url, output_path, start_sec, end_sec):
+        return
     from deps import settings_mgr
     from services.ytdlp_download import download_video_sync
 
@@ -899,6 +1051,158 @@ def _user_busy(quiet_sec: float = 6.0, max_wait_s: float = 15.0) -> bool:
         return not wait_until_idle(quiet_sec=quiet_sec, max_wait_s=max_wait_s)
     except Exception:  # noqa: BLE001 - a gate must never fail a pass
         return False
+
+
+# ---------------------------------------------------------------------------
+# Lazily-built clip for the VOD the user actually clicked
+# ---------------------------------------------------------------------------
+#
+# The pass fills ranks 0..7 of every channel, which is a best effort on a clock:
+# it stands down while the app is in use (`_user_busy`), it is bounded by
+# PREVIEW_CACHE_MAX_BYTES, and a channel whose row set changed after the last
+# pass has no clip for the row that was just clicked. MEASURED 2026-11-09 on the
+# browser falsifier: the `vod` arm's click landed on row 6 of a channel whose
+# clip set was 21 minutes stale, waited 3 201 ms for the remote session, and
+# missed the 3 000 ms budget by 201 ms — with a warm clip in hand the same click
+# paints in 300-900 ms.
+#
+# So the click asks for its OWN clip: one bounded slice of the exact video that
+# was opened, single-flighted per video, deduped against whatever the pass has
+# already written, and served from `/api/previews/<stem>/media` like every other
+# clip. Cost: the same `_download_range` the pass uses (~0.3 s on a warm
+# YouTube snapshot, ~1-3 s cold elsewhere), never more than one per video.
+_LAZY_LOCK = threading.Lock()
+_LAZY_INFLIGHT: dict[str, threading.Event] = {}
+_LAZY_TTL_S = 900.0
+
+_TWITCH_VOD_RE = re.compile(r"twitch\.tv/videos/(\d+)", re.I)
+_KICK_VOD_RE = re.compile(r"kick\.com/(?:[^/]+/)?videos?/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", re.I)
+_YOUTUBE_VOD_RE = re.compile(r"(?:[?&]v=|youtu\.be/|/shorts/|/live/)([\w-]{11})", re.I)
+
+
+def _opened_ids(url: str) -> Optional[tuple[str, str]]:
+    """(platform, vod_id) for an opened URL, or None for a shape we do not clip."""
+    raw = url or ""
+    m = _TWITCH_VOD_RE.search(raw)
+    if m:
+        return "twitch", m.group(1)
+    m = _KICK_VOD_RE.search(raw)
+    if m:
+        return "kick", m.group(1)
+    m = _YOUTUBE_VOD_RE.search(raw)
+    if m:
+        return "youtube", m.group(1)
+    return None
+
+
+def _channel_id_for(vod_id: str, platform: str) -> str:
+    """The saved channel's id for a VOD, so a lazy clip joins the pass's family."""
+    try:
+        from services import archive_db
+
+        rows = archive_db.query(
+            "SELECT channel FROM videos WHERE video_id=? AND lower(platform)=? LIMIT 1",
+            (vod_id, platform),
+        )
+        channel = (rows[0][0] if rows else "") or ""
+    except Exception:  # noqa: BLE001 - a lookup miss must never block the clip
+        channel = ""
+    channel = channel.strip()
+    if channel:
+        return channel
+    # Not in the archive (a fresh upload, or an id spelled with a prefix): the
+    # stem still has to be unique per video, and the UI matches on vod id.
+    return f"click-{platform}"
+
+
+def _lazy_entry(stem: str, sidecar: dict) -> dict:
+    return {
+        "clip_id": stem,
+        "channel_id": _sidecar_channel_id(sidecar, stem),
+        "platform": sidecar.get("platform"),
+        "title": sidecar.get("title") or "",
+        "vod_url": sidecar.get("vod_url") or "",
+        "vod_id": sidecar.get("vod_id"),
+        "video_id": sidecar.get("video_id"),
+        "rank": int(sidecar.get("rank") or 0),
+        "generated_at": sidecar.get("generated_at") or "",
+        "aliases": sidecar.get("aliases") or [],
+        "media_url": f"/api/previews/{stem}/media",
+    }
+
+
+def _existing_clip(stem: str) -> Optional[dict]:
+    mp4_path, json_path = _clip_paths(stem)
+    if not (mp4_path.is_file() and mp4_path.stat().st_size > 0):
+        return None
+    sidecar = _read_sidecar(json_path)
+    if not sidecar:
+        return None
+    age = time.time() - mp4_path.stat().st_mtime
+    if age > (_LAZY_TTL_S * 4):
+        return None  # the pass will rebuild it; do not serve a half-day-old slice
+    return _lazy_entry(stem, sidecar)
+
+
+def ensure_clip(url: str, *, wait_s: float = 6.0) -> Optional[dict]:
+    """An instant clip for exactly this opened VOD, built on demand.
+
+    Returns the entry when the clip is on disk (reused if the pass already made
+    it), or None when the URL is not a VOD shape or the build failed. A second
+    click on the same video waits on the first build instead of slicing twice.
+    """
+    ids = _opened_ids(url)
+    if not ids:
+        return None
+    platform, vod_id = ids
+    channel_id = _channel_id_for(vod_id, platform)
+    try:
+        stem = _clip_stem(channel_id, platform, vod_id)
+    except ValueError:
+        return None
+    done = _existing_clip(stem)
+    if done:
+        return done
+
+    with _LAZY_LOCK:
+        event = _LAZY_INFLIGHT.get(stem)
+        owner = event is None
+        if owner:
+            event = threading.Event()
+            _LAZY_INFLIGHT[stem] = event
+
+    if not owner:
+        event.wait(timeout=wait_s)
+        result = _existing_clip(stem)
+        return result
+
+    def _build() -> None:
+        mp4_path, json_path = _clip_paths(stem)
+        try:
+            _download_range(url, mp4_path, 0.0, PREVIEW_DURATION_SEC)
+            if not mp4_path.is_file() or mp4_path.stat().st_size == 0:
+                raise RuntimeError("lazy clip download produced no output")
+            _write_sidecar(
+                json_path,
+                channel_id,
+                {"vod": {"platform": platform, "vod_url": url, "vod_id": vod_id,
+                         "video_id": vod_id, "title": ""}},
+                0,
+                platform,
+            )
+            logger.info("instant clip on click: %s %s (%ds)", channel_id, vod_id, PREVIEW_DURATION_SEC)
+        except Exception as exc:  # noqa: BLE001 - the remote session is still the path
+            json_path.unlink(missing_ok=True)
+            mp4_path.unlink(missing_ok=True)
+            logger.info("instant clip on click failed for %s: %s", url, exc)
+        finally:
+            with _LAZY_LOCK:
+                _LAZY_INFLIGHT.pop(stem, None)
+            event.set()
+
+    threading.Thread(target=_build, name=f"instant-clip-{vod_id}", daemon=True).start()
+    event.wait(timeout=wait_s)
+    return _existing_clip(stem)
 
 
 def run_pass(channels) -> None:

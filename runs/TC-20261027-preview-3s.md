@@ -12986,3 +12986,124 @@ instead of dropping it).
 | gate (`node scripts/verify-live-preview-3s.mjs`) | — | **exit 0**, attempted 6 failed 0: startup 524 ms · live#1 1016 ms · live#2 870 ms · live:hover 562 ms · vod 2044 ms |
 
 Receipt: `runs/TC-20261109-live-hold-freeze.md`.
+
+## §233. Every row type in the click matrix, and the three defects that kept rows out of it (2026-11-09)
+
+The `vod` arm failed by **201 ms** on the first run of the night (`vod 3201 ms`, limit 3000) and the
+census said something worse: **Kick VOD rows could not preview at all**, and YouTube rows that are
+DASH-only never got a clip. Three separate defects, each measured before touching it.
+
+### §233.1 The app refused the Kick VOD URL the app itself builds
+
+`backend/services/kick_models.py:extract_vod_id` matched only `/videos/<uuid>`. Every Kick row the
+archive hands the preview in canonical form is `https://kick.com/video/<uuid>` (singular, no slug), so
+`get_video_info_api` raised `Not a Kick VOD URL` **before any network call**:
+
+```
+$ py -3 scripts/preview-row-census.py --platform Kick --kind vod --limit 12
+  3/12 kick 408901ab-... REFUSED  kind=vod session=0ms -- session HTTP 400: Not a Kick VOD URL: https://kick.com/video/408901ab-...
+  4/12 ... 5/12 ... 6/12 ... 9/12 ... 11/12 ... 12/12  (same)
+rows=12 playable=5 refused=7
+```
+
+`extract_slug` was wrong for the same URLs (`kick.com/video/<uuid>` -> slug `"video"`). Both fixed,
+with the reserved-path list, plus a bare-uuid form. After:
+
+```
+rows=12 playable=12 refused=0   (totals 375..3344 ms; three over 3000, all on cold Kick API + edge)
+```
+
+### §233.2 A YouTube clip cost 28 s, and DASH-only rows produced nothing
+
+`_download_range` went through `download_video_sync` (full yt-dlp extract + cookies + n-challenge):
+**28 034 ms** for one 4 s 360p slice, and `googlevideo dash clip requires local range fetch` for
+DASH-only videos, so 4 of 10 YouTube rows had no clip at all (82 of 339 clips in the live cache were
+YouTube — the owner's "top 8 warm" never held there).
+
+New path, cheapest source first:
+
+| source | cost | note |
+|---|---|---|
+| warm session snapshot (muxed progressive URL already resolved by the pass) | **172-283 ms** for ~1 MB | measured on 3 vids |
+| preview resolver (`_extract_youtube_preview_info`) | 1.8-5.3 s cold | only when no snapshot |
+| ffmpeg copies the LOCAL slice (`-c copy -movflags +faststart`) | ~0.2 s | no HTTP options on a file input |
+
+```
+$ py -3 tmp/probe_instant_new.py     # before the snapshot leg
+youtube  32258 ms  405691 bytes  duration=8.010884
+youtube  26211 ms  495712 bytes  duration=8.010884
+twitch    4817 ms 4113675 bytes  duration=8.031333
+$ py -3 tmp/probe_instant_new.py     # after (snapshot leg first)
+youtube   3918 ms  405691 bytes  duration=8.010884
+youtube    256 ms  495712 bytes  duration=8.010884
+twitch   11281 ms 4113675 bytes  duration=8.031333
+$ py -3 tmp/probe_snap_presence.py
+vid KpkSfVkmZ7Y snapshot True kind progressive
+ok True 369 ms
+```
+
+Two traps measured on the way: `-headers` is an **HTTP-input option** and ffmpeg refuses it on a file
+input (`Option headers not found`, the first attempt declined for exactly that), and the fetcher's own
+`403` on a warm URL is the SNAPSHOT's currency problem, not ffmpeg's — the app's client answered 200
+on all three URLs where ffmpeg answered 403 on two, which is why the bytes are fetched in Python.
+
+### §233.3 The clicked row had no warm clip, so the click paid the whole session
+
+`PREVIEW_DURATION_SEC` is now **8.0 s** (owner: "warm for 5 or 8 seconds"), the ceiling 2 GiB, and the
+fill covers ranks 0..7 — but the fill runs on its own clock and stands down while the owner is in the
+app (`_user_busy`), so a click on row 6 of a channel whose set was 21 minutes stale had nothing to
+paint (`hls_clip_*` mtime 1 254 s).
+
+`POST /api/previews/clip {"url"}` (`routers/previews.py`, `instant_preview.ensure_clip`) builds that
+one clip on demand: the exact video, single-flighted per stem, deduped against the pass, 900 s fresh
+window, same `_download_range`. `src/hooks/useInstantPreview.ts` posts it when `findInstantPreview`
+misses and arms the overlay as soon as it lands (not abortable: `beginPreviewPriorityWindow` aborts
+`backgroundSignal()` requests and this one exists because a preview just opened).
+
+### §233.4 The falsifier, and the matrix behind it
+
+```
+$ node scripts/verify-live-preview-3s.mjs
+limit 3000 ms | attempted 6 | failed 0 | skipped 0 | invalid 0
+  startup 1395 · live#1 748 · live#1:hold 20000 PLAYED THROUGH · live#2 1139 · live:hover 882 · vod 908
+ui at measurement: ui=built 2026-11-09 05:11 current
+measurement class: passed-in-stalled-window (host cpu 73% of 20; budget held at that load)
+```
+
+| platform | arm | playable | evidence |
+|---|---|---|---|
+| Twitch | vod | 11/12 | 1 refused (upstream) |
+| Twitch | live | 1/1 live channel | 1 405 ms; 5 channels genuinely offline |
+| Kick | vod | **12/12** (was 5/12) | §233.1 |
+| Kick | live | 0 live channels at census time | `channel is not live` |
+| YouTube | vod | 10/12 | 2 refused (members-only / no output) |
+| YouTube | live | 0 live channels at census time | `Channel is not currently live` |
+
+`scripts/preview-row-census.py` gained `--kind vod|live` and now walks the LIVE click the way the
+frontend does (`GET /api/live/{platform}` -> `POST /api/preview/live`), and stops feeding synthetic
+watchdog ids (`<platform>-live-<slug>-<epoch>`) to the VOD arm — the channel feed already excludes
+them (`channels.py:_is_synthetic_video_id`, WS-5), so the old census measured the instrument.
+
+### §233.5 The stutter DM that arrived while this ran
+
+`backend/worker_server.py` (2 procs, io 22.1 MB/s, 36 creations/s) was accused twice by the watcher.
+`python -m watcher profile 46664` -> `cpu=0.0% of one core over 8.51 s, threads_seen=14`: the
+supervisor is idle; the bytes belong to its CHILD, which boots a fresh interpreter and reloads the ASR
+model per pass. The immortal loop behind it was `archive_db.requeue_dead_owner_jobs` (line 4103):
+a dead-owner release left `attempts` untouched and reset `progress`, so `max_attempts` was unreachable
+(`transcribe-twitch-2900632885`: created 2026-10-16, `attempts 0/3`, pid 6408 -> 3820 in six minutes,
+161 supervisor restarts, `done:` zero for two days). Fixed: the release now spends
+`reclaim_relaunch_plan` budget, keeps `progress`, and parks at the budget — `17 passed` over
+`test_dead_owner_and_fetch_timeout.py` + `test_ws1_queue_priority.py`, two new arms included. The
+per-boot model reload is dispatched (subagent `WorkerServerChurn`), not hand-patched: child lifetime is
+a design change, not one line.
+
+Two audits landed alongside and are **recorded, not acted on here**: `runs/audit-search-20261109.md`
+(31 % of transcripts invisible to search via `_channel_lang_exclusion`; a 2.1 s `COUNT(*)` inside the
+global `_vocab_lock`) and `runs/audit-transcription-20261109.md` (the immortal job above; 5 Kick
+channels whose `channel_language='Portuguese'` makes the ASR refuse; 19.5 % duplicate transcript rows).
+
+**Verification run:** `py -3 -m pytest backend/tests/test_dead_owner_and_fetch_timeout.py
+backend/tests/test_ws1_queue_priority.py -q` -> `17 passed`; `node node_modules/typescript/bin/tsc
+--noEmit` -> rc 0; `node node_modules/vitest/vitest.mjs run src/hooks/useInstantPreview.test.tsx
+src/instantPreview.test.ts` -> `23 passed`; falsifier rc 0 (above).

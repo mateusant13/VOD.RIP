@@ -57,22 +57,47 @@ def format_duration(seconds: Optional[float]) -> Optional[str]:
     return f"{s}s"
 
 
+# Path words that are NOT a channel slug. Without this list `extract_slug`
+# read `https://kick.com/video/<uuid>` as slug `"video"`, which put the wrong
+# channel on every URL the app itself builds in that canonical form.
+_KICK_RESERVED_SEGMENTS = frozenset(
+    {"video", "videos", "clip", "clips", "category", "categories", "browse",
+     "search", "api", "dashboard", "following", "messages"}
+)
+
+
 def extract_slug(url: str) -> Optional[str]:
     try:
         parsed = urlparse(url)
     except Exception:
-    # best-effort — parsed = urlparse(url)
+        # best-effort
         return None
     if "kick.com" not in (parsed.netloc or "").lower():
         return None
     path = (parsed.path or "").strip("/")
     if not path:
         return None
-    return path.split("/")[0] or None
+    first = path.split("/")[0] or None
+    if first and first.lower() in _KICK_RESERVED_SEGMENTS:
+        return None
+    return first
+
+
+_KICK_UUID = r"[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}"
+# BOTH shapes, because the app builds both: `kick.com/<slug>/videos/<uuid>`
+# (Kick's own page) and `kick.com/video/<uuid>` (the canonical URL the archive
+# feed and the video router hand to the preview). MEASURED 2026-11-09: the
+# singular form was rejected by this very parser — 7 of 12 Kick VOD rows
+# answered `session HTTP 400: Not a Kick VOD URL: https://kick.com/video/<id>`
+# in the click census, i.e. the app refused the URL it had just generated.
+_KICK_VOD_PATH = re.compile(rf"/videos?/({_KICK_UUID})", re.I)
+_KICK_BARE_UUID = re.compile(rf"({_KICK_UUID})", re.I)
 
 
 def extract_vod_id(url: str) -> Optional[str]:
-    m = re.search(r"/videos/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})", url, re.I)
+    """Kick VOD id from any supported shape (slug/videos/<id>, video/<id>, bare id)."""
+    raw = url or ""
+    m = _KICK_VOD_PATH.search(raw) or _KICK_BARE_UUID.search(raw)
     return m.group(1) if m else None
 
 

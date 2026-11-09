@@ -4111,9 +4111,25 @@ def requeue_dead_owner_jobs() -> int:
     (the cap is what prevents the claim), and the 2 h boot reaper only runs at
     boot. The claiming pid is the fact that settles it.
 
-    Requeued, never failed: the job did not fail, its executor died. No attempt
-    is charged here (the reclaim budget is charged when the row is relaunched
-    by the ordinary claim path). Returns rows released.
+    Requeued, never failed: the job did not fail, its executor died.
+
+    THE RELEASE COSTS AN ATTEMPT (measured 2026-11-09, live archive). This CAS
+    used to leave `attempts` untouched on the theory that "the ordinary claim
+    path charges it" — but the queued claim at archive_transcribe.py never
+    touches `attempts` either, so nothing did. Live evidence: job
+    `transcribe-twitch-2900632885` created 2026-10-16, `attempts 0/3`,
+    `progress 0.0`, `worker_pid` changing 6408 -> 3820 in six minutes, the
+    same VOD re-resolved 11 times, 21 "released 1 'running' row(s) whose owning
+    process is gone" lines in 14 h, `done:` zero on two consecutive days, and
+    the supervisor restarted 161 times. That restart loop IS the interactive
+    stutter: it was measured at 36 process creations/s and 8.6 MB/s of disk
+    while the owner typed.
+
+    So the release now spends `reclaim_relaunch_plan` budget — the same pure
+    arithmetic the stale reclaim uses — and PARKS the row once it is spent.
+    `progress` is kept: rewinding it made every relaunch look like fresh work.
+    Returns rows SETTLED (released + parked), which is what the callers' "the
+    sweep did something" test means.
     """
     try:
         rows = query(
@@ -4128,6 +4144,7 @@ def requeue_dead_owner_jobs() -> int:
         datetime.now(timezone.utc) - timedelta(seconds=LEGACY_ORPHAN_SILENCE_S)
     ).isoformat(timespec="seconds")
     released = 0
+    parked = 0
     for row in rows:
         dead = False
         if row["worker_pid"]:
@@ -4138,15 +4155,39 @@ def requeue_dead_owner_jobs() -> int:
         if not dead:
             continue
         now = _now_iso()
+        prior_attempts, max_attempts = attempt_budget(row["id"])
+        plan = reclaim_relaunch_plan(prior_attempts, max_attempts)
+        if plan["exhausted"]:
+            # Budget spent: park instead of handing the row to the same
+            # executor that keeps dying. The message reports what was seen (a
+            # dead owner, repeatedly), never a cause the user did not produce.
+            reason = (
+                "parked: %d/%d relaunches with the owning process gone, no "
+                "recorded work" % (plan["attempts"], max_attempts)
+            )[:400]
+            cur = execute(
+                "UPDATE archive_jobs SET status='failed', updated_at=?, attempts=?, "
+                "worker_pid=NULL, next_retry_at=NULL, error=? "
+                "WHERE id=? AND status='running' AND COALESCE(attempts, 0)=?",
+                (now, plan["attempts"], reason, row["id"], prior_attempts),
+            )
+            parked += int(cur.rowcount or 0)
+            continue
         cur = execute(
             "UPDATE archive_jobs SET status='queued', updated_at=?, heartbeat=?, "
-            "work_heartbeat=NULL, worker_pid=NULL, next_retry_at=NULL, progress=0, "
+            "work_heartbeat=NULL, worker_pid=NULL, attempts=?, next_retry_at=?, "
             "error='requeued: owning process is gone (pid not alive)' "
-            "WHERE id=? AND status='running'",
-            (now, now, row["id"]),
+            "WHERE id=? AND status='running' AND COALESCE(attempts, 0)=?",
+            (now, now, plan["attempts"], _now_iso_plus(plan["backoff_s"]),
+             row["id"], prior_attempts),
         )
         released += int(cur.rowcount or 0)
-    return released
+    if parked:
+        logger.warning(
+            "%d job(s) parked: their executor is gone and the relaunch budget is spent",
+            parked,
+        )
+    return released + parked
 
 
 def set_job_priority(job_id: str, priority: int) -> bool:

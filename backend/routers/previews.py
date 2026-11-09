@@ -33,6 +33,30 @@ def previews_status() -> dict:
     return {"previews": instant_preview.list_previews()}
 
 
+@router.post("/clip")
+def preview_clip(req: dict) -> dict:
+    """Build (or reuse) the instant clip for the VOD that was just clicked.
+
+    Bounded and single-flighted: the pass covers ranks 0..7 on its own clock,
+    so a click on a deeper row, on a channel whose rows changed after the last
+    pass, or while the pass stood down for user activity, had no warm clip and
+    paid the full remote session (measured 2026-11-09: the `vod` falsifier arm
+    waited 3 201 ms on exactly that row). This answers with the same entry shape
+    as /status once the clip is on disk, so the overlay plays the exact video.
+
+    ``{"url": "<opened VOD url>"}`` -> ``{"preview": <entry>}``; `preview` is
+    null when the URL is not a VOD shape or the slice failed (the caller keeps
+    its normal loading state — this endpoint never blocks the session).
+    """
+    url = str((req or {}).get("url") or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="url required")
+    if not re.match(r"^https?://", url, re.I):
+        raise HTTPException(status_code=400, detail="url must be absolute http(s)")
+    entry = instant_preview.ensure_clip(url)
+    return {"preview": entry}
+
+
 @router.get("/heavy-cache")
 def previews_heavy_cache() -> dict:
     """Orphaned channels whose heavy media is still inside its grace window.

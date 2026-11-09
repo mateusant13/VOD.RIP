@@ -103,3 +103,69 @@ def test_a_live_owner_is_never_stolen(monkeypatch):
         assert row[0]["status"] == "running", dict(row[0])
     finally:
         archive_db.execute("DELETE FROM archive_jobs WHERE id='proof-live-owner'")
+
+def test_a_dead_owner_release_spends_the_relaunch_budget(dead_pid):
+    """A release is a RELAUNCH, so it must cost an attempt.
+
+    The immortal-job defect (measured 2026-11-09 on the live archive):
+    `transcribe-twitch-2900632885` kept `attempts 0/3` while its owning pid
+    changed 6408 -> 3820 in six minutes and 21 releases were logged in 14 h.
+    Nothing charged the budget — the release CAS left `attempts` untouched and
+    the queued claim never touched it either — so the supervisor restarted
+    forever at 36 creations/s and 8.6 MB/s of disk, which is the interactive
+    stutter the watcher measured.
+    """
+    archive_db.execute(
+        "INSERT INTO archive_jobs (id, kind, platform, video_id, status, attempts,"
+        " max_attempts, created_at, updated_at, heartbeat, work_heartbeat,"
+        " worker_pid, progress)"
+        " VALUES (?,?,?,?,'running',1,3,?,?,?,?,?,0.42)",
+        (
+            "proof-dead-budget", "transcribe", "twitch", "3", _iso(60), _iso(30),
+            _iso(30), _iso(30), dead_pid,
+        ),
+    )
+    try:
+        assert archive_db.requeue_dead_owner_jobs() >= 1
+        row = archive_db.query(
+            "SELECT status, attempts, next_retry_at, progress, worker_pid"
+            " FROM archive_jobs WHERE id=?",
+            ("proof-dead-budget",),
+        )[0]
+        # 1 -> 2: charged. The row is still retryable, so it is QUEUED (not
+        # parked) and carries a backoff, and its real progress is preserved
+        # (rewinding it to 0 made every relaunch look like fresh work).
+        assert row["status"] == "queued", dict(row)
+        assert int(row["attempts"]) == 2, dict(row)
+        assert row["next_retry_at"], dict(row)
+        assert float(row["progress"] or 0) == pytest.approx(0.42)
+        assert row["worker_pid"] is None
+    finally:
+        archive_db.execute("DELETE FROM archive_jobs WHERE id='proof-dead-budget'")
+
+
+def test_a_dead_owner_past_budget_is_parked_not_relaunched(dead_pid):
+    """At `max_attempts` the release PARKS the row: that is the only way the
+    restart loop can end, and a budget verdict never invents a user cause."""
+    archive_db.execute(
+        "INSERT INTO archive_jobs (id, kind, platform, video_id, status, attempts,"
+        " max_attempts, created_at, updated_at, heartbeat, work_heartbeat, worker_pid)"
+        " VALUES (?,?,?,?,'running',2,3,?,?,?,?,?)",
+        (
+            "proof-dead-parked", "transcribe", "twitch", "4", _iso(60), _iso(30),
+            _iso(30), _iso(30), dead_pid,
+        ),
+    )
+    try:
+        assert archive_db.requeue_dead_owner_jobs() >= 1
+        row = archive_db.query(
+            "SELECT status, attempts, error, next_retry_at FROM archive_jobs WHERE id=?",
+            ("proof-dead-parked",),
+        )[0]
+        assert row["status"] == "failed", dict(row)
+        assert int(row["attempts"]) == 3, dict(row)
+        assert row["next_retry_at"] is None, dict(row)
+        assert "parked" in str(row["error"]), dict(row)
+    finally:
+        archive_db.execute("DELETE FROM archive_jobs WHERE id='proof-dead-parked'")
+
