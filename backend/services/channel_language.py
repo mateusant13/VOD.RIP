@@ -34,6 +34,7 @@ import time
 from typing import Any, Optional
 
 from services import archive_db
+from services.language_names import display_name_to_code
 
 logger = logging.getLogger(__name__)
 
@@ -58,13 +59,17 @@ def normalize_language(code: Any) -> Optional[str]:
     """Normalize a language clue/tag to its family code.
 
     'pt-BR'/'pt-pt' -> 'pt'; 'en-US' -> 'en'; 'es-ES'/'es-419' -> 'es';
-    any other non-empty code is lowercased and kept as-is; ''/None/'auto'
-    -> None (unknown / no hint)."""
+    display names map to their code ('Portuguese' -> 'pt'); any other
+    non-empty code is lowercased and kept as-is; ''/None/'auto' -> None
+    (unknown / no hint)."""
     if code is None:
         return None
     text = str(code).strip().lower()
     if not text or text == "auto":
         return None
+    name_code = display_name_to_code(text)
+    if name_code:
+        return name_code
     base = text.split("-")[0]
     return base or None
 

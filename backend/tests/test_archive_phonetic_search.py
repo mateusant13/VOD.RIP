@@ -85,15 +85,23 @@ def scratch(monkeypatch, tmp_path):
             }
         )
 
+    # One statement per second: `insert_transcript` refuses a second row at a
+    # stored position (a video's timeline cannot hold two cues at the same
+    # millisecond), so stacking every fixture row on start_sec=0.0 would store
+    # only the first one.
+    _starts = {"phonv1": 0.0, "phonv2": 0.0}
+
     def add(video_id: str, text: str) -> None:
+        start = _starts[video_id]
+        _starts[video_id] = start + 1.0
         db.insert_transcript(
             "youtube",
             video_id,
             [
                 {
                     "seg_idx": 0,
-                    "start_sec": 0.0,
-                    "end_sec": 1.0,
+                    "start_sec": start,
+                    "end_sec": start + 1.0,
                     "text": text,
                     "words": [],
                 }

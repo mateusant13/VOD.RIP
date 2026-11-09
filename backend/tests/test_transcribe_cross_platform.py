@@ -272,10 +272,11 @@ def test_search_hits_platforms_alone_video():
 
 # --- language-aware transcript search exclusion (non-destructive) ---------
 
-def test_search_excludes_other_family_when_channel_language_known():
-    # maranguape-style channel, effective language pt: the en-family rows
-    # the old caption ingest stored next to pt must not surface; pt rows and
-    # untagged (whisper, no detection) rows stay.
+def test_search_keeps_other_family_only_copy_when_channel_language_known():
+    # maranguape-style channel, effective language pt. A row in another family
+    # that is the ONLY copy of its content is real transcript content and must
+    # surface — the old rule hid it (1 323 880 such rows were unreachable on
+    # the live archive). Untagged rows stay visible too.
     archive_db.upsert_video({
         "platform": "youtube", "video_id": "lg-pt", "channel": "maranguape",
         "title": "lang mirror", "canonical_key": "ck-lg-pt",
@@ -300,8 +301,36 @@ def test_search_excludes_other_family_when_channel_language_known():
         h["text"] for h in archive_db.search("zebra")
         if h["kind"] == "transcript" and h["video_id"] == "lg-pt"
     }
-    assert texts == {"zebra pt row", "zebra untagged row"}, (
-        f"en-family row must be hidden for a known-pt channel, got {texts}"
+    assert texts == {"zebra en row", "zebra pt row", "zebra untagged row"}, (
+        f"an only-copy row must stay searchable, got {texts}"
+    )
+
+
+def test_search_hides_the_duplicate_family_copy():
+    # The shape the old caption ingest produced: the SAME cue stored once per
+    # language track (pt + en at the identical on-screen start). The
+    # non-channel-family copy is a duplicate, so it is the one hidden.
+    archive_db.upsert_video({
+        "platform": "youtube", "video_id": "lg-dup", "channel": "maranguape",
+        "title": "lang mirror dup", "canonical_key": "ck-lg-dup",
+        "started_at": "2026-08-03T17:25:00Z", "kind": "vod",
+    })
+    archive_db.set_channel_language("youtube", "maranguape", "pt")
+    archive_db.execute(
+        "INSERT INTO transcripts (platform, video_id, seg_idx, start_sec, end_sec, text, words_json, lang) "
+        "VALUES ('youtube', 'lg-dup', 0, 40.0, 41.0, 'zebra dup pt', '[]', 'pt')"
+    )
+    # Behind the write guard: the legacy shape a copy of an old archive holds.
+    archive_db.execute(
+        "INSERT INTO transcripts (platform, video_id, seg_idx, start_sec, end_sec, text, words_json, lang) "
+        "VALUES ('youtube', 'lg-dup', 7, 40.0001, 41.0, 'zebra dup en', '[]', 'en')"
+    )
+    texts = {
+        h["text"] for h in archive_db.search("zebra")
+        if h["kind"] == "transcript" and h["video_id"] == "lg-dup"
+    }
+    assert texts == {"zebra dup pt"}, (
+        f"the duplicate other-family copy must be hidden, got {texts}"
     )
 
 

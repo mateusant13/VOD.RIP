@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from services import settings as _settings
+from services.language_names import display_name_to_code
 
 logger = logging.getLogger(__name__)
 
@@ -749,6 +750,7 @@ def _init_schema() -> None:
         _ensure_channel_columns(_conn)
         _ensure_content_sha_column(_conn)
         _ensure_channel_language_column(_conn)
+        _repair_channel_language_names(_conn)
         _ensure_original_columns(_conn)
         _ensure_captions_unavailable_column(_conn)
         _ensure_captions_unavailable_kind_column(_conn)
@@ -1069,6 +1071,33 @@ def _ensure_channel_language_column(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)")}
     if "channel_language" not in cols:
         conn.execute("ALTER TABLE videos ADD COLUMN channel_language TEXT")
+
+
+def _repair_channel_language_names(conn: sqlite3.Connection) -> None:
+    """Idempotent repair: videos.channel_language holding a DISPLAY NAME.
+
+    `normalize_language` used to keep the raw platform string, and Kick serves
+    `livestream.language='Portuguese'`, so the live archive carries 1 152
+    videos (5 channels) stamped 'portuguese' — a value no consumer understands:
+    `_channel_lang_exclusion` only knows pt/en/es (the row-level language
+    exclusion never fired for those channels) and
+    `archive_transcribe._resolve_job_language` handed 'portuguese' to the ASR
+    gate, which failed 3 transcribe jobs with "ASR unsupported: language
+    'portuguese'". Stored shape moves to the code; distinct-value scan over a
+    ~20k-row table, UPDATE only for names in the shared table."""
+    rows = conn.execute(
+        "SELECT DISTINCT lower(channel_language) FROM videos "
+        "WHERE channel_language IS NOT NULL"
+    ).fetchall()
+    for (value,) in rows:
+        code = display_name_to_code(value)
+        if code and code != value:
+            conn.execute(
+                "UPDATE videos SET channel_language = ? WHERE lower(channel_language) = ?",
+                (code, value),
+            )
+
+
 def _ensure_original_columns(conn: sqlite3.Connection) -> None:
     """Idempotent migration: add videos.original_title / original_language.
 
@@ -3250,6 +3279,13 @@ def chat_slice_for(
 
 # --- transcripts ----------------------------------------------------------
 
+# Half-width of the on-screen-start window that counts as "the same segment
+# position" for insert_transcript's uniqueness guard: |a - b| < eps is the
+# sargable form of round(a, 3) == round(b, 3) (the duplicate key measured on
+# the live archive), and it keeps idx_transcripts_video seekable.
+_SEGMENT_START_EPS = 0.0005
+
+
 def _normalize_lang(lang: Any) -> Optional[str]:
     """Normalize a caption/whisper language tag for transcripts.lang.
 
@@ -3269,30 +3305,56 @@ def insert_transcript(
 ) -> int:
     """Segments: seg_idx, start_sec, end_sec, text, words (list of
     {word, start, end}). lang: optional ISO-ish language tag, normalized
-    (pt-br -> pt, en-US -> en, raw codes kept). Returns count inserted."""
+    (pt-br -> pt, en-US -> en, raw codes kept). Returns count inserted.
+
+    INVARIANT (enforced here, the single writer for every ingest path):
+    one transcript row per (platform, video_id, round(start_sec, 3)). A
+    segment whose on-screen start a stored row already occupies is SKIPPED,
+    not appended. Measured 2026-11-09 on the live archive: 1 142 283 of
+    5 829 596 rows (19.6 %) sat in such duplicated groups, written by three
+    appenders — the YouTube caption ingest storing the primary AND the
+    secondary language track (`archive_ytdlp._ingest_video`), the deep-sweep
+    caption re-store (`routers/archive._deep_store_transcript`) and a
+    re-transcription that appended beside the old rows. Any of those writing
+    again is now a no-op for the positions already stored.
+
+    The rounded-key test is expressed as the sargable half-open range
+    start_sec +/- _SEGMENT_START_EPS so idx_transcripts_video
+    (platform, video_id, start_sec) answers it with one index probe per row;
+    `round(start_sec, 3) = round(?, 3)` would scan the video's whole row set
+    on every insert."""
     conn = get_conn()
     count = 0
     lang_norm = _normalize_lang(lang)
     with _lock:
         with conn:
             for seg in segments:
-                conn.execute(
+                start = float(seg["start_sec"])
+                cur = conn.execute(
                     """INSERT INTO transcripts (platform, video_id, seg_idx,
                        start_sec, end_sec, text, words_json, lang)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                       SELECT ?, ?, ?, ?, ?, ?, ?, ?
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM transcripts
+                           WHERE platform = ? AND video_id = ?
+                             AND start_sec >= ? AND start_sec < ?)""",
                     (
                         platform,
                         video_id,
                         int(seg["seg_idx"]),
-                        float(seg["start_sec"]),
+                        start,
                         float(seg["end_sec"]),
                         seg["text"],
                         json.dumps(seg.get("words", []), ensure_ascii=False),
                         lang_norm,
+                        platform,
+                        video_id,
+                        start - _SEGMENT_START_EPS,
+                        start + _SEGMENT_START_EPS,
                     ),
                 )
                 # FTS index entry is written by the transcripts_ai trigger.
-                count += 1
+                count += cur.rowcount
     if count:
         _bump_content_ref("transcripts")
         _bump_content_ref("transcripts_fts")
@@ -6647,49 +6709,45 @@ def _append_content_filters(
 
 # --- channel-language-aware transcript filtering + cross-platform marking --
 
-# Language families the pipeline knows (mirrors channel_language.KNOWN);
-# transcript rows of a DIFFERENT family are hidden when the owning video's
-# channel language is one of these. Anything else (unknown, 'ja', 'ko', ...)
-# keeps the old all-families behavior.
-_KNOWN_CHANNEL_LANGS = ("pt", "en", "es")
-
 # Chunk size for IN-clause lookups: safely under SQLITE_MAX_VARIABLE_NUMBER
 # on every supported build (defaults range 999..250000).
 _SQLITE_IN_CHUNK = 900
 
 
-def _lang_family(lang: Optional[str]) -> Optional[str]:
-    """Family code of a lang tag ('pt-br' -> 'pt', 'en-US' -> 'en'); None when empty."""
-    if not lang:
-        return None
-    return str(lang).strip().lower().split("-")[0]
-
-
 def _channel_lang_exclusion(table: str = "t", video: str = "v") -> str:
-    """SQL fragment hiding transcript rows whose lang family differs from
-    their video's channel language, when that channel language is a known
-    family (pt/en/es). Per-row, so global searches spanning channels stay
-    correct; untagged rows and unknown channel languages flow through
-    (non-destructive — rows are hidden, never deleted). Python twin:
-    _lang_matches_channel (the semantic pass scans by embedding id, so it
-    post-filters instead of filtering SQL)."""
+    """SQL fragment hiding the DUPLICATE COPY of a transcript row, never the
+    only copy.
+
+    Measured 2026-11-09 on the live archive: the old rule hid EVERY transcript
+    row whose lang family differs from its video's channel language — 1 831 549
+    of 5 829 596 rows (31.4 %), and 1 323 880 of those (22.7 % of the whole
+    corpus) had no same-position row in the channel family, i.e. the content
+    was unfindable by search. A 200-row sample through search() put the real
+    figure at 30.5 % invisible, 60 of the 61 misses from this fragment.
+
+    The rule existed for the old caption ingest, which stored the pt AND the en
+    track of the same video (1 018 646 duplicated rows). A row that is genuinely
+    in another family is not noise, it is the transcript of that video, so the
+    fragment now hides a mismatched row only when a channel-family row occupies
+    the same on-screen position (the duplicate). Untagged rows and unknown
+    channel languages flow through, as before — rows are hidden, never deleted.
+    """
+    fam = f"lower(substr({table}.lang, 1, instr({table}.lang || '-', '-') - 1))"
+    sib = (
+        f"EXISTS (SELECT 1 FROM transcripts s"
+        f" WHERE s.platform = {table}.platform AND s.video_id = {table}.video_id"
+        f" AND s.start_sec >= {table}.start_sec - {_SEGMENT_START_EPS}"
+        f" AND s.start_sec < {table}.start_sec + {_SEGMENT_START_EPS}"
+        f" AND lower(substr(s.lang, 1, instr(s.lang || '-', '-') - 1))"
+        f" = lower({video}.channel_language))"
+    )
     return (
         f"({video}.channel_language IS NULL"
         f" OR {video}.channel_language NOT IN ('pt','en','es')"
         f" OR {table}.lang IS NULL"
-        f" OR lower(substr({table}.lang, 1, instr({table}.lang || '-', '-') - 1))"
-        f" = lower({video}.channel_language))"
+        f" OR {fam} = lower({video}.channel_language)"
+        f" OR NOT {sib})"
     )
-
-
-def _lang_matches_channel(lang: Optional[str], channel_language: Optional[str]) -> bool:
-    """Python twin of _channel_lang_exclusion for the semantic pass."""
-    fam = _lang_family(channel_language)
-    if fam is None or fam not in _KNOWN_CHANNEL_LANGS:
-        return True
-    if not lang:
-        return True
-    return _lang_family(lang) == fam
 
 
 def _attach_platforms(hits: list[dict]) -> list[dict]:
@@ -7504,10 +7562,12 @@ def _semantic_search(
         })
         if len(out) >= max(fetch * 3, 3):
             break
-    # Same channel-language family exclusion as the lexical passes; the
-    # embedding scan has no SQL row filter, so mismatched-family hits are
-    # dropped here (Python twin of _channel_lang_exclusion).
-    out = [h for h in out if _lang_matches_channel(h["lang"], h["channel_language"])]
+    # The lexical passes hide a mismatched-family row only when a channel-family
+    # row sits at the same position (see _channel_lang_exclusion). This pass has
+    # no SQL row filter, and the duplicate it used to hide is collapsed by the
+    # identical-text pass right below, so the family filter is gone: a
+    # mismatched-family row that is the ONLY copy of its content stays
+    # searchable (1 323 880 rows were unreachable before 2026-11-09).
     # Duplicate caption rows (re-fetched VTTs) embed identically and used
     # to rank as repeated hits ('Esther fênix' twice at 0.619 for
     # 'estranheza') — collapse them like the lexical merge does.
@@ -7660,21 +7720,27 @@ def _load_vocab(table: str) -> Optional[dict[int, list[tuple[str, int]]]]:
     content words out of the expansion vocabulary. Returns None when the
     vocab is unavailable so callers fall back to exact matching."""
     now = time.monotonic()
+    # Read the snapshot and LEAVE the lock before touching the DB. The
+    # row-count probe is `SELECT COUNT(*)` over the whole content table
+    # (5.8M transcripts / 8.4M messages on the live archive, ~0.1-2.1s
+    # measured) and _vocab_lock is the global that every concurrent search
+    # must take: holding it across the COUNT serialised the entire search
+    # path behind one scan, once per _ROWCOUNT_TTL_S per table. The
+    # key/provider pair is copied out so a racing rebuild can only replace
+    # the cache entry, never mutate what this caller returned.
     with _vocab_lock:
         hit = _vocab_cache.get(table)
-        if hit and now - hit[1] < _VOCAB_TTL_S and hit[0] == str(_db_path()):
-            cur = _table_row_count(table)
-            if cur == hit[3]:
-                return hit[2]
-            stale = hit[2]
-        else:
-            stale = None
+        if hit is not None and (now - hit[1] >= _VOCAB_TTL_S or hit[0] != str(_db_path())):
+            hit = None
+        stale = hit[2] if hit is not None else None
+        cached_rows = hit[3] if hit is not None else None
     if stale is not None:
+        if _table_row_count(table) == cached_rows:
+            return stale
         # Corpus grew since the snapshot (live chat lands between searches):
         # serve the STALE vocab right now — the rebuild is a 25k-row GROUP
         # BY worth ~600ms on a 200k-message archive and must never sit in
-        # the search response — and refresh in the background (the lock is
-        # released first: _kick_vocab_rebuild takes _vocab_lock itself). The
+        # the search response — and refresh in the background. The
         # generation bump on completion invalidates per-token expansions, so
         # new chat words stay reachable within a TTL, not after it.
         _kick_vocab_rebuild(table, now)
@@ -8028,30 +8094,37 @@ def _load_bigrams(tables: list[str]) -> Optional[dict[str, list[tuple[str, int]]
     now = time.monotonic()
     with _vocab_lock:
         hit = _bigram_cache.get(key)
-        if hit and now - hit[0] < _BIGRAM_TTL_S:
-            counts_now = [_table_row_count(t) for t in tables]
-            # Steady chat growth must NOT rebuild the index on every search:
-            # a live stream ingests rows continuously. Reuse the cache while
-            # each table drifted by <10% (or <5000 rows for small tables).
-            drift_ok = all(
-                abs(cur - cached) <= max(5000, int(cached * 0.10))
-                for cur, cached in zip(counts_now, hit[2])
-            )
-            if drift_ok:
-                return hit[1]
+    # Row counts OUTSIDE the lock: each one is a `SELECT COUNT(*)` over a
+    # content table, and _vocab_lock is the global every concurrent search
+    # takes — a COUNT held under it stalls the whole search path (see
+    # _load_vocab). The cached tuple is copied, so a racing rebuild that
+    # replaces the entry cannot mutate what this caller reads.
+    if hit is not None and now - hit[0] < _BIGRAM_TTL_S:
+        counts_now = [_table_row_count(t) for t in tables]
+        # Steady chat growth must NOT rebuild the index on every search:
+        # a live stream ingests rows continuously. Reuse the cache while
+        # each table drifted by <10% (or <5000 rows for small tables).
+        drift_ok = all(
+            abs(cur - cached) <= max(5000, int(cached * 0.10))
+            for cur, cached in zip(counts_now, hit[2])
+        )
+        if drift_ok:
+            return hit[1]
+    with _vocab_lock:
         # Stale (TTL expired or material growth since load): serve the
         # cached index and rebuild in the background. Cold (no cache yet):
         # serve None and build in the background. Either way the request
         # path never pays the full-corpus scan. The pending set keeps one
         # rebuild per key even when concurrent searches observe the same
         # staleness.
-        stale = hit[1] if hit is not None else None
+        current = _bigram_cache.get(key)
+        stale = current[1] if current is not None else None
         if key not in _bigram_rebuild_pending:
             _bigram_rebuild_pending.add(key)
             threading.Thread(
                 target=_rebuild_bigrams, args=(key, tables, now), daemon=True
             ).start()
-        return stale
+    return stale
 
 
 def _build_bigrams(tables: list[str]) -> Optional[dict[str, list[tuple[str, int]]]]:

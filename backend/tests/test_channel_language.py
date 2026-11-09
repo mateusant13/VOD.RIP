@@ -127,6 +127,14 @@ def test_normalize_language() -> None:
     assert normalize_language(None) is None
     assert normalize_language("") is None
     assert normalize_language("auto") is None
+    # Platform clues arrive as DISPLAY NAMES (Kick: livestream.language =
+    # 'Portuguese'). Keeping the name as the "code" stored 1 152 videos
+    # stamped 'portuguese' in the live archive, where no consumer understood
+    # it and the ASR gate refused the language.
+    assert normalize_language("Portuguese") == "pt"
+    assert normalize_language("Portuguese (BR)") == "pt"
+    assert normalize_language("English") == "en"
+    assert normalize_language("  Spanish ") == "es"
 
 
 def test_migration_on_existing_and_fresh() -> None:
@@ -180,6 +188,42 @@ def test_platform_clue_stamps_and_never_wipes() -> None:
     assert _db.video_channel_language("twitch", "syn-srdogg-en") == "en"
 
 
+def test_platform_display_name_stamps_the_code() -> None:
+    # Kick serves 'Portuguese', not 'pt'. The stamp must land as the code —
+    # 'portuguese' is what the live archive carried on 1 152 videos, and the
+    # ASR gate failed those jobs with "language 'portuguese' is not covered".
+    assert persist_platform_clue("twitch", "srdogg", "Portuguese") == "pt"
+    assert _db.video_channel_language("twitch", "syn-srdogg-en") == "pt"
+    persist_platform_clue("twitch", "srdogg", "en-US")  # restore for later arms
+
+
+def test_repair_migration_normalizes_stored_display_names() -> None:
+    # A legacy archive carries the display name on every video row of the
+    # channel; the schema repair rewrites it to the code, idempotently.
+    _db.execute(
+        "UPDATE videos SET channel_language='portuguese' WHERE lower(channel)='titiltei'"
+    )
+    _db._repair_channel_language_names(_db.get_conn())
+    vals = {
+        r["v"] for r in _db.query(
+            "SELECT DISTINCT channel_language v FROM videos WHERE lower(channel)='titiltei'"
+        )
+    }
+    assert vals == {"pt"}, vals
+    # Idempotent: a second pass changes nothing.
+    _db._repair_channel_language_names(_db.get_conn())
+    assert {
+        r["v"] for r in _db.query(
+            "SELECT DISTINCT channel_language v FROM videos WHERE lower(channel)='titiltei'"
+        )
+    } == {"pt"}
+    # Leave the copy as the earlier aggregation arms expect it (no platform
+    # decision), so this arm stays order-independent.
+    _db.execute(
+        "UPDATE videos SET channel_language=NULL WHERE lower(channel)='titiltei'"
+    )
+
+
 def test_persist_aggregated_and_full_pass() -> None:
     assert persist_aggregated("twitch", "srdogg") == "en"
     report = run_aggregation()
@@ -226,6 +270,8 @@ def main() -> None:
         test_aggregation_srdogg_en_gaveta_pt,
         test_override_wins,
         test_platform_clue_stamps_and_never_wipes,
+        test_platform_display_name_stamps_the_code,
+        test_repair_migration_normalizes_stored_display_names,
         test_persist_aggregated_and_full_pass,
         test_on_transcribe_done_throttled,
         test_ws4_defensive_column,
