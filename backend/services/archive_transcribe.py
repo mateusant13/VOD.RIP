@@ -82,7 +82,7 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeout, wait
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 
@@ -1319,9 +1319,18 @@ def _governor_download_release() -> None:
         logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
 
-def _prefetch_youtube_audio(video_id: str, audio_stash: dict) -> Path:
+def _prefetch_youtube_audio(
+    video_id: str, audio_stash: dict, job_id: Optional[str] = None,
+) -> Path:
     """Download YouTube audio in the I/O pool.  Returns wav Path,
-    stashes result into *audio_stash* for the transcribe function."""
+    stashes result into *audio_stash* for the transcribe function.
+
+    *job_id* is passed IN, never re-read from _job_id_tls: this runs on a
+    pool thread, where the thread-local is always None. The prefetch is now
+    the job's ONLY fetch (see _process_job._resolve_prefetch), and the
+    download is its longest wall-clock phase — without the heartbeat a slow
+    transfer would let the stale-reclaim window hand the same row to a
+    second lane, which would download the same VOD a second time."""
     from services.archive_ytdlp import (
         _is_gate_error,
         _is_permanent_download_error,
@@ -1329,8 +1338,18 @@ def _prefetch_youtube_audio(video_id: str, audio_stash: dict) -> Path:
     )
     outdir = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-youtube-{video_id}-"))
     _mark_scratch_owner(outdir)
+
+    def _hook(_d: dict) -> None:
+        # P1-2: yt-dlp bytes flowing (or not) — refresh the job row so the
+        # stale-reclaim window never fires mid-download.
+        if job_id:
+            try:
+                archive_db.update_job(job_id)
+            except Exception:
+                logger.debug("yt-dlp heartbeat failed for %s", job_id, exc_info=True)
+
     try:
-        path = Path(download_bestaudio(video_id, outdir))
+        path = Path(download_bestaudio(video_id, outdir, progress_hook=_hook))
         audio_stash["wav"] = path
         audio_stash["dir"] = outdir
         return path
@@ -1343,7 +1362,7 @@ def _prefetch_youtube_audio(video_id: str, audio_stash: dict) -> Path:
 
 
 def _prefetch_twitch_kick_audio(
-    platform: str, video_id: str, audio_stash: dict,
+    platform: str, video_id: str, audio_stash: dict, job_id: Optional[str] = None,
 ) -> Path:
     """Download Twitch/Kick audio in the I/O pool.  Returns the audio Path,
     stashes result into *audio_stash* for the transcribe function."""
@@ -1356,7 +1375,7 @@ def _prefetch_twitch_kick_audio(
     _mark_scratch_owner(outdir)
     audio = outdir / "audio.flac"
     try:
-        _fetch_remote_audio(platform, video_id, channel, audio)
+        _fetch_remote_audio(platform, video_id, channel, audio, job_id=job_id)
         audio_stash["wav"] = audio
         audio_stash["dir"] = outdir
         return audio
@@ -4633,7 +4652,10 @@ def _fetch_audio_cmd(ffmpeg: str, audio_url: str, headers, out_audio: Path) -> l
     return cmd
 
 
-def _fetch_remote_audio(platform: str, video_id: str, channel: str, out_audio: Path) -> None:
+def _fetch_remote_audio(
+    platform: str, video_id: str, channel: str, out_audio: Path,
+    job_id: Optional[str] = None,
+) -> None:
     """Download the archived VOD's audio to a mono 16 kHz FLAC at transcribe time.
 
     Twitch: GQL PlaybackAccessToken + usher VOD master (the same fast path
@@ -4675,7 +4697,7 @@ def _fetch_remote_audio(platform: str, video_id: str, channel: str, out_audio: P
                     logger.debug("fetch heartbeat failed for %s", job_id, exc_info=True)
 
     watchdog = threading.Thread(
-        target=_fetch_heartbeat, args=(_current_job_id(),),
+        target=_fetch_heartbeat, args=(job_id or _current_job_id(),),
         name="fetch-heartbeat", daemon=True,
     )
     watchdog.start()
@@ -5646,6 +5668,36 @@ def _process_events_job(job_id: str, platform: str, video_id: str) -> dict:
     return stats
 
 
+def _mark_chat_fetch_terminal(platform: str, video_id: str, exc: BaseException) -> None:
+    """Persist the terminal 'blocked' verdict when a chat backfill's FETCH
+    failed permanently (members-only / deleted / private / sub-only / no HLS).
+
+    Same rule as the transcribe path's prefetch (_prefetch_youtube_audio /
+    _prefetch_twitch_kick_audio also call mark_video_transcript_kind): a
+    permanent fetch failure is a verdict about the VIDEO, not about the job,
+    so it has to outlive the job row. Without it the producer leg re-enqueued
+    the identical job once an hour forever — MEASURED in
+    backend/logs/worker.log: chat-youtube-zJeYYFlGkwo failed 51 times between
+    2026-10-20 and 2026-11-09 with the same members-only message, because
+    _enqueue_chat_job resets attempts=0 on its in-place requeue, so the
+    3-attempt zombie cap never fired. Each repeat was a full yt-dlp
+    extraction of a video that can never serve chat."""
+    from services.archive_ytdlp import _is_permanent_download_error
+
+    try:
+        permanent = _is_permanent_download_error(exc) or _is_remote_permanent_error(exc)
+    except Exception:
+        permanent = False
+    if not permanent:
+        return
+    archive_db.mark_video_transcript_kind(platform, video_id, "blocked")
+    logger.warning(
+        "chat job fetch failed permanently for %s/%s (no chat can ever be "
+        "fetched — video marked blocked): %s",
+        platform, video_id, exc,
+    )
+
+
 def _process_chat_job(job_id: str, platform: str, video_id: str) -> dict:
     """Run one kind='chat' job (chat-history backfill) — never raises.
 
@@ -5696,6 +5748,9 @@ def _process_chat_job(job_id: str, platform: str, video_id: str) -> dict:
                 "job_id": job_id, "platform": platform, "video_id": video_id,
                 "requeued": "youtube-budget",
             }
+        except Exception as exc:
+            _mark_chat_fetch_terminal(platform, video_id, exc)
+            raise
         archive_db.update_job(job_id, status="done", progress=1.0)
         return {
             "job_id": job_id,
@@ -5714,11 +5769,15 @@ def _process_chat_job(job_id: str, platform: str, video_id: str) -> dict:
         # progress_cb=None: backfill_chat stamps the job row (progress +
         # heartbeat) after every stored page in both lanes — the worker
         # lane's own per-page update would double-write the same row.
-        result = backfill_chat(
-            channel, video_id,
-            max_messages=BACKFILL_MAX_MESSAGES,
-            job_id=job_id,
-        )
+        try:
+            result = backfill_chat(
+                channel, video_id,
+                max_messages=BACKFILL_MAX_MESSAGES,
+                job_id=job_id,
+            )
+        except Exception as exc:
+            _mark_chat_fetch_terminal(platform, video_id, exc)
+            raise
         archive_db.update_job(job_id, status="done", progress=1.0)
         return {
             "job_id": job_id,
@@ -5975,12 +6034,13 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             if platform == "youtube":
                 _governor_download_acquire(timeout=60.0)
                 _prefetch_future = _get_download_pool().submit(
-                    _prefetch_youtube_audio, video_id, audio_stash,
+                    _prefetch_youtube_audio, video_id, audio_stash, job_id,
                 )
             elif platform in ("twitch", "kick") and not _has_local_archive(platform, video_id):
                 _governor_download_acquire(timeout=60.0)
                 _prefetch_future = _get_download_pool().submit(
                     _prefetch_twitch_kick_audio, platform, video_id, audio_stash,
+                    job_id,
                 )
 
         # GPU sequential gate: one video at a time on the GPU. A GPU-pinned
@@ -6073,23 +6133,55 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
 
         _download_governor_released = False  # guard against double-release on retry
 
-        def _run_transcribe() -> dict:
+        def _resolve_prefetch() -> None:
+            """Await the ONE audio fetch this job makes, and let its failure
+            carry its own classification.
+
+            MEASURED DEFECT (2026-11-09, worker.log 02:18:44 + 02:18:54 for
+            transcribe-youtube-U_d1pSDFdoY — the SAME job id twice): this
+            block used to swallow the prefetch exception at debug level and
+            fall through to _transcribe_youtube_captionless, which saw no
+            stashed wav and downloaded the same video a SECOND time. Every
+            doomed fetch (members-only, deleted, private, "Requested format
+            is not available") therefore paid two yt-dlp extractions — two
+            network round-trips, two n-challenge solves, and a 10 s window
+            of disk/CPU churn per job. The future is awaited ONCE here, the
+            exception propagates unchanged, and no path below re-downloads:
+            DownloadError lands 'failed' with its verbatim message (terminal
+            in archive_db.update_job), _YoutubeGateRequeue requeues, and
+            _YtDownloadTimedOut goes to the normal requeue-with-backoff.
+            """
             nonlocal _download_governor_released
-            # Resolve prefetch: wait for the I/O pool download if pending.
-            # The stashed wav path is picked up by the transcribe functions
-            # (audio_stash check) so they skip their own download.
-            if _prefetch_future is not None and not audio_stash.get("wav"):
-                try:
-                    _prefetch_future.result(timeout=_REMOTE_AUDIO_FETCH_TIMEOUT_S)
-                except Exception:
-                    logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
-                finally:
-                    if not _download_governor_released:
-                        _governor_download_release()
-                        _download_governor_released = True
-            elif _prefetch_future is not None and not _download_governor_released:
-                _governor_download_release()
-                _download_governor_released = True
+            if _prefetch_future is None:
+                return
+            try:
+                if not audio_stash.get("wav"):
+                    try:
+                        _prefetch_future.result(timeout=_REMOTE_AUDIO_FETCH_TIMEOUT_S)
+                    except FuturesTimeout as exc:
+                        if _prefetch_future.done():
+                            raise
+                        # The pool thread is still downloading. Raise the
+                        # transient class instead of starting a SECOND
+                        # concurrent fetch of the same video; the resume dir
+                        # keeps whatever bytes it already wrote.
+                        from services.archive_ytdlp import _YtDownloadTimedOut
+
+                        raise _YtDownloadTimedOut(
+                            f"{platform} audio prefetch for {video_id} exceeded "
+                            f"{int(_REMOTE_AUDIO_FETCH_TIMEOUT_S)}s — not starting "
+                            "a second fetch"
+                        ) from exc
+            finally:
+                if not _download_governor_released:
+                    _governor_download_release()
+                    _download_governor_released = True
+
+        def _run_transcribe() -> dict:
+            # The audio is fetched by _resolve_prefetch ABOVE, before any
+            # engine attempt; its stashed wav path is picked up by the
+            # transcribe functions (audio_stash check) so neither an engine
+            # retry nor a second lane downloads it again.
             if platform == "youtube":
                 # Captionless YouTube (no archive_path): download bestaudio
                 # at transcribe time via the app's yt-dlp session.
@@ -6117,7 +6209,14 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             )
 
         engine = _job_engine(resolved_lang)
+        # The FETCH phase is a separate stage from the engine attempts: the
+        # retry below is an ENGINE retry and must never re-run the download
+        # of the same doomed video. Set only after the fetch resolved clean.
+        _fetch_ok = False
         try:
+            # FETCH phase — exactly once per job, before any engine attempt.
+            _resolve_prefetch()
+            _fetch_ok = True
             stats = _run_transcribe()
         except _YoutubeGateRequeue as exc:
             # The bot gate armed DURING the audio download (it was
@@ -6132,10 +6231,14 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                 job_id,
             )
             # Cancel the in-flight prefetch so it does not hold a
-            # download-pool thread after this job requeues.
+            # download-pool thread after this job requeues. The gate error
+            # comes out of _resolve_prefetch, whose finally already released
+            # the download governor — release only if it has not.
             if _prefetch_future is not None:
                 _prefetch_future.cancel()
-                _governor_download_release()
+                if not _download_governor_released:
+                    _governor_download_release()
+                    _download_governor_released = True
             if audio_stash.get("dir"):
                 shutil.rmtree(str(audio_stash.pop("dir")), ignore_errors=True)
             return {
@@ -6163,6 +6266,24 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             if isinstance(exc, (FileNotFoundError, _DLError)):
                 raise
             if _DLTimeout is not None and isinstance(exc, _DLTimeout):
+                raise
+            # A FETCH failure is never an engine failure: retrying would
+            # re-run the download of the same doomed video (the duplicate
+            # this pass removes). Two independent proofs that the fetch
+            # phase is what failed: the permanent remote verdicts
+            # (sub-only / deleted / no HLS source) and the absence of any
+            # audio to transcribe — no stash and no local archive means the
+            # retry could only re-download.
+            if _is_remote_permanent_error(exc):
+                raise
+            # The signal is the fetch PHASE, not the stash: _resolve_prefetch
+            # raising means no audio was ever obtained, so a retry could only
+            # re-download (or, for a local-archive job, re-read the same file).
+            if not _fetch_ok:
+                logger.warning(
+                    "transcribe job %s/%s fetch failed (%s: %s) — not retrying",
+                    platform, video_id, type(exc).__name__, exc,
+                )
                 raise
             logger.warning(
                 "parakeet failed for %s/%s (%s: %s) — retrying job once",

@@ -215,7 +215,7 @@ def test_whisper_fallback_reuses_downloaded_audio(scratch_db, monkeypatch):
     calls = {"fetch": 0, "core": 0}
     fetch_outdirs = []
 
-    def fake_fetch(platform, video_id, channel, out_wav):
+    def fake_fetch(platform, video_id, channel, out_wav, job_id=None):
         calls["fetch"] += 1
         fetch_outdirs.append(out_wav.parent)
         out_wav.write_bytes(b"\x00" * 64)

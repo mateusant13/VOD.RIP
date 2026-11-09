@@ -746,17 +746,19 @@ def _best_in_group(merged: dict, group: str, fmt: str) -> Optional[tuple[str, st
 
 
 def _pick_captions_for(info: dict, fmt: str, *, family: Optional[str] = None) -> list[tuple[str, str]]:
-    """Best auto-caption tracks for one format: [primary, secondary?].
+    """Best auto-caption track for one format: [primary], or [] when nothing.
 
-    Primary keeps the old rule (pt > pt-br > en > first). Secondary is the
-    best track of the OTHER language family (pt vs en) when both exist, so a
-    bilingual video stores both transcripts. Single-family videos yield one
-    element; nothing serving this format yields [].
+    ONE track per video. The old "bilingual video stores both transcripts"
+    rule returned a second, other-family track; storing it inserted the same
+    cues twice (same on-screen start, second seg_idx) — 1 018 646 of the
+    live archive's 1 142 283 duplicated rows — and `insert_transcript` now
+    refuses a second row at a stored position, so fetching it would only
+    waste a network round trip. Primary keeps the old order
+    (pt > pt-br > en > first).
 
-    family: restrict picks to ONE language family ('pt'/'en'/'es') — the
+    family: restrict the pick to ONE language family ('pt'/'en'/'es') — the
     channel's effective language, so a channel known to be PT stores only pt
-    captions (the old rule stored pt AND en rows for the same segment).
-    None keeps the legacy both-families rule."""
+    captions. None means "whatever the video serves first"."""
     ac = info.get("automatic_captions") or {}
     subs = info.get("subtitles") or {}
     merged = dict(ac)
@@ -783,12 +785,6 @@ def _pick_captions_for(info: dict, fmt: str, *, family: Optional[str] = None) ->
                     break
             if out:
                 break
-    if out:
-        group = _lang_group(out[0][0])
-        if group in ("pt", "en"):
-            second = _best_in_group(merged, "en" if group == "pt" else "pt", fmt)
-            if second and second[0] != out[0][0]:
-                out.append(second)
     return out
 
 
@@ -847,17 +843,17 @@ def _fetch_caption(ydl: Any, info: dict) -> tuple[Optional[str], Optional[str], 
 
 
 def _fetch_captions(ydl: Any, info: dict, *, family: Optional[str] = None) -> list[tuple[str, str, str]]:
-    """Fetch every picked caption track (primary + secondary family).
+    """Fetch the picked caption track.
 
-    Same policy as _fetch_caption (vtt -> json3 -> srv3, 429 retry/backoff)
-    applied per track; one track per language family. family restricts the
-    picks to one language family (see _pick_captions_for). Returns
-    [(lang, fmt, payload), ...] — empty when nothing served."""
+    Same policy as _fetch_caption (vtt -> json3 -> srv3, 429 retry/backoff);
+    one track per video (see _pick_captions_for). family restricts the pick
+    to one language family. Returns [(lang, fmt, payload), ...] — empty when
+    nothing served."""
     out: list[tuple[str, str, str]] = []
     for fmt in _CAPTION_FMTS:
         for lang, url in _pick_captions_for(info, fmt, family=family):
             if any(existing_lang == lang for existing_lang, _, _ in out):
-                continue  # one track per language family is enough
+                continue  # one track per video is enough
             for attempt in range(_CAPTION_RETRIES):
                 try:
                     _resp = ydl.urlopen(url)
@@ -876,7 +872,7 @@ def _fetch_captions(ydl: Any, info: dict, *, family: Optional[str] = None) -> li
                         fmt, lang, info.get("id"), exc,
                     )
                     break  # next track/format
-        if len(out) >= 2:
+        if out:
             break
     return out
 
@@ -1436,6 +1432,18 @@ def _is_permanent_download_error(exc: BaseException) -> bool:
             "playback on other websites",
             "members-only",
             "premium content",
+            # Localized markers — yt-dlp speaks the account/browser locale,
+            # and this box's archive is pt-BR. MEASURED 2026-11-09 (worker.log
+            # 02:37:15): "Seja membro do canal para ter acesso a conteúdo
+            # exclusivo" and "Este vídeo não está disponível" reached the job
+            # row unmatched, so a members-only / deleted video was never
+            # marked terminal and its job re-ran once an hour forever.
+            "seja membro do canal",
+            "membro do canal",
+            "conteúdo exclusivo para membros",
+            "este vídeo não está disponível",
+            "vídeo não está disponível",
+            "este vídeo não está mais disponível",
         )
     )
 

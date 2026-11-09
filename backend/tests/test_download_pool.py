@@ -88,7 +88,7 @@ def test_prefetch_twitch_kick_audio_routes_twitch(monkeypatch):
     """_prefetch_twitch_kick_audio() resolves channel from DB and calls _fetch_remote_audio."""
     called_with: dict = {}
 
-    def _fake_fetch(platform, video_id, channel, out_wav):
+    def _fake_fetch(platform, video_id, channel, out_wav, job_id=None):
         called_with["platform"] = platform
         called_with["video_id"] = video_id
         called_with["channel"] = channel
@@ -113,7 +113,7 @@ def test_prefetch_twitch_kick_audio_routes_kick(monkeypatch):
     """_prefetch_twitch_kick_audio() works for Kick platform too."""
     called_with: dict = {}
 
-    def _fake_fetch(platform, video_id, channel, out_wav):
+    def _fake_fetch(platform, video_id, channel, out_wav, job_id=None):
         called_with["platform"] = platform
         return out_wav
 

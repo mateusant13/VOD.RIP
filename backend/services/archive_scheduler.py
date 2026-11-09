@@ -404,7 +404,16 @@ def _chat_job_guard(platform: str, video_id: str, *, retry_fresh_failed: bool = 
     (retry_fresh_failed=True): opening the chat / searching is the user
     asking for the full history NOW, and the resume run is incremental
     (seeds from MAX(offset_sec)), so it only re-fetches the missing tail
-    and self-heals a mid-sweep failure or a pre-publication empty run."""
+    and self-heals a mid-sweep failure or a pre-publication empty run.
+
+    A video marked 'blocked' is covered for EVERY caller, retry_fresh_failed
+    included: the verdict means its fetch fails identically on every attempt
+    (members-only / deleted / private / sub-only). The worker writes it from
+    _process_chat_job._mark_chat_fetch_terminal — without this read the hour
+    after that verdict requeued the same doomed job again (measured 51 times
+    for chat-youtube-zJeYYFlGkwo in backend/logs/worker.log)."""
+    if archive_db.video_transcript_kind(platform, video_id) == "blocked":
+        return True
     if archive_db.chat_covered(platform, video_id):
         return True
     latest = archive_db.latest_job(platform, video_id, kind="chat")

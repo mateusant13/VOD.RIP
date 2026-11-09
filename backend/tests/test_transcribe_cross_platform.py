@@ -347,8 +347,13 @@ def test_pick_captions_family_restricts_to_channel_language():
     assert archive_ytdlp._pick_captions_for(info, "vtt", family="en") == [
         ("en", "https://cap/en.vtt")
     ]
-    # Unknown channel language: legacy rule keeps both families.
-    assert {l for l, _ in archive_ytdlp._pick_captions_for(info, "vtt")} == {"pt", "en"}
+    # Unknown channel language: ONE track (the primary), never both — the
+    # both-families rule is what duplicated 1 018 646 rows on the live
+    # archive (same cue, second seg_idx), and insert_transcript now refuses a
+    # second row at a stored position.
+    assert archive_ytdlp._pick_captions_for(info, "vtt") == [
+        ("pt", "https://cap/pt.vtt")
+    ]
 
 
 def test_ingest_video_stores_only_channel_family_captions(monkeypatch, tmp_path):
