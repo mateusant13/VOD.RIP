@@ -3,6 +3,7 @@ import {
   applyPolicyHeights,
   hlsLevelExistsForHeight,
   resolveHlsPreviewLevels,
+  resolvePreviewPlayback,
   resolveProgressivePreviewLevels,
   postWarmBatch,
   previewSeekNeedsServerWindow,
@@ -406,5 +407,44 @@ describe('postWarmBatch (the channel-open wave flag)', () => {
     expect(bodies[0].urls).toEqual([
       'https://kick.com/titiltei/videos/aaaaaaaa-1111-2222-3333-444444444444',
     ]);
+  });
+});
+
+describe('resolvePreviewPlayback (the session body decides the kind)', () => {
+  // Measured 2026-11-09 on the URL card: a Kick clip's session answers
+  // `kind: "hls"`, but the clip-URL heuristic forced the native <video> branch.
+  // Chromium has no native HLS, so the element held the m3u8 as `src` and
+  // stayed at readyState 0 forever with `video.error === null` while the master
+  // and the first fragment both answered 200. The clip shape is not a promise
+  // of a progressive MP4 — only the body's kind is.
+  const KICK_CLIP = 'https://kick.com/gaules/clips/clip_01M7032FBATS8TN2JWW9Z30P7C';
+  const TWITCH_CLIP = 'https://clips.twitch.tv/SomeClipSlug';
+
+  it('a Kick clip whose body says kind=hls stays HLS', () => {
+    const playback = resolvePreviewPlayback(KICK_CLIP, {
+      master_url: '/api/preview/hls/s1/master.m3u8',
+      playback_url: '/api/preview/hls/s1/master.m3u8',
+      kind: 'hls',
+    });
+    expect(playback.kind).toBe('hls');
+    expect(playback.url).toBe('/api/preview/hls/s1/master.m3u8');
+  });
+
+  it('a Twitch clip keeps playing as progressive MP4', () => {
+    const playback = resolvePreviewPlayback(TWITCH_CLIP, {
+      master_url: '/api/preview/hls/s2/master.m3u8',
+      playback_url: '/api/preview/hls/s2/master.m3u8',
+      kind: 'progressive',
+    });
+    expect(playback.kind).toBe('progressive');
+  });
+
+  it('a body with no kind falls back to the clip shape', () => {
+    expect(resolvePreviewPlayback(TWITCH_CLIP, {
+      master_url: '/api/preview/hls/s3/master.m3u8',
+    }).kind).toBe('progressive');
+    expect(resolvePreviewPlayback('https://www.twitch.tv/videos/123', {
+      master_url: '/api/preview/hls/s4/master.m3u8',
+    }).kind).toBe('hls');
   });
 });

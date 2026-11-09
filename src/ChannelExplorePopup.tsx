@@ -32,7 +32,6 @@ import {
   resolveInitialHlsPreviewHeight,
   measurePlayerHeightCap,
   mergeVariantHeights,
-  isClipPreviewUrl,
   resolvePreviewPlayback,
   previewSessionRefreshHandoff,
   previewSeekOptimisticUi,
@@ -1483,7 +1482,7 @@ function ChannelExplorePopupInner({
       previewTimingRef.current?.markFirstPlayable();
     }, { once: true });
 
-    if (playbackKind === 'progressive' || isClipPreviewUrl(vod.url)) {
+    if (playbackKind === 'progressive') {
       const meta = sessionMetaRef.current;
       const activeH = meta?.activeHeight
         ?? playback.activeHeight

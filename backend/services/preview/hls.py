@@ -1018,7 +1018,22 @@ def proxy_master(
             return body, "application/vnd.apple.mpegurl", {"Cache-Control": "no-cache"}, 200
         fallback = getattr(session, "entry_url", "") or ""
         if "://" not in fallback:
-            raise ValueError("Preview session has no upstream master yet")
+            # THE MEDIA ROUTE REBUILDS A MISSING PLAYBACK STATE. A session can
+            # outlive the fact that made it servable (the warm head above is
+            # evicted by the refresher; a registry row can be restored with no
+            # entry URL at all). Answering 404 there told the player the SESSION
+            # was gone — the client destroys it on a 404 — while `/status` still
+            # reported playlist_ready=true (measured 2026-11-09). One real
+            # resolve puts an entry URL back; only when that fails is the
+            # session genuinely unplayable, and then the answer is retryable.
+            from services.preview.proxy import PreviewMasterUnavailable
+            from services.preview.session import rebuild_session_master
+
+            if rebuild_session_master(session_id):
+                return proxy_master(session_id, range_header)
+            raise PreviewMasterUnavailable(
+                "Preview session has no upstream master yet — retry"
+            )
         upstream_master = fallback
     body, ctype, headers, status = proxy_playlist(session_id, upstream_master)
     return body, ctype, headers, status

@@ -57,7 +57,14 @@ def _servability_error(session: object) -> str:
     """Why this session can never serve a master, or "" when it can.
 
     The predicate is `hls.proxy_master`'s own: a `custom_master`, an entry URL
-    with a host, or the synthetic window-HLS master the route can build.
+    with a host, the synthetic window-HLS master the route can build, or — for
+    a Twitch/Kick VOD — the warm head on disk that the route builds the master
+    from. The warm head is the one source that can DISAPPEAR (the refresher
+    keeps the newest N per channel), which is why readiness has to ask it at
+    read time instead of trusting the resolve that once answered "" for it:
+    measured 2026-11-09, a registry-restored session held master_url="" and
+    entry_url="", `/status` said playlist_ready=true, and master.m3u8 answered
+    404 the moment the head aged out.
     """
     if getattr(session, "kind", "") != "hls":
         return ""
@@ -67,10 +74,61 @@ def _servability_error(session: object) -> str:
         return ""
     if getattr(session, "dash_window_hls", False):
         return ""
+    platform = getattr(session, "platform", "") or ""
+    if platform in ("Twitch", "Kick"):
+        from services.preview.vod_head import warmed_media_playlist
+
+        if warmed_media_playlist(getattr(session, "vod_url", "") or "", platform):
+            return ""
     return (
-        "kind=hls with no entry host, no custom master and no window master: "
-        "every master.m3u8 request would answer 404"
+        "kind=hls with no entry host, no custom master, no window master and no "
+        "warm head: every master.m3u8 request would answer 404"
     )
+
+
+def _apply_resolved_stream(
+    session: object,
+    raw_entry: str,
+    headers: dict,
+    platform: str,
+    variant_formats: list,
+    yt_info: Optional[dict],
+) -> None:
+    """Copy a `resolve_stream_info` result onto an existing session.
+
+    The two doors that adopt a resolve without creating a session — registry
+    recovery and the master route's rebuild — must land the same state, so the
+    copy lives in one place.
+    """
+    session.master_url = raw_entry
+    session.entry_url = raw_entry
+    session.platform = platform
+    session.http_headers = dict(headers or {})
+    session.allowed_hosts = _hosts_for_url(raw_entry)
+    session.variant_entries = [
+        (int(fmt.get("height") or 0), fmt.get("url") or "")
+        for fmt in (variant_formats or [])
+        if int(fmt.get("height") or 0) > 0 and fmt.get("url")
+    ]
+    for _height, variant_url in session.variant_entries:
+        session.allowed_hosts.update(_hosts_for_url(variant_url))
+    if session.variant_entries:
+        session.entry_url = (
+            _pick_variant_by_height(
+                session.variant_entries,
+                session.prefer_height,
+            )
+            or session.variant_entries[0][1]
+        )
+    if len(session.variant_entries) >= 2 and platform != "YouTube":
+        session.custom_master = _build_synthetic_master_playlist(
+            session, variant_formats
+        )
+    # Same rule as the create doors: a recovered BROADCAST is live, and the
+    # resolve is already holding the extract that says so.
+    if (yt_info or {}).get("live_status") == "is_live":
+        session.is_live = True
+        session.playlist_ttl_sec = LIVE_MEDIA_PLAYLIST_TTL_SEC
 
 from services.preview.warm import (
     _warm_rate_limit_check, _record_warm_failure,
@@ -664,35 +722,30 @@ class PreviewManager:
             )
             if kind != "hls":
                 raise RuntimeError("Persisted preview no longer resolves to HLS")
-            session.master_url = raw_entry
-            session.entry_url = raw_entry
-            session.platform = platform
-            session.http_headers = dict(headers or {})
-            session.allowed_hosts = _hosts_for_url(raw_entry)
-            session.variant_entries = [
-                (int(fmt.get("height") or 0), fmt.get("url") or "")
-                for fmt in (variant_formats or [])
-                if int(fmt.get("height") or 0) > 0 and fmt.get("url")
-            ]
-            for _height, variant_url in session.variant_entries:
-                session.allowed_hosts.update(_hosts_for_url(variant_url))
-            if session.variant_entries:
-                session.entry_url = (
-                    _pick_variant_by_height(
-                        session.variant_entries,
-                        session.prefer_height,
+            _apply_resolved_stream(
+                session, raw_entry, headers, platform, variant_formats, yt_info
+            )
+            if _servability_error(session):
+                # `resolve_stream_info` short-circuits a warm Twitch/Kick VOD to
+                # ("", ...) because the head on disk is enough to serve the
+                # master. A session restored from the registry then holds NO
+                # upstream master at all, and the head is the only thing making
+                # it servable: the refresher evicts it and master.m3u8 becomes a
+                # 404 while /status still said playlist_ready=true (measured
+                # 2026-11-09). Pay the real resolve instead — one call, only for
+                # a session that otherwise cannot serve anything.
+                raw_entry, headers, platform, variant_formats, kind, yt_info = (
+                    resolve_stream_info(
+                        session.vod_url,
+                        prefer_height=session.prefer_height or 360,
+                        skip_warm_head=True,
                     )
-                    or session.variant_entries[0][1]
                 )
-            if len(session.variant_entries) >= 2 and platform != "YouTube":
-                session.custom_master = _build_synthetic_master_playlist(
-                    session, variant_formats
+                if kind != "hls":
+                    raise RuntimeError("Persisted preview no longer resolves to HLS")
+                _apply_resolved_stream(
+                    session, raw_entry, headers, platform, variant_formats, yt_info
                 )
-            # Same rule as the create doors: a recovered BROADCAST is live, and
-            # the recovery is already holding the extract that says so.
-            if (yt_info or {}).get("live_status") == "is_live":
-                session.is_live = True
-                session.playlist_ttl_sec = LIVE_MEDIA_PLAYLIST_TTL_SEC
             session.needs_recovery = False
             session.recovery_error = None
             self._persist_sessions()
@@ -2720,7 +2773,10 @@ def preview_playlist_ready(session: PreviewSession) -> bool:
         if session.mux_status == "ready" or _youtube_mux_file_if_ready(session):
             return True
         return False
-    return True
+    # A session that cannot serve a master is NOT ready, whatever its other
+    # flags say: the old unconditional True is what made /status answer
+    # `playlist_ready=true` for a session whose master.m3u8 was a 404.
+    return not _servability_error(session)
 
 
 def preview_segment_buffer_ready(session: PreviewSession) -> bool:
@@ -2761,7 +2817,7 @@ def preview_mux_ready(session: PreviewSession) -> bool:
             session, expected=declared
         ) or _window_hls_seg0_ready(session)
     if session.platform != "YouTube" or not _youtube_entry_needs_mux(session):
-        return True
+        return not _servability_error(session)
     if session.mux_status == "ready" or _youtube_mux_file_if_ready(session):
         return True
     return False
@@ -5280,6 +5336,7 @@ def resolve_stream_info(
     warm_light: bool = False,
     origin: str = "auto",
     priority: str = "interactive",
+    skip_warm_head: bool = False,
 ) -> Tuple[str, dict, str, List[dict], str, Optional[dict]]:
     """Return (master_url, headers, platform, variant_formats, kind, yt_info).
 
@@ -5298,6 +5355,12 @@ def resolve_stream_info(
     progressive sources ``master_url`` is a single playable MP4 URL (already
     routed through the preview proxy) and ``variant_formats`` is the list of
     MP4 alternatives (used to build the synthetic master if needed).
+
+    ``skip_warm_head`` refuses the warm-head shortcut below and pays the real
+    platform resolve. The shortcut answers ``""`` because the head on disk can
+    serve the master, which is fine for a click but wrong for a caller that
+    needs an entry URL of its own (registry recovery, master rebuild): the head
+    is evictable, and a session holding ``""`` dies with it.
     """
     platform = detect_platform(url)
     headers: dict = {}
@@ -5309,7 +5372,7 @@ def resolve_stream_info(
     # 357-552 ms on rows whose warm status said ready BEFORE the click, and it was
     # the largest remaining phase on 8/8 Twitch arms and on 3/8 Kick arms. The
     # master route then answers in ~31 ms off disk instead of waiting for GQL.
-    if platform in ("Twitch", "Kick") and not is_clip_url(url):
+    if platform in ("Twitch", "Kick") and not is_clip_url(url) and not skip_warm_head:
         from services.preview.vod_head import warmed_media_playlist
 
         if warmed_media_playlist(url, platform):
@@ -6917,6 +6980,51 @@ get_session = _manager.get_session
 create_session = _manager.create_session
 create_live_session = _manager.create_live_session
 peek_session = _manager.peek_session
+
+
+def rebuild_session_master(session_id: str) -> bool:
+    """Re-resolve a session that cannot serve a master; True when it can now.
+
+    The master route calls this instead of answering 404. A preview whose
+    playback state went missing — a warm head evicted after the resolve, a
+    registry row restored with no entry URL — is rebuilt, not reported as a
+    dead session: measured 2026-11-09, a registry-restored Twitch VOD held
+    `master_url=""`, `/status` said playlist_ready=true, and master.m3u8
+    answered 404 the moment the head aged out. Returns False when the session
+    is gone or the resolve failed, and the route then answers a retryable 503.
+    """
+    session = _manager.peek_session(session_id)
+    if session is None:
+        return False
+    if not _servability_error(session):
+        return True
+    with session.recovery_lock:
+        if not _servability_error(session):
+            return True
+        try:
+            raw_entry, headers, platform, variant_formats, kind, yt_info = (
+                resolve_stream_info(
+                    session.vod_url,
+                    prefer_height=session.prefer_height or 360,
+                    skip_warm_head=True,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - the route turns this into 503
+            session.recovery_error = f"{type(exc).__name__}: {exc}"
+            logger.warning(
+                "preview master rebuild failed id=%s: %s", session_id[:8], exc
+            )
+            return False
+        if kind != "hls":
+            session.recovery_error = "no longer resolves to HLS"
+            return False
+        _apply_resolved_stream(
+            session, raw_entry, headers, platform, variant_formats, yt_info
+        )
+        session.needs_recovery = False
+        session.recovery_error = None
+        _manager._persist_sessions()
+    return not _servability_error(session)
 
 
 # --- Instant (pending) create ------------------------------------------------

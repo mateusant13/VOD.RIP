@@ -172,6 +172,16 @@ class PreviewMuxPending(RuntimeError):
     """YouTube DASH mux in progress — poll /status then retry stream.mp4."""
 
 
+class PreviewMasterUnavailable(RuntimeError):
+    """The session exists but cannot serve a master right now — retryable.
+
+    The master route rebuilds the missing playback state before raising this;
+    it only escapes when the rebuild itself failed (upstream resolve down).
+    A 404 here would tell the player the SESSION is gone, which is false and
+    makes the client destroy a session it could have kept.
+    """
+
+
 class PreviewProgressiveReady(RuntimeError):
     """A local MP4 is playable NOW and no HLS master can be served yet.
 

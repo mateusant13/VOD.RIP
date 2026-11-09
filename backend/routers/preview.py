@@ -28,6 +28,7 @@ from deps import (
 )
 from services.preview_service import (
     PreviewMuxPending,
+    PreviewMasterUnavailable,
     PreviewProgressiveReady,
     REPLAY_HLS_MARKER,
     StalePreviewUrls,
@@ -2114,6 +2115,16 @@ async def _preview_master_response(
             detail=str(e),
             headers={"Retry-After": "30"},
         )
+    except PreviewMasterUnavailable as e:
+        # The session EXISTS but its playback state could not be rebuilt right
+        # now (upstream resolve down). A 404 here means "the session is gone"
+        # to the client, which destroys it; a retryable 503 lets hls.js retry
+        # the manifest while the session (and its crop window) survives.
+        raise HTTPException(
+            status_code=503,
+            detail=str(e),
+            headers={"Retry-After": "1"},
+        )
     except PreviewProgressiveReady as e:
         # 409 is the instruction both players already act on: "this session is
         # progressive - use stream.mp4". This is the RACE arm of the kind check
@@ -2239,7 +2250,21 @@ async def preview_hls_master(session_id: str, request: Request):
 
     mark_user_activity()
     loop = asyncio.get_running_loop()
-    kind = await loop.run_in_executor(PREVIEW_EXECUTOR, preview_session_kind, session_id)
+    try:
+        kind = await loop.run_in_executor(
+            PREVIEW_EXECUTOR, preview_session_kind, session_id
+        )
+    except RuntimeError as e:
+        # `preview_session_kind` runs the persisted-session recovery, and a
+        # recovery that cannot re-resolve (upstream down) raised straight
+        # through this route as a 500. The session still exists and the retry
+        # may succeed, so say so instead of looking like a crash.
+        logger.warning("preview master recovery failed id=%s: %s", session_id[:8], e)
+        raise HTTPException(
+            status_code=503,
+            detail="Preview session is being rebuilt — retry",
+            headers={"Retry-After": "1"},
+        )
     if kind == "progressive":
         # A progressive session has NO master playlist: its media is the source
         # MP4, and this endpoint used to answer by streaming that file. The

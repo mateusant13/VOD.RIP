@@ -1035,17 +1035,29 @@ export function isClipPreviewUrl(u: string): boolean {
   return false;
 }
 
-/** Normalize preview session response — Twitch clips are progressive MP4, not HLS. */
+/** Normalize preview session response — the session body's `kind` wins.
+ *
+ * A clip URL is NOT a promise of a progressive MP4. Twitch clips resolve to
+ * `kind: "progressive"`, but a KICK clip resolves to `kind: "hls"` (its
+ * `master_url` is an m3u8 playlist). Trusting the URL shape over the body
+ * bound the native <video> straight to that manifest, and Chromium has no
+ * native HLS: measured 2026-11-09 on the URL card, `readyState` stayed 0
+ * forever with `video.error === null` while master.m3u8 and the first fragment
+ * both answered 200. The clip heuristic stays as the fallback for a body that
+ * carries no kind at all.
+ */
 export function resolvePreviewPlayback(
   pageUrl: string,
   session: { playback_url?: string; master_url: string; kind?: string },
 ): { url: string; kind: 'hls' | 'progressive' } {
-  const progressive = isClipPreviewUrl(pageUrl) || session.kind === 'progressive';
+  const kind = session.kind === 'hls' || session.kind === 'progressive'
+    ? session.kind
+    : (isClipPreviewUrl(pageUrl) ? 'progressive' : 'hls');
   // Single funnel for App, ChannelExplorePopup, TwitchClipPopup and the preview
   // utils: in dev this sends the master (and therefore every variant/segment
   // resolved against it) straight to the API instead of through the Vite proxy.
   const url = directApiUrl(session.playback_url || session.master_url);
-  return { url, kind: progressive ? 'progressive' : 'hls' };
+  return { url, kind };
 }
 
 export type PreviewSessionRefreshPayload = {

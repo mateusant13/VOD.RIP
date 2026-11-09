@@ -55,7 +55,6 @@ import {
 
   mergeVariantHeights,
   parseQualityHeights,
-  isClipPreviewUrl,
   resolvePreviewPlayback,
   previewSessionRefreshHandoff,
   previewSeekOptimisticUi,
@@ -2716,7 +2715,7 @@ export default function App() {
     };
     video.addEventListener('playing', onFirstPlaying, { once: true });
 
-    if (playbackKind === 'progressive' || isClipPreviewUrl(previewPageUrl)) {
+    if (playbackKind === 'progressive') {
       const meta = previewSessionMetaRef.current;
       const activeH = meta?.activeHeight
         ?? previewPlayback.activeHeight
