@@ -1110,3 +1110,8 @@ of sustained load, `scripts/verify-warm-instant.mjs`). Every heavy run goes thro
 `PYTHONPATH=I:/!watcher py -3 -m watcher run --cpu 40 -- <command>` (hard Job-Object CPU cap) and the gate
 carries `--max-wall 300`, which cuts the run, names every arm it did not measure, and exits 3 — a cut run
 is never GREEN. The suite gate stays per-slice (`py -3 scripts/suite-gate.py <slice>`), never whole-suite.
+A cap is not an order to run: check `py -3 -m watcher perf` FIRST, and above **50% machine cpu** no browser
+arm runs in this lane (measured 2026-11-09: the same 24-arm gate spread from 940 ms to 9898 ms across three
+runs while ambient went 40.8% -> 59.7%, and a Kick arm with no mux in its path took 8213 ms — the outliers
+track host load, not the code). The API matrix (session create, `/status`, poster byte range) answers most
+questions and spends no decode.
