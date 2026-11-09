@@ -13550,3 +13550,36 @@ another lane's `ffmpeg` at 186-322 % (arms: live#2 3554 ms; then startup 3886 ms
 the strip and in `SelectedChannelPanel`. Renaming it touches the persisted live-status shape (`channelUtils.ts:1279`),
 so it is a separate ticket.
 
+
+### 90.4 The live arms were the PLUGIN, and the gate now names it (RED → GREEN, both directions measured)
+
+Root cause (lane `LiveTileNoPlayer`, `b4d148e0`): the strip is painted **ungated** while the popup behind it refuses
+to mount when the `live-preview` plugin is off (`LivePlayerPopup.tsx:324` renders an `EnablePluginPrompt`). The
+profile had the plugin **off** while the strip rendered, so every click opened a component that deliberately had no
+player — measured `first_frame_ms null`, zero `/api/preview/live` from the popup, no `<video>` in the DOM.
+`entry.url` was present all along; `openLivePreview`'s early return was innocent.
+
+Fixes: the strip and its warm chain are gated on the same plugin (`App.tsx:346/6360/6404/7284`), a negative-control
+test asserts plugin-off ⇒ no strip, the profile's `plugin_live_preview` is `true` (which is also what unlocks the
+backend boot warm), and the falsifier now checks the surface's OWN gate before clicking:
+
+```
+arm 'live#1' cannot measure: the 'live-preview' plugin is DISABLED on this profile (GET api/plugins) - the strip
+paints nothing to click and the popup shows an EnablePluginPrompt - no measurement exists
+```
+
+That branch is exercised, not written and hoped for: with the plugin disabled the gate prints **NO-VERDICT** naming
+the plugin (measured 2026-11-09, exit `no-verdict 1`); re-enabled, the arms measure again.
+
+**Full falsifier, the owner's contract, all six arms (`ui=built 2026-11-09 13:59`):**
+
+```
+startup   2 056 ms   live#1 1 520 ms   live#1:hold 20 000 ms PLAYED THROUGH
+live#2    1 411 ms   live:hover   916 ms   vod 913 ms
+attempted 6 | failed 0 | skipped 0 | invalid 0 | no-verdict 0 | exit 0
+host cpu 96 % of 20 (19 busy) | governor mood=emergency peak_gap 7 846 ms
+class: passed-in-stalled-window (the budget held; product latency at that load unproven)
+```
+
+So: every measured arm of the owner's contract is under 3 000 ms **on a box at 96 % with the governor in
+emergency**, from a fresh click, including the 20 s hold that proves the live edge does not drop.

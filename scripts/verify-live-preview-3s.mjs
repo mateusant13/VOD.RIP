@@ -251,6 +251,30 @@ async function navigate(page, arm) {
     err.arm = arm;
     throw err;
   }
+  // THE SURFACE'S OWN GATE, CHECKED BEFORE THE CLICK (measured 2026-11-09).
+  // The live strip is painted only when the `live-preview` plugin is on, and the
+  // popup behind it refuses to mount when it is off (`LivePlayerPopup.tsx:324`
+  // renders an EnablePluginPrompt). A profile with the plugin off therefore gave
+  // THREE `NO MEDIA within 30 s` failures that read as a product regression while
+  // the click path was fine all along - an hour of hunting the wrong layer. One
+  // request names it: if the plugin is off, the live arms cannot measure.
+  if (/^live/.test(arm)) {
+    try {
+      const plug = await fetch(new URL('api/plugins', BASE), { signal: AbortSignal.timeout(8000) });
+      const body = plug.ok ? await plug.json() : null;
+      const rows = Array.isArray(body) ? body : (body && (body.plugins || body.items)) || [];
+      const live = rows.find((r) => r && (r.id === 'live-preview' || r.settingsKey === 'plugin_live_preview'));
+      if (live && live.enabled === false) {
+        const err = new Error(`arm '${arm}' cannot measure: the 'live-preview' plugin is DISABLED on this profile (GET api/plugins) - the strip paints nothing to click and the popup shows an EnablePluginPrompt - no measurement exists`);
+        err.noVerdict = true;
+        err.arm = arm;
+        throw err;
+      }
+    } catch (e) {
+      if (e && e.noVerdict) throw e;
+      /* the plugin route is evidence, not a dependency: absent or broken, the arm runs */
+    }
+  }
   // The clock for the DOCUMENT starts here, after the health precondition and
   // immediately before `page.goto`. It used to start before `navigate()` did its
   // health ping, so every arm was charged for a round trip it labels as product
