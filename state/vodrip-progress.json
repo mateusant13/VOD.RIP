@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 76,
-  "commit": "ee51e1ec",
+  "section": 77,
+  "commit": "35464a16",
   "verdict": "§229-§231. A sessão que não podia pintar: snapshot quente com kind=hls e entry vazio era registrado e todo master.m3u8 respondia 404 (7 de 8 linhas sem frame em 20 s); a CENSUS media a casca pendente como se fosse sessão morta (create_session_pending responde em 6 000 ms com resolving=true; as mesmas linhas resolvem em 11-25 ms quentes), agora ela espera o resolve (orçamento 25 s) — 10 linhas YouTube: 8 PLAYABLE, 2 REFUSED com motivo upstream medido (members-only; PreviewNoOutput 15 000 ms). Terceiro caminho fechado: create que resolvia sem entry tomava entry=URL da página e o master proxeava HTML; agora exige cabeça quente em disco. §231: o daemon que acordava a cada boot gastava 4.1 s e 3.82 MB de import para recusar (agora 0.069-0.089 s e 0.49 MB, recusa antes do import, e app.py não spawna com o mutex tomado); o gerador de boots era scripts/dev-all.mjs recarregando a API a cada .py editado (4-10 s).",
   "claimed_at": "2026-11-09T01:45Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -300,5 +300,5 @@
     "root_cause": "rows already queued before the enqueue door check were never swept; each claim downloaded up to 44 h of livestream HLS before ASR"
   },
   "last": "§223 master.m3u8 responde 409 quando o MP4 morno esta pronto: YouTube warm 1250/1331 -> 912/778/861 ms, sem os 10-11 404 do master",
-  "last_note": "§76 Kick live click proven end to end on a genuinely live channel (xeharsh: is_live -> POST /api/preview/live 4 ms -> master 200 #EXTM3U). Defect found there: _get_json ran the full 8-attempt ladder in front of the click (21 855 ms on totallynotmu1 vs 452-517 ms); origin=user now caps at 2 attempts (proof: attempts 2 vs 8). Stutter DM dm-87e79129 answered with measurements (0.30 MB/s steady, burst was the lane py -3 churn) and the two rules landed in AGENTS.md."
+  "last_note": "§77 from two stutter DMs: (a) backend/background_server.py:_singleton_mutex_held refused nothing (GetLastError via non-use_last_error handle + discarded handle): losing spawn 3488 ms -> 106 ms, no app import, 3 duplicate daemons observed; (b) a transcribe job fetched its audio TWICE (prefetch exception swallowed at debug, then download_bestaudio again; 42 repeat pairs / 359 s in the log) and chat-* permanent failures cycled hourly 51x - fetch-once chokepoint + blocked verdict landed. Both with tests (20 passed, red arms proven)."
 }
