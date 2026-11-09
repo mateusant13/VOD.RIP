@@ -334,3 +334,74 @@ def test_baseexception_escape_persists_failed_history_row(tmp_path, monkeypatch)
     assert download_id not in {
         e.get("download_id") for e in mgr._db.queue
     }, "the SystemExit worker must not leave a queue entry behind"
+
+
+def _blocked_download_with_bytes(out_path, gate):
+    """Worker that writes bytes, then holds until the test releases it."""
+    def _run(**kwargs):
+        out_path.write_bytes(b"x" * 4096)
+        gate.wait(10)
+        return str(out_path)
+    return _run
+
+
+def _wait_for_partial(mgr, download_id, out_path, timeout_s=10):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        state = mgr.get(download_id)
+        if out_path.exists() and state is not None and state.status not in (
+            "Completed", "Failed", "Error", "Cancelled", "Interrupted",
+        ):
+            return state
+        time.sleep(0.05)
+    raise AssertionError("the fake worker never produced a partial file")
+
+
+def test_interrupt_all_keeps_the_partial_file_and_the_queue_row(tmp_path):
+    """A SHUTDOWN is not the owner's cancel — measured, not a preference.
+
+    The dev API reloads on a backend save and every reload called `cancel_all()`;
+    a lane pulling 4 h of Twitch audio watched `dl_aced0dc1aef2` go 3 % ->
+    terminal "Cancelled" with no cancel request (DM dm-f0946df38bc56d2e511f,
+    2026-11-09). `cancel()` deletes the partial output and the queue row, so the
+    job was gone rather than resumable. `interrupt_all()` must mark it
+    Interrupted and leave BOTH in place."""
+    mgr = DownloadManager(max_workers=1)
+    out = tmp_path / "partial.mp3"
+    gate = threading.Event()
+    try:
+        dl = mgr.start_download(
+            url=_VALID_TWITCH_VOD,
+            output_file=str(out),
+            download_func=_blocked_download_with_bytes(out, gate),
+        )
+        _wait_for_partial(mgr, dl, out)
+
+        assert mgr.interrupt_all() == 1
+        assert out.exists(), "a shutdown must not delete the bytes already pulled"
+        rows = [d for d in mgr.get_active_and_history()["queue"] if d.download_id == dl]
+        assert rows, "the queue row must survive so the UI can resume it"
+        assert rows[0].status == "Interrupted", rows[0].status
+        assert dl in {e.get("download_id") for e in mgr._db.queue}
+    finally:
+        gate.set()
+
+
+def test_cancel_still_deletes_the_partial_file(tmp_path):
+    """The other half of the pair: an OWNER cancel does throw the bytes away."""
+    mgr = DownloadManager(max_workers=1)
+    out = tmp_path / "partial.mp4"
+    gate = threading.Event()
+    try:
+        dl = mgr.start_download(
+            url=_VALID_TWITCH_VOD,
+            output_file=str(out),
+            download_func=_blocked_download_with_bytes(out, gate),
+        )
+        _wait_for_partial(mgr, dl, out)
+
+        assert mgr.cancel(dl) is True
+        assert not out.exists(), "a cancel is meant to delete the partial output"
+        assert dl not in {e.get("download_id") for e in mgr._db.queue}
+    finally:
+        gate.set()

@@ -11,6 +11,7 @@ import http from "node:http";
 import net from "node:net";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import path from "node:path";
+import { countActiveDownloads, transcribeBusy } from "./lib/download_activity.mjs";
 import {
   createBoundedLogWriter,
   mirrorConsoleToLog,
@@ -122,6 +123,9 @@ function webRestartBudgetSpent() {
 }
 let watcherTimer = null; // backend poll interval
 let pendingAfterReload = null; // change detected mid-reload — re-applied when the reload settles
+let pendingChange = null; // edit a DEFERRED reload still owes (e.g. while a download runs)
+let scheduleReload = null; // armed by startBackendWatcher; used by the deferral path
+let reloadMinGapMs = 8000; // set from VODRIP_DEVALL_RELOAD_MIN_GAP_MS by the watcher
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -457,6 +461,44 @@ function waitForApiIdle(maxWaitMs = 8000) {
       });
     };
     tick();
+  });
+}
+
+/** How many downloads are in flight right now?
+ *
+ * A DEV RELOAD MUST NOT RUN UNDER ONE. Measured 2026-11-09 (DM
+ * dm-f0946df38bc56d2e511f from lane w1A:p1, pulling 4 h of Twitch audio through
+ * this API): four reloads in 45 s, each logging
+ * `Shutdown: cancelling downloads and killing ffmpeg children`, cancelled a
+ * running job at 3 % and threw away its partial file, and requests in flight
+ * when the process died came back to the client as 0-byte bodies that the other
+ * side could not distinguish from a dropped submission. `waitForApiIdle` only
+ * knows about a person's click.
+ *
+ * Resolves the count of non-terminal rows, or -1 when the list cannot be read
+ * (a dead API must never block a reload, and its downloads died with it). */
+function activeDownloadCount(timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      `http://127.0.0.1:${apiPort}/api/downloads`,
+      { timeout: timeoutMs },
+      (res) => {
+        let data = "";
+        res.on("data", (c) => (data += c));
+        res.on("end", () => {
+          try {
+            resolve(countActiveDownloads(JSON.parse(data)));
+          } catch {
+            resolve(-1);
+          }
+        });
+      },
+    );
+    req.on("error", () => resolve(-1));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(-1);
+    });
   });
 }
 
@@ -1186,7 +1228,9 @@ const reloadPollMs = Number(process.env.VODRIP_DEVALL_RELOAD_POLL_MS || "1000");
  * cost off the machine while somebody is typing.
  */
 const reloadDebounceMs = Number(process.env.VODRIP_DEVALL_RELOAD_DEBOUNCE_MS || "4000");
-const reloadMinGapMs = Number(process.env.VODRIP_DEVALL_RELOAD_MIN_GAP_MS || "8000");
+const reloadMinGapMsConst = Number(
+  process.env.VODRIP_DEVALL_RELOAD_MIN_GAP_MS || "8000",
+);
 const backendRoot = path.join(root, "backend");
 
 function backendWatchFiles() {
@@ -1236,6 +1280,28 @@ function startBackendWatcher() {
   let snapshot = backendWatchFiles();
   let pendingTimer = null;
   let lastTrigger = 0;
+  // The edit a deferred reload still owes: set by the watcher, cleared when the
+  // reload actually runs. Without it a deferral would silently drop the change.
+  reloadMinGapMs = reloadMinGapMsConst;
+  scheduleReload = () => {
+    if (pendingTimer) clearTimeout(pendingTimer);
+    if (pendingChange === null) pendingChange = { p: "(pending change)" };
+    const fire = () => {
+      pendingTimer = null;
+      if (shuttingDown || reloading) return;
+      const since = Date.now() - lastTrigger;
+      if (since < reloadMinGapMs) {
+        // The floor re-arms with the REMAINDER instead of dropping the change.
+        pendingTimer = setTimeout(fire, reloadMinGapMs - since);
+        return;
+      }
+      lastTrigger = Date.now();
+      const changed = pendingChange || { p: "(unknown)" };
+      pendingChange = null;
+      void reloadApi(changed.p);
+    };
+    pendingTimer = setTimeout(fire, reloadDebounceMs);
+  };
   watcherTimer = setInterval(() => {
     const next = backendWatchFiles();
     // Path-keyed diff — readdirSync ordering is not guaranteed, so index
@@ -1269,20 +1335,8 @@ function startBackendWatcher() {
     if (shuttingDown) return;
     // A change while the quiet window is open RE-ARMS it: dropping the edit was
     // how a multi-file save reloaded twice AND lost its last file.
-    if (pendingTimer) clearTimeout(pendingTimer);
-    const fire = () => {
-      pendingTimer = null;
-      if (shuttingDown || reloading) return;
-      const since = Date.now() - lastTrigger;
-      if (since < reloadMinGapMs) {
-        // The floor re-arms with the REMAINDER instead of dropping the change.
-        pendingTimer = setTimeout(fire, reloadMinGapMs - since);
-        return;
-      }
-      lastTrigger = Date.now();
-      void reloadApi(changed.p);
-    };
-    pendingTimer = setTimeout(fire, reloadDebounceMs);
+    pendingChange = changed;
+    scheduleReload();
   }, reloadPollMs);
   console.log(
     `[dev] watching backend/ for changes (poll ${reloadPollMs}ms) — edit a .py to hot-reload the API`,
@@ -1322,6 +1376,34 @@ async function reloadApi(changedFile) {
     }
     // Never interrupt the owner: wait for the click/seek in flight to finish.
     await waitForApiIdle(8000);
+    // ...and never interrupt a DOWNLOAD. Deferring is the whole point: the edit
+    // is kept (pendingChange) and re-armed, so a 40-minute audio pull costs a
+    // delay in picking up new code, never the work itself.
+    const busy = await activeDownloadCount();
+    if (busy > 0) {
+      reloading = false;
+      pendingChange = { p: changedFile };
+      console.log(
+        `[dev] reload deferred: ${busy} download(s) in flight — the file change is kept and re-applied when the queue is idle`,
+      );
+      scheduleReload();
+      return;
+    }
+    // ...and never interrupt a TRANSCRIBE ROW either. A reload kills the child
+    // (backend/worker_server.py:1408), the next one re-reads ~1.5 GB of models
+    // before its first inference, and a row that was 30 minutes in restarts at
+    // zero. The child's own log is the liveness signal: it writes a line per
+    // row/progress step, so a fresh mtime means "working". Measured 2026-11-09
+    // in the two stutter DMs naming this tree (io 24.4 / 32.4 MB/s).
+    if (transcribeBusy(path.join(root, "backend", "logs", "worker.log"))) {
+      reloading = false;
+      pendingChange = { p: changedFile };
+      console.log(
+        "[dev] reload deferred: a transcribe row is in flight — the file change is kept and re-applied when the worker goes quiet",
+      );
+      scheduleReload();
+      return;
+    }
     const ok = await gracefulApiExit();
     if (!ok && apiProcess && apiProcess.exitCode === null) {
       // API unresponsive — force-kill its tree so the port frees.

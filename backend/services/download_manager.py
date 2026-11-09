@@ -139,6 +139,7 @@ class DownloadManager:
         crop_end: Optional[float] = None,
         download_type: str = "video",
         audio_only: bool = False,
+        audio_codec: Optional[str] = None,
         download_func: Optional[Callable[..., str]] = None,
         settings_mgr: Optional["SettingsManager"] = None,
         title: Optional[str] = None,
@@ -188,6 +189,7 @@ class DownloadManager:
             "crop_end": crop_end,
             "download_type": download_type,
             "audio_only": audio_only,
+            "audio_codec": audio_codec,
             "download_func": download_func,
             "settings_mgr": settings_mgr,
             "title": title,
@@ -563,6 +565,7 @@ class DownloadManager:
                         register_temp_dir=_register_temp_dir,
                         register_pp_state=_register_pp_state,
                         audio_only=bool(params.get("audio_only")),
+                        audio_codec=params.get("audio_codec"),
                     )
 
                 if cancel_event.is_set():
@@ -938,6 +941,47 @@ class DownloadManager:
             if self.cancel(download_id):
                 cancelled += 1
         return cancelled
+
+    def interrupt_all(self) -> int:
+        """SHUTDOWN path: mark in-flight jobs Interrupted and KEEP their bytes.
+
+        Distinct from `cancel_all()` on purpose, and the distinction is a
+        measured incident rather than a preference: the dev API reloads on a
+        backend save, every reload called `cancel_all()`, and a lane pulling 4 h
+        of Twitch audio watched `dl_aced0dc1aef2` go 3% -> terminal "Cancelled"
+        with no cancel request from it (DM dm-f0946df38bc56d2e511f, 2026-11-09).
+        `cancel()` deletes the partial output and the temp dirs and removes the
+        queue row, so the work was gone, not resumable.
+
+        A shutdown is NOT the owner's intent to throw work away: the process is
+        ending, the worker threads die with it, and `_reconcile_queue_on_startup`
+        already turns a non-terminal row into "Interrupted". This keeps the row,
+        the partial file and the temp dirs so the UI's resume is real."""
+        with self._lock:
+            active = [
+                download_id
+                for download_id, state in self._downloads.items()
+                if state.status not in _DONE_STATUSES
+            ]
+        interrupted = 0
+        for download_id in active:
+            with self._lock:
+                state = self._downloads.get(download_id)
+                if not state or state.status in _DONE_STATUSES:
+                    continue
+                state.status = "Interrupted"
+                snapshot = state.model_copy(deep=True)
+                params = self._worker_params.get(download_id) or {}
+            cleanup = self._force_stop_download(download_id)
+            if cleanup:
+                # The ffmpeg children are stopped, the OUTPUT IS NOT DELETED:
+                # `delete_partial_output`/`remove_temp_dirs` are what makes a
+                # cancel unrecoverable and they are deliberately absent here.
+                pass
+            self._notify_sse(download_id, "status", "Interrupted")
+            self._db.upsert_queue_entry(snapshot, params)
+            interrupted += 1
+        return interrupted
 
     def cancel(self, download_id: str) -> bool:
         snapshot: Optional[DownloadState] = None

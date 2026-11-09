@@ -27,6 +27,24 @@ def get_download_manager() -> Optional["DownloadManager"]:
     return _download_mgr
 
 
+def interrupt_all_downloads() -> int:
+    """SHUTDOWN path — mark in-flight downloads Interrupted, keep their bytes.
+
+    `cancel_all_downloads()` is the owner's cancel (deletes partials); this is a
+    process ending, which must leave the work resumable. See
+    `DownloadManager.interrupt_all`.
+    """
+    mgr = _download_mgr
+    if mgr is None:
+        _logger.warning("Download manager not initialised — nothing to interrupt")
+        return 0
+    try:
+        return mgr.interrupt_all()
+    except Exception as exc:  # noqa: BLE001 - a shutdown must not raise
+        _logger.warning("Error interrupting downloads: %s", exc)
+        return 0
+
+
 def cancel_all_downloads() -> int:
     """Convenience — cancels every active download via the shared manager."""
     mgr = _download_mgr
