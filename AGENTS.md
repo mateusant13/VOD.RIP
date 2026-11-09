@@ -84,6 +84,18 @@ contradict owner rule 2: no work is abandoned — the fast answer is "not live y
 re-polls while the background ladder keeps its 8 attempts. The pattern generalises to every `_get_json`-style
 chokepoint in this repo: **a ladder is a background policy; a user-origin call gets at most 2 attempts.**
 
+**8. Never `git stash push`/`pop` in this repo — `pop` is not scoped to what you pushed.** Measured
+2026-11-09 while proving a one-file RED arm: `git stash push -- backend/services/kick_api_service.py`
+then `git stash pop` did not apply my file, it applied **stash@{0}**, which was another lane's
+`WIP on main: 62abf48 merge: apply 6 audit fix branches` — leaving four conflicted paths
+(`UU src/App.tsx`, `UU src/components/FrameOverlay.tsx`, `UU e2e/tests/frame-mode.spec.ts`,
+`DU .steady-watcher.json`) in the working tree of a repo three lanes are editing at once. Recovered
+(`git checkout HEAD -- <paths>`, `git reset HEAD -- <paths>`, stash entry preserved and untouched), but
+nothing about it is safe: the pop is one `--theirs` away from silently landing someone else's half-merged
+audit. So a one-file revert for a RED arm is `cp file tmp/file.fixed.bak`, edit the copy's source, run the
+test, `cp` back — and delete the backup after. If a stash is unavoidable, `git stash push -m <unique-tag>`
+and `git stash list` the tag back before popping anything.
+
 ## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
 `docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,
 sha256 in that file). Read it, then `docs/bend/BEND_PROOFS_REFERENCE.md`, then
