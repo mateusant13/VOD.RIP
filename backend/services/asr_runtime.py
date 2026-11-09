@@ -351,7 +351,7 @@ def ensure_server() -> int:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=flags,
+            creationflags=hidden_spawn.background_flags(flags),
         )
         _server_port = port
         deadline = time.monotonic() + 20.0
@@ -414,7 +414,7 @@ def start_archive_worker() -> int:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=flags,
+            creationflags=hidden_spawn.background_flags(flags),
         )
         return int(_archive_worker_process.pid)
 

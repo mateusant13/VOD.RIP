@@ -1519,7 +1519,10 @@ def main() -> int:
                 encoding=enc,
                 errors="replace",
                 bufsize=1,
-                creationflags=creationflags,
+                # BELOW_NORMAL: this child (and every ffmpeg it pulls with) is
+                # archive work and yields to the API that serves the preview
+                # click — see hidden_spawn's priority block.
+                creationflags=hidden_spawn.background_flags(creationflags),
             )
             threading.Thread(target=_pump, args=(proc.stdout, logf), daemon=True).start()
             _log(logf, f"child pid {proc.pid}")

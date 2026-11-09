@@ -17,6 +17,13 @@ requests>=2.31.0
 curl_cffi>=0.7.0
 # services/token_crypto.py imports it directly (session-cookie encryption)
 cryptography>=42.0.0
+# Imported by 6 runtime modules (background_server, archive_scheduler,
+# archive_transcribe, resource_governor, youtube_pot_service, conftest) but
+# declared nowhere: it came in as a transitive dependency, so any resolution
+# change could have removed it and taken the daemon's watchdog, the io ceiling
+# and the transcribe child's orphan guard with it. Pinned to the version the
+# lock file already resolves so this line changes nothing at install time.
+psutil>=5.9,<6
 
 # ── Desktop shell ──────────────────────────────────────────────────────────
 pywebview>=6.0.0

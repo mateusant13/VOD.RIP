@@ -42,23 +42,15 @@ _last_active = 0.0
 def mark_user_activity() -> None:
     """Record that a person is waiting on the app right now. Never raises.
 
-    Also raises the process priority: on Windows the scheduler gives CPU to the
-    higher class first, and this process shares the box with the owner's other
-    apps. Measured 2026-10-30, same build and same arms: BELOW_NORMAL gave
-    startup 2 010 / live 2 956 / vod 9 116 ms, ABOVE_NORMAL gave 211 / 1 209 /
-    1 200 ms. `resource_governor` drops it back to NORMAL once the app is quiet.
+    The class this process runs at is NOT toggled here: `services.hidden_spawn`
+    owns it (the API raises itself to ABOVE_NORMAL once at startup and keeps it
+    there), so a click only needs to be recorded for `user_is_active`.
     """
     global _last_active
     try:
         with _lock:
             _last_active = time.monotonic()
     except Exception:  # noqa: BLE001 - a gate must never fail a request
-        logger.debug("user_activity: swallowed in a best-effort path", exc_info=True)
-    try:
-        from services.resource_governor import set_interactive_priority
-
-        set_interactive_priority(True)
-    except Exception:  # noqa: BLE001 - priority must never fail a request
         logger.debug("user_activity: swallowed in a best-effort path", exc_info=True)
 
 

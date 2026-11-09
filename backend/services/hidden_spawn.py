@@ -25,7 +25,8 @@ import os
 import subprocess
 import sys
 import threading
-from typing import Any
+import time
+from typing import Any, Optional
 
 CREATE_NO_WINDOW = 0x08000000
 
@@ -106,6 +107,147 @@ def kwargs(**overrides: Any) -> dict[str, Any]:
     }
     merged.update(overrides)
     return merged
+
+
+# --- priority classes: the two sides of a busy box ---------------------------
+# MEASURED 2026-11-09 15:15, box 93.4 % CPU busy (the owner's NORMAL condition:
+# he games and streams while this tree runs): all 24 warm preview arms missed
+# the owner's contract (first frame 709-13317 ms against a 400 ms budget), while
+# the SAME tree answered in 303-360 ms on the quiet box at 15:0x. Nothing in
+# this tree set a priority class, so the archive daemon's ffmpeg pulls and the
+# API that serves `/api/preview/*` queued as EQUALS for the CPU.
+#
+# The rule, in ONE place — two classes, nothing else:
+#   * archive/background work — background_server, the archive worker
+#     supervisor, worker_server's transcribe child and every ffmpeg pull under
+#     it — runs at BELOW_NORMAL (0x00004000,
+#     `subprocess.BELOW_NORMAL_PRIORITY_CLASS`). NOT IDLE (0x00000040): an IDLE
+#     thread only gets a CPU when nothing else wants one, so on a 93 %-busy box
+#     the archive would stop for as long as the owner keeps playing.
+#   * the API process that serves `/api/preview/*` runs at ABOVE_NORMAL
+#     (0x00008000, `subprocess.ABOVE_NORMAL_PRIORITY_CLASS`).
+# Never HIGH (0x00000080) or REALTIME (0x00000100): those starve input and the
+# owner's foreground game — the exact thing this protects.
+#
+# The background class travels in the CHILD's creationflags, so the kernel
+# applies it at CreateProcess: the child never spends its first milliseconds at
+# NORMAL, and its own children (ffmpeg) inherit the class. A spawn that does not
+# pass a class flag inherits its parent's, which is why the app's two-stage
+# orphan launcher needs nothing extra: it is born BELOW_NORMAL and the
+# supervisor it orphans inherits that.
+# VODRIP_NO_PRIORITY=1 returns every flag untouched and skips the self-raise —
+# that is the honest A/B arm, not a production code path.
+_BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+_ABOVE_NORMAL = getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0x00008000)
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def priority_disabled() -> bool:
+    """True when ``VODRIP_NO_PRIORITY=1`` asks for an unprioritised tree."""
+    return (os.environ.get("VODRIP_NO_PRIORITY", "") or "").strip() == "1"
+
+
+def background_flags(flags: int = 0) -> int:
+    """Creationflags for archive/background work: ``flags`` plus BELOW_NORMAL.
+
+    Every background spawn site calls this. No-op on POSIX (the caller's
+    ``nice`` is the OS's business, not ours) and when
+    ``VODRIP_NO_PRIORITY=1``.
+    """
+    if not _windows() or priority_disabled():
+        return flags
+    return int(flags) | _BELOW_NORMAL
+
+
+def _set_own_class(cls: int) -> bool:
+    """Set THIS process's Windows priority class. True when the kernel took it."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.SetPriorityClass.restype = ctypes.c_int
+        # The pseudo-handle must NOT be closed, and it must be read through a
+        # c_void_p restype: ctypes truncates an undeclared handle to 32 bits.
+        handle = kernel32.GetCurrentProcess()
+        return bool(kernel32.SetPriorityClass(ctypes.c_void_p(handle), cls))
+    except Exception:  # noqa: BLE001 — a hint must never break startup
+        return False
+
+
+# How often the keeper re-reads the class. 2 s: a demotion that lasts longer
+# than one preview click is the failure this prevents, and GetPriorityClass on
+# our own pseudo-handle is ~1 µs, so the cost is unmeasurable.
+_PRIORITY_KEEP_S = 2.0
+_priority_keeper_started = False
+_priority_keeper_lock = threading.Lock()
+
+
+def raise_api_priority() -> bool:
+    """Put THIS process — the API that serves ``/api/preview/*`` — at ABOVE_NORMAL.
+
+    One call at API startup. Returns True only when the kernel accepted the
+    class, so a test can assert the fact instead of trusting the call.
+
+    It also starts a KEEPER thread, because ONE raise does not survive. MEASURED
+    2026-11-09: a process that set itself ABOVE_NORMAL read 0x8000 at t=0 and
+    BELOW_NORMAL at t=1 s — something outside the tree demoted it (the agent
+    harness does this to every child it spawns; the tree's own governor used to
+    demote the API on its tick, see resource_governor). The class is therefore
+    re-asserted every ``_PRIORITY_KEEP_S`` seconds for as long as the API runs:
+    the owner's click must not lose its class to whatever demoted it last.
+    """
+    if not _windows() or priority_disabled():
+        return False
+    raised = _set_own_class(_ABOVE_NORMAL)
+    _start_priority_keeper()
+    return raised
+
+
+def _start_priority_keeper() -> None:
+    """Re-assert ABOVE_NORMAL forever. Idempotent, never raises."""
+    global _priority_keeper_started
+    with _priority_keeper_lock:
+        if _priority_keeper_started:
+            return
+        _priority_keeper_started = True
+
+    def _keep() -> None:
+        while True:
+            try:
+                if priority_class_of(os.getpid()) != _ABOVE_NORMAL:
+                    _set_own_class(_ABOVE_NORMAL)
+            except Exception:  # noqa: BLE001 — a keeper must never die
+                pass
+            time.sleep(_PRIORITY_KEEP_S)
+
+    threading.Thread(target=_keep, name="priority-keeper", daemon=True).start()
+
+
+
+def priority_class_of(pid: int) -> Optional[int]:
+    """The Windows priority class of ``pid``, or None when unreadable.
+
+    A PROBE for tests and diagnostics: ``GetPriorityClass`` on a fresh handle
+    opened with the narrowest right that answers it.
+    """
+    if not _windows():
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+        kernel32.GetPriorityClass.restype = ctypes.c_uint32
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
+        if not handle:
+            return None
+        try:
+            return int(kernel32.GetPriorityClass(ctypes.c_void_p(handle)))
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    except Exception:  # noqa: BLE001 — a probe must never raise
+        return None
 
 
 # --- children must not outlive us ---------------------------------------------

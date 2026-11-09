@@ -411,66 +411,16 @@ def _probe_power_limited() -> bool:
 #   API at BELOW_NORMAL   startup 2010 / live#1 2956 / vod 9116 ms   (cpu 73%)
 #   API at ABOVE_NORMAL   startup  211 / live#1 1209 / vod 1200 ms   (cpu 57%)
 #
-# So the preview path's budget is decided by the class, and the class must
-# follow the person: raised when a route a human waits on is entered, dropped
-# back to NORMAL by the governor's tick once the app has been quiet for
-# `_PRIORITY_HOLD_SEC`. NORMAL (not BELOW_NORMAL) at rest, because the archive
-# work that must yield is demoted per THREAD below — lowering the class would
-# starve the very requests the preview waits on.
-_NORMAL_PRIORITY_CLASS = 0x00000020
-_ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
-_PRIORITY_HOLD_SEC = 10.0
-_priority_lock = threading.Lock()
-_priority_state: Optional[int] = None
-
-
-def _set_priority_class(cls: int) -> None:
-    """Best-effort `SetPriorityClass`; never raises, never fails a request."""
-    global _priority_state
-    if os.name != "nt":
-        return
-    with _priority_lock:
-        try:
-            kernel32 = ctypes.windll.kernel32
-            # 64-bit safety: HANDLE is pointer-sized. Without restype the
-            # pseudo-handle is truncated and the call silently fails (the same
-            # trap archive_transcribe documents).
-            get_cur = kernel32.GetCurrentProcess
-            get_cur.restype = ctypes.c_void_p
-            # Read the CLASS, never a cached guess: something else on this box
-            # (a worker start, an external launcher) can change it behind us,
-            # and a cache that says "already NORMAL" would then never correct
-            # it. GetPriorityClass is the authority.
-            get_prio = kernel32.GetPriorityClass
-            get_prio.argtypes = [ctypes.c_void_p]
-            get_prio.restype = ctypes.c_uint32
-            current = int(get_prio(get_cur()) or 0)
-            _priority_state = current
-            if current == cls:
-                return
-            set_prio = kernel32.SetPriorityClass
-            set_prio.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-            set_prio.restype = ctypes.c_int
-            if set_prio(get_cur(), cls):
-                _priority_state = cls
-        except Exception:
-            logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
-
-
-def set_interactive_priority(active: bool) -> None:
-    """Raise the process to ABOVE_NORMAL while a person is waiting on it."""
-    _set_priority_class(_ABOVE_NORMAL_PRIORITY_CLASS if active else _NORMAL_PRIORITY_CLASS)
-
-
-def _settle_priority() -> None:
-    """Called by the governor tick: drop back to NORMAL once the app is quiet."""
-    try:
-        from services.user_activity import seconds_since_user_activity
-
-        if seconds_since_user_activity() > _PRIORITY_HOLD_SEC:
-            set_interactive_priority(False)
-    except Exception:
-        logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
+# This file USED to own that class: raised on every user action, dropped back to
+# NORMAL by the governor tick after 10 s of quiet. That toggle is gone — it was a
+# second authority fighting the first. The class now lives in ONE place,
+# `services.hidden_spawn` (the priority block there names both numbers): the API
+# process raises itself to ABOVE_NORMAL once at startup
+# (`hidden_spawn.raise_api_priority`, called by app.py's lifespan) and the
+# archive's children are born BELOW_NORMAL (`hidden_spawn.background_flags`).
+# A permanent ABOVE_NORMAL is safe precisely BECAUSE the background side is
+# demoted at spawn instead of relying on this process dropping back.
+# `_set_background_io_priority` below still demotes the background THREADS.
 
 
 def _set_background_io_priority() -> None:
@@ -731,10 +681,6 @@ class ResourceGovernor:
         try: self._probe_own()
         except Exception: logger.debug("resource_governor: swallowed in a best-effort path", exc_info=True)
         def _run():
-            # Start from NORMAL, deterministically: the class this process
-            # inherits at spawn is not ours to trust (measured 2026-10-30: a
-            # fresh boot reported BELOW_NORMAL until the first tick).
-            set_interactive_priority(False)
             _set_background_io_priority()
             while not self._stop.is_set():
                 if self._stop.wait(_TICK_S):
@@ -743,7 +689,6 @@ class ResourceGovernor:
                     self.tick()
                 except Exception:
                     continue
-                _settle_priority()
         self._thread = threading.Thread(target=_run, name="governor-sampler", daemon=True)
         self._thread.start()
 

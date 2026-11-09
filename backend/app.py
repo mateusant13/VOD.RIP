@@ -220,7 +220,7 @@ def _spawn_detached_worker() -> Optional[int]:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=(
+                creationflags=hidden_spawn.background_flags(
                     subprocess.CREATE_NEW_PROCESS_GROUP
                 ),
             )
@@ -237,7 +237,7 @@ def _spawn_detached_worker() -> Optional[int]:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=(
+                creationflags=hidden_spawn.background_flags(
                     subprocess.CREATE_NEW_PROCESS_GROUP
                 ),
             )
@@ -319,7 +319,7 @@ def _spawn_detached_background() -> Optional[int]:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=(
+                creationflags=hidden_spawn.background_flags(
                     subprocess.CREATE_NEW_PROCESS_GROUP
                 ),
             )
@@ -336,7 +336,7 @@ def _spawn_detached_background() -> Optional[int]:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=(
+                creationflags=hidden_spawn.background_flags(
                     subprocess.CREATE_NEW_PROCESS_GROUP
                 ),
             )
@@ -364,6 +364,14 @@ def _spawn_detached_background() -> Optional[int]:
 
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
+
+    # THE CLICK'S SIDE OF THE FIGHT (one call, the whole rule is in
+    # hidden_spawn's priority block): this process serves /api/preview/*, so it
+    # runs at ABOVE_NORMAL while the archive's children run BELOW_NORMAL. On the
+    # measured busy box (93.4 % CPU) both sides were NORMAL and 24/24 preview
+    # arms missed; VODRIP_NO_PRIORITY=1 turns this off for the A/B arm.
+    if hidden_spawn.raise_api_priority():
+        logger.info("api priority: ABOVE_NORMAL (archive work runs BELOW_NORMAL)")
 
     # Boot maintenance — disk hygiene (orphaned temp/preview/selfcheck
     # sweeps), archive retention, chat dedupe, FTS optimize, and the

@@ -143,7 +143,7 @@ def _maybe_spawn_worker() -> None:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=(
+                creationflags=hidden_spawn.background_flags(
                     subprocess.CREATE_NEW_PROCESS_GROUP
                     if os.name == "nt" else 0
                 ),
