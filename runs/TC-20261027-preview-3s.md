@@ -12859,3 +12859,130 @@ proven healthy (one live session, 6 samples 4 s apart: the proxied media playlis
 `seq 8579 → 8587` with 15 × `EXTINF:2.0`). The freeze lands exactly at the 30 s window boundary with
 `buffer to n/a`, i.e. the browser stops following the live edge after one window — a player-side
 defect, dispatched as its own lane.
+
+## §230. The census was measuring the SHELL, and the second way a dead session is born (2026-11-09)
+
+**Two things were wrong, and only one of them was in the product.**
+
+**1. The instrument judged a pending session as a dead one.** After §229 the census still reported
+NO-PAINT rows on a fresh API: `I59TBEdN-YA`, `2azkrtkCaQQ`, `JdCGx0wiWoI`. Reproduced in-process, the
+router's own entry point (`create_session_pending`) answered in **6 000 ms with `resolving=True`** and
+`kind=hls, entry_url=""` — a shell whose resolve had not landed yet. The census then fetched
+`playback_url/master.m3u8` immediately and recorded a 404. Measured the same rows again 30 s later,
+same process: **11-25 ms, `kind=progressive`, entry present** (the process cache had the resolve).
+
+`scripts/preview-row-census.py` now polls `GET /api/preview/session/{id}` until the session is BOTH
+resolved and `playlist_ready` (the field the popup itself waits on — `resolving` alone is not enough,
+the window-HLS mux is scheduled after registration and the media playlist lists zero segments until
+seg0 exists), budget 25 s, skipping 404/502/503/504 polls as transient, recording `resolve_wait_ms`,
+and only then judging the playback url:
+
+```python
+if payload.get("resolving"):
+    resolved, waited = _await_resolved(base, sid, payload, budget=25.0)
+    payload = resolved
+    if payload.get("resolve_error"):
+        result.update(verdict=REFUSED, why=f"resolve failed after {waited} ms: ...")
+```
+
+**2. `create_session` could register a session no route can serve.** §229 guarded the snapshot path;
+a resolve that picks nothing had no guard. `_servability_error(session)` is now the ONE predicate
+(`hls.proxy_master`'s own: `custom_master`, an entry with `://`, or the synthetic window-HLS master),
+called by `_reuse_youtube_snapshot` and once before `create_session` registers.
+
+**Measured, fresh API on :7899, current code, 10 YouTube rows of the owner's archive:**
+
+| run | playable | refusals | why |
+|---|---|---|---|
+| before (census judged the shell) | 6/10 | 4 NO-PAINT | 4 × `master 404 no upstream master yet` for a pending shell |
+| after (census waits for the resolve) | **8/10** | 2 REFUSED, honestly | `I59TBEdN-YA` and `2azkrtkCaQQ`, both `RuntimeError: Join this channel …` (members-only; `I59TBEdN-YA` proven in-process too) |
+
+Per row: `sVfLiVU8YD0` 890 ms · `I-7wAtgmTCc` 31 ms · `1DBeNuW45Vw` 77 ms · `PQAsERaqRs4` 14 ms ·
+`LSfGpKm0Fr4` 30 ms · `nwyTfJbqcxg` 31 ms · `gsLX0aiMo50` 15 ms · `JdCGx0wiWoI` 30 ms.
+
+**Tests.** `backend/tests/test_unusable_warm_snapshot.py` grew two arms: a cold resolve with no entry
+must raise and leave the registry clean, and a cold resolve with an entry must register (positive
+control). The refusal arm accepts `UnservableSession | PermissionError` because the host allow-list
+refuses an empty entry first — the property under test is that the caller gets a real error.
+
+**Review caught two defects in the INSTRUMENT, both fixed before commit** (`ReviewUnservableGuard`):
+(1) every `resolve_error` was scored REFUSED, so an internal `PreviewNoOutput` timeout made the run
+exit 0 with `no-paint=0` — only an UPSTREAM verdict (members-only, removed, 403/404, age) is a
+refusal now, everything else is FAIL; (2) the poller stopped at `resolving=false` and judged the row
+before the mux landed. Re-measured after the fixes: `rows=10 playable=8 refused=2 no-paint=0`, exit 0,
+and both refusals now carry the members-only reason instead of a first-output timeout.
+
+**What this does NOT claim:** the `live#1:hold` freeze from §229 is untouched here and is its own
+lane (`LiveHoldFreeze`); these sessions are VOD/row previews.
+
+## §231. The stutter DM: our daemon refused AFTER paying to import itself, and the dev supervisor was the spawner (2026-11-09)
+
+**The DM.** The watcher accused `python.exe(44052)` = `backend/background_server.py` (cwd this repo's
+`backend/`): io 15.2 MB/s, signals `disk` + `creation` (6.4/s), and in the same sample named
+`run.py(37400) 1.015 MB/s` — **my own second API instance**, started for a measurement.
+
+**What I did first: removed my own instance.** Killed (exit 0). Same instrument, before → after:
+
+| sample | cpu | commit | I: queue | I: busy | I: read |
+|---|---|---|---|---|---|
+| while my 2nd API ran | 54.2 % | 61.1 % | 2.66 | 266 % | 15.97 MB/s |
+| after it was killed | 38.6 % | 51.3 % | 0.94 | 93.6 % | 0.36 MB/s |
+
+Remaining byte movers were not this tree: `python.exe(16840)` 87.5 MB/s, `ffmpeg.exe(36372)` 14.1 MB/s
+(both on `C:`). `background_server` creations in a 20 s psutil window afterwards: **0**.
+
+**Then the class, fixed.** `background_server.py` imported its whole service tree and only then found
+the singleton mutex held — 4.1 s and 3.82 MB read to say "already running" (production log
+`01:23:50,342 starting` → `01:23:54,460 already running`, ×114 refusals). Refusal now happens as the
+first statement of `main()` (`background_server.py:263`, `_singleton_mutex_held` at `:233`), and
+`app.py:255-263` does not spawn at all when `hidden_spawn.BACKGROUND_SERVER_MUTEX` exists
+(`services/hidden_spawn.py:222`).
+
+| measurement (same probe) | before | after |
+|---|---|---|
+| child wall, mutex held | 0.240 s | **0.089 s** (re-check 0.069 s) |
+| in-process import + `main()` | 0.139 s | **0.011 s** |
+| read bytes in that window | 3.82 MB | **0.49 MB** |
+
+**The spawner, named.** `scripts/dev-all.mjs:1169/1220/1275` hot-reloads the API on every backend
+`.py` change; `tmp/vodrip-devall-supervisor.log` shows `backend\services\preview\session.py —
+reloading API` every 4-10 s while this lane edited that exact file. That is the 6.4 creations/s: an
+app reload per keystroke-sized edit, each boot spawning the daemon. Reported, not changed (it is the
+dev supervisor's own contract).
+
+**Also reported, not changed (product decision):** the daemon inherits
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` from `hidden_spawn.Popen`, so it is killed when its launcher
+exits (`tmp/job_orphan_probe.py`: `lines_at_parent_exit 0`) — contradicting `app.py:131-137`
+("tree-walk kills never reach the daemon"). Reverting that job was a fix for a measured 33.8 MB/s
+runaway; it is the owner's call.
+
+**Tests:** `test_worker_sup_no_boot_storm.py` + `test_background_pass_metrics.py` → 16 passed
+(includes a new mutex-name arm; two tests patched `bs.hidden_spawn`, now `services.hidden_spawn`).
+Receipt: `runs/TC-20261109-daemon-spawn-cost.md`.
+
+## §232. §229's "still red" arm is closed: the live freeze was our own background prewarm (2026-11-09)
+
+§229 ended with `live#1:hold` reporting `frozen: clock still for 15 s … ct 29.9s` and called it a
+player-side defect. **That verdict was wrong**, and the instrument that refuted it is browser-side:
+`tmp/probe-live-freeze-instr.mjs` (real Chrome, per-request timeline + 1 s sampler) shows the level id
+the player polls answering `200` at 5.9 s and then `404 {"detail":"Unknown preview resource: ..."}`
+from 7.0 s on, with `levelLoadError` → `bufferStalledError` → `hlsBufferFlushed`, buffer drained.
+
+The writer of that 404 is ours: `_prewarm_live_edge` (the BACKGROUND warm) fetched a spent googlevideo
+fragment, got 403, and `_http_get_bytes` treated a background 403 as the PLAYER's URL expiring —
+re-resolving the session and calling `_clear_preview_url_caches()`, which wipes `resource_map`
+including the level id the browser polls (a synthetic-master variant id IS
+`sha256(entry_url)[:16]`). In-process trace:
+`_bg_prewarm_live -> _prewarm_live_edge -> proxy_segment -> _http_get_bytes -> _youtube_refresh_and_remap -> _refresh_youtube_preview_urls -> custom_master = None`.
+
+**Two findings, both fixed** (`allow_refresh=False` on every background fetch:
+`hls.py:706-731`, `:821`, `:838-845`, `:2027-2043`, `:2142-2145`; `session.py:6545,6562`; plus
+`session.py:2382`/`:2506-2521` re-pointing the player's digest at the new entry after a refresh
+instead of dropping it).
+
+| arm | before | after |
+|---|---|---|
+| `live#1:hold` 20 000 ms window | `BROKEN: frozen: clock still for 15 s` | **PLAYED THROUGH** |
+| gate (`node scripts/verify-live-preview-3s.mjs`) | — | **exit 0**, attempted 6 failed 0: startup 524 ms · live#1 1016 ms · live#2 870 ms · live:hover 562 ms · vod 2044 ms |
+
+Receipt: `runs/TC-20261109-live-hold-freeze.md`.

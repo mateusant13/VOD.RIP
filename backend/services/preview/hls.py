@@ -710,6 +710,7 @@ def _http_get_bytes(
     *,
     _retried: bool = False,
     timing: Optional[dict] = None,
+    allow_refresh: bool = True,
 ) -> Tuple[bytes, str, dict, int]:
     """Fetch upstream bytes. curl_cffi must use stream=False or .content is empty.
 
@@ -717,6 +718,16 @@ def _http_get_bytes(
     ``ttfb_ms`` (time until response headers). TTFB and body are timed apart
     because a slow segment line can be a slow CDN *response* or a slow transfer,
     and those two need opposite fixes.
+
+    ``allow_refresh=False`` is for BACKGROUND work (the live-edge prewarm):
+    a 403 on a URL nobody is watching must not re-resolve the session, because
+    the re-resolve swaps the synthetic master and clears the resource map —
+    including the live level id the player is polling. Measured 2026-11-09:
+    one prewarmed (already spent) googlevideo segment 403'd at +4 s, the
+    session re-resolved, and the player's next playlist reload answered
+    `404 Unknown preview resource` forever while the gate read "frozen: clock
+    still for 15 s". A background warm swallows its failures; the player's
+    own 403 still takes the self-heal path.
     """
     host = urlparse(url).hostname or ""
     if not _host_allowed(host, session):
@@ -807,7 +818,7 @@ def _http_get_bytes(
 
     if resp.status_code in _AUTH_ERROR_CODES:
         new_url = None
-        if not _retried and session.platform == "YouTube":
+        if not _retried and allow_refresh and session.platform == "YouTube":
             new_url = _youtube_refresh_and_remap(session, url)
         elif not _retried and session.platform == "Twitch":
             key = getattr(session, "session_id", "")
@@ -830,6 +841,7 @@ def _http_get_bytes(
                 new_url,
                 range_header,
                 _retried=True,
+                allow_refresh=allow_refresh,
             )
         fetch.abandon()
         raise StalePreviewUrls(f"upstream HTTP {resp.status_code} for {url[:80]}")
@@ -2017,12 +2029,17 @@ def proxy_segment(
     upstream_url: str,
     range_header: Optional[str] = None,
     join_wait: Optional[float] = None,
+    *,
+    allow_refresh: bool = True,
 ) -> Tuple[bytes, str, dict, int]:
     """Fetch a segment/key/init file (buffered — typical HLS segments are a few MB).
 
     ``join_wait`` is how long a caller that lost the single-flight race waits for
     the leader. The player passes a short one (a stuck leader must not become the
     first frame); a background warm leaves it at the patient default.
+
+    ``allow_refresh=False`` keeps a BACKGROUND warm from re-resolving the whole
+    session on an expired URL (see ``_http_get_bytes``).
     """
     session = get_session(session_id)
     if not session:
@@ -2123,7 +2140,8 @@ def proxy_segment(
     try:
         _seg_timing: dict = {}
         data, ctype, headers, status = _http_get_bytes(
-            session, upstream_url, range_header=range_header, timing=_seg_timing
+            session, upstream_url, range_header=range_header, timing=_seg_timing,
+            allow_refresh=allow_refresh,
         )
         if len(data) > MAX_SEGMENT_BYTES:
             raise RuntimeError("Preview segment exceeds size limit")

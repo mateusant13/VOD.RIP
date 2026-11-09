@@ -214,10 +214,12 @@ def run(args, **kw: Any):
     return subprocess.run(args, **kwargs(**kw))
 
 
-# The supervisor's machine-session mutex, named in ONE place because two
-# processes need it: worker_server claims it, background_server probes it
-# before paying a boot that would only exit at that same guard.
+# The supervisors' machine-session mutexes, named in ONE place because two
+# processes need each: worker_server/background_server claim theirs, and the
+# other side probes it before paying a spawn that would only exit at the same
+# guard (app.py skips the daemon spawn entirely when its mutex is held).
 WORKER_SERVER_MUTEX = r"Local\VOD.RIP.worker-server"
+BACKGROUND_SERVER_MUTEX = r"Local\VOD.RIP.background-server"
 
 
 def mutex_exists(name: str) -> bool:

@@ -246,12 +246,22 @@ def _spawn_detached_background() -> Optional[int]:
     (background_server.py): owns scheduler ingest, live-chat capture,
     entity scanning and disk hygiene while the app is CLOSED.
     Same orphan pattern as the worker; frozen EXEs dispatch
-    --background-server-launch. First-wins heartbeat guard inside the
-    daemon makes a second spawn a harmless immediate exit 0.
+    --background-server-launch. Skipped outright when the daemon's machine
+    mutex is held, and the daemon's own singleton guard makes a race spawn a
+    harmless immediate exit 0.
     Returns a child pid (the launcher's), or None when the spawn failed.
     """
     if os.environ.get("VODRIP_NO_DAEMONS") == "1":
         return None  # tests: never leak orphaned daemons on a user's box
+    # A live daemon is a fact this process can read WITHOUT spawning: its
+    # machine-session mutex. Measured 2026-11-09: the app boots on every dev
+    # reload and each spawn cost a full service-tree import (3.8 MB read,
+    # ~0.2 s) only for the child to exit at its own singleton guard — 114
+    # "already running" refusals in one log. The kernel drops the mutex on
+    # crash, so it cannot go stale.
+    if hidden_spawn.mutex_exists(hidden_spawn.BACKGROUND_SERVER_MUTEX):
+        logger.debug("background daemon already owns the machine — not spawning")
+        return None
     backend_dir = Path(__file__).resolve().parent
     if getattr(sys, "frozen", False):
         try:

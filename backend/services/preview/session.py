@@ -31,17 +31,46 @@ from services.ytdlp_service import (
 logger = logging.getLogger(__name__)
 
 
-class UnusableWarmSnapshot(RuntimeError):
-    """A warm snapshot was read but cannot produce a playable session.
+class UnservableSession(RuntimeError):
+    """A session was built that can never answer `master.m3u8`.
 
-    Raised where the snapshot would otherwise be REGISTERED, so the caller
-    falls through to a real resolve instead of handing the click a session whose
-    every `master.m3u8` answers 404. Measured 2026-11-09: warm YouTube rows
-    resolved with `kind=hls`, empty `entry_url`, no custom master — the player
-    never painted (7 of 8 gate arms `first_frame=none`, and the master route
-    answered `{"detail":"Preview session has no upstream master yet"}` in 2/2
-    direct probes).
+    The session is REGISTERED nowhere and the click gets an honest error
+    instead of a black panel: `hls.proxy_master` raises
+    `ValueError("Preview session has no upstream master yet")` for exactly this
+    shape, so a `kind=hls` session with no custom master and no entry host has
+    no resource to serve, for as long as it lives.
+
+    MEASURED 2026-11-09 on two paths, which is why the check exists at both:
+      * a warm snapshot warmed before the progressive gate (`kind=hls`,
+        `entry_url=""`, `variant_muxed` empty) — 7 of 8 YouTube rows of the
+        gate's channel measured `first_frame=none` in 20 s and the master
+        answered `404 {"detail":"Preview session has no upstream master yet"}`
+        in 2/2 direct probes;
+      * a resolve whose formats carry no usable entry (the row is
+        members-only/removed upstream) — `create_session` still answered 200
+        and the census (`scripts/preview-row-census.py`) measured the master
+        404 for 3 of 6 rows.
     """
+
+
+def _servability_error(session: object) -> str:
+    """Why this session can never serve a master, or "" when it can.
+
+    The predicate is `hls.proxy_master`'s own: a `custom_master`, an entry URL
+    with a host, or the synthetic window-HLS master the route can build.
+    """
+    if getattr(session, "kind", "") != "hls":
+        return ""
+    if getattr(session, "custom_master", None):
+        return ""
+    if "://" in (getattr(session, "entry_url", "") or ""):
+        return ""
+    if getattr(session, "dash_window_hls", False):
+        return ""
+    return (
+        "kind=hls with no entry host, no custom master and no window master: "
+        "every master.m3u8 request would answer 404"
+    )
 
 from services.preview.warm import (
     _warm_rate_limit_check, _record_warm_failure,
@@ -990,18 +1019,12 @@ class PreviewManager:
         # it is slower than a snapshot hit and correct, where the snapshot was
         # fast and unplayable. The snapshot is also dropped, so the next warm
         # rebuilds one that can serve.
-        if session.kind == "hls" and not (
-            session.custom_master
-            or "://" in (session.entry_url or "")
-            or getattr(session, "dash_window_hls", False)
-        ):
+        _unservable = _servability_error(session)
+        if _unservable:
             invalidate_session_snapshot(
                 extract_video_id(url or "") or "", int(prefer_height or 0) or None,
             )
-            raise UnusableWarmSnapshot(
-                "warm snapshot cannot serve a master (kind=hls, no entry host, "
-                "no custom master) — falling back to a resolve"
-            )
+            raise UnservableSession(f"warm snapshot cannot serve a master ({_unservable})")
         # Re-clamp crop_end to the VOD's actual duration (snapshot stored the
         # last-known value but the click may have a different crop window).
         if getattr(session, "explore_yt_info", None):
@@ -1095,7 +1118,7 @@ class PreviewManager:
                     session = self._reuse_youtube_snapshot(
                         url, crop_start, crop_end, prefer_height, snap, anonymous=youtube_anonymous
                     )
-                except UnusableWarmSnapshot as exc:
+                except UnservableSession as exc:
                     # The snapshot was read and thrown away (the helper already
                     # invalidated it), so this click pays a real resolve and the
                     # next warm rebuilds a snapshot that can serve a master.
@@ -1144,7 +1167,7 @@ class PreviewManager:
                         session = self._reuse_youtube_snapshot(
                             url, crop_start, crop_end, prefer_height, snap, anonymous=youtube_anonymous
                         )
-                    except UnusableWarmSnapshot as exc:
+                    except UnservableSession as exc:
                         logger.info(
                             "preview snapshot UNUSABLE (catchup) vid=%s h=%s: %s — resolving instead",
                             vid[:11], prefer_height, exc,
@@ -1206,7 +1229,7 @@ class PreviewManager:
                     session = self._reuse_youtube_snapshot(
                         url, crop_start, crop_end, prefer_height, snap, anonymous=youtube_anonymous
                     )
-                except UnusableWarmSnapshot as exc:
+                except UnservableSession as exc:
                     logger.info(
                         "preview snapshot UNUSABLE (inline resolve) vid=%s h=%s: %s — using the resolved entry",
                         resolved[0][:11], prefer_height, exc,
@@ -1311,6 +1334,21 @@ class PreviewManager:
             # Resolving an entry here fetched an empty URL and killed the click
             # with `PermissionError: URL host not allowed for preview: <empty>`
             # (500) on the first try. Provenance stays the VOD page.
+            #
+            # ONLY WHEN THE HEAD IS ACTUALLY ON DISK. Measured 2026-11-09: a
+            # resolve that picked nothing took this branch, was handed the VOD
+            # page as its entry, and the master route proxied that page as if it
+            # were a playlist - `{"detail":"Preview session has no upstream
+            # master yet"}` in 16 ms and a black panel for the session's whole
+            # life (4 of 10 census rows). The head is the only thing that makes
+            # this shape servable, so it is now the condition, not an assumption.
+            from services.preview.vod_head import warmed_media_playlist
+
+            if not warmed_media_playlist(url, platform):
+                raise UnservableSession(
+                    "resolve produced no entry and no warmed head exists "
+                    "(kind=hls, no custom master)"
+                )
             session.entry_url = url
         elif session.custom_master:
             if session.variant_entries:
@@ -1341,6 +1379,10 @@ class PreviewManager:
                 prefer_height,
                 session.entry_url,
             )
+
+        _unservable = _servability_error(session)
+        if _unservable:
+            raise UnservableSession(f"resolved session cannot serve a master ({_unservable})")
 
         with self._lock:
             self._sessions[session_id] = session
@@ -2334,6 +2376,10 @@ def _refresh_youtube_preview_urls(
     if session.platform != "YouTube":
         return
     was_window = getattr(session, "dash_window_hls", False)
+    # The URL a PLAYING live session currently hands the browser as its level
+    # (the synthetic master's variant). A re-resolve re-signs it, so the digest
+    # the player polls dies unless it is aliased below.
+    _old_player_entry = session.entry_url if getattr(session, "is_live", False) else ""
     was_progressive = session.kind == "progressive"
     _invalidate_youtube_resolve_caches(session.vod_url, prefer_height)
     raw_entry, headers, _platform, variant_formats, kind, yt_info = resolve_stream_info(
@@ -2457,6 +2503,22 @@ def _refresh_youtube_preview_urls(
         session.entry_url,
     )
     _clear_preview_url_caches(session)
+    if (
+        _old_player_entry
+        and session.entry_url
+        and _old_player_entry != session.entry_url
+    ):
+        # THE PLAYER HOLDS THIS ID AND NEVER RE-READS THE MASTER. hls.js reloads
+        # the media playlist every #EXT-X-TARGETDURATION, and the id it uses is
+        # the digest of the URL that was just re-signed. Without the alias the
+        # reload answers `404 Unknown preview resource` for the rest of the
+        # session: playback runs to the end of the last parsed window and stops
+        # (measured 2026-11-09: clock frozen at ct 29.9 s = 15 x EXTINF 2.0).
+        # Keeping id -> current URL is the same continuity `_resource_id`
+        # already gives a re-used upstream URL; the per-body index still bounds
+        # growth.
+        _rid = hashlib.sha256(_old_player_entry.encode()).hexdigest()[:16]
+        session.resource_map[_rid] = session.entry_url
     session.touch()
 
 
@@ -6480,7 +6542,7 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
             head, rest = targets[: head_len], targets[head_len:]
             for upstream in head:
                 try:
-                    proxy_segment(session_id, upstream)
+                    proxy_segment(session_id, upstream, allow_refresh=False)
                     stored += 1
                     per_fetch.append(f"ok={int((time.monotonic() - t0) * 1000)}ms")
                 except Exception as exc:  # noqa: BLE001 - one bad fragment skips itself
@@ -6491,7 +6553,15 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
                     thread_name_prefix=f"live-warm-{session_id[:6]}",
                 ) as pool:
                     futures = [
-                        (upstream, pool.submit(proxy_segment, session_id, upstream))
+                        (
+                            upstream,
+                            pool.submit(
+                                proxy_segment,
+                                session_id,
+                                upstream,
+                                allow_refresh=False,
+                            ),
+                        )
                         for upstream in rest
                     ]
                     for upstream, fut in futures:

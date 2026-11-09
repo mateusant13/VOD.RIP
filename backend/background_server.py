@@ -18,15 +18,17 @@ Ownership handoff is heartbeat-based, mirroring worker_server.py:
   - When the app comes back the services are stopped (watchdog flushes
     its sinks) and the daemon returns to watching.
 
-First-wins guard: a fresh 'background' heartbeat means another
-background daemon already owns the machine — print and exit 0 (the
-app spawns this at every boot; only the first instance survives).
+First-wins guard: the machine-session mutex is checked before ANY import
+(a refused spawn costs neither the service tree nor a log line), then a
+fresh 'background' heartbeat means another background daemon already owns
+the machine — print and exit 0 (the app spawns this at every boot and now
+also skips the spawn outright when the mutex is held; only the first
+instance survives).
 
-Stdlib only.
+Stdlib only at module scope: `services` is imported inside the functions
+that need it, so the singleton refusal above never pays that import.
 """
 from __future__ import annotations
-import logging
-
 
 import logging
 import logging.handlers
@@ -37,12 +39,18 @@ import threading
 import time
 from pathlib import Path
 
-from services import hidden_spawn
-
 logger = logging.getLogger(__name__)
 
 BACKEND_DIR = Path(__file__).resolve().parent
 LOG_PATH = BACKEND_DIR / "logs" / "background.log"
+
+# Machine-session singleton guard. MUST equal
+# services.hidden_spawn.BACKGROUND_SERVER_MUTEX — the app probes that name
+# before spawning so a live daemon costs no child process at all; the literal
+# is duplicated here because importing `services` is exactly the cost this
+# guard exists to avoid (measured 2026-11-09: 3.8 MB read, 0.14 s per refused
+# spawn). test_the_background_mutex_name_matches_the_app_probe asserts it.
+MUTEX_NAME = r"Local\VOD.RIP.background-server"
 
 # App-liveness: the app stamps 'app-activity' every 30s while alive, so
 # 120s without a stamp (~4 missed) means it is closed.
@@ -67,7 +75,7 @@ def _maybe_spawn_worker() -> None:
     no worker owns it. worker_server's own first-wins guard dedupes
     against an in-process or other detached worker, so a losing spawn is
     a harmless immediate exit 0."""
-    from services import archive_db
+    from services import archive_db, hidden_spawn
 
     if not archive_db.has_pending_jobs():
         return
@@ -244,18 +252,24 @@ def _singleton_mutex_held() -> bool:
         kernel32.CreateMutexW.argtypes = [
             wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR,
         ]
-        kernel32.CreateMutexW(None, False, "Local\\VOD.RIP.background-server")
+        kernel32.CreateMutexW(None, False, MUTEX_NAME)
         return kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
     except Exception:
         return False
 
 
 def main() -> int:
+    # Singleton guard FIRST — before any `services` import and before the log
+    # file is opened. A refused spawn (the app boots on every dev reload) must
+    # be a few-millisecond, near-zero-IO exit; the whole service tree used to
+    # be imported ahead of this check (measured 2026-11-09: 3.8 MB read and
+    # 0.14 s per refused spawn, up to ~4 s when the yt-dlp guard chain fires).
+    if _singleton_mutex_held():
+        return 0  # another daemon owns the machine — dedupe, don't stack
+
     from services import archive_db
 
     (BACKEND_DIR / "logs").mkdir(exist_ok=True)
-    if _singleton_mutex_held():
-        return 0  # another daemon owns the machine — dedupe, don't stack
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

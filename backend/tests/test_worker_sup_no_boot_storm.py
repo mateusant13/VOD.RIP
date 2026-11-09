@@ -234,30 +234,44 @@ def test_the_daemon_does_not_boot_a_supervisor_that_would_exit(monkeypatch):
     each line a full Python start-up plus an ASR import, on a 60 s tick.
     """
     import background_server as bs
-    from services import archive_db
+    from services import archive_db, hidden_spawn
 
     booted = []
     monkeypatch.setattr(archive_db, "has_pending_jobs", lambda: True)
     monkeypatch.setattr(archive_db, "worker_live", lambda *a, **k: False)
     monkeypatch.setattr(
-        bs.hidden_spawn, "mutex_exists", lambda name: name == bs.hidden_spawn.WORKER_SERVER_MUTEX
+        hidden_spawn, "mutex_exists", lambda name: name == hidden_spawn.WORKER_SERVER_MUTEX
     )
-    monkeypatch.setattr(bs.hidden_spawn, "Popen", lambda *a, **k: booted.append(a))
+    monkeypatch.setattr(hidden_spawn, "Popen", lambda *a, **k: booted.append(a))
     bs._maybe_spawn_worker()
     assert booted == [], "a live supervisor's mutex must stop the boot, not just be ignored"
 
 
 def test_the_daemon_still_boots_when_no_supervisor_is_up(monkeypatch):
     import background_server as bs
-    from services import archive_db
+    from services import archive_db, hidden_spawn
 
     booted = []
     monkeypatch.setattr(archive_db, "has_pending_jobs", lambda: True)
     monkeypatch.setattr(archive_db, "worker_live", lambda *a, **k: False)
-    monkeypatch.setattr(bs.hidden_spawn, "mutex_exists", lambda name: False)
-    monkeypatch.setattr(bs.hidden_spawn, "Popen", lambda *a, **k: booted.append(a))
+    monkeypatch.setattr(hidden_spawn, "mutex_exists", lambda name: False)
+    monkeypatch.setattr(hidden_spawn, "Popen", lambda *a, **k: booted.append(a))
     bs._maybe_spawn_worker()
     assert len(booted) == 1, booted
+
+
+def test_the_background_mutex_name_matches_the_app_probe():
+    """The daemon's ctypes literal and the app's probe must name one object.
+
+    background_server cannot import `services` at module scope without paying
+    the tree it is guarding against, so the name is duplicated; this keeps the
+    two copies honest (a mismatch would let every app boot spawn a daemon that
+    the probe no longer recognises).
+    """
+    import background_server as bs
+    from services import hidden_spawn
+
+    assert bs.MUTEX_NAME == hidden_spawn.BACKGROUND_SERVER_MUTEX
 
 
 def test_a_killed_childs_scratch_is_reclaimed(monkeypatch, tmp_path):
