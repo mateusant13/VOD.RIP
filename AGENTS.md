@@ -96,6 +96,17 @@ audit. So a one-file revert for a RED arm is `cp file tmp/file.fixed.bak`, edit 
 test, `cp` back — and delete the backup after. If a stash is unavoidable, `git stash push -m <unique-tag>`
 and `git stash list` the tag back before popping anything.
 
+**9. Editing `backend/` while the owner's dev stack runs is a measured cost, so batch it (2026-11-09).**
+`scripts/dev-all.mjs` polls the backend tree and does `[dev] backend changed: <file> — reloading API` on
+**every save** (`tmp/devall.log`), and each API boot spawns `background_server.py`, which imports the whole
+backend. Measured during one lane's multi-file landing today: `background.log` accumulated **419**
+"background daemon starting" lines and the supervisor held two `run.py` pids at once (uptime 94 s and 0 s);
+the watcher filed **five** stutter DMs in the hour. So: land a multi-file change as ONE edit batch per file,
+never as a loop of small saves; do not run a heavy suite inside the same window as the edits (the reload
+storm competes with the tests); and when a subagent is given backend files, tell it to batch. The daemon
+side of this storm is fixed (`background_server._singleton_mutex_held`, 3 488 ms → 106 ms per refused
+spawn), so the remaining cost is the reloads themselves.
+
 ## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
 `docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,
 sha256 in that file). Read it, then `docs/bend/BEND_PROOFS_REFERENCE.md`, then
