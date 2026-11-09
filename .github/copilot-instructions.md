@@ -43,3 +43,28 @@ Two owner sentences keep recurring, and both are about the SAME two defects:
   clicks. When the two disagree, the owner's report is the ground truth and the harness is the thing under
   suspicion.
 
+
+### A reload is a 1.65 GB read, and a clip that never paints is not a slow clip (retro 2026-11-09)
+
+Three dated owner turns, mined with `retro-scan.py` over this project (3 sessions, 313 owner
+turns, 262 files in window):
+
+> "tu e incapaz de testar e fazer essa porra funcionar? EU ACABEI DE ATUALIZAR O LOCALHOST (F5),
+> FUI NUM CANAL, CLIQUEI NO PREVIEW, E ESSA PORRA TA CARREGANDO POR MUITOS SEGUNDOS."
+> (2026-11-08T05:59Z)
+> "ME FALA COMO QUE ESSE BUG SO ACONTECE QUANDO EU USO E QUANDO TU TESTA ESSA PORRA FUNCIONA?"
+> (2026-11-08T06:03Z)
+> "caralho irmao, tu vai fazer manual essa porra. loggando." (2026-11-08T06:08Z)
+
+- **A preview claim is measured on the surface the owner uses.** An API body proving
+  `playlist_ready` is not a frame: measured 2026-11-09, a Kick clip answers `POST
+  /api/preview/session` in 97 ms with `playlist_ready` at 1 125 ms, and the URL card then shows a
+  `<video>` whose `readyState` stays **0 for 40 s** — `master.m3u8` bound, no data, no error. The
+  browser arm is the only one that can say "this plays"; the API arm says "this resolved".
+- **The dev stack's reload is a 1.65 GB cost, not a dev nicety.** Every `/api/exit` reload
+  respawns `archive_transcribe --once`, which re-reads 1 653.6 MB (torch + panns + parakeet)
+  before its first inference. Measured today: 44 reloads in one session ≈ 72 GB of model
+  re-reads, and the stutter DMs `dm-e3522e7f7ae5f8ae191e` / `dm-7aec7e8545f04240e29e` name that
+  tree (29.5 → 140.6 MB/s). `scripts/dev-all.mjs` now uses a 4 s quiet window and an 8 s floor,
+  and its `fire()` re-arms instead of dropping a late edit — a burst of saves costs ONE reload.
+  A lane that edits `backend/**` while measuring is buying that bill.

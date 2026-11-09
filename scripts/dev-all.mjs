@@ -1167,7 +1167,26 @@ try {
 // if sub-second reload latency is ever needed, upgrade to fs.watch
 // recursive with a hash fallback — polling keeps this bomb-proof instead.
 const reloadPollMs = Number(process.env.VODRIP_DEVALL_RELOAD_POLL_MS || "1000");
-const reloadDebounceMs = Number(process.env.VODRIP_DEVALL_RELOAD_DEBOUNCE_MS || "400");
+
+/* A BACKEND RELOAD COSTS 1.65 GB OF READS, SO IT IS NOT FREE.
+ *
+ * MEASURED 2026-11-09 (stutter DMs dm-e3522e7f7ae5f8ae191e / dm-7aec7e8545f04240e29e,
+ * both naming the tree of `backend/worker_server.py`): a reload restarts the API,
+ * the lifespan respawns `archive_transcribe --once`, and that child pays
+ * `archive_transcribe.CHILD_FIRST_INFERENCE_READ_MB = 1653.6` of process reads before
+ * its first inference (torch + panns + parakeet weights). 44 reloads in one session
+ * were ~72 GB of model re-reads; the watcher's own I/O evidence (29.5 -> 140.6 MB/s
+ * bursts over a 2-process tree) is that bill, not a download.
+ *
+ * The old 400 ms debounce / 1 s floor collapsed a burst only when every save landed
+ * inside 400 ms of the previous one — which a lane editing three files never does.
+ * A QUIET WINDOW plus a real floor is what makes one edit session cost ONE reload:
+ * the debounce re-arms on every further change (it used to DROP the late edit, so a
+ * burst both reloaded repeatedly and lost the last save), and the floor keeps the
+ * cost off the machine while somebody is typing.
+ */
+const reloadDebounceMs = Number(process.env.VODRIP_DEVALL_RELOAD_DEBOUNCE_MS || "4000");
+const reloadMinGapMs = Number(process.env.VODRIP_DEVALL_RELOAD_MIN_GAP_MS || "8000");
 const backendRoot = path.join(root, "backend");
 
 function backendWatchFiles() {
@@ -1248,15 +1267,16 @@ function startBackendWatcher() {
       return;
     }
     if (shuttingDown) return;
-    if (pendingTimer) return; // already debouncing a burst
+    // A change while the quiet window is open RE-ARMS it: dropping the edit was
+    // how a multi-file save reloaded twice AND lost its last file.
+    if (pendingTimer) clearTimeout(pendingTimer);
     const fire = () => {
       pendingTimer = null;
       if (shuttingDown || reloading) return;
       const since = Date.now() - lastTrigger;
-      if (since < 1000) {
-        // Min-1s gap: re-arm with the REMAINDER instead of dropping the
-        // change (a fast reload + quick save would lose the edit).
-        pendingTimer = setTimeout(fire, 1000 - since);
+      if (since < reloadMinGapMs) {
+        // The floor re-arms with the REMAINDER instead of dropping the change.
+        pendingTimer = setTimeout(fire, reloadMinGapMs - since);
         return;
       }
       lastTrigger = Date.now();

@@ -13206,9 +13206,9 @@ than argued with:
 every member of that tree measured `<1 MB/s` minutes later, and the only live ffmpeg runs at
 `-readrate 29.5` (~0.5 MB/s ceiling). Recorded as `[INFERENCE]` in the reply.
 
-## §77 2026-11-09 — the YouTube half of "each platform", and the wall under it
+## §89 2026-11-09 — the YouTube half of "each platform", and the wall under it
 
-### 77.1 The wall is PER CLIENT, not per IP (lane `YouTubeLiveExtract2`, re-measured by me)
+### 89.1 The wall is PER CLIENT, not per IP (lane `YouTubeLiveExtract2`, re-measured by me)
 
 `tmp/yt_client_probe.py bXmj5_duK_s` (exit 0), one playability verdict per client with the
 same cookies/visitor_data the app uses:
@@ -13224,7 +13224,7 @@ refuses them and the app's `_CLIENT_ORDER` already leads with the three that acc
 refused a person's click was the **cooldown**: armed at 10:03Z for 1800 s by a background pass,
 after which every YouTube URL answered `all_fallbacks_exhausted` in 344 ms **without one request**.
 
-### 77.2 Two fixes, both mine to verify
+### 89.2 Two fixes, both mine to verify
 
 1. **A background freeze may not refuse a click** — `services/yt_gate.py:68,133,138,149-195`
    (`_armed_origin`, `gate_armed_by`, `user_attempt_allowed`, `origin=` sticky in the strong
@@ -13236,7 +13236,7 @@ after which every YouTube URL answered `all_fallbacks_exhausted` in 344 ms **wit
    `explore_yt_info.live_status` **or** the persisted value. The re-save that promotes the RAM
    shell clobbered `live_status` back to `''`; `_encode` now falls back to the persisted value.
 
-### 77.3 Measured by me, through the running API (`/api/preview/session` + body)
+### 89.3 Measured by me, through the running API (`/api/preview/session` + body)
 
 ```
 bXmj5_duK_s create=21ms kind=progressive body=200 bytes4-12=b'ftypmp42'
@@ -13248,7 +13248,7 @@ All three were `all_fallbacks_exhausted` in §76.2. The bodies are genuine MP4 (
 bytes 4-12), not a `206` with garbage. Lane's own live arm: `Pu7xsoh-K6k` create 125 ms, ready
 1375 ms, `is_live=true`, segment 1 970 616 B of `video/mp2t`.
 
-### 77.4 The fleet YouTube warm leg (the owner's "each platform" — structural gap closed)
+### 89.4 The fleet YouTube warm leg (the owner's "each platform" — structural gap closed)
 
 Coverage measured row by row through `/api/preview/warm/status` across 5 saved channels,
 newest 8 rows per platform: **Twitch 12/15, Kick 9/20, YouTube 8/27** — 47 % of the owner's
@@ -13271,3 +13271,26 @@ PYTHONPATH=I:/!watcher py -3 -m watcher run --cpu 25 -- py -3 -m pytest backend/
 PYTHONPATH=I:/!watcher py -3 -m watcher run --cpu 25 -- bash tools/bend_verify.sh
   -> PASS law inventory matches the pinned 25 laws ... == gate green ==, child exit 0
 ```
+
+### 89.5 The YouTube leg measured AFTER it landed — 47 % -> 76 %
+
+Same instrument as §89.4 (five saved channels, the newest 8 rows of each platform, one
+`/api/preview/warm/status` read per row), run at 12:58Z after the pass that carries the new
+phase 3:
+
+| platform | warm / rows | before (`§89.4`) |
+|---|---|---|
+| Twitch | **20/20** (100 %) | 12/15 |
+| Kick | **15/16** (94 %) | 9/20 |
+| YouTube | **26/37** (70 %) | 8/27 |
+| **total** | **61/73 (84 %)** | 29/62 (47 %) |
+
+Per channel: `gaveta` YouTube 8/8, `surtepi` Twitch 4/4 + YouTube 1/5, `titiltei` 8/8 + 8/8 + 7/8,
+`lubu` 8/8 + 7/8 + 7/8, `Mandiocaa` YouTube 3/8 (was 0/8 on Kick, 1/8 on YouTube).
+
+The rows still cold are the new work order, not a claim: `surtepi` YouTube 1/5 and `Mandiocaa`
+YouTube 3/8 mean the leg's 96-row cap (or an armed gate on those rows) still leaves them out of a
+single pass — the cap is a budget, and the next passes keep walking.
+
+Command (status reads only; no warm triggered by it):
+`py -3 -c "... /api/preview/warm/status per row ..."` -> table above, exit 0.
