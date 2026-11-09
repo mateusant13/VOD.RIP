@@ -230,3 +230,28 @@ def test_focus_can_be_disabled(_clean, monkeypatch):
     assert queue_policy.active_focus() == ("twitch", "qp-focus-3")
     archive_db.clear_user_focus()
     assert queue_policy.active_focus() is None
+
+
+def test_focus_on_a_finished_job_does_not_shut_the_lane(_clean):
+    """A focus whose VOD is already done is not work — it must not be returned.
+
+    MEASURED 2026-11-09 17:43:13Z on the live archive: `user_focus` held
+    kick/5b83a497 while its transcribe job had been 'done' since 17:34:19Z, so
+    the claim's focus clause (`kind <> 'transcribe' OR (platform, video_id) =
+    focus`) matched none of the 628 queued transcribe rows and the worker
+    logged "nothing was claimable this pass" until FOCUS_TTL_S ran out."""
+    archive_db.enqueue_job("qp-focus-done", "transcribe", "kick", "qp-focus-done")
+    archive_db.execute(
+        "UPDATE archive_jobs SET status='done' WHERE id='qp-focus-done'")
+    archive_db.set_user_focus("kick", "qp-focus-done")
+    assert queue_policy.active_focus() is None
+    # The dead focus row is pruned, so the next poll costs nothing.
+    assert archive_db.query("SELECT 1 FROM user_focus") == [], (
+        "a focus on a terminal job must be deleted, not just ignored")
+
+
+def test_focus_on_an_open_job_still_wins(_clean):
+    """The guard is about TERMINAL rows only: a queued focus still holds."""
+    archive_db.enqueue_job("qp-focus-open", "transcribe", "kick", "qp-focus-open")
+    archive_db.set_user_focus("kick", "qp-focus-open")
+    assert queue_policy.active_focus() == ("kick", "qp-focus-open")

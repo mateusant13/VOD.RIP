@@ -282,11 +282,38 @@ def focus_pauses_queue() -> bool:
     )
 
 
+def _focus_job_status(platform: str, video_id: str) -> Optional[str]:
+    """The transcribe job's status for the focused VOD, or None with no row."""
+    from services import archive_db  # lazy: avoids an import cycle
+
+    try:
+        rows = archive_db.query(
+            "SELECT status FROM archive_jobs WHERE kind='transcribe' "
+            "AND platform=? AND video_id=? ORDER BY created_at DESC LIMIT 1",
+            (platform, video_id),
+        )
+    except Exception:
+        return None
+    return str(rows[0]["status"]) if rows else None
+
+
+# A focus only means something while its VOD is still WORK. Once the row is
+# terminal the focus clause in the claim (`kind <> 'transcribe' OR (platform,
+# video_id) = focus`) matches nothing, so it shuts the transcribe lane for the
+# rest of FOCUS_TTL_S while the user keeps browsing. MEASURED 2026-11-09
+# 17:43:13Z: `user_focus` held kick/5b83a497 while its job had been 'done'
+# since 17:34:19Z — all 628 queued transcribe rows were rejected by the focus
+# clause and the worker logged "nothing was claimable this pass".
+_FOCUS_OPEN_STATUSES = ("queued", "running")
+
+
 def active_focus(max_age_s: float = FOCUS_TTL_S) -> Optional[tuple[str, str]]:
     """The (platform, video_id) the user is interacting with, or None.
 
     Expired rows are deleted on read so a stale focus cannot wedge the
-    queue, and a crash mid-write leaves at most one expired row behind."""
+    queue, and a crash mid-write leaves at most one expired row behind. A
+    focus whose transcribe row is already terminal is dropped the same way: it
+    can no longer be claimed, so keeping it only shuts the lane."""
     from services import archive_db  # lazy: avoids an import cycle
 
     if not focus_pauses_queue():
@@ -300,8 +327,21 @@ def active_focus(max_age_s: float = FOCUS_TTL_S) -> Optional[tuple[str, str]]:
         return None
     cutoff = (_now() - timedelta(seconds=max_age_s)).isoformat(timespec="seconds")
     for row in rows:
-        if (row["focused_at"] or "") >= cutoff:
-            return row["platform"], row["video_id"]
+        if (row["focused_at"] or "") < cutoff:
+            continue
+        platform, video_id = str(row["platform"]), str(row["video_id"])
+        status = _focus_job_status(platform, video_id)
+        if status is not None and status not in _FOCUS_OPEN_STATUSES:
+            # Finished/failed VOD: not work, so it must not hold the lane.
+            try:
+                archive_db.execute(
+                    "DELETE FROM user_focus WHERE platform=? AND video_id=?",
+                    (platform, video_id),
+                )
+            except Exception:
+                logger.debug("terminal focus prune failed", exc_info=True)
+            continue
+        return platform, video_id
     # Everything is expired — clean up so the table cannot grow unbounded.
     try:
         archive_db.execute("DELETE FROM user_focus WHERE focused_at < ?", (cutoff,))
