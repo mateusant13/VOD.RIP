@@ -3673,6 +3673,42 @@ def is_live_placeholder(video_id: str) -> bool:
     return bool(_LIVE_PLACEHOLDER_RE.match(video_id or ""))
 
 
+def park_live_placeholder_transcribe_jobs(*, dry_run: bool = False) -> int:
+    """Terminal-park every QUEUED transcribe job whose id is a live placeholder.
+
+    The door check in ``enqueue_job`` only stops NEW rows; the ones already in
+    ``archive_jobs`` came from before that guard and nothing swept them.
+    Measured 2026-11-09 on the live archive: 896 transcribe jobs queued, 865 of
+    them priority 0 and, in a 400-row sample, 400/400 with ``archive_path IS
+    NULL`` and durations up to 160 340 s (44 h) — livestream sessions, not
+    VODs. Each claim spends a full attempt downloading a 40-hours-of-audio HLS
+    before ASR, which is why the lane did 1 done / 3 failed in 24 h while the
+    queue's oldest row dated from 2026-10-04.
+
+    The park is terminal (``attempts = max_attempts``) so the TASK10 immortal
+    retry does not resurrect them, and the reason is written where the operator
+    reads failures. Returns the number of rows affected.
+    """
+    where = (
+        "kind='transcribe' AND status='queued' AND "
+        "(video_id LIKE 'twitch-live-%' OR video_id LIKE 'kick-live-%' "
+        " OR video_id LIKE 'youtube-live-%')"
+    )
+    if dry_run:
+        rows = query(f"SELECT COUNT(*) AS n FROM archive_jobs WHERE {where}")
+        return int(rows[0]["n"]) if rows else 0
+    with _lock:
+        cur = _conn.execute(
+            f"UPDATE archive_jobs SET status='failed', "
+            "attempts = COALESCE(max_attempts, 1), "
+            "error = 'live placeholder: a livestream row is not a transcribable VOD', "
+            "updated_at = ?, heartbeat = ? WHERE " + where,
+            (_now_iso(), _now_iso()),
+        )
+        _conn.commit()
+        return cur.rowcount or 0
+
+
 def enqueue_job(job_id: str, kind: str, platform: str, video_id: str, *, priority: int = 0) -> None:
     if kind == "transcribe" and is_live_placeholder(video_id):
         raise ValueError(

@@ -5237,6 +5237,9 @@ def _now_iso() -> str:
 _transcribe_cap: list[int] = [0]
 
 
+_live_placeholder_swept = False
+
+
 def _claim_next_job() -> Optional[dict]:
     """Atomically claim the newest queued transcribe/events/chat job (crash-stale too).
 
@@ -5297,6 +5300,25 @@ def _claim_next_job() -> Optional[dict]:
             )
     except Exception:
         logger.debug("dead-owner sweep failed", exc_info=True)
+    # Legacy live placeholders: the door check in archive_db.enqueue_job stops
+    # NEW ones, but rows queued before that guard are still claimable and each
+    # claim spends an attempt downloading a 40-hour livestream before ASR
+    # (measured 2026-11-09: 896 queued transcribe jobs, 865 priority 0, 400/400
+    # sampled with archive_path NULL and durations up to 160 340 s; the lane did
+    # 1 done / 3 failed in 24 h). One sweep per process is enough — a LIKE scan
+    # over archive_jobs costs ~1 ms and the result cannot change afterwards.
+    global _live_placeholder_swept
+    if not _live_placeholder_swept:
+        try:
+            parked = archive_db.park_live_placeholder_transcribe_jobs()
+            _live_placeholder_swept = True
+            if parked:
+                logger.warning(
+                    "parked %d legacy live-placeholder transcribe job(s): a livestream "
+                    "row is not a transcribable VOD", parked,
+                )
+        except Exception:
+            logger.debug("live-placeholder sweep failed", exc_info=True)
     if cap > 0:
         try:
             # Only rows whose heartbeat is INSIDE the stale window count toward
