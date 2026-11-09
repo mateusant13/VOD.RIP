@@ -36,6 +36,7 @@ from services.preview._state import (
     _full_warm_queued,
     _MAX_WARM_FAILURES,
     _PREFLIGHT_MUX_INFLIGHT,
+    _PREFLIGHT_MUX_STARTED,
     _PREFLIGHT_MUX_LOCK,
     _PRINTED_COOLDOWN,
     preview_root,
@@ -187,8 +188,29 @@ def _try_adopt_preflight_mux(session: PreviewSession) -> bool:
         # output instead of remuxing. Past it the click muxes itself - waiting
         # longer than the budget it is trying to protect is not a trade.
         _PREFLIGHT_JOIN_WAIT = 2.0
+        # JOIN ONLY WHAT IS ALREADY RUNNING. The preflight is registered at
+        # enqueue time and runs on a 2-worker pool shared with the resolve wave,
+        # so "in flight" can mean "six rows ahead of me in the queue". Waiting
+        # that out costs the click the whole queue and then the mux anyway
+        # (measured 2026-11-09: 4013 ms on the 8th warm row). If the worker has
+        # not been picked up within this short probe, mux ourselves — the
+        # preflight will find seg0 ready and return.
+        _PREFLIGHT_JOIN_PROBE = 0.15
         with _PREFLIGHT_MUX_LOCK:
             pending = _PREFLIGHT_MUX_INFLIGHT.get(f"{vid}:{height}")
+            started_ev = _PREFLIGHT_MUX_STARTED.get(f"{vid}:{height}")
+        # No `started` event at all means no worker has picked the preflight up:
+        # the registry entry was made at enqueue time and the job is still in the
+        # pool's queue. Treat "missing" exactly like "not set" — joining then is
+        # joining the queue, which is the whole defect.
+        if pending is not None and (
+            started_ev is None or not started_ev.wait(timeout=_PREFLIGHT_JOIN_PROBE)
+        ):
+            logger.info(
+                "preflight mux not started vid=%s h=%d after %.2fs — muxing on the interactive lane",
+                vid[:11], height, _PREFLIGHT_JOIN_PROBE,
+            )
+            pending = None
         if pending is not None:
             joined = pending.wait(timeout=_PREFLIGHT_JOIN_WAIT)
             logger.info(
@@ -232,16 +254,25 @@ def kickoff_youtube_preflight_mux(
             return
         done = threading.Event()
         _PREFLIGHT_MUX_INFLIGHT[key] = done
+        _PREFLIGHT_MUX_STARTED[key] = threading.Event()
 
     def _run() -> None:
         from services.preview.session import MuxJob
         from deps import WARM_WORK_SEMAPHORE
         try:
+            # PUBLISH "I have the worker" before the first byte of work: a click
+            # that joins a preflight which has not started is waiting behind the
+            # queue, not behind the mux.
+            with _PREFLIGHT_MUX_LOCK:
+                started = _PREFLIGHT_MUX_STARTED.get(key)
+            if started is not None:
+                started.set()
             with WARM_WORK_SEMAPHORE:
                 _youtube_preflight_mux(url, prefer_height=prefer_height)
         finally:
             with _PREFLIGHT_MUX_LOCK:
                 _PREFLIGHT_MUX_INFLIGHT.pop(key, None)
+                _PREFLIGHT_MUX_STARTED.pop(key, None)
             done.set()
 
     from deps import GESTURE_WARM_EXECUTOR

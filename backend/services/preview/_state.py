@@ -62,6 +62,14 @@ _ACTIVE_YOUTUBE_PREVIEW_LOCK = threading.Lock()
 
 # --- Preflight mux ---
 _PREFLIGHT_MUX_INFLIGHT: Dict[str, threading.Event] = {}
+# RUNNING, not merely queued. `_PREFLIGHT_MUX_INFLIGHT` is registered at ENQUEUE
+# time, and every preflight mux runs on GESTURE_WARM_EXECUTOR (2 workers) — so a
+# row whose mux is only queued looks identical to one being remuxed right now,
+# and a click that "joins" the queued one waits behind two other rows' work.
+# Measured 2026-11-09: youtube warm row 8 opened at 4013 ms while kick/twitch,
+# which never pay this mux, opened at 371-1006 ms; the join was waiting on a
+# preflight that had not started. This event tells the two apart.
+_PREFLIGHT_MUX_STARTED: Dict[str, threading.Event] = {}
 _PREFLIGHT_MUX_LOCK = threading.Lock()
 
 # --- Cold create dedup (Gap 1) ---
