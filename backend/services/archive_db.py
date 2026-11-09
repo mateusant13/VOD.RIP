@@ -2245,6 +2245,10 @@ def upsert_channel_videos_bulk(videos: list[dict], chunk: int = 500) -> int:
         with get_conn() as conn:
             for i in range(0, len(rows), chunk):
                 conn.executemany(_CHANNEL_VIDEO_UPSERT_SQL, rows[i : i + chunk])
+    # _bump_content_ref retires the search memo for EVERY table (it calls
+    # _bump_search_gen() with no table), so the batch writer needs no second
+    # bump — and this is what lets the folded-title cache key on the videos
+    # generation without going stale after a channel-list refresh.
     _bump_content_ref("videos")
     return len(rows)
 
@@ -3772,18 +3776,59 @@ def park_live_placeholder_transcribe_jobs(*, dry_run: bool = False) -> int:
 
 
 def enqueue_job(job_id: str, kind: str, platform: str, video_id: str, *, priority: int = 0) -> None:
+    """Queue one job: INSERT, or REVIVE a 'failed' row IN PLACE.
+
+    A 'failed' row is not a permanent tombstone. Nothing in this build resets
+    a transcribe job's attempts (only ``_enqueue_chat_job`` does, for chat),
+    and every caller treats the row's EXISTENCE as "already queued" — so a job
+    parked after max_attempts could never run again, even once its cause was
+    fixed: an engine installed, VRAM freed, a wrong channel language
+    corrected, a signed URL refreshed. MEASURED 2026-11-09 on the live
+    archive: 460 transcribe rows at attempts >= max_attempts (454 of them
+    'failed'), and the routing-failure comment promised a resurrection
+    ("a later engine install re-drains the row") that had no mechanism.
+
+    The revive is the same shape ``_enqueue_chat_job`` uses for its
+    in-place retry: status back to 'queued', attempts back to 0, error and
+    next_retry_at cleared, progress rewound. Priority is the HIGHER of the
+    stored and the requested value, so a background re-enqueue (priority 0)
+    never demotes a row a search kicked to the front.
+
+    Every other existing row keeps the historical contract — the plain
+    IntegrityError that lets callers dedupe ("already queued / running /
+    done") — because that is what builds the 409, the scheduler's producer
+    race backstop and ``maybe_enqueue_transcribe``'s False. A live
+    placeholder is still refused BEFORE the insert: those ids are watchdog
+    rows with no VOD behind them, and reviving one would only re-park it.
+    """
     if kind == "transcribe" and is_live_placeholder(video_id):
         raise ValueError(
             f"live placeholder {video_id!r} cannot be transcribed as a VOD - "
             "the VOD id must be enqueued once the stream ends"
         )
     now = _now_iso()
-    execute(
+    cur = execute(
         """INSERT INTO archive_jobs (id, kind, platform, video_id, status,
            priority, created_at, updated_at, heartbeat)
-           VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)
+           ON CONFLICT(id) DO NOTHING""",
         (job_id, kind, platform, video_id, priority, now, now, now),
     )
+    if getattr(cur, "rowcount", 0):
+        return
+    # The id is taken. Revive it only when the previous run already SPENT its
+    # verdict — 'failed' is the state a spent row lands in (see update_job).
+    revived = execute(
+        "UPDATE archive_jobs SET status = 'queued', error = NULL, progress = 0, "
+        "attempts = 0, next_retry_at = NULL, worker_pid = NULL, "
+        "priority = MAX(priority, ?), updated_at = ?, heartbeat = ? "
+        "WHERE id = ? AND status = 'failed'",
+        (priority, now, now, job_id),
+    )
+    if getattr(revived, "rowcount", 0):
+        return
+    raise sqlite3.IntegrityError(f"archive job {job_id!r} already exists")
+
 
 
 def update_job(job_id: str, *, status: Optional[str] = None,
@@ -5956,6 +6001,14 @@ def _search_uncached(
             hit_kind == "transcript"
             and len(span_tokens) >= 2
             and not phrase_rows
+            # Thin-page gate: the pass exists to recover a phrase SPLIT across
+            # two segments when nothing else matched it. MEASURED 2026-11-09
+            # on the live archive: for six real queries whose within-row
+            # passes already filled the page, the scan changed NOT ONE of the
+            # top-20 videos and cost 2.4-26.3 s each ('tudo isso muda quando'
+            # 29.7 s -> 3.4 s with the scan skipped). A filled page is the
+            # signal that the split case is not what the user needs.
+            and len(table_rows) < max(3, min(fetch, 30))
             and _span_query_has_signal(span_tokens, q_freq, span_variants, span_exact_tokens)
         ):
             try:
@@ -6186,6 +6239,39 @@ def _strip_diacritics(text: str) -> str:
     )
 
 
+# Folded title tokens per (platform, video_id), keyed by the videos search
+# generation. MEASURED 2026-11-09 on the live archive (20 201 videos): the
+# title pass cost 15 823 ms over 18 searches — 880 ms each — because it runs
+# `_fold_tokens` (an NFD normalize + regex split per title) over EVERY row on
+# EVERY search, default source="both" included. The fold is a pure function of
+# (title, original_title), so it is computed once per videos write and reused;
+# the SQL filter still runs per call (20k rows through sqlite is ~15 ms, the
+# fold was the 880 ms). Keyed on (db path, videos generation) — the generation
+# every videos writer bumps, including the bulk channel upsert below.
+_TITLES_FOLD_KEY = "videos"
+_titles_fold_cache: dict[str, tuple[tuple[str, int], dict[tuple[str, str], tuple[str, ...]]]] = {}
+_titles_fold_lock = threading.Lock()
+
+
+def _titles_fold_map() -> dict[tuple[str, str], tuple[str, ...]]:
+    """(platform, video_id) -> folded title tokens, rebuilt only when the
+    videos content generation moves (or the DB path rebinds)."""
+    key = (str(_db_path()), _search_gen_now(("videos",))[0])
+    with _titles_fold_lock:
+        hit = _titles_fold_cache.get(_TITLES_FOLD_KEY)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+    folded = {
+        (r["platform"], r["video_id"]): tuple(
+            _fold_tokens(f"{r['title'] or ''} {r['original_title'] or ''}")
+        )
+        for r in query("SELECT platform, video_id, title, original_title FROM videos")
+    }
+    with _titles_fold_lock:
+        _titles_fold_cache[_TITLES_FOLD_KEY] = (key, folded)
+    return folded
+
+
 def _titles_search(
     q: str,
     fetch: int,
@@ -6284,14 +6370,20 @@ def _titles_search(
     # BOTH sides in the loop.
     if where:
         sql += " WHERE " + " AND ".join(where)
+    folded_titles = _titles_fold_map()
     out: list[dict] = []
     for r in query(sql, params):
         # Matching folds BOTH titles: the stored copy (what the walk saw) and
         # the WS-4 original (what the channel actually titled the video) —
         # "fim" finds "The END of Physical Media…" via "O FIM da Mídia…".
+        # The fold itself is cached per (platform, video_id): see
+        # _titles_fold_map (880 ms per search -> one pass per videos write).
         title = str(r["title"] or "")
         original = str(r["original_title"] or "")
-        toks = _fold_tokens(f"{title} {original}")
+        vkey = (r["platform"], r["video_id"])
+        toks = folded_titles.get(vkey)
+        if toks is None:
+            toks = tuple(_fold_tokens(f"{title} {original}"))
         if not toks:
             continue
         if exact:
@@ -6851,18 +6943,22 @@ def _phrase_span_rows(
         "v.channel, "
         "COALESCE(NULLIF(v.original_title, ''), v.title) AS title, "
         "v.started_at AS date, v.kind AS video_kind, v.channel_language AS channel_language "
-        "FROM transcripts t "
+        "FROM transcripts_fts f JOIN transcripts t ON t.id = f.rowid "
         "LEFT JOIN videos v ON v.platform = t.platform AND v.video_id = t.video_id "
-        "WHERE 1=1"
+        "WHERE transcripts_fts MATCH ?"
     )
     params: list[Any] = []
     if long_toks:
-        # LIKE '%tok%' is exactly equivalent to instr(lower(text), tok) > 0
-        # for tokenizer-produced tokens ([^\W_]+ — never %, _): SQLite LIKE
-        # is ASCII-case-insensitive, same as its built-in lower(). Measured
-        # ~2x faster on the full-corpus scan (~0.8s vs ~1.5s at 1.8M rows).
-        sql += " AND (" + " OR ".join("t.text LIKE '%' || ? || '%'" for _ in long_toks) + ")"
-        params.extend(long_toks)
+        # FTS5 PREFIX prefilter instead of a LIKE '%tok%' full-table scan.
+        # MEASURED 2026-11-09 on the live archive (5 829 625 transcripts):
+        # LIKE cost 3 576 / 5 844 ms for two real queries, the FTS index
+        # answers the same candidate rows in 1 / 73 ms (528 vs 529 and
+        # 64 235 vs 64 267 rows; the extra rows are accented spellings the
+        # raw-text LIKE cannot see). The split loop below compares WHOLE
+        # tokens (_tok_eq), so the substring reach LIKE added ('estranh'
+        # inside 'contrastranh') could never produce a hit — this is a
+        # prefilter, and a strictly better one.
+        params.append(" OR ".join(_fts_phrase(t) + "*" for t in long_toks))
     parts: list[str] = []
     _append_content_filters(
         parts, params, platforms=platforms, video_id=video_id, channel=channel,
@@ -6879,11 +6975,17 @@ def _phrase_span_rows(
     # old (video_id, seg_idx) order exactly — all real video ids are ASCII,
     # so BINARY collation == Python str order. if non-ASCII video
     # ids ever appear, switch back to the SQL ORDER BY.
-    by_video: dict[str, list[dict]] = {}
+    # Keyed by (platform, video_id): Twitch and Kick numeric ids are
+    # independent namespaces, so grouping by video_id alone joined two
+    # DIFFERENT videos into one adjacent pair and emitted a hit carrying
+    # video A's platform and video B's text (measured 2026-11-09: twitch
+    # seg 0 'aquela coisa vale da' + kick seg 1 'estranheza total hoje'
+    # produced a twitch hit whose text was both segments).
+    by_video: dict[tuple[str, str], list[dict]] = {}
     for r in query(sql, params):
-        by_video.setdefault(r["video_id"], []).append(r)
+        by_video.setdefault((r["platform"], r["video_id"]), []).append(r)
     hits: list[dict] = []
-    for _vid, segs in sorted(by_video.items()):
+    for _key, segs in sorted(by_video.items()):
         segs.sort(key=lambda r: r["seg_idx"])
         for a, b in zip(segs, segs[1:]):
             if b["seg_idx"] != a["seg_idx"] + 1:
