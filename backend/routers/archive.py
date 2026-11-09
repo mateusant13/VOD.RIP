@@ -2879,14 +2879,42 @@ def _deep_start_db(norm: str, query: str) -> tuple[int, int, int, int]:
 def _deep_status_from_db(job_id: str) -> list:
     """Status-endpoint DB fallback (run off the event loop via to_thread):
     ensure the table + read the row. Kept OUT of _deep_jobs_lock so a poll
-    never serializes behind a busy DB."""
+    never serializes behind a busy DB.
+
+    `kind='deep'` is part of the lookup, not decoration: deep_jobs also holds
+    the channel caption-ingest cursors (kind='caption', 16 rows on the live
+    archive), whose status='running' is owned by a pump thread this endpoint
+    knows nothing about. Without the filter a poll for a caption id would
+    report it as a search sweep and _deep_mark_orphaned would flip a live
+    cursor to 'interrupted'."""
     _ensure_deep_jobs_table()
     return archive_db.query(
         """SELECT id, status, scanned, total, cursor, truncated,
                   no_transcript, error, age_parked
-           FROM deep_jobs WHERE id=? LIMIT 1""",
+           FROM deep_jobs WHERE id=? AND kind='deep' LIMIT 1""",
         (job_id,),
     )
+
+
+def _deep_mark_orphaned(job_id: str) -> None:
+    """Flip a persisted 'running' deep row to 'interrupted'.
+
+    A 'running' row with no entry in this process's _deep_jobs has no thread
+    behind it: the sweep writes 'running' only from the thread that owns the
+    dict entry, and that entry is never removed while the sweep runs
+    (_deep_prune_locked never evicts a running job). So the only way to see
+    one is a restart/reload that killed the thread — MEASURED 2026-11-09: a
+    `--reload` cycle mid-sweep left a row at scanned=489/839 'running' and
+    the status endpoint kept reporting `running` with `results: []` forever
+    while /cancel answered 404 (it only looked in the in-memory dict). The
+    row now reports the truth and becomes clearable/resumable again."""
+    try:
+        archive_db.execute(
+            "UPDATE deep_jobs SET status='interrupted' WHERE id=? AND kind='deep' AND status='running'",
+            (job_id,),
+        )
+    except sqlite3.Error as exc:
+        logger.debug("deep orphan flip failed %s: %s", job_id, exc)
 
 
 @router.post("/api/archive/search/deep")
@@ -3018,12 +3046,18 @@ async def archive_search_deep_status(job_id: str):
     if not rows:
         raise HTTPException(status_code=404, detail="unknown deep search job")
     r = rows[0]
+    status = str(r["status"])
+    if status == "running":
+        # No in-memory job for a row this process wrote as 'running' means
+        # the owning thread is gone (restart/reload) — see _deep_mark_orphaned.
+        await asyncio.to_thread(_deep_mark_orphaned, job_id)
+        status = "interrupted"
     # Hit results are ephemeral match output (not independently
     # persisted); a DB-recovered job reports its position + status
     # truthfully with an empty results list — the client re-runs the
     # query (transcripts persist) if it wants the hits again.
     return {
-        "status": r["status"],
+        "status": status,
         "paused": False,
         "scanned": int(r["scanned"] or 0),
         "total": int(r["total"] or 0),
@@ -3047,10 +3081,25 @@ def archive_search_deep_cancel(job_id: str):
     """Ask a running sweep to stop; terminal jobs answer ok too (no-op)."""
     with _deep_jobs_lock:
         job = _deep_jobs.get(job_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail="unknown deep search job")
-        job["cancel"].set()
+        if job is not None:
+            job["cancel"].set()
+            return {"ok": True}
+    # Not owned by this process: an orphaned row (restart mid-sweep) still has
+    # to be clearable — the UI shows the job, so a 404 here is a lie.
+    if not _deep_status_from_db(job_id):
+        raise HTTPException(status_code=404, detail="unknown deep search job")
+    _deep_mark_orphaned(job_id)
     return {"ok": True}
+
+
+def _deep_orphan_conflict(job_id: str, action: str) -> None:
+    """404 for an id nobody knows, 409 for a row this process does not run."""
+    if _deep_status_from_db(job_id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"deep search job is not running in this process — nothing to {action}",
+        )
+    raise HTTPException(status_code=404, detail="unknown deep search job")
 
 
 @router.post("/api/archive/search/deep/{job_id}/pause")
@@ -3060,15 +3109,15 @@ def archive_search_deep_pause(job_id: str):
     Unknown job → 404; a finished job has nothing to park → 409."""
     with _deep_jobs_lock:
         job = _deep_jobs.get(job_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail="unknown deep search job")
-        if job["status"] != "running":
+        if job is not None and job["status"] != "running":
             raise HTTPException(
                 status_code=409,
                 detail=f"deep search job is {job['status']} — nothing to pause",
             )
-        job["paused"].set()
-    return {"ok": True}
+        if job is not None:
+            job["paused"].set()
+            return {"ok": True}
+    _deep_orphan_conflict(job_id, "pause")
 
 
 @router.post("/api/archive/search/deep/{job_id}/resume")
@@ -3077,12 +3126,12 @@ def archive_search_deep_resume(job_id: str):
     nothing to resume → 409."""
     with _deep_jobs_lock:
         job = _deep_jobs.get(job_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail="unknown deep search job")
-        if job["status"] != "running":
+        if job is not None and job["status"] != "running":
             raise HTTPException(
                 status_code=409,
                 detail=f"deep search job is {job['status']} — nothing to resume",
             )
-        job["paused"].clear()
-    return {"ok": True}
+        if job is not None:
+            job["paused"].clear()
+            return {"ok": True}
+    _deep_orphan_conflict(job_id, "resume")

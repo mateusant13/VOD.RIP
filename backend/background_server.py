@@ -105,6 +105,11 @@ def _maybe_spawn_worker() -> None:
         else:
             hidden_spawn.Popen(
                 [sys.executable, str(BACKEND_DIR / "worker_server.py")],
+                # detach: the supervisor is the queue's ONLY consumer and it is
+                # mutex-guarded (WORKER_SERVER_MUTEX), so it must outlive this
+                # daemon. Adopted, every daemon restart closed the job and
+                # killed the supervisor mid-fetch — see hidden_spawn.Popen.
+                detach=True,
                 cwd=str(BACKEND_DIR),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

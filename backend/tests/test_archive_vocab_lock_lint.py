@@ -1,4 +1,4 @@
-"""The search-path vocab lock never wraps a row-count probe.
+"""The search-path vocab lock never wraps a corpus-growth probe.
 
 Measured 2026-11-09 on the live archive (H:\\VOD.RIP-data\\archive.db):
 `_table_row_count('messages')` — a `SELECT COUNT(*)` over 25 548 583 rows —
@@ -8,13 +8,19 @@ took 2 180 ms (`transcripts`: 151 ms over 5 829 596 rows). `_load_vocab` and
 concurrent search must take, so one full-table COUNT serialised the entire
 search path behind it.
 
+The probe itself is now the O(1) rowid watermark (`_table_watermark`,
+`SELECT COALESCE(MAX(id),0)`; measured 3 595 ms -> 0.0 ms on messages), and
+the lock discipline is the property this gate protects — a future probe that
+takes _vocab_lock would re-serialise the search path no matter how cheap it
+is.
+
 Three arms:
 
   A  production `archive_db.py`, linted with
-     `--name-lock _vocab_lock --sink _table_row_count` -> 0 hard.
-  B  the same file with the COUNT nested back inside the lock -> exit 1
-     naming `N2 ... _table_row_count`, so the gate can actually fail.
-  C  runtime: a spy on `_table_row_count` probes `_vocab_lock` with a
+     `--name-lock _vocab_lock --sink _table_watermark` -> 0 hard.
+  B  the same file with the probe nested back inside the lock -> exit 1
+     naming `N2 ... _table_watermark`, so the gate can actually fail.
+  C  runtime: a spy on `_table_watermark` probes `_vocab_lock` with a
      non-blocking acquire at CALL time. The warm vocab path and the warm
      bigram drift path must never find it held — this is the behavioural
      twin of A/B, and it does not depend on the lint's parse.
@@ -34,18 +40,18 @@ LINT = BACKEND / "scripts" / "lock_lint.py"
 TARGET = BACKEND / "services" / "archive_db.py"
 
 LOCK = "_vocab_lock"
-SINK = "_table_row_count"
+SINK = "_table_watermark"
 
 # The fixed shape: the probe sits AFTER the lock block in _load_vocab.
 FIXED_PROBE = (
     "    if stale is not None:\n"
-    "        if _table_row_count(table) == cached_rows:\n"
+    "        if _table_watermark(table) - cached_rows < _VOCAB_REBUILD_MIN_GROWTH:\n"
     "            return stale\n"
 )
 MUTANT_PROBE = (
     "    with _vocab_lock:\n"
     "        if stale is not None:\n"
-    "            if _table_row_count(table) == cached_rows:\n"
+    "            if _table_watermark(table) - cached_rows < _VOCAB_REBUILD_MIN_GROWTH:\n"
     "                return stale\n"
 )
 
@@ -104,7 +110,7 @@ def test_row_count_probe_runs_outside_the_vocab_lock(monkeypatch):
         archive_db._bigram_cache, dbp + "|" + "|".join(tables), (now, None, [1, 1, 1])
     )
 
-    real = archive_db._table_row_count
+    real = archive_db._table_watermark
     calls: list[str] = []
     held: list[str] = []
 
@@ -116,9 +122,9 @@ def test_row_count_probe_runs_outside_the_vocab_lock(monkeypatch):
             archive_db._vocab_lock.release()
         return real(table)
 
-    monkeypatch.setattr(archive_db, "_table_row_count", spy)
+    monkeypatch.setattr(archive_db, "_table_watermark", spy)
     with archive_db._rowcount_lock:
-        archive_db._rowcount_cache.clear()
+        archive_db._watermark_cache.clear()
 
     archive_db._load_vocab("transcripts")
     archive_db._load_bigrams(tables)

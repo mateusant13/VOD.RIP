@@ -6249,27 +6249,69 @@ def _strip_diacritics(text: str) -> str:
 # fold was the 880 ms). Keyed on (db path, videos generation) — the generation
 # every videos writer bumps, including the bulk channel upsert below.
 _TITLES_FOLD_KEY = "videos"
-_titles_fold_cache: dict[str, tuple[tuple[str, int], dict[tuple[str, str], tuple[str, ...]]]] = {}
+_titles_fold_cache: dict[
+    str,
+    tuple[
+        tuple[str, int],
+        dict[tuple[str, str], tuple[tuple[str, str], tuple[str, ...], frozenset[str]]],
+        dict[int, tuple[str, ...]],
+    ],
+] = {}
 _titles_fold_lock = threading.Lock()
 
 
-def _titles_fold_map() -> dict[tuple[str, str], tuple[str, ...]]:
-    """(platform, video_id) -> folded title tokens, rebuilt only when the
-    videos content generation moves (or the DB path rebinds)."""
+def _titles_fold_map() -> tuple[
+    dict[tuple[str, str], tuple[tuple[str, str], tuple[str, ...], frozenset[str]]],
+    dict[int, tuple[str, ...]],
+]:
+    """(platform, video_id) -> (folded title tokens, the same tokens as a set),
+    plus the archive's distinct folded title tokens bucketed by length,
+    rebuilt only when the videos content generation moves (or the DB path
+    rebinds).
+
+    The per-video set answers the common case (a real word present in the
+    title) in O(1) instead of walking every title token through the
+    `tt == qt` and `_tok_eq` fallbacks. Both are pure OR-ed predicates, so
+    checking membership first returns the same answer — it only skips the
+    work.
+
+    The length-bucketed universe is what lets _titles_search invert the fuzzy
+    half: `_tok_eq` compares ONE query token with ONE title token and bails on
+    a length gap over 1, so the set of title tokens that can satisfy a query
+    token depends only on that token — not on which video is being examined.
+    Computing it once per query turns the per-video walk (1.63M `_tok_eq`
+    calls for an 8-token query on the 20k-title archive, 2.2 s warm,
+    measured 2026-11-09) into a per-token pass over ~3 length buckets.
+    Built here, once per videos write."""
     key = (str(_db_path()), _search_gen_now(("videos",))[0])
     with _titles_fold_lock:
         hit = _titles_fold_cache.get(_TITLES_FOLD_KEY)
         if hit is not None and hit[0] == key:
-            return hit[1]
-    folded = {
-        (r["platform"], r["video_id"]): tuple(
-            _fold_tokens(f"{r['title'] or ''} {r['original_title'] or ''}")
-        )
-        for r in query("SELECT platform, video_id, title, original_title FROM videos")
-    }
+            return hit[1], hit[2]
+        # Reuse the previous fold for every row whose titles did not change.
+        # Live capture bumps the videos generation every few seconds, so a
+        # full re-fold (500 ms of _fold_tokens over 20k titles, measured) was
+        # paid on nearly every search. A rebuild after one captured video is
+        # now the 87 ms scan + one fold.
+        prev = hit[1] if hit is not None else {}
+    folded = {}
+    universe: dict[int, set[str]] = {}
+    for r in query("SELECT platform, video_id, title, original_title FROM videos"):
+        sig = (str(r["title"] or ""), str(r["original_title"] or ""))
+        vkey = (r["platform"], r["video_id"])
+        old = prev.get(vkey)
+        if old is not None and old[0] == sig:
+            toks, tset = old[1], old[2]
+        else:
+            toks = tuple(_fold_tokens(f"{sig[0]} {sig[1]}"))
+            tset = frozenset(toks)
+        folded[vkey] = (sig, toks, tset)
+        for t in toks:
+            universe.setdefault(len(t), set()).add(t)
+    by_len = {n: tuple(sorted(v)) for n, v in universe.items()}
     with _titles_fold_lock:
-        _titles_fold_cache[_TITLES_FOLD_KEY] = (key, folded)
-    return folded
+        _titles_fold_cache[_TITLES_FOLD_KEY] = (key, folded, by_len)
+    return folded, by_len
 
 
 def _titles_search(
@@ -6370,7 +6412,39 @@ def _titles_search(
     # BOTH sides in the loop.
     if where:
         sql += " WHERE " + " AND ".join(where)
-    folded_titles = _titles_fold_map()
+    folded_titles, universe_by_len = _titles_fold_map()
+
+    # The set of title tokens that can satisfy ONE query token, computed once
+    # per query instead of once per (video, token) pair. The coverage test is
+    # `any(tt == qt or (rare-token substring) or _tok_eq(tt, qt) for tt in
+    # video_tokens)`, and every clause compares that query token with one
+    # title token — so the satisfying title tokens depend only on `qt`. The
+    # per-video walk paid _tok_eq 600k-1.7M times per search; this pays it
+    # once per distinct query token over the three length buckets _tok_eq can
+    # accept (it returns False as soon as the lengths differ by more than 1).
+    # Exact-equality and substring membership are unchanged — same predicate,
+    # same answer, only evaluated on a set instead of a tuple.
+    accept_cache: dict[str, frozenset[str]] = {}
+
+    def _accepts(qt: str) -> frozenset[str]:
+        hit = accept_cache.get(qt)
+        if hit is not None:
+            return hit
+        out = {qt}
+        if len(qt) >= 4:
+            if freq.get(qt, 0) <= _PREFIX_GATE_FREQ:
+                for bucket in universe_by_len.values():
+                    for tt in bucket:
+                        if qt in tt:
+                            out.add(tt)
+            for n in (len(qt) - 1, len(qt), len(qt) + 1):
+                for tt in universe_by_len.get(n, ()):
+                    if _tok_eq(tt, qt):
+                        out.add(tt)
+        hit = frozenset(out)
+        accept_cache[qt] = hit
+        return hit
+
     out: list[dict] = []
     for r in query(sql, params):
         # Matching folds BOTH titles: the stored copy (what the walk saw) and
@@ -6381,9 +6455,12 @@ def _titles_search(
         title = str(r["title"] or "")
         original = str(r["original_title"] or "")
         vkey = (r["platform"], r["video_id"])
-        toks = folded_titles.get(vkey)
-        if toks is None:
+        entry = folded_titles.get(vkey)
+        if entry is None:
             toks = tuple(_fold_tokens(f"{title} {original}"))
+            tokset = frozenset(toks)
+        else:
+            _, toks, tokset = entry
         if not toks:
             continue
         if exact:
@@ -6397,18 +6474,7 @@ def _titles_search(
             # bonus, not an acceptance gate. Using every q_tokens (not just
             # q_scored) keeps the literal-phrase invariant: a query with an
             # extra word MUST NOT match a phrase title.
-            def covers_all(qt: str) -> bool:
-                return any(
-                    tt == qt
-                    or (
-                        len(qt) >= 4
-                        and freq.get(qt, 0) <= _PREFIX_GATE_FREQ
-                        and qt in tt
-                    )
-                    or _tok_eq(tt, qt)
-                    for tt in toks
-                )
-            if not all(covers_all(qt) for qt in q_tokens):
+            if not all(not tokset.isdisjoint(_accepts(qt)) for qt in q_tokens):
                 continue
             # A literal phrase hit carries every typed word, stopwords
             # included; both counters follow so score stays 1.0 and the
@@ -6420,20 +6486,13 @@ def _titles_search(
             # title that covers 'vale' but not the stopword 'meu' of
             # 'vale meu' is still a partial match, not a full one, even
             # though the content denominator gives it 1.0.
-            def covers(qt: str) -> bool:
-                return any(
-                    tt == qt
-                    or (
-                        len(qt) >= 4
-                        and freq.get(qt, 0) <= _PREFIX_GATE_FREQ
-                        and qt in tt
-                    )
-                    or _tok_eq(tt, qt)
-                    for tt in toks
-                )
-            matched = sum(1 for qt in q_scored if covers(qt))
+            matched = sum(
+                1 for qt in q_scored if not tokset.isdisjoint(_accepts(qt))
+            )
             den = len(q_scored)
-            matched_all = sum(1 for qt in q_tokens if covers(qt))
+            matched_all = sum(
+                1 for qt in q_tokens if not tokset.isdisjoint(_accepts(qt))
+            )
         if not matched:
             continue
         score = matched / den
@@ -6551,7 +6610,19 @@ def _table_search(
             clause, token_params = _username_match_clause(tokens, "t")
             sql += f" AND {clause}"
             params.extend(token_params)
-    sql += f" ORDER BY score DESC LIMIT {int(fetch)}"
+    # `ORDER BY rank`, not `ORDER BY -bm25(...) DESC`: they are the SAME order
+    # (rank == bm25 ascending, so best-first either way), but only the literal
+    # `rank` column lets FTS5 hand rows back already ranked. Measured
+    # 2026-11-09 on the live archive with EXPLAIN QUERY PLAN: `ORDER BY score
+    # DESC` plans `SCAN f VIRTUAL TABLE INDEX 0:M1` + `USE TEMP B-TREE FOR
+    # ORDER BY` — every matching row is materialised, PK-joined to transcripts/
+    # videos, run through the channel-language EXISTS and only then sorted;
+    # `ORDER BY rank` plans `INDEX 32:M1` with NO temp b-tree, so the scan
+    # stops as soon as `fetch` rows pass the filters. On the same archive:
+    # 'gaveta' transcripts 135.6 -> 28.9 ms, 'vale' 62.7 -> 37.8 ms, 'vale'
+    # messages 86.6 -> 38.3 ms. This is what makes a channel/date filter cheap
+    # on a common word — the filter is no longer applied to the whole match set.
+    sql += f" ORDER BY rank LIMIT {int(fetch)}"
     return [
         {
             "kind": hit_kind,
@@ -7817,17 +7888,19 @@ def _load_vocab(table: str) -> Optional[dict[int, list[tuple[str, int]]]]:
     Reads the index vocabulary through an fts5vocab virtual table (verified
     to work on these external-content indexes) and keeps the ~25k most
     frequent tokens in memory for _VOCAB_TTL_S. The cache reloads when the
-    content table's row count changed since last load — chat spam arriving
-    between searches would otherwise skew the top-25k ranking and push
-    content words out of the expansion vocabulary. Returns None when the
-    vocab is unavailable so callers fall back to exact matching."""
+    content table has grown by _VOCAB_REBUILD_MIN_GROWTH rows since the last
+    load — chat spam arriving between searches would otherwise skew the
+    top-25k ranking and push content words out of the expansion vocabulary.
+    Returns None when the vocab is unavailable so callers fall back to exact
+    matching."""
     now = time.monotonic()
     # Read the snapshot and LEAVE the lock before touching the DB. The
-    # row-count probe is `SELECT COUNT(*)` over the whole content table
-    # (5.8M transcripts / 8.4M messages on the live archive, ~0.1-2.1s
-    # measured) and _vocab_lock is the global that every concurrent search
-    # must take: holding it across the COUNT serialised the entire search
-    # path behind one scan, once per _ROWCOUNT_TTL_S per table. The
+    # freshness probe used to be `SELECT COUNT(*)` over the whole content
+    # table (5.8M transcripts / 25.5M messages on the live archive; measured
+    # 3 595 ms on messages) and _vocab_lock is the global that every
+    # concurrent search must take: holding it across the COUNT serialised the
+    # entire search path behind one scan, once per _ROWCOUNT_TTL_S per table.
+    # It is now the O(1) rowid watermark (_table_watermark). The
     # key/provider pair is copied out so a racing rebuild can only replace
     # the cache entry, never mutate what this caller returned.
     with _vocab_lock:
@@ -7837,25 +7910,26 @@ def _load_vocab(table: str) -> Optional[dict[int, list[tuple[str, int]]]]:
         stale = hit[2] if hit is not None else None
         cached_rows = hit[3] if hit is not None else None
     if stale is not None:
-        if _table_row_count(table) == cached_rows:
+        if _table_watermark(table) - cached_rows < _VOCAB_REBUILD_MIN_GROWTH:
             return stale
-        # Corpus grew since the snapshot (live chat lands between searches):
-        # serve the STALE vocab right now — the rebuild is a 25k-row GROUP
-        # BY worth ~600ms on a 200k-message archive and must never sit in
-        # the search response — and refresh in the background. The
-        # generation bump on completion invalidates per-token expansions, so
-        # new chat words stay reachable within a TTL, not after it.
+        # Corpus grew materially since the snapshot (live chat lands between
+        # searches): serve the STALE vocab right now — the rebuild is a
+        # 25k-row GROUP BY worth ~600ms on a 200k-message archive and must
+        # never sit in the search response — and refresh in the background.
+        # The generation bump on completion invalidates per-token
+        # expansions, so new chat words stay reachable within a TTL, not
+        # after it.
         _kick_vocab_rebuild(table, now)
         return stale
     # Cold path (new process or TTL expired): try the on-disk snapshot
     # before paying for the fts5vocab GROUP BY. Disk validity is TTL-only
-    # (see _load_vocab_disk); the in-memory tuple keeps the content row
-    # count as the warm-path frequency-churn proxy.
+    # (see _load_vocab_disk); the in-memory tuple keeps the content watermark
+    # as the warm-path frequency-churn proxy.
     disk = _load_vocab_disk(table)
     if disk is not None:
         saved_rows, by_len = disk
-        row_count = _table_row_count(table)
-        if saved_rows == row_count:
+        row_count = _table_watermark(table)
+        if 0 <= row_count - saved_rows < _VOCAB_REBUILD_MIN_GROWTH:
             with _vocab_lock:
                 dbp = str(_db_path())
                 _vocab_generation[dbp] = _vocab_generation.get(dbp, 0) + 1
@@ -7922,6 +7996,10 @@ def _load_vocab_uncached(
         f"CREATE VIRTUAL TABLE IF NOT EXISTS {table}_vocab "
         f"USING fts5vocab({table}_fts, 'row')"
     )
+    # Probe the watermark BEFORE the GROUP BY: a row landing between the two
+    # then makes the stored mark look older than the vocab, which costs one
+    # redundant rebuild later — the other order would hide real growth.
+    row_count = _table_watermark(table)
     rows = query(
         f"SELECT term, SUM(cnt) AS n FROM {table}_vocab "
         "GROUP BY term ORDER BY n DESC LIMIT ?",
@@ -7931,7 +8009,6 @@ def _load_vocab_uncached(
     for r in rows:
         term = r["term"]
         by_len.setdefault(len(term), []).append((term, int(r["n"])))
-    row_count = query(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"]
     with _vocab_lock:
         # Bump the per-DB generation so cached token expansions (which are
         # vocab-derived) invalidate when the corpus grows — chat ingestion
@@ -8118,28 +8195,26 @@ _bigram_cache: dict[str, tuple[float, dict[str, list[tuple[str, int]]], list[int
 # cache keys with a background bigram rebuild in flight (search-latency guard)
 _bigram_rebuild_pending: set[str] = set()
 
-# F5.3: row-count cache. The vocab/bigram warm paths re-probe
-# `SELECT COUNT(*) FROM {table}` on EVERY search (3M-8.4M-row tables on the
-# real archive — an indexed scan, but the doc clocks ~1s/table of Python
-# around it). Content writes already pop the entry via _bump_content_ref
-# (the write-hook invalidation added in 804bba4), so steady searches cost
-# one dict lookup instead of a COUNT(*) per table; the TTL is only a
-# backstop for out-of-band writers (manual SQL, another process touching
-# the DB), which no app hook will ever flush. 60s bounds that stale window
-# while keeping the probe off the request path — at 2s the backstop fired
-# roughly once per search and paid the full COUNT(*) tax anyway.
+# Corpus-growth probe cache. The vocab/bigram warm paths used to re-probe
+# `SELECT COUNT(*) FROM {table}` on EVERY search (25.5M messages / 5.8M
+# transcripts on the real archive; the messages COUNT measured 3 595 ms) —
+# content writes pop the entry via _bump_content_ref, so steady searches cost
+# one dict lookup instead of a COUNT(*) per table, and the TTL is only a
+# backstop for out-of-band writers (manual SQL, another process touching the
+# DB), which no app hook will ever flush. 60s bounds that stale window while
+# keeping the probe off the request path — at 2s the backstop fired roughly
+# once per search and paid the full COUNT(*) tax anyway.
 _ROWCOUNT_TTL_S = 60.0
-_rowcount_cache: dict[str, tuple[float, int]] = {}
-# Dedicated lock: _table_row_count is called from _load_vocab/_load_bigrams
-# while they already hold _vocab_lock, so it must never re-acquire it
-# (threading.Lock is not reentrant). Only _table_row_count takes this lock,
-# so there is no second lock-order edge to deadlock against.
+# Dedicated lock: the probe is called from _load_vocab/_load_bigrams while
+# they already hold _vocab_lock, so it must never re-acquire it
+# (threading.Lock is not reentrant). Only the probe takes this lock, so there
+# is no second lock-order edge to deadlock against.
 _rowcount_lock = threading.Lock()
 
 
 def _bump_content_ref(table: str) -> None:
-    """Invalidate the row-count cache for a content table after a write, so
-    the next vocab/bigram warm probe sees the new COUNT(*).
+    """Invalidate the corpus-growth cache for a content table after a write,
+    so the next vocab/bigram warm probe re-reads the watermark.
 
     It also retires the search result cache. This hook is the one every
     content-write path already carries — including the two that write on the
@@ -8150,23 +8225,46 @@ def _bump_content_ref(table: str) -> None:
     cache lock, never _rowcount_lock's counterpart, so the two are safe to
     call in sequence here."""
     with _rowcount_lock:
-        _rowcount_cache.pop(table, None)
+        _watermark_cache.pop(table, None)
     _bump_search_gen()
 
 
-def _table_row_count(table: str) -> int:
+# Material-growth gate for the vocab rebuild. The vocab freshness probe is the
+# content table's rowid high-water mark (O(1)), NOT COUNT(*): MEASURED
+# 2026-11-09 on the live archive, `SELECT COUNT(*) FROM messages` (25.5M rows)
+# took 3 595 ms and the probe runs on the search path once per
+# _ROWCOUNT_TTL_S — so one search per minute paid a 3.6 s spike, while
+# `SELECT MAX(id)` costs 0.0 ms. Equality against a COUNT also meant EVERY
+# newly ingested chat row kicked a rebuild: on a live archive that bumped
+# _vocab_generation roughly once a minute, which threw away every cached token
+# expansion and re-paid the whole fuzzy vocab walk (~2.7 s of the 7.7 s
+# 'vale da estranheza' pass). The vocabulary is the top-25k terms by
+# frequency, so a few thousand new rows cannot reorder it; the mark only has
+# to be re-read when the corpus has grown enough for that to be plausible.
+_VOCAB_REBUILD_MIN_GROWTH = 5000
+_watermark_cache: dict[str, tuple[float, int]] = {}
+
+
+def _table_watermark(table: str) -> int:
+    """Highest rowid in a content table — the O(1) corpus-growth probe.
+
+    `rowid`, not `id`: the content tables alias it (`id INTEGER PRIMARY KEY
+    AUTOINCREMENT`), but `videos` has a composite primary key and no `id`
+    column, and _load_bigrams may be handed any table name. The mark is
+    monotone under inserts (a delete leaves it unchanged, which is exactly
+    what the vocab wants: removing rows adds no new terms). It is NOT a row
+    count — AUTOINCREMENT keeps climbing across deletes."""
     with _rowcount_lock:
         now = time.monotonic()
-        hit = _rowcount_cache.get(table)
+        hit = _watermark_cache.get(table)
         if hit and now - hit[0] < _ROWCOUNT_TTL_S:
             return hit[1]
-    # TTL guarantees <=1 COUNT(*) per table per _ROWCOUNT_TTL_S, so even a
-    # cache miss here re-probes at most once within the window.
-    n = int(query(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"])
+    n = int(query(f"SELECT COALESCE(MAX(rowid), 0) AS n FROM {table}")[0]["n"])
     with _rowcount_lock:
-        now = time.monotonic()
-        _rowcount_cache[table] = (now, n)
+        _watermark_cache[table] = (time.monotonic(), n)
     return n
+
+
 _TOKEN_RE = re.compile(r"[^\w]+")
 _DEDUP_RE = re.compile(r"(.)\1+")  # fold's doubled-letter collapse — compiled once
 
@@ -8196,13 +8294,16 @@ def _load_bigrams(tables: list[str]) -> Optional[dict[str, list[tuple[str, int]]
     now = time.monotonic()
     with _vocab_lock:
         hit = _bigram_cache.get(key)
-    # Row counts OUTSIDE the lock: each one is a `SELECT COUNT(*)` over a
+    # Row counts OUTSIDE the lock: each one is a corpus-size probe over a
     # content table, and _vocab_lock is the global every concurrent search
-    # takes — a COUNT held under it stalls the whole search path (see
-    # _load_vocab). The cached tuple is copied, so a racing rebuild that
-    # replaces the entry cannot mutate what this caller reads.
+    # takes — a probe held under it stalls the whole search path (see
+    # _load_vocab). These are the O(1) rowid watermark, not COUNT(*): a
+    # COUNT on the 25.5M-row messages table measured 3 595 ms and this runs
+    # once per _ROWCOUNT_TTL_S on the request path. The cached tuple is
+    # copied, so a racing rebuild that replaces the entry cannot mutate what
+    # this caller reads.
     if hit is not None and now - hit[0] < _BIGRAM_TTL_S:
-        counts_now = [_table_row_count(t) for t in tables]
+        counts_now = [_table_watermark(t) for t in tables]
         # Steady chat growth must NOT rebuild the index on every search:
         # a live stream ingests rows continuously. Reuse the cache while
         # each table drifted by <10% (or <5000 rows for small tables).
@@ -8235,7 +8336,7 @@ def _build_bigrams(tables: list[str]) -> Optional[dict[str, list[tuple[str, int]
     pair index, or None when every table is empty or over the row cap."""
     counts: dict[tuple[str, str], int] = {}
     for table in tables:
-        row_count = _table_row_count(table)
+        row_count = _table_watermark(table)
         if row_count == 0 or row_count > _BIGRAM_MAX_ROWS:
             continue
         # Fold each UNIQUE token once: re-folding every adjacent pair
@@ -8275,7 +8376,7 @@ def _rebuild_bigrams(key: str, tables: list[str], loaded_at: float) -> None:
     the full-corpus scan. One in-flight rebuild per cache key."""
     try:
         merged = _build_bigrams(tables)
-        row_counts = [_table_row_count(t) for t in tables]
+        row_counts = [_table_watermark(t) for t in tables]
         with _vocab_lock:
             _bigram_cache[key] = (loaded_at, merged, row_counts)
     except Exception:

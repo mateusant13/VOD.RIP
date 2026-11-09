@@ -457,3 +457,89 @@ def test_stale_finalize_holds_when_a_newer_crashed_row_is_already_present(
     )
     final = _wait_terminal(job_id)
     assert final["status"] == "done"
+
+
+def _seed_job(row_id: str, kind: str, handle_norm: str, status: str = "running") -> None:
+    from services import archive_db
+
+    archive._ensure_deep_jobs_table()
+    archive_db.execute(
+        "INSERT INTO deep_jobs (id, kind, handle, handle_norm, query, status, "
+        "scanned, total, cursor, truncated, no_transcript, error, started_at, updated_at) "
+        "VALUES (?, ?, ?, ?, 'cesar', ?, 489, 839, 489, 1, 1, NULL, "
+        "'2026-11-09T10:03:00+00:00', '2026-11-09T10:03:00+00:00')",
+        (row_id, kind, handle_norm, handle_norm, status),
+    )
+
+
+def _job_status(row_id: str):
+    from services import archive_db
+
+    rows = archive_db.query("SELECT status FROM deep_jobs WHERE id=?", (row_id,))
+    return rows[0]["status"] if rows else None
+
+
+@pytest.fixture()
+def orphan_rows():
+    """Rows seeded here must not leak into the resume-anchor logic of other
+    files (deep_jobs is the session scratch DB). They use their own handles,
+    and are deleted on the way out."""
+    from services import archive_db
+
+    ids = ("orphan-sweep", "caption-livechan")
+    for row_id in ids:
+        archive_db.execute("DELETE FROM deep_jobs WHERE id=?", (row_id,))
+    yield
+    for row_id in ids:
+        archive_db.execute("DELETE FROM deep_jobs WHERE id=?", (row_id,))
+
+
+def test_status_reports_an_orphaned_sweep_as_interrupted_and_cancel_clears_it(orphan_rows):
+    """MEASURED 2026-11-09: a `--reload` mid-sweep left a row at
+    scanned=489/839 'running'. The status endpoint echoed `running` with
+    `results: []` forever and /cancel answered 404, because both only looked
+    in the in-process _deep_jobs dict.
+
+    A 'running' row with no in-memory entry has no thread behind it: the
+    sweep writes 'running' only from the thread that owns that entry, and
+    _deep_prune_locked never evicts a running job. So the endpoint must say
+    'interrupted' (keeping the real counters) and cancel must clear it."""
+    _seed_job("orphan-sweep", "deep", "orphanchan")
+    with archive._deep_jobs_lock:
+        assert "orphan-sweep" not in archive._deep_jobs
+
+    snap = asyncio.run(archive.archive_search_deep_status("orphan-sweep"))
+    assert snap["status"] == "interrupted", "an orphan must not keep reporting 'running'"
+    assert snap["scanned"] == 489 and snap["total"] == 839, "counters are the run's truth"
+    assert snap["resumed"] is True, "a DB-recovered job is still resumable"
+
+    assert archive.archive_search_deep_cancel("orphan-sweep") == {"ok": True}, (
+        "the UI shows the job, so cancel must not 404"
+    )
+    assert _job_status("orphan-sweep") == "interrupted"
+
+    # pause/resume have nothing to act on, but must say WHY (409), not 404.
+    for endpoint in (archive.archive_search_deep_pause, archive.archive_search_deep_resume):
+        with pytest.raises(Exception) as exc:
+            endpoint("orphan-sweep")
+        assert exc.value.status_code == 409
+        assert "not running in this process" in str(exc.value.detail)
+
+
+def test_a_live_caption_cursor_is_not_reported_or_flipped_as_a_deep_job(orphan_rows):
+    """deep_jobs also holds the channel caption-ingest cursors
+    (kind='caption', 16 rows on the live archive). Their status='running' is
+    owned by a pump thread, not by _deep_jobs — so a poll for one must 404
+    and MUST NOT flip a live cursor to 'interrupted'."""
+    _seed_job("caption-livechan", "caption", "livechan")
+
+    for call in (
+        lambda: asyncio.run(archive.archive_search_deep_status("caption-livechan")),
+        lambda: archive.archive_search_deep_cancel("caption-livechan"),
+    ):
+        with pytest.raises(Exception) as exc:
+            call()
+        assert exc.value.status_code == 404, "a caption cursor is not a deep search job"
+    assert _job_status("caption-livechan") == "running", (
+        "the caption pump's cursor must survive a stray deep-search poll"
+    )

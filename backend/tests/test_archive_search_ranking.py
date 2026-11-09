@@ -429,13 +429,21 @@ def test_title_present_token_gated_from_substring_matches(scratch):
 # --- search-first vocab reload -------------------------------------------
 
 def test_vocab_stale_served_and_background_rebuild(scratch, monkeypatch):
-    """A corpus row-count change must not block the next search with the
-    25k-row vocab rebuild: the stale vocab is served immediately and the
-    rebuild lands in the background (generation bumps, cache updates)."""
+    """A corpus growth must not block the next search with the 25k-row vocab
+    rebuild: the stale vocab is served immediately and the rebuild lands in
+    the background (generation bumps, cache updates).
+
+    The gate is driven to 1 row here so the rebuild path itself stays
+    covered: _VOCAB_REBUILD_MIN_GROWTH (5 000) is what keeps ordinary chat
+    traffic from re-paying a rebuild on every search, and
+    test_vocab_serves_stale_below_the_growth_gate pins that it holds."""
     import threading
     import time as _t
 
+    monkeypatch.setattr(db, "_VOCAB_REBUILD_MIN_GROWTH", 1)
     before = dict(db._expand_query("vale", ["transcripts"]))
+    # The cache keeps the content WATERMARK (MAX(rowid)), not COUNT(*): the
+    # COUNT was 3 595 ms on the live messages table.
     cached_count = db._vocab_cache["transcripts"][3]
     db.insert_transcript(
         "youtube", "vw",
@@ -456,8 +464,8 @@ def test_vocab_stale_served_and_background_rebuild(scratch, monkeypatch):
     monkeypatch.setattr(db, "_load_vocab_uncached", gated)
     db._expand_query("vale", ["transcripts"])  # count mismatch observed here
     assert db._vocab_cache["transcripts"][3] == cached_count, "stale served, not rebuilt inline"
-    n = db.query("SELECT COUNT(*) AS n FROM transcripts")[0]["n"]
-    assert n == cached_count + 1, "insert landed"
+    n = db._table_watermark("transcripts")
+    assert n > cached_count, "insert landed (watermark advanced)"
     gate.set()
     deadline = _t.monotonic() + 10.0
     while db._vocab_cache["transcripts"][3] != n and _t.monotonic() < deadline:
@@ -467,3 +475,38 @@ def test_vocab_stale_served_and_background_rebuild(scratch, monkeypatch):
     terms = dict(db._expand_query("zorknovo", ["transcripts"]))
     assert terms.get("zorknovo") == 0
     assert before  # sanity: the stale snapshot was non-empty
+
+
+def test_vocab_serves_stale_below_the_growth_gate(scratch):
+    """The other half of the contract: with the REAL gate, ordinary ingest
+    must NOT re-pay the 25k-row vocab rebuild.
+
+    Live capture writes a videos row every few seconds and chat lands
+    continuously, so a rebuild-per-write meant a GROUP BY per search plus a
+    generation bump that threw away every cached token expansion (measured
+    2026-11-09: the messages COUNT alone was 3 595 ms, and the vocab walk was
+    2.7 s of a 7.7 s query). The vocabulary is the top-25k terms BY
+    FREQUENCY on a 5.8M-row table; a handful of new rows cannot reorder it."""
+    import time as _t
+
+    db._expand_query("vale", ["transcripts"])  # warm: builds the snapshot
+    built_at = db._vocab_cache["transcripts"][3]
+    db.insert_transcript(
+        "youtube", "vgate",
+        [{"seg_idx": 0, "start_sec": 0.0, "end_sec": 1.0,
+          "text": "zorkgate apareceu uma vez", "words": []}],
+        lang="pt",
+    )
+    grew = db._table_watermark("transcripts") - built_at
+    assert 0 < grew < db._VOCAB_REBUILD_MIN_GROWTH, (
+        f"one insert must sit under the gate (grew {grew}, gate {db._VOCAB_REBUILD_MIN_GROWTH})"
+    )
+    gen = db._vocab_generation.get(str(db._db_path()), 0)
+    db._expand_query("vale", ["transcripts"])
+    _t.sleep(0.3)  # a rebuild, if wrongly kicked, lands fast on this scratch DB
+    assert db._vocab_cache["transcripts"][3] == built_at, (
+        "growth below the gate must serve the snapshot, not rebuild it"
+    )
+    assert db._vocab_generation.get(str(db._db_path()), 0) == gen, (
+        "no rebuild means no generation bump (which would drop every cached expansion)"
+    )

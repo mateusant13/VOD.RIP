@@ -4379,6 +4379,11 @@ _REMOTE_AUDIO_FETCH_TIMEOUT_S = 30 * 60.0
 # 5 min while the blocking ffmpeg run is in flight, far under the 45 min
 # reclaim window. Tests shrink this to make the watchdog observable.
 _FETCH_HEARTBEAT_INTERVAL_S = 300.0
+# How often `_resolve_prefetch` wakes to re-stamp the 'transcribe' consumer
+# heartbeat while it waits for the ONE audio fetch. Far under
+# worker_server.CONSUMER_LIVE_AGE_S (45 s) so a dispatcher can never read the
+# fetch as "nobody drains the queue" — see the block in _process_job.
+_PREFETCH_POLL_S = 10.0
 
 
 def _is_live_stream_id(video_id: str) -> bool:
@@ -4594,6 +4599,28 @@ def parakeet_segments_from_array(
 # VODRIP_TRANSCRIBE_FETCH_READRATE overrides; 0 disables the cap entirely.
 _FETCH_READRATE_ENV = "VODRIP_TRANSCRIBE_FETCH_READRATE"
 
+# The highest value `-readrate` actually DELIVERS on this ffmpeg. Above it the
+# option stops being a rate and pins the pull to a ~1.4x floor instead of the
+# value asked for — measured 2026-11-09 on one Twitch DVR master, 60 s of
+# audio per run, byte-identical output (441 251 B) every time:
+#
+#   unpaced 77.7x | 5 -> 4.80x | 10 -> 8.22x | 12 -> 8.57x
+#   15 -> 1.47x   | 20 -> 1.44x | 25 -> 1.35x | 29.5 -> 1.40x | 100 -> 1.42x
+#
+# The derived pace is asr_rtfx/4 = ~29x on this box, i.e. ALWAYS in the broken
+# regime, and `_fetch_timeout_s` derives the wall budget from the same number.
+# So the budget assumed a rate 21x faster than the one the pull could reach and
+# every VOD longer than the budget's ~8% was unfetchable. Live: job
+# transcribe-twitch-2911458663 (videos.duration_sec = 23 492 s) fetched 36:02.9
+# of audio in 1740 s of wall (1.24x), expired at its 1800 s budget holding 8%
+# of the VOD, and requeued from zero — 26 h at progress 0.0, attempts 1 -> 2.
+# ffmpeg cannot resume an HLS fetch, so each cycle re-paid the whole prefix.
+#
+# Clamping the REQUEST is what makes the pace real; because the timeout is
+# derived from the same `_fetch_readrate()`, budget and delivery agree again by
+# construction (23 492 s of audio -> 1 958 s of fetch against a 2 258 s budget).
+_READRATE_HONORED_MAX = 12.0
+
 
 def _fetch_readrate() -> float:
     """The declared read-rate ceiling for the background audio pull, in x realtime.
@@ -4603,12 +4630,20 @@ def _fetch_readrate() -> float:
     of this box's write throughput) so a weaker machine gets a lower ceiling
     without anyone editing a constant here. `VODRIP_TRANSCRIBE_FETCH_READRATE`
     overrides; 0 disables the cap.
+
+    The result is clamped to `_READRATE_HONORED_MAX`: the derivation answers
+    "how fast MAY the pull go", never "how fast CAN this ffmpeg go", and asking
+    for the former when it exceeds the latter silently delivers 1.4x (see the
+    measurement table above). A slower derived pace is honored unchanged.
     """
     try:
-        return capacity_budget.background_fetch_pace()
+        rate = capacity_budget.background_fetch_pace()
     except Exception:
         logger.warning("capacity budget unavailable — using 8x as a floor", exc_info=True)
-        return 8.0
+        rate = 8.0
+    if rate <= 0:
+        return 0.0  # explicit opt-out: no pacing, no derived budget
+    return min(rate, _READRATE_HONORED_MAX)
 
 
 _READRATE_SUPPORT: dict = {}
@@ -4746,16 +4781,41 @@ def _fetch_remote_audio(
     # flight, so the reclaim window never fires mid-download; the fetch
     # itself stays bounded by _REMOTE_AUDIO_FETCH_TIMEOUT_S.
     watchdog_stop = threading.Event()
+    # The bytes this job's FLAC should weigh when the pull is complete, from the
+    # archive's own duration and the declared per-media-second ceiling (see
+    # _FETCH_BYTES_PER_MEDIA_SEC). 0 = duration unknown -> no progress estimate.
+    expected_bytes = _video_duration_sec(platform, video_id) * _FETCH_BYTES_PER_MEDIA_SEC
 
     def _fetch_heartbeat(job_id: Optional[str]) -> None:
         # job_id is passed in, NOT re-read from _job_id_tls: threading.local
         # is per-thread, so the watchdog's own thread would always see None.
+        #
+        # PROGRESS, not just liveness. A bare update_job() deliberately does NOT
+        # advance work_heartbeat (archive_db.update_job), and during a fetch that
+        # is the wrong signal twice over: the pull burns ~0 CPU in THIS process
+        # (ffmpeg is a grandchild) and writes only to the scratch FLAC, so
+        # `worker_server._job_liveness_state` read it as "no progress for 1350 s
+        # and 0.00s CPU while the heartbeat kept advancing" — a HEALTHY fetch
+        # condemned at JOB_LIVENESS_BOUND_S = 1350 s, which is 450 s BEFORE the
+        # 1800 s fetch budget it was still inside. Stamping the fraction of the
+        # FLAC that already exists is the work mark AND the queue UI's progress;
+        # 0.9 is the ceiling because the last tenth is the ASR pass, which
+        # reports its own 0..1. Duration unknown keeps the old liveness-only
+        # touch (progress=None) rather than inventing a number.
         while not watchdog_stop.wait(_FETCH_HEARTBEAT_INTERVAL_S):
-            if job_id:
+            if not job_id:
+                continue
+            progress = None
+            if expected_bytes > 0:
                 try:
-                    archive_db.update_job(job_id)
-                except Exception:
-                    logger.debug("fetch heartbeat failed for %s", job_id, exc_info=True)
+                    written = out_audio.stat().st_size
+                except OSError:
+                    written = 0
+                progress = min(0.9, written / expected_bytes)
+            try:
+                archive_db.update_job(job_id, progress=progress)
+            except Exception:
+                logger.debug("fetch heartbeat failed for %s", job_id, exc_info=True)
 
     watchdog = threading.Thread(
         target=_fetch_heartbeat, args=(job_id or _current_job_id(),),
@@ -6356,22 +6416,62 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                 return
             try:
                 if not audio_stash.get("wav"):
-                    try:
-                        _prefetch_future.result(timeout=_REMOTE_AUDIO_FETCH_TIMEOUT_S)
-                    except FuturesTimeout as exc:
-                        if _prefetch_future.done():
-                            raise
-                        # The pool thread is still downloading. Raise the
-                        # transient class instead of starting a SECOND
-                        # concurrent fetch of the same video; the resume dir
-                        # keeps whatever bytes it already wrote.
-                        from services.archive_ytdlp import _YtDownloadTimedOut
+                    # AWAIT IN SLICES, STAMPING THE CONSUMER TAG. The old
+                    # `result(timeout=_REMOTE_AUDIO_FETCH_TIMEOUT_S)` parked
+                    # THIS thread (the worker's main loop) for up to 1800 s,
+                    # and the loop is the only place that calls
+                    # `worker_heartbeat("transcribe", pid=...)`. So for the
+                    # whole fetch the tag read as DEAD: `worker_server.
+                    # _live_consumer_present()` asks `worker_live(age_s=45)`
+                    # and every dispatcher that ticked (background_server's
+                    # 60 s loop, app.py's boot) concluded nobody drained the
+                    # queue and spawned a COMPETING child. Measured
+                    # 2026-11-09 09:20-09:28 in worker.log: supervisors
+                    # spawning every 18-40 s while one child was mid-fetch,
+                    # each fresh child re-stamping the tag for the ~4 s it
+                    # lived, which is why "another consumer owns the queue"
+                    # and "spawn:" alternate — a self-sustaining loop that
+                    # re-pays CHILD_FIRST_INFERENCE_READ_MB (1 653.6 MB) per
+                    # spawn and leaves the running row to be requeued as
+                    # "owning process is gone" (job transcribe-twitch-
+                    # 2913431098: claimed 12:26:58Z, requeued 12:28:38Z,
+                    # attempts 1 -> 2, fetch abandoned at 85%).
+                    deadline = time.monotonic() + _REMOTE_AUDIO_FETCH_TIMEOUT_S
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        try:
+                            _prefetch_future.result(
+                                timeout=max(0.05, min(_PREFETCH_POLL_S, remaining))
+                            )
+                            break
+                        except FuturesTimeout as exc:
+                            if _prefetch_future.done():
+                                # Surface the fetch's OWN verdict (the pool
+                                # thread's exception) instead of a timeout the
+                                # caller would requeue as if the pull were slow.
+                                _prefetch_future.result()
+                                break
+                            if remaining <= 0:
+                                # The pool thread is still downloading. Raise
+                                # the transient class instead of starting a
+                                # SECOND concurrent fetch of the same video;
+                                # the resume dir keeps whatever bytes it
+                                # already wrote.
+                                from services.archive_ytdlp import _YtDownloadTimedOut
 
-                        raise _YtDownloadTimedOut(
-                            f"{platform} audio prefetch for {video_id} exceeded "
-                            f"{int(_REMOTE_AUDIO_FETCH_TIMEOUT_S)}s — not starting "
-                            "a second fetch"
-                        ) from exc
+                                raise _YtDownloadTimedOut(
+                                    f"{platform} audio prefetch for {video_id} exceeded "
+                                    f"{int(_REMOTE_AUDIO_FETCH_TIMEOUT_S)}s — not starting "
+                                    "a second fetch"
+                                ) from exc
+                            try:
+                                archive_db.worker_heartbeat(
+                                    "transcribe", pid=os.getpid()
+                                )
+                            except Exception:
+                                logger.debug(
+                                    "prefetch heartbeat failed", exc_info=True
+                                )
             finally:
                 if not _download_governor_released:
                     _governor_download_release()
@@ -7053,6 +7153,14 @@ def _run_worker(
                             "%.0f MB of model reads on the next spawn",
                             idle_s, once_grace, CHILD_FIRST_INFERENCE_READ_MB,
                         )
+                        break
+                    # No open row at all = nothing can ARRIVE either: the grace is
+                    # for work that exists but is momentarily unclaimable (a row in
+                    # its retry backoff, a gate cooldown, an orphan 'running' row
+                    # holding the cap). A drained queue must exit at once — the
+                    # sweep below is one indexed SELECT, and the same superset
+                    # predicate the preflight uses.
+                    if _has_any_job_row() is False:
                         break
                 # Nothing claimable RIGHT NOW: either the queue is empty, or its
                 # head is a 'running' row whose executor vanished. Only the boot

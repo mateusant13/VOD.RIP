@@ -250,9 +250,21 @@ def mutex_exists(name: str) -> bool:
         return False
 
 
-def Popen(args, **kw: Any):  # noqa: N802 - mirrors subprocess.Popen
+def Popen(args, detach: bool = False, **kw: Any):  # noqa: N802 - mirrors subprocess.Popen
+    """Spawn hidden; adopt into the kill-on-close job unless ``detach``.
+
+    ``detach=True`` is for MACHINE-SCOPED SINGLETONS — the background daemon and
+    the archive worker supervisor. They are guarded by named session mutexes
+    (``mutex_exists``), and the queue only advances while one of them is alive.
+    Adopting them into this process's job made them children in practice:
+    measured 2026-11-09 in backend/logs, the app reloads and the daemon
+    restarts every 6-60 s, and each teardown closed the job and killed the
+    supervisor + its ``archive_transcribe`` child + ffmpeg mid-fetch (job
+    transcribe-twitch-2913431098: claimed 12:32:42Z, owner gone by 12:33:20Z,
+    parked 3/3). Every ordinary child keeps the adopt guarantee.
+    """
     proc = subprocess.Popen(args, **kwargs(**kw))
-    if kw.get("close_fds", True) is not False:
+    if not detach and kw.get("close_fds", True) is not False:
         adopt(proc)
     return proc
 

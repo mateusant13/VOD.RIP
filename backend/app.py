@@ -267,6 +267,7 @@ def _spawn_detached_background() -> Optional[int]:
         try:
             proc = hidden_spawn.Popen(
                 [sys.executable, "--background-server-launch"],
+                detach=True,
                 cwd=str(backend_dir),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -283,6 +284,7 @@ def _spawn_detached_background() -> Optional[int]:
         try:
             proc = hidden_spawn.Popen(
                 _detached_launcher_cmd(backend_dir / "background_server.py"),
+                detach=True,
                 cwd=str(backend_dir),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -298,6 +300,7 @@ def _spawn_detached_background() -> Optional[int]:
     try:
         proc = hidden_spawn.Popen(
             [sys.executable, str(backend_dir / "background_server.py")],
+            detach=True,
             cwd=str(backend_dir),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

@@ -300,33 +300,41 @@ def test_exact_skips_fuzzy_bigram_work(_seeded, monkeypatch):
 
 # ---------------------------------------------------------------- F5.3
 def test_rowcount_cache_reflects_writes(_seeded):
-    """F5.3: the row-count cache is flushed by content writes, so a search
+    """F5.3: the corpus-growth cache is flushed by content writes, so a search
     immediately after insert_transcript / insert_messages sees the new rows
-    (no 2s stale cache serving a pre-insert vocab)."""
-    # Clear the cache so the baseline probes below are REAL counts, not
-    # whatever a prior test left cached (module-scoped DB: counts grow).
-    archive_db._rowcount_cache.clear()
+    (no 60s stale cache serving a pre-vocab corpus).
 
-    n0 = archive_db._table_row_count("transcripts")
-    assert "transcripts" in archive_db._rowcount_cache
+    The probe is the rowid high-water mark, not COUNT(*): COUNT on the
+    25.5M-row live messages table measured 3 595 ms and ran on the search
+    path, while `SELECT MAX(id)` is 0.0 ms — see _table_watermark."""
+    # Clear the cache so the baseline probes below are REAL, not whatever a
+    # prior test left cached (module-scoped DB: the corpus grows).
+    archive_db._watermark_cache.clear()
+
+    n0 = archive_db._table_watermark("transcripts")
+    assert "transcripts" in archive_db._watermark_cache
     archive_db.insert_transcript(
         "youtube", "rc-vid",
         [{"seg_idx": 0, "start_sec": 0.0, "end_sec": 1.0,
           "text": "frase unica e deterministica para contagem de transcricao rc38"}],
         lang="pt",
     )
-    # The write hook popped the cache entry -> next probe re-counts.
-    assert "transcripts" not in archive_db._rowcount_cache
-    assert archive_db._table_row_count("transcripts") == n0 + 1
+    # The write hook popped the cache entry -> next probe re-reads the mark.
+    # The assertion is `>` and not `== n0 + 1`: the mark is a rowid high-water
+    # mark, and AUTOINCREMENT keeps climbing across deletes, so the first row
+    # of an emptied table can land well above 1 (measured: 4). What matters
+    # for the vocab gate is that a write is SEEN.
+    assert "transcripts" not in archive_db._watermark_cache
+    assert archive_db._table_watermark("transcripts") > n0
 
-    n1 = archive_db._table_row_count("messages")
-    assert "messages" in archive_db._rowcount_cache
+    n1 = archive_db._table_watermark("messages")
+    assert "messages" in archive_db._watermark_cache
     archive_db.insert_messages(
         "youtube", "rc-vid",
         [{"offset_sec": 1.0, "username": "u", "text": "mensagem unica e deterministica rc38"}],
     )
-    assert "messages" not in archive_db._rowcount_cache
-    assert archive_db._table_row_count("messages") == n1 + 1
+    assert "messages" not in archive_db._watermark_cache
+    assert archive_db._table_watermark("messages") > n1
 
 
 # ---------------------------------------------------------------- F5.1
