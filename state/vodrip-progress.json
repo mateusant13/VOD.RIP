@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 84,
-  "commit": "1c96f016",
+  "section": 85,
+  "commit": "4180f42c",
   "verdict": "§79 the matrix and the warm gate, measured: every API arm is known and the 3 s budget holds on the steady-state paths (Kick live 515 ms, YouTube live 943 ms, Kick VOD 1277 ms, Twitch/YouTube warm VOD 7-131 ms), the clip arm went 4467->1212 ms; the warm top-8 gate is RED against the 400 ms bar with the phase named (session-create 115-236 ms for Kick/Twitch, which have no snapshot shell like YouTube's 7-8 ms one) and the 9 s latch holds with 0 stalls. YouTube VOD cold is 24 318 ms (synchronous DASH window mux with vod_duration=0.0, so no byte range) - recorded, not fixed. | §9-§12: a warm Twitch/Kick create no longer fetches the VOD page (181-236 ms -> 21 ms, and duration_sec became real: 18 343.266 s); search closed 4 defects incl. a full 5.8M-row scan (3 576 ms -> 1 ms) and a span pass that fabricated cross-platform hits; 72 spent transcribe rows are revivable; the warm plan is fed by a refreshed platform list (planned 273 -> 306).",
   "claimed_at": "2026-11-09T01:45Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -372,5 +372,14 @@
       512
     ],
     "ambient_cpu": "59.7%"
+  },
+  "goal_commands_green": {
+    "bend_verify.sh": 0,
+    "bend_proof_ledger.py": 0,
+    "pytest test_preview_selection_law.py": 0,
+    "vitest previewRetryLaw.test.ts": 0
+  },
+  "goal_commands_pending": {
+    "verify-live-preview-3s.mjs": "not run: ambient cpu 81.7% > the 50% rule landed this hour"
   }
 }
