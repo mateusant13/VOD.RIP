@@ -624,3 +624,83 @@ law gate_refuses_exactly_the_armed_empty_hand:
   for armed: Bool
   for playable: Bool
   {GatePolicy.refuses(gate_armed_policy(armed, playable)) == Bool.and(armed, Bool.not(playable)) : Bool}
+
+
+# ===========================================================================
+# LAW FAMILY 9 -- THE WARM-BATCH PLAN (A FROZEN PLATFORM IS NEVER "WARMED")
+# ===========================================================================
+# WHY THIS ONE EXISTS: the batch warm answered `{"warmed": 3}` for three
+# YouTube URLs while the bot-gate was armed, and 24 s later all three still read
+# `ready: false` — the jobs had been skipped inside the executor by the gate the
+# answer never consulted (measured 2026-11-09, `/api/preview/warm/batch`). The
+# answer is the ONLY place a caller can learn that a warm did not happen, so
+# the decision "claim or name it in `skipped`" is a pure function of one fact
+# the route already knows, and therefore a law rather than a comment.
+
+type WarmPlan is Data:
+  WarmPlan{claims: Bool, skips: Bool}
+
+def WarmPlan.is_claimed(p: WarmPlan) -> Bool:
+  match p:
+    case WarmPlan{claims, skips}:
+      claims
+
+def WarmPlan.is_skipped(p: WarmPlan) -> Bool:
+  match p:
+    case WarmPlan{claims, skips}:
+      skips
+
+# The decision production performs (`preview_warm_batch`, routers/preview.py):
+# an armed gate claims nothing and NAMES every row it refused; an open gate
+# claims every row and skips none.
+def warm_batch_plan(gated: Bool) -> WarmPlan:
+  match gated:
+    case True{}:
+      WarmPlan{False{}, True{}}
+    case False{}:
+      WarmPlan{True{}, False{}}
+
+# A FROZEN PLATFORM IS NEVER CLAIMED AS WARMED.
+#
+# REJECTS: the answer that counted a job the gate would refuse (`warmed: 3`
+# against three rows that never warmed), which leaves the caller no way to tell
+# "queued" from "happened" and no reason to retry later.
+law a_frozen_platform_is_never_claimed_as_warmed:
+  for gated: Bool
+  {Bool.and(gated, WarmPlan.is_claimed(warm_batch_plan(gated))) == False{} : Bool}
+
+# AN OPEN PLATFORM IS ALWAYS CLAIMED.
+#
+# REJECTS: the mirror defect — a route that refuses every batch (e.g. an
+# always-armed gate) satisfies the law above while warming nothing at all.
+law an_open_platform_is_always_claimed:
+  for gated: Bool
+  {Bool.and(Bool.not(gated), Bool.not(WarmPlan.is_claimed(warm_batch_plan(gated)))) == False{} : Bool}
+
+# The plan CLAIMS exactly the rows it did not SKIP (the extensional pin, F-6b:
+# it forbids a plan that both claims and skips one row, or neither).
+#
+# REJECTS: an answer that names a URL in `skipped` and counts it in `warmed` at
+# the same time — the client reads both, and one of the two is then a lie.
+law a_warm_plan_claims_exactly_the_rows_it_did_not_skip:
+  for gated: Bool
+  {WarmPlan.is_claimed(warm_batch_plan(gated)) == Bool.not(WarmPlan.is_skipped(warm_batch_plan(gated))) : Bool}
+
+# The FLEET YOUTUBE LEG performs the same decision one layer down: an armed gate
+# queues no row of the newest-8 plan (measured 2026-11-09: Twitch 12/15, Kick
+# 9/20, YouTube 8/27 warm across five channels — the leg did not exist, and the
+# only YouTube warm was the client's own claim).
+def youtube_leg_plan(gated: Bool) -> WarmPlan:
+  match gated:
+    case True{}:
+      WarmPlan{False{}, True{}}
+    case False{}:
+      WarmPlan{True{}, False{}}
+
+# A FROZEN PLATFORM NEVER STARTS A YOUTUBE WARM.
+#
+# REJECTS: queueing extracts that the freeze will refuse anyway, which spends the
+# platform's patience and reports coverage that does not exist.
+law a_frozen_platform_never_starts_a_youtube_warm:
+  for gated: Bool
+  {Bool.and(gated, WarmPlan.is_claimed(youtube_leg_plan(gated))) == False{} : Bool}

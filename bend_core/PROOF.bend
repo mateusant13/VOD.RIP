@@ -272,3 +272,45 @@ def Laws.gate_refuses_exactly_the_armed_empty_hand(armed, playable):
       {==}
     case False{} False{}:
       {==}
+
+
+# ===========================================================================
+# LAW FAMILY 9 -- THE WARM-BATCH PLAN (see LAWS.bend family 9)
+#
+# `warm_batch_plan` is total over one Bool binder, so every law below closes
+# on two rows by computation: both sides reduce to the same literal. The split
+# is written because `Bool.and` / `Bool.not` whose argument is still symbolic
+# does not reduce — the kernel needs the binder to be a constructor first.
+# ===========================================================================
+
+# A frozen platform claims nothing.
+def Laws.a_frozen_platform_is_never_claimed_as_warmed(gated):
+  match gated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# An open platform claims everything.
+def Laws.an_open_platform_is_always_claimed(gated):
+  match gated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# The plan claims exactly what it did not skip.
+def Laws.a_warm_plan_claims_exactly_the_rows_it_did_not_skip(gated):
+  match gated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# A frozen platform never starts a YouTube warm.
+def Laws.a_frozen_platform_never_starts_a_youtube_warm(gated):
+  match gated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}

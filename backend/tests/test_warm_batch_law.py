@@ -1,0 +1,158 @@
+"""MIRROR for bend_core/LAWS.bend LAW FAMILY 9 -- the warm-batch plan.
+
+A law proves a statement over the MODEL; only a mirror binds that model to the
+function production actually runs. This file runs the REAL route
+(`routers.preview.preview_warm_batch`) over the same one-Bool grid the law
+quantifies (`gated`), and asserts the same predicate the law states:
+
+  a_frozen_platform_is_never_claimed_as_warmed
+  an_open_platform_is_always_claimed
+  a_warm_plan_claims_exactly_the_rows_it_did_not_skip
+
+WATCHED RED (2026-11-09): with the gate branch removed from the route, the
+frozen arm fails — `{"warmed": 2, "skipped": []}` for two URLs the gate would
+have skipped inside the executor — which is the defect the family was written
+for (`{"warmed": 3}` against three rows that never warmed).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import pathlib
+import sys
+
+BACKEND = pathlib.Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+YOUTUBE = "https://www.youtube.com/watch?v=cGohSg8mOfo"
+YOUTUBE2 = "https://www.youtube.com/watch?v=bXmj5_duK_s"
+
+
+def _fresh_module():
+    import importlib
+
+    sys.modules.pop("routers.preview", None)
+    return importlib.import_module("routers.preview")
+
+
+def _drive(monkeypatch, gated: bool):
+    """Run the real handler once with the gate in the given state."""
+    mod = _fresh_module()
+    scheduled: list[str] = []
+
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm",
+        lambda url, prefer_height=360: scheduled.append(url),
+    )
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: gated)
+    monkeypatch.setattr("services.yt_gate.gate_remaining_sec", lambda: 1800.0)
+
+    req = mod.PreviewBatchWarmRequest(urls=[YOUTUBE, YOUTUBE2], prefer_height=360)
+    body = asyncio.run(mod.preview_warm_batch(req))
+    # The mirror's reading of the model: `claims` is "the answer says warmed",
+    # `skips` is "the answer names the rows it did not warm".
+    return {
+        "claims": int(body.get("warmed") or 0) > 0,
+        "skips": bool(body.get("skipped")),
+        "skipped": list(body.get("skipped") or []),
+        "scheduled": scheduled,
+        "body": body,
+    }
+
+
+def test_a_frozen_platform_is_never_claimed_as_warmed(monkeypatch):
+    got = _drive(monkeypatch, gated=True)
+    assert got["claims"] is False, got["body"]
+    assert got["skipped"] == [YOUTUBE, YOUTUBE2], got["body"]
+    assert got["scheduled"] == [], "a frozen platform must not reach the executor"
+
+
+def test_an_open_platform_is_always_claimed(monkeypatch):
+    got = _drive(monkeypatch, gated=False)
+    assert got["claims"] is True, got["body"]
+    assert got["skipped"] == [], got["body"]
+    assert got["scheduled"] == [YOUTUBE, YOUTUBE2], "an open gate warms every row"
+
+
+def test_a_warm_plan_claims_exactly_the_rows_it_did_not_skip(monkeypatch):
+    for gated in (True, False):
+        got = _drive(monkeypatch, gated=gated)
+        assert got["claims"] is (not got["skips"]), got["body"]
+
+
+# ---------------------------------------------------------------------------
+# The FLEET YouTube leg (services.preview.warm_refresher): the same decision one
+# layer down — a frozen platform queues nothing, an open one queues the newest 8
+# per channel. Law: a_frozen_platform_never_starts_a_youtube_warm.
+# ---------------------------------------------------------------------------
+
+def _channels(n_rows: int = 10):
+    return [
+        {
+            "displayName": "chanA",
+            "vodVideos": [
+                {
+                    "platform": "YouTube",
+                    "url": f"https://www.youtube.com/watch?v=vid{n:02d}aaaaaaa",
+                    "title": f"row {n}",
+                    "created_at": f"2026-11-{1 + (n % 7):02d}T00:00:00Z",
+                }
+                for n in range(n_rows)
+            ],
+        }
+    ]
+
+
+def test_a_frozen_platform_never_starts_a_youtube_warm(monkeypatch):
+    from services.preview import warm_refresher
+
+    queued: list[str] = []
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: True)
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm",
+        lambda url, prefer_height=360: queued.append(url),
+    )
+
+    rows = warm_refresher.plan_youtube_rows(_channels())
+    counts = warm_refresher.warm_youtube_rows(rows)
+
+    assert counts["gate_frozen"] == len(rows) > 0, counts
+    assert counts["queued"] == 0 and queued == [], "a frozen platform must queue no extract"
+
+
+def test_an_open_platform_queues_the_newest_eight_per_channel(monkeypatch):
+    from services.preview import warm_refresher
+
+    queued: list[str] = []
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm",
+        lambda url, prefer_height=360: queued.append(url),
+    )
+    monkeypatch.setattr(
+        "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
+    )
+
+    rows = warm_refresher.plan_youtube_rows(_channels(10))
+    assert len(rows) == warm_refresher.PLAN_PER_PLATFORM == 8, len(rows)
+    counts = warm_refresher.warm_youtube_rows(rows)
+
+    assert counts["queued"] == 8 and len(queued) == 8, counts
+
+
+def test_a_head_already_on_disk_is_not_re_queued(monkeypatch):
+    from services.preview import warm_refresher
+
+    queued: list[str] = []
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm",
+        lambda url, prefer_height=360: queued.append(url),
+    )
+    monkeypatch.setattr(
+        "services.preview.prog_head.prog_head_status", lambda url: {"ready": True}
+    )
+
+    counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
+    assert counts["already"] == 3 and counts["queued"] == 0, counts

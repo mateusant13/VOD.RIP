@@ -805,6 +805,115 @@ def _refresh_resolve(row: Dict[str, Any]) -> bool:
 
 # --- one pass ----------------------------------------------------------------
 
+# THE YOUTUBE LEG — the owner's "each platform" includes YouTube.
+#
+# Measured 2026-11-09 across five saved channels, newest 8 rows per platform,
+# `/api/preview/warm/status` read row by row: Twitch 12/15, Kick 9/20,
+# **YouTube 8/27**. The reason is structural, not a bug: `build_plan` deliberately
+# skips YouTube (`continue  # YouTube: prog_head's pass owns that cache`) and no
+# such pass existed — the only YouTube warm was the client's own batch claim and
+# the on-demand kick when a preview opens.
+#
+# The leg below is bounded twice: PLAN_PER_PLATFORM rows per channel (the owner's
+# number, the same one the client planner uses) and YOUTUBE_LEG_MAX_PER_PASS
+# rows per pass. It is also GATE-AWARE: with `services.yt_gate` armed every extract
+# is answered LOGIN_REQUIRED, so queueing them burns the platform's patience for
+# nothing (measured today: three queued warms, three `ready=false` 24 s later).
+YOUTUBE_LEG_MAX_PER_PASS = 96
+
+
+def _yt_id(url: Any) -> str:
+    """The 11-char YouTube id, or "" — used only for the ledger row."""
+    try:
+        from services.youtube_innertube import extract_video_id
+
+        return extract_video_id(str(url or "")) or ""
+    except Exception:  # noqa: BLE001 - a planner must never break a pass
+        return ""
+
+
+def plan_youtube_rows(
+    saved_channels: Optional[Sequence[dict]],
+    *,
+    limit_per_channel: int = PLAN_PER_PLATFORM,
+    max_rows: int = YOUTUBE_LEG_MAX_PER_PASS,
+) -> List[Dict[str, Any]]:
+    """Newest `limit_per_channel` YouTube rows per channel, capped at `max_rows`.
+
+    Pure: reads the list it is given (or settings) and sorts. It never decides
+    whether a row CAN be warmed — that is the gate's answer and the caller's.
+    """
+    out: List[Dict[str, Any]] = []
+    for channel in saved_channels or []:
+        chan = channel or {}
+        name = str(chan.get("displayName") or chan.get("id") or "").strip()
+        yt = [
+            row for row in (chan.get("vodVideos") or [])
+            if str((row or {}).get("platform") or "").strip().lower() == "youtube"
+            and str((row or {}).get("url") or "").startswith("http")
+        ]
+        yt.sort(key=_started_ts, reverse=True)
+        for row in yt[: max(0, int(limit_per_channel))]:
+            out.append({
+                "platform": "YouTube",
+                "vid": _yt_id(row.get("url")),
+                "url": row.get("url"),
+                "channel": name,
+                "title": row.get("title"),
+            })
+        if len(out) >= max_rows:
+            break
+    return out[: max(0, int(max_rows))]
+
+
+def warm_youtube_rows(
+    rows: Sequence[Dict[str, Any]],
+    *,
+    stop: Optional[threading.Event] = None,
+    deadline: Optional[float] = None,
+) -> Dict[str, int]:
+    """Queue a warm per row unless the platform is frozen or the head is ready."""
+    counts = {"planned": len(rows), "queued": 0, "already": 0, "gate_frozen": 0}
+    from services.yt_gate import youtube_gate_active
+
+    if youtube_gate_active():
+        # The frozen platform is not warmed: an extract now is refused before it
+        # can answer (see the leg's header). Reported so the ledger shows why.
+        counts["gate_frozen"] = len(rows)
+        logger.info(
+            "youtube warm leg: bot-gate armed — 0 of %d row(s) queued", len(rows)
+        )
+        return counts
+    from services.preview.prog_head import prog_head_status
+
+    for row in rows:
+        if stop is not None and stop.is_set():
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        url = str(row.get("url") or "")
+        if not url:
+            continue
+        try:
+            if prog_head_status(url).get("ready"):
+                counts["already"] += 1
+                continue
+        except Exception:  # noqa: BLE001 - a status read must never break the leg
+            logger.debug("youtube warm leg: status read failed", exc_info=True)
+        try:
+            from services.preview_service import kickoff_youtube_batch_warm
+
+            kickoff_youtube_batch_warm(url, prefer_height=360)
+            counts["queued"] += 1
+        except Exception:  # noqa: BLE001 - best effort
+            logger.debug("youtube warm leg: queue failed %s", url[:60], exc_info=True)
+    logger.info(
+        "youtube warm leg: planned=%d queued=%d already=%d frozen=%d",
+        counts["planned"], counts["queued"], counts["already"], counts["gate_frozen"],
+    )
+    return counts
+
+
 def run_pass(
     *,
     stop: Optional[threading.Event] = None,
@@ -1102,6 +1211,12 @@ def run_pass(
                         "vod warm refresh: resolve refresh failed %s: %s",
                         row["vid"], exc,
                     )
+
+        # --- phase 3: the YouTube head (see YOUTUBE_LEG header) ---
+        leg_channels = saved_channels if saved_channels is not None else _settings_saved_channels()
+        stats["youtube"] = warm_youtube_rows(
+            plan_youtube_rows(leg_channels), stop=stop, deadline=deadline,
+        )
 
         stats["pass_complete"] = cursor >= len(rows)
         if stats["pass_complete"]:

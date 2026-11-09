@@ -360,6 +360,7 @@ NEGATIVE_SELECT.bend=choose_the_candidate_that_exists
 NEGATIVE_DEADLINE.bend=judge_deadline_never_fires_both
 NEGATIVE_WARM.bend=warm_plan_never_keeps_a_duplicate
 NEGATIVE_GATE.bend=gate_armed_never_refuses_a_playable_rung
+NEGATIVE_BATCH.bend=a_frozen_platform_is_never_claimed_as_warmed
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -442,6 +443,10 @@ gate_armed_never_refuses_a_playable_rung
 gate_serves_exactly_the_armed_rung
 gate_open_always_continues
 gate_refuses_exactly_the_armed_empty_hand
+a_frozen_platform_is_never_claimed_as_warmed
+an_open_platform_is_always_claimed
+a_warm_plan_claims_exactly_the_rows_it_did_not_skip
+a_frozen_platform_never_starts_a_youtube_warm
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \

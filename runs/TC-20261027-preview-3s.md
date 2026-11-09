@@ -13205,3 +13205,69 @@ than argued with:
 **Not claimed:** the second DM's `78.5 MB/s` cannot be attributed to one code path from the DM alone —
 every member of that tree measured `<1 MB/s` minutes later, and the only live ffmpeg runs at
 `-readrate 29.5` (~0.5 MB/s ceiling). Recorded as `[INFERENCE]` in the reply.
+
+## §77 2026-11-09 — the YouTube half of "each platform", and the wall under it
+
+### 77.1 The wall is PER CLIENT, not per IP (lane `YouTubeLiveExtract2`, re-measured by me)
+
+`tmp/yt_client_probe.py bXmj5_duK_s` (exit 0), one playability verdict per client with the
+same cookies/visitor_data the app uses:
+
+| client | with the app's cookies | anonymous |
+|---|---|---|
+| IOS / ANDROID / ANDROID_VR | **ok** (32 / 35 / 26 adaptive formats) | ok for IOS+ANDROID; LOGIN_REQUIRED for VR |
+| VISIONOS | **ok** + hlsManifestUrl | LOGIN_REQUIRED |
+| WEB / WEB_SAFARI / WEB_EMBEDDED / TVHTML5 / MWEB | UNPLAYABLE / "page needs to be reloaded" | same |
+
+So the cookies, the PO token and `visitor_data` were never the problem — the **web family**
+refuses them and the app's `_CLIENT_ORDER` already leads with the three that accept them. What
+refused a person's click was the **cooldown**: armed at 10:03Z for 1800 s by a background pass,
+after which every YouTube URL answered `all_fallbacks_exhausted` in 344 ms **without one request**.
+
+### 77.2 Two fixes, both mine to verify
+
+1. **A background freeze may not refuse a click** — `services/yt_gate.py:68,133,138,149-195`
+   (`_armed_origin`, `gate_armed_by`, `user_attempt_allowed`, `origin=` sticky in the strong
+   direction) + `services/preview/session.py:3582-3585,3662,3876-3884,4028-4061,4114,4118`,
+   `_USER_GATE_BYPASS_BUDGET_SEC = 8.0`: an interactive, non-warm attempt gets ONE bounded resolve
+   (≤ 8 s) even while frozen, and an answer that plays clears the freeze.
+2. **A broadcast reloaded from the disk snapshot is a live session again** —
+   `services/preview/snapshot_store.py:64-86` persists `live_status`; `session.py:964-976` reads
+   `explore_yt_info.live_status` **or** the persisted value. The re-save that promotes the RAM
+   shell clobbered `live_status` back to `''`; `_encode` now falls back to the persisted value.
+
+### 77.3 Measured by me, through the running API (`/api/preview/session` + body)
+
+```
+bXmj5_duK_s create=21ms kind=progressive body=200 bytes4-12=b'ftypmp42'
+vabEP21RLdU create=32ms kind=progressive body=200 bytes4-12=b'ftypmp42'
+XCRwkYCcqjA create=28ms kind=progressive body=200 bytes4-12=b'ftypmp42'
+```
+
+All three were `all_fallbacks_exhausted` in §76.2. The bodies are genuine MP4 (`ftypmp42` at
+bytes 4-12), not a `206` with garbage. Lane's own live arm: `Pu7xsoh-K6k` create 125 ms, ready
+1375 ms, `is_live=true`, segment 1 970 616 B of `video/mp2t`.
+
+### 77.4 The fleet YouTube warm leg (the owner's "each platform" — structural gap closed)
+
+Coverage measured row by row through `/api/preview/warm/status` across 5 saved channels,
+newest 8 rows per platform: **Twitch 12/15, Kick 9/20, YouTube 8/27** — 47 % of the owner's
+contract, and the reason was structural: `build_plan` deliberately skipped YouTube
+(`continue # YouTube: prog_head's pass owns that cache`) and **no such pass existed**.
+
+`services/preview/warm_refresher.py` gains `YOUTUBE_LEG_MAX_PER_PASS = 96`,
+`plan_youtube_rows` (newest `PLAN_PER_PLATFORM` = 8 per channel, capped), `warm_youtube_rows`
+(ready-on-disk rows are counted `already`, never re-queued; an armed gate queues **nothing**) and
+phase 3 in `run_pass`, inside the same deadline/stop budget as phases 1-2.
+
+Bend: family 10 — `youtube_leg_plan(gated)` + law
+`a_frozen_platform_never_starts_a_youtube_warm` (25 laws total; `tools/bend_verify.sh` pins
+updated). Tests: `backend/tests/test_warm_batch_law.py` +3 (frozen queues 0, open queues exactly
+8, a ready head is not re-queued) → `6 passed`.
+
+```
+PYTHONPATH=I:/!watcher py -3 -m watcher run --cpu 25 -- py -3 -m pytest backend/tests/test_warm_batch_law.py -q
+  -> 6 passed, child exit code 0
+PYTHONPATH=I:/!watcher py -3 -m watcher run --cpu 25 -- bash tools/bend_verify.sh
+  -> PASS law inventory matches the pinned 25 laws ... == gate green ==, child exit 0
+```
