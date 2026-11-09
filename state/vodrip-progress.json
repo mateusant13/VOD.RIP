@@ -3,7 +3,7 @@
  "harness": "pi",
  "authoritative_record": "runs/TC-20261108-warm-instant.md",
  "section": 214,
- "commit": "4cca1f08",
+ "commit": "9a887e0d",
  "verdict": "§214. STUTTER nº8 atribuido a esta lane (grep recursivo sem tecto) e o que ele expos: herdr-dm --body-file (I:/!watcher 9a4014a, 40 testes) e o refresher deixando de enterrar linhas quando o gate do Kick recusa. Causa medida no ledger real: 63 falhas Kick vs 12 sucessos, 8 KickGateError no MESMO segundo, todas em dead com 1 h de cooldown -> cobertura Kick 2/33 (6%). Conserto com prova deterministica RED->GREEN e medicao ao vivo: 8 capturas, 0 falhas, 2/33 -> 10/33 numa passagem a 30% de tecto. Cobertura Twitch 229/267 (86%).",
  "claimed_at": "2026-11-07T21:30Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -228,7 +228,7 @@
    }
   }
  },
- "updated": "2026-11-09T01:33:34.445843Z",
+ "updated": "2026-11-09T01:40:47.920063Z",
  "bend": {
   "laws": 17,
   "controls": 2,
@@ -276,5 +276,18 @@
   "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)"
  },
  "updated_at": "2026-11-09T01:33:34.445843Z",
- "test_suite": "3218 testes. Runs: 3214/4 (§197-199) -> 3215/3 (§200: 2 liam o appdata real, 1 spy process-wide) -> confirmacao final a correr. Suite serializada por cadeado; scratch com dono por pid."
+ "test_suite": "3218 testes. Runs: 3214/4 (§197-199) -> 3215/3 (§200: 2 liam o appdata real, 1 spy process-wide) -> confirmacao final a correr. Suite serializada por cadeado; scratch com dono por pid.",
+ "transcribe_audit": {
+  "coverage": {
+   "youtube": "6474/13023 (49.7%)",
+   "twitch": "178/5737 (3.1%)",
+   "kick": "14/1430 (1.0%)",
+   "total": "6666/20190 (33.0%)"
+  },
+  "silent_no_reason": 12022,
+  "queue_before": 896,
+  "queue_after": 612,
+  "parked_legacy_live_placeholders": 284,
+  "root_cause": "rows already queued before the enqueue door check were never swept; each claim downloaded up to 44 h of livestream HLS before ASR"
+ }
 }

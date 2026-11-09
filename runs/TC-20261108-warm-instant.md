@@ -2352,3 +2352,33 @@ O braço de prova (`prove_warm_refresher gate`) ficou determinístico: linhas si
 duração e data distintos (quatro falsas iguais dedupavam para UMA via `same_warm_stream`, medido
 `gate_closed_skipped=1` em vez de 4) e estado de rascunho apagado por braço (o `dead` de 1 h do braço RED
 era lido como resultado do GREEN). Vermelho: `{0, failed:4, dead:4} FAIL` → verde: `{4, 0, 0} PASS`.
+
+## §215 — a fila de transcrição estava morta, e a causa tinha 284 linhas de lixo à frente
+
+Pedido: "AUDITORIA transcrições: pipeline, custo, cobertura, falhas silenciosas — system-shape + números".
+
+### Cobertura real (arquivo de 12 GB, leitura read-only)
+
+| plataforma | vídeos | com transcrição | % | parqueado `captions_unavailable_at` | `blocked` | sem transcrição e SEM razão registada |
+|---|---|---|---|---|---|---|
+| youtube | 13 023 | 6 474 | 49,7 % | 1 487 | 0 | 5 062 |
+| twitch | 5 737 | 178 | 3,1 % | 0 | 15 | 5 544 |
+| kick | 1 430 | 14 | 1,0 % | 0 | 0 | 1 416 |
+| total | 20 190 | 6 666 | 33,0 % | 1 487 | 15 | **12 022 (59,5 %)** |
+
+`transcripts`: 5 829 516 segmentos em 6 667 vídeos. `transcript_kind` só tem 15 linhas (`blocked`) — o sucesso
+não escreve veredicto, e o silêncio de 12 022 vídeos não distingue "nunca tentado" de "falhou sem registo".
+
+### A falha silenciosa, com o culpado
+
+`archive_jobs`: 896 `transcribe` em `queued` (1 `running`, 335 `done`, 175 `failed`). Amostra de 400 linhas
+em fila: **400/400 com `archive_path IS NULL`**, durações até 160 340 s (44 h) — são sessões de livestream
+(`twitch-live-<canal>-<epoch>`), não VODs. A porta (`enqueue_job`) recusa-as desde 2026-10-28, mas **as 284 que
+já estavam na tabela nunca foram varridas**: cada claim gastava uma tentativa a baixar dezenas de horas de HLS
+antes do ASR, e é por isso que o ledger de 24 h lê 1 `done` / 3 `failed`, com `reclaimed 3/3 times` e
+`ASR worker wedged: no progress for 150 s`.
+
+Conserto: `archive_db.park_live_placeholder_transcribe_jobs()` — parque TERMINAL (`attempts = max_attempts`,
+razão escrita) e uma varredura por processo dentro de `_claim_next_job`. **Aplicado ao vivo: 896 → 612 em fila**
+(495 Twitch numéricos + 85 Kick uuid + 32 YouTube continuam legítimos). Vermelho primeiro: com a varredura
+desligada o teste de claim escolhe `live-9` em vez de `real-9`; verde depois: 2 testes.
