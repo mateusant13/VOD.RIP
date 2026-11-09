@@ -13449,3 +13449,22 @@ first-reps after the row's player is created from scratch, not warm-path cost.
 The cold control (`youtube #12`) answered `ready=false seconds=0` and never painted inside 2 reps: that is the
 contract's own evidence that an unwarmed row is genuinely different, and the gate labels it NOT-MEASURED rather
 than failing the product for it.
+
+### 90.2 The live arm is UN-ATTRIBUTABLE while another lane edits the backend (evidence, not a verdict)
+
+Three falsifier runs in a row reported `live#1/live#2/live:hover NO MEDIA` on two different live channels
+(`jb_sniper` on Kick, `evyh_gepiak` on Twitch) against the 13:22 build. The four readings that separate
+"the live path broke" from "the instrument ran on a moving tree":
+
+| observation | reading |
+|---|---|
+| `POST /api/preview/live` on `evyh_gepiak`'s own usher URL | **200 in 6 ms**, `kind=hls is_live=true`, `master_url` present |
+| `GET /api/preview/hls/<sid>/master.m3u8` right after | **200 in 16 ms, 4 328 B**, body `#EXTM3U … #EXT-X-TWITCH-INFO` — a real Twitch master |
+| my own strip-click probe (`tmp/probe_live_blocked.mjs`) | the strip tile is found, but the click lands while the strip re-renders: **no popup mounts at all**, so no video element to measure; console shows `ERR_CONNECTION_RESET` / `ERR_CONNECTION_REFUSED` |
+| the falsifier's own gate check on the next run | `NO-VERDICT - API down before arm 'live#1' (http://localhost:5173/api/health: 1:HTTP 500)` — the dev API was mid-reload because lane `TranscribeStall` is editing `backend/app.py` |
+
+So the backend live path is **proven good by a real request pair** (create 6 ms → master 200 with a Twitch
+playlist), and the live ARM could not measure because (a) a backend reload answered 500 during the run and
+(b) the strip re-render detaches the tile between read and click. Neither is a product failure and neither is a
+pass: the honest label is **NO-VERDICT**, and the run that must be taken is the one on a quiet tree after the
+transcribe lane lands.
