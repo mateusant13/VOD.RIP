@@ -1,0 +1,248 @@
+"""The audio pull must RESUME, and must die only when it stops arriving.
+
+MEASURED DEFECT (2026-11-09): job ``transcribe-kick-b188ee68-8`` spent
+1 097 s on attempt 1 and 1 799 s on attempt 2 of one 6 686 s window, killed
+each time at ``_fetch_timeout_s`` = ``duration / 12 + 300`` while ffmpeg was
+still delivering — ``-readrate 12`` delivers 5.53x on this box, not 12x, so
+the budget was ~1.9x too small BY CONSTRUCTION. Every attempt also started
+from media second 0, so 580 queued transcribe rows (duration above 3 080 s,
+the length at which the predicted budget is smaller than the pull's real wall
+time) could never finish at ANY attempt count.
+
+Four properties, one test each:
+
+(a) a second attempt starts from the DECODED length already on disk — not from
+    a counter, and not from the container header (which a killed ffmpeg leaves
+    at 0);
+(b) a pull that keeps arriving is not killed, however long it runs;
+(c) a pull that stops arriving IS killed inside the stall window;
+(d) the resume writes into the SAME per-video directory, not a new one.
+"""
+
+from __future__ import annotations
+
+import ast
+import subprocess as sp
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))
+
+from services import archive_transcribe as at  # noqa: E402
+
+FLAC_ARGS = ["-ac", "1", "-ar", "16000", "-sample_fmt", "s16", "-c:a", "flac", "-f", "flac"]
+
+
+def _make_flac(path: Path, seconds: float) -> Path:
+    ffmpeg = at._resolve_ffmpeg_exe()
+    sp.run(
+        [ffmpeg, "-y", "-v", "error", "-f", "lavfi",
+         "-i", f"sine=frequency=440:sample_rate=16000", "-t", str(seconds),
+         *FLAC_ARGS, str(path)],
+        check=True, capture_output=True,
+    )
+    return path
+
+
+def _cut_tail(src: Path, dst: Path, keep: float) -> Path:
+    """A file in the exact shape a killed ffmpeg leaves: frames, no clean close."""
+    data = src.read_bytes()
+    dst.write_bytes(data[: int(len(data) * keep)])
+    return dst
+
+
+def test_resume_offset_measures_the_decoded_part_not_its_header(tmp_path):
+    """(a) The offset comes from the audio on disk, measured by decoding it.
+
+    RED before the fix: nothing measured the parts — every attempt started at
+    0 — and the two cheap answers are both wrong here. `_probe_duration_sec`
+    reads FLAC's STREAMINFO, which a killed muxer left at 0 (None), and a
+    packet scan stops at the corrupt tail and under-reports.
+    """
+    full = _make_flac(tmp_path / "full.flac", 20.0)
+    killed = _cut_tail(full, tmp_path / "part-0001.flac", 0.6)
+
+    seconds = at._flac_seconds(killed)
+    assert seconds > 5.0, (
+        f"a part holding real frames measured {seconds}s: the resume would "
+        "restart from zero"
+    )
+    assert seconds < 20.0, f"a truncated part cannot measure its full length ({seconds}s)"
+    header = at._probe_duration_sec(str(killed))
+    assert header is not None and header > seconds + 1.0, (
+        "the container header must not be usable as a resume offset: on this "
+        f"killed part it reports {header}s while only {seconds:.1f}s of audio "
+        "is on disk — resuming from it would skip audio that was never pulled"
+    )
+
+    offset, next_index = at._fetch_resume_offset(tmp_path)
+    assert offset == pytest.approx(seconds, abs=0.1)
+    assert next_index == 2, "the next attempt must write a NEW part, not overwrite"
+
+
+def test_resume_seeks_past_the_bytes_already_on_disk(tmp_path):
+    """(a)+(d) Second attempt: same directory, same prefix, `-ss` past it."""
+    outdir = at._fetch_scratch_dir("twitch", "123456")
+    assert outdir == at._fetch_scratch_dir("twitch", "123456"), (
+        "the scratch dir must be STABLE per video — a new dir per attempt is "
+        "what made the pull unresumable"
+    )
+    _make_flac(outdir / "part-0001.flac", 8.0)
+    offset, _index = at._fetch_resume_offset(outdir)
+    assert offset > 7.0
+
+    cmd = at._fetch_audio_cmd(
+        "ffmpeg", "https://example/master.m3u8", {}, outdir / "part-0002.flac",
+        start_s=offset,
+    )
+    assert "-ss" in cmd, "a resumed attempt must seek, not re-pull from zero"
+    seek = cmd[cmd.index("-ss") + 1]
+    assert float(seek) == pytest.approx(offset, abs=0.01)
+    assert cmd.index("-ss") < cmd.index("-i"), (
+        "-ss must be an INPUT option: after -i it decodes and discards the "
+        "whole prefix instead of seeking the playlist"
+    )
+    at._release_fetch_lock(outdir)
+
+    tree = ast.parse(Path(at.__file__).read_text(encoding="utf-8", errors="replace"))
+    offenders = [
+        n.lineno for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "mkdtemp"
+        # The Twitch/Kick pull's own prefix. YouTube's `vodrip-transcribe-
+        # youtube-*` dir is a different cache (yt-dlp resumes its `.part` by
+        # itself) and is out of this property's scope.
+        and "vodrip-transcribe-{platform}" in ast.unparse(n)
+    ]
+    assert not offenders, (
+        f"a per-attempt scratch dir is created at line(s) {offenders}: every "
+        "attempt would start from zero again"
+    )
+
+
+def test_progressing_pull_is_not_killed_at_the_old_predicted_budget():
+    """(b) A pull that keeps arriving survives past any predicted budget.
+
+    The writer's interval is 0.25 s and the stall window 2.5 s — 10x apart, so
+    the interpreter's own start (0.3-1 s on a 40 %-capped box) cannot be
+    mistaken for a stall. Measured flake: with a 0.6 s window the same test
+    failed inside `suite-gate --cpu 40` while passing on an idle box.
+    """
+    tmp = Path(tempfile.mkdtemp(prefix="vodrip-fetch-progress-"))
+    watched = tmp / "part-0001.flac"
+    watched.write_bytes(b"")
+    writer = [
+        sys.executable, "-c",
+        "import sys,time\n"
+        f"p={str(watched)!r}\n"
+        "f=open(p,'ab')\n"
+        "for _ in range(24):\n"
+        "    f.write(b'x'*1024); f.flush(); time.sleep(0.25)\n",
+    ]
+    # 6 s of steady arrival against a 2.5 s stall window: the pull must live.
+    started = time.monotonic()
+    rc, _err = at._run_fetch_child(writer, 120.0, watch_path=watched, stall_s=2.5)
+    elapsed = time.monotonic() - started
+    assert rc == 0, "a progressing pull was reported as failed"
+    assert elapsed > 5.0, f"the writer finished in {elapsed:.1f}s — nothing was proven"
+
+    # The CONTRAST (the old semantics): one clock, no progress signal, and a
+    # pull that is still arriving dies at that clock.
+    with pytest.raises(sp.TimeoutExpired):
+        at._run_fetch_child(writer, 1.0)
+
+
+def test_stalled_pull_is_killed_within_the_stall_window():
+    """(c) No new byte for the stall window -> killed, well before the ceiling."""
+    tmp = Path(tempfile.mkdtemp(prefix="vodrip-fetch-stall-"))
+    watched = tmp / "part-0001.flac"
+    watched.write_bytes(b"x" * 1024)   # some audio, then the socket goes silent
+    started = time.monotonic()
+    with pytest.raises(at._FetchStalled) as excinfo:
+        at._run_fetch_child(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            600.0, watch_path=watched, stall_s=0.6,
+        )
+    elapsed = time.monotonic() - started
+    assert elapsed < 15.0, f"a stalled pull lived {elapsed:.1f}s"
+    assert isinstance(excinfo.value, sp.TimeoutExpired), (
+        "every `except TimeoutExpired` (the job retry guard) must still catch it"
+    )
+
+
+def test_finalize_joins_parts_into_one_valid_flac(tmp_path):
+    """(d) The joined file is ONE stream with ONE timeline, and the parts go.
+
+    RED before the fix: `-f concat -c copy` produced a 62 431 161 B file that
+    ffmpeg refuses to decode (`invalid residual`, then `non monotonically
+    increasing dts`) and whose `format=duration` is `N/A` — every part after
+    the first had its timestamps restarted at 0.
+    """
+    outdir = tmp_path / "scratch"
+    outdir.mkdir()
+    _make_flac(outdir / "part-0001.flac", 3.0)
+    _make_flac(outdir / "part-0002.flac", 2.0)
+
+    final = outdir / at._FETCH_FINAL_NAME
+    at._finalize_fetch_parts(outdir, final)
+
+    assert final.is_file()
+    assert at._flac_seconds(final) == pytest.approx(5.0, abs=0.5), (
+        "the joined file does not hold both parts' audio"
+    )
+    assert at._probe_duration_sec(str(final)) == pytest.approx(5.0, abs=0.5), (
+        "the joined file's container header is unusable"
+    )
+    assert not list(outdir.glob(at._FETCH_PART_GLOB)), "the parts outlived the join"
+    assert not (outdir / at._FETCH_CONCAT_LIST).exists()
+
+    # A part that vanished underneath the pull must never be handed on as
+    # audio: measured 2026-11-09, an unrelated temp sweeper deleted a 1 667 s
+    # part and the join was happy to produce a 1 559 s file for 3 226 s.
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    _make_flac(gone / "part-0001.flac", 3.0)
+    with pytest.raises(RuntimeError, match="were pulled"):
+        at._finalize_fetch_parts(gone, gone / at._FETCH_FINAL_NAME, expected_s=9.0)
+    assert (gone / "part-0001.flac").is_file(), "the surviving audio was dropped"
+
+
+def test_the_kill_verdict_is_transient_and_names_what_was_kept(monkeypatch, tmp_path):
+    """(a)+(c) The attempt's death is a TRANSIENT verdict that says how much
+    audio survived it.
+
+    MEASURED 2026-11-09 (the first real run of this change): the handler read
+    `exc.seconds`, which `subprocess.TimeoutExpired` does not have — it is
+    `exc.timeout` — so a killed pull raised AttributeError instead of
+    `_YtDownloadTimedOut`, i.e. the job's retry guard classified a FETCH kill as
+    an engine crash. This pins the class AND the number.
+    """
+    outdir = tmp_path / "scratch"
+    outdir.mkdir()
+    _make_flac(outdir / "part-0001.flac", 6.0)
+
+    monkeypatch.setattr(at, "_resolve_remote_playback", lambda *a, **k: ("https://cdn/x.m3u8", {}))
+    monkeypatch.setattr(at, "_video_duration_sec", lambda p, v: 600.0)
+    monkeypatch.setattr(at, "_fetch_audio_cmd", lambda *a, **k: ["ffmpeg"])
+    monkeypatch.setattr(
+        at, "_run_fetch_child",
+        lambda *a, **k: (_ for _ in ()).throw(at._FetchStalled(["ffmpeg"], 120.0)),
+    )
+
+    from services.archive_ytdlp import _YtDownloadTimedOut
+
+    with pytest.raises(_YtDownloadTimedOut) as excinfo:
+        at._fetch_remote_audio("twitch", "42", "chan", outdir / at._FETCH_FINAL_NAME)
+
+    message = str(excinfo.value)
+    assert "stalled" in message and "120s" in message, message
+    assert "audio kept on disk" in message, (
+        f"the verdict must say the audio survived the kill: {message}"
+    )
+    assert (outdir / "part-0001.flac").is_file(), "the kept audio was deleted"

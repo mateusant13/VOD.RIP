@@ -1,11 +1,25 @@
-"""A FAILED Twitch/Kick audio attempt leaves no directory behind.
+"""A Twitch/Kick audio attempt's scratch dir is a RESUME CACHE, not garbage.
 
-Measured 2026-11-09 after a stutter DM named the worker tree: `G:/Temp` held 171
-`vodrip-transcribe-*` directories for 12 distinct video ids (up to 14 attempts per
-VOD), each with its own partial `audio.flac` of up to 40 MB, because the `except`
-in `_prefetch_twitch_kick_audio` re-raised without reclaiming the scratch it had
-just made. ffmpeg cannot resume an HLS fetch, so a failed attempt's scratch has no
-value at all - it is pure growth.
+Measured 2026-11-09: `G:/Temp` held 171 `vodrip-transcribe-*` directories for 12
+distinct video ids (up to 14 attempts per VOD), because every attempt made its
+OWN `mkdtemp` and nothing reclaimed it. The first fix deleted the directory on
+every failure — which is the other half of the same defect: it is exactly the
+audio the next attempt needs, and deleting it is why a pull longer than one
+attempt's budget could never finish (`_fetch_remote_audio` now resumes from the
+parts on disk).
+
+So the contract is per-outcome:
+
+* TRANSIENT failure (network, stall, ceiling) — keep the directory: the parts
+  in it are the prefix the next attempt continues from. One directory per
+  VIDEO (not per attempt), so the growth the 171 measured is bounded by the
+  number of distinct videos, and disk_hygiene still reclaims any dir whose
+  every entry is 24 h old.
+* PERMANENT verdict (deleted / sub-only / geo / no HLS source) — delete it:
+  the row is marked blocked and will never pull again.
+* SUCCESS — keep it until the consumer releases it (the engine retry reuses
+  the file; `_transcribe_remote_twitch_kick` deletes it once the audio has
+  been read into a transcript).
 """
 from __future__ import annotations
 
@@ -15,19 +29,10 @@ from pathlib import Path
 import services.archive_transcribe as transcribe
 
 
-class _Recorder:
-    """Track exactly the directories THIS test made (the harness' own temp root is shared)."""
-
-    def __init__(self, monkeypatch):
-        self.made: list[Path] = []
-        real = tempfile.mkdtemp
-
-        def _mkdtemp(*args, **kwargs):
-            path = real(*args, **kwargs)
-            self.made.append(Path(path))
-            return path
-
-        monkeypatch.setattr(tempfile, "mkdtemp", _mkdtemp, raising=True)
+def _scratch_root(monkeypatch, tmp_path):
+    """Point `_fetch_scratch_dir` at the test's own root."""
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path), raising=True)
+    return tmp_path / "vodrip-transcribe-twitch-2923532804"
 
 
 def _no_db(monkeypatch):
@@ -38,11 +43,15 @@ def _no_db(monkeypatch):
     monkeypatch.setattr(transcribe, "_mark_scratch_owner", lambda p: None, raising=True)
 
 
-def test_a_failed_fetch_leaves_no_scratch_directory(monkeypatch):
+def test_a_transient_fetch_failure_keeps_the_resume_cache(monkeypatch, tmp_path):
     _no_db(monkeypatch)
-    recorder = _Recorder(monkeypatch)
+    outdir = _scratch_root(monkeypatch, tmp_path)
 
     def _boom(*args, **kwargs):
+        # What a killed/slow pull looks like: bytes were written, the attempt
+        # ended. NOT a permanent verdict about the video.
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "part-0001.flac").write_bytes(b"fLaC" + b"\0" * 64)
         raise RuntimeError("ffmpeg HLS audio fetch failed for twitch/123: 403")
 
     monkeypatch.setattr(transcribe, "_fetch_remote_audio", _boom, raising=True)
@@ -55,15 +64,40 @@ def test_a_failed_fetch_leaves_no_scratch_directory(monkeypatch):
     else:  # pragma: no cover - the fetch is supposed to fail here
         raise AssertionError("the failing fetch was swallowed")
 
-    assert recorder.made, "the attempt never created its scratch directory"
-    left = [str(p) for p in recorder.made if p.exists()]
-    assert left == [], f"a failed attempt left scratch behind: {left}"
+    assert outdir.is_dir(), (
+        "a transient failure deleted the parts the next attempt resumes from — "
+        "that is what made a pull longer than one budget unfetchable"
+    )
+    assert (outdir / "part-0001.flac").is_file()
     assert stash == {}, "a failed attempt stashed something"
 
 
-def test_a_successful_fetch_keeps_its_directory(monkeypatch):
+def test_a_permanent_fetch_failure_reclaims_the_directory(monkeypatch, tmp_path):
     _no_db(monkeypatch)
-    recorder = _Recorder(monkeypatch)
+    outdir = _scratch_root(monkeypatch, tmp_path)
+
+    def _gone(*args, **kwargs):
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "part-0001.flac").write_bytes(b"fLaC")
+        raise RuntimeError("kick no HLS source for 2923532804")
+
+    monkeypatch.setattr(transcribe, "_fetch_remote_audio", _gone, raising=True)
+
+    try:
+        transcribe._prefetch_twitch_kick_audio("twitch", "2923532804", {})
+    except RuntimeError:
+        pass
+    else:  # pragma: no cover - the fetch is supposed to fail here
+        raise AssertionError("the failing fetch was swallowed")
+
+    assert not outdir.exists(), (
+        "a blocked row kept its scratch: nothing will ever resume from it"
+    )
+
+
+def test_a_successful_fetch_keeps_its_directory(monkeypatch, tmp_path):
+    _no_db(monkeypatch)
+    outdir = _scratch_root(monkeypatch, tmp_path)
 
     def _ok(platform, video_id, channel, audio, job_id=None):
         audio.parent.mkdir(parents=True, exist_ok=True)
@@ -76,5 +110,4 @@ def test_a_successful_fetch_keeps_its_directory(monkeypatch):
     assert Path(audio).is_file(), "the fetched audio vanished"
     assert stash["wav"] == audio
     assert Path(stash["dir"]).is_dir(), "the successful attempt's directory was reclaimed"
-    assert Path(audio).parent == Path(stash["dir"])
-    assert Path(stash["dir"]) in recorder.made
+    assert Path(audio).parent == Path(stash["dir"]) == outdir

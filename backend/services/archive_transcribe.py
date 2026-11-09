@@ -1381,24 +1381,25 @@ def _prefetch_twitch_kick_audio(
         (platform, video_id),
     )
     channel = rows[0]["channel"] or "" if rows else ""
-    outdir = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-{platform}-{video_id}-"))
-    _mark_scratch_owner(outdir)
-    audio = outdir / "audio.flac"
+    # STABLE per-video dir, not mkdtemp: this directory IS the resume cache
+    # (see _fetch_scratch_dir / _fetch_remote_audio). One directory per video
+    # instead of one per attempt also bounds the leak the old comment measured.
+    outdir = _fetch_scratch_dir(platform, video_id)
+    audio = outdir / _FETCH_FINAL_NAME
     try:
         _fetch_remote_audio(platform, video_id, channel, audio, job_id=job_id)
         audio_stash["wav"] = audio
         audio_stash["dir"] = outdir
         return audio
     except Exception as exc:
-        # A FAILED ATTEMPT OWNS NOTHING. MEASURED 2026-11-09 (stutter DM
-        # dm-243cd451ea29b83305ea named this tree): `G:/Temp` held 171
-        # `vodrip-transcribe-*` directories for 12 distinct video ids - up to 14
-        # attempts per VOD, each with its own partial `audio.flac` (up to 40 MB)
-        # that nothing reclaimed, because this `raise` left the directory behind.
-        # ffmpeg cannot resume an HLS fetch, so the failed attempt's scratch has
-        # no value: deleting it makes a retry cost one attempt, not one directory.
-        shutil.rmtree(outdir, ignore_errors=True)
+        # A TRANSIENT failure keeps the directory: the parts in it are the
+        # audio the next attempt resumes from, and deleting them is what made a
+        # row whose pull outlives its budget unfetchable at any attempt count.
+        # A PERMANENT verdict (deleted / sub-only / geo / no HLS source) keeps
+        # nothing — the row is marked blocked and will never pull again.
+        # disk_hygiene still reclaims any dir whose every entry is 24 h old.
         if _is_remote_permanent_error(exc):
+            shutil.rmtree(outdir, ignore_errors=True)
             archive_db.mark_video_transcript_kind(platform, video_id, "blocked")
         raise
 
@@ -2964,7 +2965,12 @@ def decode_audio(path: str, ffmpeg_bin: Optional[str] = None) -> "Any":
         # reading in bounded chunks against a per-second budget makes ffmpeg
         # block on a full pipe instead of reading the source at disk speed.
         # stderr is drained concurrently so -v error output can never deadlock.
-        proc = hidden_spawn.Popen(cmd, stdout=sp.PIPE, stderr=sp.PIPE)
+        # Archive work yields to the preview click even when this decode runs
+        # IN-PROCESS inside the ABOVE_NORMAL API (see hidden_spawn).
+        proc = hidden_spawn.Popen(
+            cmd, stdout=sp.PIPE, stderr=sp.PIPE,
+            creationflags=hidden_spawn.background_flags(),
+        )
         stderr_parts: list = []
 
         def _drain_stderr() -> None:
@@ -3236,7 +3242,12 @@ def _decode_to_shards(
     _ffmpeg_guard = transcription_cpu_limiter(1)
     _ffmpeg_guard.__enter__()
     try:
-        proc = hidden_spawn.Popen(cmd, stdout=sp.PIPE, stderr=sp.PIPE)
+        # Archive work yields to the preview click even when this decode runs
+        # IN-PROCESS inside the ABOVE_NORMAL API (see hidden_spawn).
+        proc = hidden_spawn.Popen(
+            cmd, stdout=sp.PIPE, stderr=sp.PIPE,
+            creationflags=hidden_spawn.background_flags(),
+        )
         feeder = threading.Thread(target=_feed, name="vodrip-shard-feeder", daemon=True)
         feeder.start()
         while True:
@@ -4376,12 +4387,47 @@ _FETCH_CODEC_ARGS = ["-sample_fmt", _FETCH_SAMPLE_FMT, "-c:a", "flac", "-f", "fl
 _FETCH_BYTES_PER_MEDIA_SEC = 19_600.0
 _REMOTE_AUDIO_FETCH_TIMEOUT_S = 30 * 60.0
 # ffmpeg's per-READ stall bound (`-rw_timeout`, microseconds) for the audio
-# pull. The whole-fetch budget above answers "how long may this VOD take"; this
-# answers "how long may the socket stay silent before the pull is declared
-# dead". 30 s is far longer than an HLS segment takes to arrive on this box and
-# far shorter than the ~38 min budget that let a Cloudflare-blocked Kick URL
-# park a child (measured 2026-11-09: 17 min, 0 % CPU, 1.9 GB private commit).
+# pull. The budget answers "how long may this VOD take"; this answers "how long
+# may the socket stay silent before the pull is declared dead". 30 s is far
+# longer than an HLS segment takes to arrive on this box and far shorter than
+# the ~38 min budget that let a Cloudflare-blocked Kick URL park a child
+# (measured 2026-11-09: 17 min, 0 % CPU, 1.9 GB private commit).
 _FETCH_RW_TIMEOUT_US = 30_000_000
+# --- the pull's two time bounds, both from MEASUREMENT ---------------------
+# The budget used to be `duration / readrate + 300`, i.e. a PREDICTION of how
+# long the pull would take. It is not a prediction any more: the pull delivers
+# 5.53x while `-readrate 12` declares 12x (measured 2026-11-09 on one 180 s
+# slice, unpaced 11.00x), so the prediction was ~1.9x short by construction and
+# every row above 3 080 s was killed at 100 % of its budget holding a fraction
+# of its audio — and restarted from ZERO, so no attempt count could ever
+# finish it. 580 queued transcribe rows are above that length right now.
+#
+# What actually ends an attempt, in order:
+#   * STALL: no new byte in the part file for `_FETCH_STALL_S` -> dead. 120 s
+#     is 4x ffmpeg's own `-rw_timeout` (30 s), so a socket that dies is
+#     reported by ffmpeg itself (its stderr names the URL) before this fires,
+#     and a merely slow segment never trips it. A pull that keeps arriving
+#     never dies here, however long the VOD is.
+#   * CEILING: `_fetch_timeout_s` — a hard per-attempt bound so a pull that
+#     dribbles one byte every 100 s cannot run forever. Derived from the row's
+#     own duration and the DECLARED pace, times `_FETCH_CEILING_SLACK`: 3x
+#     covers the measured 12 -> 5.53 delivery gap (2.17x) with margin.
+# Between them, the wall budget follows the pull instead of predicting it.
+_FETCH_STALL_S = 120.0
+_FETCH_CEILING_SLACK = 3.0
+# Watchdog cadence while the pull runs. 5 s is 1/24 of the stall window: fine
+# enough that a dead pull is reaped promptly, coarse enough to cost nothing.
+_FETCH_POLL_S = 5.0
+# --- resumable layout ------------------------------------------------------
+# ONE stable directory per video, ONE part file per attempt, concatenated into
+# `audio.flac` when the last part reaches the row's duration. The directory
+# name keeps the `vodrip-transcribe-*` shape so disk_hygiene's 24 h orphan
+# sweep (which requires the dir AND every entry inside it to be old) still
+# reclaims a video nobody retried.
+_FETCH_PART_GLOB = "part-*.flac"
+_FETCH_FINAL_NAME = "audio.flac"
+_FETCH_LOCK_NAME = ".fetch.lock"
+_FETCH_CONCAT_LIST = "parts.txt"
 # Watchdog cadence for the fetch heartbeat (P1-2): refresh the job row every
 # 5 min while the blocking ffmpeg run is in flight, far under the 45 min
 # reclaim window. Tests shrink this to make the watchdog observable.
@@ -4723,26 +4769,34 @@ def _video_duration_sec(platform: str, video_id: str) -> float:
 
 
 def _fetch_timeout_s(platform: str, video_id: str) -> float:
-    """Wall budget for the paced fetch.
+    """HARD CEILING for ONE attempt of the paced fetch, in seconds.
 
-    The 30-minute budget was written for an UNPACED pull: at the measured
-    207x realtime a 30-minute budget covered 100 hours of audio. Pacing at the
-    derived rate (a quarter of the measured ASR rate, ~29x on this box, floor 4)
-    makes the wall time proportional to the VOD, so a 12-hour Twitch VOD
-    (43 200 s of audio = 90 min at 8x) would now time out on a budget that
-    used to be ample. Scale it by the pace: the row's own duration when the
-    archive knows it, else the budget times the rate.
+    This is not a prediction of how long the pull will take — the pull is
+    ended by the STALL watchdog (`_FETCH_STALL_S`) the moment it stops
+    arriving, and it RESUMES from the audio already on disk, so an attempt
+    that hits this ceiling costs only the part it wrote. The ceiling exists so
+    a pull that dribbles a byte every 100 s cannot run forever.
+
+    Derived, not picked: the row's own duration divided by the DECLARED pace
+    (`_fetch_readrate`, itself derived from the measured ASR rate), times
+    `_FETCH_CEILING_SLACK` = 3. The declared pace is honoured at 12x while the
+    pull delivers 5.53x (measured), so 3x is the delivery gap (2.17x) plus
+    margin: a pull delivering even 4x still finishes inside one attempt.
+    Rows whose duration the archive does not know get the same multiple of the
+    30-min floor. ``_resolve_prefetch`` awaits with THIS number, so the await
+    can never abandon a pull that is still inside its ceiling.
     """
     rate = _fetch_readrate()
-    if rate <= 0:
-        return _REMOTE_AUDIO_FETCH_TIMEOUT_S
     known = _video_duration_sec(platform, video_id)
-    if known > 0:
-        return max(_REMOTE_AUDIO_FETCH_TIMEOUT_S, known / rate + 300.0)
-    return max(_REMOTE_AUDIO_FETCH_TIMEOUT_S, _REMOTE_AUDIO_FETCH_TIMEOUT_S * rate)
+    if rate > 0 and known > 0:
+        return max(_REMOTE_AUDIO_FETCH_TIMEOUT_S,
+                   _FETCH_CEILING_SLACK * known / rate)
+    return _FETCH_CEILING_SLACK * _REMOTE_AUDIO_FETCH_TIMEOUT_S
 
 
-def _fetch_audio_cmd(ffmpeg: str, audio_url: str, headers, out_audio: Path) -> list:
+def _fetch_audio_cmd(
+    ffmpeg: str, audio_url: str, headers, out_audio: Path, start_s: float = 0.0,
+) -> list:
     """The ffmpeg argv for the background audio pull (pure, so a test can pin it).
 
     ``-rw_timeout`` is a STALL bound, not a budget: without it ffmpeg's HTTP
@@ -4754,6 +4808,12 @@ def _fetch_audio_cmd(ffmpeg: str, audio_url: str, headers, out_audio: Path) -> l
     commit for 17 minutes with 0 % CPU until the owner killed it by hand. At
     30 s of dead socket the pull fails, the row goes back to the queue through
     the ordinary fetch-failure path, and the child exits after its pass.
+
+    *start_s* > 0 resumes: ``-ss`` is an INPUT option (before ``-i``), so
+    ffmpeg seeks the HLS playlist instead of decoding and discarding the
+    prefix, and the part file it writes starts at that media time. The offset
+    always comes from the DECODED length of the parts already on disk
+    (`_fetch_resume_offset`), never from a counter we recorded.
     """
     cmd = [ffmpeg, "-y", "-v", "error", "-threads", "1"]
     for key, value in (headers or {}).items():
@@ -4762,9 +4822,317 @@ def _fetch_audio_cmd(ffmpeg: str, audio_url: str, headers, out_audio: Path) -> l
     rate = _fetch_readrate()
     if rate > 0 and _ffmpeg_supports_readrate(ffmpeg):
         cmd += ["-readrate", f"{rate:g}"]
+    if start_s > 0:
+        cmd += ["-ss", f"{start_s:.3f}"]
     cmd += ["-i", audio_url, "-threads", "1", "-vn", "-ac", "1", "-ar", "16000",
             *_FETCH_CODEC_ARGS, str(out_audio)]
     return cmd
+
+
+def _fetch_scratch_dir(platform: str, video_id: str) -> Path:
+    """The STABLE per-video scratch dir the pull resumes into.
+
+    This used to be `tempfile.mkdtemp(prefix=f"vodrip-transcribe-{platform}-{video_id}-")`,
+    a NEW directory per attempt, and a failed attempt `rmtree`d it. That is
+    why a fetch could never be resumed: the bytes the next attempt needed had
+    just been deleted, so every attempt restarted at media second 0 and a row
+    whose full pull outlived its budget was unfetchable at ANY attempt count
+    (580 queued rows are in that class right now).
+
+    The name is the same convention minus the random suffix, so it still
+    matches disk_hygiene's `vodrip-transcribe-*` sweep; that sweep only
+    reclaims a dir whose every entry is older than 24 h, so a live pull (which
+    writes a part file continuously) is never touched. `video_id` is sanitised
+    because it reaches a path: a Kick id is a UUID, but nothing in the archive
+    schema guarantees the charset.
+    """
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{platform}-{video_id}")
+    outdir = Path(tempfile.gettempdir()) / f"vodrip-transcribe-{safe}"
+    outdir.mkdir(parents=True, exist_ok=True)
+    _mark_scratch_owner(outdir)
+    return outdir
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when *pid* is a live process. Unknown answers True (never steal)."""
+    try:
+        import psutil
+
+        return psutil.pid_exists(pid)
+    except Exception:
+        return True
+
+
+def _acquire_fetch_lock(outdir: Path) -> bool:
+    """Claim *outdir* for this pull. False when another live process owns it.
+
+    The parts are written by NAME (`part-0001.flac`), so two attempts of the
+    same video running at once would interleave two HLS pulls into one file —
+    a corrupt FLAC, i.e. a transcript written from garbage. The queue already
+    claims a row once, so this is the belt for the case it does not: a
+    supervisor-spawned child whose row was reclaimed while its adopted ffmpeg
+    was still alive (measured 2026-11-09: two ffmpeg under one child).
+    """
+    lock = outdir / _FETCH_LOCK_NAME
+    for _ in range(2):
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                pid = int(lock.read_text(encoding="ascii").strip() or "0")
+            except (OSError, ValueError):
+                pid = 0
+            if pid and _pid_alive(pid):
+                return False
+            lock.unlink(missing_ok=True)   # owner is gone: the lock is stale
+            continue
+        try:
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        finally:
+            os.close(fd)
+        return True
+    return False
+
+
+def _release_fetch_lock(outdir: Path) -> None:
+    try:
+        (outdir / _FETCH_LOCK_NAME).unlink(missing_ok=True)
+    except OSError:
+        logger.debug("could not release fetch lock in %s", outdir, exc_info=True)
+
+
+def _flac_seconds(path: Path) -> float:
+    """Decoded audio length of a (possibly truncated) FLAC part, in seconds.
+
+    Neither the container header nor a packet scan is the authority here:
+
+    * ffmpeg writes FLAC's STREAMINFO total_samples as 0 when it opens the
+      muxer and seeks back only on a clean close, so a part killed mid-pull
+      probes as `N/A` through `_probe_duration_sec` while every frame on disk
+      is real.
+    * a packet scan (`-show_entries packet=pts_time`) STOPS at the corrupt tail
+      of a killed part and still exits 0 — measured on a 30 s sine FLAC cut at
+      95 % of its bytes: the scan reported 6.768 s of real audio while a decode
+      reported 28.368 s. Resuming from the scan's number would re-pull 21 s of
+      audio that is already on disk, i.e. duplicate words in the transcript.
+
+    So this decodes to the null muxer and reads `out_time_us` from
+    `-progress`: exactly the audio that is on disk, whatever state the tail is
+    in. Cost is negligible — measured 0.14 s for 600 s of FLAC (~4 300x
+    realtime, so ~5 s for a 6.5 h VOD), once per attempt.
+
+    0.0 means "nothing usable here" (missing, unreadable, header-only).
+    """
+    ffmpeg = _resolve_ffmpeg_exe()
+    if not ffmpeg or not path.is_file():
+        return 0.0
+    try:
+        proc = hidden_spawn.run(
+            [ffmpeg, "-nostdin", "-v", "quiet", "-i", str(path),
+             "-f", "null", "-", "-progress", "pipe:1"],
+            capture_output=True, text=True, timeout=900,
+        )
+    except (OSError, sp.TimeoutExpired):
+        return 0.0
+    seconds = 0.0
+    for line in (proc.stdout or "").splitlines():
+        if not line.startswith("out_time_us="):
+            continue
+        try:
+            seconds = max(seconds, int(line.split("=", 1)[1]) / 1_000_000.0)
+        except ValueError:
+            continue          # "out_time_us=N/A" on an empty file
+    return seconds
+
+
+def _fetch_resume_offset(outdir: Path) -> tuple[float, int]:
+    """(decoded seconds already on disk, next part index) for *outdir*.
+
+    Tail-only: a part that measures 0 is a kill that got the header and no
+    audio, and it is deleted together with everything after it so the parts
+    stay one contiguous prefix of the VOD. A hole in the middle would resume
+    from a length that is not the length.
+    """
+    parts = sorted(outdir.glob(_FETCH_PART_GLOB))
+    offset = 0.0
+    for i, part in enumerate(parts):
+        seconds = _flac_seconds(part)
+        if seconds <= 0:
+            for dead in parts[i:]:
+                try:
+                    dead.unlink()
+                except OSError:
+                    logger.debug("could not drop empty part %s", dead, exc_info=True)
+            parts = parts[:i]
+            break
+        offset += seconds
+    return offset, len(parts) + 1
+
+
+def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0) -> None:
+    """Join the parts into ONE valid FLAC at *out_audio* and drop the parts.
+
+    NOT a stream copy. MEASURED 2026-11-09 on the first real two-run proof:
+    `-f concat -c copy` produced a 62 431 161 B file that ffmpeg refuses to
+    decode — `[flac] invalid residual`, then `non monotonically increasing dts
+    ... 30614400 >= 0`, and `ffprobe -show_entries format=duration` = `N/A`.
+    The concat demuxer restarts each FLAC input's timestamps at 0 and a copy
+    carries them through unchanged, so the second part overwrote the first
+    part's timeline. A re-encode (FLAC -> FLAC is lossless) is the only
+    construction that yields one stream with one timeline, and the cost is a
+    single linear pass — the same decode the ASR is about to do anyway, at
+    ~4 300x realtime for the decode side.
+
+    *expected_s* is what the pull MEASURED for this audio (the resume offset
+    plus the part this attempt wrote). The result is verified against it
+    BEFORE the parts are dropped: a final shorter than what was pulled is a
+    silent hole in the transcript. MEASURED 2026-11-09: the second proof run's
+    `part-0001.flac` was removed underneath the pull by an unrelated temp
+    sweeper, and a check that summed only the parts still present happily
+    accepted a 1 559 s file for 3 226 s of audio.
+    """
+    parts = sorted(outdir.glob(_FETCH_PART_GLOB))
+    if not parts:
+        raise RuntimeError("no audio parts to finalize")
+    expected = expected_s if expected_s > 0 else sum(_flac_seconds(p) for p in parts)
+    if len(parts) == 1:
+        produced = _flac_seconds(parts[0])
+        if produced < expected - 2.0:
+            raise RuntimeError(
+                f"fetched part holds {produced:.0f}s but {expected:.0f}s were pulled: "
+                "a part went missing — keeping what is left for the next attempt"
+            )
+        parts[0].replace(out_audio)
+        return
+    listfile = outdir / _FETCH_CONCAT_LIST
+    listfile.write_text(
+        "".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8"
+    )
+    proc = hidden_spawn.run(
+        [_resolve_ffmpeg_exe(), "-y", "-v", "error",
+         "-f", "concat", "-safe", "0", "-i", str(listfile),
+         "-vn", "-ac", "1", "-ar", "16000",
+         "-c:a", "flac", "-sample_fmt", _FETCH_SAMPLE_FMT, "-f", "flac",
+         str(out_audio)],
+        capture_output=True, timeout=3600,
+    )
+    produced = _flac_seconds(out_audio) if proc.returncode == 0 else 0.0
+    if produced < expected - 2.0:
+        raise RuntimeError(
+            f"concatenated audio is {produced:.0f}s but {expected:.0f}s were pulled "
+            f"(ffmpeg rc={proc.returncode}): refusing to hand a truncated file to "
+            "the transcriber"
+        )
+    listfile.unlink(missing_ok=True)
+    for part in parts:
+        try:
+            part.unlink()
+        except OSError:
+            logger.debug("could not drop fetched part %s", part, exc_info=True)
+
+
+class _FetchStalled(sp.TimeoutExpired):
+    """The pull stopped arriving — a subclass so every `except TimeoutExpired`
+    (the caller, the job retry guard, the existing tests) still catches it."""
+
+
+def _run_fetch_child(
+    cmd: list, timeout_s: float, watch_path=None, stall_s: Optional[float] = None,
+) -> tuple[int, bytes]:
+    """Run the ffmpeg pull as an ADOPTED child, so it cannot outlive us.
+
+    `hidden_spawn.run` is a bare `subprocess.run`: it never enters the
+    kill-on-close job, because only `hidden_spawn.Popen` calls `adopt()`. The
+    audio pull is the ONE child that routinely outlives its owner — the
+    `--once` pass budget (``ONCE_MAX_ENV``, 3600 s) ends the child mid-fetch —
+    so it is the one child that must be adopted.
+
+    MEASURED 2026-11-09 12:04 local, `Get-CimInstance Win32_Process`: 5 live
+    ffmpeg.exe. pid 56288 (parent 31220 GONE) had been pulling the VOD whose job
+    failed at 10:58:29 — 66 minutes of unsupervised download, competing for the
+    link with the job the queue had already moved on to. Two more (6372 and
+    47328) ran under the SAME live child at once, because the prefetch await
+    gave up on 6372 and the next job started 47328 without killing the first.
+
+    TWO BOUNDS, and only one of them is a clock:
+
+    * *stall_s* (default `_FETCH_STALL_S`) — the pull is dead when *watch_path*
+      has not GROWN for that long. This is the bound a progressing pull never
+      hits, which is the whole point: the old single budget was a PREDICTION of
+      the wall time (duration/12 + 300) and the pull delivers 5.53x against a
+      declared 12x, so every row above 3 080 s was killed while it was still
+      making progress.
+    * *timeout_s* — the hard ceiling (`_fetch_timeout_s`), so a pull that
+      dribbles one byte every 100 s cannot run forever.
+
+    ``watch_path=None`` keeps the old whole-call timeout (a caller with nothing
+    to watch — the self-checks — gets exactly the previous behaviour).
+
+    Returns ``(returncode, stderr_bytes)``; kills the child and raises
+    `sp.TimeoutExpired` (or `_FetchStalled`) when a bound expires, which the
+    caller turns into `_YtDownloadTimedOut`.
+    """
+    # BELOW_NORMAL, explicitly and not only by inheritance: this fetch can also
+    # run IN-PROCESS, inside the API process the priority block raises to
+    # ABOVE_NORMAL (app.py's in-process worker route). Without the flag that
+    # ffmpeg pull would inherit ABOVE_NORMAL and compete with the preview click
+    # at the API's own class — the exact fight this is meant to end.
+    proc = hidden_spawn.Popen(
+        cmd, stdout=sp.PIPE, stderr=sp.PIPE,
+        creationflags=hidden_spawn.background_flags(),
+    )
+    if watch_path is None:
+        try:
+            _out, err = proc.communicate(timeout=timeout_s)
+        except sp.TimeoutExpired:
+            proc.kill()
+            _out, err = proc.communicate()
+            raise
+        return proc.returncode, err or b""
+
+    # The pipes must be drained by SOMEBODY while this thread polls: ffmpeg
+    # with `-v error` writes little, but a 64 KB pipe buffer that fills would
+    # block the child and read as a stall.
+    drained: dict = {}
+
+    def _drain() -> None:
+        try:
+            drained["io"] = proc.communicate()
+        except Exception:  # noqa: BLE001 - the child is gone; nothing to drain
+            drained["io"] = (b"", b"")
+
+    def _size() -> int:
+        try:
+            return Path(watch_path).stat().st_size
+        except OSError:
+            return 0
+
+    reader = threading.Thread(target=_drain, name="fetch-drain", daemon=True)
+    reader.start()
+    stall = _FETCH_STALL_S if stall_s is None else float(stall_s)
+    tick = min(_FETCH_POLL_S, max(0.05, stall / 4.0))
+    started = last_growth = time.monotonic()
+    last_size = _size()
+    killed: Optional[sp.TimeoutExpired] = None
+    while proc.poll() is None:
+        time.sleep(tick)
+        now = time.monotonic()
+        size = _size()
+        if size > last_size:
+            last_size, last_growth = size, now
+        if now - last_growth > stall:
+            killed = _FetchStalled(cmd, now - last_growth)
+            break
+        if now - started > timeout_s:
+            killed = sp.TimeoutExpired(cmd, timeout_s)
+            break
+    if killed is not None:
+        proc.kill()
+    reader.join(30.0)
+    _out, err = drained.get("io", (b"", b""))
+    if killed is not None:
+        raise killed
+    return proc.returncode, err or b""
 
 
 def _fetch_remote_audio(
@@ -4780,30 +5148,87 @@ def _fetch_remote_audio(
     audio-only rendition) with -vn discarding the picture track.
     Kick: the channel videos API resolves the VOD m3u8 (kick_api_service.
     get_video_info_api) — Kick HLS has no audio-only variant, so ffmpeg
-    discards the video track (-vn). Both are bounded by
-    _REMOTE_AUDIO_FETCH_TIMEOUT_S. ffmpeg headers mirror the live-captions
-    rule: Twitch edge CDNs 403 an Origin header on segment fetches (the
-    usher master needs it, the nauth-signed segments must not carry it).
+    discards the video track (-vn). Both are bounded by the STALL watchdog
+    (`_FETCH_STALL_S`) and the hard ceiling (`_fetch_timeout_s`). ffmpeg
+    headers mirror the live-captions rule: Twitch edge CDNs 403 an Origin
+    header on segment fetches (the usher master needs it, the nauth-signed
+    segments must not carry it).
+
+    RESUMABLE: *out_audio* lives in a stable per-video dir
+    (`_fetch_scratch_dir`) and the pull appends one `part-NNNN.flac` per
+    attempt. Each attempt measures what is already on disk with
+    `_fetch_resume_offset` and seeks past it, so an attempt that ends at its
+    ceiling, on a stall, or with the whole child killed (the `--once` pass
+    budget) hands the next attempt a prefix instead of a zero. The last part
+    is stream-copied into *out_audio* by `_finalize_fetch_parts`.
 
     FLAC s16, not PCM wav: see the measured table at _FETCH_CODEC_ARGS. The
     file this writes is read back exactly once by the shard decoder, so the
     half-size container cuts the machine's cost twice.
     """
-    ffmpeg = _resolve_ffmpeg_exe()
+    outdir = Path(out_audio).parent
+    outdir.mkdir(parents=True, exist_ok=True)
+    if not _acquire_fetch_lock(outdir):
+        raise RuntimeError(
+            f"another attempt is already pulling {platform}/{video_id} into {outdir}"
+        )
+    try:
+        _fetch_into_parts(platform, video_id, channel, out_audio, outdir, job_id)
+    finally:
+        _release_fetch_lock(outdir)
+
+
+def _fetch_into_parts(
+    platform: str, video_id: str, channel: str, out_audio: Path, outdir: Path,
+    job_id: Optional[str],
+) -> None:
+    """One attempt of the resumable pull (see _fetch_remote_audio)."""
     audio_url, headers = _resolve_remote_playback(platform, video_id, channel)
-    cmd = _fetch_audio_cmd(ffmpeg, audio_url, headers, out_audio)
+    total_sec = _video_duration_sec(platform, video_id)
+    if out_audio.is_file():
+        done = _flac_seconds(out_audio)
+        if done > 0 and (total_sec <= 0 or done >= total_sec - 1.0):
+            # A previous attempt COMPLETED the pull and died in the ASR pass.
+            # Re-pulling a finished 460 MB fetch is the same waste this whole
+            # change removes, so the finished file is the answer.
+            logger.info(
+                "%s %s audio already complete on disk (%.0fs) — reusing",
+                platform, video_id, done,
+            )
+            for stale in outdir.glob(_FETCH_PART_GLOB):
+                stale.unlink(missing_ok=True)
+            return
+        out_audio.unlink(missing_ok=True)   # truncated or stale: not the audio
+    resume_at, part_index = _fetch_resume_offset(outdir)
+    part = outdir / f"part-{part_index:04d}.flac"
+    if resume_at > 0:
+        logger.info(
+            "%s %s audio fetch resuming at %.1fs of %s (part %d, %s already on disk)",
+            platform, video_id, resume_at,
+            f"{total_sec:.0f}s" if total_sec > 0 else "unknown length",
+            part_index, f"{resume_at:.0f}s",
+        )
+    if total_sec > 0 and resume_at >= total_sec - 1.0:
+        # A previous attempt fetched every second of the row but died before
+        # finalizing: nothing to pull, just assemble it.
+        logger.info("%s %s audio already complete on disk — finalizing", platform, video_id)
+        _finalize_fetch_parts(outdir, out_audio, expected_s=resume_at)
+        return
+    cmd = _fetch_audio_cmd(
+        _resolve_ffmpeg_exe(), audio_url, headers, part, start_s=resume_at
+    )
     # P1-2: sp.run is ONE blocking call with no progress signal — a slow/
     # throttled CDN would let the job's heartbeat go stale (the reclaim
     # window is _STALE_JOB_TIMEDELTA = 45 min) and a second lane would claim
     # the row, downloading + transcribing the same VOD twice. A daemon
     # watchdog refreshes the job row every 5 min while the fetch is in
     # flight, so the reclaim window never fires mid-download; the fetch
-    # itself stays bounded by _REMOTE_AUDIO_FETCH_TIMEOUT_S.
+    # itself stays bounded by the stall watchdog and the hard ceiling.
     watchdog_stop = threading.Event()
     # The bytes this job's FLAC should weigh when the pull is complete, from the
     # archive's own duration and the declared per-media-second ceiling (see
     # _FETCH_BYTES_PER_MEDIA_SEC). 0 = duration unknown -> no progress estimate.
-    expected_bytes = _video_duration_sec(platform, video_id) * _FETCH_BYTES_PER_MEDIA_SEC
+    expected_bytes = total_sec * _FETCH_BYTES_PER_MEDIA_SEC
 
     def _fetch_heartbeat(job_id: Optional[str]) -> None:
         # job_id is passed in, NOT re-read from _job_id_tls: threading.local
@@ -4812,24 +5237,26 @@ def _fetch_remote_audio(
         # PROGRESS, not just liveness. A bare update_job() deliberately does NOT
         # advance work_heartbeat (archive_db.update_job), and during a fetch that
         # is the wrong signal twice over: the pull burns ~0 CPU in THIS process
-        # (ffmpeg is a grandchild) and writes only to the scratch FLAC, so
+        # (ffmpeg is a grandchild) and writes only to the scratch parts, so
         # `worker_server._job_liveness_state` read it as "no progress for 1350 s
         # and 0.00s CPU while the heartbeat kept advancing" — a HEALTHY fetch
         # condemned at JOB_LIVENESS_BOUND_S = 1350 s, which is 450 s BEFORE the
         # 1800 s fetch budget it was still inside. Stamping the fraction of the
-        # FLAC that already exists is the work mark AND the queue UI's progress;
-        # 0.9 is the ceiling because the last tenth is the ASR pass, which
-        # reports its own 0..1. Duration unknown keeps the old liveness-only
-        # touch (progress=None) rather than inventing a number.
+        # audio that already exists is the work mark AND the queue UI's
+        # progress; 0.9 is the ceiling because the last tenth is the ASR pass,
+        # which reports its own 0..1. Duration unknown keeps the old
+        # liveness-only touch (progress=None) rather than inventing a number.
         while not watchdog_stop.wait(_FETCH_HEARTBEAT_INTERVAL_S):
             if not job_id:
                 continue
             progress = None
             if expected_bytes > 0:
-                try:
-                    written = out_audio.stat().st_size
-                except OSError:
-                    written = 0
+                written = 0
+                for p in outdir.glob(_FETCH_PART_GLOB):
+                    try:
+                        written += p.stat().st_size
+                    except OSError:
+                        continue      # finalized/removed under us: not an error
                 progress = min(0.9, written / expected_bytes)
             try:
                 archive_db.update_job(job_id, progress=progress)
@@ -4843,8 +5270,8 @@ def _fetch_remote_audio(
     watchdog.start()
     try:
         with transcription_cpu_limiter(1):
-            proc = hidden_spawn.run(
-                cmd, capture_output=True, timeout=_fetch_timeout_s(platform, video_id)
+            returncode, stderr_bytes = _run_fetch_child(
+                cmd, _fetch_timeout_s(platform, video_id), watch_path=part,
             )
     except sp.TimeoutExpired as exc:
         # TRANSIENT identity, not the builtin TimeoutError: the job-level retry
@@ -4855,23 +5282,33 @@ def _fetch_remote_audio(
         # again — 60 minutes burned per dead VOD (measured 2026-11-08:
         # transcribe-twitch-2922637503). With this class the guard re-raises
         # immediately and the ordinary requeue/backoff machinery takes over,
-        # ONE attempt.
+        # ONE attempt. The audio this attempt DID write stays on disk (the
+        # caller no longer deletes the scratch dir), so the next attempt
+        # continues from it.
         from services.archive_ytdlp import _YtDownloadTimedOut
 
+        if isinstance(exc, _FetchStalled):
+            reason = f"stalled — no new audio for {int(exc.timeout)}s"
+        else:
+            reason = f"hit its {int(exc.timeout)}s ceiling"
+        kept = _fetch_resume_offset(outdir)[0]
         raise _YtDownloadTimedOut(
-            f"{platform} VOD audio fetch exceeded "
-            f"{int(_fetch_timeout_s(platform, video_id))}s for {video_id}"
+            f"{platform} VOD audio fetch {reason} for {video_id}; "
+            f"{kept:.0f}s of audio kept on disk for the next attempt"
         ) from exc
     finally:
         watchdog_stop.set()
         watchdog.join(timeout=2.0)
-    if proc.returncode != 0:
-        stderr = (proc.stderr or b"").decode("utf-8", "replace")[-400:]
+    if returncode != 0:
+        stderr = stderr_bytes.decode("utf-8", "replace")[-400:]
         raise RuntimeError(
             f"ffmpeg HLS audio fetch failed for {platform}/{video_id}: {stderr}"
         )
-    if not out_audio.is_file() or out_audio.stat().st_size == 0:
+    if not part.is_file() or part.stat().st_size == 0:
         raise RuntimeError(f"ffmpeg produced no audio for {platform}/{video_id}")
+    _finalize_fetch_parts(
+        outdir, out_audio, expected_s=resume_at + _flac_seconds(part)
+    )
 
 
 def _has_local_archive(platform: str, video_id: str) -> bool:
@@ -4906,8 +5343,9 @@ def _transcribe_remote_twitch_kick(
     _transcribe_audio_source core (sharded when long). Permanent failures
     (VOD deleted / sub-only / geo) mark the video transcript_kind='blocked'
     so the scheduler never re-enqueues it (same contract as YouTube's
-    captionless route). The temp dir is removed in finally — also on
-    failure.
+    captionless route). The scratch dir is removed only once the audio has been
+    read into a transcript — a failed fetch or a failed ASR pass keeps it, so
+    the next attempt resumes the pull instead of restarting it.
 
     *audio_stash* is the TASK9 retry cache (see _transcribe_youtube_captionless):
     the first call downloads + stashes the wav, the parakeet->parakeet retry
@@ -4922,22 +5360,25 @@ def _transcribe_remote_twitch_kick(
     channel = rows[0]["channel"] or ""
     cached = (audio_stash or {}).get("wav")
     outdir = None
+    consumed = False
     try:
         if cached is not None:
             audio_path = cached
         else:
-            outdir = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-{platform}-{video_id}-"))
-            _mark_scratch_owner(outdir)
-            audio_path = outdir / "audio.flac"
+            outdir = _fetch_scratch_dir(platform, video_id)
+            audio_path = outdir / _FETCH_FINAL_NAME
             try:
                 _fetch_remote_audio(platform, video_id, channel, audio_path)
             except Exception as exc:
                 if _is_remote_permanent_error(exc):
+                    shutil.rmtree(outdir, ignore_errors=True)
                     archive_db.mark_video_transcript_kind(platform, video_id, "blocked")
                     logger.warning(
                         "%s %s audio unavailable (terminal, marked blocked): %s",
                         platform, video_id, exc,
                     )
+                # A transient failure KEEPS the dir: the parts in it are the
+                # audio the next attempt resumes from (see _fetch_remote_audio).
                 raise
             logger.info("%s %s audio downloaded for ASR: %s", platform, video_id, audio_path)
             if audio_stash is not None:
@@ -4948,24 +5389,33 @@ def _transcribe_remote_twitch_kick(
             shard_dir = Path(tempfile.mkdtemp(prefix="vodrip-shards-"))
             _mark_scratch_owner(shard_dir)
             try:
-                return _transcribe_audio_source(
+                stats = _transcribe_audio_source(
                     platform, video_id, str(audio_path), language,
                     progress_cb, events_cb, t0,
                     sharded=True, shard_dir=shard_dir,
                 )
             finally:
                 shutil.rmtree(shard_dir, ignore_errors=True)
-        return _transcribe_audio_source(
-            platform, video_id, str(audio_path), language,
-            progress_cb, events_cb, t0,
-            sharded=False, shard_dir=None,
-        )
+        else:
+            stats = _transcribe_audio_source(
+                platform, video_id, str(audio_path), language,
+                progress_cb, events_cb, t0,
+                sharded=False, shard_dir=None,
+            )
+        consumed = True
+        return stats
     finally:
         if cached is not None and audio_stash is not None:
             # P2-4 retry call — the last consumer: release the stashed wav.
             shutil.rmtree(str(audio_stash.pop("dir", "")), ignore_errors=True)
-        elif outdir is not None and (audio_stash is None or "wav" not in audio_stash):
-            # No stash (direct call) OR the download failed before stashing.
+        elif outdir is not None and consumed and (
+            audio_stash is None or "wav" not in audio_stash
+        ):
+            # The audio has been READ into the transcript: the scratch is
+            # spent. Only THIS case deletes it — a fetch that failed and a
+            # transcribe that failed both keep the directory, because the
+            # parts in it are what the next attempt resumes from and a
+            # completed pull is what a retried ASR pass reuses.
             shutil.rmtree(outdir, ignore_errors=True)
         # else: first call with a stash — kept alive for the engine retry.
 
@@ -6455,7 +6905,19 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                     # "owning process is gone" (job transcribe-twitch-
                     # 2913431098: claimed 12:26:58Z, requeued 12:28:38Z,
                     # attempts 1 -> 2, fetch abandoned at 85%).
-                    deadline = time.monotonic() + _REMOTE_AUDIO_FETCH_TIMEOUT_S
+                    # The await budget MUST be the budget the child runs under.
+                    # `_fetch_timeout_s` scales with the row's duration (a
+                    # 23 521 s VOD gets 2 260 s); the hardcoded 30-min floor
+                    # expired 460 s BEFORE the pull's own ceiling and abandoned
+                    # a fetch that was still legitimately inside it — the pool
+                    # thread kept downloading into a scratch dir the next
+                    # attempt never reuses, and a second ffmpeg started for the
+                    # next job. Measured 2026-11-09 11:29:51Z -> 11:59:51Z:
+                    # exactly 1 800 s, progress 27.46 %, FLAC 130.8 MB, failed.
+                    # `progress` is the liveness work mark (the fetch watchdog
+                    # stamps it every 300 s), so the longer budget cannot be
+                    # condemned by worker_server._job_liveness_state.
+                    deadline = time.monotonic() + _fetch_timeout_s(platform, video_id)
                     while True:
                         remaining = deadline - time.monotonic()
                         try:
@@ -6480,7 +6942,7 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
 
                                 raise _YtDownloadTimedOut(
                                     f"{platform} audio prefetch for {video_id} exceeded "
-                                    f"{int(_REMOTE_AUDIO_FETCH_TIMEOUT_S)}s — not starting "
+                                    f"{int(_fetch_timeout_s(platform, video_id))}s — not starting "
                                     "a second fetch"
                                 ) from exc
                             try:

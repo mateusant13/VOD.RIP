@@ -140,20 +140,35 @@ def test_the_preview_slice_argv_is_bounded_by_t_and_never_paced(monkeypatch, tmp
     assert cmd.index("-t") < cmd.index("-i"), "-t must bound the INPUT read"
 
 
-def test_the_wall_budget_scales_with_the_pace(monkeypatch):
-    """A 30-min budget was written for 207x realtime; at 8x it must cover the VOD."""
-    monkeypatch.setattr(at, "_fetch_readrate", lambda: 8.0)
+def test_the_hard_ceiling_is_derived_from_the_pace(monkeypatch):
+    """The ceiling is DERIVED, and it is a ceiling — never a predicted duration.
+
+    The old contract here was `duration / rate + 300`: a prediction of the wall
+    time, which the pull missed by 1.9x because `-readrate 12` delivers 5.53x.
+    A prediction is what killed 579 queued rows at 100 % of their budget. The
+    number now answers only "how long may ONE attempt live before it is
+    declared broken", so it must exceed the pull's real wall time with the
+    measured delivery gap (12 -> 5.53) as slack, and the STALL watchdog is what
+    ends a dead pull long before it.
+    """
+    monkeypatch.setattr(at, "_fetch_readrate", lambda: 12.0)
     monkeypatch.setattr(at, "_video_duration_sec", lambda p, v: 43_200.0)  # 12 h
-    assert at._fetch_timeout_s("twitch", "x") >= 43_200 / 8 + 300
+    ceiling = at._fetch_timeout_s("twitch", "x")
+    assert ceiling >= 43_200 / 5.53, "a 12 h row must fit inside one attempt at the DELIVERED rate"
+    assert ceiling == at._FETCH_CEILING_SLACK * 43_200 / 12.0
 
     monkeypatch.setattr(at, "_video_duration_sec", lambda p, v: 0.0)
-    assert at._fetch_timeout_s("twitch", "unknown") == at._REMOTE_AUDIO_FETCH_TIMEOUT_S * 8
+    assert at._fetch_timeout_s("twitch", "unknown") == (
+        at._REMOTE_AUDIO_FETCH_TIMEOUT_S * at._FETCH_CEILING_SLACK
+    )
 
     monkeypatch.setattr(at, "_fetch_readrate", lambda: 0.0)
-    assert at._fetch_timeout_s("twitch", "x") == at._REMOTE_AUDIO_FETCH_TIMEOUT_S
+    assert at._fetch_timeout_s("twitch", "x") == (
+        at._REMOTE_AUDIO_FETCH_TIMEOUT_S * at._FETCH_CEILING_SLACK
+    )
 
 
-def test_a_known_duration_never_shrinks_the_budget(monkeypatch):
+def test_a_known_duration_never_shrinks_the_ceiling(monkeypatch):
     monkeypatch.setattr(at, "_fetch_readrate", lambda: 8.0)
     monkeypatch.setattr(at, "_video_duration_sec", lambda p, v: 60.0)  # 1 minute
     assert at._fetch_timeout_s("twitch", "x") == at._REMOTE_AUDIO_FETCH_TIMEOUT_S

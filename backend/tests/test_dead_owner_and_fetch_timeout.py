@@ -34,13 +34,16 @@ def test_a_fetch_timeout_is_the_transient_class_the_retry_guard_knows(monkeypatc
     from services.archive_ytdlp import _YtDownloadTimedOut
 
     def _boom(*_a, **_k):
-        raise sp.TimeoutExpired(cmd="ffmpeg", timeout=1)
+        raise sp.TimeoutExpired(cmd="ffmpeg", timeout=1800)
 
-    # Drive the real function: stub only the two I/O seams around the spawn —
-    # resolving the playback URL (network) and the spawn itself (timeout).
+    # Drive the real function: stub only the seams around the spawn —
+    # resolving the playback URL (network) and the SPAWN ITSELF. The spawn is
+    # `_run_fetch_child`, not `hidden_spawn.run`: the pull goes through the
+    # adopted child (see test_transcribe_fetch_child), so stubbing the bare
+    # wrapper here would let the REAL ffmpeg run against a fake URL.
     monkeypatch.setattr(at, "_resolve_remote_playback", lambda *a, **k: ("http://x/a.m3u8", {}))
     monkeypatch.setattr(at, "_fetch_audio_cmd", lambda *a, **k: ["ffmpeg"])
-    monkeypatch.setattr(at.hidden_spawn, "run", _boom)
+    monkeypatch.setattr(at, "_run_fetch_child", _boom)
     monkeypatch.setattr(at, "_fetch_timeout_s", lambda *_a, **_k: 1800)
 
     with pytest.raises(_YtDownloadTimedOut) as excinfo:
