@@ -26,15 +26,18 @@ Stdlib only.
 from __future__ import annotations
 
 
+import json
 import locale
 import logging
 import os
 import signal
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -74,6 +77,162 @@ IDLE_BACKOFF_MAX_S = 300.0
 # and goes stale within 45 s when that loop stops turning.
 CONSUMER_LIVE_AGE_S = 45
 CONSUMER_WAIT_MAX_S = 600.0
+
+
+# --- cheap queue-liveness gate (stdlib only; no settings/deps import) ------
+# WHY THIS EXISTS
+# Every guard in this file — and the child's own belt — ask ONE question: "has
+# the 'transcribe' heartbeat landed in the last 45 s?" The answer comes from
+# archive_db.worker_live(), and the trip there costs far more than the
+# question. archive_db imports services.settings (pydantic); the DB path goes
+# through disk_hygiene.data_dir() -> `deps` (DownloadManager + settings
+# singletons) and a 5.1 MB settings.json parse.
+# Measured 2026-11-09 on this box with psutil io_counters, one process, one
+# stage at a time:
+#   boot                 1.45 MB
+#   + import worker_server   2.19 MB   (0.02 s)
+#   + import archive_db      5.35 MB   (0.14 s)
+#   + archive_db._db_path() 18.64 MB   <- deps + settings.json
+#   + worker_live()         18.82 MB   (1.56 s CPU total)
+# while the useful result is one indexed SELECT. worker.log over the previous
+# 24 h: 3.50 supervisor boots/hour ended at "archive worker already running —
+# nothing to do" (6.25 starts/h total), i.e. ~6.6e7 bytes/hour of reads to read
+# one row; the 6 h window was 3.33/h.
+#
+# THE CONTRACT (and why it cannot cause a wrong decision)
+# worker_live_cheap() answers True/False from stdlib sqlite3 when the DB path is
+# PROVABLE without the settings graph — VODRIP_ARCHIVE_DB, VODRIP_DATA_DIR, or
+# a persisted settings.data_dir, the same precedence disk_hygiene.data_dir()
+# and archive_db._db_path() follow. When the path cannot be proven it returns
+# None, which is never a guess: every caller falls back to
+# archive_db.worker_live(), so a missing/stale/unreadable cheap answer can only
+# cost the slow path it replaces, never a wrong "already running".
+# tests/test_worker_sup_no_boot_storm.py pins the resolution against
+# archive_db._db_path() (the env branch) and pins the byte cost of a no-op
+# child pass, so drift between the two paths cannot land silently.
+
+_DB_PATH_CHEAP_MEMO: Optional[tuple[tuple[str, str, str], Optional[Path]]] = None
+
+
+def _settings_data_dir_cheap() -> Optional[str]:
+    """`settings.data_dir` read with stdlib json, or None when unprovable.
+
+    Mirrors services.settings._get_appdata_dir() (the file's location) and
+    disk_hygiene.data_dir()'s precedence (env -> this setting -> auto). The
+    auto branch (no setting, fastest-disk probe) is deliberately NOT
+    reimplemented: it needs deps/disk_detect, so it answers None and the
+    caller pays the slow path instead of guessing a disk.
+    """
+    app_data = os.environ.get("VODRIP_APP_DATA", "").strip()
+    if app_data:
+        root = Path(app_data)
+    elif sys.platform == "win32":
+        root = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "VOD.RIP"
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library" / "Application Support" / "VOD.RIP"
+    else:
+        root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "VOD.RIP"
+    try:
+        with open(root / "settings.json", encoding="utf-8") as fh:
+            value = json.load(fh).get("data_dir")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return (value or "").strip() or None
+
+
+def queue_db_path_cheap() -> Optional[Path]:
+    """The archive DB path when the environment/settings prove it, else None.
+
+    Memoized on the three inputs that can change the answer (the same reason
+    archive_db._db_path() memoizes): resolving the settings branch parses a
+    5.1 MB settings.json, and one supervisor start asks twice — once for the
+    startup guard, once to hand the child its VODRIP_ARCHIVE_DB.
+    """
+    global _DB_PATH_CHEAP_MEMO
+    key = (
+        os.environ.get("VODRIP_ARCHIVE_DB", "").strip(),
+        os.environ.get("VODRIP_DATA_DIR", "").strip(),
+        os.environ.get("VODRIP_APP_DATA", "").strip(),
+    )
+    if _DB_PATH_CHEAP_MEMO is not None and _DB_PATH_CHEAP_MEMO[0] == key:
+        return _DB_PATH_CHEAP_MEMO[1]
+    override, data_dir, _app_data = key
+    if not override and not data_dir:
+        data_dir = _settings_data_dir_cheap() or ""
+    if override:
+        path: Optional[Path] = Path(override)
+    elif data_dir:
+        path = Path(data_dir) / "archive.db"
+    else:
+        path = None
+    _DB_PATH_CHEAP_MEMO = (key, path)
+    return path
+
+
+def worker_live_cheap(age_s: int = 30, tag: str = "transcribe") -> Optional[bool]:
+    """archive_db.worker_live() from stdlib sqlite3; None = cannot prove it.
+
+    Same predicate and same fixed-width UTC ISO comparison as
+    archive_db.worker_live(): a lexicographic compare of `at` against the
+    cutoff is a valid time compare because both are `_now_iso()` output.
+    """
+    path = queue_db_path_cheap()
+    if path is None or not path.exists():
+        return None
+    try:
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=age_s)).isoformat(
+            timespec="seconds"
+        )
+        # mode=ro: this guard reads ONE row and must never create the file,
+        # take a write lock, or leave a -wal behind. A read-only open that
+        # fails (missing -shm on a WAL DB) answers None -> the caller pays
+        # the slow path, which is always correct.
+        con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+    try:
+        row = con.execute(
+            "SELECT 1 FROM worker_heartbeats WHERE tag = ? AND at >= ? LIMIT 1",
+            (tag, cutoff),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+    return bool(row)
+
+
+def _child_env() -> dict:
+    """The child's environment, with the archive DB path made explicit.
+
+    The child's `--once` preflight (top of services/archive_transcribe.py)
+    can answer "someone else owns the queue" from stdlib sqlite3 ONLY when the
+    DB path is provable without the settings graph. This supervisor already
+    knows the path, so it hands it over (`VODRIP_ARCHIVE_DB` is the same
+    override archive_db honours: "use exactly this file") instead of making
+    every child boot re-derive it through `deps` plus a 5.1 MB settings.json
+    parse. Without it the preflight does nothing and the child pays the full
+    import exactly as before, so this can only make the child cheaper.
+    """
+    env = dict(os.environ)
+    if env.get("VODRIP_ARCHIVE_DB", "").strip():
+        return env
+    path = queue_db_path_cheap()
+    if path is None:
+        try:
+            from services import archive_db
+
+            path = archive_db._db_path()
+        except Exception:  # noqa: BLE001 - a broken DB path must not block work
+            logger.debug(
+                "worker_server: could not resolve the DB path for the child",
+                exc_info=True,
+            )
+            return env
+    env["VODRIP_ARCHIVE_DB"] = str(path)
+    return env
+
+
 # The loop's wait, bound once so a test can drive the REAL spawn loop without
 # patching the global `time` module (doing that froze the suite: pytest's own
 # machinery sleeps through the same module object).
@@ -1217,13 +1376,22 @@ def main() -> int:
     # queue already has a live consumer (in-process or another detached
     # worker) — spawning a second would double-load the whisper model.
     # The child re-checks inside --once (belt and suspenders).
-    from services import archive_db  # local: keep boot light
+    #
+    # Answered from stdlib sqlite3 first (`worker_live_cheap`): reaching
+    # archive_db for this ONE row costs ~13 MB of `deps`/settings reads on top
+    # of the interpreter boot (see the gate's comment for the stage-by-stage
+    # measurement). None means the cheap path cannot PROVE the DB path — then,
+    # and only then, pay for the slow truth.
+    consumer_live = worker_live_cheap(age_s=CONSUMER_LIVE_AGE_S)
+    if consumer_live is None:
+        from services import archive_db  # local: keep boot light
 
-    if archive_db.worker_live(age_s=45) and not _takeover_requested():
+        consumer_live = archive_db.worker_live(age_s=CONSUMER_LIVE_AGE_S)
+    if consumer_live and not _takeover_requested():
         _log(logf, "archive worker already running — nothing to do.")
         logf.close()
         return 0
-    if archive_db.worker_live(age_s=45):
+    if consumer_live:
         # The heartbeat says a consumer is live, but the operator says it is
         # not consuming. Say so out loud: this line is the only record that two
         # workers may now overlap on the archive.
@@ -1330,6 +1498,7 @@ def main() -> int:
             proc = hidden_spawn.Popen(
                 cmd,
                 cwd=str(BACKEND_DIR),
+                env=_child_env(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,

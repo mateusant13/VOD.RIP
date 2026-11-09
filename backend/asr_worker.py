@@ -162,16 +162,33 @@ def _archive_worker() -> int:
 
 
 def _transcribe_once() -> int:
-    """Supervised-child dispatch: drain the archive_jobs queue once."""
+    """Supervised-child dispatch: drain the archive_jobs queue once.
+
+    The two guards below are the SAME question `services.archive_transcribe`
+    asks at import time — and the answer decides whether the ASR graph is
+    imported at all. It is therefore answered from stdlib sqlite3 first
+    (`worker_server.worker_live_cheap`, which returns None when the DB path
+    cannot be proven without `deps`); the full archive_db/ASR import only
+    happens on the work path. Measured 2026-11-09: the no-op boot this skips
+    read 22.3 MB and burned ~0.8 s of CPU.
+    """
     import logging
 
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    from services import archive_db  # noqa: PLC0415
+    try:
+        from worker_server import worker_live_cheap  # noqa: PLC0415 - stdlib-only gate
+    except Exception:  # noqa: BLE001 - a missing gate must never block a pass
+        worker_live_cheap = None
 
-    if archive_db.worker_live(age_s=45):
+    live = worker_live_cheap(age_s=45) if worker_live_cheap is not None else None
+    if live is None:
+        from services import archive_db  # noqa: PLC0415
+
+        live = archive_db.worker_live(age_s=45)
+    if live:
         return 0
     from services.archive_transcribe import _set_worker_low_priority, run_worker  # noqa: PLC0415
 

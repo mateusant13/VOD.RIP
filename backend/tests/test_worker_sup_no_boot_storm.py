@@ -309,3 +309,147 @@ def test_a_killed_childs_scratch_is_reclaimed(monkeypatch, tmp_path):
     assert not ours.exists(), "the killed child's own scratch must be gone"
     assert live.exists(), "another pid's scratch is not ours to delete"
     assert unmarked.exists(), "no marker means unknown owner: leave it to disk_hygiene"
+
+# --- the no-op pass must not import the ASR graph (2026-11-09) --------------
+# Measured on this box, one real pass, psutil io_counters, 5 ms sampler:
+#
+#   stage (fresh process)                   read_bytes   read_ops   CPU
+#   boot                                        1.45 MB       112     -
+#   + import worker_server                      2.19 MB       156  0.02 s
+#   + import archive_db                         5.35 MB       652  0.14 s
+#   + archive_db._db_path() (deps+settings)    18.64 MB        -   1.56 s
+#   + worker_live()  (the ONE row we want)     18.82 MB      1557  1.56 s
+#
+# and the child paid the whole ASR import (21.6 MB of module files: numpy 7.8,
+# pydantic_core 5.3, sherpa/panns the rest) BEFORE its `--once` guard could
+# read that row. These tests pin the fix: the cheapest instrument (stdlib
+# sqlite3) answers the guards, and the expensive graph is imported only when a
+# pass actually has work.
+
+
+def _scratch_db_with_heartbeat(tmp_path, age_s=0.0):
+    """A real sqlite DB carrying the single row worker_live() reads."""
+    import datetime as _dt
+    import sqlite3
+
+    db = tmp_path / "archive.db"
+    con = sqlite3.connect(str(db))
+    con.execute(
+        "CREATE TABLE worker_heartbeats (tag TEXT PRIMARY KEY, at TEXT, pid INTEGER)"
+    )
+    at = (
+        _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=age_s)
+    ).isoformat(timespec="seconds")
+    con.execute("INSERT INTO worker_heartbeats VALUES ('transcribe', ?, 424242)", (at,))
+    con.commit()
+    con.close()
+    return db
+
+
+def test_worker_live_cheap_reads_the_same_predicate(tmp_path, monkeypatch):
+    import worker_server
+
+    db = _scratch_db_with_heartbeat(tmp_path)
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(db))
+    assert worker_server.worker_live_cheap(age_s=45) is True
+    assert worker_server.worker_live_cheap(age_s=45, tag="nobody") is False
+
+
+def test_worker_live_cheap_never_guesses_the_db_path(tmp_path, monkeypatch):
+    """None, not False: an unprovable path must fall back to archive_db.
+
+    A wrong "False" would spawn a duplicate consumer; a wrong "True" would park
+    the queue. Neither is reachable because None is the only answer a missing
+    path produces.
+    """
+    import worker_server
+
+    monkeypatch.delenv("VODRIP_ARCHIVE_DB", raising=False)
+    monkeypatch.delenv("VODRIP_DATA_DIR", raising=False)
+    monkeypatch.setenv("VODRIP_APP_DATA", str(tmp_path / "no-settings-here"))
+    assert worker_server.queue_db_path_cheap() is None
+    assert worker_server.worker_live_cheap(age_s=45) is None
+
+
+def test_the_cheap_path_agrees_with_archive_db(tmp_path, monkeypatch):
+    """Drift guard: the env branch must resolve to the file archive_db opens."""
+    import worker_server
+    from services import archive_db
+
+    monkeypatch.delenv("VODRIP_ARCHIVE_DB", raising=False)
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path / "data"))
+    assert worker_server.queue_db_path_cheap() == archive_db._db_path()
+
+
+def test_a_noop_pass_does_not_read_the_asr_graph(tmp_path):
+    """RED before the preflight, green after — the bytes are the assertion.
+
+    The child is spawned exactly as worker_server spawns it, with the
+    VODRIP_ARCHIVE_DB it hands over, against a scratch DB whose 'transcribe'
+    heartbeat is fresh. A pass that claims nothing must answer "someone else
+    owns the queue" from stdlib sqlite3 and exit BEFORE numpy/pydantic/
+    sherpa are imported.
+
+    Same command, same DB, measured 2026-11-09 (suite env, so the settings
+    graph is not re-read: VODRIP_ARCHIVE_DB already points at the scratch DB):
+        before  10.61 MB  1 079 read ops  1.11 s CPU
+        after    2.57 MB    181 read ops  0.11 s CPU
+    Against the production DB (path resolved through `deps` + a 5.1 MB
+    settings.json) the same pass measured 21.2 MB / 1 733 ops / 1.6 s CPU.
+    The 8 MB ceiling sits below the pre-fix value in BOTH environments and 3x
+    above the after value, so it cannot pass on a regression that reinstates
+    the import.
+    """
+    import os
+    import subprocess
+    import sys
+    import threading
+    import time
+    from pathlib import Path
+
+    import psutil
+
+    db = _scratch_db_with_heartbeat(tmp_path)
+    backend = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "VODRIP_ARCHIVE_DB": str(db)}
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "services.archive_transcribe", "--once",
+         "--poll-interval", "2"],
+        cwd=str(backend),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    child = psutil.Process(proc.pid)
+    seen = {"read": 0, "ops": 0, "cpu": 0.0}
+    stop = threading.Event()
+
+    def _sample():
+        while not stop.is_set():
+            try:
+                io = child.io_counters()
+                cpu = sum(child.cpu_times()[:2])
+            except psutil.Error:
+                return
+            if io.read_bytes >= seen["read"]:
+                seen.update(read=io.read_bytes, ops=io.read_count, cpu=cpu)
+            time.sleep(0.005)
+
+    sampler = threading.Thread(target=_sample, daemon=True)
+    sampler.start()
+    try:
+        out, _ = proc.communicate(timeout=120)
+    finally:
+        stop.set()
+        sampler.join(timeout=2.0)
+
+    assert proc.returncode == 0, (proc.returncode, out[-2000:])
+    assert "already running" in out, out[-2000:]
+    assert seen["read"] < 8_000_000, (
+        f"a no-op pass read {seen['read'] / 1e6:.2f} MB / {seen['ops']} ops "
+        f"({seen['cpu']:.2f} s CPU): the ASR graph was imported to read one row"
+    )
+    assert seen["ops"] < 800, f"{seen['ops']} read ops: an import graph, not a sqlite row"

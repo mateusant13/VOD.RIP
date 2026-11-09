@@ -91,6 +91,46 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
+# --- `--once` preflight: answer "someone else owns the queue" BEFORE the ----
+# ASR graph is imported. The guard in __main__ below asks the same question,
+# but by the time it runs this module has already imported sherpa/panns/
+# numpy/pydantic: measured 2026-11-09 with psutil io_counters on one real
+# `--once` pass, a pass that only discovered "already running" read 22.3 MB
+# across 1 490+ read ops and burned ~0.8 s of CPU, of which the module graph
+# is 21.6 MB (site-packages 14.7, of which numpy alone 7.8 and pydantic_core
+# 5.3) — to read ONE sqlite row.
+#
+# worker_server passes the resolved DB path in VODRIP_ARCHIVE_DB, so the
+# answer is a stdlib sqlite3 SELECT here. Without that env (a human running
+# `python -m services.archive_transcribe --once` by hand) worker_live_cheap
+# returns None, this block does nothing, and the module pays the full import
+# exactly as before. Correctness is unchanged either way: the __main__ guard
+# below still runs against the real archive_db, and this block only ever
+# exits on the SAME predicate (`worker_live(45)`) plus the SAME takeover
+# escape hatch.
+if __name__ == "__main__" and "--once" in sys.argv:
+    try:
+        from worker_server import worker_live_cheap
+    except Exception:  # noqa: BLE001 - a missing gate must never block a pass
+        worker_live_cheap = None
+    if worker_live_cheap is not None:
+        _preflight_live = worker_live_cheap(age_s=45)
+        _preflight_takeover = os.environ.get(
+            "VODRIP_WORKER_TAKE_OVER", ""
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        if _preflight_live and not _preflight_takeover:
+            # Same line, same format as the __main__ guard's belt: the
+            # supervisor pumps this to worker.log, and the shape of that line
+            # is what the churn measurements count.
+            logging.basicConfig(
+                level=logging.INFO,
+                format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+            )
+            logging.getLogger(__name__).info(
+                "archive worker already running - nothing to do (exit 0)"
+            )
+            raise SystemExit(0)
+
 from services import archive_db, photon_asr, transcript_fix, transcript_structure
 try:
     from services.resource_governor import get_governor, _GOVERNOR_TARGET, _GOVERNOR_BACKOFF, _GOVERNOR_CLAMP
