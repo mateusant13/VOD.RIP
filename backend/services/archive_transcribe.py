@@ -4375,6 +4375,13 @@ _FETCH_CODEC_ARGS = ["-sample_fmt", _FETCH_SAMPLE_FMT, "-c:a", "flac", "-f", "fl
 # cost without running it; never below 2x the cheapest observed content.
 _FETCH_BYTES_PER_MEDIA_SEC = 19_600.0
 _REMOTE_AUDIO_FETCH_TIMEOUT_S = 30 * 60.0
+# ffmpeg's per-READ stall bound (`-rw_timeout`, microseconds) for the audio
+# pull. The whole-fetch budget above answers "how long may this VOD take"; this
+# answers "how long may the socket stay silent before the pull is declared
+# dead". 30 s is far longer than an HLS segment takes to arrive on this box and
+# far shorter than the ~38 min budget that let a Cloudflare-blocked Kick URL
+# park a child (measured 2026-11-09: 17 min, 0 % CPU, 1.9 GB private commit).
+_FETCH_RW_TIMEOUT_US = 30_000_000
 # Watchdog cadence for the fetch heartbeat (P1-2): refresh the job row every
 # 5 min while the blocking ffmpeg run is in flight, far under the 45 min
 # reclaim window. Tests shrink this to make the watchdog observable.
@@ -4736,10 +4743,22 @@ def _fetch_timeout_s(platform: str, video_id: str) -> float:
 
 
 def _fetch_audio_cmd(ffmpeg: str, audio_url: str, headers, out_audio: Path) -> list:
-    """The ffmpeg argv for the background audio pull (pure, so a test can pin it)."""
+    """The ffmpeg argv for the background audio pull (pure, so a test can pin it).
+
+    ``-rw_timeout`` is a STALL bound, not a budget: without it ffmpeg's HTTP
+    demuxer waits on a socket that never answers for as long as the process
+    lives, and the only other bound is the whole-fetch budget
+    (``_fetch_timeout_s``, ~38 min for a 6.5 h VOD at 12x). Measured
+    2026-11-09: a Kick HLS URL the live-status gate reported as
+    ``kick_blocked`` (Cloudflare) held the child + ffmpeg + ~1.9 GB of private
+    commit for 17 minutes with 0 % CPU until the owner killed it by hand. At
+    30 s of dead socket the pull fails, the row goes back to the queue through
+    the ordinary fetch-failure path, and the child exits after its pass.
+    """
     cmd = [ffmpeg, "-y", "-v", "error", "-threads", "1"]
     for key, value in (headers or {}).items():
         cmd += ["-headers", f"{key}: {value}"]
+    cmd += ["-rw_timeout", str(_FETCH_RW_TIMEOUT_US)]
     rate = _fetch_readrate()
     if rate > 0 and _ffmpeg_supports_readrate(ffmpeg):
         cmd += ["-readrate", f"{rate:g}"]

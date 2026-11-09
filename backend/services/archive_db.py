@@ -4206,6 +4206,33 @@ def _pid_alive(pid: int) -> bool:
 # row every 5 min — archive_transcribe._FETCH_HEARTBEAT_INTERVAL_S).
 LEGACY_ORPHAN_SILENCE_S = 600
 
+# A live consumer re-stamps its 'transcribe' heartbeat every poll iteration
+# (~2 s), so this much silence already means dead or wedged — the same window
+# worker_live() uses.
+CONSUMER_HEARTBEAT_AGE_S = 45
+
+
+def _consumer_owner_dead() -> bool:
+    """True when NO live process owns the 'transcribe' heartbeat.
+
+    The pid on a row is a NUMBER, not an identity: Windows hands a dead
+    worker's number to an unrelated process within seconds, so `_pid_alive`
+    can answer "alive" for a process that never touched the row. The
+    heartbeat's pid is stamped by the consumer itself on every poll, so a
+    fresh one names a real owner and a missing/stale one means no process can
+    be executing a claim at all.
+
+    Unmeasurable answers False: a broken DB must never make this sweep steal
+    a live job.
+    """
+    try:
+        owner = worker_heartbeat_owner("transcribe", age_s=CONSUMER_HEARTBEAT_AGE_S)
+    except Exception:
+        return False
+    if owner is None:
+        return True
+    return not _pid_alive(int(owner))
+
 
 def requeue_dead_owner_jobs() -> int:
     """Release 'running' rows whose owning PROCESS is gone, before the cap counts them.
@@ -4235,6 +4262,18 @@ def requeue_dead_owner_jobs() -> int:
     So the release now spends `reclaim_relaunch_plan` budget — the same pure
     arithmetic the stale reclaim uses — and PARKS the row once it is spent.
     `progress` is kept: rewinding it made every relaunch look like fresh work.
+
+    A live recorded pid is not proof of a live owner (Windows recycles pids
+    within seconds). That edge is deliberately NOT settled here: the cap's own
+    stale window (45 min) already makes such a row reclaimable at the next
+    claim, and releasing a row that is still inside that window would break the
+    cap boundary `test_stale_transcribe_reclaim_cap_gate` pins (a slow decode
+    chunk may legitimately go up to the 1350 s job-liveness bound without a
+    stamp). This sweep therefore answers only the one fact it can prove — the
+    recorded pid is not alive — plus the boot caller, which is what makes an
+    orphaned row reclaimable on the NEXT START instead of waiting for a claim
+    the cap is blocking.
+
     Returns rows SETTLED (released + parked), which is what the callers' "the
     sweep did something" test means.
     """

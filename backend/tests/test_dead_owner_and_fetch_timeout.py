@@ -169,3 +169,110 @@ def test_a_dead_owner_past_budget_is_parked_not_relaunched(dead_pid):
     finally:
         archive_db.execute("DELETE FROM archive_jobs WHERE id='proof-dead-parked'")
 
+
+def test_the_fetch_argv_bounds_a_stalled_socket(tmp_path):
+    """The fetch argv must carry ffmpeg's per-read stall bound.
+
+    Measured 2026-11-09: a Kick HLS URL the live-status gate reported as
+    `kick_blocked` (Cloudflare) held the child + ffmpeg + ~1.9 GB of private
+    commit for 17 minutes at 0 % CPU. The only bound was the whole-fetch
+    budget (~38 min for a 6.5 h VOD at 12x), so a socket that never answers
+    looked exactly like a slow download. `-rw_timeout` is the missing bound:
+    with it, a stalled socket fails in seconds (see the test below).
+    """
+    cmd = archive_transcribe._fetch_audio_cmd(
+        "ffmpeg", "http://127.0.0.1:1/x.m3u8", {}, tmp_path / "a.flac",
+    )
+    assert "-rw_timeout" in cmd, cmd
+    value = cmd[cmd.index("-rw_timeout") + 1]
+    assert value == str(archive_transcribe._FETCH_RW_TIMEOUT_US), cmd
+    # It must be an INPUT option: ffmpeg reads it before `-i`, or it is ignored.
+    assert cmd.index("-rw_timeout") < cmd.index("-i"), cmd
+    assert 0 < archive_transcribe._FETCH_RW_TIMEOUT_US <= 60_000_000, cmd
+
+
+def test_a_stalled_socket_fails_within_the_rw_timeout(monkeypatch, tmp_path):
+    """Drive the real fetch against a server that ACCEPTS and never answers.
+
+    Before the bound this call sat on the socket until the whole-fetch budget
+    expired; now ffmpeg gives up after `_FETCH_RW_TIMEOUT_US` and the failure
+    comes out as the ordinary fetch RuntimeError, which the job-level guard
+    requeues (never an engine retry). Asserted on the wall clock: a test that
+    passes only because the budget was short is exactly the defect.
+    """
+    import socket
+    import threading
+
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    port = srv.getsockname()[1]
+    held: list = []
+
+    def _accept_forever() -> None:
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            held.append(conn)  # accepted, never writes a byte: a stalled read
+
+    threading.Thread(target=_accept_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(
+            archive_transcribe, "_FETCH_RW_TIMEOUT_US", 2_000_000
+        )
+        monkeypatch.setattr(
+            archive_transcribe, "_resolve_remote_playback",
+            lambda *a, **k: (f"http://127.0.0.1:{port}/x.m3u8", {}),
+        )
+        monkeypatch.setattr(archive_transcribe, "_fetch_timeout_s", lambda *_a, **_k: 600)
+        t0 = time.monotonic()
+        with pytest.raises(RuntimeError) as excinfo:
+            archive_transcribe._fetch_remote_audio(
+                "twitch", "1", "chan", tmp_path / "a.flac"
+            )
+        elapsed = time.monotonic() - t0
+        assert "ffmpeg HLS audio fetch failed" in str(excinfo.value), excinfo.value
+        assert elapsed < 20.0, f"stalled socket held the fetch for {elapsed:.1f}s"
+    finally:
+        srv.close()
+        for conn in held:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def test_importing_the_events_module_does_not_import_numpy():
+    """A fetch-only transcribe child must not pay numpy's commit charge.
+
+    `services.archive_events` used to run its module self-check at import;
+    that check calls `extract_events`, which imports numpy, and numpy commits
+    ~620 MB of OpenBLAS thread-pool arena with no resident pages (measured
+    2026-11-09: `import services.archive_events` 10 MB -> 644 MB private,
+    RSS 40 MB). `archive_transcribe` imports that module at load time, so
+    every child paid it before fetching a byte. The self-check now runs only
+    under `python -m services.archive_events`.
+    """
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(backend_dir)
+    code = (
+        "import sys\n"
+        "import services.archive_events\n"
+        "import services.archive_transcribe\n"
+        "assert 'numpy' not in sys.modules, 'numpy imported at load'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], cwd=str(backend_dir), env=env,
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr[-800:]
+

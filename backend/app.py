@@ -182,9 +182,26 @@ def _spawn_detached_worker() -> Optional[int]:
     Returns a child pid (the launcher's), or None when the spawn failed
     (source builds fall back to the in-process worker; frozen builds leave
     jobs queued until an explicit ASR request installs the runtime).
+
+    ``detach=True`` is NOT optional here. Without it `hidden_spawn.Popen`
+    adopts the launcher into this process's kill-on-close job object, and
+    Windows gives the launcher's children the same membership — so the
+    supervisor and its archive_transcribe child die whenever the app process
+    goes away (a dev reload, a closed window). Measured 2026-11-09:
+    `IsProcessInJob(supervisor pid 18732)` and its child 53004 both answered
+    True while the app held no other job, and every reload in
+    tmp/devall-detached.log was followed by "released 1 'running' row(s)
+    whose owning process is gone" — a job killed mid-transcription.
     """
     if os.environ.get("VODRIP_NO_DAEMONS") == "1":
         return None  # tests: never leak orphaned daemons on a user's box
+    # A live supervisor is a fact this process can read WITHOUT spawning: its
+    # machine-session mutex (dropped by the kernel on death, so it cannot go
+    # stale). Every app reload used to pay a full interpreter + service-tree
+    # boot only for the child to exit at its own first-wins guard.
+    if hidden_spawn.mutex_exists(hidden_spawn.WORKER_SERVER_MUTEX):
+        logger.debug("archive worker supervisor already owns the machine — not spawning")
+        return None
     backend_dir = Path(__file__).resolve().parent
     if getattr(sys, "frozen", False):
         # The base executable no longer contains the ASR worker. The optional
@@ -198,6 +215,7 @@ def _spawn_detached_worker() -> Optional[int]:
             worker_exe = runtime_executable()
             proc = hidden_spawn.Popen(
                 [str(worker_exe), "--archive-worker"],
+                detach=True,
                 cwd=str(worker_exe.parent),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -214,6 +232,7 @@ def _spawn_detached_worker() -> Optional[int]:
         try:
             proc = hidden_spawn.Popen(
                 _detached_launcher_cmd(backend_dir / "worker_server.py"),
+                detach=True,
                 cwd=str(backend_dir),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -229,6 +248,7 @@ def _spawn_detached_worker() -> Optional[int]:
     try:
         proc = hidden_spawn.Popen(
             [sys.executable, str(backend_dir / "worker_server.py")],
+            detach=True,
             cwd=str(backend_dir),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -239,6 +259,33 @@ def _spawn_detached_worker() -> Optional[int]:
         logger.debug("detached worker spawn failed", exc_info=True)
         return None
     return proc.pid
+
+
+def _detached_supervisor_alive() -> bool:
+    """True when a worker supervisor owns the machine-session mutex.
+
+    The kernel object is the ONE liveness fact a reload cannot fake: it is
+    created by worker_server.main (the frozen runtime runs the same main) and
+    dropped by the kernel when that process dies, so it cannot go stale the
+    way a heartbeat can. Measured 2026-11-09 12:56:50Z: the heartbeat-based
+    watchdog declared the detached worker gone and started an in-process
+    consumer while supervisor pid 48556 was alive and polling (worker.log
+    09:56:31 -> 09:58:01 "another consumer owns the queue"); the next reload
+    killed that in-process consumer mid-job and orphaned
+    transcribe-twitch-2913537299 at progress 0.115.
+    """
+    return hidden_spawn.mutex_exists(hidden_spawn.WORKER_SERVER_MUTEX)
+
+
+def _worker_boot_route(*, spawned_pid: Optional[int], supervisor_alive: bool) -> str:
+    """Who consumes the archive queue on this boot: 'detached' or 'inprocess'.
+
+    'detached' when a supervisor exists — spawned now (``spawned_pid``) or
+    already alive (``supervisor_alive``, its mutex). 'inprocess' ONLY when
+    neither holds, so exactly one consumer ever owns the queue and a reload
+    can never orphan the row the other one was working on.
+    """
+    return "detached" if (spawned_pid is not None or supervisor_alive) else "inprocess"
 
 
 def _spawn_detached_background() -> Optional[int]:
@@ -1244,33 +1291,72 @@ async def _app_lifespan(_app: FastAPI):
         try:
             from services import archive_db
 
+            # A 'running' row whose owning process is gone is reclaimed on the
+            # NEXT START, not only inside a consumer's claim loop
+            # (archive_transcribe._claim_next_job): with no consumer alive
+            # nothing else ever looks at the row, it keeps reporting progress
+            # that never moves, and it holds the transcribe cap shut.
+            # Measured 2026-11-09 12:48Z-12:57Z: transcribe-kick-5a2327ef sat
+            # 'running' at progress 0.1015 for 9 min with no process behind it
+            # (psutil census: none) and moved only when the NEXT consumer
+            # booted. Same CAS the claim uses; parks only when the relaunch
+            # budget is spent.
+            try:
+                reclaimed = archive_db.requeue_dead_owner_jobs()
+                if reclaimed:
+                    logger.warning(
+                        "startup: released %d 'running' row(s) whose owning "
+                        "process is gone", reclaimed,
+                    )
+            except Exception:
+                logger.debug("startup dead-owner sweep failed", exc_info=True)
+
             pending = archive_db.has_pending_jobs()
             spawned_pid = _spawn_detached_worker() if pending else None
-            if spawned_pid is not None:
-                logger.info(
-                    "Archive worker: detached supervisor spawned (pid %s) — "
-                    "in-process worker skipped", spawned_pid,
-                )
+            # The mutex is read AFTER the spawn attempt on purpose: when a
+            # supervisor is already up, _spawn_detached_worker returns None
+            # without paying a boot, and this probe is what keeps the
+            # in-process consumer out of its queue.
+            route = _worker_boot_route(
+                spawned_pid=spawned_pid,
+                supervisor_alive=_detached_supervisor_alive(),
+            )
+            if route == "detached":
+                if spawned_pid is not None:
+                    logger.info(
+                        "Archive worker: detached supervisor spawned (pid %s) — "
+                        "in-process worker skipped", spawned_pid,
+                    )
+                else:
+                    logger.info(
+                        "Archive worker: a detached supervisor already owns the "
+                        "worker mutex — in-process worker skipped"
+                    )
 
                 def _watch_detached_worker() -> None:
                     # The detached worker exits rc 0 once the queue is drained.
-                    # When its heartbeat goes stale while the app still runs,
-                    # the in-process worker takes over so jobs enqueued at
-                    # runtime (search kicks, channel sync) keep a consumer.
+                    # When it is GONE — the kernel mutex is dropped and no
+                    # heartbeat lands — the in-process worker takes over so
+                    # jobs enqueued at runtime (search kicks, channel sync)
+                    # keep a consumer.
                     #
-                    # Boot race: the watchdog's first poll can run before the
-                    # detached supervisor+child stamp their first heartbeat.
-                    # worker_server boots ~1s, child import ~2-6s, and the
-                    # child's claim-time GPU-lane measurement samples free VRAM
-                    # over ~60s (median, machine-aware pool) BEFORE the first
-                    # heartbeat — so the grace is 120s, never 75. Require either
-                    # a previously-seen heartbeat OR the grace before concluding
-                    # the detached worker is gone — a single early poll must
-                    # never double-start a worker.
+                    # LIVENESS IS THE MUTEX, NOT THE HEARTBEAT. worker_server
+                    # boots ~1s, its child imports for ~2-6s and the child's
+                    # claim-time GPU-lane measurement samples free VRAM over
+                    # ~60s BEFORE the first stamp, so "the heartbeat went
+                    # stale" is a 45s opinion about a process that is alive
+                    # and working. Measured 2026-11-09 12:56:50Z: this
+                    # watchdog started a second (in-process) consumer while
+                    # supervisor pid 48556 was polling, and the next reload
+                    # killed that consumer mid-job. The 120s grace below is
+                    # kept for the one case the mutex cannot cover: a
+                    # supervisor that died before it ever claimed the mutex.
                     start = time.monotonic()
                     seen_alive = False
                     while not _warm_shutdown.is_set():
-                        if archive_db.worker_live(age_s=45):
+                        if _detached_supervisor_alive():
+                            seen_alive = True
+                        elif archive_db.worker_live(age_s=45):
                             seen_alive = True
                         elif seen_alive or time.monotonic() - start > 120:
                             break

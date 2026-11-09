@@ -520,21 +520,32 @@ def detect_events_video(
 
 
 # --- module self-check (pure logic — no model load, no GPU) ---------------
-
-_classes = ["Laughter", "Clapping", "Scream"]
-_frames = [[0.9, 0.1, 0.8], [0.9, 0.1, 0.8], [0.9, 0.9, 0.8],
-           [0.1, 0.9, 0.8], [0.1, 0.9, 0.1], [0.1, 0.9, 0.1]]
-_ev = extract_events(_frames, _classes, threshold=0.5, min_sec=0.0)
-# Laughter 0.00-0.03 (frames 0-2), Clapping 0.02-0.06 (2-5), Scream 0.00-0.04 (0-3)
-assert [e["event"] for e in _ev] == ["Laughter", "Clapping", "Scream"], _ev
-assert abs(_ev[0]["start_sec"] - 0.0) < 1e-9 and abs(_ev[0]["end_sec"] - 0.03) < 1e-9
-assert _ev[0]["score"] == 0.9 and _ev[1]["score"] == 0.9, "run score = max frame prob"
-assert _ev[2]["score"] == 0.8 and abs(_ev[2]["end_sec"] - 0.04) < 1e-9
-_ev2 = extract_events(_frames, _classes, threshold=0.5, min_sec=0.05)
-assert _ev2 == [], "runs shorter than min_sec must drop (0.03-0.04s < 0.05s)"
-_merged = merge_events([
-    {"start_sec": 0.0, "end_sec": 1.0, "event": "Laughter", "score": 0.7},
-    {"start_sec": 1.1, "end_sec": 2.0, "event": "Laughter", "score": 0.9},
-    {"start_sec": 5.0, "end_sec": 6.0, "event": "Laughter", "score": 0.5},
-])
-assert len(_merged) == 2 and _merged[0]["end_sec"] == 2.0 and _merged[0]["score"] == 0.9
+#
+# `python -m services.archive_events`, NOT at import. The check calls
+# `extract_events`, which imports numpy — and a numpy import commits ~620 MB
+# of OpenBLAS thread-pool arena in THIS process (measured 2026-11-09 on this
+# box: 10 MB -> 632 MB private, 35 MB RSS, i.e. commit charge with no resident
+# pages). `archive_transcribe` imports this module at load time, so every
+# transcribe child paid that before it had fetched a single byte of audio: the
+# child parked on a Cloudflare-blocked Kick fetch held ~1.9 GB of private
+# commit while doing no work (owner measurement 2026-11-09, pid 49872). A
+# fetch-only pass needs no numpy, so the check moves behind the `__main__`
+# guard it was always meant to be.
+if __name__ == "__main__":
+    _classes = ["Laughter", "Clapping", "Scream"]
+    _frames = [[0.9, 0.1, 0.8], [0.9, 0.1, 0.8], [0.9, 0.9, 0.8],
+               [0.1, 0.9, 0.8], [0.1, 0.9, 0.1], [0.1, 0.9, 0.1]]
+    _ev = extract_events(_frames, _classes, threshold=0.5, min_sec=0.0)
+    # Laughter 0.00-0.03 (frames 0-2), Clapping 0.02-0.06 (2-5), Scream 0.00-0.04 (0-3)
+    assert [e["event"] for e in _ev] == ["Laughter", "Clapping", "Scream"], _ev
+    assert abs(_ev[0]["start_sec"] - 0.0) < 1e-9 and abs(_ev[0]["end_sec"] - 0.03) < 1e-9
+    assert _ev[0]["score"] == 0.9 and _ev[1]["score"] == 0.9, "run score = max frame prob"
+    assert _ev[2]["score"] == 0.8 and abs(_ev[2]["end_sec"] - 0.04) < 1e-9
+    _ev2 = extract_events(_frames, _classes, threshold=0.5, min_sec=0.05)
+    assert _ev2 == [], "runs shorter than min_sec must drop (0.03-0.04s < 0.05s)"
+    _merged = merge_events([
+        {"start_sec": 0.0, "end_sec": 1.0, "event": "Laughter", "score": 0.7},
+        {"start_sec": 1.1, "end_sec": 2.0, "event": "Laughter", "score": 0.9},
+        {"start_sec": 5.0, "end_sec": 6.0, "event": "Laughter", "score": 0.5},
+    ])
+    assert len(_merged) == 2 and _merged[0]["end_sec"] == 2.0 and _merged[0]["score"] == 0.9
