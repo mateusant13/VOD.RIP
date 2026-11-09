@@ -13759,3 +13759,26 @@ cold one, and the gate must not accept it.
 
 Lane `WarmClickNoRoundTrip` was dispatched against exactly these three chunks; it reports in
 `runs/TC-20261109-warm-click-no-roundtrip.md`.
+
+### 91.8 The bend gate after today's preview changes: green, 25 laws, 15.5 s
+
+`PYTHONPATH=I:\!watcher pythonw -m watcher run --cpu 40 -- bash tools/bend_verify.sh` → **exit 0**, log
+`runs/TC-20261109-data/bend-verify.log`:
+
+```
+PASS: negative control NEGATIVE_WARM.bend fails on warm_plan_never_keeps_a_duplicate, as it must.
+PASS: negative control NEGATIVE_GATE.bend fails on gate_armed_never_refuses_a_playable_rung, as it must.
+PASS: negative control NEGATIVE_BATCH.bend fails on a_frozen_platform_is_never_claimed_as_warmed, as it must.
+PASS: law inventory matches the pinned 25 laws.
+PASS: LAWS.bend alone reports its laws as open claims: Error: 25 TODOs found.
+PASS: every pinned law is named by a mirror test (44 files scanned).
+PASS: tamper probe A is detected (proof state is checked, not assumed).
+PASS: tamper probe B is detected (proof state is checked, not assumed).
+== gate green ==
+```
+
+Open duty recorded here rather than claimed: the click path gained a NEW pure decision today — *a warm row is offered a
+session exactly when its snapshot can serve it* (`create_warm_session`'s predicate) — and there is **no law for it yet**.
+A decision the product now makes on every click belongs in `LAWS.bend` with its proof, its negative control naming the
+law in `Location:`, and a mirror bound to the real function; adding it before the predicate settles would pin a shape
+that is still moving, so it lands after the click lane reports its final predicate.
