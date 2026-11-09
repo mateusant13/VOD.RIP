@@ -13107,3 +13107,29 @@ channels whose `channel_language='Portuguese'` makes the ASR refuse; 19.5 % dupl
 backend/tests/test_ws1_queue_priority.py -q` -> `17 passed`; `node node_modules/typescript/bin/tsc
 --noEmit` -> rc 0; `node node_modules/vitest/vitest.mjs run src/hooks/useInstantPreview.test.tsx
 src/instantPreview.test.ts` -> `23 passed`; falsifier rc 0 (above).
+
+### §233.6 The on-click clip, proved through the app, and the two guards it needed
+
+`POST /api/previews/clip` on a row with NO warm clip, against the running API:
+
+```
+warm-snapshot YouTube row (KpkSfVkmZ7Y)   359 ms -> gaveta__youtube__KpkSfVkmZ7Y
+Twitch deep row (2923631744)              build finished in 7 s -> kingsman265_twitch__twitch__2923631744.mp4 (5 593 394 B)
+PQAsERaqRs4 (no media url for this video)  declined, session covers the click
+I59TBEdN-YA (members-only)                 refused by upstream, nothing to clip
+```
+
+Two guards came out of those four rows, both measured:
+
+1. **A format entry is not necessarily media.** `PQAsERaqRs4`'s resolver answer carried one
+   googlevideo-hosted url that answered `206 image/webp` (a thumbnail, 24 bytes). `_is_media_url`
+   now pins the host, and the fetched window must contain `ftyp` inside its first 64 bytes — the
+   bytes decide, not the url. Tested in `test_instant_preview.py` (2 new arms, 25 passed).
+2. **`wait_s` is a click budget, not a download budget** (2.5 s). Past it the build keeps running
+   and lands in the registry for the next open; the measured 8.03 s Twitch clip appeared 7 s after
+   an answer that had already returned null. Answering slower than a click is the same as not
+   answering.
+
+Second falsifier run on the same build, with the endpoint live: `startup 1446 · live#1 2405 ·
+live#1:hold PLAYED THROUGH · live#2 1501 · live:hover 1386 · vod 816` — rc 0, `ui=built 2026-11-09
+05:11 current`, host cpu 75 % of 20, class `passed-in-stalled-window`.

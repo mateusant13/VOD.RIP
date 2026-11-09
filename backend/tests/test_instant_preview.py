@@ -591,3 +591,37 @@ async def test_settings_update_keeps_previews_of_removed_channels_in_grace(_prev
     assert not (_previews / "gone.mp4").exists()
     assert not (_previews / "gone.json").exists()
     assert (_previews / "kept.mp4").exists(), "saved channel previews must survive"
+
+
+# --- the on-click clip: two guards that were measured the hard way -----------
+
+def test_the_opened_url_shapes_that_can_be_clipped():
+    """`_opened_ids` is what decides whether a click asks for a clip at all.
+
+    A channel page (a LINK row) must never be treated as a VOD: the live click
+    has its own endpoint and a channel URL has no video behind it.
+    """
+    from services.instant_preview import _opened_ids
+
+    assert _opened_ids("https://www.twitch.tv/videos/2923631744") == ("twitch", "2923631744")
+    assert _opened_ids("https://kick.com/video/408901ab-f2d9-4755-9735-eabb07e5e992")[0] == "kick"
+    assert _opened_ids("https://kick.com/gaules/videos/408901ab-f2d9-4755-9735-eabb07e5e992")[0] == "kick"
+    assert _opened_ids("https://www.youtube.com/watch?v=KpkSfVkmZ7Y") == ("youtube", "KpkSfVkmZ7Y")
+    assert _opened_ids("https://youtu.be/KpkSfVkmZ7Y") == ("youtube", "KpkSfVkmZ7Y")
+    # Live rows: no VOD behind the URL.
+    assert _opened_ids("https://kick.com/sorrisolol") is None
+    assert _opened_ids("https://www.twitch.tv/kingsman265_twitch") is None
+
+
+def test_a_thumbnail_url_is_never_treated_as_media():
+    """MEASURED 2026-11-09, `PQAsERaqRs4`: the resolver handed back a format whose
+    url answered `206 image/webp`. Fetching it wrote 24 bytes, so the clip build
+    was declined only by the size floor — and a smaller thumbnail could have
+    passed it. The host guard makes that structural.
+    """
+    from services.instant_preview import _is_media_url
+
+    assert _is_media_url("https://rr2---sn-oxunxg8pjvn-o8ue7.googlevideo.com/videoplayback?id=1")
+    assert not _is_media_url("https://i.ytimg.com/vi/PQAsERaqRs4/hqdefault.webp")
+    assert not _is_media_url("https://www.youtube.com/watch?v=PQAsERaqRs4")
+    assert not _is_media_url("")

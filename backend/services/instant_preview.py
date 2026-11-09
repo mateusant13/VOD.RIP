@@ -283,6 +283,18 @@ def _fetch_latest_vod(channel: dict, platform: str) -> Optional[dict]:
     return rows[0] if rows else None
 
 
+def _is_media_url(url: str) -> bool:
+    """True only for a host that actually serves video bytes.
+
+    `googlevideo` is YouTube's media CDN; everything else the resolver can hand
+    back (thumbnails on `i.ytimg.com`, page URLs) answers a few hundred bytes of
+    image or HTML at the same Range request — measured 2026-11-09, one such url
+    returned `206 image/webp`.
+    """
+    low = (url or "").lower()
+    return "://" in low and ("googlevideo.com/" in low or "googlevideo.com?" in low)
+
+
 def _slice_from_resolved_youtube(
     url: str, output_path: Path, start_sec: float, end_sec: float
 ) -> bool:
@@ -339,7 +351,11 @@ def _slice_from_resolved_youtube(
 
             vid = extract_video_id(url) or ""
             snap = _get_session_snapshot(vid, 360) if vid else None
-            if snap and snap.get("kind") == "progressive" and "://" in (snap.get("entry_url") or ""):
+            if (
+            snap
+            and snap.get("kind") == "progressive"
+            and _is_media_url(snap.get("entry_url") or "")
+        ):
                 media_url = snap["entry_url"]
                 headers = snap.get("http_headers") or {}
         except Exception:  # noqa: BLE001 - the resolver below is the fallback
@@ -353,6 +369,13 @@ def _slice_from_resolved_youtube(
                     if f.get("url")
                     and f.get("vcodec") not in (None, "none")
                     and f.get("acodec") not in (None, "none")
+                    # A format entry is not necessarily MEDIA. MEASURED
+                    # 2026-11-09 on `PQAsERaqRs4`: the resolver handed back one
+                    # "format" whose url answered `206 image/webp` — a
+                    # THUMBNAIL. Fetching it wrote 24 bytes and the clip was
+                    # declined, which is the right outcome only by the 16 KB
+                    # floor. Pin the host so a non-media url is never tried.
+                    and _is_media_url(f.get("url"))
                 ),
                 None,
             )
@@ -378,6 +401,15 @@ def _slice_from_resolved_youtube(
             )
             if not os.path.isfile(src) or os.path.getsize(src) < 16 * 1024:
                 return _decline("window fetch produced no usable file")
+            # The BYTES decide, not the url. A googlevideo url answered `206
+            # image/webp` for `PQAsERaqRs4` (measured 2026-11-09) — a spent or
+            # mis-assigned entry the host guard cannot see. An MP4 window starts
+            # with a box header, so `ftyp` inside the first 64 bytes is the
+            # cheapest proof that this is media and not a thumbnail.
+            with open(src, "rb") as fh:
+                head = fh.read(64)
+            if b"ftyp" not in head:
+                return _decline(f"window is not a video container (head={head[:16]!r})")
             offset = max(0.0, float(start_sec) - float(started_at or 0.0))
             length = max(0.5, float(end_sec) - float(start_sec) - offset)
             output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1144,12 +1176,21 @@ def _existing_clip(stem: str) -> Optional[dict]:
     return _lazy_entry(stem, sidecar)
 
 
-def ensure_clip(url: str, *, wait_s: float = 6.0) -> Optional[dict]:
+def ensure_clip(url: str, *, wait_s: float = 2.5) -> Optional[dict]:
     """An instant clip for exactly this opened VOD, built on demand.
 
     Returns the entry when the clip is on disk (reused if the pass already made
-    it), or None when the URL is not a VOD shape or the build failed. A second
-    click on the same video waits on the first build instead of slicing twice.
+    it), or None when the URL is not a VOD shape, the build failed, or it needs
+    longer than `wait_s`. A second click on the same video waits on the first
+    build instead of slicing twice.
+
+    `wait_s` is 2.5 s — a CLICK's budget, not a download's. Measured on this box:
+    a YouTube slice from the warm snapshot answers in 369 ms, a Kick VOD in
+    1.1-3.3 s, a Twitch VOD in 4.8-11.3 s. The build is never abandoned: past
+    `wait_s` it keeps running on its thread (the playable 8.03 s clip was on
+    disk 7 s after a request this call had already answered null for), so the
+    answer inside the window is the FAST case and the slow case lands in the
+    registry for the next open while the remote session covers the click.
     """
     ids = _opened_ids(url)
     if not ids:
