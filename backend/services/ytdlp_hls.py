@@ -3909,6 +3909,7 @@ def _download_muxed_dash_clip(
     video_encoder: Optional[str] = None,
     mp4_faststart: bool = False,
     video_fmt: Optional[dict] = None,
+    vod_duration: float = 0.0,
     allow_remote_retry: bool = True,
     use_byte_range: bool = True,
     video_prefix_cache: Optional[str] = None,
@@ -3923,13 +3924,21 @@ def _download_muxed_dash_clip(
     probe = ["-probesize", "8M", "-analyzeduration", "2M"]
     is_ts = output_path.lower().endswith(".ts")
 
+    # `vod_duration` USED TO BE HARDCODED 0.0 HERE, which made the parameter that
+    # `_googlevideo_byte_range` accepts for this exact purpose dead code: the
+    # caller knows the VOD's length (the session has it, or the ffprobe of the
+    # progressive variant), and without it a googlevideo URL that carries no
+    # `dur`/`clen` params and a format dict with no `filesize` yields no range at
+    # all - so the mux read the stream from its START to reach `-ss start`
+    # (measured 2026-11-09: a cold YouTube VOD create answered in 92 ms and
+    # `playlist_ready` only at 24 318 ms).
     v_range = (
         _googlevideo_byte_range(
             video_url,
             start_sec,
             end_sec,
             fmt=video_fmt,
-            vod_duration=0.0,
+            vod_duration=vod_duration,
         )
         if use_byte_range
         else None
@@ -3940,7 +3949,7 @@ def _download_muxed_dash_clip(
             start_sec,
             end_sec,
             fmt=None,
-            vod_duration=0.0,
+            vod_duration=vod_duration,
         )
         if use_byte_range
         else None

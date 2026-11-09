@@ -3255,6 +3255,14 @@ def _ensure_youtube_preview_mux(session: PreviewSession, *, fast: bool = True) -
         start = max(0.0, float(session.crop_start))
         end = max(start + 0.5, float(session.crop_end))
         video_url = _variant_url_for_height(session, height) or session.entry_url
+        # THE BYTE-RANGE PATH NEEDS THE FORMAT. `_googlevideo_byte_range` turns
+        # [start, end] into a byte span only when it can learn the stream's
+        # duration and length; `_stash_youtube_preview_formats` keeps exactly
+        # that metadata on the session for this call, and it was not being
+        # passed — so every cold YouTube VOD mux read the stream from its START
+        # to reach `-ss start`. Measured 2026-11-09: create answered in 92 ms and
+        # `playlist_ready` only at 24 318 ms for `sVfLiVU8YD0` (8x the 3 s
+        # budget); the same video's warm create is 7-8 ms once the mux exists.
         _download_muxed_dash_clip(
             video_url,
             session.preview_audio_url or "",
@@ -3264,6 +3272,8 @@ def _ensure_youtube_preview_mux(session: PreviewSession, *, fast: bool = True) -
             headers=_merge_youtube_session_cookies(
                 session.http_headers, session.vod_url
             ),
+            video_fmt=getattr(session, "preview_video_fmt", None),
+            vod_duration=float(getattr(session, "duration_sec", 0) or 0),
             allow_remote_retry=True,
         )
         yt_log = logging.getLogger("VOD.RIP.youtube")
