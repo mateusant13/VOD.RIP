@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
 
+from services.http_body import body_text
 from services.youtube_fingerprint import youtube_http_headers
 
 logger = logging.getLogger(__name__)
@@ -1211,19 +1212,6 @@ def _language_from_player_data(data: dict) -> Optional[str]:
     return None
 
 
-def _body_text(resp) -> str:
-    """`resp.text` without the chardet scan — a playlist body is UTF-8 by spec.
-
-    `requests` computes `apparent_encoding` by feeding the ENTIRE body to chardet
-    the moment `.text` is touched, and these bodies are HLS playlists / InnerTube
-    JSON. Measured 2026-11-08 with py-spy on the boot warm of 45 channels: 15.7 %
-    of all samples sat inside `chardet.detect`, reached from `_resolve_profile` →
-    `manifest.text`, while the process held 182 473 read syscalls/s at 0.37 MB/s
-    and 87.5 % of a core with nothing else to do.
-    """
-    return (resp.content or b"").decode("utf-8", errors="replace")
-
-
 def _info_from_player_data(
     data: dict,
     video_id: str,
@@ -1348,7 +1336,7 @@ def _resolve_profile(
             else:
                 manifest.raise_for_status()
                 info = _info(
-                    data, video_id, _body_text(manifest), master_url, adaptive_formats=adaptive,
+                    data, video_id, body_text(manifest), master_url, adaptive_formats=adaptive,
                 )
                 if info:
                     logger.debug("InnerTube %s HLS succeeded for %s", profile.name, video_id)
@@ -1596,7 +1584,7 @@ def _collect_merged_innertube_info(
             )
             if manifest.status_code == 200:
                 info = _info_from_player_data(
-                    meta_data, video_id, _body_text(manifest), hls_url,
+                    meta_data, video_id, body_text(manifest), hls_url,
                     adaptive_formats=merged,
                 )
                 if info:

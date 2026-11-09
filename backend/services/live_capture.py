@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 import requests
 
 from services import kick_gate
+from services.http_body import body_text
 from services.kick_api_service import (
     KickGateError as _KickGateError,
     KickRateLimitError as _KickRateLimitError,
@@ -214,7 +215,7 @@ def _twitch_pick_media_variant(master_url: str) -> Optional[str]:
         return None
     from services.twitch_gql_service import _parse_hls_master_variants
 
-    variants = _parse_hls_master_variants(master_url, resp.text)
+    variants = _parse_hls_master_variants(master_url, body_text(resp))
     if not variants:
         return None
     return variants[0]["url"]
@@ -228,7 +229,7 @@ def _twitch_media_has_ads(media_url: str) -> Optional[bool]:
     try:
         resp = _LIVE_HTTP.get(media_url, headers=_TWITCH_HEADERS, timeout=8.0)
         resp.raise_for_status()
-        return "stitched" in resp.text
+        return "stitched" in body_text(resp)
     except (requests.RequestException, OSError, ValueError):
         logger.debug("media playlist fetch failed: %s", media_url)
         return None

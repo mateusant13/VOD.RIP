@@ -57,6 +57,7 @@ import requests
 from services import rl_counter
 from services import ytdlp_env  # noqa: F401 ÔÇö YTDLP_NO_PLUGINS before yt-dlp import
 from services import ytdlp_guard
+from services.http_body import body_text
 from services.audio_format import AUDIO_ONLY_FORMAT_SPEC
 from services import hidden_spawn
 from services.ytdlp_ffmpeg import (
@@ -1897,7 +1898,7 @@ def _resolve_media_playlist(
         )
     r = _SEGMENT_HTTP.get(media_url, headers=headers, timeout=30)
     r.raise_for_status()
-    text = r.text
+    text = body_text(r)
     if len(text) > 5 * 1024 * 1024:
         raise RuntimeError(f"HLS playlist too large ({len(text)} bytes) at {media_url}")
     if "#EXTINF:" in text:
@@ -1965,7 +1966,7 @@ def _parse_m3u8(
     media_url, stream_info = _resolve_media_playlist(media_url, headers, prefer_height)
     r = _SEGMENT_HTTP.get(media_url, headers=headers, timeout=30)
     r.raise_for_status()
-    lines = r.text.splitlines()
+    lines = body_text(r).splitlines()
     MAX_PLAYLIST_LINES = 100_000
     if len(lines) > MAX_PLAYLIST_LINES:
         raise RuntimeError(

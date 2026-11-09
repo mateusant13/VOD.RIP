@@ -9,6 +9,8 @@ from urllib.parse import urljoin
 
 import requests
 
+from services.http_body import body_text
+
 logger = logging.getLogger(__name__)
 
 # Total Mbps (video+audio) when no metadata — tuned for HLS remux (not peak BANDWIDTH).
@@ -266,7 +268,7 @@ def hls_bandwidth_by_height(
     try:
         r = requests.get(master_url, headers=headers, timeout=timeout)
         r.raise_for_status()
-        text = r.text
+        text = body_text(r)
     # request errors only
     except (requests.RequestException, OSError, ValueError) as exc:
         logger.debug("HLS master fetch failed %s: %s", master_url, exc)
@@ -313,7 +315,7 @@ def _parse_media_playlist_segments(
     try:
         r = requests.get(playlist_url, headers=headers, timeout=timeout)
         r.raise_for_status()
-        text = r.text
+        text = body_text(r)
     # request errors only
     except (requests.RequestException, OSError, ValueError) as exc:
         logger.debug("HLS media playlist fetch failed %s: %s", playlist_url, exc)
@@ -396,7 +398,7 @@ def _resolve_hls_master_to_media(
     try:
         r = requests.get(playlist_url, headers=headers, timeout=12.0)
         r.raise_for_status()
-        text = r.text
+        text = body_text(r)
     # request errors only
     except (requests.RequestException, OSError, ValueError) as exc:
         logger.debug("HLS playlist fetch failed %s: %s", playlist_url, exc)
