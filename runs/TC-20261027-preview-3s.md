@@ -13294,3 +13294,47 @@ single pass — the cap is a budget, and the next passes keep walking.
 
 Command (status reads only; no warm triggered by it):
 `py -3 -c "... /api/preview/warm/status per row ..."` -> table above, exit 0.
+
+### 89.6 Matrix through the falsifier on 2026-11-09 13:05Z (two pins per launch)
+
+The four-pin launch in this section's first attempt reported **NO ARM for every url:card pin** on
+the same build where a single pin then reported 8 612 ms (bg_664) — the instrument's per-pin loop
+does not survive four pages while the tree reloads (44 reloads that hour). Two pins per launch is
+what the run below uses, and it is green:
+
+```
+PLATFORM MATRIX  limit 3000 ms  (4 measured arm(s))
+live:gaules   live#1      1871  PASS   gaulesTwitch
+live:gaules   live#2      1051  PASS   gaulesTwitch
+url:card      twitch vod  2548  PASS   single-press=2548ms
+url:card:2    kick vod     484  PASS   single-press=484ms
+VERDICT: PASS - every measured platform arm is under 3000 ms      child exit 0
+```
+
+Command: `PYTHONPATH=I:/!watcher py -3 -m watcher run --cpu 40 -- node
+scripts/verify-preview-platform-matrix.mjs --live=gaules --url=https://www.twitch.tv/videos/2536167775,
+https://kick.com/titiltei/videos/72e564c1-fb64-45f7-bc6d-caf73e42d90c`
+
+### 89.7 The YouTube half of the matrix is green, and a video YouTube refuses costs 15 s
+
+```
+node scripts/verify-preview-platform-matrix.mjs --url=<youtube video>,<youtube live>
+  url:card    youtube video  1934  PASS  single-press=1934ms
+  url:card:2  youtube live   2661  PASS  single-press=2661ms
+  VERDICT: PASS - every measured platform arm is under 3000 ms     child exit 0
+```
+
+**The refusal that takes 15 s.** A cold YouTube VOD (`xcU-KZFptYQ`, `surtepi`'s list, no warm
+snapshot) answered `create 103 ms` and then `PreviewNoOutput: no media event within 15000 ms`,
+with `/master.m3u8` at 404 after. The per-client probe says why, and it says it in 141 ms:
+
+```
+tmp/yt_client_probe.py xcU-KZFptYQ
+  IOS/VISIONOS/ANDROID/TVHTML5/MWEB/ANDROID_VR  UNPLAYABLE  'It was blocked due to the claimed content by SME.'
+  WEB_SAFARI/WEB                                UNPLAYABLE  'Video unavailable'
+  WEB_EMBEDDED                                  ERROR       'This video is unavailable'
+```
+
+So the video is not ours to fix — but the APP spends 15 s of spinner to learn what the ladder
+knew in 141 ms, and then 404s. Recorded as the next work item (fail fast with the platform's own
+reason instead of letting the media monitor time out); not fixed in this section.
