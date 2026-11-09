@@ -578,6 +578,50 @@ def lookup_playlist(session: "PreviewSession", upstream_url: str) -> Optional[by
     return rewritten.encode("utf-8")
 
 
+def warmed_media_playlist(url: str, platform: str = "") -> Optional[Tuple[str, int]]:
+    """(media playlist upstream URL, bandwidth) for a warmed VOD, from disk only.
+
+    The click used to answer ``404 "Preview session has no upstream master yet"``
+    for a FULLY warm row, because the session's master URL only exists once the
+    platform resolve returns. Measured 2026-11-08 (gate arm, Kick
+    ``72e564c1-fb64-45f7-bc6d-caf73e42d90c``, ``ready=true seconds=10.0
+    playlist_cached=true``): the master answered 404 in 16 ms, repeatedly, until
+    the resolve finished — so the player waited on a resolve it did not need, and
+    every warm arm in the run reported ``ATTRIB: master-retries(N)-despite-ready``
+    (first frame 629-4699 ms against a 400 ms budget, 24/24 RED).
+
+    The head already stores the media playlist URL it fetched (``media_playlist``
+    in the tier meta) and that playlist's text, keyed by that exact URL — so a
+    master naming it is enough: the player asks for the media playlist, the proxy
+    answers from ``lookup_playlist``, and the segments come from ``lookup_segment``.
+    The caller must rewrite this URL through the local resource proxy; handing the
+    raw upstream URL to the browser would bypass the proxy (and Kick's referer
+    check).
+
+    Returns None when there is no usable head, and the caller keeps its old
+    error path.
+    """
+    ident = vod_identity(url or "", platform or "")
+    if not ident:
+        return None
+    plat, vid = ident
+    meta = _best_vod_head(plat, vid)
+    if not meta:
+        return None
+    media = meta.get("media_playlist")
+    if not isinstance(media, str) or "://" not in media:
+        return None
+    try:
+        if not _playlist_path(plat, vid, media).is_file():
+            return None
+    except OSError:
+        return None
+    seconds = float(meta.get("head_seconds") or 0.0)
+    total = float(meta.get("total") or meta.get("bytes") or 0.0)
+    bandwidth = int(total * 8 / seconds) if seconds > 0 and total > 0 else 800_000
+    return media, bandwidth
+
+
 def playlist_cached(platform: str, vid: str) -> bool:
     """True when at least one fresh, complete playlist is on disk — status only."""
     try:

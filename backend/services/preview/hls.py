@@ -963,6 +963,35 @@ def proxy_master(
     # reads a media playlist at the manifest URL perfectly well.
     upstream_master = session.master_url or ""
     if "://" not in upstream_master:
+        # A WARMED VOD must not wait on a resolve it does not need: the head and
+        # its media playlist are already on disk, so answer the master from them
+        # instead of 404ing until the platform resolve returns (measured
+        # 2026-11-08, 24/24 gate arms: 404 in 16 ms repeated, then the frame at
+        # 629-4699 ms). This path only fires when the click was promised instant
+        # playback - the same fact /api/preview/warm/status reports to the client.
+        from services.preview.vod_head import warmed_media_playlist
+
+        warm = warmed_media_playlist(
+            getattr(session, "vod_url", "") or "", getattr(session, "platform", "") or ""
+        )
+        if warm:
+            from services.preview.playlist import _proxy_url
+            from services.youtube_diag import log_preview_upstream
+
+            media_url, bandwidth = warm
+            host = urlparse(media_url).hostname
+            if host:
+                session.allowed_hosts.add(host)
+            body = (
+                "#EXTM3U\n#EXT-X-VERSION:3\n"
+                f"#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}\n"
+                f"{_proxy_url(session, media_url)}\n"
+            ).encode("utf-8")
+            log_preview_upstream(
+                "master_warm_head", session_id, 200, len(body),
+                "application/vnd.apple.mpegurl", session.entry_url or "",
+            )
+            return body, "application/vnd.apple.mpegurl", {"Cache-Control": "no-cache"}, 200
         fallback = getattr(session, "entry_url", "") or ""
         if "://" not in fallback:
             raise ValueError("Preview session has no upstream master yet")
