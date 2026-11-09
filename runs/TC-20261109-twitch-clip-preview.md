@@ -225,3 +225,28 @@ re-measure on a calm box is what would tell whether it recurs.
   segments, so the element's native demuxer replaces hls.js's TS parse. That
   needs its own `--reps 5` A/B before any claim.
 * **#39** — needs the owner's tab on 9222 (or his authorization to navigate one).
+
+## §229 Median-of-3 reps, same build, no code change
+
+`node scripts/verify-warm-instant.mjs --reps 3` (24 warm arms = 8 rows × 3
+platforms, 72 samples, plus 3 cold controls), wall time 665 s, 37-45 % CPU:
+
+* **Twitch warm rows, medians of 3**: 541, 556, 580, 655, 684 ms
+  (per-rep spread inside one row: 541/556/617 and 541/684/795).
+* **Kick cold control**: 497, 867, 529 ms (a COLD row, above the util line).
+* **Twitch cold control**: 1 082, 921, 920 ms — under the 3 000 ms product
+  budget from cold, and 1.4-1.9× the warm rows.
+* `stalls=0` on every warm rep.
+* One instrument fault: the YouTube cold control reported
+  `first_frame=none / NOT-MEASURED (instrument fault)` on all 3 reps, and the
+  gate printed `RED: instrument fault(s) above`. That is the harness failing to
+  capture, not the player — recorded as a fault, never as a pass.
+
+Against the owner's stated requirement (**previews under 3 seconds**) every
+measured warm and cold row is 3-6× inside it. Against the 400 ms ceiling this
+lane set for the warm path, RED — see §228 for where the remaining 400-900 ms
+goes.
+
+The gate's own summary line is `RED: 24/24 warm arm(s) missed a budget`, and
+per the standing rule that is reported as-is: no arm is claimed as meeting the
+400 ms ceiling.
