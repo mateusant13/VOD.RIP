@@ -926,7 +926,17 @@ export function PreviewChatPanel({
         // control for it, and asking for more of the VOD would only make the
         // first (uncached) call slower.
         `/api/preview/subtitles/${platform}/${encodeURIComponent(videoId)}`;
-    apiGet<PreviewSubtitlesPayload>(path)
+    // A CLOSED POPUP MUST GIVE ITS SOCKET BACK.
+    //
+    // `cancelled` only drops the RESPONSE; the request keeps running to the end.
+    // Measured 2026-11-09 with the warm gate's `held` cell (the requests in
+    // flight when a click lands, by name and age): `/api/preview/subtitles/...`
+    // fetches from PREVIOUS arms were still outstanding 7 111-49 512 ms later,
+    // and one arm found ELEVEN requests in flight - three of the origin's six
+    // sockets spent on captions for popups that had already been closed, while
+    // the click's own session request sat `q=136-698 ms`.
+    const subsAbort = new AbortController();
+    apiGet<PreviewSubtitlesPayload>(path, { signal: subsAbort.signal })
       .then((p) => {
         if (cancelled) return;
         const cache = subsCacheRef.current;
@@ -946,6 +956,7 @@ export function PreviewChatPanel({
       });
     return () => {
       cancelled = true;
+      subsAbort.abort();
     };
   }, [liveSubtitles, subtitlesOnly, platform, videoId, retryTick]);
 
