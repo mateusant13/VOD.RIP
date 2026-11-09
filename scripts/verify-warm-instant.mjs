@@ -43,9 +43,20 @@
  *                        NEVER be GREEN with it (the warm proof is missing).
  *
  * Exit: 0 GREEN (all arms pass) · 2 RED (an arm missed) · 3 instrument fault
- * (status route missing, channel/rows not reachable, URL capture failed).
+ * (status route missing, channel/rows not reachable, URL capture failed) ·
+ * 5 VOID — the box was too busy for the numbers to mean anything (see below).
+ *
+ * WHY 5 EXISTS (measured 2026-11-09 15:11-15:15): this gate printed 24/24 arms
+ * missing with frame times of 3.7-10 s while a sibling audit lane was pulling
+ * FLACs on the same box, and 3/24 with 303-360 ms thirty minutes earlier on a
+ * quiet tree — same build, same channel, opposite verdicts. A latency budget
+ * judged on a loaded machine is not a product statement, so the gate now MEASURES
+ * the box before its first arm and refuses to publish a verdict above
+ * `--quiet-ceiling` percent CPU (default 25 % of the whole box). `--allow-busy`
+ * keeps the old behaviour for a deliberate loaded-box probe.
  */
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import { launchAppBrowser, dismissOverlays } from './lib/launchAppBrowser.mjs';
 
 const argv = process.argv.slice(2);
@@ -78,6 +89,8 @@ const HEADED = flag('headed');
 const NO_STATUS = flag('no-status');
 const PHASE = flag('phase');
 const CONTROL = !flag('no-control');
+const ALLOW_BUSY = flag('allow-busy');
+const QUIET_CEILING = Number(arg('quiet-ceiling', '25'));
 
 const BASE = `http://localhost:${PORT}`;
 const log = (m) => console.log(new Date().toISOString().slice(11, 23) + ' ' + m);
@@ -437,6 +450,36 @@ async function openChannel() {
     last = c;
     await page.waitForTimeout(500);
   }
+}
+
+// ── box load: a latency verdict on a loaded machine is not a verdict ───────
+// Busy% over a 1 s window from the kernel's own per-core tick counters. It is
+// the cheapest honest number available to Node on Windows (os.loadavg() is
+// [0,0,0] there) and it needs no dependency. Printed for EVERY run so a pasted
+// log carries what the box was doing, and it decides VOID (exit 5) unless
+// `--allow-busy` says the load is the subject of the run.
+function cpuBusyPercent(windowMs = 1000) {
+  const snap = () => os.cpus().reduce((acc, c) => {
+    const t = Object.values(c.times).reduce((a, b) => a + b, 0);
+    return { idle: acc.idle + c.times.idle, total: acc.total + t };
+  }, { idle: 0, total: 0 });
+  const a = snap();
+  return new Promise((resolve) => setTimeout(() => {
+    const b = snap();
+    const dTotal = b.total - a.total;
+    const dIdle = b.idle - a.idle;
+    resolve(dTotal > 0 ? Math.max(0, Math.min(100, (1 - dIdle / dTotal) * 100)) : 0);
+  }, windowMs));
+}
+
+const boxBusy = await cpuBusyPercent(1000);
+log(`box load: ${boxBusy.toFixed(1)}% CPU busy over 1 s (${os.cpus().length} cores; quiet ceiling ${QUIET_CEILING}%${ALLOW_BUSY ? ', --allow-busy: not enforced' : ''})`);
+const boxTooBusy = !ALLOW_BUSY && boxBusy > QUIET_CEILING;
+if (boxTooBusy) {
+  log('VOID: the box is above the quiet ceiling — frame times measured now would name the neighbour, not the product');
+  log('VOID: rerun when the box is idle, or pass --allow-busy to measure a deliberately loaded box');
+  console.log('VERDICT: VOID-BUSY');
+  process.exit(5);
 }
 
 // ── browser: invisible, our own ────────────────────────────────────────────
