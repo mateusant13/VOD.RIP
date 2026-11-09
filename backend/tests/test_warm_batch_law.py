@@ -252,3 +252,64 @@ def test_the_same_row_is_queued_when_its_dead_mark_expired(monkeypatch):
 
     counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
     assert counts["queued"] == 3 and counts["dead"] == 0, counts
+
+
+def test_a_video_with_no_progressive_tier_is_a_class_not_a_queue(monkeypatch):
+    """A row whose resolve found NO muxed variant can never be head-warmed.
+
+    MEASURED 2026-11-09 (`gaveta`): `KpkSfVkmZ7Y` resolved 8 formats, none muxed,
+    so the warm logged `no muxed tier` and wrote nothing — the leg then re-queued the
+    row on every pass and `/warm/status` kept reporting `ready=False`, which the gate
+    read as a cold click. The verdict is now on disk (6 h TTL) and the leg counts it
+    as a class: planned = already + dead + no_progressive + queued.
+    """
+    from services.preview import warm_refresher
+
+    queued: list[str] = []
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm",
+        lambda url, prefer_height=360: queued.append(url),
+    )
+    monkeypatch.setattr(
+        "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
+    )
+    monkeypatch.setattr(
+        "services.preview.session.warm_session_available", lambda url, h=360: False
+    )
+    monkeypatch.setattr("services.preview.warm._warm_vid_dead", lambda key: False)
+    monkeypatch.setattr(
+        "services.preview.prog_head.no_progressive_tier", lambda vid, h=360: True
+    )
+
+    counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
+    assert counts["no_progressive"] == 3, counts
+    assert counts["queued"] == 0 and queued == [], "an unwarmable row must not be queued"
+    assert counts["planned"] == (
+        counts["already"] + counts["dead"] + counts["no_progressive"] + counts["queued"]
+    )
+
+
+def test_the_same_row_is_queued_when_the_tier_verdict_is_absent(monkeypatch):
+    """Negative control for the arm above: with no recorded verdict the row is queued."""
+    from services.preview import warm_refresher
+
+    queued: list[str] = []
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm",
+        lambda url, prefer_height=360: queued.append(url),
+    )
+    monkeypatch.setattr(
+        "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
+    )
+    monkeypatch.setattr(
+        "services.preview.session.warm_session_available", lambda url, h=360: False
+    )
+    monkeypatch.setattr("services.preview.warm._warm_vid_dead", lambda key: False)
+    monkeypatch.setattr(
+        "services.preview.prog_head.no_progressive_tier", lambda vid, h=360: False
+    )
+
+    counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
+    assert counts["queued"] == 3 and counts["no_progressive"] == 0, counts

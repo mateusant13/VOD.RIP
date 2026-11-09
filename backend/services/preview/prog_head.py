@@ -253,6 +253,72 @@ def _prog_head_paths(video_id: str, height: int) -> Tuple[Path, Path]:
     return base.with_suffix(".bin"), base.with_suffix(".json")
 
 
+#: How long a "this video has no progressive tier" verdict is trusted. Six hours
+#: matches the warm dead-mark TTL: long enough that a leg does not re-resolve the
+#: same HLS-only row every pass, short enough that a re-upload is noticed same day.
+_NO_PROGRESSIVE_TTL_SEC = 6 * 3600.0
+
+
+def _no_prog_path(video_id: str, height: int) -> Path:
+    return _prog_head_dir() / f"{video_id}_{int(height or 0)}.noprog.json"
+
+
+def note_no_progressive_tier(video_id: str, height: int) -> None:
+    """Record that *video_id* resolved with no MUXED progressive variant.
+
+    MEASURED 2026-11-09 (`gaveta`, rows `KpkSfVkmZ7Y`/`4GqMGQx8_mk`): the resolve
+    answered 8 formats and not one of them muxed, so ``progressive_variants`` was
+    empty and the warm logged `no muxed tier` and returned. Nothing was written, so
+    the next pass resolved the row again and the warm-status route kept saying
+    `ready=False` - a row that can NEVER be head-warmed was indistinguishable from a
+    row that had simply not been warmed yet, and the leg re-queued it forever.
+    """
+    try:
+        path = _no_prog_path(video_id, height)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"ts": time.time(), "reason": "no_muxed_progressive"}),
+            encoding="utf-8",
+        )
+    except OSError:
+        logger.debug("prog head: could not record no-progressive verdict", exc_info=True)
+
+
+def no_progressive_tier(video_id: str, height: int) -> bool:
+    """True when a recent resolve found no muxed progressive tier for this video."""
+    try:
+        path = _no_prog_path(video_id, height)
+        if not path.is_file():
+            return False
+        body = json.loads(path.read_text(encoding="utf-8"))
+        age = time.time() - float(body.get("ts") or 0)
+        if age >= _NO_PROGRESSIVE_TTL_SEC:
+            path.unlink(missing_ok=True)
+            return False
+        return True
+    except Exception:  # noqa: BLE001 - a predicate must never raise
+        return False
+
+
+def head_mode(url: str, height: int = 360) -> str:
+    """`progressive` | `no_progressive` | `unknown` for the warm-status route.
+
+    A row class, not a warm state: `no_progressive` says the first frame cannot come
+    from a progressive head at all (the video has none), which is a different fact
+    from "this row is not warm yet" and must not be reported as the same miss.
+    """
+    from services.youtube_innertube import extract_video_id
+
+    vid = extract_video_id((url or "").strip())
+    if not vid:
+        return "unknown"
+    if no_progressive_tier(vid, height):
+        return "no_progressive"
+    if _prog_head_status(vid):
+        return "progressive"
+    return "unknown"
+
+
 def _prog_head_index_complete(video_id: str, height: int) -> bool:
     """True when the cached head carries the verdict on where the index ends.
 
@@ -649,6 +715,10 @@ def _prog_tier(
             "prog head warm: %s no muxed tier (info=%s merged=%d)",
             _vid_of(url), "yes" if yt_info else "no", len(merged),
         )
+        # ON DISK, so the next pass and the status route can SEE it. A row with no
+        # progressive tier is not a warm miss: it is a class, and the leg stops
+        # re-queuing it instead of paying a resolve per pass forever.
+        note_no_progressive_tier(_vid_of(url), prefer_height)
         return None
     prog_url = deps.pick_variant_by_height(
         [(int(f.get("height") or 0), f.get("url") or "") for f in muxed],
@@ -893,6 +963,12 @@ def _youtube_prog_head_warm(
             meta["index_end"] = int(target or 0)
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
         _clear_budget_refusal(vid)
+        try:
+            _no_prog_path(vid, picked_height or prefer_height).unlink(missing_ok=True)
+        except OSError:
+            logger.debug(
+                "prog head: could not clear no-progressive verdict", exc_info=True
+            )
         _prog_head_enforce_budget()
         logger.info(
             "prog head warm: %s h=%d bytes=%d seconds=%.2f%s",

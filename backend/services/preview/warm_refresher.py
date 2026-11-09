@@ -873,7 +873,14 @@ def warm_youtube_rows(
     deadline: Optional[float] = None,
 ) -> Dict[str, int]:
     """Queue a warm per row unless the platform is frozen, dead, or the head is ready."""
-    counts = {"planned": len(rows), "queued": 0, "already": 0, "dead": 0, "gate_frozen": 0}
+    counts = {
+        "planned": len(rows),
+        "queued": 0,
+        "already": 0,
+        "dead": 0,
+        "no_progressive": 0,
+        "gate_frozen": 0,
+    }
     from services.yt_gate import youtube_gate_active
 
     if youtube_gate_active():
@@ -912,6 +919,18 @@ def warm_youtube_rows(
                 continue
         except Exception:  # noqa: BLE001 - a status read must never break the leg
             logger.debug("youtube warm leg: dead check failed", exc_info=True)
+        # A VIDEO WITH NO PROGRESSIVE TIER CANNOT BE HEAD-WARMED, and the warm says
+        # so on disk (see `note_no_progressive_tier`, TTL 6 h). Counting it as
+        # `queued` made the leg resolve the same unwarmable row every pass and made
+        # the gate read it as a cold click; it is a class, not a miss.
+        try:
+            from services.preview.prog_head import no_progressive_tier
+
+            if key and no_progressive_tier(key, 360):
+                counts["no_progressive"] += 1
+                continue
+        except Exception:  # noqa: BLE001 - a status read must never break the leg
+            logger.debug("youtube warm leg: head-mode check failed", exc_info=True)
         try:
             # A HEAD ON DISK IS NOT A WARM CLICK. `prog_head_status.ready` says
             # the opening 6 s are cached, which is what the first frame reads;
@@ -939,9 +958,9 @@ def warm_youtube_rows(
         except Exception:  # noqa: BLE001 - best effort
             logger.debug("youtube warm leg: queue failed %s", url[:60], exc_info=True)
     logger.info(
-        "youtube warm leg: planned=%d queued=%d already=%d dead=%d frozen=%d",
+        "youtube warm leg: planned=%d queued=%d already=%d dead=%d noprog=%d frozen=%d",
         counts["planned"], counts["queued"], counts["already"], counts["dead"],
-        counts["gate_frozen"],
+        counts["no_progressive"], counts["gate_frozen"],
     )
     return counts
 

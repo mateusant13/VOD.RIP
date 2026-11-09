@@ -1246,10 +1246,16 @@ async def preview_warm_status(url: str = "", session: int = 0, prefer_height: in
     raw = (url or "").strip()
     platform = (detect_platform(raw) or "") if raw else ""
     if platform == "YouTube":
-        from services.preview.prog_head import prog_head_status
+        from services.preview.prog_head import head_mode, prog_head_status
 
         out = prog_head_status(raw)
         out.setdefault("playlist_cached", False)
+        # A ROW CLASS, not a warm state: `no_progressive` means YouTube serves this
+        # video with no muxed progressive variant, so `ready` can never become true
+        # for it however many times the leg runs. Measured 2026-11-09 on `gaveta`:
+        # `KpkSfVkmZ7Y` and `4GqMGQx8_mk` were read as cold click costs while the
+        # head warm had already concluded there was nothing to capture.
+        out["head_mode"] = head_mode(raw, prefer_height)
     elif platform in ("Twitch", "Kick"):
         from services.preview.vod_head import vod_head_status
 
