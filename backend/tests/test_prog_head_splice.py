@@ -146,3 +146,32 @@ def test_a_missing_head_falls_back_to_the_plain_upstream_path(tmp_path, monkeypa
     monkeypatch.setattr(prog_head, "preview_root", lambda: tmp_path)
 
     assert _proxy(_FakeSession(), None) is None
+
+
+class _UnresolvedSession:
+    """A YouTube session registered before its resolve landed.
+
+    `create_session_pending` answers the click with a session id immediately and
+    resolves on its own pool, so for the first second the session has no entry
+    URL and no active tier. Measured 2026-11-09
+    (`verify-warm-instant.mjs --phase`, youtube row2): `master.m3u8` answered 503
+    "no upstream master yet", hls.js retried 1 004 ms later, and the head was on
+    disk the whole time — the click's first frame landed at 8 398 ms.
+    """
+
+    platform = "YouTube"
+    vod_url = "https://www.youtube.com/watch?v=" + VID
+    prefer_height = 480  # the head was captured at the only muxed tier (360)
+    entry_url = ""
+    variant_entries: list = []
+
+
+def test_the_head_is_served_before_the_resolve_lands(head_on_disk, monkeypatch):
+    generate, _ctype, _headers, status, _cleanup = _proxy(
+        _UnresolvedSession(), f"bytes=0-{len(HEAD) - 1}"
+    )
+    body = _drain(generate())
+
+    assert status == 206
+    assert body == HEAD, "an unresolved session has no upstream to splice into"
+

@@ -1006,6 +1006,41 @@ def proxy_master(
             host = urlparse(media_url).hostname
             if host:
                 session.allowed_hosts.add(host)
+            # THE MEDIA PLAYLIST IS THE MANIFEST. The warm store already holds
+            # the ONE rung the player would pick, already rewritten for this
+            # session (segment URLs → local resource ids that hit the head's
+            # index), so answering it here removes a whole round trip from the
+            # click. Measured 2026-11-09 on the gate's Twitch/Kick arms: the
+            # 123-byte master was served in 0-78 ms from disk, and the player
+            # then paid a SECOND request for the media playlist — whose key is
+            # the signed upstream URL, so a rotated signature made that request
+            # cold, and the playlist it fetched named the NEW token, which missed
+            # the segment index too (2 768 ms for a 21 KB fragment that was on
+            # disk the whole time). hls.js accepts a media playlist at the
+            # manifest URL — the live path has always relied on exactly that.
+            body = None
+            try:
+                from services.preview.vod_head import lookup_playlist
+
+                body = lookup_playlist(session, media_url)
+            except Exception:  # noqa: BLE001 - a warm serve must never fail
+                logger.debug("hls: swallowed in a best-effort path", exc_info=True)
+            if body:
+                # The SAME rule the media-playlist route applies to the same
+                # body: the long-VOD window (`proxy_playlist` wraps every arm
+                # that can produce one, and a seek is defined against the
+                # window it served) plus the body audit. Serving the warm bytes
+                # here must not be a second convention.
+                body = _long_vod_window_body(session, media_url, body)
+                try:
+                    _audit_playlist_body_sids(session_id, body, media_url)
+                except Exception:  # noqa: BLE001 - never fail a master serve
+                    logger.debug("hls: swallowed in a best-effort path", exc_info=True)
+                log_preview_upstream(
+                    "master_warm_media", session_id, 200, len(body),
+                    "application/vnd.apple.mpegurl", session.entry_url or "",
+                )
+                return body, "application/vnd.apple.mpegurl", {"Cache-Control": "no-cache"}, 200
             body = (
                 "#EXTM3U\n#EXT-X-VERSION:3\n"
                 f"#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}\n"
@@ -1018,6 +1053,21 @@ def proxy_master(
             return body, "application/vnd.apple.mpegurl", {"Cache-Control": "no-cache"}, 200
         fallback = getattr(session, "entry_url", "") or ""
         if "://" not in fallback:
+            # A WARM YOUTUBE HEAD IS THE MASTER'S ANSWER: 409 "this session is
+            # progressive — use stream.mp4", which both players flip on in ONE
+            # step. The old 503 ("no upstream master yet") made hls.js wait its
+            # whole manifest retry (measured 2026-11-09: 1 004 ms per row, twice
+            # per arm) for a resolve the player does not need — the head is
+            # already servable (open_progressive_proxy serves it while the
+            # session has no entry URL).
+            if getattr(session, "platform", "") == "YouTube":
+                from services.preview.prog_head import prog_head_status
+                from services.preview.proxy import PreviewProgressiveReady
+
+                if prog_head_status(getattr(session, "vod_url", "") or "").get("ready"):
+                    raise PreviewProgressiveReady(
+                        "Preview session is progressive - use stream.mp4"
+                    )
             # THE MEDIA ROUTE REBUILDS A MISSING PLAYBACK STATE. A session can
             # outlive the fact that made it servable (the warm head above is
             # evicted by the refresher; a registry row can be restored with no

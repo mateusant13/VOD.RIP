@@ -9,6 +9,7 @@ import {
   previewSeekNeedsServerWindow,
   shouldWaitForPreviewMux,
   snapHeightToTier,
+  startPreviewPlayback,
   waitForPreviewMuxReady,
   waitForPreviewMuxVerdict,
   waitForPreviewSessionReady,
@@ -446,5 +447,42 @@ describe('resolvePreviewPlayback (the session body decides the kind)', () => {
     expect(resolvePreviewPlayback('https://www.twitch.tv/videos/123', {
       master_url: '/api/preview/hls/s4/master.m3u8',
     }).kind).toBe('hls');
+  });
+});
+
+/**
+ * The frame first, the sound second (measured 2026-11-09, warm Twitch row
+ * 2918670556): `playPreviewWithAudio` unmuted BEFORE `play()`, so the promise
+ * that resolves on the first presented frame waited on the audio pipeline —
+ * bytes off disk in 39-120 ms, `canplay` 378 ms, frame 785 ms, against a 400 ms
+ * budget for the whole click. These pin the ORDER, which is the whole point.
+ */
+describe('startPreviewPlayback (muted first, audio on the next tick)', () => {
+  const fakeVideo = (muted: boolean) => {
+    const order: string[] = [];
+    const video = {
+      muted,
+      play: vi.fn(async () => { order.push(video.muted ? 'play:muted' : 'play:with-audio'); }),
+    } as unknown as HTMLVideoElement;
+    return { video, order };
+  };
+
+  it('the FIRST play is muted, so the frame never waits on the audio path', async () => {
+    const { video, order } = fakeVideo(false);
+    const setMuted = vi.fn();
+    await startPreviewPlayback(video, setMuted);
+    // A second play is legitimate: it is playPreviewWithAudio bringing the
+    // sound up AFTER the frame is on screen. What must never happen is the
+    // first play carrying audio (that is the 407 ms measured on row 2918670556).
+    expect(order[0]).toBe('play:muted');
+    expect(order.slice(1).every((step) => step === 'play:with-audio')).toBe(true);
+  });
+
+  it('an already-muted element is played as-is and never unmuted by this call', async () => {
+    const { video, order } = fakeVideo(true);
+    const setMuted = vi.fn();
+    await startPreviewPlayback(video, setMuted);
+    expect(order).toEqual(['play:muted']);
+    expect(setMuted).toHaveBeenCalledWith(true);
   });
 });

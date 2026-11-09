@@ -929,6 +929,30 @@ def _segment_key(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}{parts.path}" if parts.netloc else parts.path
 
 
+def _segment_tail(url: str) -> str:
+    """The segment's identity across a rotated CDN PATH: `<rendition>/<file>`.
+
+    Twitch and Kick sign the rendition DIRECTORY, not the query
+    (`…/<hash>_<login>_<vid>_<expiry>/160p30/0.ts`), so `_segment_key` keeps the
+    token and a fresh resolve still misses the head. Measured 2026-11-09
+    (`verify-warm-instant.mjs --phase`): a warm Twitch row served its first
+    segment from disk in 16 ms while the same row on a session that had resolved
+    fresh paid 2 768 ms for it upstream — same bytes, different signature.
+
+    The index this key feeds is scoped per (platform, video) by
+    `_segment_index_for`, so the last two path components are unique inside it
+    and cannot collide with another VOD's rendition.
+    """
+    if not url:
+        return ""
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        path = url
+    parts = [part for part in path.split("/") if part]
+    return "/".join(parts[-2:]) if len(parts) >= 2 else path
+
+
 def _segment_index_for(platform: str, vid: str) -> dict:
     key = f"{platform.lower()}_{vid}"
     now = time.time()
@@ -955,10 +979,13 @@ def _segment_index_for(platform: str, vid: str) -> dict:
             if not url:
                 continue
             entry = (bin_path, int(seg["offset"]), int(seg["length"]))
-            # Indexed twice on purpose: the exact URL is what a same-resolve
-            # request matches, and the token-free path catches the rotated one.
+            # Indexed THREE times on purpose: the exact URL is what a
+            # same-resolve request matches, `_segment_key` catches a rotated
+            # query, and `_segment_tail` catches the rotated PATH Twitch/Kick
+            # sign the rendition directory with.
             merged[url] = entry
             merged.setdefault(_segment_key(url), entry)
+            merged.setdefault(_segment_tail(url), entry)
     with _SEGMENT_INDEX_LOCK:
         if len(_SEGMENT_INDEX) >= _SEGMENT_INDEX_MAX:
             _SEGMENT_INDEX.clear()
@@ -982,6 +1009,11 @@ def lookup_segment(
         # The token rotated between the warm and this request: same path, same
         # bytes, different signature (see `_segment_key`).
         bin_path, offset, length = index.get(_segment_key(upstream_url), (None, 0, 0))
+    if bin_path is None or length <= 0:
+        # Twitch/Kick rotate the signature INSIDE the path, so the query-stripped
+        # key above still carries it. The rendition directory + file name is the
+        # part that names these bytes (see `_segment_tail`).
+        bin_path, offset, length = index.get(_segment_tail(upstream_url), (None, 0, 0))
     if bin_path is None or length <= 0:
         return None
     try:

@@ -64,6 +64,8 @@ class _Session:
         # maps, and the master path mints exactly one (the media playlist).
         self.resource_map: dict[str, str] = {}
         self.resource_by_id: dict[str, str] = {}
+        # `_install_playlist_body` records the ids of the body it just minted.
+        self.resource_bodies: dict[str, set[str]] = {}
 
     def touch(self) -> None:
         pass
@@ -92,7 +94,17 @@ def test_warmed_media_playlist_refuses_a_head_without_its_playlist(head_dir):
     )
 
 
-def test_proxy_master_serves_the_warm_head_instead_of_404(head_dir, monkeypatch):
+def test_proxy_master_serves_the_warm_media_playlist_as_the_manifest(head_dir, monkeypatch):
+    """The warm store's OWN bytes, in ONE request.
+
+    The old branch answered a 123-byte master that NAMED the media playlist, so
+    the player paid a second request whose key is the signed upstream URL —
+    rotated signature, cold fetch, and the playlist it then fetched named the new
+    token, which missed the segment index too. Measured 2026-11-09
+    (`verify-warm-instant.mjs --phase`): a warm Twitch row answered master in
+    101 ms from disk and then spent 2 768 ms on a 21 KB playlist/fragment that
+    was on disk the whole time.
+    """
     _write_head(head_dir)
     session = _Session()
     monkeypatch.setattr(hls, "get_session", lambda sid: session)
@@ -103,16 +115,82 @@ def test_proxy_master_serves_the_warm_head_instead_of_404(head_dir, monkeypatch)
     assert ctype == "application/vnd.apple.mpegurl"
     text = body.decode()
     assert text.lstrip().startswith("#EXTM3U")
-    assert "#EXT-X-STREAM-INF" in text
+    assert "#EXT-X-STREAM-INF" not in text, (
+        "a master here costs a second round trip for a playlist that is on disk"
+    )
+    assert "#EXTINF" in text, "the served manifest must be the media playlist itself"
     assert f"/api/preview/hls/{session.session_id}/resource?id=" in text, (
-        "the media URL must go through the local proxy: the raw CDN URL bypasses "
-        "the rewrite and the platform's referer check"
+        "the segment URLs must go through the local proxy: the raw CDN URL "
+        "bypasses the rewrite and the platform's referer check"
     )
     assert "stream.kick.com" in session.allowed_hosts
 
 
+def test_proxy_master_falls_back_to_naming_the_playlist(head_dir, monkeypatch):
+    """A playlist whose body cannot be read still gets the player to the rung."""
+    _write_head(head_dir)
+    session = _Session()
+    monkeypatch.setattr(hls, "get_session", lambda sid: session)
+    monkeypatch.setattr(vod_head, "lookup_playlist", lambda session, url: None)
+
+    body, _ctype, _headers, status = hls.proxy_master("probe")
+
+    assert status == 200
+    text = body.decode()
+    assert "#EXT-X-STREAM-INF" in text
+    assert f"/api/preview/hls/{session.session_id}/resource?id=" in text
+
+
 def test_proxy_master_keeps_its_error_when_nothing_is_warm(head_dir, monkeypatch):
     # No head written: the old path must still refuse rather than invent a master.
+    # The refusal is `PreviewMasterUnavailable` (retryable, → 503) and NOT a
+    # ValueError (→ 404): a 404 tells the client the SESSION is gone and it
+    # destroys one it could have kept.
+    from services.preview.proxy import PreviewMasterUnavailable
+
     monkeypatch.setattr(hls, "get_session", lambda sid: _Session())
-    with pytest.raises(ValueError, match="no upstream master yet"):
+    with pytest.raises(PreviewMasterUnavailable, match="no upstream master yet"):
+        hls.proxy_master("probe")
+
+
+def test_a_warm_youtube_head_answers_409_not_503(monkeypatch):
+    """The player flips to stream.mp4 in ONE step instead of retrying a 503.
+
+    Measured 2026-11-09 (`verify-warm-instant.mjs --phase`): youtube row1
+    `master 1371ms[s=503] x2` → frame 4 086 ms; row2 → frame 8 398 ms, while the
+    262 KB head served in 25-33 ms. The 503 was hls.js waiting its full manifest
+    retry (1 004 ms per attempt) for a resolve the player does not need.
+    """
+    from services.preview import prog_head
+    from services.preview.proxy import PreviewProgressiveReady
+
+    class _YouTubeSession(_Session):
+        kind = "hls"
+        vod_url = "https://www.youtube.com/watch?v=UfW8P9M9_sM"
+        platform = "YouTube"
+        master_url = "/api/preview/hls/probe/master.m3u8"
+
+    monkeypatch.setattr(hls, "get_session", lambda sid: _YouTubeSession())
+    monkeypatch.setattr(
+        prog_head, "prog_head_status", lambda url: {"ready": True, "seconds": 6.0}
+    )
+    with pytest.raises(PreviewProgressiveReady):
+        hls.proxy_master("probe")
+
+
+def test_a_cold_youtube_session_keeps_the_retryable_503(monkeypatch):
+    from services.preview import prog_head
+    from services.preview.proxy import PreviewMasterUnavailable
+
+    class _YouTubeSession(_Session):
+        kind = "hls"
+        vod_url = "https://www.youtube.com/watch?v=UfW8P9M9_sM"
+        platform = "YouTube"
+        master_url = "/api/preview/hls/probe/master.m3u8"
+
+    monkeypatch.setattr(hls, "get_session", lambda sid: _YouTubeSession())
+    monkeypatch.setattr(
+        prog_head, "prog_head_status", lambda url: {"ready": False, "seconds": 0.0}
+    )
+    with pytest.raises(PreviewMasterUnavailable):
         hls.proxy_master("probe")

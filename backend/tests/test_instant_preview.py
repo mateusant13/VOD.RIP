@@ -625,3 +625,49 @@ def test_a_thumbnail_url_is_never_treated_as_media():
     assert not _is_media_url("https://i.ytimg.com/vi/PQAsERaqRs4/hqdefault.webp")
     assert not _is_media_url("https://www.youtube.com/watch?v=PQAsERaqRs4")
     assert not _is_media_url("")
+
+
+# ---------------------------------------------------------------------------
+# Lazy clip on click (`ensure_clip`)
+# ---------------------------------------------------------------------------
+
+def test_a_warm_row_is_never_sliced(_previews, monkeypatch):
+    """The clip must not download seconds the warm head already holds.
+
+    MEASURED 2026-11-09 (`verify-warm-instant.mjs`, clean run): 248
+    `POST /api/previews/clip` in one gate run — one slice build per click,
+    competing with the serve it was meant to hide — and the warm arms' spread
+    (316 ms … 3 493 ms) tracked which clicks paid it. A warm row paints from
+    its own bytes in ~300 ms, so the slice is pure duplication.
+    """
+    from services.preview import vod_head
+
+    downloads: list = []
+    monkeypatch.setattr(
+        vod_head,
+        "vod_head_status",
+        lambda url, platform="": {"ready": True, "seconds": 10.0},
+    )
+    monkeypatch.setattr(
+        instant_preview, "_download_range", lambda *a, **k: downloads.append(a)
+    )
+
+    assert instant_preview.ensure_clip("https://www.twitch.tv/videos/2918670556") is None
+    assert downloads == [], "a warm row must not be sliced again"
+
+
+def test_a_cold_row_is_still_sliced(_previews, monkeypatch):
+    """The overlay is what makes a COLD click playable — it must keep working."""
+    from services.preview import vod_head
+
+    files: dict = {}
+    monkeypatch.setattr(
+        vod_head, "vod_head_status", lambda url, platform="": {"ready": False, "seconds": 0.0}
+    )
+    monkeypatch.setattr(instant_preview, "_channel_id_for", lambda vid, plat: "ch1")
+    monkeypatch.setattr(instant_preview, "_download_range", _fake_download(files))
+
+    entry = instant_preview.ensure_clip("https://www.twitch.tv/videos/2918670556", wait_s=5.0)
+
+    assert entry is not None
+    assert files["urls"] == [("https://www.twitch.tv/videos/2918670556", 0.0, instant_preview.PREVIEW_DURATION_SEC)]

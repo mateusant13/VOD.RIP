@@ -50,6 +50,7 @@ import {
   reloadWindowHlsAtPosition,
   shieldPreviewBuffering,
   playPreviewWithAudio,
+  startPreviewPlayback,
   unlockPreviewAudioFromGesture,
   type PreviewLevelOption,
   isValidPreviewUrl,
@@ -1463,7 +1464,7 @@ function ChannelExplorePopupInner({
       if (!initialPlayDoneRef.current && video.paused) {
         initialPlayDoneRef.current = true;
         autoPauseOtherPreviews(loadingSinceRef.current);
-        void playPreviewWithAudio(video, setMuted, PREVIEW_DEFAULT_VOLUME).then(() => {
+        void startPreviewPlayback(video, setMuted, PREVIEW_DEFAULT_VOLUME).then(() => {
           setPlaying(!video.paused);
           if (video.readyState >= 3 && !video.paused && video.currentTime > 0.02) {
             previewTimingRef.current?.markFirstPlayable('canplay_already_playing');

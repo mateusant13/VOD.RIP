@@ -627,6 +627,23 @@ def open_progressive_proxy(
     if not session:
         raise ValueError("Preview session not found or expired")
     if session.kind != "progressive":
+        # A WARM YOUTUBE ROW IS PLAYABLE BEFORE ITS RESOLVE LANDS. The create
+        # registers the session immediately and resolves on its own pool, so for
+        # the first second this session has no entry URL, no master, and
+        # kind="hls" — `/master.m3u8` answered 503 "no upstream master yet",
+        # hls.js retried 1 004 ms later, and only then did the kind flip to
+        # progressive. The head (ftyp+moov+opening media) was on disk the whole
+        # time. Measured 2026-11-09 (`verify-warm-instant.mjs --phase`): youtube
+        # row1 `master 1371ms[s=503] x2` → frame 4 086 ms; row2 → frame
+        # 8 398 ms, while the head itself served in 25-33 ms.
+        #
+        # Serve it when it is the only thing that exists: the player decodes at
+        # once, and as soon as the resolve lands the normal progressive path
+        # (with the live upstream spliced past the head) takes the next request.
+        if session.platform == "YouTube" and not (getattr(session, "entry_url", "") or ""):
+            spliced = deps.prog_head_splice(session, range_header)
+            if spliced is not None:
+                return spliced
         raise ValueError("Preview session is not progressive")
     # Warmed head cache: serve ftyp+moov+opening media from disk (moov on
     # multi-hour VODs is 8+ MB — the dominant canplay cost after a warm).

@@ -332,15 +332,17 @@ def _prog_head_stale_reason(entry_url: str, total: int, meta: dict) -> str:
     return ""
 
 
-def _prog_head_status(video_id: str) -> Optional[dict]:
-    """Disk-only view of the best head cached for *video_id* — no network.
+def _best_prog_head(video_id: str) -> Optional[Tuple[Path, int, dict]]:
+    """The freshest usable tier covering the most seconds — disk only.
 
-    Heights are part of the cache key, and the status route only gets a URL, so
-    every tier is considered and the one covering the most seconds wins. A
-    missing/expired/undersized head reads as a miss, exactly like
-    `_prog_head_lookup` (the floor here is the same `_PROG_HEAD_MIN_BYTES`).
+    Heights are part of the cache key, and a caller that has no resolved tier
+    yet (a YouTube session registered before its resolve lands) cannot name
+    one. The head's own tier is then the only truth: its `total` and `lmt`
+    describe the incarnation it was captured from, and that is exactly the
+    file the player is handed.
     """
-    best: Optional[dict] = None
+    best: Optional[Tuple[Path, int, dict]] = None
+    best_sec = -1.0
     try:
         paths = list(_prog_head_dir().glob(f"{video_id}_*.json"))
     except OSError:
@@ -353,21 +355,36 @@ def _prog_head_status(video_id: str) -> Optional[dict]:
                 continue
             if now - bin_path.stat().st_mtime > _PROG_HEAD_TTL_SEC:
                 continue
-            size = bin_path.stat().st_size
-            if size < _PROG_HEAD_MIN_BYTES:
+            if bin_path.stat().st_size < _PROG_HEAD_MIN_BYTES:
                 continue
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if int(meta.get("total") or 0) <= 0:
+            total = int(meta.get("total") or 0)
+            if total <= 0:
                 continue
-            cand = {
-                "bytes": size,
-                "seconds": float(meta.get("head_seconds") or 0.0),
-            }
+            seconds = float(meta.get("head_seconds") or 0.0)
         except Exception:
             continue
-        if best is None or cand["seconds"] > best["seconds"]:
-            best = cand
+        if seconds > best_sec:
+            best, best_sec = (bin_path, total, meta), seconds
     return best
+
+
+def _prog_head_status(video_id: str) -> Optional[dict]:
+    """Disk-only view of the best head cached for *video_id* — no network.
+
+    Every tier is considered and the one covering the most seconds wins. A
+    missing/expired/undersized head reads as a miss, exactly like
+    `_prog_head_lookup` (the floor here is the same `_PROG_HEAD_MIN_BYTES`).
+    """
+    found = _best_prog_head(video_id)
+    if not found:
+        return None
+    bin_path, _total, meta = found
+    try:
+        size = bin_path.stat().st_size
+    except OSError:
+        return None
+    return {"bytes": size, "seconds": float(meta.get("head_seconds") or 0.0)}
 
 
 def prog_head_status(url: str) -> dict:
@@ -837,6 +854,16 @@ def _try_prog_head_proxy(
         return None
     height = deps.active_height(session) or int(session.prefer_height or 360)
     found = _prog_head_lookup(vid, height)
+    if not found and not (getattr(session, "entry_url", "") or ""):
+        # NO RESOLVE YET MEANS NO ACTIVE TIER, so the head's own tier is the
+        # only truth. A YouTube session is registered before its resolve lands
+        # (`create_session_pending`), and the click's first bytes arrive in
+        # that window: measured 2026-11-09 (`verify-warm-instant.mjs --phase`,
+        # youtube row2) — `master.m3u8` answered 503, hls.js retried 1 004 ms
+        # later, and the head was on disk the whole time. There is no upstream
+        # incarnation to mismatch here either (`_prog_head_stale_reason` needs
+        # an entry URL), so the freshest head is safe to serve as-is.
+        found = _best_prog_head(vid)
     if not found:
         return None
     bin_path, total, meta = found

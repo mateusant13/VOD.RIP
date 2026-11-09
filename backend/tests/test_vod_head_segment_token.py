@@ -65,3 +65,61 @@ def test_a_rotated_token_still_finds_the_warmed_bytes(head):
 def test_the_exact_url_still_wins_and_a_different_segment_never_matches(head):
     assert V.lookup_segment(_session(), _TOK_A) == head
     assert V.lookup_segment(_session(), _OTHER) is None
+
+
+# Twitch and Kick sign the RENDITION DIRECTORY, not the query:
+#   …/<hash>_<login>_<vid>_<expiry>/160p30/0.ts
+# so `_segment_key` keeps the token and a session that resolved FRESH missed the
+# head even after the query-stripping fallback. Measured 2026-11-09
+# (`verify-warm-instant.mjs --phase`): the warm row served its first segment from
+# disk in 16 ms; the row whose session had resolved fresh paid 2 768 ms upstream
+# for the same 21 KB fragment. `_segment_tail` (`<rendition>/<file>`, unique
+# inside the per-VOD index) is the key that survives the rotation.
+_DIR_A = (
+    "https://d1m7jfoe9zdc1j.cloudfront.net/"
+    "0af36a814f9a3137fbb4_titiltei_319489972596_1793734091/160p30/0.ts"
+)
+_DIR_B = (
+    "https://d1m7jfoe9zdc1j.cloudfront.net/"
+    "0af36a814f9a3137fbb4_titiltei_319489972596_1794000000/160p30/0.ts"
+)
+_DIR_OTHER_RUNG = (
+    "https://d1m7jfoe9zdc1j.cloudfront.net/"
+    "0af36a814f9a3137fbb4_titiltei_319489972596_1794000000/720p60/0.ts"
+)
+
+
+@pytest.fixture()
+def head_signed_in_the_path(tmp_path, monkeypatch):
+    payload = b"PATH-SIGNED-BYTES"
+    head_bytes = payload + b"\0" * (V._VOD_HEAD_MIN_BYTES - len(payload) + 1)
+    bin_path = tmp_path / f"{_PLATFORM.lower()}_{_VID}_{_HEIGHT}.bin"
+    bin_path.write_bytes(head_bytes)
+    bin_path.with_suffix(".json").write_text(
+        json.dumps(
+            {
+                "bytes": len(head_bytes),
+                "height": _HEIGHT,
+                "head_seconds": 6.0,
+                "segments": [{"url": _DIR_A, "offset": 0, "length": len(payload)}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(V, "_vod_head_dir", lambda: tmp_path)
+    monkeypatch.setattr(V, "_SEGMENT_INDEX", {})
+    return payload
+
+
+def test_a_rotated_PATH_token_still_finds_the_warmed_bytes(head_signed_in_the_path):
+    got = V.lookup_segment(_session(), _DIR_B)
+    assert got == head_signed_in_the_path, (
+        "Twitch/Kick sign the rendition directory; the same segment with a fresh "
+        "path signature must still come from disk"
+    )
+
+
+def test_a_rotated_path_never_matches_another_rendition(head_signed_in_the_path):
+    assert V.lookup_segment(_session(), _DIR_OTHER_RUNG) is None, (
+        "720p60/0.ts is a different byte stream from 160p30/0.ts"
+    )

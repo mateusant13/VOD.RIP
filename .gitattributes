@@ -8,3 +8,9 @@
 *.bat text eol=crlf
 *.yaml text
 *.yml text
+
+# Shell scripts run in WSL (`tools/bend_verify.sh` is executed by bash inside
+# ubuntu-bend). Measured 2026-11-09: with CRLF endings bash reads `$'\r'` on
+# every line — `syntax error near unexpected token '{\r'` at the first function
+# and `cd: .../tools\r/..` — so the gate could not run at all.
+*.sh text eol=lf

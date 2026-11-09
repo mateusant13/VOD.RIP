@@ -2189,6 +2189,34 @@ export async function playPreviewWithAudio(
   }
 }
 
+/**
+ * Start a preview the way the owner measures it: THE FRAME FIRST, the sound
+ * second.
+ *
+ * `playPreviewWithAudio` unmutes BEFORE calling `play()`, and a play promise
+ * only resolves once the first frame is presented — so the decoded frame waited
+ * on the audio pipeline. Measured 2026-11-09 (`verify-warm-instant.mjs --phase`,
+ * warm Twitch row 2918670556): every byte came off disk in 39-120 ms, `canplay`
+ * fired at 378 ms, and the first PRESENTED frame landed at 785 ms — 407 ms of
+ * audio path after the media was already ready, against a 400 ms budget for the
+ * whole click. Playing muted first is the same autoplay the instant-preview
+ * overlay uses; the volume comes up on the next tick.
+ */
+export async function startPreviewPlayback(
+  video: HTMLVideoElement,
+  setMuted: (muted: boolean) => void,
+  volume = 0.1,
+): Promise<void> {
+  const wasMuted = video.muted;
+  video.muted = true;
+  await video.play().catch(() => {});
+  if (!wasMuted) {
+    await playPreviewWithAudio(video, setMuted, volume);
+    return;
+  }
+  setMuted(true);
+}
+
 /** Call on click/key — unlocks audio after muted autoplay (explore popup loads async). */
 export function unlockPreviewAudioFromGesture(
   video: HTMLVideoElement,
