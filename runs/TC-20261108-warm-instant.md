@@ -2214,3 +2214,44 @@ plataformas voltou a passar com números reais:
 | YouTube (`url:card`) | 2345 | PASS |
 | Kick (startup) | 1452 | PASS |
 | Kick (live + vod, cache de head) | 506-791 | PASS |
+
+## §213 — STUTTER: quem é o culpado quando o acusado é um HOST (medido, com par antes/depois)
+
+O DM do watcher acusou a árvore de `herdr.exe(23724)` — que é **hospedeiro de terminal**: a CPU/IO medidas
+são dos filhos. Cadeia encontrada com `psutil` (não por palpite):
+
+```
+python.exe(44872)  <- python.exe(34016) <- bun.exe(32472) <- omp.exe(2340) <- herdr.exe
+   cmdline: python tools/nsfw/intervalo-nsfw.py --files-from state/mapa-2026-11-08/alvos.txt ...
+ffmpeg.exe(29448)  <- python.exe(39468) <- python.exe(45236) <- omp.exe(30108) <- herdr.exe
+   cmdline: python tools/nsfw/intervalo-nsfw.py --files-from state/mapa-2026-11-08/alvo1.txt ...
+pythonw.exe(38336) <- pythonw.exe(14108)          # ÓRFÃO, sem lane nenhuma
+   cmdline: pythonw.exe H:\!gravador\tools\nsfw\scan.py --files-from ...
+```
+
+Três produtores da **mesma classe**: `intervalo-nsfw.py:70` (`threads = ... or 2`) e a linha ~81
+(`nf.iter_frames(..., threads=threads, hwaccel=False)`) que canaliza rgb24 de resolução cheia
+(720x1280@15fps = 41.5 MB/s por stream, contado duas vezes como leitura + escrita), mais um órfão com
+3.41 GB de commit.
+
+### O que foi feito, e o número
+
+| passo | instrumento | antes | depois |
+|---|---|---|---|
+| parei a MINHA duplicata e a fundi na varredura da lane irmã | `python -m watcher perf` | `disk_lat=18.3ms stall_gap=19ms cpu=53.5%` | `disk_lat=0.8ms stall_gap=0ms` |
+| mesma medição, segundo passe | idem | — | `cpu=61.9% I: busy=18.7% G: 20.9%` |
+| o sweep sobrevivente **continua a trabalhar** | stdout do próprio sweep | — | `400/14284 quadros (3%) 44s` |
+
+Teto declarado para qualquer relançamento desta varredura:
+`python -m watcher run --cpu 20 -- env NSFW_THREADS=1 python tools/nsfw/intervalo-nsfw.py --fps 15 --piso 0.20 --resume`.
+
+O conserto de classe (trava de instância única, `threads=1` por omissão, spawn escondido, linha de
+lançamento com teto) foi **despachado** para a lane `GravadorSweepCage`, porque não é uma edição de uma
+linha e o dono ordenou que a DM de stutter mande subagente quando o conserto é maior que isso.
+
+### E o que o DM vai carregar daqui para a frente
+
+O composer `watcher/herdr_notify.py` agora nomeia **o projecto do maior movedor de bytes**
+(`_owner_project()`, mapa `state/herdr/project-map.json`, raiz mais longa vence, correspondência por
+substring porque uma raiz pode ter espaços; `None` em vez de um projecto vizinho). Commit `3b7163b` em
+`I:\!watcher`, 2 braços de teste novos, arquivo inteiro verde (36 → 38).
