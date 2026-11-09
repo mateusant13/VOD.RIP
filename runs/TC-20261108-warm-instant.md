@@ -2125,3 +2125,28 @@ comando tentado colado, em vez de uma estimativa apresentada como facto.
 O que as contagens já decidem: `messages` (25.5 M) com o seu índice FTS é o candidato dominante, e
 `transcript_embeddings` (1.96 M × 384/1536 floats) é o segundo. Retenção e inserção sem limite são o eixo do fix,
 e a decisão fica para quando houver bytes por tabela — via uma build do sqlite com dbstat ou `sqlite3_analyzer`.
+
+## §211 — A SUÍTE COMPLETA DO BACKEND ESTÁ VERDE: `exit 0 — passed=3219 failed=0 errors=0 skipped=4 in 843.407s`
+
+Corrida definitiva na árvore corrigida, através do launcher com tecto declarado:
+
+```
+py -3 scripts/suite-gate.py
+suite-gate: ceiling 20% of the machine, 1 target(s): backend/tests
+suite-gate: exit 0 — passed=3219 failed=0 errors=0 skipped=4 in 843.407s
+```
+
+É o veredicto que a pendência #24 pedia desde o §193, e o primeiro `exit 0` de uma corrida completa hoje. O
+caminho até aqui, cada passo com a sua medição:
+
+| corrida | rc | resultado | o que mudou depois |
+|---|---|---|---|
+| §197-§200 (antes) | 1 | morte silenciosa, sem resumo | lock de 600 s dentro de um deadline de 180 s (§208) |
+| 12 % de tecto | 1 | `6 failed / 3213 passed` | seis vermelhas triadas (§209): 4 defeitos reais, 2 de máquina |
+| 20 %, primeira | 1 | `3217 passed / 2 failed` | um duplo sem `.stdout` e um snapshot lido tarde demais |
+| **20 %, final** | **0** | **3219 passed, 0 failed, 4 skipped** | — |
+
+Os 4 skipped são os braços que medem a share de CPU e a declaram abaixo do piso quando o processo está
+estrangulado (`cpu_share.require_cpu`), cada um nomeando o número — não são verdes disfarçados. As 843 s de parede
+são o custo real da suite a 20 % de tecto (antes: 967-1291 s sem tecto nenhum), e a caixa ficou livre para o
+trabalho interativo do dono durante toda a corrida.
