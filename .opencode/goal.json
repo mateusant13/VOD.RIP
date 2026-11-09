@@ -5,6 +5,8 @@
  "count": 8,
  "max": 8,
  "evidence": [
+  "2026-11-09 SS92: warm click 0-2 ms from pointerdown to first request (was 94-483 ms) - the pointerdown lane was wired and IS reached; a hidden 2 021 ms upstream fetch inside GET /api/preview/warm/status?session=1 removed (disk_only) and the live route now answers 18.0 / 7.2 ms with session_available=true; the 12.4 s master-retry loop no longer answers 503 on any of 24 arms. Gate after: RED 24/24 on ONE budget only - first_frame<=400 ms (frames 511..12 106 ms at 47.9% box busy), while ready=true and seconds>=5 pass on 23/24. Attribution: session-create-despite-ready on 15/24 arms (kick up to 10 027 ms) + 292 ms before canplay + 121 ms canplay->frame on the best arm. Lane FrameFloorUnder400 on it.",
+  "2026-11-09 Bend law family 7 (the stalled pull): an_under_floor_pull_is_dead, a_pull_at_the_floor_is_alive, a_stall_at_the_threshold_parks_the_row, a_stall_below_the_threshold_backs_off, a_stall_never_ends_the_row - 30 laws total, 8 negative controls (NEGATIVE_STALL, NEGATIVE_PARK added), mirror backend/tests/test_transcribe_stall_law.py binding them to the extracted _stall_is_dead / _stall_outcome. bash tools/bend_verify.sh -> gate green (45 mirror files, inventory pinned at 30); py -3 tools/bend_proof_ledger.py -> exit 0 laws=30. The mirror was watched RED on four mutations (return False / < -> <= / >= -> > / branches swapped) and the file restored byte-for-byte.",
   "2026-10-31: the two residual tails were diagnosed and closed: (a) the live#1 outliers (3.1 s, 13.4 s) came from the strip warm chain firing three tile creates 250 ms after paint, in front of the click - now idle-gated with a 1200 ms cap; (b) a §110 regression I introduced (router-level connection warm -> 403 -> _youtube_refresh_and_remap, card 5032/6367/12657 ms) was reverted and the warm restricted to media endpoints.",
   "2026-10-31: transport ruled out by measurement, so it is not re-opened: same googlevideo URL in the same minute answered http3 108 ms, http2 84 ms, http1.1 85 ms first byte. The 3 s first byte seen under load is host contention, not QUIC.",
   "node scripts/verify-live-preview-3s.mjs: 12/12 GREEN after the change (previous configuration: 7/8 and 6/8 with live#1 tails up to 13 379 ms).",
@@ -37,7 +39,8 @@
   "bash tools/bend_verify.sh",
   "py -3 tools/bend_proof_ledger.py",
   "py -3 -m pytest backend/tests/test_preview_selection_law.py -q",
-  "npx vitest run src/previewRetryLaw.test.ts"
+  "npx vitest run src/previewRetryLaw.test.ts",
+  "py -3 -m pytest backend/tests/test_transcribe_stall_law.py -q"
  ],
  "updated": "2026-11-09T14:55:00Z",
  "tokensUsed": 3091566
