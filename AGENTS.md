@@ -36,6 +36,11 @@ wall clock; `backend/services/hidden_spawn.py` puts `JobObjectCpuRateControlInfo
 this tree spawns. Do not add another ceiling beside these two — a third one is a rule that will be forgotten,
 which is exactly what produced 62 stutter DMs. When a heavy job is launched by hand, still go through
 `py -3 -m watcher run --cpu 40 --` (I:/!watcher): the in-process cage cannot see a process it did not start.
+The one command for that is `"C:\Program Files\Python311\pythonw.exe" scripts/hidden-py.py --cpu 40 -m pytest
+<target>` (or `<script.py> [args]`): it adds the console suppression the bare `watcher run` does not, pins the
+BLAS thread env, and re-emits the child's output — measured 2026-11-09, `--cpu 10` returned the child's own
+exit code with `OMP_NUM_THREADS=1`. `scripts/hidden-node.py` is the node twin; a probe that bypasses either one
+is the rule being broken, not a shortcut.
 
 **3. A measurement that generalises must sample BEYOND the first item.** Verbatim: *"nao beyond 10 seconds,
 caralho. A PORRA DO CANAL TEM UMA LISTA DE VIDEOS. PRA CADA PLATAFORMA DO CANAL, TU VAI ESCOLHER ALEM DO
