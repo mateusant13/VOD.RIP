@@ -13602,3 +13602,100 @@ strip **before** any tab is opened (`startup` 275 ms), and every kind of preview
 Viewer counts, previously never painted at all, now read `60 / 16 / 299` on the tiles
 (`tmp/probe_viewers.mjs`, real Chromium) — the client had been reading `viewer_count` from a payload that
 calls it `viewers`.
+
+## §91 — three defects found by measurement tonight, and one instrument that lied (2026-11-09)
+
+### 91.1 The console window was a SPAWN FLAG, and it grew a tree
+
+The owner's complaint class ("terminal pop-up, DE NOVO") has a single mechanism in this tree: a console image
+started from a console-less parent makes Windows allocate a console, and every grandchild inherits it — so one
+unhidden spawn paints a window and its children keep the conhost alive.
+
+Measured tonight, in this order:
+
+|process|evidence|owner (`file:line`)|state|
+|---|---|---|---|
+|`python -m services.archive_transcribe`|`conhost.exe` 29068 born in the **same second** as its parent (11:29:27)|`worker_server.py:1412` gave only `CREATE_NEW_PROCESS_GROUP`|**fixed** `3a616e65` — `\| CREATE_NO_WINDOW`|
+|its `ffmpeg` pull|`conhost.exe` 45364, child of ffmpeg 6372, although the spawn goes through `hidden_spawn`|an **inherited** console is not refused by `CREATE_NO_WINDOW`|closed by the fix above (the parent is now born hidden)|
+|`background_server.py` pid 20420|`conhost.exe` 3012 as its child|launched by hand as `python.exe background_server.py` **by this seat**|relaunched as `pythonw.exe` (no console image at all)|
+|23 `python -B -c from multiprocessing.spawn` with dead parents|`cwd=H:\codeintel-worktrees\triad-milestones-20261105`, `PYTHONPATH=H:/codeintel-worktrees/...`|**NOT this repo** — the census had attributed another project's pool to us|reported back, not touched|
+
+Lesson worth keeping: `CREATE_NO_WINDOW`/`STARTF_USESHOWWINDOW` stop the window from being **painted**; a `conhost.exe`
+may still exist for the hidden console. The census that matters is the one that reads the exact spawn call's flags
+(`ast.get_source_segment`), not a count of conhost processes.
+
+### 91.2 The daemon's takeover was the stutter, and its own guard blocked the cure
+
+- Four services began their first pass in one 60 s tick and the daemon wrote **21.3 MB/s**, then **66.2 MB/s** in a
+  burst window (the owner's stutter DMs of 14:41–14:46). Now `SERVICES_PER_TICK = 1` + `WRITE_CEILING_MBPS = 4.0` in
+  urgency order (watchdog first), logged every tick as `tick: io N MB/s (ceiling 4.0), spawns {...}` — measured live:
+  `tick: io 0.0 MB/s (ceiling 4.0), spawns none`.
+- `hidden_spawn._note_spawn` now counts **executable + call site**, so a box-wide `creation` number can be told apart
+  from this tree's own spawns. The one raw `subprocess.run` left on the preview path (`instant_preview.py:435`) is
+  `hidden_spawn.run` now.
+- The first-wins guard read a **heartbeat row** as liveness: pid 20420 was killed at 15:07:47Z with its last beat at
+  15:07:34Z, and every relaunch for the next ninety seconds printed `already running — nothing to do` and exited 0 —
+  a crashed daemon blocking its own replacement. The row carries the writer's pid and the kernel answers `pid_exists`;
+  the guard now requires both (`tests/test_background_takeover_cost.py` 9 passed, was 6 failed pre-fix).
+
+### 91.3 Transcription throughput: **0 completed VODs/hour**, and the poll was never the defect
+
+Live DB (`H:\VOD.RIP-data\archive.db`, read-only): transcribe queued **627** (kick 102, twitch 494, youtube 31),
+running 1, **done in the last 30 min 0**, oldest queued row **2026-10-04**. The `--poll-interval 2` loop is not idle
+spinning — 627 rows are waiting.
+
+The one running row (`transcribe-kick-b188ee68-8`, 111.4 min) died at 14:59:51Z with `_YtDownloadTimedOut …
+exceeded 1800s`, and its window decomposes exactly:
+
+|phase|owner|measured|share|
+|---|---|---|---|
+|spawn → plan|`_worker_plan` `archive_transcribe.py:1062`|11 s|0.2 %|
+|attempt 1: ffmpeg HLS pull|`_fetch_remote_audio` `:4800`|1 097 s|16.4 %|
+|**queue wait** (siblings each burning 1 800 s)|`_claim_next_job` `:5349`|**3 790 s**|**56.7 %**|
+|attempt 2: paced pull, killed at 27.46 %|`_resolve_prefetch` deadline `:6458`|1 799 s|26.9 %|
+|decode / VAD / model load / inference / write|`:2833 :3686 :1627 :2728 :3267`|**0 s each**|**0 %**|
+
+The ASR half never ran. Two structural causes, both measured: `-readrate 12` **delivers 5.53x** (unpaced 11.00x),
+so `_fetch_timeout_s = duration/12 + 300` is ~1.9x too small by construction; and every attempt restarts the pull
+from zero, so **550 of 596** queued HLS rows need more wall than their own budget and can never finish — 1 008 h
+(42 days) of paced fetching.
+
+Landed: `_run_fetch_child()` runs a pull through `hidden_spawn.Popen` so it is adopted into the KILL_ON_JOB_CLOSE job
+(`hidden_spawn.run` never adopts — measured: five live ffmpeg, one pulling 66 min after its job failed), and
+`_resolve_prefetch`'s deadline is the real `_fetch_timeout_s` (attempt 2 then reached **34.49 %** at 2 260 s, up from
+27.46 % at 1 800 s). Not landed and named as the cure: a **resumable** fetch (`ResumableFetch` lane, in flight).
+
+### 91.4 The warm gate published a verdict the box wrote
+
+The same gate, the same build, thirty minutes apart:
+
+|when|box load|result|
+|---|---|---|
+|15:01 (quiet)|not measured|best arms twitch 360 ms, youtube 303–317 ms → **3/24** pass|
+|15:15 (a sibling lane pulling FLACs)|not measured|frames 709–13 317 ms → **24/24** miss|
+
+Neither log said what the machine was doing, so both read as statements about the product. The gate now samples CPU
+busy% from the kernel's per-core ticks over 1 s before its first arm, prints `box load: N% CPU busy (20 cores; quiet
+ceiling 25 %)`, and exits **5 / `VERDICT: VOID-BUSY`** above the ceiling unless `--allow-busy` says the load is the
+subject (`scripts/verify-warm-instant.mjs`, `c3ab4304`). Both arms verified: 93.4 % busy → exit 5 in 2.6 s;
+`--allow-busy` → the run proceeds.
+
+**The distinction that matters for the owner's contract:** the 400 ms warm bar is an *internal* objective, and the
+sub-3 s contract is the product's. §90.5 measured every arm of the contract GREEN on the shipped bundle with the box
+at 95 % CPU; the internal 400 ms bar is what needs a quiet tree (or a priority-class change — `PreviewPriority` lane,
+in flight) before its number means anything.
+
+### 91.5 Owner's-browser proof: no vodrip tab exists, so it is a recorded limitation
+
+The card asks for the warm click timings measured in a tab the owner already has, with the rule that this seat may
+READ his Chrome and never create or navigate a tab. Asked the browser itself:
+
+```
+$ python -c "json.load(urlopen('http://127.0.0.1:9222/json/list'))"   # read-only, 46 targets
+tabs: 46 · page targets: 21 · vodrip tabs: 1 — the single hit is
+  http://127.0.0.1:8010/#home  "BrandOps HQ"   (not this product)
+```
+
+So there is no vodrip tab to attach to, and the honest record is the command plus its output above: the owner's-browser
+half is **CANNOT-MEASURE** until he has the app open in a tab. Everything else in §91 was measured in this repo's own
+invisible Chromium (`scripts/lib/launchAppBrowser.mjs`), which is the same build and the same API.
