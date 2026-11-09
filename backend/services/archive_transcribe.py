@@ -170,6 +170,38 @@ if not math.isfinite(_CPU_CAP_FRAC):
 _CPU_CAP_FRAC = max(0.0, min(0.4, _CPU_CAP_FRAC))
 
 
+JOB_CAP_CORES_ENV = "VODRIP_TRANSCRIBE_JOB_CAP_CORES"  # hard PROCESS cap, in cores
+_JOB_CAP_CORES_DEFAULT = 0  # 0 = a quarter of the logical cores
+
+
+def _job_cap_rate() -> int:
+    """The Windows Job Object CPU rate, in hundredths of a percent (10000 = 1 core).
+
+    MEASURED 2026-11-09 (stutter DM dm-5b4d34cdfeaeb0809449.md, culprit
+    `python.exe(49932)` = `backend/worker_server.py`, 16.4% of the machine over
+    3 procs): the hard cap this process carried was
+    `10000 * _cpu_thread_budget() / cpu_count` = 40% of the WHOLE BOX on a
+    20-core host, i.e. 8 cores for a background transcription lane. A declared
+    ceiling the owner's interactive work can wait behind is not a ceiling, so
+    the process cap is now its own number -- a quarter of the logical cores by
+    default -- and the ASR thread plan (`_cpu_thread_budget`) is unchanged: the
+    plan decides how wide one inference may fan out, this decides what the
+    process may ever consume. `VODRIP_TRANSCRIBE_JOB_CAP_CORES=2` pins it.
+    """
+    cpu = max(1, os.cpu_count() or 1)
+    raw = os.environ.get(JOB_CAP_CORES_ENV, "").strip()
+    cores = _JOB_CAP_CORES_DEFAULT
+    if raw:
+        try:
+            cores = int(float(raw))
+        except (ValueError, OverflowError):
+            cores = _JOB_CAP_CORES_DEFAULT
+    if cores <= 0:
+        cores = max(1, cpu // 4)
+    cores = max(1, min(cpu, cores))
+    return max(1, min(10000, int(10000 * cores / cpu)))
+
+
 def _cpu_thread_budget() -> int:
     """Hard ceiling of ASR CPU threads: never above 40% of logical threads.
 
@@ -5278,7 +5310,7 @@ def _run_fetch_child(
             # moved: a trickle of a few bytes passes a "did it grow" test and
             # holds the only fetch slot (see _FETCH_STALL_FLOOR_BPS).
             elapsed = now - window_at
-            if (size - window_size) < _FETCH_STALL_FLOOR_BPS * elapsed:
+            if _stall_is_dead(size - window_size, elapsed):
                 killed = _FetchStalled(cmd, elapsed)
                 break
             window_size, window_at = size, now
@@ -6783,6 +6815,33 @@ def _park_lane_unavailable(job_id: str, error: str) -> None:
     archive_db.update_job(job_id, status="failed", error=error[:400])
 
 
+def _stall_is_dead(
+    delta_bytes: float, elapsed_s: float,
+    floor_bps: float = _FETCH_STALL_FLOOR_BPS,
+) -> bool:
+    """True when a closed window delivered less than the floor rate.
+
+    The decision the watchdog makes (bend_core/LAWS.bend law
+    an_under_floor_pull_is_dead): a trickle of a few bytes passes a "did it
+    grow" test and holds the only fetch slot, so the window is judged on the
+    RATE across it, and the floor boundary itself belongs to the healthy side
+    (law a_pull_at_the_floor_is_alive).
+    """
+    return delta_bytes < floor_bps * elapsed_s
+
+
+def _stall_outcome(
+    stalls_after: int, limit: int = _STALL_PARK_AFTER,
+) -> str:
+    """Answer "park" when the row has stalled often enough, else "backoff".
+
+    Laws a_stall_at_the_threshold_parks_the_row and
+    a_stall_below_the_threshold_backs_off; a_stall_never_ends_the_row
+    is why this never returns a terminal verdict.
+    """
+    return "park" if stalls_after >= limit else "backoff"
+
+
 def _park_stalled_attempt(job_id: str, message: str) -> bool:
     """Charge ONE stall to the row; park it out of the claim order at the threshold.
 
@@ -6814,7 +6873,7 @@ def _park_stalled_attempt(job_id: str, message: str) -> bool:
         )
         stalls = int(rows[0]["n"] or 0) + 1 if rows else 1
         attempts = int(rows[0]["a"] or 0) + 1 if rows else 1
-        if stalls >= _STALL_PARK_AFTER:
+        if _stall_outcome(stalls) == "park":
             delay, label = _STALL_PARK_S, f"parked after {stalls} stalls"
         else:
             delay, label = _STALL_BACKOFF_S, f"stall {stalls}/{_STALL_PARK_AFTER}"
@@ -6835,7 +6894,7 @@ def _park_stalled_attempt(job_id: str, message: str) -> bool:
         logger.warning(
             "transcribe job %s %s (%d/%d stalls, attempt %d): %s",
             job_id,
-            "PARKED" if stalls >= _STALL_PARK_AFTER else "backing off",
+            "PARKED" if _stall_outcome(stalls) == "park" else "backing off",
             stalls, _STALL_PARK_AFTER, attempts, message[:200],
         )
     return moved
@@ -7501,13 +7560,7 @@ def _apply_windows_cpu_cap() -> None:
             ("CpuRate", ctypes.c_uint32),
         ]
 
-    rate = max(
-        1,
-        min(
-            4000,
-            int(10000 * _cpu_thread_budget() / max(1, os.cpu_count() or 1)),
-        ),
-    )
+    rate = _job_cap_rate()
     info = _CpuRate(0x1 | 0x4, rate)  # ENABLE | HARD_CAP
     if not kernel32.SetInformationJobObject(
         handle, 15, ctypes.byref(info), ctypes.sizeof(info),

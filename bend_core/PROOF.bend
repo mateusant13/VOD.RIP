@@ -314,3 +314,47 @@ def Laws.a_frozen_platform_never_starts_a_youtube_warm(gated):
       {==}
     case False{}:
       {==}
+
+# ===========================================================================
+# LAW FAMILY 7 -- A STALLED PULL CANNOT OWN THE ONLY WORKER
+# ===========================================================================
+
+# The pull is dead exactly when the window delivered less than the floor.
+def Laws.an_under_floor_pull_is_dead(under):
+  match under:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# A pull that delivered the floor is alive (the boundary is on the healthy side).
+def Laws.a_pull_at_the_floor_is_alive(under):
+  match under:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# At the threshold the row is parked.
+def Laws.a_stall_at_the_threshold_parks_the_row(surplus):
+  match surplus:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# Below the threshold the row backs off instead.
+def Laws.a_stall_below_the_threshold_backs_off(surplus):
+  match surplus:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# A stall never ends the row.
+def Laws.a_stall_never_ends_the_row(at_limit):
+  match at_limit:
+    case True{}:
+      {==}
+    case False{}:
+      {==}

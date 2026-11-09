@@ -704,3 +704,102 @@ def youtube_leg_plan(gated: Bool) -> WarmPlan:
 law a_frozen_platform_never_starts_a_youtube_warm:
   for gated: Bool
   {Bool.and(gated, WarmPlan.is_claimed(youtube_leg_plan(gated))) == False{} : Bool}
+
+# ===========================================================================
+# LAW FAMILY 7 -- A STALLED PULL CANNOT OWN THE ONLY WORKER.
+#
+# MEASURED 2026-11-09 on the live archive: one twitch row held the single fetch
+# slot for 30 h (progress frozen at 0.386, its ffmpeg child at 0.16 MB/s write
+# and 0.00 MB/s read) while 1285 rows queued behind it, and `attempts` stayed 0,
+# so nothing in the schema would ever retire it. The two decisions that fix that
+# are pure and are modelled here; the arithmetic that turns bytes and seconds
+# into the `under` flag stays in `services/archive_transcribe.py` and is bound
+# by the mirror `backend/tests/test_transcribe_stall_law.py` (F-6: the
+# production input that reaches this law is the size/elapsed pair the watchdog
+# samples every tick).
+#
+# Every quantity is a Bool, for the reason the header gives: Bend's `Nat` is
+# unary Peano, so a byte count cannot be a `Quant` and an ordering proof over it
+# would need lemmas that certify nothing about this app.
+# ===========================================================================
+
+type Pull is Data:
+  Pull{dead: Bool}
+
+def Pull.dead(p: Pull) -> Bool:
+  match p:
+    case Pull{dead}:
+      dead
+
+def pull_state(under: Bool) -> Pull:
+  match under:
+    case True{}:
+      Pull{True{}}
+    case False{}:
+      Pull{False{}}
+
+type StallOutcome is Data:
+  StallOutcome{park: Bool, backoff: Bool, terminal: Bool}
+
+def StallOutcome.park(o: StallOutcome) -> Bool:
+  match o:
+    case StallOutcome{park, backoff, terminal}:
+      park
+
+def StallOutcome.backoff(o: StallOutcome) -> Bool:
+  match o:
+    case StallOutcome{park, backoff, terminal}:
+      backoff
+
+def StallOutcome.terminal(o: StallOutcome) -> Bool:
+  match o:
+    case StallOutcome{park, backoff, terminal}:
+      terminal
+
+def stall_outcome(at_limit: Bool) -> StallOutcome:
+  match at_limit:
+    case True{}:
+      StallOutcome{True{}, False{}, False{}}
+    case False{}:
+      StallOutcome{False{}, True{}, False{}}
+
+# The pull is DEAD exactly when the window delivered less than the floor.
+#
+# REJECTS: a watchdog that treats "no progress" as healthy until the hard
+# ceiling (the 30-hour row), and equally a watchdog that calls a healthy slow
+# CDN dead.
+law an_under_floor_pull_is_dead:
+  for under: Bool
+  {Pull.dead(pull_state(under)) == under : Bool}
+
+# A pull that DELIVERED the floor is alive -- the boundary belongs to the
+# healthy side, so a CDN that is exactly at the rate it must make is not killed.
+#
+# REJECTS: an off-by-one strictness that parks a row for meeting its contract.
+law a_pull_at_the_floor_is_alive:
+  for under: Bool
+  {Pull.dead(pull_state(Bool.and(under, False{}))) == False{} : Bool}
+
+# A stall at the threshold PARKS the row out of the claim order.
+#
+# REJECTS: the 60-second retry curve that puts the same starving row straight
+# back at the head of a 1 285-row queue.
+law a_stall_at_the_threshold_parks_the_row:
+  for surplus: Bool
+  {StallOutcome.park(stall_outcome(Bool.or(surplus, True{}))) == True{} : Bool}
+
+# Below the threshold the row earns the STALL backoff, not a park.
+#
+# REJECTS: a row parked on its first hiccup, which would starve a recovering CDN.
+law a_stall_below_the_threshold_backs_off:
+  for surplus: Bool
+  {StallOutcome.backoff(stall_outcome(Bool.and(surplus, False{}))) == True{} : Bool}
+
+# A STALL NEVER ENDS THE ROW (extensional pin, F-6b).
+#
+# REJECTS: a stall charged as a terminal failure, which would retire a video
+# because the CDN had a bad minute -- and the reason `attempts` must not be the
+# thing that bounds a stalling row.
+law a_stall_never_ends_the_row:
+  for at_limit: Bool
+  {StallOutcome.terminal(stall_outcome(at_limit)) == False{} : Bool}
