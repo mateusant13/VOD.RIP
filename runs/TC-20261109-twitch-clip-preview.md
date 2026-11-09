@@ -171,3 +171,24 @@ measured with `--reps` because the same build has measured both 774 and
    the player re-requesting a segment id that a playlist rotation had already
    dropped — `resolve_upstream` raises `ValueError` → 404. The player recovers
    (stalls=0), so this costs a retry, not the frame.
+
+### §228.2 The `session-create` leg, measured from the server
+
+Three back-to-back clicks on one Kick URL whose warm status said ready before
+the first one (`ready=true bytes=359644 seconds=10 playlist_cached=True
+height=160`):
+
+```
+run0  create_ms=1154  server: session_created 78 ms, session_resolved 953 ms
+run1  create_ms= 297  server: session_created 78 ms, session_resolved 141 ms
+run2  create_ms= 299  server: session_created 78 ms, session_resolved 125 ms
+```
+
+So the warm reuse does work (no GQL resolve in the log; the 190-240 ms the
+gate attributes to `session-create` is HTTP + client polling, not a cold
+resolve), and the 2 087 ms arm was a row whose head was NOT on disk — the one
+case that then also paid `master-retries`.
+
+Second consequence, and it kills a planned lever: **the warm head is 160p**, and
+the first frame still lands at 558-1 216 ms. Resolution of the first variant is
+therefore not the cost; the demux/decoder warm-up is, whatever the pixels.
