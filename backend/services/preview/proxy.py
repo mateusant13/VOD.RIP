@@ -172,6 +172,20 @@ class PreviewMuxPending(RuntimeError):
     """YouTube DASH mux in progress — poll /status then retry stream.mp4."""
 
 
+class PreviewProgressiveReady(RuntimeError):
+    """A local MP4 is playable NOW and no HLS master can be served yet.
+
+    MEASURED 2026-11-08 (`verify-warm-instant.mjs --phase`, warm YouTube rows):
+    `master.m3u8` answered **404 in 5-6 ms, ten to eleven times** over 527-577 ms
+    before the player fell back to `stream.mp4`, and the first frame landed at
+    1 250-1 331 ms against a 400 ms budget. The warm clip was on disk the whole
+    time (`ready=true seconds=6`). A 404 tells hls.js "retry this route"; 409
+    tells OUR OWN player "this session is progressive — use stream.mp4", which
+    both players already handle with exactly one flip
+    (`App.tsx:3003-3027`, `ChannelExplorePopup.tsx:1677-1700`).
+    """
+
+
 # Twitch usher master URL shape — same pattern the live-rotation endpoint
 # matches (routers/preview.py) to pull the channel login out of a master URL.
 _TWITCH_USHER_CHANNEL_RE = re.compile(r"/api/channel/hls/([A-Za-z0-9_]+)\.m3u8")

@@ -2555,3 +2555,142 @@ instrumento certo para o efeito no disco é a latência de disco do `watcher per
 O que fica de pé, medido: o boot deste servidor usa **2.36-2.68 núcleos** durante a onda de aquecimento
 de 45 canais (confirmação: pico 235.9 % num sample de 3 s após o memo, 267.7 % antes). É o custo da
 própria onda (rede + TLS + uma instância de yt-dlp por canal), não um laço infinito.
+
+## 220. MATRIZ 3×4 medida (`verify-live-preview-3s.mjs`), 2026-11-08
+
+Uma execução por célula, `VODRIP_UI=http://localhost:7897/`, `VODRIP_PREVIEW_REPS=1`, cada uma dentro
+de `py -3 -m watcher run --cpu 40 --` (Job Object, teto declarado: 40 % de um núcleo, crianças herdam).
+O host relata a própria classe da medição; ela vai na tabela porque um número sem a classe é um número
+que não pode ir a tribunal.
+
+|plataforma|célula|pin|medido|classe do host|
+|---|---|---|---|---|
+|YouTube|live|`Mandiocaa` (strip, `live#1`)|**673 / 899 / 1100 / 1399 ms** (4 execuções)|CLASS-INVALID na 1ª, passed-in-stalled-window nas outras 3|
+|YouTube|live 20 s (`live#1:hold`)|idem|**frozen 16 s** na 1ª (buffer no bordo, `ns=2`, 12 media reqs), **PLAYED THROUGH** nas 3 seguintes|idem|
+|YouTube|vod / video|`watch?v=UfW8P9M9_sM` (`url:card`)|**2466 ms** `single-press`, kind=`hls,progressive`|passed-in-stalled-window (cpu 90 % de 20)|
+|Twitch|live|`gaules` (`live#1`)|**1770 ms**, hold **PLAYED THROUGH**|passed-in-stalled-window|
+|Twitch|vod|row 6 do strip (`vod`)|**733 / 1107 / 1225 / 1694 ms**|idem|
+|Twitch|video|`twitch.tv/videos/2918670556` (`url:card`)|**514 ms** / **339 ms** (2ª medição, lista de pins)|idem|
+|Twitch|clip|`clips.twitch.tv/…` e `twitch.tv/gaules/clip/…`|**400 em 31 ms / 2 ms**: `"Twitch clips are not supported for preview"` — recusa explícita, não lacuna|n/a (recusa rápida)|
+|Kick|live|—|**não medido**: dos 45 canais guardados, 5 estão em direto (1 YouTube + 4 Twitch) e nenhum em Kick (`GET /api/channels/live-status`, `live now 5`); a API pública do Kick recusa sondagem sem UA (`HTTP 403` em 8 slugs)|—|
+|Kick|vod|`kick.com/titiltei/videos/72e564c1…` (`url:card`)|**1648 ms** `single-press`, kind=`hls`|CLASS-INVALID (governor crit window)|
+|Kick|video|mesmo URL (o `url:card` é o caminho de vídeo arbitrário)|**1648 ms**|idem|
+|Kick|clip|—|**não medido**: nenhum `clip_…` no arquivo local (`archive.db` só tem `session_cookies`) e a listagem pública exige auth|—|
+
+**O que a matriz muda no veredicto.** Nenhuma célula medida passou de 3000 ms; a mais lenta é o YouTube
+VOD a **2466 ms**, e a atribuição do próprio braço diz porquê: `other[1822ms POST /api/settings,
+1157ms GET /api/channels/live-status]` — a carta compete com escritas de settings e uma varredura de
+live-status no mesmo instante. A célula live do YouTube falhou UMA vez em quatro (hold 20 s congelado
+com `ns=2` e 12 pedidos de media feitos) e o próprio falsificador a marcou **CLASS-INVALID** (máquina sob
+crit window); nas três seguintes, com a mesma máquina mais carregada (cpu 73-90 % de 20), tocou até ao
+fim. Sem repetição, atribuição não está feita — fica como aberto, não como consertado.
+
+**Contas honestas das lacunas:** Kick live e Kick clip não foram medidos e o motivo está na tabela
+(nenhum canal Kick em direto entre os 45; nenhum clip no arquivo). Twitch clip não é lacuna: é recusa
+de produto, em 2-31 ms.
+
+## 221. Stutter (DM `a77dc140` / `e24cd54a`): o que a árvore deste pane devia e o que não devia
+
+Demanda do watcher: nomear `file:line`, cortar na fonte, provar antes/depois. Medições feitas nesta
+caixa, 2026-11-08:
+
+1. **`python -m watcher profile 23724`** → herdr.exe **0.4 % da máquina** (0.08 núcleos de 20); o custo
+   acusado está nos filhos, como o próprio DM diz.
+2. **IO por processo (5 s, psutil)**: os maiores escritores do sistema nesse instante eram
+   `msedge.exe(45040/34580)` a **2.01 / 1.58 MB/s** e `node.exe(11036)` a **1.76 MB/s** — cadeia
+   `node H:\!gravador\src\supervisor.mjs` ← `pythonw tools/em-job.py` ← `wscript.exe(43212)` ←
+   `svchost` ← `wininit`. **Não é esta árvore**: o agendador lançou-a, não o herdr. O servidor deste
+   projeto no mesmo intervalo ficou **abaixo de 0.2 MB/s** de escrita.
+3. **A/B do fan-out do próprio falsificador** (o que esta lane realmente cria): uma execução do
+   `verify-live-preview-3s.mjs` sem flags → **31 pids únicos em 35 s**, pico 15 filhos vivos; com
+   `--renderer-process-limit=1` + `--disable-features=RendererCodeIntegrity,MediaRouter,SpareRendererForSitePerProcess`
+   → **43 pids únicos em 39 s**, mesmo pico. As flags não reduzem criação de processos: **revertidas**
+   com o número escrito no sítio (nada de decoração).
+4. **O corte que mediu de verdade — menos LANÇAMENTOS.** O braço `url:card` passou a aceitar lista:
+   `VODRIP_URL_PIN=urlA,urlB,…` mede N cartas dentro de UM Chrome (a partir da 2ª, custa uma navegação).
+   Prova: execução única com dois pins → `url:card 1435 ms` (Kick VOD) e `url:card:2 339 ms` (Twitch
+   VOD), 7 braços no total, **40.2 s de parede** contra os ~80 s de duas invocações separadas.
+   `scripts/verify-preview-platform-matrix.mjs` aceita o rótulo `url:card:N`.
+5. **Nada aqui roda sem teto**: cada braço foi lançado por `py -3 -m watcher run --cpu 40 --`
+   (40 % de um núcleo, herdado). Duas cartas por lançamento é a redução de fan-out que o DM pede,
+   medível e permanente.
+
+## 222. Um id morto é um veredicto, não um retry (`ytdlp_hls` soft cache)
+
+**Medido, mesmo id, mesma janela** (`GET /api/info/video?id=watch?v=xcU-KZFptYQ`, servidor vivo):
+
+|chamada|resultado|
+|---|---|
+|1ª|**25 506 ms** → HTTP 404|
+|2ª (imediata)|**1 322 ms** → HTTP 404 (acerto do soft cache de 30 s)|
+
+O mesmo id, mais `XH_jXJ4vVKc` e `-vkmsrFwK4w`, aparece no log como
+`extract fail … reason=preview_race_exhausted` seguido de `all_fallbacks_exhausted`, com `wall_ms=24062`
+— ou seja, cada passagem do warm refresher re-pagava ~25 s por uma linha que não existe. O TTL de 30 s
+só cobre tentativas encostadas; uma passagem de warm é mais espaçada do que isso.
+
+**Mudança** (`backend/services/ytdlp_hls.py`): `_escalate_neg_cache(key, pb_kind)` — strike 1 mantém os
+30 s; a partir do strike 2 o TTL sobe para 180 s, dobrando até ao tecto de **900 s**; o mapa de strikes é
+limitado (poda acima de 512 entradas). O guarda é o mesmo do cache fatal: `pb_kind == "retry"` **não
+escala**, porque esse veredicto É o bot-gate e um gate levanta-se no seu próprio calendário — um id
+bloqueado por gate continua a recuperar em 30 s.
+
+**Prova**: `backend/tests/test_neg_cache_strike_escalation.py` — 4 armas, `4 passed in 7.53s` (strike 1
+curto · strike 2 escala · tecto · `retry` nunca escala · mapa limitado). O binário do servidor que
+respondeu à tabela acima é anterior a esta mudança, portanto a escalada entra no ar no próximo arranque
+do servidor; a cache curta está provada ao vivo, a escalada está provada em teste.
+
+## 223. 409 em vez de 404 quando o MP4 morno está pronto — 345-420 ms por braço YouTube
+
+**Antes** (`verify-warm-instant.mjs --phase --per-platform 2`, antes de qualquer mudança): cada linha
+YouTube pagava `master 5-6 ms [s=404] ×10-11` entre 527 e 577 ms antes de cair no `stream.mp4`, e o
+primeiro frame ficava em **1 250 / 1 331 ms** para um orçamento de 400 ms. O clipe morno estava em disco
+o tempo todo (`ready=true seconds=6`): o 404 dizia ao hls.js "tenta outra vez" quando a resposta certa
+era "usa o stream.mp4".
+
+**Mudança** (`backend/services/preview/hls.py`, `proxy_master`; excepção `PreviewProgressiveReady` em
+`backend/services/preview/proxy.py`, mapeada a **409** em `backend/routers/preview.py`): quando a sessão
+tem `cached_progressive_path` e nenhum `custom_master`, o `master.m3u8` responde 409 com o mesmo texto
+que o caminho progressivo já usava — e ambos os players já tratam 409 com UM flip (`App.tsx:3003-3027`,
+`ChannelExplorePopup.tsx:1677-1700`). Se houver master sintético, o master ganha como antes.
+
+**Depois** (mesmo gate, servidor reiniciado, `--per-platform 3 --phase`):
+
+|braço|antes|depois|master no depois|
+|---|---|---|---|
+|youtube row 1|1 250 ms|**912 ms**|nenhum pedido|
+|youtube row 2|1 331 ms|**778 ms**|nenhum pedido|
+|youtube row 3|—|**861 ms**|nenhum pedido|
+
+Os `master-retries(527-577ms)` desapareceram da atribuição. O gate continua **RED** porque o orçamento é
+400 ms e o primeiro frame está em 778-1 155 ms; o ATTRIB que resta é `meta` (255-622 ms, o
+`loadedmetadata` do MP4 progressivo), que é o próximo degrau — não um efeito desta mudança.
+
+**Prova**: `backend/tests/test_master_progressive_ready.py` — 3 armas (`3 passed`): o MP4 local levanta o
+sinal · um master sintético vence (200 com `#EXTM3U`) · sem MP4 local o caminho antigo fica intacto
+(`proxy_playlist` chamado com o upstream).
+
+## 224. Rodada de review: 5 achados, 2 blockers — todos fechados na mesma passada
+
+Reviewer independente sobre o conjunto (§220-§223) devolveu `VERDICT: FINDINGS`, 5 itens. Cada um com o
+fix e o braço que o prova:
+
+| # | achado | fix | prova |
+|---|---|---|---|
+| 1 | **blocker** `_escalate_neg_cache` re-adquire `_EXTRACT_CACHE_LOCK` (não-reentrante) DENTRO do `with` do único caller -> o 1.º id YouTube escalado travava a thread do worker segurando o lock global | lock removido do helper; contrato escrito na docstring (`CALLER MUST HOLD`) | `test_escalation_never_reacquires_the_cache_lock` — **RED provado**: com o `with` reinjetado, `assert not t.is_alive()` falha (`1 failed`); revertido, verde |
+| 2 | **blocker** o 409 de `PreviewProgressiveReady` foi mapeado em `POST /refresh`, rota que nunca o levanta; o caminho real (`proxy_master`) caía em `except Exception -> 500` | `except PreviewProgressiveReady -> 409` em `_preview_master_response`; mapeamento morto do `/refresh` removido | `test_the_master_route_answers_409_and_not_500` — chama o handler real `preview_hls_master` e exige `409` + `stream.mp4` no detail; antes era `500` por construção |
+| 3 | **major** strikes e TTL escalado nunca eram limpos no sucesso -> um vídeo recuperado herdava até 900 s de 404 obsoleto na próxima falha transitória | `_cache_extract_result` faz `pop` dos dois mapas sob o mesmo lock | `test_a_successful_resolve_ends_the_strike_history` |
+| 4 | **major** `url:card:2..N` eram parseados mas filtrados fora -> pins 2..N podiam estourar o budget e o gate saía 0 | filtro aceita `url:card` e `url:card:*`; header explica a lista por vírgula numa única launch | leitura do filtro; o braço multi-pin ainda não foi corrido com URLs reais (não medido hoje) |
+| 5 | **major** o deadline de `decode_audio` só era checado ENTRE reads; um ffmpeg mudo bloqueava o `read` para sempre | leitura num thread próprio + fila limitada a 4 chunks (1 MiB) com `get(timeout=remaining)`; `queue.Empty` até o prazo -> `TimeoutExpired` -> `kill` | `test_decode_audio_throttle.py` 4 passed (inclui braço do budget DEFAULT, que faltava) |
+
+**Atribuição corrigida (§223).** O reviewer mostrou que a rota já respondia 409 para `kind == "progressive"`
+antes da mudança, então o ganho medido de 345-420 ms pode vir do restart que re-resolveu as linhas, não do
+sinal novo. O docstring do teste agora diz `MECHANISM UNPROVEN`; o que está pinado é comportamento, não a
+causa. Medição vale, atribuição não.
+
+**Servidor reiniciado** para carregar o fix do deadlock: `run.py` (pid 23332) morto, relançado
+`CREATE_NO_WINDOW` (pid 34704), `/api/health` `ok:true` após 16 s. Sem isso a instância viva continuaria com
+o lock aninhado.
+
+Suites: `test_neg_cache_strike_escalation` + `test_master_progressive_ready` + `test_decode_audio_throttle`
+= **14 passed**, todos sob `watcher run --cpu 40`.

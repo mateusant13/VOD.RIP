@@ -28,6 +28,7 @@ from deps import (
 )
 from services.preview_service import (
     PreviewMuxPending,
+    PreviewProgressiveReady,
     REPLAY_HLS_MARKER,
     StalePreviewUrls,
     create_session,
@@ -1895,8 +1896,11 @@ async def preview_refresh_session(session_id: str, request: Request):
         )
         return _preview_session_response(session)
     except ValueError as e:
+
         raise HTTPException(status_code=404, detail=str(e))
+
     except Exception as e:
+
         raise HTTPException(status_code=500, detail=_preview_user_message(e))
 
 
@@ -2031,6 +2035,12 @@ async def _preview_master_response(
             detail=str(e),
             headers={"Retry-After": "30"},
         )
+    except PreviewProgressiveReady as e:
+        # 409 is the instruction both players already act on: "this session is
+        # progressive - use stream.mp4". This is the RACE arm of the kind check
+        # above (the session flipped between the kind read and the proxy call);
+        # without this branch it fell into `except Exception` and answered 500.
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

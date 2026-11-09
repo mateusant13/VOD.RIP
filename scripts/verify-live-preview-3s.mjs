@@ -812,6 +812,13 @@ try {
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
+    // Chrome's own process fan-out is NOT the lever here. MEASURED 2026-11-08
+    // (this box, one Mandiocaa live arm, caged at 40%): stock launch = 31 unique
+    // pids in 35 s; with `--renderer-process-limit=1` +
+    // `--disable-features=RendererCodeIntegrity,MediaRouter,SpareRendererForSitePerProcess`
+    // = 43 unique pids in 39 s, peak live children 15 either way. The flags were
+    // reverted rather than kept as decoration; the lever that measured real is
+    // the number of LAUNCHES, which is why the url:card arm now takes a list.
   ],
   });
 } catch (err) {
@@ -1116,8 +1123,18 @@ try {
   // Gated on `VODRIP_URL_PIN=<url>` so the standing gate does not depend on a
   // third-party video staying online. Measured from the Enter press to a <video>
   // in the document reaching HAVE_CURRENT_DATA.
-  const URL_PIN = (process.env.VODRIP_URL_PIN || '').trim();
-  if (URL_PIN) {
+  const URL_PINS = (process.env.VODRIP_URL_PIN || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  // ONE CHROME, N CARDS. The matrix runner invoked this file once per pin, so a
+  // four-cell sweep launched four Chrome trees — measured 2026-11-08 at 31 (stock)
+  // and 43 (--renderer-process-limit=1) unique pids per invocation, i.e. the cap
+  // bought nothing and the fan-out was the launches themselves. A comma list
+  // measures the same cells inside ONE browser, so the second card costs a
+  // navigation instead of a launch. `VODRIP_URL_PIN=a,b,c`.
+  for (const [pinIndex, URL_PIN] of URL_PINS.entries()) {
+    const arm = pinIndex === 0 ? 'url:card' : `url:card:${pinIndex + 1}`;
     markArm();
     const { ctx, page } = await newPage(browser);
     // THE ARM REPORTED A BARE NUMBER AND THAT IS HOW 8 108 ms STAYED UNATTRIBUTED.
@@ -1154,7 +1171,7 @@ try {
         if (b?.kind) kinds.push(`${b.kind}${b.dash_window_hls ? '+mux' : ''}`);
       } catch { /* body not json */ }
     });
-    const t0 = await navigate(page, 'url:card');
+    const t0 = await navigate(page, arm);
     await waitForStrip(page, t0);
     const input = page.locator('input[placeholder*="LINK" i], input[placeholder*="VOD" i]').first();
     await input.waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
@@ -1263,10 +1280,10 @@ try {
         inputs: [...document.querySelectorAll('input')].map((i) => i.placeholder || i.type),
         error: (document.body.innerText.match(/ERRO|ERROR|falhou|failed/i) || [null])[0],
       })).catch(() => null);
-      line('url:card:ui', JSON.stringify(ui));
+      line(`${arm}:ui`, JSON.stringify(ui));
     }
     pushResult({
-      arm: 'url:card',
+      arm,
       attempted: true,
       ok: ms !== null && ms < LIMIT_MS,
       value: ms,
@@ -1278,7 +1295,7 @@ try {
           : `${URL_PIN.slice(0, 40)} ${phases}`,
     });
     line(
-      'url:card',
+      arm,
       ms === null
         ? `${URL_PIN.slice(0, 60)}: NO MEDIA (videos in DOM: ${mediaCount}) ${phases}`
         : `${ms} ms  ${URL_PIN.slice(0, 40)}  ${phases}`,
@@ -1295,9 +1312,9 @@ try {
       .sort((a, b) => b.ms - a.ms).slice(0, 3)
       .map((n) => `${n.ms}ms ${n.method} ${n.url}`);
     if (previewReqs.length || others.length) {
-      line('url:card:net', `preview[${previewReqs.join(', ')}] other[${others.join(', ')}]`);
+      line(`${arm}:net`, `preview[${previewReqs.join(', ')}] other[${others.join(', ')}]`);
     }
-    if (kinds.length) line('url:card:kind', [...new Set(kinds)].join(','));
+    if (kinds.length) line(`${arm}:kind`, [...new Set(kinds)].join(','));
     await ctx.close();
   }
 

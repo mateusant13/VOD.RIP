@@ -42,11 +42,21 @@ caralho. A PORRA DO CANAL TEM UMA LISTA DE VIDEOS. PRA CADA PLATAFORMA DO CANAL,
 DECIMO VIDEO"* (2026-11-08T09:36). Clicking row 1 measures the row the warm wave already resolved. A gate
 that only ever clicks the first row is red-flagged; `scripts/verify-deep-row-1s.mjs` exists for that.
 
-**4. When a bug appears only on his machine, drive HIS browser.** Verbatim: *"ME FALA COMO QUE ESSE BUG SÓ
+**4. When a bug appears only on his machine, drive HIS browser.** Verbatim: *"ME FALA COMO ESSE BUG SÓ
 ACONTECE QUANDO EU USO E QUANDO TU TESTA ESSA PORRA FUNCIONA?"* (2026-11-08T06:03), *"conecta a merda desse
 browser q tu ta abrindo"* (06:08), *"para de abrir a porra do novo chrome JA QUE TU TA USANDO O MEU"*
 (06:23). If his Chrome is open, measure through it over CDP; do not spawn a second browser, and never a
 visible one. Divergence between his run and mine IS the diagnostic, not an excuse.
+
+**5. A new branch is a claim of REACHABILITY, and the test must be RED without it (2026-11-09).** A fix that
+adds an `except`, a raise or a guard carries its consumption site: the branch is only "landed" when (a) the
+place that CATCHES it is the place the signal is actually raised on the real route, and (b) the new test
+fails when the branch is reverted. Two measured failures in one landing: a `PreviewProgressiveReady → 409`
+mapping written into `POST /refresh`, which never raises it, while the real master path fell into
+`except Exception → 500`; and a helper that re-acquired a non-reentrant `threading.Lock` its only caller
+already held, which the tests could not see because they called the helper WITHOUT the lock. Both were
+found by one review pass, not by the tests. So: point the test at the ROUTE (or the exact caller), and prove
+RED by re-injecting the defect for one run before claiming green.
 
 ## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
 `docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,

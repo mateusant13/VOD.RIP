@@ -952,6 +952,18 @@ def proxy_master(
         except Exception:  # noqa: BLE001 - never fail a master serve
             logger.debug("hls: swallowed in a best-effort path", exc_info=True)
         return data, "application/vnd.apple.mpegurl", {"Cache-Control": "no-cache"}, 200
+    # A LOCAL MP4 THAT IS READY BEATS A MANIFEST THAT IS NOT. Measured 2026-11-08
+    # (`verify-warm-instant.mjs --phase`): warm YouTube rows answered this route
+    # 404 in 5-6 ms ten to eleven times over 527-577 ms before the player fell
+    # back to stream.mp4 — the warm clip was on disk the entire time. Answer 409
+    # ("progressive — use stream.mp4"), which both players flip on in ONE step
+    # instead of retrying a manifest that cannot be served yet.
+    if getattr(session, "cached_progressive_path", None):
+        from services.preview.proxy import PreviewProgressiveReady
+
+        raise PreviewProgressiveReady(
+            "Preview session is progressive - use stream.mp4"
+        )
     # Some create paths store the LOCAL proxy path in `master_url` (the YT
     # window-HLS and progressive builders do exactly that). Handing a relative
     # URL to the upstream fetch is not a blocked host — it is no host at all,

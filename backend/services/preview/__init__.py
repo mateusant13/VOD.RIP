@@ -147,6 +147,7 @@ from services.preview.proxy import (  # HTTP proxy/serving layer (report.md #7)
     MAX_SEGMENT_BYTES,
     REPLAY_PLAYLIST_RESOURCE,
     PreviewMuxPending,
+    PreviewProgressiveReady,
     StalePreviewUrls,
     UpstreamPreviewUnavailable,
     _AUTH_ERROR_CODES,

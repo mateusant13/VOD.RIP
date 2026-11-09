@@ -18,8 +18,11 @@
  *     --url=https://www.youtube.com/watch?v=<id>
  *
  * `--live=<channel>` pins the live strip tile (VODRIP_PIN_LIVE).
- * `--url=<url>` pastes that URL into the URL card (VODRIP_URL_PIN) — one run
- * each, because the falsifier takes exactly one pin per invocation.
+ * `--url=<url>` pastes that URL into the URL card (VODRIP_URL_PIN). One `--url`
+ * is one launch; a comma-separated `--url=a,b,c` is ONE launch measuring three
+ * pins (`url:card`, `url:card:2`, `url:card:3`), which is what keeps the matrix
+ * from fanning out one Chrome per pin — measured as the STUTTER source, DM
+ * a77dc140.
  *
  * Exit 0 only when every measured arm is under the limit; 1 otherwise.
  */
@@ -45,7 +48,7 @@ if (targets.length === 0) {
 }
 
 /** Arms the falsifier prints as `<arm> <value> ms ...` in its summary block. */
-const ARM_LINE = /^(startup|live#\d+(?::hold)?|vod|url:card)\s+(\d+)\s*ms\s+(.*)$/;
+const ARM_LINE = /^(startup|live#\d+(?::hold)?|vod|url:card(?::\d+)?)\s+(\d+)\s*ms\s+(.*)$/;
 
 function parseArms(stdout) {
   const arms = [];
@@ -84,10 +87,13 @@ for (const { kind, target } of targets) {
     continue;
   }
 
-  // The arms this target is ABOUT: the pinned live tiles, or the pasted URL card.
+  // The arms this target is ABOUT: the pinned live tiles, or the pasted URL
+  // card(s). A comma-separated pin list makes the falsifier print
+  // `url:card`, `url:card:2`, ... in ONE launch — filtering for the bare
+  // label dropped pins 2..N from the budget entirely (review 2026-11-08).
   const own = kind === 'live'
     ? arms.filter((a) => a.arm.startsWith('live#'))
-    : arms.filter((a) => a.arm === 'url:card');
+    : arms.filter((a) => a.arm === 'url:card' || a.arm.startsWith('url:card:'));
   const measured = own.length ? own : arms;
   for (const a of measured) {
     const ok = a.value < LIMIT_MS;

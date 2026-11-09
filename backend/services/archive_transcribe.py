@@ -2796,6 +2796,40 @@ def _decode_use_cuda() -> bool:
 
 # --- audio decode ---------------------------------------------------------
 
+# STUTTER, NOT THROUGHPUT: DM 8148445aadf9f1ee5965.md measured this tree
+# (python.exe/backend/worker_server.py) at 55.9 MB/s across 3 procs,
+# signals disk+creation, dropping to 0.00 MB/s six seconds later - one ffmpeg
+# decode whose PCM pipe `communicate()` drained flat out, so the child read the
+# source at disk speed. 8 MiB/s of decoded PCM is 128x realtime (16 kHz mono
+# f32 = 64 KiB per audio second): no decode is slowed the user would notice,
+# and the burst that waits behind the owner's interactive work is gone.
+DECODE_MAX_MBPS_ENV = "VODRIP_DECODE_MAX_MBPS"
+DEFAULT_DECODE_MAX_MBPS = 8.0
+_DECODE_CHUNK_BYTES = 256 * 1024
+# Depth of the reader->consumer queue: 4 chunks = 1 MiB of slack, so a pacing
+# consumer still fills the OS pipe and blocks ffmpeg instead of buffering the
+# whole decode in memory.
+_DECODE_QUEUE_CHUNKS = 4
+_DECODE_TIMEOUT_SEC = 3600
+
+
+def _decode_max_bytes_per_sec() -> float:
+    """The decode pipe's budget in bytes/s (0.0 = unlimited).
+
+    VODRIP_DECODE_MAX_MBPS names it in MiB/s; unset/short/unparsable falls back
+    to DEFAULT_DECODE_MAX_MBPS, and 0 (or negative) restores the old
+    drain-at-disk-speed behaviour.
+    """
+    raw = os.environ.get(DECODE_MAX_MBPS_ENV, "").strip()
+    try:
+        mbps = float(raw) if raw else DEFAULT_DECODE_MAX_MBPS
+    except (ValueError, OverflowError):
+        mbps = DEFAULT_DECODE_MAX_MBPS
+    if not math.isfinite(mbps) or mbps <= 0:
+        return 0.0
+    return mbps * 1024 * 1024
+
+
 def decode_audio(path: str, ffmpeg_bin: Optional[str] = None) -> "Any":
     """Decode any media file to mono 16 kHz float32 samples via ffmpeg.
 
@@ -2811,11 +2845,83 @@ def decode_audio(path: str, ffmpeg_bin: Optional[str] = None) -> "Any":
         "-f", "f32le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-",
     ]
     with transcription_cpu_limiter(1):
-        proc = hidden_spawn.run(cmd, capture_output=True, timeout=3600)
+        # Rate-limited stdout drain (DM 8148445aadf9f1ee5965.md, 55.9 MB/s):
+        # reading in bounded chunks against a per-second budget makes ffmpeg
+        # block on a full pipe instead of reading the source at disk speed.
+        # stderr is drained concurrently so -v error output can never deadlock.
+        proc = hidden_spawn.Popen(cmd, stdout=sp.PIPE, stderr=sp.PIPE)
+        stderr_parts: list = []
+
+        def _drain_stderr() -> None:
+            try:
+                data = proc.stderr.read()
+            except (OSError, ValueError):
+                return
+            if data:
+                stderr_parts.append(data)
+
+        drain = threading.Thread(
+            target=_drain_stderr, name="decode-audio-stderr", daemon=True,
+        )
+        drain.start()
+        budget = _decode_max_bytes_per_sec()
+        stdout_buf = bytearray()
+        consumed = 0
+        started = time.monotonic()
+        # The reader runs in its own thread so the deadline bounds a child that
+        # produces NOTHING: `stdout.read` on a silent ffmpeg blocks forever and
+        # `subprocess.run(timeout=)` could still interrupt it. A SHORT bounded
+        # queue keeps the backpressure -- when the consumer paces below the
+        # producer the pipe fills and ffmpeg blocks writing, which is what caps
+        # the disk read (DM 8148445aadf9f1ee5965.md).
+        chunks: "queue.Queue[Any]" = queue.Queue(maxsize=_DECODE_QUEUE_CHUNKS)
+
+        def _pump() -> None:
+            try:
+                while True:
+                    piece = proc.stdout.read(_DECODE_CHUNK_BYTES)
+                    chunks.put(piece or b"")
+                    if not piece:
+                        return
+            except BaseException as exc:  # surfaced on the consumer thread
+                chunks.put(exc)
+
+        pump = threading.Thread(target=_pump, name="decode-audio-stdout", daemon=True)
+        pump.start()
+        try:
+            while True:
+                remaining = _DECODE_TIMEOUT_SEC - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise sp.TimeoutExpired(cmd, _DECODE_TIMEOUT_SEC)
+                try:
+                    item = chunks.get(timeout=min(remaining, 1.0))
+                except queue.Empty:
+                    continue
+                if isinstance(item, BaseException):
+                    raise item
+                if item == b"":
+                    break
+                stdout_buf.extend(item)
+                consumed += len(item)
+                if budget:
+                    ahead = consumed / budget - (time.monotonic() - started)
+                    if ahead > 0:
+                        time.sleep(ahead)
+            remaining = max(1.0, _DECODE_TIMEOUT_SEC - (time.monotonic() - started))
+            proc.wait(timeout=remaining)
+        except BaseException:
+            proc.kill()
+            raise
+        finally:
+            proc.stdout.close()
+            drain.join(timeout=30)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
     if proc.returncode != 0:
-        stderr = (proc.stderr or b"").decode("utf-8", "replace")[-300:]
+        stderr = b"".join(stderr_parts).decode("utf-8", "replace")[-300:]
         raise RuntimeError(f"ffmpeg decode failed for {path}: {stderr}")
-    samples = np.frombuffer(proc.stdout, dtype=np.float32)
+    samples = np.frombuffer(stdout_buf, dtype=np.float32)
     if samples.size == 0:
         raise RuntimeError(f"ffmpeg produced no audio from {path}")
     return samples.copy()  # writable copy: torch.from_numpy needs writable memory

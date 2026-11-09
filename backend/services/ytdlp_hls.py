@@ -296,6 +296,20 @@ _EXTRACT_NEG_CACHE: dict[str, tuple[float, str]] = {}
 # Short TTL: transient YouTube bot-gates/rate-limits clear in seconds, but a 120s
 # negative hit made healthy videos return instant 404s for two minutes.
 _EXTRACT_NEG_TTL_SEC = 30
+# A REPEAT exhaustion on the same id is a dead row, not a race. MEASURED
+# 2026-11-08 on this box: the warm refresher kept picking three unavailable
+# YouTube ids (xcU-KZFptYQ, XH_jXJ4vVKc, -vkmsrFwK4w) and each pass re-burned
+# the whole chain — `/api/info/video` answered 404 after 25 385 / 25 616 /
+# 25 410 ms, and the log carried `preview_race_exhausted` + then
+# `all_fallbacks_exhausted` per id. The 30 s soft TTL only covers back-to-back
+# retries; a warm pass is spaced wider than that, so the cost repeated forever.
+# So the TTL escalates with strikes — gated ids are excluded from this by the
+# same `_pb_kind != "retry"` guard the fatal cache uses, because a bot-gate
+# lifts on its own schedule and must not inherit a long stamp.
+_EXTRACT_NEG_TTL_OVERRIDE: dict[str, float] = {}
+_EXTRACT_NEG_STRIKES: dict[str, int] = {}
+_EXTRACT_NEG_STRIKE_TTL_SEC = 180.0
+_EXTRACT_NEG_STRIKE_MAX_TTL_SEC = 900.0
 
 
 def _youtube_soft_neg_error(exc: BaseException) -> bool:
@@ -316,6 +330,39 @@ def _should_neg_cache_youtube(exc: BaseException, opts: dict, pb_kind: str) -> b
         and pb_kind != "ok"
         and _youtube_soft_neg_error(exc)
     )
+
+
+def _escalate_neg_cache(key: str, pb_kind: str) -> None:
+    """Lengthen the soft negative TTL when an id exhausts AGAIN.
+
+    Guarded the same way the fatal cache is: `pb_kind == "retry"` IS the
+    bot-gate, and a gate lifts on its own schedule — a gated id keeps the 30 s
+    TTL. Anything else that exhausts twice on the same id is not made to prove
+    itself again on every warm pass: strike 2 → 180 s, doubling to 900 s.
+
+    CALLER MUST HOLD `_EXTRACT_CACHE_LOCK`: the only call site writes the
+    negative cache under it, and `threading.Lock` is not reentrant (a nested
+    acquisition deadlocked the worker on the first escalated id — 2026-11-08).
+    """
+    if pb_kind == "retry":
+        return
+    strikes = _EXTRACT_NEG_STRIKES.get(key, 0) + 1
+    _EXTRACT_NEG_STRIKES[key] = strikes
+    if strikes >= 2:
+        _EXTRACT_NEG_TTL_OVERRIDE[key] = min(
+            _EXTRACT_NEG_STRIKE_TTL_SEC * (2 ** (strikes - 2)),
+            _EXTRACT_NEG_STRIKE_MAX_TTL_SEC,
+        )
+    # Bounded: the strike map must not outgrow the negative cache it serves.
+    if len(_EXTRACT_NEG_STRIKES) > 512:
+        for stale in [k for k in _EXTRACT_NEG_STRIKES if k not in _EXTRACT_NEG_CACHE]:
+            _EXTRACT_NEG_STRIKES.pop(stale, None)
+            _EXTRACT_NEG_TTL_OVERRIDE.pop(stale, None)
+
+
+def _neg_cache_ttl(key: str) -> float:
+    """Soft-cache TTL for one key: the default, or the escalated strike value."""
+    return _EXTRACT_NEG_TTL_OVERRIDE.get(key, _EXTRACT_NEG_TTL_SEC)
 
 
 def _youtube_fatal_extract_error(exc: BaseException) -> bool:
@@ -1310,6 +1357,11 @@ def _cache_extract_result(key: str, info: dict) -> None:
             oldest = min(_EXTRACT_INFO_CACHE.items(), key=lambda item: item[1][0])
             _EXTRACT_INFO_CACHE.pop(oldest[0], None)
         _EXTRACT_INFO_CACHE[key] = (now, info)
+        # A resolve that WORKED ends the strike history: leaving it behind made
+        # a recovered video inherit up to 900 s of stale "unavailable" on its
+        # next transient failure (review 2026-11-08).
+        _EXTRACT_NEG_STRIKES.pop(key, None)
+        _EXTRACT_NEG_TTL_OVERRIDE.pop(key, None)
 
 
 def peek_cached_extract_info(url: str, opts: dict) -> Optional[dict]:
@@ -1411,7 +1463,7 @@ def cached_extract_info(url: str, opts: dict, *, priority: Optional[str] = None)
         if fatal_hit:
             _EXTRACT_FATAL_CACHE.pop(key, None)
         neg_hit = _EXTRACT_NEG_CACHE.get(key)
-        if neg_hit and (now - neg_hit[0]) < _EXTRACT_NEG_TTL_SEC:
+        if neg_hit and (now - neg_hit[0]) < _neg_cache_ttl(key):
             raise RuntimeError(neg_hit[1])
         if neg_hit:
             _EXTRACT_NEG_CACHE.pop(key, None)
@@ -1630,6 +1682,7 @@ def cached_extract_info(url: str, opts: dict, *, priority: Optional[str] = None)
                     _EXTRACT_NEG_CACHE, now=_now, ttl=_EXTRACT_NEG_TTL_SEC
                 )
                 _EXTRACT_NEG_CACHE[key] = (_now, str(exc)[:300])
+                _escalate_neg_cache(key, _pb_kind)
         raise exc  # not bare `raise` — re-raise the possibly-enriched message
     finally:
         with _EXTRACT_CACHE_LOCK:

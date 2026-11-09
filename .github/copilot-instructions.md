@@ -33,4 +33,13 @@ Two owner sentences keep recurring, and both are about the SAME two defects:
   declared CPU ceiling (12 % by default) and returns the child's exit code; six uncapped full-suite runs in one
   day put ~1.9 cores and 14.5 MB/s on the I: volume and the owner's interactive work waited behind it. A heavy
   job with no ceiling named in the command is a stutter in advance.
+- **A pass on a surface the owner does not use is not a pass.** Measured 2026-11-08, three owner turns in nine
+  minutes: *"tu e incapaz de testar e fazer essa porra funcionar? EU ACABEI DE ATUALIZAR O LOCALHOST (F5), FUI NUM
+  CANAL, CLIQUEI NO PREVIEW, E ESSA PORRA TA CARREGANDO POR MUITOS SEGUNDOS"* (05:59) · *"ME FALA COMO QUE ESSE BUG
+  SÓ ACONTECE QUANDO EU USO E QUANDO TU TESTA ESSA PORRA FUNCIONA?"* (06:03) · *"É PRA TU FECHAR OQ TU NAO
+  CONSEGUI"* (06:33). Every preview/latency claim therefore names the SURFACE it was measured on — the owner's own
+  Chrome tab (attached, `Target.attachToTarget`), the built UI at `:7897`, or a headless guest — **and** the
+  number. A green arm in `scripts/verify-live-preview-3s.mjs` proves the guest path; it does not prove the tab he
+  clicks. When the two disagree, the owner's report is the ground truth and the harness is the thing under
+  suspicion.
 
