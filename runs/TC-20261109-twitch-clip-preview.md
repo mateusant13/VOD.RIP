@@ -128,3 +128,46 @@ node scripts/verify-warm-instant.mjs --reps 5 --phase
 sample: the same build measured 774 ms and 1 133 ms on the same arm (§226).
 A run that prints `measurement class: CLASS-INVALID` is not evidence — the
 governor reported a critic window during it (§227.4).
+
+## §228 Where the warm first frame actually goes (phase run, 24 arms)
+
+`node scripts/verify-warm-instant.mjs --phase --reps 1`, 2026-11-09, 24 warm
+arms (8 rows × 3 platforms) plus 3 cold controls, machine at 37 % CPU. The
+instrument prints the browser's own request timeline per arm, so the phases are
+additive, not guesses:
+
+| phase (median across the rows of that platform) | youtube | kick | twitch |
+|---|---|---|---|
+| `session` (POST create → response) | 67-163 ms | 97-241 ms | 170-234 ms |
+| media bytes (`prog` stream.mp4 / `master`) | 15-44 ms | 11-94 ms | 9-16 ms |
+| first segment (`seg0`) | — | 8-30 ms (disk) | 8-51 ms |
+| **`meta` (loadedmetadata)** | **251-806 ms** | **405-1057 ms** | **326-449 ms** |
+| `canplay` | meta + ~20 ms | meta + ~30 ms | meta + ~20 ms |
+| **`frame` (first painted frame)** | **613-1136 ms** | **558-1216 ms** | **624-985 ms** |
+
+Medians of the measured `frame`: youtube 950 ms, kick 938 ms, twitch 716 ms.
+All 24 warm arms were `ready=true seconds>=5` (the warm window holds) and
+`stalls=0`; all 3 cold controls missed the budget as expected. `VERDICT: RED`
+against the 400 ms ceiling.
+
+Reading: the bytes are already fast (session + manifest + first segment ≈
+100-300 ms), and the frame lands 250-900 ms later. That gap IS the browser's
+demux of the MP4/TS head plus decoder warm-up of the first frame — not a proxy
+phase. A lever that shaves it must change what the first frame decodes
+(resolution of the first variant) or how (MSE preroll), and it has to be
+measured with `--reps` because the same build has measured both 774 and
+1 133 ms on one arm.
+
+### §228.1 Two server-side defects the same run attributed
+
+1. **`session-create(NNNms)-despite-ready`** — three warm rows created their
+   session in 233/234/241 ms although `/api/preview/warm/status` said ready
+   before the click. One kick arm went to **2 087 ms** and then paid
+   `master-retries(3 632 ms)`, landing its first frame at **6 712 ms** — the
+   only arm of 24 that blew the hard 3 s budget.
+2. **`seg2` answers 404 at ~+4.6 s on 8/8 Kick arms.** A sequential walk of the
+   same session (`seg0`…`seg5`) answers **200 for all six** (`seg0` 12 ms from
+   the disk head, `seg1`-`seg5` 175-819 ms each from upstream), so the 404 is
+   the player re-requesting a segment id that a playlist rotation had already
+   dropped — `resolve_upstream` raises `ValueError` → 404. The player recovers
+   (stalls=0), so this costs a retry, not the frame.
