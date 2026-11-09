@@ -67,6 +67,11 @@ const FIRST_BUDGET = Number(arg('first-budget', '400'));
 // MEDIAN, with every sample printed beside it.
 const REPS = Math.max(1, Number(arg('reps', '1')));
 const MIN_SECONDS = Number(arg('min-seconds', '5'));
+// Ceiling on how long this gate may keep one invisible Chromium decoding video
+// on the owner's box. 0 disables it. Default 300 s: a full-width run needs
+// ~253 s, so the default never cuts a run that fits, and it stops one that
+// would grow without bound (more rows, slower arms) from becoming the stutter.
+const MAX_WALL_SEC = Math.max(0, Number(arg('max-wall', '300')));
 const STALL_WINDOW = Number(arg('stall-window', '6000'));
 const STALL_READY_MS = Number(arg('stall-ready-ms', '150'));
 const HEADED = flag('headed');
@@ -102,7 +107,7 @@ async function measureArm(row, withPhase) {
       el.setAttribute('data-warm-gate-old', '1');
     }
     window.__warmGateStart = performance.now();
-    window.__warmGatePhase = { events: {}, rvfc: null, rvfcQueued: false };
+    window.__warmGatePhase = { events: {}, rvfc: null, rvfcQueued: false, posterSeen: null, posterPainted: null };
   });
   await previewBtn.click({ timeout: 20000 });
   const firstFrame = await page.evaluate(async ({ deadlineMs, withPhase }) => {
@@ -113,6 +118,21 @@ async function measureArm(row, withPhase) {
         .filter((p) => !p.hasAttribute('data-warm-gate-old'));
       const pop = pops[pops.length - 1];
       const v = pop ? pop.querySelector('video') : null;
+      // THE POSTER IS THE OWNER'S "INSTANT". A click that paints the row's
+      // thumbnail at once and plays 300-1200 ms later feels immediate; without
+      // this the number only said when media started, never when the surface
+      // stopped being empty. Recorded as attribute-seen and image-decoded.
+      if (v && window.__warmGatePhase && !window.__warmGatePhase.posterSeen) {
+        const posterSrc = v.getAttribute('poster');
+        window.__warmGatePhase.posterSeen = posterSrc ? Math.round(performance.now() - window.__warmGateStart) : -1;
+        if (posterSrc) {
+          const img = new Image();
+          img.onload = () => {
+            window.__warmGatePhase.posterPainted = Math.round(performance.now() - window.__warmGateStart);
+          };
+          img.src = posterSrc;
+        }
+      }
       if (v && window.__warmGatePhase && !window.__warmGatePhase.rvfcQueued
         && typeof v.requestVideoFrameCallback === 'function') {
         window.__warmGatePhase.rvfcQueued = true;
@@ -234,6 +254,10 @@ async function collectPhase() {
       events[k] = Math.round(v);
     }
     return {
+      poster: {
+        seen: window.__warmGatePhase.posterSeen,
+        painted: window.__warmGatePhase.posterPainted,
+      },
       session: sessions.length ? dump(sessions[0]) : null,
       prog: progs.length ? dump(progs[0]) : null,
       master: masters.length ? dump(masters[0]) : null,
@@ -631,7 +655,26 @@ try {
   };
 
   let red = 0;
-  for (const arm of arms) {
+  // WALL CAP: THIS GATE IS THE BIGGEST THING THIS LANE RUNS ON THE OWNER'S BOX.
+  // Measured 2026-11-09 by the box's own watcher during an owner-visible
+  // stutter: the tree of the terminal host was the top pressure at 22.5% of the
+  // machine (5 procs — ONE invisible Chromium plus its renderer, playing video
+  // per arm) with `scheduler=1143ms late>=250`. A full-width run is 24 arms x
+  // 6-10 s of live decode = 253 s of sustained load, and nothing stopped a lane
+  // from leaving that running while the owner typed.
+  //
+  // The cap bounds the exposure at the source instead of asking the operator to
+  // be careful: past `--max-wall` seconds the remaining arms are NOT measured,
+  // the run says INCOMPLETE and exits 3 (instrument fault). A cut run never
+  // passes an arm it did not play — the same rule the mux join follows.
+  const wallStartedAt = Date.now();
+  let wallCut = [];
+  for (const [armIdx, arm] of arms.entries()) {
+    if (MAX_WALL_SEC > 0 && Date.now() - wallStartedAt > MAX_WALL_SEC * 1000) {
+      wallCut = arms.slice(armIdx);
+      log(`WALL CAP ${MAX_WALL_SEC}s reached: ${wallCut.length} arm(s) NOT measured`);
+      break;
+    }
     const statusText = arm.status?.skipped
       ? 'ready=skipped seconds=skipped'
       : arm.status?.missing
@@ -689,6 +732,7 @@ try {
         + ` | media ${phaseCell(ph?.media)}`
         + ` | ${segs.length ? segs.join(' | ') : 'seg0 —'}`
         + ` | meta ${msOrDash(ev.loadedmetadata)} | canplay ${msOrDash(ev.canplay)} | frame ${msOrDash(first)} | rvfc ${msOrDash(ph?.rvfc)}`
+        + ` | poster ${ph?.poster?.painted ?? (ph?.poster?.seen === -1 ? 'none' : msOrDash(ph?.poster?.seen))}`
         + ` | before ${statusBrief(before)} after ${statusBrief(after)}`
         + ` | stalls=${stalls === null ? 'n/a' : stalls} | res=${ph?.resourceCount ?? 0}${attr}`
       );
@@ -704,6 +748,10 @@ try {
   let controlUnexpectedPasses = 0;
   let controlWarmRows = 0;
   for (const arm of controls) {
+    if (wallCut.length > 0) {
+      log(`CONTROL row ${arm.ordinal} | ${arm.platform} | NOT measured (wall cap)`);
+      continue;
+    }
     const statusText = arm.status?.skipped
       ? 'ready=skipped seconds=skipped'
       : arm.status?.error
@@ -746,6 +794,12 @@ try {
   // The control is evidence that the instrument can fail, not an assertion of
   // the product: an unwarmed row that still opens instantly means the control
   // was not cold, which is reported as a warning, never a silent pass.
+  if (wallCut.length > 0) {
+    // A CUT RUN NEVER PASSES. The arms after the cut were not played, and an
+    // unplayed arm is not an arm that met its budget.
+    log(`INCOMPLETE: ${wallCut.length} arm(s) not measured (--max-wall ${MAX_WALL_SEC}s): ${wallCut.map((a) => `${a.platform}#${a.ordinal}`).join(' ')}`);
+    instrumentFault = true;
+  }
   let green = red === 0 && !instrumentFault && !NO_STATUS;
   if (red > 0) log(`RED: ${red}/${arms.length} warm arm(s) missed a budget`);
   if (instrumentFault) log('RED: instrument fault(s) above');
