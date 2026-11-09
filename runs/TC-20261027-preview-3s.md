@@ -13468,3 +13468,28 @@ playlist), and the live ARM could not measure because (a) a backend reload answe
 (b) the strip re-render detaches the tile between read and click. Neither is a product failure and neither is a
 pass: the honest label is **NO-VERDICT**, and the run that must be taken is the one on a quiet tree after the
 transcribe lane lands.
+
+### 90.3 The live arms are a REAL defect: the tile click mounts no player (lane dispatched)
+
+§90.2 left the live arm as NO-VERDICT. It is no longer that — on a quiet tree the same failure reproduces with the
+instrument narrowed to one gesture:
+
+```
+tmp/probe_live_flag.mjs   (onboardingDone=1, hover 350 ms, click the first strip tile)
+  overlays 0   clickErr null   first_frame_ms null        <- the CLICK SUCCEEDS, no <video> ever appears
+tmp/probe_live_click2.mjs (no flag)
+  CLICKFAIL TimeoutError: locator.click ... 10 000 ms     <- the first-run wizard covers the tile
+tmp/probe_overlay2.mjs    overlays: 1, text "Bem-vindo ao VOD.RIP — escolha como começar";
+  elementFromPoint at the tile centre = a DIFFERENT element (the tile is behind the modal)
+```
+
+So two separate facts:
+1. **The instrument** must dismiss the first-run wizard (it sets `vodrip.onboardingDone` — that path works: with it,
+   `clickErr null`). That is the same class as §89.8 and is already fixed in `scripts/lib/launchAppBrowser.mjs`.
+2. **The product**: with the wizard out of the way, a live tile click mounts no player at all. The backend is proven
+   good on the same minute (`POST /api/preview/live` 6 ms -> master 200, 4 328 B, `#EXTM3U … #EXT-X-TWITCH-INFO`),
+   so this is the client half: `LiveNowStrip.tsx:86` -> `App.tsx:7271` -> `openLivePreview` (`App.tsx:5966`, whose
+   first statement is `if (!entry?.url) return;`).
+
+Lane `LiveTileNoPlayer` owns it with the three probes as its instrument; acceptance is `first_frame_ms` numeric and
+the three live arms under 3 000 ms.
