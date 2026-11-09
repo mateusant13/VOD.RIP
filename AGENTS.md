@@ -1101,3 +1101,12 @@ The pane was measured at 33 processes / 661 threads / 2.28 GB RSS against a box 
 Disk work is queued, not parallelised, when the target volume is already busy:
 `I:` sat at queue 4 (>4 = saturated) while this pane held no handle on it, so the
 rule there is "do not add concurrency to a saturated volume", not "add a queue".
+
+## Heavy runs carry a ceiling (measured 2026-11-09)
+
+The watcher DM'd this lane as the top pressure on the box (22.5% of the machine, `scheduler=1143ms
+late>=250`) while the preview gate was running 24 arms of live video decode in one invisible Chromium (253 s
+of sustained load, `scripts/verify-warm-instant.mjs`). Every heavy run goes through
+`PYTHONPATH=I:/!watcher py -3 -m watcher run --cpu 40 -- <command>` (hard Job-Object CPU cap) and the gate
+carries `--max-wall 300`, which cuts the run, names every arm it did not measure, and exits 3 — a cut run
+is never GREEN. The suite gate stays per-slice (`py -3 scripts/suite-gate.py <slice>`), never whole-suite.
