@@ -2467,3 +2467,53 @@ Contra o orçamento de 400 ms: **RED 24/24**. A atribuição por braço, que ant
 mostra as quatro parcelas: 100-330 ms de trabalho do CLIENTE antes de o POST sair, 100-440 ms
 de POST (com 78-100 ms de resolve do servidor), 10-300 ms de segmentos, e o resto no pipeline
 de mídia (`canplay`→`frame` custa 130-300 ms).
+
+## §218 — a caixa medida antes do teardown, e o que o gate passou a poder nomear
+
+### O que mudou desde o §217
+
+| mudança | ficheiro | efeito medido |
+|---|---|---|
+| a caixa do player é medida **antes** de `destroyPreviewPlayer()` | `src/App.tsx` | o POST pode sair sem esperar o desmontar do container |
+| a espera de caixa cai para **1 frame** quando já há uma medida na página | `src/App.tsx` + `measuredPreviewCap()` | cada braço pagava o limite de 80 ms outra vez, porque o gate fecha o popup antes do clique seguinte |
+| a linha de cada braço passou a **nomear o URL medido** | `scripts/verify-warm-instant.mjs` | sem isto, um número do recibo não apontava para o recurso que o produziu |
+
+### O gate, agora com URL e sem `chardet` a correr por baixo
+
+`node scripts/verify-warm-instant.mjs --port 7897 --phase` → **RED 24/24** contra o orçamento de 400 ms.
+Extremos medidos, todos no mesmo run:
+
+| plataforma | melhor braço | típico | pior braço |
+|---|---|---|---|
+| Kick | **644 ms** (`72e564c1…`: session 105@136, master 32, seg0 32, seg1 17) | 800-960 ms | 1061 ms |
+| Twitch | **673 ms** (`2911458663`: session 213@121, master 11, seg0 24, seg1 60) | 770-1060 ms | 2213 ms |
+| YouTube | **660 ms** (`EEfebU4Jwnk`: session 110@92, prog 12@324) | 800-1550 ms | **3846 ms** |
+
+### A classe que atravessa a linha de 3 s, nomeada
+
+Os três piores braços são YouTube e todos mostram o mesmo padrão na linha de fase:
+
+    youtube U_d1pSDFdoY  master 16ms@597 x15(last=1393ms) → seg0 1108ms@1400 → frame 3846ms
+    youtube rIqzygjXN9E  master 624ms@579 x2(last=1699ms) → seg0 1015ms@1714 → frame 3227ms
+
+Medido directamente no POST para os dois URLs:
+
+    U_d1pSDFdoY  90ms kind=hls        resolving=True  playback_url=…/master.m3u8  segment_buffer_ready=False
+    UfW8P9M9_sM  25ms kind=progressive resolving=False playback_url=…/stream.mp4 segment_buffer_ready=True
+
+Ou seja: quando o mux do YouTube ainda não tem segmentos, o create responde `kind=hls` com um
+`master.m3u8` que **não existe** (`404`), e o cliente insiste nele até **15 vezes** antes de cair no
+caminho de segmentos. `src/App.tsx` já conhece o sinal — o ramo
+`else if (youtubePreview && (res.trim_timeline || !res.segment_buffer_ready))` — mas só escreve
+`timing.mark('attach_before_segments')`: **etiqueta o defeito em vez de o tratar**. É o próximo item, e
+o conserto é esperar o poll de mux em vez de abrir um master que o backend já disse que não está pronto.
+
+### O objectivo do dono, medido pelo ledger da própria app
+
+`state/preview-timing.jsonl`, eventos `first_playable` desde 22:00 desta noite (38 cliques):
+
+| p50 | p90 | p99 | máx | sob 3000 ms |
+|---|---|---|---|---|
+| 613 ms | 1 289 ms | 3 390 ms | 3 390 ms | **37 / 38** |
+
+O clique que passou dos 3 s é YouTube (`3390 ms`, sessão `de3ef583`) — a mesma classe acima.

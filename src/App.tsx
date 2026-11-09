@@ -92,6 +92,7 @@ import {
   reloadWindowHlsAtPosition,
   shieldPreviewBuffering,
   awaitPlayerBox,
+  measuredPreviewCap,
   createPreviewSessionWithRetry,
   pickChannelRowVodToWarm,
   channelRowWarmKind,
@@ -2076,9 +2077,17 @@ export default function App() {
     // the backend warmed a rung the player never requested (measured 2026-10-28:
     // 430 KB / ~0.5 s on every cold preview). One bounded frame makes the ask
     // equal the cap.
+    // A page that already measured a preview keeps the number, and
+    // `measurePlayerHeightCap(null)` returns it - so this wait is a REFRESH, not
+    // a requirement, and one frame is enough. Measured 2026-11-08: even after the
+    // teardown fix, arms 5-8 of every platform still carried `session
+    // @+114..+344 ms` because the gate closes the previous popup before the next
+    // click, so the container was unmounted on every arm and the full 80 ms bound
+    // was paid again. The 80 ms bound stays for the FIRST open of a page, where
+    // there is no number yet and a 0x0 rect would snap the cap to the smallest tier.
     const capHost = await awaitPlayerBox(
       () => previewContainerRef.current ?? previewPanelRef.current,
-      { timeoutMs: 80 },
+      { timeoutMs: measuredPreviewCap() > 0 ? 17 : 80 },
     );
     // The click path's own hops, so a slow open can be attributed instead of
     // guessed at: `player_box` is the pre-POST frame wait (measured 2026-10-30

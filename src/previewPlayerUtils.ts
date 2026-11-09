@@ -2598,6 +2598,15 @@ export function isCurrentPreviewRequest(url: string, currentSessionId: string | 
   return match[1].toLowerCase() === currentSessionId.toLowerCase();
 }
 
+/** The cap the last preview open measured on this page (0 = never measured).
+
+    `measurePlayerHeightCap(null)` already answers with this number, so a caller
+    that cannot see the box yet may treat the frame wait as a refresh rather than
+    a requirement. */
+export function measuredPreviewCap(): number {
+  return lastMeasuredPreviewCap;
+}
+
 /** Test seam: the remembered cap is process state, so tests must reset it. */
 export function __resetMeasuredPreviewCap(value = 0): void {
   lastMeasuredPreviewCap = value;

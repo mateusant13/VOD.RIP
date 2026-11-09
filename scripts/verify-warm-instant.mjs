@@ -613,7 +613,7 @@ try {
         ? ` ATTRIB: ${phases[0][0]}(${phases[0][1]}ms)-despite-ready`
         : '';
       console.log(
-        `row ${arm.ordinal} | ${arm.platform} | ready ${statusOk ? 'T' : 'F'}`
+        `row ${arm.ordinal} | ${arm.platform} | ${String(arm.url || '?').replace(/^https?:\/\//, '')} | ready ${statusOk ? 'T' : 'F'}`
         + ` | session ${phaseCell(ph?.session)}`
         + ` | master ${phaseCell(ph?.master)}${masterAnnot}`
         + ` | prog ${phaseCell(ph?.prog)}`
