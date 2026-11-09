@@ -30,8 +30,12 @@ KICK_VOD = "https://kick.com/jb_sniper/videos/31a4b9df-0250-47e4-ba8c-c5e76d176c
 @pytest.fixture()
 def armed_gate():
     kick_gate.clear_kick_gate()
-    kick_gate.note_kick_gate_event("cloudflare 403", kind="403", surface="test")
-    assert kick_gate.kick_gate_active(), "the gate did not arm — the test would pass vacuously"
+    # origin="user": these routes ARE the click, and the gate is origin-aware —
+    # a freeze a background pass armed deliberately still lets the click
+    # probe once (tests/test_kick_gate_origin.py). The state under test here is
+    # "the click itself was refused", so the freeze must be user-armed.
+    kick_gate.note_kick_gate_event("cloudflare 403", kind="403", surface="test", origin="user")
+    assert kick_gate.kick_gate_active(origin="user"), "the gate did not arm — the test would pass vacuously"
     yield kick_gate.gate_remaining_sec()
     kick_gate.clear_kick_gate()
 

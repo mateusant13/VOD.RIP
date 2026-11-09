@@ -1,9 +1,11 @@
 """Kick resilience: retry/backoff + Cloudflare gate + download retry.
 
-All mocked — curl_cffi.requests.get is patched per test and the archive
-downloader is patched in _ingest_one tests. Real Kick/Cloudflare behavior
-is NOT verified here (no live network); these tests pin the retry/cooldown/
-requeue logic against fabricated responses.
+All mocked — `kick_api_service._session()` is replaced per test (the request
+funnel is a per-thread curl_cffi Session: cookie/TLS reuse is what stopped
+Cloudflare answering `403 cf-mitigated: challenge`) and the archive downloader
+is patched in _ingest_one tests. Real Kick/Cloudflare behavior is NOT verified
+here (no live network); these tests pin the retry/cooldown/requeue logic
+against fabricated responses.
 """
 from __future__ import annotations
 
@@ -14,6 +16,23 @@ import pytest
 
 from services import archive_db, kick_gate
 from services.kick_models import KickVideo
+
+
+def _patch_transport(monkeypatch, fake_get):
+    """Point the Kick request funnel at *fake_get* — no network.
+
+    The seam is `kick_api_service._session`, not `curl_cffi.requests.get`: a
+    fresh `requests.get` per call is exactly what the 2026-11-09 Cloudflare
+    challenge fed on (runs/TC-20261109-kick-gate.md), so patching the module
+    function would pin behaviour the code no longer has.
+    """
+    from services import kick_api_service as k
+
+    class _Sess:
+        def get(self, url, **kwargs):
+            return fake_get(url, **kwargs)
+
+    monkeypatch.setattr(k, "_session", lambda: _Sess())
 
 
 class _Resp:
@@ -61,7 +80,7 @@ def test_get_json_429_retries_then_succeeds(monkeypatch):
         return _Resp(200, {"ok": True})
 
     monkeypatch.setattr("time.sleep", lambda _s: None)
-    monkeypatch.setattr("curl_cffi.requests.get", fake_get)
+    _patch_transport(monkeypatch, fake_get)
     body = k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
     assert body == {"ok": True}
     assert calls["n"] == 3, "429 must be retried, not failed"
@@ -80,7 +99,7 @@ def test_get_json_transport_timeout_retries_then_succeeds(monkeypatch):
         return _Resp(200, {"ok": True})
 
     monkeypatch.setattr("time.sleep", lambda _s: None)
-    monkeypatch.setattr("curl_cffi.requests.get", fake_get)
+    _patch_transport(monkeypatch, fake_get)
     body = k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
     assert body == {"ok": True}
     assert calls["n"] == 3, "transport timeouts are transient and must be retried"
@@ -96,7 +115,7 @@ def test_get_json_5xx_backoff_then_terminal(monkeypatch):
         return _Resp(500)
 
     monkeypatch.setattr("time.sleep", lambda _s: None)
-    monkeypatch.setattr("curl_cffi.requests.get", fake_get)
+    _patch_transport(monkeypatch, fake_get)
     with pytest.raises(RuntimeError, match="HTTP 500"):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
     assert calls["n"] == k._BACKOFF_MAX_ATTEMPTS == 8, (
@@ -124,7 +143,7 @@ def test_get_json_5xx_user_origin_uses_the_click_ladder(monkeypatch):
         return _Resp(500)
 
     monkeypatch.setattr("time.sleep", lambda _s: None)
-    monkeypatch.setattr("curl_cffi.requests.get", fake_get)
+    _patch_transport(monkeypatch, fake_get)
     with pytest.raises(RuntimeError, match="HTTP 500"):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz", origin="user")
     assert calls["n"] == k._USER_MAX_ATTEMPTS == 2, (
@@ -135,7 +154,7 @@ def test_get_json_5xx_user_origin_uses_the_click_ladder(monkeypatch):
 def test_get_json_404_still_terminal_value_error(monkeypatch):
     from services import kick_api_service as k
 
-    monkeypatch.setattr("curl_cffi.requests.get", lambda *a, **k: _Resp(404))
+    _patch_transport(monkeypatch, lambda *a, **k: _Resp(404))
     with pytest.raises(ValueError, match="not found"):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
 
@@ -152,7 +171,7 @@ def test_get_json_403_classifies_then_freezes(monkeypatch):
         return _Resp(403)
 
     monkeypatch.setattr(kick_gate, "_SHORT_COOLDOWN_SEC", 0.0)  # next 403 arrives immediately
-    monkeypatch.setattr("curl_cffi.requests.get", fake_get)
+    _patch_transport(monkeypatch, fake_get)
     for _ in range(kick_gate._GATE_TRIP_COUNT):
         with pytest.raises(k.KickGateError, match="blocked"):
             k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
@@ -172,7 +191,7 @@ def test_get_json_frozen_fails_fast_no_network(monkeypatch):
         calls["n"] += 1
         return _Resp(200, {"ok": True})
 
-    monkeypatch.setattr("curl_cffi.requests.get", fake_get)
+    _patch_transport(monkeypatch, fake_get)
     kick_gate._until = time.monotonic() + 3600.0  # freeze for an hour
     with pytest.raises(k.KickGateError, match="frozen"):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
@@ -191,7 +210,7 @@ def test_gate_freeze_expiry(monkeypatch):
         return _Resp(200, {"ok": True})
 
     monkeypatch.setattr(kick_gate, "_SHORT_COOLDOWN_SEC", 0.0)
-    monkeypatch.setattr("curl_cffi.requests.get", fake_get)
+    _patch_transport(monkeypatch, fake_get)
     for _ in range(kick_gate._GATE_TRIP_COUNT):
         with pytest.raises(k.KickGateError):
             k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
@@ -213,7 +232,7 @@ def test_get_json_429_exhausted_counts_toward_gate(monkeypatch):
         return _Resp(429)
 
     monkeypatch.setattr("time.sleep", lambda _s: None)
-    monkeypatch.setattr("curl_cffi.requests.get", fake_get)
+    _patch_transport(monkeypatch, fake_get)
     with pytest.raises(k.KickRateLimitError, match="429"):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
     assert calls["n"] == k._BACKOFF_MAX_ATTEMPTS == 8

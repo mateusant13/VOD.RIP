@@ -36,8 +36,9 @@ body of that exact shape (``[{"errors": [{"message": "PersistedQueryNotFound"}]}
 ``errors.jsonl`` holds NO Twitch rate-limit body (only transport and subscriber
 errors), so the classifier keys on ``message`` ALONE and invents no field names.
 
-No test here touches the network: ``urlopen`` and ``curl_cffi.requests.get`` are
-patched per test, and every timing-sensitive assertion reads an injected clock.
+No test here touches the network: ``urlopen`` and the Kick request funnel
+(``kick_api_service._session``) are patched per test, and every
+timing-sensitive assertion reads an injected clock.
 """
 from __future__ import annotations
 
@@ -52,6 +53,22 @@ import pytest
 from services import archive_db, kick_gate, rate_budget
 from services import kick_api_service as k
 from services import twitch_gql_service
+
+
+def _patch_kick_transport(monkeypatch, fake_get):
+    """Point the Kick request funnel at *fake_get* — no network.
+
+    The seam is `kick_api_service._session` (a per-thread curl_cffi Session:
+    reusing it is what stopped Cloudflare answering `403 cf-mitigated:
+    challenge`, see runs/TC-20261109-kick-gate.md), not the module-level
+    `curl_cffi.requests.get` the pre-fix builder called.
+    """
+
+    class _Sess:
+        def get(self, url, **kwargs):
+            return fake_get(url, **kwargs)
+
+    monkeypatch.setattr(k, "_session", lambda: _Sess())
 
 
 class FakeClock:
@@ -369,7 +386,7 @@ def test_kick_403_writes_a_governor_row(db, clock, monkeypatch):
     """
     before = _ceiling("kick")
     _burn(clock, "kick", 20, 60.0)
-    monkeypatch.setattr("curl_cffi.requests.get", lambda *a, **kw: _KickResp(403))
+    _patch_kick_transport(monkeypatch, lambda *a, **kw: _KickResp(403))
 
     with pytest.raises(k.KickGateError, match="blocked"):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
@@ -391,7 +408,7 @@ def test_kick_403_is_additive_and_preserves_the_gate(db, clock, monkeypatch):
     The gate still arms and the same KickGateError still raises: this change
     alters only what the governor LEARNS, never what the caller sees.
     """
-    monkeypatch.setattr("curl_cffi.requests.get", lambda *a, **kw: _KickResp(403))
+    _patch_kick_transport(monkeypatch, lambda *a, **kw: _KickResp(403))
 
     with pytest.raises(k.KickGateError, match="blocked"):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
@@ -416,7 +433,7 @@ def test_kick_500_writes_no_governor_row(db, clock, monkeypatch):
     """5xx is retried and then raised; it is never a rate limit."""
     before = _ceiling("kick")
     monkeypatch.setattr("time.sleep", lambda _s: None)
-    monkeypatch.setattr("curl_cffi.requests.get", lambda *a, **kw: _KickResp(500))
+    _patch_kick_transport(monkeypatch, lambda *a, **kw: _KickResp(500))
 
     with pytest.raises(RuntimeError, match="HTTP 500"):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
@@ -428,7 +445,7 @@ def test_kick_500_writes_no_governor_row(db, clock, monkeypatch):
 def test_kick_404_writes_nothing(db, clock, monkeypatch):
     """A missing channel is a user error, not throttling."""
     before = _ceiling("kick")
-    monkeypatch.setattr("curl_cffi.requests.get", lambda *a, **kw: _KickResp(404))
+    _patch_kick_transport(monkeypatch, lambda *a, **kw: _KickResp(404))
 
     with pytest.raises(ValueError, match="not found"):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
@@ -441,8 +458,8 @@ def test_kick_clean_200_writes_nothing(db, clock, monkeypatch):
     """The normal path stays silent - this is the volume case."""
     _burn(clock, "kick", 20, 60.0)
     before = _ceiling("kick")
-    monkeypatch.setattr(
-        "curl_cffi.requests.get", lambda *a, **kw: _KickResp(200, {"ok": True}),
+    _patch_kick_transport(
+        monkeypatch, lambda *a, **kw: _KickResp(200, {"ok": True}),
     )
 
     assert k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips") == {"ok": True}
@@ -458,7 +475,7 @@ def test_kick_parse_error_writes_nothing(db, clock, monkeypatch):
         def json(self):
             raise ValueError("Expecting value: line 1 column 1")
 
-    monkeypatch.setattr("curl_cffi.requests.get", lambda *a, **kw: _BadJson(200))
+    _patch_kick_transport(monkeypatch, lambda *a, **kw: _BadJson(200))
 
     with pytest.raises(ValueError):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
@@ -475,7 +492,7 @@ def test_kick_transport_error_never_reaches_note_limit(db, clock, monkeypatch):
     def _flaky(*a, **kw):
         raise RuntimeError("curl error: Connection reset by peer")
 
-    monkeypatch.setattr("curl_cffi.requests.get", _flaky)
+    _patch_kick_transport(monkeypatch, _flaky)
     with pytest.raises(RuntimeError):
         k._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
 

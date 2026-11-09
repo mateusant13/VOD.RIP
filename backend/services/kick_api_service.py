@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -46,25 +47,29 @@ KICK_CLIPS_CEILING = 500
 _IMPERSONATE = "chrome"
 _BASE = "https://kick.com"
 
+# One curl_cffi Session per thread. Cloudflare's bot management issues
+# `__cf_bm` on a response and expects it back; a fresh `requests.get` throws
+# that cookie (and the TLS session) away, so every call is re-scored as an
+# unknown client. MEASURED 2026-11-09 on /api/v2/channels/xqc: a reused
+# session answered 200 12/12 while fresh sessions carrying the replayed
+# Kick bridge cookies answered `403 cf-mitigated: challenge` 5/10 (and 6/8
+# for `session_token` alone) — see runs/TC-20261109-kick-gate.md.
+_TLS = threading.local()
+
+
+def _session():
+    """This thread's Kick Session (impersonation + cookie/TLS reuse)."""
+    sess = getattr(_TLS, "sess", None)
+    if sess is None:
+        from curl_cffi import requests as _requests
+
+        sess = _requests.Session(impersonate=_IMPERSONATE)
+        _TLS.sess = sess
+    return sess
+
 
 def _headers(referer: str) -> Dict[str, str]:
     return {"referer": referer, "origin": _BASE}
-
-
-def _bridge_cookie_jar() -> Optional[Dict[str, str]]:
-    """Bridge auth cookies (auth_token/g_session), or None — additive only.
-
-    None means "send no cookies", so requests stay byte-identical when the
-    bridge is disabled or the store has no Kick cookies (regression bar).
-    Merges with whatever curl_cffi sends for the impersonated browser —
-    never clobbers existing headers.
-    """
-    try:
-        from services.cookie_bridge import cookie_dict
-
-        return cookie_dict("kick")
-    except Exception:
-        return None
 
 
 # Exponential backoff on transient failures: start 1s, double, cap at 30s
@@ -145,17 +150,23 @@ def _get_json(
 
     For the governor *origin* is only a pacing hint: when the AUTO pool is
     dry we wait a bounded moment and then proceed, so pacing never turns a
-    metadata call into a failure. kick_gate remains the reactive backstop
-    and its behaviour is unchanged.
-    """
-    from curl_cffi import requests
+    metadata call into a failure. kick_gate remains the reactive backstop,
+    and it is origin-aware (kick_gate.admit_request): a freeze a BACKGROUND
+    pass armed refuses background egress but still lets a click probe once,
+    so a background sweep can never make the platform invisible to the user.
 
+    No cookies are sent. The public JSON API needs none (a logged-out browser
+    gets the same payload), and REPLAYING the stored Kick session cookies on
+    this client's fingerprint is what Cloudflare answers with
+    `403 cf-mitigated: challenge` — measured 5/10 on fresh sessions, 0/10
+    without cookies (runs/TC-20261109-kick-gate.md).
+    """
     url = f"{_BASE}{path}"
     # A user-origin call is a click: cap the ladder (see _USER_MAX_ATTEMPTS).
     max_attempts = _USER_MAX_ATTEMPTS if origin == "user" else _BACKOFF_MAX_ATTEMPTS
     backoff = _BACKOFF_START_SEC
     for attempt in range(1, max_attempts + 1):
-        if kick_gate.kick_gate_active():
+        if not kick_gate.admit_request(origin):
             # Fail fast while frozen — no point hammering Cloudflare. The
             # archive download path requeues (never fails) gated jobs.
             raise KickGateError(
@@ -170,11 +181,9 @@ def _get_json(
             # This is what lets kick_gate's history rows report the load
             # a 403/429 actually landed on.
             with rl_counter.request_scope("kick"):
-                resp = requests.get(
+                resp = _session().get(
                     url,
-                    impersonate=_IMPERSONATE,
                     headers=_headers(referer),
-                    cookies=_bridge_cookie_jar(),
                     timeout=timeout,
                 )
         except Exception as exc:  # noqa: BLE001 — curl_cffi transport errors (timeout/DNS/conn) are transient

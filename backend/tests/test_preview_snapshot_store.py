@@ -57,13 +57,46 @@ def test_roundtrip_restores_set_and_tuple_types(store):
 
 
 def test_explore_yt_info_is_not_persisted(store):
-    """It is the field most likely to be unserialisable and the reuse path
-    never reads it."""
-    snapshot_store.save("vid1", 480, _snapshot())
+    """The dict itself is not persisted — it is the field most likely to be
+    unserialisable. The ONE fact the reuse path reads from it (`live_status`,
+    session.py `_reuse_youtube_snapshot`) is persisted beside it instead."""
+    snapshot_store.save("vid1", 480, _snapshot(explore_yt_info={"live_status": "is_live"}))
 
     raw = json.loads((store / "vid1_480.json").read_text(encoding="utf-8"))
 
     assert "explore_yt_info" not in raw["snapshot"]
+    assert raw["snapshot"]["live_status"] == "is_live"
+
+
+def test_live_status_survives_a_roundtrip_and_a_re_encode(store):
+    """A broadcast must stay a broadcast across the disk tier.
+
+    Measured 2026-11-09 on `4t4AQ15yj1M` (@lofigirl live): the cold resolve
+    answered `is_live=true` in 1 531 ms, the same video answered `is_live=false`
+    from the disk tier in 32 ms — a VOD session (30 s playlist TTL, no live-edge
+    prewarm) for a broadcast. The second half of the test is the trap that came
+    after the first fix: `_get_session_snapshot` promotes a disk-loaded shell into
+    RAM via `_put_session_snapshot`, which SAVES it again, and that re-encode has
+    no `explore_yt_info` to read — it wrote `live_status=''` over a good
+    `is_live` (`4t4AQ15yj1M_720.json`, same day).
+    """
+    snapshot_store.save("live1", 720, _snapshot(explore_yt_info={"live_status": "is_live"}))
+
+    promoted = snapshot_store.load("live1", 720, ttl_sec=3600)
+    assert promoted is not None
+    assert "explore_yt_info" not in promoted, "the disk tier drops the dict"
+    assert promoted["live_status"] == "is_live"
+
+    snapshot_store.save("live1", 720, promoted)  # the promotion re-save
+    again = snapshot_store.load("live1", 720, ttl_sec=3600)
+
+    assert again is not None
+    assert again["live_status"] == "is_live", (
+        "a re-encode of a disk shell must not clobber the persisted live flag"
+    )
+    # ...and a VOD shell must never invent one.
+    snapshot_store.save("vod1", 480, _snapshot(explore_yt_info={"live_status": "was_live"}))
+    assert snapshot_store.load("vod1", 480, ttl_sec=3600)["live_status"] == "was_live"
 
 
 def test_expired_entry_misses_and_is_deleted(store):

@@ -59,6 +59,13 @@ _GATE_MARKERS = (
 )
 
 _until = 0.0  # monotonic deadline of the freeze; 0 = not gated
+# ORIGIN of the arm currently in effect ('auto' background pass / 'user'
+# someone waiting in the UI). A background pass guesses the IP is walled from
+# whatever it happened to fetch; a user's own refusal is evidence about the
+# click in front of them. The preview resolve reads this to decide whether a
+# click may spend its own bounded attempt (services/preview/session.py
+# gate_user_bypass), so it must travel with the freeze, not just the history.
+_armed_origin = ""
 _lock = threading.Lock()
 
 # Marker -> event class for the history table. The gate's default is
@@ -123,6 +130,22 @@ def gate_remaining_sec() -> float:
     return max(0.0, _until - time.monotonic())
 
 
+def gate_armed_by() -> str:
+    """Origin of the arm in effect: 'user', 'auto', or '' when the gate is open."""
+    return _armed_origin if time.monotonic() < _until else ""
+
+
+def user_attempt_allowed() -> bool:
+    """True when the freeze is armed but only by BACKGROUND work.
+
+    A freeze armed by a background pass is a guess about the IP, not a verdict
+    on the click a person is waiting on. The preview resolve gives such a click
+    one bounded attempt of its own and re-arms with origin='user' only if
+    YouTube actually refuses that attempt.
+    """
+    return youtube_gate_active() and _armed_origin != "user"
+
+
 def note_youtube_gate(
     reason: str,
     *,
@@ -134,15 +157,26 @@ def note_youtube_gate(
 
     *surface* (metadata/chat/captions/download/live-status/other) and
     *origin* ('auto' = background worker, 'user' = someone is waiting on
-    it in the UI) are recorded, not acted on. Both are keyword-only with
-    conservative defaults so every existing call site keeps its exact
-    behaviour; the longest-wins early return is untouched, and the history
-    write happens OUTSIDE _lock (it is a SQLite commit under archive_db's
-    own global lock — never hold the gate's critical section across it).
+    it in the UI) are recorded. Both are keyword-only with conservative
+    defaults so every existing call site keeps its exact behaviour; the
+    longest-wins early return is untouched, and the history write happens
+    OUTSIDE _lock (it is a SQLite commit under archive_db's own global lock —
+    never hold the gate's critical section across it).
+
+    *origin* also owns the freeze: it sticks in the STRONG direction. A user's
+    refusal outranks a background guess, and a later background arm can never
+    downgrade it back to 'auto' — otherwise the click that proved the wall
+    real would itself reopen the bypass.
     """
-    global _until
+    global _until, _armed_origin
     with _lock:
         now = time.monotonic()
+        if now >= _until:
+            _armed_origin = ""  # the previous freeze expired: this arms a fresh one
+        if origin == "user":
+            _armed_origin = "user"
+        elif not _armed_origin:
+            _armed_origin = origin
         new_until = now + (freeze_sec if freeze_sec is not None else _GATE_FREEZE_SEC)
         if new_until <= _until:
             return  # already frozen for longer — no state change
@@ -162,9 +196,10 @@ def note_youtube_gate(
 
 def clear_youtube_gate() -> None:
     """Lift the freeze (tests / operator escape hatch)."""
-    global _until
+    global _until, _armed_origin
     with _lock:
         _until = 0.0
+        _armed_origin = ""
 
 
 def classify_youtube_gate_error(exc: BaseException) -> bool:

@@ -62,10 +62,28 @@ def _path(vid: str, height: int) -> Path:
 
 
 def _encode(snapshot: dict) -> dict:
-    """JSON-safe copy. ``explore_yt_info`` is dropped on purpose: the reuse
-    path never reads it, and it is the field most likely to hold something
-    json cannot serialise."""
+    """JSON-safe copy.
+
+    ``explore_yt_info`` itself is dropped (it is the field most likely to hold
+    something json cannot serialise), but the ONE fact the reuse path reads from
+    it is kept as a plain string: ``live_status``. Dropping that too made every
+    disk-tier snapshot of a BROADCAST rebuild as an ordinary VOD session —
+    measured 2026-11-09 on `4t4AQ15yj1M` (@lofigirl live): the cold resolve
+    answered ``is_live=true`` in 1 531 ms and the same video answered
+    ``is_live=false`` from the disk tier in 32 ms, so the player kept its live
+    knobs off and the live-edge prewarm refused the session.
+    """
     payload = {k: v for k, v in snapshot.items() if k != "explore_yt_info"}
+    # Prefer the extract's own answer, then the value a PREVIOUS encode already
+    # persisted: `_get_session_snapshot` promotes a disk-loaded shell into RAM by
+    # calling `_put_session_snapshot`, which saves it again — a re-encode that
+    # only read `explore_yt_info` (absent on a disk shell) wrote `live_status=''`
+    # over a good `is_live`, measured 2026-11-09 on `4t4AQ15yj1M_720.json`.
+    payload["live_status"] = str(
+        (snapshot.get("explore_yt_info") or {}).get("live_status")
+        or snapshot.get("live_status")
+        or ""
+    )
     if "allowed_hosts" in payload:
         payload["allowed_hosts"] = sorted(str(h) for h in (payload["allowed_hosts"] or []))
     if "variant_entries" in payload:

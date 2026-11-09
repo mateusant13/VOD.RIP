@@ -45,6 +45,14 @@ except ValueError:
 _SHORT_COOLDOWN_SEC = 60.0
 _GATE_TRIP_COUNT = 3
 
+# A freeze a BACKGROUND pass armed must never swallow the click that is
+# waiting to paint: a 'user' request gets this many probes of the frozen
+# platform to prove the refusal is still real. One is enough — a real
+# refusal re-arms the freeze as user-origin and every later click is
+# refused until it lifts, while a request that gets through lifts the
+# freeze outright (the block is demonstrably over).
+_USER_PROBES_PER_FREEZE = 1
+
 # Exception/message markers meaning the failure is TRANSIENT at the Kick
 # layer (Cloudflare block, rate limit, transport flake) — the archive
 # download path retries once, then requeues rather than marking 'failed'.
@@ -60,6 +68,13 @@ _TRANSIENT_MARKERS = (
 
 _until = 0.0        # monotonic deadline of the cooldown/freeze; 0 = not gated
 _consecutive = 0    # classified events since the last successful request
+# Origin that armed the CURRENT deadline. 'user' = the freeze was armed by a
+# request somebody was waiting on, so it blocks user work too; 'auto' = only
+# a background pass tripped it, and a click may still probe (see
+# _USER_PROBES_PER_FREEZE). Sticky inside one continuous freeze: once a user's
+# own attempt was refused, later background events must not reopen the door.
+_armed_by = "auto"
+_user_probes = 0    # user probes already admitted against the current deadline
 _lock = threading.Lock()
 
 # Reason -> event class for the history table. The signal source
@@ -114,9 +129,40 @@ def _record_history(
         logger.debug("Kick rate-limit history not recorded", exc_info=True)
 
 
-def kick_gate_active() -> bool:
-    """True while the cooldown/freeze is in effect (fail-fast window)."""
-    return time.monotonic() < _until
+def kick_gate_active(origin: str = "auto") -> bool:
+    """True while the cooldown/freeze is in effect for *origin*.
+
+    The default 'auto' answers "is ANYTHING frozen" — that is what the status
+    payloads report. A 'user' request is refused only when a user's own
+    refused attempt armed this freeze, or when its user-probe budget is
+    already spent; a freeze a BACKGROUND pass armed never hides the platform
+    from the click that is waiting to paint.
+    """
+    if time.monotonic() >= _until:
+        return False
+    if origin != "user":
+        return True
+    return _armed_by == "user" or _user_probes >= _USER_PROBES_PER_FREEZE
+
+
+def admit_request(origin: str = "auto") -> bool:
+    """May ONE Kick request be sent now? Consumes the user probe it spends.
+
+    Every egress decision goes through here so the user-probe budget cannot
+    be raced: a burst of clicks on a frozen platform sends at most
+    ``_USER_PROBES_PER_FREEZE`` requests, and a background request is refused
+    for the whole freeze.
+    """
+    global _user_probes
+    with _lock:
+        if time.monotonic() >= _until:
+            return True
+        if origin != "user":
+            return False
+        if _armed_by == "user" or _user_probes >= _USER_PROBES_PER_FREEZE:
+            return False
+        _user_probes += 1
+        return True
 
 
 def gate_remaining_sec() -> float:
@@ -139,16 +185,18 @@ def note_kick_gate_event(
 
     *kind* is the exact event class when the caller knows it (the 403 and
     the exhausted-429 branches of kick_api_service do); otherwise it is
-    derived from the reason text. *surface* and *origin* are recorded, not
-    acted on — keyword-only with defaults, so existing call sites keep
-    their exact behaviour. The history write happens OUTSIDE _lock (a
-    SQLite commit under archive_db's own global lock must never be held
-    across the gate's critical section).
+    derived from the reason text. *origin* decides whether the freeze it
+    arms blocks user work: a 'user' origin (the request somebody was waiting
+    on) arms a freeze that refuses clicks too, an 'auto' one leaves the click
+    its probe. The history write happens OUTSIDE _lock (a SQLite commit under
+    archive_db's own global lock must never be held across the gate's
+    critical section).
     """
-    global _until, _consecutive
+    global _until, _consecutive, _armed_by, _user_probes
     with _lock:
         _consecutive += 1
         now = time.monotonic()
+        still_frozen = now < _until
         if _consecutive >= _GATE_TRIP_COUNT:
             _until = max(_until, now + _GATE_FREEZE_SEC)
             _consecutive = 0
@@ -164,6 +212,11 @@ def note_kick_gate_event(
                 "Kick Cloudflare/rate-limit cooldown until +%ds (%d/%d consecutive: %s)",
                 int(_SHORT_COOLDOWN_SEC), _consecutive, _GATE_TRIP_COUNT, reason,
             )
+        # Sticky only inside ONE continuous freeze: a fresh arm after the
+        # deadline lapsed starts from the origin that armed it, so a user
+        # refusal from an earlier window never poisons the next one.
+        _armed_by = "user" if (origin == "user" or (still_frozen and _armed_by == "user")) else "auto"
+        _user_probes = 0
     _record_history(
         reason,
         kind=(kind or _classify_gate_kind(reason)),
@@ -174,18 +227,36 @@ def note_kick_gate_event(
 
 
 def note_kick_success() -> None:
-    """A request got through — reset the consecutive-classification streak."""
-    global _consecutive
+    """A request got through — reset the streak AND lift the freeze.
+
+    The gate exists to stop hammering Cloudflare while it refuses us. A
+    request that was just ANSWERED is proof the refusal is over, so keeping
+    the remaining deadline would hide a working platform for the rest of a
+    30 min freeze armed by an earlier background pass (measured 2026-11-09:
+    a live channel answered 200 in 0.4 s while the app reported the gate for
+    another 665 s). The freeze re-arms only on a real refusal.
+    """
+    global _consecutive, _until, _armed_by, _user_probes
     with _lock:
         _consecutive = 0
+        if time.monotonic() < _until:
+            logger.info(
+                "Kick gate lifted by a successful request (%.0fs of the deadline dropped)",
+                _until - time.monotonic(),
+            )
+        _until = 0.0
+        _armed_by = "auto"
+        _user_probes = 0
 
 
 def clear_kick_gate() -> None:
     """Lift the cooldown/freeze (tests / operator escape hatch)."""
-    global _until, _consecutive
+    global _until, _consecutive, _armed_by, _user_probes
     with _lock:
         _until = 0.0
         _consecutive = 0
+        _armed_by = "auto"
+        _user_probes = 0
 
 
 def classify_transient_kick_error(exc: Union[BaseException, str]) -> bool:

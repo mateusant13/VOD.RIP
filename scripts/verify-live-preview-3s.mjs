@@ -71,6 +71,25 @@ let CPU_SNAPSHOT = null;
 import { supervisorRestartsBetween } from './devall_resources.mjs';
 
 const BASE = process.env.VODRIP_UI || 'http://localhost:5173/';
+
+/* MEASURE IN A BROWSER THAT IS ALREADY OPEN (the owner's window).
+ *
+ * `VODRIP_ATTACH=http://127.0.0.1:9222` connects over CDP and reuses the tab
+ * that is already on the app. Attach mode NEVER creates a tab, NEVER closes one,
+ * and NEVER kills a process: the owner's window is not this instrument's
+ * sandbox (measured 2026-11-08 - a `Target.createBackgroundTarget` still painted
+ * a window on his screen, and the rule from that day is that a tab of his is
+ * read-only unless he asked for the test). A browser with no app tab is
+ * NO-VERDICT rc=3, because opening one is the thing this mode exists to avoid.
+ */
+const ATTACH = (process.env.VODRIP_ATTACH || '').trim();
+// WHY A SECOND PLAYWRIGHT INSTANCE FOR ATTACH ONLY: measured 2026-11-09, the
+// `@playwright/test` build this repo pins completes the CDP websocket handshake
+// and then never receives the browser's context list from Chrome 156
+// (`connectOverCDP: Timeout 20000ms exceeded`, ws connected 20 000 ms before the
+// timeout), while the same call through the `playwright` package returns
+// `contexts 1 / pages 15` in under a second on the SAME endpoint. Launch mode is
+// untouched: it keeps the pinned build it was validated with.
 const LIMIT_MS = Number(process.env.VODRIP_PREVIEW_LIMIT_MS || 3000);
 const REPS = Number(process.env.VODRIP_PREVIEW_REPS || 2);
 /** The central performance gate — see hostSnapshot(). Best-effort, never gating. */
@@ -258,6 +277,41 @@ async function navigate(page, arm) {
 }
 
 async function newPage(browser) {
+  if (ATTACH) {
+    // ATTACH MODE: the tab is already his. Reuse it, re-load it (the goto in
+    // `navigate` is what applies the init scripts), and hand every caller a
+    // context whose `close()` does NOTHING - the thirteen `ctx.close()` calls in
+    // the arms would otherwise close the owner's browser profile mid-run.
+    const ctx = browser.contexts()[0];
+    if (!ctx) {
+      const err = new Error(`attached browser has no context (${ATTACH})`);
+      err.noVerdict = true;
+      err.arm = 'boot';
+      throw err;
+    }
+    const appUrl = new URL(BASE);
+    const pages = ctx.pages();
+    const page = pages.find((pg) => {
+      const u = pg.url() || '';
+      return u.startsWith(BASE) || u.startsWith(appUrl.origin);
+    });
+    if (!page) {
+      const err = new Error(
+        `attached browser has no tab on the app (${BASE}); this instrument never opens one - open ${BASE} in that browser and re-run`,
+      );
+      err.noVerdict = true;
+      err.arm = 'boot';
+      throw err;
+    }
+    console.log(`attach: reusing the open tab "${(await page.title()).slice(0, 40)}" at ${page.url().slice(0, 60)}`);
+    const ctxShim = {
+      addInitScript: (fn, arg) => ctx.addInitScript(fn, arg),
+      newPage: async () => page,
+      close: async () => {},
+      pages: () => ctx.pages(),
+    };
+    return { ctx: ctxShim, page };
+  }
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 950 } });
   // The owner's profile has already completed onboarding. Without this the
   // full-screen FirstRunWizard intercepts every click, which would make this
@@ -794,10 +848,12 @@ function ensureBrowserTemp() {
 // read five runs as "green" because it never parsed the arm table. The arm
 // table is the only thing a caller may trust, so a launch failure now prints the
 // same NO-VERDICT line an unreachable app prints, and exits 3.
-ensureBrowserTemp();
+if (!ATTACH) ensureBrowserTemp();
 let browser;
 try {
-  browser = await chromium.launch({
+  browser = ATTACH
+    ? await (await import('playwright')).chromium.connectOverCDP(ATTACH, { timeout: 20000 })
+    : await chromium.launch({
   channel: process.env.PW_CHANNEL || 'chrome',
   headless: true,
   args: [
@@ -1717,6 +1773,11 @@ try {
   // row starved the app they were measuring, so the batch reported the leak as
   // product latency. The close is now bounded and the tree is killed if it does
   // not return.
+  if (ATTACH) {
+    // The browser is the OWNER'S. Closing it, or killing a tree that only looks
+    // like ours, would close his window: attach mode detaches and leaves it be.
+    console.log('  INSTRUMENT: attached browser left open (attach mode never closes it)');
+  } else {
   const closed = await Promise.race([
     browser.close().then(() => true).catch(() => false),
     new Promise((r) => setTimeout(() => r(false), 10000)),
@@ -1724,6 +1785,7 @@ try {
   if (!closed) {
     console.log('  INSTRUMENT: browser did not close in 10 s - killing the tree it left behind');
     await killBrowserTree();
+  }
   }
 }
 

@@ -94,7 +94,43 @@ for (const { kind, target } of targets) {
   const own = kind === 'live'
     ? arms.filter((a) => a.arm.startsWith('live#'))
     : arms.filter((a) => a.arm === 'url:card' || a.arm.startsWith('url:card:'));
-  const measured = own.length ? own : arms;
+
+  // DEDUPE. The falsifier prints every arm twice - once in its `<arm> <ms> ms
+  // <note>` summary block and once in its verdict block - so the same
+  // measurement was counted as two rows and "(N measured arm(s))" was double
+  // the truth (measured 2026-11-09: 5 unique arms printed as 10).
+  const unique = [];
+  const seenArm = new Set();
+  for (const a of own.length ? own : arms) {
+    if (seenArm.has(a.arm)) continue;
+    seenArm.add(a.arm);
+    unique.push(a);
+  }
+
+  // A PIN THAT NEVER PRINTED AN ARM MUST FAIL THE RUN. Measured 2026-11-09:
+  // `--url=twitch-vod,kick-vod,youtube-live,twitch-clip` printed `url:card`,
+  // `url:card:2` and `url:card:4` and NO `url:card:3` - the YouTube live pin -
+  // yet the run ended `VERDICT: PASS - every measured platform arm is under
+  // 3000 ms`, because a missing arm was simply not in the list. One launch
+  // carries all pins, so the expected count is the pin count.
+  if (kind === 'url') {
+    const pins = target.split(',').map((p) => p.trim()).filter(Boolean);
+    const expected = pins.map((_, i) => (i === 0 ? 'url:card' : `url:card:${i + 1}`));
+    const missing = expected.filter((a) => !unique.some((u) => u.arm === a));
+    for (const a of missing) {
+      const idx = expected.indexOf(a);
+      rows.push({
+        label,
+        arm: a,
+        value: null,
+        note: `NO ARM REPORTED for pin ${idx + 1}: ${pins[idx]}`,
+        ok: false,
+      });
+      overLimit += 1;
+    }
+  }
+
+  const measured = unique;
   for (const a of measured) {
     const ok = a.value < LIMIT_MS;
     if (!ok) overLimit += 1;

@@ -233,3 +233,83 @@ def test_a_mistyped_wave_key_is_refused_instead_of_silently_background():
         mod.PreviewBatchWarmRequest(urls=[KICK_VOD], wav=True)
     # The correct key still parses.
     assert mod.PreviewBatchWarmRequest(urls=[KICK_VOD], wave=True).wave is True
+
+
+def test_a_frozen_youtube_batch_names_its_rows_instead_of_claiming_them(monkeypatch):
+    """A bot-gate freeze is 'not warmed, retry later', never `warmed`.
+
+    Measured 2026-11-09: with the YouTube bot-gate armed, a 3-URL batch answered
+    `{"warmed": 3}` while the jobs were skipped inside the executor by the gate;
+    24 s later all three still read `ready: false`. The answer must not claim a
+    row the gate will refuse — it belongs in `skipped`, which the client already
+    treats as "offer it again later".
+    """
+    mod = _fresh_module()
+    urls = [YOUTUBE, "https://www.youtube.com/watch?v=bXmj5_duK_s"]
+    scheduled: list[str] = []
+
+    def fake_kickoff(url, prefer_height=360):
+        scheduled.append(url)
+        return None
+
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm", fake_kickoff
+    )
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: True)
+    monkeypatch.setattr("services.yt_gate.gate_remaining_sec", lambda: 1800.0)
+
+    req = mod.PreviewBatchWarmRequest(urls=urls, prefer_height=360)
+    body = asyncio.run(mod.preview_warm_batch(req))
+
+    assert body["skipped"] == urls, body
+    assert body["warmed"] == 0, body
+    assert scheduled == [], "a frozen platform must not be handed to the executor"
+
+
+def test_an_open_gate_still_schedules_the_same_batch(monkeypatch):
+    """The RED control for the test above: same batch, gate OPEN -> scheduled.
+
+    Without this pair a broken `youtube_gate_active` (always True) would satisfy
+    the frozen arm while warming nothing, forever.
+    """
+    mod = _fresh_module()
+    urls = [YOUTUBE, "https://www.youtube.com/watch?v=bXmj5_duK_s"]
+    scheduled: list[str] = []
+
+    def fake_kickoff(url, prefer_height=360):
+        scheduled.append(url)
+        return None
+
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm", fake_kickoff
+    )
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
+
+    req = mod.PreviewBatchWarmRequest(urls=urls, prefer_height=360)
+    body = asyncio.run(mod.preview_warm_batch(req))
+
+    assert body["skipped"] == [], body
+    assert body["youtube"] == 2 and body["warmed"] == 2, body
+    assert scheduled == urls, "an open gate must hand every URL to the executor"
+
+
+def test_the_hover_warm_refuses_to_claim_a_gated_warm(monkeypatch):
+    """`POST /api/preview/warm` must not answer `warmed: true` while frozen.
+
+    Same class as the batch arm above: the gate skips the job inside the
+    executor, so the answer is the only place the caller can learn it did not
+    happen.
+    """
+    mod = _fresh_module()
+    called: list[str] = []
+
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_warm",
+        lambda url, **kw: called.append(url),
+    )
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: True)
+    monkeypatch.setattr("services.yt_gate.gate_remaining_sec", lambda: 42.0)
+
+    body = asyncio.run(mod.preview_warm(mod.PreviewWarmRequest(url=YOUTUBE)))
+    assert body == {"warmed": False, "reason": "gate", "retry_in": 42.0}, body
+    assert called == []

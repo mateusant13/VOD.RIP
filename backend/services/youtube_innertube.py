@@ -1545,7 +1545,13 @@ def _collect_merged_innertube_info(
                     try:
                         from services.yt_gate import note_youtube_gate
 
-                        note_youtube_gate("innertube LOGIN_REQUIRED bot gate")
+                        # origin=source: a wall met by a user's own click is
+                        # evidence about that click; one met by a background
+                        # walk is a guess. The preview resolve reads the
+                        # difference (services/yt_gate.gate_armed_by).
+                        note_youtube_gate(
+                            "innertube LOGIN_REQUIRED bot gate", origin=source,
+                        )
                     except Exception:
                         logger.debug("youtube_innertube: swallowed in a best-effort path", exc_info=True)
                     # A bot wall is a rate limit with a different name: teach

@@ -573,6 +573,18 @@ async def preview_warm(req: PreviewWarmRequest):
     # warmed resolved-stream cache matches what create_session will read by
     # default for progressive previews. The full_mux warm below uses the client
     # height (typically 720) for its own mux/cache path.
+    from services.yt_gate import gate_remaining_sec, youtube_gate_active
+
+    if youtube_gate_active():
+        # Same lie as the batch had (measured 2026-11-09): with the bot-gate
+        # armed the job is skipped inside the executor, so answering `warmed`
+        # claims a warm that will never run. Say the fact and let the caller
+        # retry later instead of trusting a warm that is not there.
+        return {
+            "warmed": False,
+            "reason": "gate",
+            "retry_in": round(gate_remaining_sec(), 1),
+        }
     kickoff_youtube_warm(
         url,
         cookies_file=opts.youtube_cookies_file or None,
@@ -1141,7 +1153,24 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
     # `vod` 4 989-5 711 ms and `live:hover` 3 168-4 405 ms on runs whose settled
     # siblings were 320-800 ms. The wave still finishes; it just cannot own the
     # box while a person is clicking.
-    sem = asyncio.Semaphore(min(2, len(urls)))
+    # A FROZEN PLATFORM IS NOT A WARMED ROW. Measured 2026-11-09: with the
+    # YouTube bot-gate armed (`services.yt_gate`), a 3-URL batch answered
+    # `{"warmed": 3}` and 24 s later all three still read `ready: false` — the
+    # jobs were queued, skipped inside the executor by the gate, and the answer
+    # had already claimed them. `warmed` is the number of jobs that WILL run
+    # now; a row whose platform is frozen is `skipped` (the client's own
+    # "not warmed, retry later"), and the reason is logged once.
+    from services.yt_gate import gate_remaining_sec, youtube_gate_active
+
+    if youtube_gate_active():
+        frozen = list(urls)
+        urls = []
+        skipped.extend(frozen)
+        logger.info(
+            "Batch warm skipped %d YouTube URL(s): bot-gate armed for %.0fs more",
+            len(frozen), gate_remaining_sec(),
+        )
+    sem = asyncio.Semaphore(min(2, max(1, len(urls))))
 
     async def _warm_one(url: str) -> None:
         async with sem:
@@ -1164,6 +1193,7 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
     logger.info("Batch warm queued: %d URLs (h=%d)", log_total, req.prefer_height or 360)
     return {
         "warmed": log_total,
+        "youtube": log_total,
         "twitch": len(vod_urls),
         "kick": kick_queued,
         "vod": len(vod_urls) + kick_queued,

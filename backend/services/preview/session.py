@@ -962,9 +962,16 @@ class PreviewManager:
             anonymous=anonymous,
         )
         # Same rule as the resolve path: a snapshot of a BROADCAST is a live
-        # session. The snapshot carries the extract it was warmed from
-        # (`explore_yt_info`), so the flag is already paid for.
-        if (snapshot.get("explore_yt_info") or {}).get("live_status") == "is_live":
+        # session. The RAM tier carries the extract it was warmed from
+        # (`explore_yt_info`); the DISK tier drops that dict and persists the one
+        # fact this needs as `live_status` (services/preview/snapshot_store.py
+        # _encode) — without the fallback every broadcast reloaded from disk came
+        # back as a VOD and the player kept its live knobs off.
+        _snap_live_status = (
+            (snapshot.get("explore_yt_info") or {}).get("live_status")
+            or snapshot.get("live_status")
+        )
+        if _snap_live_status == "is_live":
             session.is_live = True
             session.playlist_ttl_sec = LIVE_MEDIA_PLAYLIST_TTL_SEC
         # A snapshot warmed BEFORE the progressive gate carries kind="hls", and
@@ -3564,6 +3571,27 @@ def gate_armed_policy(armed: bool, anon_playable: bool) -> str:
     return GATE_SERVE_ANONYM if anon_playable else GATE_REFUSE
 
 
+# A freeze armed by BACKGROUND work may not swallow a click (owner requirement:
+# "para de fazer timeout. fail fast ou sucesso" is about WAITING, not about
+# refusing a video that plays). Measured 2026-11-09 on this box: with the gate
+# armed by a warm pass, `_extract_youtube_preview_info` refused `bXmj5_duK_s` in
+# 344 ms, and the same call resolved it in 3 531 ms with the gate open. So a
+# background-armed freeze gets one bounded attempt of its own; the healthy
+# answers measured here are 0.3-2.8 s, which makes 8 s several times the honest
+# cost and still far under the 15 s first-output ceiling.
+_USER_GATE_BYPASS_BUDGET_SEC = 8.0
+
+
+def gate_user_bypass(armed: bool, armed_by: str) -> bool:
+    """True when the freeze was armed by background work only.
+
+    Pure, so the rule is testable without a network: an arm recorded with
+    origin='user' means YouTube actually refused the person waiting, and that
+    refusal is what the freeze is for. Any other arm is a background guess.
+    """
+    return bool(armed) and (armed_by or "") != "user"
+
+
 def _anon_answer_is_playable(info: Optional[dict]) -> bool:
     """True when the anonymous answer is not DASH-only and its URL SERVES.
 
@@ -3631,6 +3659,47 @@ def _live_broadcast_answer(live_fut, vid: Optional[str]) -> Optional[dict]:
     return info
 
 
+def _rearm_user_gate_if_refused(vid: Optional[str], exc: BaseException) -> None:
+    """A real refusal of the user's own attempt owns the freeze from here on.
+
+    Only a genuine bot refusal re-arms. The generic "YouTube preview
+    unavailable for this video" text matches the gate's marker list, so
+    classifying on the exception text ALONE would turn any failure into a
+    user-owned freeze and close the bypass for the rest of the window — the
+    exact opposite of "re-arm only on a real refusal".
+    """
+    msg = (str(exc) or "").lower()
+    refused = "sign in to confirm" in msg or "not a bot" in msg
+    if not refused and vid:
+        try:
+            from services.youtube_innertube import innertube_playability_verdict
+
+            _kind, status, reason = innertube_playability_verdict(vid) or ("", "", "")
+            lowered = (reason or "").lower()
+            refused = status == "LOGIN_REQUIRED" and (
+                "bot" in lowered or "confirm" in lowered
+            )
+        except Exception:  # noqa: BLE001 - the verdict is evidence, not a dependency
+            refused = False
+    if not refused:
+        return
+    try:
+        from services.yt_gate import note_youtube_gate
+
+        note_youtube_gate(
+            (str(exc) or "LOGIN_REQUIRED bot gate")[:200],
+            surface="metadata",
+            origin="user",
+        )
+        logger.info(
+            "preview resolve: the click's own attempt was refused - freeze "
+            "re-armed as user-origin vid=%s",
+            (vid or "")[:40],
+        )
+    except Exception:  # noqa: BLE001 - instrumentation must never mask the failure
+        logger.debug("session: swallowed in a best-effort path", exc_info=True)
+
+
 def _first_playable_answer(
     chain_fut,
     anon_fut,
@@ -3639,6 +3708,7 @@ def _first_playable_answer(
     anon_declined: Optional[dict] = None,
     live_fut=None,
     live_deadline: Optional[float] = None,
+    chain_budget_s: Optional[float] = None,
 ):
     """Return whichever of the two answers can play first, chain last.
 
@@ -3654,6 +3724,10 @@ def _first_playable_answer(
     the anonymous ladder above can never produce one (it returns None for a
     live video, measured 2026-11-07), so a live HLS answer wins as soon as it
     lands — see `_live_broadcast_answer`.
+    ``chain_budget_s`` bounds the final wait on the chain. ``None`` keeps the
+    historical unbounded wait (the click's own chain is allowed its measured
+    24-40 s wall); a number is for a caller that must answer inside a budget of
+    its own — the user attempt made under a background-armed freeze.
     """
     live_pending = live_fut is not None
     while True:
@@ -3716,7 +3790,7 @@ def _first_playable_answer(
                 "taken vid=%s", (vid or "")[:40],
             )
             return late
-    return chain_fut.result()
+    return chain_fut.result(timeout=chain_budget_s)
 
 
 def _prefer_anon_hls_over_the_mux(
@@ -3795,9 +3869,19 @@ def _extract_youtube_preview_info(
     # (after the anon block). Guarded YouTube previews are a GUARANTEED loss, and
     # the owner's requirement is verbatim "para de fazer timeout. fail fast ou
     # sucesso" - so the click must not sit in a spinner waiting out a freeze.
-    from services.yt_gate import youtube_gate_active
+    from services.yt_gate import gate_armed_by, youtube_gate_active
 
     _gate_armed = youtube_gate_active()
+    # A freeze armed by BACKGROUND work may not refuse a person's click: the
+    # click gets one bounded attempt (see `gate_user_bypass` /
+    # `_USER_GATE_BYPASS_BUDGET_SEC`). Only an interactive, full-chain resolve
+    # qualifies — a bulk warm (`warm_light`, priority='background') stays
+    # frozen, which is what the freeze is for.
+    _user_bypass = (
+        gate_user_bypass(_gate_armed, gate_armed_by())
+        and priority == "interactive"
+        and not warm_light
+    )
     _resolve_started = time.monotonic()
     anon_declined: Optional[dict] = None
     if vid and not warm_light:
@@ -3915,7 +3999,7 @@ def _extract_youtube_preview_info(
     # the "hard fail-fast 500'd every click" regression noted below.
     from services.yt_gate import youtube_gate_active
 
-    if _gate_armed:
+    if _gate_armed and not _user_bypass:
         # A RUNG THAT PLAYS BEATS A HALF HOUR OF NOTHING (see
         # `gate_armed_policy`, which bend_core/LAWS.bend proves). Without this,
         # every YouTube click for the whole freeze window answered "YouTube
@@ -3937,6 +4021,13 @@ def _extract_youtube_preview_info(
             (vid or full_url)[:40],
         )
         raise RuntimeError("YouTube preview unavailable for this video")
+    if _user_bypass:
+        logger.info(
+            "preview resolve: background-armed freeze, giving the click its own "
+            "%.0fs attempt vid=%s",
+            _USER_GATE_BYPASS_BUDGET_SEC,
+            (vid or full_url)[:40],
+        )
     from deps import settings_mgr
     from services.ytdlp_hls import cached_extract_info, youtube_preview_ytdl_opts
 
@@ -3963,6 +4054,15 @@ def _extract_youtube_preview_info(
                 anon_declined,
                 live_fut,
                 _resolve_started + _LIVE_ANSWER_ACCEPT_SEC,
+                # A background-armed freeze buys the click ONE bounded attempt,
+                # not the chain's full 24-40 s wall (see
+                # `_USER_GATE_BYPASS_BUDGET_SEC`).
+                chain_budget_s=(
+                    max(0.0, _resolve_started + _USER_GATE_BYPASS_BUDGET_SEC
+                        - time.monotonic())
+                    if _user_bypass
+                    else None
+                ),
             )
             if anon_declined is not None and info is anon_declined:
                 logger.info(
@@ -3974,7 +4074,7 @@ def _extract_youtube_preview_info(
                 )
         else:
             info = cached_extract_info(full_url, opts, priority=priority)
-    except Exception:
+    except Exception as exc:
         # ZERO wait: on this path the click is already failing, and a probe that
         # has not answered cannot be waited for (a VOD never satisfies the live
         # gate at all, so a wait here is pure latency in front of the error).
@@ -4006,7 +4106,25 @@ def _extract_youtube_preview_info(
             kickoff_youtube_warm(full_url, cookies_file=cookies, prefer_height=360)
         except Exception:  # noqa: BLE001 - a warm must never mask the real error
             logger.debug("post-failure warm kickoff skipped for %s", vid, exc_info=True)
+        if _user_bypass:
+            # The click spent its own attempt and lost. If YouTube refused it as
+            # a bot, the freeze is now USER-owned (and the next click is
+            # refused fast instead of paying another 8 s); any other failure
+            # leaves the background arm alone.
+            _rearm_user_gate_if_refused(vid, exc)
         raise
+    if _user_bypass:
+        # The click answered while a background pass believed the IP was walled.
+        # Leaving the freeze armed would refuse the NEXT click on a guess this
+        # answer just disproved for interactive traffic.
+        from services.yt_gate import clear_youtube_gate
+
+        clear_youtube_gate()
+        logger.info(
+            "preview resolve: answered under a background-armed freeze - freeze "
+            "lifted vid=%s",
+            (vid or full_url)[:40],
+        )
     return _prefer_anon_hls_over_the_mux(info, anon_fut, vid, full_url)
 
 

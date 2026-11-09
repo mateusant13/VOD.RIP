@@ -296,7 +296,17 @@ def test_find_fresh_cookie_cache_falls_back_to_bridge(bridge_db, bridge_settings
 
 # --- Kick -------------------------------------------------------------------
 
-def test_kick_requests_carry_bridge_cookies(bridge_db, bridge_settings):
+def test_kick_requests_never_replay_bridge_cookies(bridge_db, bridge_settings):
+    """The Kick JSON builder must NOT send the stored session cookies.
+
+    MEASURED 2026-11-09 (runs/TC-20261109-kick-gate.md), `/api/v2/channels/xqc`
+    on fresh connections: all three stored cookies 5/10 answered
+    `403 cf-mitigated: challenge` ("Just a moment…"), `session_token` alone 4/6,
+    no cookies 0/10. A browser sends those cookies on the connection that minted
+    them; this client is a generic impersonation, so the replay reads as a
+    session cookie presented by a stranger and Cloudflare challenges it. The
+    public JSON API needs no auth, so the bridge stays out of this path.
+    """
     from services import kick_api_service
 
     _seed(bridge_db, "kick", "auth_token", "kick-token-val", http_only=True)
@@ -312,26 +322,20 @@ def test_kick_requests_carry_bridge_cookies(bridge_db, bridge_settings):
         def json(self):
             return {"ok": True}
 
-    def fake_get(url, **kwargs):
-        captured["url"] = url
-        captured["kwargs"] = kwargs
-        return FakeResp()
+    class FakeSession:
+        def get(self, url, **kwargs):
+            captured["url"] = url
+            captured["kwargs"] = kwargs
+            return FakeResp()
 
-    with patch("curl_cffi.requests.get", side_effect=fake_get):
+    with patch.object(kick_api_service, "_session", return_value=FakeSession()):
         body = kick_api_service._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
     assert body == {"ok": True}
     assert captured["url"] == "https://kick.com/api/v2/channels/xyz"
-    assert captured["kwargs"]["cookies"] == {
-        "auth_token": "kick-token-val",
-        "g_session": "g-session-val",
-    }
+    assert "cookies" not in captured["kwargs"], (
+        f"replayed Kick session cookies on the JSON API: {captured['kwargs'].get('cookies')}"
+    )
     assert captured["kwargs"]["headers"]["origin"] == "https://kick.com", "headers merge, not clobber"
-
-    # disabled flag → no cookies sent at all
-    bridge_settings.get.return_value = SimpleNamespace(cookie_bridge_enabled=False)
-    with patch("curl_cffi.requests.get", side_effect=fake_get):
-        kick_api_service._get_json("/api/v2/channels/xyz", "https://kick.com/xyz/clips")
-    assert captured["kwargs"]["cookies"] is None
 
 
 # --- Twitch -----------------------------------------------------------------
