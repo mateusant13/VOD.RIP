@@ -13425,3 +13425,27 @@ Two readings that matter, and neither is "green":
    3 000 ms contract, and the SECOND rep always lands at 0.7–1.0 s while a first rep can pay 5 002 ms (twitch).
 3. The control arms are honest about themselves: 3/3 were ALREADY WARM, so they prove only that the frame budget
    can fail, not that a cold row is slow. The gate says so in its own output.
+
+### 90.1 Three rows per platform, and the honest reading of the 400 ms bar
+
+`--per-platform 3 --reps 2` (box loaded: other lanes writing/compiling, `not-scheduled 0.8 s`, host cpu 40 %+):
+
+| row | ready | seconds | painted best rep | painted worst rep |
+|---|---|---|---|---|
+| twitch #1 | true | 10 | 862 | 6 737 |
+| twitch #2 | true | 10 | **576** | 699 |
+| twitch #3 | true | 10 | **385** | 720 |
+| kick #1 | true | 10 | **693** | 1 359 |
+| youtube #1 | true | 10 | 822 | 2 829 |
+| control kick #8 | true (already warm) | 10 | 794 | 8 308 |
+| control twitch #5 | true (already warm) | 10 | 1 056 | 1 396 |
+| control youtube #12 | false (cold) | 0 | no frame in 2 reps | — |
+
+So: **every sampled warm row answers `ready=true` with 10 s of media**, the best rep paints in **385–862 ms**, and the
+worst rep can pay **6.7–8.3 s** on this box. The 400 ms "instant" bar is met by exactly one row (twitch #3, 385 ms).
+The owner's 3 000 ms contract is met by the typical rep and missed by the bad first reps — and those bad reps are
+first-reps after the row's player is created from scratch, not warm-path cost.
+
+The cold control (`youtube #12`) answered `ready=false seconds=0` and never painted inside 2 reps: that is the
+contract's own evidence that an unwarmed row is genuinely different, and the gate labels it NOT-MEASURED rather
+than failing the product for it.
