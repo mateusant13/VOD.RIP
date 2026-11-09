@@ -9,14 +9,19 @@ def test_m3u8_map_is_preserved_for_fmp4_segments():
     from services import ytdlp_hls
 
     class Response:
-        text = "\n".join(
+        # `body_text` (services/http_body.py) decodes `resp.content` as UTF-8 and
+        # never reads `.text`; a fake that only sets `.text` decodes to "" and the
+        # playlist parses as empty, so the test failed on "No HLS media playlist
+        # found" instead of on its own assertions. Keep the body on `.content` -
+        # that is the attribute the production seam consumes.
+        content = "\n".join(
             [
                 "#EXTM3U",
                 '#EXT-X-MAP:URI="init.mp4"',
                 "#EXTINF:4,",
                 "chunk-0.m4s",
             ]
-        )
+        ).encode("utf-8")
 
         def raise_for_status(self):
             return None
