@@ -142,6 +142,15 @@ def test_an_open_platform_queues_the_newest_eight_per_channel(monkeypatch):
 
 
 def test_a_head_already_on_disk_is_not_re_queued(monkeypatch):
+    """A row is skipped only when BOTH lanes are warm: head bytes AND the
+    session snapshot the click attaches to.
+
+    The head alone used to be the whole test, and the two expire on different
+    clocks (head 24 h, snapshot carries a googlevideo signature). Measured
+    2026-11-09 on youtube LSfGpKm0Fr4: head `ready`, `warm_session_available`
+    False -> the gate's table said ready while every click paid the 556-676 ms
+    session POST. Skipping on the head left that row un-warmed forever.
+    """
     from services.preview import warm_refresher
 
     queued: list[str] = []
@@ -153,6 +162,35 @@ def test_a_head_already_on_disk_is_not_re_queued(monkeypatch):
     monkeypatch.setattr(
         "services.preview.prog_head.prog_head_status", lambda url: {"ready": True}
     )
+    monkeypatch.setattr(
+        "services.preview.session.warm_session_available", lambda url, h=360: True
+    )
 
     counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
     assert counts["already"] == 3 and counts["queued"] == 0, counts
+
+
+def test_a_head_without_its_session_is_re_queued(monkeypatch):
+    """The negative arm: same ready head, no session snapshot -> RE-QUEUED.
+
+    Without this arm the test above would pass on the old head-only predicate
+    and the fix would be unproven.
+    """
+    from services.preview import warm_refresher
+
+    queued: list[str] = []
+    monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
+    monkeypatch.setattr(
+        "services.preview_service.kickoff_youtube_batch_warm",
+        lambda url, prefer_height=360: queued.append(url),
+    )
+    monkeypatch.setattr(
+        "services.preview.prog_head.prog_head_status", lambda url: {"ready": True}
+    )
+    monkeypatch.setattr(
+        "services.preview.session.warm_session_available", lambda url, h=360: False
+    )
+
+    counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
+    assert counts["queued"] == 3 and counts["already"] == 0, counts
+    assert len(queued) == 3, queued

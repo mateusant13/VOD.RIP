@@ -885,6 +885,7 @@ def warm_youtube_rows(
         )
         return counts
     from services.preview.prog_head import prog_head_status
+    from services.preview.session import warm_session_available
 
     for row in rows:
         if stop is not None and stop.is_set():
@@ -895,7 +896,20 @@ def warm_youtube_rows(
         if not url:
             continue
         try:
-            if prog_head_status(url).get("ready"):
+            # A HEAD ON DISK IS NOT A WARM CLICK. `prog_head_status.ready` says
+            # the opening 6 s are cached, which is what the first frame reads;
+            # the click also needs a SESSION SNAPSHOT (`create_warm_session`,
+            # disk only) to skip `POST /api/preview/session`. Those two expire
+            # on different clocks: the head lives 24 h, the snapshot carries a
+            # googlevideo signature that dies in hours. Skipping on the head
+            # alone therefore stopped re-warming a row whose snapshot had
+            # expired — measured 2026-11-09 on youtube LSfGpKm0Fr4:
+            # `prog_head_status -> ready=True, seconds=6.0` with
+            # `warm_session_available -> False`, i.e. `ready` in the gate's
+            # table and a 556-676 ms session POST on every click.
+            if prog_head_status(url).get("ready") and warm_session_available(
+                url, 360
+            ):
                 counts["already"] += 1
                 continue
         except Exception:  # noqa: BLE001 - a status read must never break the leg
