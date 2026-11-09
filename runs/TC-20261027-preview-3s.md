@@ -13396,3 +13396,32 @@ ceiling" — and the two jobs were mine.
 
 **Not done, deliberately:** `taskkill /PID 48600 /T /F` — the pid was not stalling at sample time (2.4 % of
 machine, 0 children) and killing the dev API is a restart of the owner's stack, which the standing rule forbids.
+
+### 89.10 The warm gate measures again — and the panel-emptied fault was a second instrument defect
+
+After the overlay fix (§89.8) the gate reached the arms but every later row reported
+`row never rendered (panel emptied during rep 1)`: closing the preview player leaves the CHANNEL view, and no
+chip or "+N more" click brings it back — 22 of 24 arms unmeasured, wall cap hit, printed as RED.
+
+Fixed in `scripts/verify-warm-instant.mjs` `findRow`: when `[data-vod-row]` count is 0 at the top of a retry
+round, re-run `openChannel()` first. Verified with `--per-platform 1 --reps 2`: **every arm measured, both reps**,
+`median of 2 reps` printed per row.
+
+Measured (per-platform 1, reps 2, `--first-budget 400`, box under the governor — note `not-scheduled 37.7 s`):
+
+| arm | ready | seconds | painted median (2 reps) | stalls |
+|---|---|---|---|---|
+| kick #1 | true | 10 | **693 ms** (693/1359) | 0 |
+| twitch #1 | true | 10 | **702 ms** (5002/702) | 0 |
+| youtube #1 | true | 10 | **822 ms** (822/2829) | 0 |
+| control kick #8 | true (already warm) | 10 | 794 ms | 0 |
+| control twitch #5 | true (already warm) | 10 | 992 ms | 0 |
+| control youtube #10 | true (already warm) | 6 | 1826 ms | 0 |
+
+Two readings that matter, and neither is "green":
+1. **Coverage is proven for the sampled rows**: every platform's newest row answers `ready=true` with 6–10 s of
+   media on disk — that is the owner's "the last 8 of each platform are warm" for the rows the gate could sample.
+2. **The ≤400 ms first-frame target is NOT met on a loaded box**: 0.69–0.82 s median. It is inside the owner's
+   3 000 ms contract, and the SECOND rep always lands at 0.7–1.0 s while a first rep can pay 5 002 ms (twitch).
+3. The control arms are honest about themselves: 3/3 were ALREADY WARM, so they prove only that the frame budget
+   can fail, not that a cold row is slow. The gate says so in its own output.

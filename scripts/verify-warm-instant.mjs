@@ -580,6 +580,21 @@ try {
     // row (measured: all 8 Kick arms lost while Twitch stayed perfect).
     const chipLabel = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch' }[arm.platform] || arm.platform;
     for (let i = 0; !found && i < 8; i++) {
+      /* CLOSING THE PLAYER CAN LEAVE THE CHANNEL VIEW ENTIRELY, and no chip or
+       * "+N more" click brings it back. MEASURED 2026-11-09 (reps=3 run): after
+       * the first arm, EVERY later row reported "row never rendered (panel
+       * emptied during rep 1)" - 22 of 24 arms unmeasured, wall cap hit, and the
+       * gate printed RED for an instrument that could no longer see the page.
+       * With reps=1 the same page measured 6910/768/1624 ms, so the rows were
+       * there; the panel was not. Re-open the channel whenever the list is gone.
+       */
+      const rowCount = await page.evaluate(
+        () => document.querySelectorAll('[data-vod-row]').length,
+      ).catch(() => -1);
+      if (rowCount === 0) {
+        await openChannel().catch(() => {});
+        await page.waitForTimeout(1200);
+      }
       const chip = page.locator('div[role="button"]:has(input.vod-cb-sm)')
         .filter({ hasText: new RegExp(`^${chipLabel}`, 'i') }).first();
       if ((await chip.count()) > 0) {
