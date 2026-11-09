@@ -265,3 +265,29 @@ recorded as a pass either. The same control was fine in the single-rep phase run
 that run rather than at a standing cold-playback defect. Next lane: re-run with
 the fault line captured (`| tee`), then probe that one URL cold if the note says
 "no first frame in 20 s".
+
+## §229.2 Why the clip cell is still missing on Kick
+
+`GET /api/channel/clips?kick_slug=<slug>&limit=4&platforms=kick` answers
+`clips=[]` for `sorrisolol`, `titiltei` and `nicklink`, with no
+`per_platform_errors` — i.e. not an upstream failure, an empty cache. The
+running app's settings carry `channel_content_filter: "vods"`, so clips are not
+among the rows the channel refresh fetches; that is a user-facing setting, not
+this lane's to flip. Consequence: the 12-cell matrix has no Kick clip pin on this
+box today. Twitch clip and YouTube Short both resolve (Twitch clip §227,
+`youtube /shorts/` 200 in the eight-shape probe).
+
+## §229.3 What the 400 ms ceiling would take next (not attempted)
+
+The warm head for Twitch/Kick is the EXT-X-MAP init plus the first media
+**segments** on disk (`vod_head` docstring: "Twitch and Kick VODs are HLS, so the
+same 'first seconds play instantly' needs a different unit"). So the player still
+pays hls.js's TS demux + MSE append + decoder init for the first frame — that IS
+the 250-900 ms in §228, and the 160p warm head proves it is not pixels.
+
+The lever that could move it is to store the warm prefix as **fMP4** and serve it
+on the same `stream.mp4` path clips already use, so the element's native demuxer
+replaces hls.js's TS parse. That is a design change (a remux step at warm time,
+a new serve branch, a Range contract) and it must be measured with
+`--reps 5 --phase` before any claim. Not started here: the measured facts that
+would justify it are already on the record, the implementation is not a tweak.
