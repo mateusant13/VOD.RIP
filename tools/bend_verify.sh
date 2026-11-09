@@ -352,6 +352,7 @@ EXPECTED_CONTROLS="$(cat <<'EOF'
 NEGATIVE.bend=retry_decides_is_the_session_silence
 NEGATIVE_SELECT.bend=choose_the_candidate_that_exists
 NEGATIVE_DEADLINE.bend=judge_deadline_never_fires_both
+NEGATIVE_WARM.bend=warm_plan_never_keeps_a_duplicate
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -427,6 +428,9 @@ choose_nothing_when_no_candidate_exists
 choose_the_better_rank_when_both_exist
 choose_the_candidate_that_exists
 choose_the_second_candidate_when_only_it_exists
+warm_plan_dedupes_exactly_the_duplicate
+warm_plan_keeps_exactly_the_url_that_is_not_a_duplicate
+warm_plan_never_keeps_a_duplicate
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \

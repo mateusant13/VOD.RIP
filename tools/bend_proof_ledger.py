@@ -51,7 +51,7 @@ from hidden_exec import run as hidden_run  # noqa: E402
 LEDGER_DIR = REPO / ".bend-ledger"
 LEDGER = LEDGER_DIR / "runs.jsonl"
 GATE = REPO / "tools" / "bend_verify.sh"
-WATCHED = ("bend_core/LAWS.bend", "bend_core/PROOF.bend", "bend_core/NEGATIVE.bend", "bend_core/NEGATIVE_SELECT.bend", "bend_core/NEGATIVE_DEADLINE.bend", "tools/bend_verify.sh")
+WATCHED = ("bend_core/LAWS.bend", "bend_core/PROOF.bend", "bend_core/NEGATIVE.bend", "bend_core/NEGATIVE_SELECT.bend", "bend_core/NEGATIVE_DEADLINE.bend", "bend_core/NEGATIVE_WARM.bend", "tools/bend_verify.sh")
 GATE_VERSION = "1"  # bump when a structural check is added/removed
 TAIL = 4000  # bytes kept from each stream
 

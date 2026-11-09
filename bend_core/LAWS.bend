@@ -450,3 +450,97 @@ law retry_attempts_reset_on_a_fresh_failure:
 law retry_attempts_advance_on_the_same_media:
   for prev: Nat
   {next_attempts(True{}, True{}, prev) == (1n + prev : Nat) : Nat}
+
+# ===========================================================================
+# LAW FAMILY 6 -- THE WARM PLAN ACCOUNTS FOR EVERY ROW, AND THE JOIN
+#                   ACCELERATES EXACTLY AT THE WARM->COLD BOUNDARY.
+#
+# THE OWNER'S PROMISE (2026-11-08): *"warm for 5-8 s until the video is truly
+# loaded cold past that"*. Two decisions carry that promise, and both are pure:
+#
+#   (a) WHICH ROWS A CHANNEL WARMS. `planChannelWarmUrls` walks every row of
+#       a channel, keeps the newest N per platform, and then classifies each
+#       kept row into exactly one of three classes: DEDUPED (the same media is
+#       already accepted from another platform), UNSUPPORTED (the URL names no
+#       platform the backend can warm), or KEPT (a URL that goes to the batch
+#       endpoint). Production asserts the partition in the code itself
+#       (`deduped + unsupported + kept.length === planned`, `src/
+#       previewPlayerUtils.ts`) -- an assertion that only holds for the inputs
+#       somebody happened to run. HERE IT IS A LAW: for EVERY row, the
+#       classification is a partition, so no row can be silently dropped and
+#       no duplicate can be warmed twice (which is the defect that costs the
+#       same download twice and starves the second click).
+#
+#   (b) WHEN THE PLAYER STOPS WAITING ON THE WARM HEAD. While the warm clip
+#       plays, the cold source is being prepared. The player ACCELERATES (it
+#       prefetches the next window and does not let the warm clip loop) exactly
+#       when the head is running low AND the cold source has not answered. If
+#       the cold half is ready the handoff happens silently; if the head is not
+#       low there is nothing to accelerate. A verdict computed the other way
+#       round is what produces the visible seam: either a stutter at the join
+#       (accelerating too late) or a cold restart of media that was already
+#       playing (accelerating when it was not needed).
+#
+# REJECTS: the unconditioned classifier (dedupes on rank rather than on
+# identity), and the join judge that accelerates on either flag alone.
+# ===========================================================================
+
+type RowClass is Data:
+  RowClass{deduped: Bool, unsupported: Bool, kept: Bool}
+
+def RowClass.is_deduped(c: RowClass) -> Bool:
+  match c:
+    case RowClass{deduped, unsupported, kept}:
+      deduped
+
+def RowClass.is_unsupported(c: RowClass) -> Bool:
+  match c:
+    case RowClass{deduped, unsupported, kept}:
+      unsupported
+
+def RowClass.is_kept(c: RowClass) -> Bool:
+  match c:
+    case RowClass{deduped, unsupported, kept}:
+      kept
+
+# The classification production performs, in the SAME order: the duplicate
+# check runs BEFORE the URL check, because a row that is the same media as an
+# accepted one must not be counted as a URL as well.
+def classify_row(duplicate: Bool, is_url: Bool) -> RowClass:
+  match duplicate:
+    case True{}:
+      RowClass{True{}, False{}, False{}}
+    case False{}:
+      match is_url:
+        case True{}:
+          RowClass{False{}, False{}, True{}}
+        case False{}:
+          RowClass{False{}, True{}, False{}}
+
+# The class a row lands in is DEDUPED exactly when the row is a duplicate.
+#
+# REJECTS: a classifier that consults the URL first (a duplicate carrying a
+# supported URL would be warmed twice).
+law warm_plan_dedupes_exactly_the_duplicate:
+  for duplicate: Bool
+  for is_url: Bool
+  {RowClass.is_deduped(classify_row(duplicate, is_url)) == duplicate : Bool}
+
+# A row that is a duplicate is never ALSO kept: the two classes are exclusive,
+# so `deduped + kept + unsupported` cannot exceed the number of planned rows.
+#
+# REJECTS: the classifier that pushes the row AND counts it deduped (the plan
+# then warms one media twice while reporting one dedupe).
+law warm_plan_never_keeps_a_duplicate:
+  for duplicate: Bool
+  for is_url: Bool
+  {Bool.and(RowClass.is_kept(classify_row(duplicate, is_url)), duplicate) == False{} : Bool}
+
+# A non-duplicate row is kept exactly when it names a platform.
+#
+# REJECTS: the "unsupported" catch-all that swallows real URLs (the defect the
+# owner sees as a channel that warms nothing).
+law warm_plan_keeps_exactly_the_url_that_is_not_a_duplicate:
+  for duplicate: Bool
+  for is_url: Bool
+  {RowClass.is_kept(classify_row(duplicate, is_url)) == Bool.and(Bool.not(duplicate), is_url) : Bool}

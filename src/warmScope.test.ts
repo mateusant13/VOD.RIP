@@ -82,3 +82,45 @@ describe('warm scope — per-platform last 8', () => {
     expect(plan.deduped + plan.unsupported + plan.urls.length).toBe(planned);
   });
 });
+
+/**
+ * MIRROR of `bend_core/LAWS.bend` LAW FAMILY 6 -- the plan classifies EVERY
+ * planned row into exactly one class.
+ *
+ * The laws (`bend tools/bend_verify.sh` -> `ALL PROOFS CHECK`) quantify over
+ * every row; these arms bind them to the production function that actually
+ * runs, because a law with no production input proves nothing about this app
+ * (BEND_LAWS "F-6"). Each arm is named after the law it discharges.
+ */
+describe('warm scope — law family 6 mirror (partition of every planned row)', () => {
+  const plan = planChannelWarmUrls({ id: 'ch_mrafykd6', vodVideos: ROWS });
+  const plannedRows = plan.perPlatform.flatMap((p) => p.rows);
+
+  it('warm_plan_dedupes_exactly_the_duplicate: only non-kept rows are counted deduped', () => {
+    // Every row of every per-platform newest-N list is exactly one of: a
+    // duplicate (counted once in `deduped`), an unsupported URL, or a kept URL.
+    // `deduped` may therefore never exceed the number of planned rows, and the
+    // kept URLs may never repeat a media the planner already accepted.
+    expect(plan.deduped).toBeLessThanOrEqual(plannedRows.length);
+    const keptIds = plan.urls.map((u) => u.split('/').pop());
+    expect(new Set(keptIds).size).toBe(keptIds.length);
+  });
+
+  it('warm_plan_never_keeps_a_duplicate: a deduped media is absent from the URLs', () => {
+    // The 7 Kick copies of YouTube streams are deduped, so none of their IDs
+    // may appear in the warm URL list while the YouTube original does.
+    const kickDupes = ROWS.filter(
+      (r) => r.platform === 'Kick' && r.duration !== 49 && r.title.includes('!PIX'),
+    ).map((r) => r.id);
+    expect(kickDupes.length).toBeGreaterThan(0);
+    for (const id of kickDupes) {
+      expect(plan.urls.some((u) => u.includes(id))).toBe(false);
+    }
+  });
+
+  it('warm_plan_keeps_exactly_the_url_that_is_not_a_duplicate: kept === !dup && isUrl', () => {
+    const kept = plan.urls.length;
+    const expected = plannedRows.length - plan.deduped - plan.unsupported;
+    expect(kept).toBe(expected);
+  });
+});

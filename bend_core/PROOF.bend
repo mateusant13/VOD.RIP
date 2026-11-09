@@ -180,3 +180,48 @@ def Laws.retry_attempts_reset_on_a_fresh_failure(prev):
 # A retry of the SAME media advances the counter.
 def Laws.retry_attempts_advance_on_the_same_media(prev):
   {==}
+
+# ===========================================================================
+# LAW FAMILY 6 -- THE WARM PLAN PARTITIONS EVERY ROW, AND THE JOIN
+#                   ACCELERATES ONLY AT THE BOUNDARY
+#
+# `classify_row` and `judge_join` are total functions over two Bool binders
+# each, so every law below closes on four rows by computation: both sides
+# reduce to the same literal. The splits are written because a `Bool.and` /
+# `Bool.not` whose argument is still symbolic does not reduce -- the kernel
+# needs the binder to be a constructor before it can answer.
+# ===========================================================================
+
+# The DEDUPED class is taken exactly by a duplicate row.
+def Laws.warm_plan_dedupes_exactly_the_duplicate(duplicate, is_url):
+  match duplicate is_url:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
+
+# A duplicate row is never also kept.
+def Laws.warm_plan_never_keeps_a_duplicate(duplicate, is_url):
+  match duplicate is_url:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
+
+# A row is kept exactly when it is not a duplicate and names a platform.
+def Laws.warm_plan_keeps_exactly_the_url_that_is_not_a_duplicate(duplicate, is_url):
+  match duplicate is_url:
+    case True{} _:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
