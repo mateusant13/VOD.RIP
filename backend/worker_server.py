@@ -1407,7 +1407,21 @@ def main() -> int:
     else:
         cmd = [py, "-m", "services.archive_transcribe", "--once", "--poll-interval", "2"]
 
-    creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    # CREATE_NO_WINDOW IS NOT DECORATION HERE (measured 2026-11-09). With only
+    # CREATE_NEW_PROCESS_GROUP the child is a CONSOLE image started from a
+    # parent that owns no console, so Windows allocates one and a conhost.exe
+    # appears — the owner read it as "terminal pop-up, DE NOVO" and the box's own
+    # census counted the pair `python -m services.archive_transcribe` +
+    # conhost.exe(11:29:27, the same second as its parent) as part of 161 console
+    # hosts in 90 min. Every grandchild inherits that console too: the ffmpeg of
+    # `_fetch_remote_audio` still showed one (conhost 45364, child of ffmpeg
+    # 6372) even though `hidden_spawn` ORs the flag, because an inherited console
+    # is not refused by it. Hide the child and the whole subtree is born hidden.
+    creationflags = (
+        subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        if os.name == "nt"
+        else 0
+    )
     enc = locale.getpreferredencoding(False) or "utf-8"
     crashes = 0
 
