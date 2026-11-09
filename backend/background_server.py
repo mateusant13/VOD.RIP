@@ -27,6 +27,11 @@ instance survives).
 
 Stdlib only at module scope: `services` is imported inside the functions
 that need it, so the singleton refusal above never pays that import.
+
+Cost ceiling (dm-be32044fbc66a01cb275): taking over starts ONE service's first
+pass per tick and none while this process is above `WRITE_CEILING_MBPS`, and
+every tick logs its own io rate plus what it spawned. See the MEASURED block
+above those constants.
 """
 from __future__ import annotations
 
@@ -60,6 +65,30 @@ HEARTBEAT_EVERY_S = 45.0
 # Disk hygiene + VOD retention cadence (the app runs these once at boot).
 HYGIENE_EVERY_S = 6 * 3600.0
 TAG = "background"
+
+# --- the daemon's own cost ceiling (dm-be32044fbc66a01cb275) ----------------
+# MEASURED 2026-11-09, this box: one takeover tick started all four services at
+# once and this process then wrote 21.3 MB/s in the DM's window (11:41 local)
+# and 66.2 MB/s at 14:45:58Z — read+write, `I:/!watcher/logs/history.jsonl` rows
+# for pid 20420 — with disk at 49.4 ms/op, i.e. the owner's stutter. The archive
+# scheduler already declares 4 MB/s for itself
+# (`archive_scheduler._OWN_WRITE_CEILING_MBPS`) but that number was never true
+# for the PROCESS: the other three services write beside it.
+#
+# The cap: ONE service's first pass may begin per 60 s tick, and the next start
+# waits while this process is still above the same 4 MB/s. Four services are up
+# within four ticks and no two of them begin a full pass in the same window.
+# Urgency order, not alphabet: live-chat capture loses data when it starts late,
+# a warm cache does not.
+#
+# The trade, stated: an app outage shorter than ~4 ticks now runs fewer passes
+# than before. That is the design ("slow and steady"), and the work that must
+# not wait does not: `_maybe_spawn_worker` is NOT behind this gate, so the
+# archive queue's only consumer still starts on the first takeover tick.
+WRITE_CEILING_MBPS = 4.0
+SERVICES_PER_TICK = 1
+_SERVICE_ORDER = ("watchdog", "scheduler", "entity", "vod-refresh")
+_last_io_sample: tuple[float, float] | None = None  # (monotonic_s, read+write bytes)
 
 _log = logging.getLogger(__name__)
 
@@ -130,30 +159,56 @@ def _maybe_spawn_worker() -> None:
 _STARTED: set[str] = set()
 
 
-def _start_services() -> None:
+def _start_services() -> int:
+    """Begin at most ``SERVICES_PER_TICK`` not-yet-started service passes.
+
+    Returns how many began. The whole set is still started — four services,
+    four ticks — but no two of them begin their first (full, disk-writing) pass
+    in the same window, and a tick that finds this process above
+    ``WRITE_CEILING_MBPS`` begins nothing and retries next tick. See the
+    MEASURED block above the constants: 21.3 MB/s in the DM's window and 66.2
+    MB/s at 14:45:58Z came from four passes starting at the same instant.
+    """
     from services import archive_scheduler, archive_watchdog, entity_watch
     from services.preview import warm_refresher
 
-    for name, start in (
-        ("scheduler", archive_scheduler.start_archive_scheduler),
-        ("watchdog", archive_watchdog.start_archive_watchdog),
-        ("entity", entity_watch.start_entity_watcher),
+    starters = {
+        # Live-chat capture is the only service here that LOSES data when it
+        # starts late (a stream's chat is gone once it ends); the others are
+        # idempotent, so the order is urgency and watchdog goes first.
+        "watchdog": archive_watchdog.start_archive_watchdog,
+        "scheduler": archive_scheduler.start_archive_scheduler,
+        "entity": entity_watch.start_entity_watcher,
         # The VOD-head refresher is a service like any other: it keeps the rows
         # a person can click warm while the app is closed, and its pass state is
         # on disk, so a restart resumes instead of re-sweeping. `resolve_phase`
         # off: this process serves no preview sessions, so a warm
         # `_VOD_PLAYBACK_CACHE` entry here would be spent on nobody.
-        ("vod-refresh", lambda: warm_refresher.start(resolve_phase=False)),
-    ):
+        "vod-refresh": lambda: warm_refresher.start(resolve_phase=False),
+    }
+    rate = _io_rate_mbps()
+    if rate is not None and rate > WRITE_CEILING_MBPS:
+        _log.info(
+            "takeover paced: this process is at %.1f MB/s (ceiling %.1f MB/s) — "
+            "no service pass begins this tick",
+            rate, WRITE_CEILING_MBPS,
+        )
+        return 0
+    began = 0
+    for name in _SERVICE_ORDER:
+        if began >= SERVICES_PER_TICK:
+            break
         if name in _STARTED:
             continue
         try:
-            start()
+            starters[name]()
             _STARTED.add(name)
+            began += 1
         except Exception:
             _log.debug("%s start failed", name, exc_info=True)
-    if _STARTED:
+    if began:
         _log.info("background services running: %s", ", ".join(sorted(_STARTED)))
+    return began
 
 
 def _stop_services() -> None:
@@ -186,6 +241,50 @@ def _io_snapshot() -> tuple[float, float] | None:
         return float(io.read_bytes), float(io.write_bytes)
     except Exception:  # noqa: BLE001 - a counter must never break the daemon
         return None
+
+
+def _io_rate_mbps() -> float | None:
+    """This process's combined read+write rate since the previous call, in MB/s.
+
+    The number the takeover cap is enforced against and the number the per-tick
+    line prints. None on the first call (no baseline) or when psutil is absent
+    — an unmeasurable host must never read as "quiet" and it must never block
+    the takeover either, so None means "no ceiling decision this tick".
+    """
+    global _last_io_sample
+    now = time.monotonic()
+    snap = _io_snapshot()
+    if snap is None:
+        return None
+    total = snap[0] + snap[1]
+    prev = _last_io_sample
+    _last_io_sample = (now, total)
+    if prev is None or now <= prev[0]:
+        return None
+    return (total - prev[1]) / 1e6 / (now - prev[0])
+
+
+def _log_tick_cost() -> None:
+    """One line per tick: this process's io rate and what it spawned.
+
+    Both halves exist because a stutter DM quotes numbers that are NOT scoped to
+    this tree (`creation` is box-wide) while the tree's own cost has to be
+    readable somewhere. The spawn counter is `hidden_spawn.spawn_counts()`, reset
+    every tick so the line is a window, not a lifetime total.
+    """
+    try:
+        from services import hidden_spawn
+
+        counts = hidden_spawn.spawn_counts()
+        hidden_spawn.reset_spawn_counts()
+    except Exception:  # noqa: BLE001 - a counter must never break the daemon
+        counts = {}
+    rate = _io_rate_mbps()
+    _log.info(
+        "tick: io %s, spawns %s",
+        "CANNOT-MEASURE" if rate is None else f"{rate:.1f} MB/s (ceiling {WRITE_CEILING_MBPS:.1f})",
+        counts or "none",
+    )
 
 
 def _measured_pass(name: str, fn) -> None:
@@ -287,6 +386,33 @@ def _singleton_mutex_held(name: str = MUTEX_NAME) -> bool:
         return False
 
 
+def _heartbeat_writer_is_alive(tag: str = TAG) -> bool:
+    """True when the pid that wrote *tag*'s newest heartbeat is still running.
+
+    A heartbeat is a RECORD, never a liveness test: the writer can be killed
+    between its 45 s beats and the row keeps claiming the machine for up to the
+    90 s guard window. The row carries the writer's pid, and `psutil.pid_exists`
+    is the only honest answer to "is that still a process". No pid, an
+    unreadable table, or a psutil failure falls back to True — the caller's own
+    heartbeat age check has already passed, and a guard must not let a second
+    daemon run on a guess.
+    """
+    try:
+        import psutil
+
+        from services import archive_db
+
+        rows = archive_db.query(
+            "SELECT pid FROM worker_heartbeats WHERE tag = ? "
+            "ORDER BY at DESC LIMIT 1",
+            (tag,),
+        )
+        pid = int(rows[0]["pid"]) if rows and rows[0]["pid"] is not None else 0
+        return psutil.pid_exists(pid) if pid > 0 else True
+    except Exception:
+        return True
+
+
 def main() -> int:
     # Singleton guard FIRST — before any `services` import and before the log
     # file is opened. A refused spawn (the app boots on every dev reload) must
@@ -314,8 +440,14 @@ def main() -> int:
     # (e.g. from the previous app session, still alive) owns the machine.
     # A guard failure (SQLite lock contention) must never let this process
     # run unguarded — exit 1; the app's next boot respawns it.
+    # The heartbeat ALONE is not liveness, and treating it as if it were cost
+    # this daemon its own restart (measured 2026-11-09 15:07-15:09Z): pid 20420
+    # was killed at 15:07:47 with its last `background` beat at 15:07:34, so for
+    # the next 90 s every relaunch printed "already running — nothing to do"
+    # and exited 0. The row carries the pid it was written by, and a dead pid is
+    # a fact the kernel answers: only a LIVE writer owns the machine.
     try:
-        if archive_db.worker_live(age_s=90, tag=TAG):
+        if archive_db.worker_live(age_s=90, tag=TAG) and _heartbeat_writer_is_alive(TAG):
             _log.info("background daemon already running — nothing to do.")
             return 0
     except Exception:
@@ -364,6 +496,7 @@ def main() -> int:
                 return 0
             if _app_alive():
                 _stop_services()
+                _log_tick_cost()
                 time.sleep(TICK_S)
                 continue
             # The detached scheduler keeps ingesting YouTube with the app
@@ -381,6 +514,7 @@ def main() -> int:
             if time.monotonic() - last_hygiene >= HYGIENE_EVERY_S:
                 _measured_pass("hygiene+retention", _run_hygiene)
                 last_hygiene = time.monotonic()
+            _log_tick_cost()
             time.sleep(TICK_S)
     except KeyboardInterrupt:
         logger.debug("background_server: swallowed in a best-effort path", exc_info=True)

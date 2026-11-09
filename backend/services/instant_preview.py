@@ -45,6 +45,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
 
+from services import hidden_spawn
+
 logger = logging.getLogger(__name__)
 
 # The first seconds of the VOD, handed to the player while the real media is
@@ -432,11 +434,10 @@ def _slice_from_resolved_youtube(
                     str(output_path),
                 ]
             )
-            proc = subprocess.run(
+            proc = hidden_spawn.run(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if proc.returncode != 0:
                 return _decline(
@@ -1176,6 +1177,24 @@ def _existing_clip(stem: str) -> Optional[dict]:
     return _lazy_entry(stem, sidecar)
 
 
+def _warm_head_ready(url: str, platform: str) -> bool:
+    """Is this VOD's opening already on disk? — the status route's own answer.
+
+    Disk only (`/api/preview/warm/status` is the same call), so asking costs a
+    stat, and it is the fact that decides whether a clip is worth slicing.
+    """
+    try:
+        if platform == "YouTube":
+            from services.preview.prog_head import prog_head_status
+
+            return bool(prog_head_status(url).get("ready"))
+        from services.preview.vod_head import vod_head_status
+
+        return bool(vod_head_status(url, platform).get("ready"))
+    except Exception:  # noqa: BLE001 - a status probe must never block a click
+        return False
+
+
 def ensure_clip(url: str, *, wait_s: float = 2.5) -> Optional[dict]:
     """An instant clip for exactly this opened VOD, built on demand.
 
@@ -1183,6 +1202,15 @@ def ensure_clip(url: str, *, wait_s: float = 2.5) -> Optional[dict]:
     it), or None when the URL is not a VOD shape, the build failed, or it needs
     longer than `wait_s`. A second click on the same video waits on the first
     build instead of slicing twice.
+
+    A WARM ROW IS NOT SLICED. The clip exists to cover a remote session that has
+    nothing to show; when the head is on disk the session paints in ~300 ms from
+    its own bytes, so a slice here downloads the same seconds a second time, on
+    the click's own thread, competing with the serve it was meant to hide.
+    Measured 2026-11-09 (`verify-warm-instant.mjs`): the API log carried 248
+    `POST /api/previews/clip` — one ffmpeg slice per click — and the warm arms'
+    spread (316 ms … 3 493 ms) tracked which clicks paid it. The overlay is
+    unaffected for COLD rows: it is what makes those clicks playable at all.
 
     `wait_s` is 2.5 s — a CLICK's budget, not a download's. Measured on this box:
     a YouTube slice from the warm snapshot answers in 369 ms, a Kick VOD in
@@ -1196,6 +1224,8 @@ def ensure_clip(url: str, *, wait_s: float = 2.5) -> Optional[dict]:
     if not ids:
         return None
     platform, vod_id = ids
+    if _warm_head_ready(url, platform):
+        return None
     channel_id = _channel_id_for(vod_id, platform)
     try:
         stem = _clip_stem(channel_id, platform, vod_id)

@@ -24,6 +24,7 @@ import ctypes
 import os
 import subprocess
 import sys
+import threading
 from typing import Any
 
 CREATE_NO_WINDOW = 0x08000000
@@ -31,6 +32,53 @@ CREATE_NO_WINDOW = 0x08000000
 
 def _windows() -> bool:
     return sys.platform == "win32"
+
+
+# --- what did THIS process spawn? --------------------------------------------
+# The watcher's `creation` signal is BOX-WIDE: a stutter DM that names a tree
+# still says "this host made 86.7 processes/s", and the tree inherited the
+# number. MEASURED 2026-11-09 (dm-be32044fbc66a01cb275): the daemon it accused
+# spawns at most two children per 60 s tick, and nothing in its log could tell
+# those two apart from the 86.7. This counter is that answer: one row per spawn,
+# keyed by the executable AND the file:line that asked for it, read by
+# `spawn_counts()` and logged per tick by background_server.
+#
+# Only spawns that come through this module are counted. yt-dlp's own internal
+# `subprocess.Popen` calls bypass it (`__main_launcher__` swaps the class, not
+# this wrapper), so a yt-dlp-heavy tree reads low here — say so when quoting.
+_spawn_counts: dict[str, int] = {}
+_spawn_lock = threading.Lock()
+
+
+def _note_spawn(args: Any) -> None:
+    """Count one spawn. Never raises: a counter must not break a spawn."""
+    try:
+        argv = args
+        if isinstance(argv, (str, bytes)):
+            program = os.path.basename(
+                argv if isinstance(argv, str) else argv.decode("utf-8", "replace")
+            )
+        else:
+            program = os.path.basename(str(list(argv)[0]))
+        frame = sys._getframe(2)  # 0 = here, 1 = the wrapper, 2 = its caller
+        site = f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
+        key = f"{program} <- {site}"
+        with _spawn_lock:
+            _spawn_counts[key] = _spawn_counts.get(key, 0) + 1
+    except Exception:  # noqa: BLE001 - a counter must never break a spawn
+        pass
+
+
+def spawn_counts() -> dict[str, int]:
+    """Snapshot of this process's spawns: ``"<exe> <- <file>:<line>" -> count``."""
+    with _spawn_lock:
+        return dict(_spawn_counts)
+
+
+def reset_spawn_counts() -> None:
+    """Clear the counter — a per-tick window, not a lifetime total."""
+    with _spawn_lock:
+        _spawn_counts.clear()
 
 
 def startupinfo() -> Any:
@@ -211,6 +259,7 @@ def adopt(proc: Any) -> Any:
 
 
 def run(args, **kw: Any):
+    _note_spawn(args)
     return subprocess.run(args, **kwargs(**kw))
 
 
@@ -264,18 +313,22 @@ def Popen(args, detach: bool = False, **kw: Any):  # noqa: N802 - mirrors subpro
     parked 3/3). Every ordinary child keeps the adopt guarantee.
     """
     proc = subprocess.Popen(args, **kwargs(**kw))
+    _note_spawn(args)
     if not detach and kw.get("close_fds", True) is not False:
         adopt(proc)
     return proc
 
 
 def call(args, **kw: Any):
+    _note_spawn(args)
     return subprocess.call(args, **kwargs(**kw))
 
 
 def check_call(args, **kw: Any):
+    _note_spawn(args)
     return subprocess.check_call(args, **kwargs(**kw))
 
 
 def check_output(args, **kw: Any):
+    _note_spawn(args)
     return subprocess.check_output(args, **kwargs(**kw))
