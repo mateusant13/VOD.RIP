@@ -78,6 +78,16 @@ PREVIEW_CACHE_KEEP_FREE_BYTES = 48 * 1024 * 1024
 # never land. 40 bounds a pass to roughly 15-45 min while still filling rank 0
 # for every channel in the first two passes.
 PREVIEW_DOWNLOADS_PER_PASS = 40
+# Byte-rate ceiling for the preview fill, ONLY the preview fill.
+#
+# MEASURED 2026-11-08 on this box: while the fill ran, the I: volume sat at
+# busy=193 % / q_avg=1.93 / 51.5 ms per op and the owner felt a stutter in
+# whatever else he was doing. Nothing about a four-second 720p clip needs the
+# whole line: 2.2 MB at 4 MB/s is half a second, and 4 MB/s is still eight
+# times faster than the clip can be watched. A user download never passes
+# this, so the owner's own clicks keep the full line — this is a ceiling on
+# BACKGROUND work, not on the product.
+PREVIEW_MAX_RATE_BPS = 4 * 1024 * 1024
 
 _SCHEMA = 2
 
@@ -279,6 +289,7 @@ def _download_range(url: str, output_path: Path, start_sec: float, end_sec: floa
         crop_start=start_sec,
         crop_end=end_sec,
         settings_mgr=settings_mgr,
+        max_rate_bps=PREVIEW_MAX_RATE_BPS,
     )
 
 

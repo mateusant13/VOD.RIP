@@ -8,18 +8,17 @@
  * already playing. Budget 1000 ms from the seek command to a decoded frame at
  * the new position.
  *
- *   node scripts/verify-seek-1s.mjs --cdp 9222 --port 5173 --channel <id>
+ *   node scripts/verify-seek-1s.mjs --port 5173 --channel <id>   (headless; add --headed only to watch)
  *
  * Exit 0 only when every seek lands inside the budget; exit 2 on a missed seek,
  * 3 when the instrument (not the product) failed.
  */
-import { chromium } from 'playwright';
+import { launchAppBrowser, dismissOverlays } from './lib/launchAppBrowser.mjs';
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 ? process.argv[i + 1] : dflt;
 };
-const CDP = Number(arg('cdp', '9222'));
 const PORT = arg('port', '5173');
 const CHANNEL = arg('channel', 'ch_mrafykd6');
 const BUDGET = Number(arg('budget', '1000'));
@@ -28,10 +27,10 @@ const SEEKS = Number(arg('seeks', '3'));
 const log = (m) => console.log(new Date().toISOString().slice(11, 23) + ' ' + m);
 const fail = (m) => { log(m); process.exitCode = 2; };
 
-const browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP}`, { timeout: 60000 });
-const page = await browser.contexts()[0].newPage();
-await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'commit', timeout: 40000 });
+// HEADLESS (owner order 2026-11-08): no measurement opens a window in front of him.
+const { browser, page } = await launchAppBrowser({ headed: process.argv.includes('--headed'), port: PORT });
 await page.waitForTimeout(9000);
+await dismissOverlays(page);
 
 await page.locator('button', { hasText: 'CANAIS' }).first().click({ timeout: 25000 });
 await page.waitForTimeout(1500);
@@ -87,3 +86,8 @@ for (let n = 1; n <= SEEKS; n++) {
 
 await page.close();
 log(process.exitCode ? 'VERDICT: RED' : 'VERDICT: GREEN');
+// The gate MUST end. `page.close()` alone leaves the browser process alive and the
+// script never exits: measured 2026-11-08, the run printed its verdict at 14:13:07 and
+// the caller still killed it at 900 s (`rc=124`), which makes a RED look like a hang.
+await browser.close();
+process.exit(process.exitCode ?? 0);

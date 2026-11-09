@@ -450,6 +450,63 @@ def test_proxy_segment_serves_prefetched_segment_without_upstream(tmp_path, monk
     assert hdrs2.get("Content-Range") == f"bytes 0-3/{len(payload)}"
 
 
+def _write_vod_head(tmp_path, platform, vid, seg_url, payload, height=160):
+    """A real head on disk: the same contract `_warm_hls` writes."""
+    from services.preview import vod_head as vh
+
+    vh._vod_head_dir().mkdir(parents=True, exist_ok=True)
+    bin_path, meta_path = vh._vod_head_paths(platform, vid, height)
+    bin_path.write_bytes(payload)
+    meta_path.write_text(
+        json.dumps(
+            {
+                "platform": platform,
+                "vid": vid,
+                "height": height,
+                "total": len(payload),
+                "bytes": len(payload),
+                "head_seconds": 10.0,
+                "segments": [
+                    {"url": seg_url, "offset": 0, "length": len(payload), "seconds": 10.0}
+                ],
+                "media_playlist": "https://cdn.example.com/vod/160p30/pl.m3u8",
+            }
+        ),
+        encoding="utf-8",
+    )
+    # A warm drops the cached index entry (`_warm_hls`); the fixture must too,
+    # or a lookup made earlier in the same process keeps answering "empty".
+    with vh._SEGMENT_INDEX_LOCK:
+        vh._SEGMENT_INDEX.pop(f"{platform.lower()}_{vid}", None)
+    return bin_path
+
+
+def test_proxy_segment_serves_warmed_vod_head_without_upstream(tmp_path, monkeypatch):
+    """The PLAYER's route (`proxy_segment`) must consult the warm head.
+
+    Measured 2026-11-08: 50 requests whose URL was byte-identical to a warmed
+    segment read `path=upstream` here, because only `proxy.open_segment_proxy`
+    looked the head up. Twitch segments live on cloudfront.net, so this function
+    IS their route.
+    """
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
+    seg_url = "https://d1m7jfoe9zdc1j.cloudfront.net/abc_chan_1_2/160p30/0.ts"
+    payload = b"WARMED-HEAD-BYTES" * 4096
+    _write_vod_head(tmp_path, "Twitch", "1234567890", seg_url, payload)
+
+    state, fake = _make_fetch_counter()
+    monkeypatch.setattr(hls_mod, "_http_get_bytes", fake)
+    _register(_session(cache_dir=str(tmp_path / "sess")))
+    body, ctype, _hdrs, status = hls_mod.proxy_segment("pfx-test", seg_url)
+    assert body == payload
+    assert status == 200
+    assert state["calls"] == 0, "a warmed head must not hit upstream"
+    # Range inside the cached block → 206 slice of the head bytes.
+    body2, _ct2, hdrs2, status2 = hls_mod.proxy_segment("pfx-test", seg_url, "bytes=0-3")
+    assert status2 == 206 and body2 == payload[:4]
+    assert hdrs2.get("Content-Range") == f"bytes 0-3/{len(payload)}"
+
+
 def test_proxy_segment_falls_through_beyond_prefix(tmp_path, monkeypatch):
     monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
     # Only segment 0 is prefetched; segment 5 (past the 8s prefix) must go

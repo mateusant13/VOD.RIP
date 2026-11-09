@@ -177,19 +177,27 @@ describe('the Bend law judge_deadline_judges_silence_by_the_first_output_time', 
     for (const stage of STAGES) {
       const firstCeiling = PREVIEW_FIRST_OUTPUT_CEILING_MS[stage];
       const totalCeiling = PREVIEW_STAGE_TOTAL_CEILING_MS[stage];
-      // MUTATION that turns this RED: make previewDeadlineFire consult only
-      // the elapsed time (drop the `firstOutputAtMs >= firstOutputCeiling`
-      // check). The output arrives AFTER the silence ceiling but the elapsed
-      // time is past the total one -> the elapsed-only judge reports 'total'
-      // and the caller retries a stage that never produced output.
+      // MUTATION that turns this RED: make previewDeadlineFire consult the
+      // elapsed time before answering (a late arrival reported as silence
+      // only once the TOTAL ceiling is reached). The output arrived after the
+      // silence ceiling, so the stage was silent for the whole window and the
+      // caller must escalate -- whatever the wall clock says. The loop below
+      // covers elapsed times on BOTH sides of the total ceiling, because
+      // "whatever the elapsed time" is the law's own quantifier.
       const firstOutputAtMs = firstCeiling + 1;
-      const elapsedMs = totalCeiling + 1;
-      const fire = previewDeadlineFire(stage, firstOutputAtMs, elapsedMs);
-      expect(fire).toBe('first-output');
+      for (const elapsedMs of [
+        firstCeiling + 1,
+        totalCeiling - 1,
+        totalCeiling,
+        totalCeiling + 1,
+      ]) {
+        const fire = previewDeadlineFire(stage, firstOutputAtMs, elapsedMs);
+        expect(fire).toBe('first-output');
 
-      const g = productionFlags(stage, firstOutputAtMs, elapsedMs);
-      const modelled = judge_deadline(g.no_output, g.late, g.silent, g.total_hit);
-      expect(modelled.first).toBe(true);
+        const g = productionFlags(stage, firstOutputAtMs, elapsedMs);
+        const modelled = judge_deadline(g.no_output, g.late, g.silent, g.total_hit);
+        expect(modelled.first).toBe(true);
+      }
     }
   });
 

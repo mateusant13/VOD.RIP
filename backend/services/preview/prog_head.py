@@ -37,6 +37,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from services.disk_hygiene import CACHE_MIN_FREE_BYTES, cache_free_deficit
 from services.preview._state import (
@@ -87,12 +88,50 @@ _PROG_HEAD_BYTES = 2 * 1024 * 1024
 # chased: that would download the whole VOD to reach the index. In that case the
 # box walk below decides immediately and the 2 MiB playback head is kept.
 _PROG_HEAD_MAX_FILE_BYTES = 64 * 1024 * 1024
+# How many SECONDS of media the head must cover. The owner's contract is
+# "first 5-8 seconds play instantly"; 6 s sits in the middle, so a bitrate
+# estimate that is 20 % off still lands inside [5, 8]. The byte target is
+# derived from the resolved variant (`_head_bytes_target`), not guessed.
+_HEAD_TARGET_SEC = 6.0
+# Global sanity bound (owner decision 2026-11-08): no head may cover more than
+# 30 s of media. A mis-derived byte target (a bogus duration, a broken
+# Content-Range) then fails to reach the playback floor and the warm refuses,
+# instead of caching a minute of the VOD.
+_HEAD_MAX_SEC = 30.0
 # Below this the head is useless for instant start; derived so a future
-# _PROG_HEAD_BYTES reduction can't silently self-delete every warm.
-_PROG_HEAD_MIN_BYTES = _PROG_HEAD_BYTES // 4
-_PROG_HEAD_MAX_BYTES = 256 * 1024 * 1024
+# _PROG_HEAD_BYTES reduction can't silently self-delete every warm. It is also
+# the FLOOR of the byte target, which is why it is 256 KiB and not 2 MiB: at a
+# 512 kbit/s 360p tier the 6 s target is ~384 KB, and a 512 KiB floor would
+# have stretched the head to 8.2 s — outside the [5, 8] contract.
+_PROG_HEAD_MIN_BYTES = _PROG_HEAD_BYTES // 8
+# Sized for ONE FLEET PASS, not a demo. The order is 45 channels x 3 platforms x
+# 8 newest = up to 1 080 heads, of which THIS tier holds the YouTube share: the
+# 360 YouTube heads (45 x 8). Twitch/Kick heads live in `vod_head`
+# (`_VOD_HEAD_MAX_BYTES`), some ~360 KB each. Measured 2026-11-08 on this box's
+# tier: 74 heads / 277.1 MB -> mean 3.74 MB (median 2.11, p75 7.02, max 13.4 —
+# the moov chase is what pulls the tail up). 360 heads at the mean = 1.35 GB,
+# at p75 = 2.53 GB, and every one of them at the observed max = 4.82 GB.
+# 6 GiB covers the p75 pass 2.4x over and the all-max pass 1.25x over, so a
+# fleet pass does not evict itself; the worst case is still 47 GB clear of the
+# volume floor (H: 53.7 GB free, `CACHE_MIN_FREE_BYTES` 2 GB), and the
+# free-space shrink inside `_budget_limit` remains the real guard when the disk
+# is tighter than that. LRU eviction (`_make_room`) keeps the newest-8 of the
+# channel in view landing when the tier IS full, instead of refusing them.
+_PROG_HEAD_MAX_BYTES = 6 * 1024 * 1024 * 1024
 _PROG_HEAD_TTL_SEC = 86400
 _PROG_HEAD_MIN_EVICT_AGE_SEC = 180
+# Floor of the SECOND eviction pass — the one that runs only when the grace
+# window cannot free enough. Measured 2026-11-08 on this box: a tier whose every
+# head was younger than the 180 s grace window (i.e. one fleet pass in flight)
+# answered `_budget_allows(need=3MB)` = False with 277.1 MB of perfectly
+# evictable heads on disk, and the fresh head was refused with
+# `reason="budget"`. One pass over 1 080 heads takes ~45 min, so a pass fresh
+# enough to hit that state is a pass still filling the tier — refusing there is
+# exactly backwards. A cached head is read ONCE, off local disk, when a player
+# starts: a few MB, well under 2 s. 30 s is 15x that, so a head this old is not
+# being read by anyone and the oldest of them may die for the newest one. Younger
+# than that is a `.part` rename in progress, never a candidate.
+_PROG_HEAD_HARD_EVICT_AGE_SEC = 30
 # Wall-clock cap for ONE head download. The per-read timeout (10, 30) only
 # bounds a single recv — a CDN trickle (0.00B/s crawling, observed on this
 # IP) delivers bytes often enough to never trip it and pins one of the 2
@@ -157,6 +196,58 @@ def _prog_head_target(buf: bytes) -> Tuple[Optional[int], bool]:
         off = end
 
 
+def _head_bytes_per_sec(fmt: dict, total_bytes: int, duration_sec: float) -> float:
+    """Media bytes per second of the picked variant — the head's yardstick.
+
+    `total/duration` wins when both are known: it is the stream's own size, so
+    it carries no unit ambiguity. Otherwise the variant's declared rate is
+    used, with the two encodings it appears in (`bitrate`/`bandwidth` in bit/s,
+    yt-dlp's `tbr` in kbit/s). 0.0 means "unknown" and the caller falls back to
+    the historical fixed head.
+    """
+    total = int(total_bytes or 0)
+    duration = float(duration_sec or 0)
+    if total > 0 and duration > 0:
+        return total / duration
+    for key in ("bitrate", "average_bitrate", "bandwidth"):
+        try:
+            rate = float(fmt.get(key) or 0)
+        except (TypeError, ValueError):
+            rate = 0.0
+        if rate > 0:
+            return rate / 8.0
+    try:
+        tbr = float(fmt.get("tbr") or 0) * 1000.0  # yt-dlp reports kbit/s
+    except (TypeError, ValueError):
+        tbr = 0.0
+    return tbr / 8.0 if tbr > 0 else 0.0
+
+
+def _head_bytes_target(index_end: int, bytes_per_sec: float) -> int:
+    """Bytes to keep: the container index plus `_HEAD_TARGET_SEC` of media.
+
+    Clamped to `[_PROG_HEAD_MIN_BYTES, _PROG_HEAD_MAX_FILE_BYTES]`. The floor is
+    a playback minimum, the ceiling is the same per-file bound the moov chase
+    already had; `index_end` is never truncated (an incomplete index is what
+    this cache exists to avoid).
+    """
+    extra = int(bytes_per_sec * _HEAD_TARGET_SEC) if bytes_per_sec > 0 else _PROG_HEAD_BYTES
+    need = max(0, int(index_end)) + extra
+    need = max(_PROG_HEAD_MIN_BYTES, min(_PROG_HEAD_MAX_FILE_BYTES, need))
+    if bytes_per_sec > 0:
+        # `seconds <= _HEAD_MAX_SEC` beats the playback floor: a floor-sized head
+        # that would cover more than the sanity bound is not a head at all, and
+        # the warm's own minimum check then refuses it.
+        need = min(need, max(0, int(index_end)) + int(bytes_per_sec * _HEAD_MAX_SEC))
+    return need
+assert _head_bytes_target(0, 62500.0) == int(62500.0 * _HEAD_TARGET_SEC)
+assert _head_bytes_target(0, 0.0) == _PROG_HEAD_BYTES  # unknown rate → old fixed head
+assert _head_bytes_target(9_000_000, 62500.0) == 9_000_000 + int(62500.0 * 6)
+assert _head_bytes_target(0, 1e-3) == 0  # 30 s bound: nothing worth caching
+assert _head_bytes_target(9_000_000, 1e-3) == 9_000_000  # the index is never cut
+assert _head_bytes_target(0, 1e9) == _PROG_HEAD_MAX_FILE_BYTES  # ceiling wins
+
+
 def _prog_head_paths(video_id: str, height: int) -> Tuple[Path, Path]:
     base = _prog_head_dir() / f"{video_id}_{height}"
     return base.with_suffix(".bin"), base.with_suffix(".json")
@@ -170,16 +261,20 @@ def _prog_head_index_complete(video_id: str, height: int) -> bool:
     size alone. Those heads are re-warmed instead of trusted, which is how the
     already-cached (and already-truncated) set upgrades itself instead of asking
     every click to wait for the TTL to expire.
+
+    ``head_seconds`` is in the same upgrade set: a head warmed before the byte
+    target was derived from the bitrate has no covered-seconds record, and the
+    warm-status route must never report "ready, 0 s". BOTH keys are required.
     """
     _bin_path, meta_path = _prog_head_paths(video_id, height)
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except Exception:
         return False
-    return "index_end" in meta
+    return "index_end" in meta and "head_seconds" in meta
 
 
-def _prog_head_lookup(video_id: str, height: int) -> Optional[Tuple[Path, int]]:
+def _prog_head_lookup(video_id: str, height: int) -> Optional[Tuple[Path, int, dict]]:
     bin_path, meta_path = _prog_head_paths(video_id, height)
     try:
         if not bin_path.is_file() or not meta_path.is_file():
@@ -190,52 +285,284 @@ def _prog_head_lookup(video_id: str, height: int) -> Optional[Tuple[Path, int]]:
         total = int(meta.get("total") or 0)
         if total <= 0 or bin_path.stat().st_size < _PROG_HEAD_MIN_BYTES:
             return None
-        return bin_path, total
+        return bin_path, total, meta
     except Exception:
         return None
 
 
-def _prog_head_enforce_budget() -> None:
-    """Age-graced LRU trim of the warm tier, shrunk by the volume's free-space
-    deficit: the flat 256 MiB budget cannot see that the data volume is nearly
-    full, so below CACHE_MIN_FREE_BYTES the same eviction must reclaim the
-    difference. The grace window (files younger than _PROG_HEAD_MIN_EVICT_AGE_SEC
-    are never candidates) is the existing "a click may be reading this right
-    now" predicate and is untouched."""
+def _entry_media_identity(entry_url: str) -> Tuple[Optional[int], Optional[str]]:
+    """`(clen, lmt)` of the media file an upstream URL points at, when it says.
+
+    googlevideo spells the size and the modification time of the file it serves
+    in the URL itself. Both are part of what the head cache must match: a head
+    caches the `moov` of ONE incarnation of the file, and its `stco`/`stsz` byte
+    offsets only index THAT incarnation.
+    """
+    query: dict = {}
     try:
-        max_bytes = _PROG_HEAD_MAX_BYTES
-        deficit = cache_free_deficit(_prog_head_dir())
-        if deficit:
-            max_bytes = max(0, _PROG_HEAD_MAX_BYTES - deficit)
-            logger.warning(
-                "prog head: only %.1fGB free on %s (floor %.1fGB) — shrinking "
-                "the warm budget to %.1fMB",
-                (CACHE_MIN_FREE_BYTES - deficit) / 2**30,
-                _prog_head_dir().anchor or _prog_head_dir(),
-                CACHE_MIN_FREE_BYTES / 2**30,
-                max_bytes / 1e6,
-            )
-        cutoff = time.time() - _PROG_HEAD_MIN_EVICT_AGE_SEC
-        files = [
-            p
-            for p in _prog_head_dir().glob("*.bin")
-            if p.is_file() and p.stat().st_mtime <= cutoff
-        ]
-        if not files:
-            return
-        total = sum(p.stat().st_size for p in files)
-        if total <= max_bytes:
-            return
-        files.sort(key=lambda p: p.stat().st_mtime)
-        for p in files:
-            if total <= max_bytes:
-                break
-            size = p.stat().st_size
+        for part in urlsplit(entry_url or "").query.split("&"):
+            key, _, value = part.partition("=")
+            if key and value:
+                query[key] = value
+    except ValueError:
+        return None, None
+    clen = query.get("clen", "")
+    return (int(clen) if clen.isdigit() else None), (query.get("lmt") or None)
+
+
+def _prog_head_stale_reason(entry_url: str, total: int, meta: dict) -> str:
+    """Why a cached head must NOT be spliced into *entry_url* ('' = it may).
+
+    The splice serves `[0, head_len)` from disk and everything past it from the
+    session's live upstream. When those two are different incarnations of the
+    media file — YouTube re-encodes a VOD and `clen`/`lmt` change — the browser's
+    byte offsets come from the cached `moov` and land in the middle of unrelated
+    samples: measured 2026-11-08 (PQAsERaqRs4, head 265 591 187 B, upstream
+    292 959 226 B) every seek raised `MEDIA_ERR_DECODE` (code 3) and never
+    landed, and playback stalled at the end of the cached head. The head is dead
+    weight at that point, so the caller drops it and the next warm rebuilds it
+    from the file that is actually being served.
+    """
+    clen, lmt = _entry_media_identity(entry_url)
+    if clen is not None and clen != total:
+        return f"head total {total} != upstream clen {clen}"
+    recorded_lmt = str(meta.get("lmt") or "")
+    if lmt and recorded_lmt and lmt != recorded_lmt:
+        return f"head lmt {recorded_lmt} != upstream lmt {lmt}"
+    return ""
+
+
+def _prog_head_status(video_id: str) -> Optional[dict]:
+    """Disk-only view of the best head cached for *video_id* — no network.
+
+    Heights are part of the cache key, and the status route only gets a URL, so
+    every tier is considered and the one covering the most seconds wins. A
+    missing/expired/undersized head reads as a miss, exactly like
+    `_prog_head_lookup` (the floor here is the same `_PROG_HEAD_MIN_BYTES`).
+    """
+    best: Optional[dict] = None
+    try:
+        paths = list(_prog_head_dir().glob(f"{video_id}_*.json"))
+    except OSError:
+        return None
+    now = time.time()
+    for meta_path in paths:
+        try:
+            bin_path = meta_path.with_suffix(".bin")
+            if not bin_path.is_file():
+                continue
+            if now - bin_path.stat().st_mtime > _PROG_HEAD_TTL_SEC:
+                continue
+            size = bin_path.stat().st_size
+            if size < _PROG_HEAD_MIN_BYTES:
+                continue
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if int(meta.get("total") or 0) <= 0:
+                continue
+            cand = {
+                "bytes": size,
+                "seconds": float(meta.get("head_seconds") or 0.0),
+            }
+        except Exception:
+            continue
+        if best is None or cand["seconds"] > best["seconds"]:
+            best = cand
+    return best
+
+
+def prog_head_status(url: str) -> dict:
+    """`{ready, bytes, seconds, platform}` for the warm-status route."""
+    from services.youtube_innertube import extract_video_id
+
+    out = {"ready": False, "bytes": 0, "seconds": 0.0, "platform": "YouTube"}
+    vid = extract_video_id((url or "").strip())
+    if not vid:
+        return out
+    found = _prog_head_status(vid)
+    if found:
+        out.update(ready=True, bytes=found["bytes"], seconds=found["seconds"])
+    elif _budget_refused(vid):
+        out["reason"] = "budget"
+    return out
+
+
+def _budget_limit(directory: Path, max_bytes: int, label: str) -> int:
+    """The tier's effective byte budget: flat cap shrunk by the free-space deficit."""
+    deficit = cache_free_deficit(directory)
+    if not deficit:
+        return max_bytes
+    limit = max(0, max_bytes - deficit)
+    logger.warning(
+        "%s: only %.1fGB free on %s (floor %.1fGB) — shrinking "
+        "the warm budget to %.1fMB",
+        label,
+        (CACHE_MIN_FREE_BYTES - deficit) / 2**30,
+        directory.anchor or directory,
+        CACHE_MIN_FREE_BYTES / 2**30,
+        limit / 1e6,
+    )
+    return limit
+
+
+def _dir_usage(directory: Path) -> int:
+    """Bytes this tier holds: heads, their meta, and the cached playlists.
+
+    Counting only `*.bin` would let the playlist half (Kick media playlists
+    measured at 207 KB) grow the tier past its budget invisibly.
+    """
+    total = 0
+    try:
+        for pattern in ("*.bin", "*.json", "*.m3u8"):
+            for p in directory.glob(pattern):
+                if p.is_file():
+                    total += p.stat().st_size
+    except OSError:
+        return total
+    return total
+
+
+def _drop_head(bin_path: Path) -> int:
+    """Delete ONE cached head with its meta and playlists. Returns bytes freed."""
+    freed = 0
+    key = bin_path.stem.rsplit("_", 1)[0]
+    victims = [bin_path, bin_path.with_suffix(".json")]
+    try:
+        victims.extend(bin_path.parent.glob(f"{key}_pl_*.m3u8"))
+        for p in victims:
+            try:
+                freed += p.stat().st_size
+            except OSError:
+                continue
             p.unlink(missing_ok=True)
-            p.with_suffix(".json").unlink(missing_ok=True)
-            total -= size
+    except OSError:
+        pass
+    return freed
+
+
+def _lru_heads(directory: Path, min_age_sec: float) -> List[Tuple[float, Path]]:
+    """Heads of ONE tier at least *min_age_sec* old, oldest first.
+
+    One stat pass: concurrent warms evict their own candidates, so a file can
+    vanish between the glob and the sort (measured for real on 2026-11-08:
+    FileNotFoundError inside the sort key). A vanished file is simply not a
+    candidate any more.
+    """
+    cutoff = time.time() - min_age_sec
+    out: List[Tuple[float, Path]] = []
+    for path in directory.glob("*.bin"):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if mtime <= cutoff:
+            out.append((mtime, path))
+    out.sort()
+    return out
+
+
+def _make_room(
+    directory: Path, max_bytes: int, label: str, need: int
+) -> int:
+    """Evict LRU heads until *need* more bytes fit. ``-1`` = it cannot.
+
+    Measured 2026-11-08: the tier sat at 268.4 MB of a 268.4 MB cap, free space
+    was fine, and every fresh warm was refused because the old trim only ever
+    looked at candidates older than the grace window against a total that also
+    counted the fresh ones. The owner's order is the opposite: the NEWEST 8 of
+    the channel in view must land, and a day-old entry nobody clicked should die
+    for them. So the gate counts the WHOLE tier and evicts LRU until the new head
+    fits, in two passes: first the heads past `_PROG_HEAD_MIN_EVICT_AGE_SEC` (the
+    "a click may be reading this" grace), then — only if that freed too little —
+    the heads past `_PROG_HEAD_HARD_EVICT_AGE_SEC`. One pass of a whole fleet is
+    younger than the grace window, so a single-pass rule refused every head that
+    pass tried to land; it now refuses only when the head is larger than the
+    entire tier or even the hard floor could not free enough.
+    """
+    need = max(0, int(need))
+    limit = _budget_limit(directory, max_bytes, label)
+    usage = _dir_usage(directory)
+    if usage + need <= limit:
+        return 0
+    if need > limit:
+        return -1
+    evicted = 0
+    for floor in (_PROG_HEAD_MIN_EVICT_AGE_SEC, _PROG_HEAD_HARD_EVICT_AGE_SEC):
+        for _mtime, path in _lru_heads(directory, floor):
+            if usage + need <= limit:
+                break
+            usage -= _drop_head(path)
+            evicted += 1
+        if usage + need <= limit:
+            break
+    if usage + need > limit:
+        return -1
+    if evicted:
+        logger.info(
+            "%s: budget full — evicted %d LRU head(s) to fit %d B (tier now %.1fMB"
+            " of %.1fMB)",
+            label, evicted, need, usage / 1e6, limit / 1e6,
+        )
+    return evicted
+
+
+def _budget_allows(
+    directory: Path, max_bytes: int, label: str, need: int
+) -> bool:
+    """True when *need* more bytes fit, making room by evicting LRU first.
+
+    This is the pre-fetch gate: a fleet-wide warm must never grow a cache past
+    its budget and then discover it, because the bytes are already on the wire
+    and on the disk.
+    """
+    return _make_room(directory, max_bytes, label, need) >= 0
+
+
+def _enforce_dir_budget(directory: Path, max_bytes: int, label: str) -> None:
+    """Trim ONE head tier back to its limit — the same rule as `_make_room`.
+
+    The flat budget cannot see that the data volume is nearly full, so
+    `_budget_limit` shrinks it by the free-space deficit (`CACHE_MIN_FREE_BYTES`)
+    and this trim reclaims the difference. Shared by prog_head and vod_head, and
+    by the gate and the trim, so the two cannot drift into different eviction
+    rules (`need=0` = "evict until `_dir_usage` fits").
+    """
+    try:
+        _make_room(directory, max_bytes, label, 0)
     except Exception:
         logger.debug("session: swallowed in a best-effort path", exc_info=True)
+
+
+def _prog_head_enforce_budget() -> None:
+    _enforce_dir_budget(_prog_head_dir(), _PROG_HEAD_MAX_BYTES, "prog head")
+
+
+# Warm refusals caused by the tier budget, so the status route can say WHY
+# nothing landed on disk (and the warm does not retry a known refusal).
+_BUDGET_REFUSED: Dict[str, float] = {}
+# Short: with eviction-on-demand a refusal means "the head cannot fit this tier
+# even after evicting", a condition that changes as soon as an older head ages
+# past the grace window - so a fresh attempt must be allowed again soon after.
+_BUDGET_REFUSED_TTL_SEC = 300.0
+_BUDGET_REFUSED_MAX = 512
+_BUDGET_REFUSED_LOCK = threading.Lock()
+
+
+def _note_budget_refusal(vid: str) -> None:
+    with _BUDGET_REFUSED_LOCK:
+        if len(_BUDGET_REFUSED) >= _BUDGET_REFUSED_MAX:
+            _BUDGET_REFUSED.clear()
+        _BUDGET_REFUSED[vid] = time.monotonic()
+
+
+def _clear_budget_refusal(vid: str) -> None:
+    with _BUDGET_REFUSED_LOCK:
+        _BUDGET_REFUSED.pop(vid, None)
+
+
+def _budget_refused(vid: str) -> bool:
+    with _BUDGET_REFUSED_LOCK:
+        stamp = _BUDGET_REFUSED.get(vid)
+    return stamp is not None and time.monotonic() - stamp < _BUDGET_REFUSED_TTL_SEC
 
 
 def kickoff_youtube_prog_head_warm(
@@ -253,6 +580,8 @@ def kickoff_youtube_prog_head_warm(
     if _prog_head_lookup(vid, prefer_height) and _prog_head_index_complete(
         vid, prefer_height
     ):
+        return
+    if _budget_refused(vid):
         return
     key = f"proghead:{vid}:{prefer_height}"
     with _YOUTUBE_WARM_LOCK:
@@ -323,25 +652,29 @@ def _youtube_prog_head_warm(
         (int(f.get("height") or 0) for f in muxed if (f.get("url") or "") == prog_url),
         prefer_height,
     )
+    picked_fmt = next(
+        (f for f in muxed if (f.get("url") or "") == prog_url), {}
+    )
+    info_duration = float((yt_info or {}).get("duration") or 0)
     mux_hdrs = deps.merge_cookies(headers or {}, url)
-    bin_path, meta_path = _prog_head_paths(vid, picked_height or prefer_height)
-    # Free-space floor: the head is up to _PROG_HEAD_MAX_FILE_BYTES of a volume
-    # the warm tier shares with the prefetch cache and the live preview. Below
-    # the floor the warm refuses to GROW the tier (the grace-graced trim below
-    # already ran on the previous warm) rather than download bytes the disk
-    # does not have. Refusal, not failure: the next click simply goes upstream.
-    deficit = cache_free_deficit(_prog_head_dir())
-    if deficit:
+    # Pre-fetch budget gate. The planned head is known from the picked tier's
+    # declared rate (the exact target is recomputed from `total` once the
+    # response header arrives), so a full tier refuses BEFORE any byte goes on
+    # the wire. Eviction runs first inside `_budget_allows`.
+    planned = _head_bytes_target(
+        0, _head_bytes_per_sec(picked_fmt, 0, info_duration)
+    )
+    if not _budget_allows(
+        _prog_head_dir(), _PROG_HEAD_MAX_BYTES, "prog head", planned
+    ):
+        _note_budget_refusal(vid)
         logger.warning(
-            "prog head warm: refusing to grow the cache — only %.1fGB free on "
-            "%s (floor %.1fGB); %s goes upstream",
-            (CACHE_MIN_FREE_BYTES - deficit) / 2**30,
-            _prog_head_dir().anchor or _prog_head_dir(),
-            CACHE_MIN_FREE_BYTES / 2**30,
-            vid,
+            "prog head warm: refusing to grow the cache — budget full for %s "
+            "h=%d (%d B needed)",
+            vid, picked_height or prefer_height, planned,
         )
-        _prog_head_enforce_budget()
         return False
+    bin_path, meta_path = _prog_head_paths(vid, picked_height or prefer_height)
     tmp = bin_path.with_suffix(".part")
     try:
         from curl_cffi import requests as cffi_requests
@@ -363,6 +696,8 @@ def _youtube_prog_head_warm(
             total = deps.total_from_content_range(
                 resp.headers.get("Content-Range", "")
             ) or 0
+            # The head's yardstick: 6 s of THIS tier at THIS stream's own rate.
+            bytes_per_sec = _head_bytes_per_sec(picked_fmt, total, info_duration)
             written = 0
             # Bytes kept for the box walk. Bounded by the moov end (or by
             # _PROG_HEAD_BYTES once the walk says the index is a trailer), never
@@ -370,6 +705,7 @@ def _youtube_prog_head_warm(
             # decision needs.
             head = bytearray()
             target: Optional[int] = None
+            need = 0
             decided = False
             stall_deadline = time.monotonic() + _PROG_HEAD_STALL_S
             with open(tmp, "wb") as fh:
@@ -387,11 +723,15 @@ def _youtube_prog_head_warm(
                     if not decided:
                         head.extend(chunk)
                         target, decided = _prog_head_target(bytes(head))
+                        if decided:
+                            # Index found (or proven a trailer): keep exactly
+                            # `index_end` + _HEAD_TARGET_SEC of media.
+                            need = _head_bytes_target(target or 0, bytes_per_sec)
                         if decided and target is None:
-                            # Index is a trailer: keep the playback head only.
+                            # Index is a trailer: the media head is the whole
+                            # cache, so nothing before it counts against it.
                             head = bytearray()
                     if decided:
-                        need = target if target is not None else _PROG_HEAD_BYTES
                         if written >= need:
                             break
                     elif written >= _PROG_HEAD_MAX_FILE_BYTES:
@@ -400,17 +740,39 @@ def _youtube_prog_head_warm(
                             "keeping the playback head",
                             vid, written,
                         )
+                        need = _head_bytes_target(0, bytes_per_sec)
                         break
         finally:
             try:
                 resp.close()
             except OSError:
                 logger.debug("session: swallowed in a best-effort path", exc_info=True)
+        # The read is chunked (256 KiB), so `written` overshoots the target by up
+        # to one chunk — 2 s of media at a 1 Mbit/s tier. Trim so `head_seconds`
+        # describes exactly what is on disk.
+        if decided and written > need:
+            with open(tmp, "r+b") as fh:
+                fh.truncate(need)
+            written = need
         if written < _PROG_HEAD_MIN_BYTES or not total:
             tmp.unlink(missing_ok=True)
             return False
         os.replace(tmp, bin_path)
-        meta = {"total": total, "ts": time.time()}
+        media_bytes = max(0, written - int(target or 0))
+        head_seconds = (
+            media_bytes / bytes_per_sec if bytes_per_sec > 0 and media_bytes else 0.0
+        )
+        meta = {
+            "total": total,
+            "ts": time.time(),
+            "bytes": written,
+            "head_seconds": round(head_seconds, 2),
+        }
+        # The incarnation this head describes. `total` alone catches a re-encode
+        # that changes the size; `lmt` also catches one that keeps it.
+        _clen, _lmt = _entry_media_identity(prog_url)
+        if _lmt:
+            meta["lmt"] = _lmt
         if decided:
             # The verdict, not just the bytes: `index_end` is the byte after the
             # leading moov (or 0 when the index is a trailer, so the head is the
@@ -418,12 +780,14 @@ def _youtube_prog_head_warm(
             # finish, and _prog_head_index_complete() re-warms those.
             meta["index_end"] = int(target or 0)
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        _clear_budget_refusal(vid)
         _prog_head_enforce_budget()
         logger.info(
-            "prog head warm: %s h=%d bytes=%d%s",
+            "prog head warm: %s h=%d bytes=%d seconds=%.2f%s",
             vid,
             picked_height or prefer_height,
             written,
+            head_seconds,
             f" (leading moov ends at {target})" if target else " (playback head only)",
         )
         return True
@@ -475,7 +839,19 @@ def _try_prog_head_proxy(
     found = _prog_head_lookup(vid, height)
     if not found:
         return None
-    bin_path, total = found
+    bin_path, total, meta = found
+    stale = _prog_head_stale_reason(session.entry_url, total, meta)
+    if stale:
+        # Never mix the cached `moov` with bytes from another incarnation of the
+        # file (see `_prog_head_stale_reason`). Dropping it here is what lets the
+        # next warm rebuild it: `kickoff_youtube_prog_head_warm` early-returns on
+        # any cached head, so a stale one would otherwise be trusted forever.
+        freed = _drop_head(bin_path)
+        logger.warning(
+            "prog head stale %s h=%d: %s — dropped %d B, serving upstream",
+            vid, height, stale, freed,
+        )
+        return None
     head_len = bin_path.stat().st_size
     bounds = _prog_head_range(range_header, head_len, total)
     if bounds is None:
@@ -591,5 +967,6 @@ _orig_preview_root = preview_root
 preview_root = lambda: Path(os.environ.get("TEMP") or "/tmp")  # type: ignore[assignment]
 try:
     assert _prog_head_lookup("__none__", 360) is None
+    assert _prog_head_status("__none__") is None
 finally:
     preview_root = _orig_preview_root

@@ -201,3 +201,11 @@ vite.profile.config.ts
 vendor/kick-overlay/_metadata/
 
 .bend-ledger/
+
+# ── Local preview telemetry (the app's own instrument, per machine) ────────
+# state/preview-timing.jsonl is appended by every preview open on THIS box;
+# it was tracked and each measurement session added thousands of lines of
+# machine-specific noise to unrelated diffs. Read it locally, never commit it.
+state/preview-timing.jsonl
+# Measurement captures from scripts/verify-*.mjs
+runs/instr/

@@ -647,6 +647,23 @@ _VOD_PLAYBACK_CACHE_MAX = 512
 _VOD_PLAYBACK_CACHE_LOCK = threading.Lock()
 
 
+def vod_playback_cache_stats() -> Dict[str, Any]:
+    """Snapshot for `/api/health`: entries, ceiling and the oldest entry's age.
+
+    Reads the cache under its lock and never resets it. Without this the only
+    evidence that a warmed VOD was evicted before its click is a slow resolve
+    that looks exactly like a cold one.
+    """
+    now = time.time()
+    with _VOD_PLAYBACK_CACHE_LOCK:
+        stamps = [v[0] for v in _VOD_PLAYBACK_CACHE.values()]
+    return {
+        "vod_playback_cache_entries": len(stamps),
+        "vod_playback_cache_max": _VOD_PLAYBACK_CACHE_MAX,
+        "vod_playback_cache_oldest_age_s": round(now - min(stamps), 1) if stamps else 0.0,
+    }
+
+
 def _vod_cache_get(vid: str) -> Optional[Tuple[str, dict, List[Dict[str, Any]]]]:
     now = time.time()
     with _VOD_PLAYBACK_CACHE_LOCK:

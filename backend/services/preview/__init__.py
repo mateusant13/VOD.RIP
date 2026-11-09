@@ -276,6 +276,7 @@ from services.preview.hls import (
     LIVE_SEGMENT_JOIN_WAIT_SEC,
     _http_get_bytes,
     _validate_proxy_url,
+    long_vod_window_seek,
     proxy_master,
     proxy_playlist,
     proxy_segment,

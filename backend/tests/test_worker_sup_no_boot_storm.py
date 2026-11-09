@@ -23,6 +23,7 @@ from worker_server import (
     CONSUMER_LIVE_AGE_S,
     CONSUMER_WAIT_MAX_S,
     EMPTY_PASS_PAUSE_S,
+    IDLE_BACKOFF_MAX_S,
     _live_consumer_present,
 )
 
@@ -84,8 +85,14 @@ def test_the_spawn_loop_consults_the_guard():
     assert "continue" in loop[guard_at:spawn_at], "a live consumer must skip the spawn"
 
 
-def _drive_main(monkeypatch, consumer_live, max_spawns, max_waits, log_path):
+def _drive_main(
+    monkeypatch, consumer_live, max_spawns, max_waits, log_path, finished=0, open_rows=True
+):
     """Run the REAL spawn loop with a fake child and a scripted heartbeat.
+
+    `finished` stands in for `_finished_job_count()`: a constant means "the
+    queue is standing still", a callable means "the queue is (or is not)
+    advancing".
 
     Unwinds `main()` with KeyboardInterrupt once `max_spawns` boots or
     `max_waits` waits have happened, so a regression cannot hang the suite.
@@ -129,7 +136,12 @@ def _drive_main(monkeypatch, consumer_live, max_spawns, max_waits, log_path):
     monkeypatch.setattr(worker_server, "_live_consumer_present", lambda: consumer_live)
     monkeypatch.setattr(worker_server, "_takeover_requested", lambda: False)
     monkeypatch.setattr(worker_server, "_await_pressure_clear", lambda *a, **k: None)
-    monkeypatch.setattr(worker_server, "_queue_has_open_rows", lambda: True)
+    monkeypatch.setattr(worker_server, "_queue_has_open_rows", lambda: open_rows)
+    monkeypatch.setattr(
+        worker_server,
+        "_finished_job_count",
+        finished if callable(finished) else (lambda: finished),
+    )
     monkeypatch.setattr(worker_server, "_should_stop_after_clean_exit", lambda: False)
     monkeypatch.setattr(worker_server, "_pump", lambda *a, **k: None)
     monkeypatch.setattr(worker_server, "_resource_watchdog", lambda *a, **k: None)
@@ -164,9 +176,88 @@ def test_the_boots_resume_when_the_consumer_goes_away(monkeypatch, tmp_path):
         monkeypatch, consumer_live=False, max_spawns=3, max_waits=99, log_path=tmp_path / "w.log"
     )
     assert state["spawns"] == 3, state["spawns"]
-    # Each rc=0 pass with open rows pauses EMPTY_PASS_PAUSE_S before the next
-    # spawn - the pre-existing pacing, unchanged.
-    assert state["slept"] == [EMPTY_PASS_PAUSE_S] * 2, state["slept"]
+    # Each rc=0 pass with open rows waits the IDLE pause before the next
+    # spawn, and that pause GROWS: 30 s then 60 s. A queue that stands still
+    # must not cost an interpreter boot every 30 s (the measured 120 boots/h).
+    assert state["slept"] == [EMPTY_PASS_PAUSE_S, 2 * EMPTY_PASS_PAUSE_S], state["slept"]
+
+
+def test_a_pass_that_finishes_a_row_resets_the_idle_backoff(monkeypatch, tmp_path):
+    """Progress snaps the wait back to the floor — the queue is moving again."""
+    # before/after pairs per pass: four passes stand still, then one finishes
+    # a row (0 -> 1), then the next one advances again (1 -> 2).
+    counts = iter([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1])
+
+    def finished():
+        return next(counts, 2)
+
+    state = _drive_main(
+        monkeypatch,
+        consumer_live=False,
+        max_spawns=6,
+        max_waits=99,
+        log_path=tmp_path / "w.log",
+        finished=finished,
+    )
+    # Standing still: 30, 60, 120, 240. Then a row finishes -> back to 30, and
+    # the next pass finishes another -> another 30.
+    assert state["slept"] == [30.0, 60.0, 120.0, 240.0, 30.0], state["slept"]
+
+
+def test_the_idle_wait_never_passes_its_declared_ceiling(monkeypatch, tmp_path):
+    state = _drive_main(
+        monkeypatch, consumer_live=False, max_spawns=12, max_waits=99, log_path=tmp_path / "w.log"
+    )
+    assert max(state["slept"]) == IDLE_BACKOFF_MAX_S, state["slept"]
+    assert state["slept"][:7] == [30.0, 60.0, 120.0, 240.0, 300.0, 300.0, 300.0], state["slept"]
+
+
+def test_an_empty_queue_ends_the_supervisor_without_a_boot(monkeypatch, tmp_path):
+    """A boot is the expensive way to ask "is anything claimable?"."""
+    state = _drive_main(
+        monkeypatch,
+        consumer_live=False,
+        max_spawns=6,
+        max_waits=6,
+        log_path=tmp_path / "w.log",
+        open_rows=False,
+    )
+    assert state["spawns"] == 0, "an empty queue must not cost an interpreter boot"
+    assert state["slept"] == [], state["slept"]
+
+
+def test_the_daemon_does_not_boot_a_supervisor_that_would_exit(monkeypatch):
+    """A live supervisor's mutex is readable without paying a boot for it.
+
+    Measured 2026-11-08: 61 "another worker supervisor already owns the mutex —
+    exiting" lines in one hour while one supervisor was alive the whole time —
+    each line a full Python start-up plus an ASR import, on a 60 s tick.
+    """
+    import background_server as bs
+    from services import archive_db
+
+    booted = []
+    monkeypatch.setattr(archive_db, "has_pending_jobs", lambda: True)
+    monkeypatch.setattr(archive_db, "worker_live", lambda *a, **k: False)
+    monkeypatch.setattr(
+        bs.hidden_spawn, "mutex_exists", lambda name: name == bs.hidden_spawn.WORKER_SERVER_MUTEX
+    )
+    monkeypatch.setattr(bs.hidden_spawn, "Popen", lambda *a, **k: booted.append(a))
+    bs._maybe_spawn_worker()
+    assert booted == [], "a live supervisor's mutex must stop the boot, not just be ignored"
+
+
+def test_the_daemon_still_boots_when_no_supervisor_is_up(monkeypatch):
+    import background_server as bs
+    from services import archive_db
+
+    booted = []
+    monkeypatch.setattr(archive_db, "has_pending_jobs", lambda: True)
+    monkeypatch.setattr(archive_db, "worker_live", lambda *a, **k: False)
+    monkeypatch.setattr(bs.hidden_spawn, "mutex_exists", lambda name: False)
+    monkeypatch.setattr(bs.hidden_spawn, "Popen", lambda *a, **k: booted.append(a))
+    bs._maybe_spawn_worker()
+    assert len(booted) == 1, booted
 
 
 def test_a_killed_childs_scratch_is_reclaimed(monkeypatch, tmp_path):

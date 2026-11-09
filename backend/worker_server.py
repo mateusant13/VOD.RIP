@@ -48,6 +48,16 @@ MAX_CONSECUTIVE_CRASHES = len(BACKOFF_SECONDS)
 # empty" - so when rows are still open the supervisor polls again after this
 # pause instead of walking away. See _should_stop_after_clean_exit.
 EMPTY_PASS_PAUSE_S = 30.0
+# ...and that pause GROWS while the passes keep claiming nothing. The child
+# costs a whole interpreter boot plus the ASR import (measured 2026-11-08:
+# 1.7-3 s of CPU per boot, x ~120 boots/h when the pause was fixed). A pass
+# that claims nothing is INFORMATION, not work: the transcribe cap, a bot
+# gate, or a stale 'running' row is holding the queue, and none of those clear
+# in 30 s. So back off 30 -> 60 -> 120 -> 240 -> 300 s (5 boots per 10 minutes
+# at worst, versus 120/hour before) and return to the floor the moment a pass
+# ADVANCES the queue (_finished_job_count). The supervisor never walks away:
+# _should_stop_after_clean_exit still decides exit, so open rows keep it alive.
+IDLE_BACKOFF_MAX_S = 300.0
 # While ANOTHER consumer owns the queue (a fresh 'transcribe' heartbeat: the
 # app's in-process worker, or a second detached supervisor) this supervisor
 # must not pay a full interpreter boot to be told so. Measured 2026-11-07 on
@@ -122,7 +132,7 @@ def _singleton_mutex_held() -> bool:
         kernel32.CreateMutexW.argtypes = [
             wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR,
         ]
-        kernel32.CreateMutexW(None, False, "Local\\VOD.RIP.worker-server")
+        kernel32.CreateMutexW(None, False, hidden_spawn.WORKER_SERVER_MUTEX)
         return kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
     except Exception:
         return False
@@ -647,6 +657,31 @@ def _queue_has_open_rows() -> bool:
     except Exception:
         return True
     return bool(rows)
+
+
+def _finished_job_count() -> Optional[int]:
+    """How many rows have reached a terminal state — the progress counter.
+
+    rc=0 cannot tell "the pass claimed nothing" from "the pass finished work":
+    a `--once` child exits 0 either way. This counter can, so the idle backoff
+    grows only while it stands still and snaps back to the floor the moment it
+    moves. An unreadable queue answers None, which neither grows nor resets.
+    """
+    try:
+        from services import archive_db
+
+        rows = archive_db.query(
+            "SELECT COUNT(*) AS n FROM archive_jobs "
+            "WHERE status IN ('done','failed')"
+        )
+    except Exception:
+        return None
+    if not rows:
+        return None
+    try:
+        return int(dict(rows[0]).get("n") or 0)
+    except (TypeError, ValueError):
+        return None
 
 
 def _should_stop_after_clean_exit() -> bool:
@@ -1260,7 +1295,11 @@ def main() -> int:
             _log(logf, f"pressure guard: not started: {exc}")
 
     try:
+        # Two independent waits: one for "another consumer owns the queue",
+        # one for "the queue is open but nothing was claimable". They grow for
+        # different reasons and must not reset each other.
         idle_wait = EMPTY_PASS_PAUSE_S
+        consumer_wait = EMPTY_PASS_PAUSE_S
         while True:
             # A machine that just stuttered must not be handed a fresh job.
             _await_pressure_clear(pressure_guard, logf)
@@ -1268,12 +1307,25 @@ def main() -> int:
                 _log(
                     logf,
                     "another consumer owns the queue (live 'transcribe' "
-                    f"heartbeat) — no child spawned; re-checking in {idle_wait:.0f}s",
+                    f"heartbeat) — no child spawned; re-checking in {consumer_wait:.0f}s",
                 )
-                _sleep(idle_wait)
-                idle_wait = min(CONSUMER_WAIT_MAX_S, idle_wait * 2)
+                _sleep(consumer_wait)
+                consumer_wait = min(CONSUMER_WAIT_MAX_S, consumer_wait * 2)
                 continue
-            idle_wait = EMPTY_PASS_PAUSE_S
+            consumer_wait = EMPTY_PASS_PAUSE_S
+            # A boot is the expensive way to ask "is anything claimable?".
+            # One indexed sqlite read answers the empty case for free, so an
+            # empty queue ends the supervisor here instead of after a 1.7-3 s
+            # interpreter + ASR import. SAME lifetime as before (`--once`
+            # child on an empty queue exits rc=0 and
+            # _should_stop_after_clean_exit ends the supervisor too); the
+            # respawner is unchanged: background_server._maybe_spawn_worker
+            # re-checks has_pending_jobs() on its 60 s tick, and app.py's
+            # boot spawns one as well.
+            if not _queue_has_open_rows():
+                _log(logf, "queue empty — no open rows; not booting a child")
+                return 0
+            done_before = _finished_job_count()
             _log(logf, f"spawn: {' '.join(cmd)}")
             proc = hidden_spawn.Popen(
                 cmd,
@@ -1380,12 +1432,27 @@ def main() -> int:
                 # stale 'running' row is holding it. Not a crash — poll again.
                 # Exiting here is what stopped this box's queue for 8 h on
                 # 2026-10-23 (see _should_stop_after_clean_exit).
+                #
+                # The wait GROWS while the queue stands still and snaps back to
+                # the floor the moment a pass finishes a row: the pass that
+                # claimed nothing is information, and paying a full interpreter
+                # boot every 30 s to re-learn it was itself the stutter.
+                done_after = _finished_job_count()
+                advanced = (
+                    done_before is not None
+                    and done_after is not None
+                    and done_after > done_before
+                )
+                if advanced:
+                    idle_wait = EMPTY_PASS_PAUSE_S
                 _log(
                     logf,
                     "worker exited rc=0 with open rows — nothing was claimable this "
-                    f"pass (cap/gate/stale); polling again in {EMPTY_PASS_PAUSE_S:.0f}s",
+                    f"pass (cap/gate/stale); polling again in {idle_wait:.0f}s",
                 )
-                _empty_pass_pause(EMPTY_PASS_PAUSE_S)
+                _empty_pass_pause(idle_wait)
+                if not advanced:
+                    idle_wait = min(IDLE_BACKOFF_MAX_S, idle_wait * 2)
                 continue
 
             if _STALL_RECOVERED.is_set():

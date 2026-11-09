@@ -1241,8 +1241,15 @@ def download_video_sync(
     video_encoder: Optional[str] = None,
     register_pp_state: Optional[Callable[[dict], None]] = None,
     audio_only: bool = False,
+    max_rate_bps: Optional[float] = None,
 ) -> str:
-    """Download a video or clip. Called from the download manager's worker thread."""
+    """Download a video or clip. Called from the download manager's worker thread.
+
+    *max_rate_bps* is an optional byte-rate budget for THIS download's bytes.
+    The instant-preview fill names one (a four-second clip needs no more than a
+    few MB/s, and its unbounded fetch is what saturated the I: volume);
+    a user's own download names nothing and keeps the whole line.
+    """
     full_url = build_url(url)
     platform = detect_platform(full_url)
     progress_hook = _wrap_progress_hook(progress_hook, cancel_event, pause_event)
@@ -1368,6 +1375,7 @@ def download_video_sync(
 
     opts = _build_ydl_opts(
         full_url, output_path, quality, progress_hook, cachedir=str(cache_dir),
+        throttle_kib=int(max_rate_bps / 1024) if max_rate_bps else None,
         temp_folder=settings_mgr.get().temp_folder if settings_mgr is not None else None,
         ffmpeg_path=settings_mgr.get().ffmpeg_path if settings_mgr is not None else None,
         video_encoder=encoder_setting,
@@ -1480,6 +1488,7 @@ def download_video_sync(
             # download-manager worker for both the worker and the
             # on-demand preview, so 'auto' stays the conservative default.
             platform=platform,
+            max_rate_bps=max_rate_bps,
         )
     else:
         crop = _normalize_crop_range(crop_start, crop_end)

@@ -1015,6 +1015,23 @@ async def _app_lifespan(_app: FastAPI):
     if _yt_warm_allowed():
         threading.Thread(target=_periodic_prewarm, daemon=True, name="yt-prewarm-periodic").start()
 
+    # Continuous VOD-head refresher. The warms above are GESTURE-driven (hover,
+    # channel open, grid load), so warmth followed the mouse; this keeps the
+    # newest 8 rows of each platform of every saved channel warm on a timer,
+    # inside the rate governor's AUTO pool, and resumes its pass across
+    # restarts (`services/preview/warm_refresher` carries the measured pacing
+    # table: 45 Twitch + 7 Kick captures/hour at a 6 h bound, ~40 MB/hour).
+    #
+    # NOT behind `_yt_warm_allowed()`: that gate is the `live-preview` plugin,
+    # which owns the LIVE snapshot warm (and this box has it OFF). A Twitch/Kick
+    # VOD row is not a live tile, and gating its warmth on the live plugin
+    # silently does nothing while the owner's order covers every platform's
+    # VOD rows. Opt out with VODRIP_VOD_WARM_REFRESH=0.
+    if str(os.environ.get("VODRIP_VOD_WARM_REFRESH", "1")).strip() not in ("0", "false", "no"):
+        from services.preview import warm_refresher
+
+        warm_refresher.start()
+
     # Semantic-embedding backfill — embed transcript segments that lack a
     # vector, in the background, so the first SEMANTIC search doesn't pay
     # the inline backfill cost (up to 50k segments through ONNX on the
@@ -1335,6 +1352,12 @@ async def _app_lifespan(_app: FastAPI):
     yield
     _warm_shutdown.set()
     _beat_task.cancel()
+    try:
+        from services.preview.warm_refresher import stop as _stop_warm_refresher
+
+        _stop_warm_refresher()
+    except Exception:
+        logger.debug("vod warm refresher stop failed", exc_info=True)
     try:
         from services.asr_runtime import stop_server
 

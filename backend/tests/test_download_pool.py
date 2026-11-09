@@ -85,7 +85,7 @@ def test_prefetch_youtube_audio_stashes_dir(monkeypatch):
 
 @_skip_no_pool
 def test_prefetch_twitch_kick_audio_routes_twitch(monkeypatch):
-    """_prefetch_twitch_kick_audio() resolves channel from DB and calls _fetch_remote_audio_wav."""
+    """_prefetch_twitch_kick_audio() resolves channel from DB and calls _fetch_remote_audio."""
     called_with: dict = {}
 
     def _fake_fetch(platform, video_id, channel, out_wav):
@@ -95,7 +95,7 @@ def test_prefetch_twitch_kick_audio_routes_twitch(monkeypatch):
         out_wav.write_bytes(b"RIFFfake")
         return out_wav
 
-    monkeypatch.setattr(at, "_fetch_remote_audio_wav", _fake_fetch)
+    monkeypatch.setattr(at, "_fetch_remote_audio", _fake_fetch)
 
     # Stub DB query to return a channel name
     monkeypatch.setattr(at.archive_db, "query", lambda sql, params=(): [{"channel": "shroud"}])
@@ -117,7 +117,7 @@ def test_prefetch_twitch_kick_audio_routes_kick(monkeypatch):
         called_with["platform"] = platform
         return out_wav
 
-    monkeypatch.setattr(at, "_fetch_remote_audio_wav", _fake_fetch)
+    monkeypatch.setattr(at, "_fetch_remote_audio", _fake_fetch)
     monkeypatch.setattr(at.archive_db, "query", lambda sql, params=(): [{"channel": "xqc"}])
 
     stash: dict = {}

@@ -78,6 +78,17 @@ def _maybe_spawn_worker() -> None:
     # that marker is fresh (the 33%-CPU respawn treadmill).
     if archive_db.worker_live(age_s=900, tag="worker-gave-up"):
         return
+    # A live supervisor is a fact this process can read WITHOUT spawning: its
+    # named mutex. Measured 2026-11-08 on this box: this tick booted a whole
+    # `worker_server.py` every ~60 s only for the child to print "another
+    # worker supervisor already owns the mutex — exiting" (61 such lines in one
+    # hour's log while a supervisor was alive the whole time). Every one of
+    # those boots was a Python start-up plus an ASR-graph import, i.e. exactly
+    # the creation-rate pressure the owner feels as a stutter. The mutex is
+    # session-scoped and the kernel drops it on crash, so it cannot go stale.
+    if hidden_spawn.mutex_exists(hidden_spawn.WORKER_SERVER_MUTEX):
+        _log.debug("archive worker supervisor already up — not booting another")
+        return
     try:
         if getattr(sys, "frozen", False):
             from services.asr_runtime import start_archive_worker
@@ -108,11 +119,18 @@ _STARTED: set[str] = set()
 
 def _start_services() -> None:
     from services import archive_scheduler, archive_watchdog, entity_watch
+    from services.preview import warm_refresher
 
     for name, start in (
         ("scheduler", archive_scheduler.start_archive_scheduler),
         ("watchdog", archive_watchdog.start_archive_watchdog),
         ("entity", entity_watch.start_entity_watcher),
+        # The VOD-head refresher is a service like any other: it keeps the rows
+        # a person can click warm while the app is closed, and its pass state is
+        # on disk, so a restart resumes instead of re-sweeping. `resolve_phase`
+        # off: this process serves no preview sessions, so a warm
+        # `_VOD_PLAYBACK_CACHE` entry here would be spent on nobody.
+        ("vod-refresh", lambda: warm_refresher.start(resolve_phase=False)),
     ):
         if name in _STARTED:
             continue
@@ -127,11 +145,13 @@ def _start_services() -> None:
 
 def _stop_services() -> None:
     from services import archive_scheduler, archive_watchdog, entity_watch
+    from services.preview import warm_refresher
 
     for name, stop in (
         ("scheduler", archive_scheduler.stop_archive_scheduler),
         ("watchdog", archive_watchdog.stop_archive_watchdog),
         ("entity", entity_watch.stop_entity_watcher),
+        ("vod-refresh", warm_refresher.stop),
     ):
         if name not in _STARTED:
             continue

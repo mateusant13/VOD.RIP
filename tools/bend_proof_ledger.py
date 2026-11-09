@@ -22,7 +22,7 @@ Design rules
 Usage
 -----
     python tools/bend_proof_ledger.py                 # run the gate, append one record
-    python tools/bend_proof_ledger.py --verify        # check recorded greens still match on-disk hashes
+    python tools/bend_proof_ledger.py --verify        # the LAST run still matches on-disk hashes
     python tools/bend_proof_ledger.py --self-test     # ledger fixtures (see below)
 
 Exit codes: 0 green, 2 red, 4 infrastructure, 1 ledger/verify failure.
@@ -36,6 +36,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,7 +51,7 @@ from hidden_exec import run as hidden_run  # noqa: E402
 LEDGER_DIR = REPO / ".bend-ledger"
 LEDGER = LEDGER_DIR / "runs.jsonl"
 GATE = REPO / "tools" / "bend_verify.sh"
-WATCHED = ("bend_core/LAWS.bend", "bend_core/PROOF.bend", "bend_core/NEGATIVE.bend", "bend_core/NEGATIVE_SELECT.bend", "tools/bend_verify.sh")
+WATCHED = ("bend_core/LAWS.bend", "bend_core/PROOF.bend", "bend_core/NEGATIVE.bend", "bend_core/NEGATIVE_SELECT.bend", "bend_core/NEGATIVE_DEADLINE.bend", "tools/bend_verify.sh")
 GATE_VERSION = "1"  # bump when a structural check is added/removed
 TAIL = 4000  # bytes kept from each stream
 
@@ -173,26 +174,44 @@ def record(no_run: bool = False) -> int:
 
 
 def verify() -> int:
-    """Every recorded green must still describe the files on disk, or be explainable."""
+    """The LAST recorded run must still describe the files on disk.
+
+    Older greens are history, not failures. The ledger answers "when did this
+    become green, with which judge"; every edit to a watched file drifts every
+    older line by construction. Comparing all of them (the previous shape) made
+    `--verify` exit 1 forever after the first edit -- a check that cannot pass
+    rather than one that can fail. The count of drifted historical greens is
+    still printed, so a rewrite of history stays visible.
+    """
     if not LEDGER.is_file():
         print("ledger: no runs recorded")
         return 1
     now = {row["path"]: row["sha256"] for row in _hash_files()}
+    entries: list[dict[str, Any]] = []
     bad = 0
     for line in LEDGER.read_text(encoding="utf-8").splitlines():
         try:
-            entry = json.loads(line)
+            entries.append(json.loads(line))
         except json.JSONDecodeError:
             print("ledger: unparsable line skipped")
             bad += 1
-            continue
-        if entry.get("verdict") != "green":
-            continue
-        drift = [f["path"] for f in entry.get("files", []) if now.get(f["path"]) != f["sha256"]]
-        if drift:
-            print(f"ledger: green at {entry['ts']} ({entry['git']['commit'][:12]}) no longer matches on disk: {drift}")
-            bad += 1
-    print(f"ledger: verify {'ok' if bad == 0 else f'{bad} drift(s)'}")
+    if not entries:
+        print("ledger: no runs recorded")
+        return 1
+    drifted = 0
+    for entry in entries[:-1]:
+        if entry.get("verdict") == "green" and any(
+            now.get(f["path"]) != f["sha256"] for f in entry.get("files", [])
+        ):
+            drifted += 1
+    last = entries[-1]
+    drift = [f["path"] for f in last.get("files", []) if now.get(f["path"]) != f["sha256"]]
+    if drift:
+        bad += 1
+        print(f"ledger: LAST run at {last['ts']} ({last['git']['commit'][:12]}) does not match disk: {drift}")
+    if drifted:
+        print(f"ledger: {drifted} older green(s) drifted from disk (history, not a failure)")
+    print(f"ledger: verify {'ok' if bad == 0 else f'{bad} failure(s)'} -- last run {last['ts']} ({last['verdict']})")
     return 0 if bad == 0 else 1
 
 
@@ -218,6 +237,30 @@ def self_test() -> int:
     check("rc4 -> infrastructure", classify(parse_gate_output(green), 4), "infrastructure")
     mixed = green.replace("PASS: b", "SKIP: b")
     check("a skipped check is not green", classify(parse_gate_output(mixed), 0), "red")
+
+    # verify() compares the LAST run with disk, never the history: every edit to
+    # a watched file drifts every older line by construction, so a check that
+    # compared all of them could never pass again. Both directions are pinned.
+    global LEDGER, _hash_files
+    saved_ledger, saved_hash = LEDGER, _hash_files
+    tmpdir = Path(tempfile.mkdtemp(prefix="bend-ledger-selftest-"))
+    try:
+        LEDGER = tmpdir / "runs.jsonl"
+        _hash_files = lambda: [{"path": "x", "sha256": "new"}]  # type: ignore[assignment]
+        stale = {"ts": "t1", "verdict": "green", "git": {"commit": "0" * 40},
+                 "files": [{"path": "x", "sha256": "old"}]}
+        fresh = {"ts": "t2", "verdict": "green", "git": {"commit": "0" * 40},
+                 "files": [{"path": "x", "sha256": "new"}]}
+        LEDGER.write_text(json.dumps(stale) + "\n" + json.dumps(fresh) + "\n", encoding="utf-8")
+        check("verify ignores drifted history", verify(), 0)
+        LEDGER.write_text(json.dumps(fresh) + "\n" + json.dumps(stale) + "\n", encoding="utf-8")
+        check("verify fails on a drifted last run", verify(), 1)
+    finally:
+        LEDGER = saved_ledger
+        _hash_files = saved_hash  # type: ignore[assignment]
+        for leftover in tmpdir.iterdir():
+            leftover.unlink()
+        tmpdir.rmdir()
     return 0 if ok else 1
 
 

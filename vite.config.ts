@@ -1,3 +1,4 @@
+import fs from "fs";
 import http from "http";
 import net from "net";
 import path from "path";
@@ -261,6 +262,122 @@ function apiBootGate(): Plugin {
   };
 }
 
+/* --- a SECOND dev server from this root is a stutter, not a measurement ----
+ *
+ * MEASURED 2026-11-08 by the owner's stutter actuator, while he reported a
+ * stutter: a lane started a duplicate stack (`PORT=8001 py -3 run.py` plus
+ * `npx vite --port 5174`) beside the real one, and `bash.exe` running that
+ * `npx vite --port 5174` was the top CPU producer on the box
+ * (scheduler=393 ms late, interrupt=20.6% of its cpu time, 6.7 creations/s).
+ * The duplicate bought nothing: the app is served on 5173, the API on 7897 and
+ * the built copy on 7897 as well, so a second vite only added file-watcher
+ * churn and a second transform cache on the same tree.
+ *
+ * So a dev server from THIS root refuses to boot while another one from THIS
+ * root is listening. `VODRIP_ALLOW_SECOND_STACK=1` is the deliberate escape
+ * hatch (a real isolation experiment), not a thing to pass by habit. */
+const STACK_MARKER = path.join(__dirname, "node_modules", ".vite-dev-stack.json");
+
+/* A vite that started BEFORE this guard existed wrote no marker, and on the day
+ * the guard landed that was the running instance itself (pid 39096 on 5173). So
+ * the marker is not the only witness: `/@vite/client` answers only on a vite dev
+ * server, and a 200 there from a different port than mine is the same fact. */
+/* `localhost`, and only `localhost`: vite binds `host: "localhost"`, which on
+ * this box resolves to ::1 and NOT to 127.0.0.1 — measured 2026-11-08, the
+ * probe on 127.0.0.1 answered ECONNREFUSED for a server that WAS listening. */
+function viteAnswered(port: number, timeoutMs = 800): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: "localhost", port, path: "/@vite/client", timeout: timeoutMs },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      },
+    );
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(false));
+  });
+}
+
+/* The port a `--port 5184` on the command line asks for. The `config` hook runs
+ * before vite merges the CLI flag into the config, so argv is the only witness
+ * there — `configureServer` gets the merged answer from the server itself. */
+function cliPort(): number {
+  const i = process.argv.findIndex((a) => a === "--port" || a.startsWith("--port="));
+  if (i >= 0) {
+    const raw = process.argv[i].includes("=") ? process.argv[i].split("=")[1] : process.argv[i + 1];
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  const envPort = Number(process.env.VODRIP_PORT);
+  return Number.isFinite(envPort) && envPort > 0 ? envPort : 5173;
+}
+
+function singleStackGuard(): Plugin {
+  return {
+    name: "vodrip-single-stack",
+    apply: "serve",
+    async config() {
+      const port = cliPort();
+      if (process.env.VODRIP_ALLOW_SECOND_STACK === "1") return;
+      if (port !== 5173 && (await viteAnswered(5173))) {
+        throw new Error(
+          `[dev] ja existe um vite DESTE repo em :5173 (respondeu /@vite/client). ` +
+            `Um segundo vite nesta arvore e' o stutter medido em 2026-11-08: use :5173, ` +
+            `ou defina VODRIP_ALLOW_SECOND_STACK=1 se a isolacao for o ponto.`,
+        );
+      }
+      return undefined;
+    },
+    configureServer(server) {
+      const port = server.config.server.port ?? 5173;
+      const allowSecond = process.env.VODRIP_ALLOW_SECOND_STACK === "1";
+      let other: { root?: string; port?: number; pid?: number } | null = null;
+      try {
+        other = JSON.parse(fs.readFileSync(STACK_MARKER, "utf8"));
+      } catch {
+        other = null;
+      }
+      /* The escape hatch skips the REFUSAL, never the claim: an allow-mode
+       * server still occupies a port, and a marker it never wrote is what made
+       * the first version of this guard pass a second server on port 5183. */
+      if (!allowSecond && other && other.root === __dirname && other.port !== port && other.pid) {
+        let alive = false;
+        try {
+          process.kill(other.pid, 0);
+          alive = true;
+        } catch {
+          alive = false;
+        }
+        if (alive) {
+          throw new Error(
+            `[dev] ja existe um dev server DESTE repo em :${other.port} (pid ${other.pid}). ` +
+              `Um segundo vite nesta arvore e' o stutter medido em 2026-11-08, nao uma medicao: ` +
+              `use :${other.port}, ou apague ${path.relative(__dirname, STACK_MARKER)} se aquele ` +
+              `processo estiver morto, ou defina VODRIP_ALLOW_SECOND_STACK=1 se a isolacao for o ponto.`,
+          );
+        }
+      }
+      fs.mkdirSync(path.dirname(STACK_MARKER), { recursive: true });
+      fs.writeFileSync(
+        STACK_MARKER,
+        JSON.stringify({ root: __dirname, port, pid: process.pid, at: new Date().toISOString() }),
+      );
+      const clear = () => {
+        try {
+          const cur = JSON.parse(fs.readFileSync(STACK_MARKER, "utf8"));
+          if (cur.pid === process.pid) fs.unlinkSync(STACK_MARKER);
+        } catch {
+          /* marker already gone */
+        }
+      };
+      process.once("exit", clear);
+      process.once("SIGINT", clear);
+      process.once("SIGTERM", clear);
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   customLogger: createProxyQuietLogger(),
@@ -271,7 +388,7 @@ export default defineConfig({
   // paid. The API already serves this directory (`/assets` is mounted, and
   // `npm run build-copy` copies both), so the app ships as an HTML shell plus
   // hashed, immutable assets that a reload takes from cache.
-  plugins: [apiBootGate(), react(), tailwindcss()],
+  plugins: [apiBootGate(), singleStackGuard(), react(), tailwindcss()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),

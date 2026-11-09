@@ -1,0 +1,682 @@
+#!/usr/bin/env node
+/**
+ * WARM-INSTANT GATE — the owner's contract, as a gate.
+ *
+ * Owner requirement (2026-11-08): warm the LAST 8 VIDEOS of EVERY platform of a
+ * channel — the first 5-8 seconds of each, on disk — so the click is INSTANT and
+ * the cold remainder joins without a seam:
+ *
+ *   "Warm = for the LAST 8 VIDEOS of EACH PLATFORM of EACH CHANNEL, download the
+ *    FIRST 5-8 SECONDS of each video. Those seconds play INSTANTLY; the rest of
+ *    the video loads cold afterwards, after those 5-8 seconds. If joined
+ *    correctly it is SMOOTH - the user does not feel it."
+ *
+ * WHAT IT ASSERTS (every arm, no averaging, no retries):
+ *   1. backend warm status: GET /api/preview/warm/status?url=<row url> must
+ *      answer {ready: true, seconds: >= 5};
+ *   2. first frame: clicking the row's PREVIEW paints a decoded frame
+ *      (`video.readyState >= 2 && currentTime > 0.05`) within 400 ms;
+ *   3. seamless continuation: for 6 s after that frame there is ZERO stall —
+ *      no `waiting` event and no `readyState < 3` run longer than 150 ms.
+ *
+ * NEGATIVE CONTROL: the 9th newest row per platform (outside the 8-video warm)
+ * is measured too. It proves the gate can fail: a cold row must report
+ * ready=false (or miss the 400 ms frame budget). Negative control ON by default.
+ *
+ * It runs in an INVISIBLE browser of its own (scripts/lib/launchAppBrowser.mjs):
+ * owner order 2026-11-08 — "tu vai testar ele EM BACKGROUND SEM EU VER".
+ * Never `--cdp` into the owner's Chrome.
+ *
+ * Usage:
+ *   node scripts/verify-warm-instant.mjs [--port 5173] [--channel ch_mrafykd6]
+ *        [--per-platform 8] [--first-budget 400] [--min-seconds 5]
+ *        [--stall-window 6000] [--stall-ready-ms 150]
+ *        [--headed] [--no-control]
+ *        [--phase]       attribution: per warm arm, print the browser's own
+ *                        timeline — session create, master.m3u8 (count + last
+ *                        retry), progressive stream.mp4, media playlist, first
+ *                        segments, loadedmetadata, canplay, frame — plus the
+ *                        warm-status probe immediately before/after the click
+ *                        and an ATTRIB naming the most expensive phase.
+ *                        Default off, so the plain gate stays readable.
+ *        [--no-status]   diagnostic only: skip the status arm. The verdict can
+ *                        NEVER be GREEN with it (the warm proof is missing).
+ *
+ * Exit: 0 GREEN (all arms pass) · 2 RED (an arm missed) · 3 instrument fault
+ * (status route missing, channel/rows not reachable, URL capture failed).
+ */
+import assert from 'node:assert/strict';
+import { launchAppBrowser, dismissOverlays } from './lib/launchAppBrowser.mjs';
+
+const argv = process.argv.slice(2);
+const arg = (name, dflt) => {
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt;
+};
+const flag = (name) => argv.includes(`--${name}`);
+
+const PORT = arg('port', '5173');
+const CHANNEL = arg('channel', 'ch_mrafykd6');
+const PER_PLATFORM = Number(arg('per-platform', '8'));
+const FIRST_BUDGET = Number(arg('first-budget', '400'));
+const MIN_SECONDS = Number(arg('min-seconds', '5'));
+const STALL_WINDOW = Number(arg('stall-window', '6000'));
+const STALL_READY_MS = Number(arg('stall-ready-ms', '150'));
+const HEADED = flag('headed');
+const NO_STATUS = flag('no-status');
+const PHASE = flag('phase');
+const CONTROL = !flag('no-control');
+
+const BASE = `http://localhost:${PORT}`;
+const log = (m) => console.log(new Date().toISOString().slice(11, 23) + ' ' + m);
+
+let instrumentFault = false;
+const fault = (m) => { instrumentFault = true; log(`INSTRUMENT: ${m}`); };
+
+async function fetchWarmStatus(url) {
+  const res = await fetch(`${BASE}/api/preview/warm/status?url=${encodeURIComponent(url)}`, {
+    signal: AbortSignal.timeout(15000),
+  });
+  if (res.status === 404) return { missing: true, code: 404, url };
+  if (!res.ok) return { code: res.status, error: `HTTP ${res.status}` };
+  let body;
+  try { body = await res.json(); } catch { return { code: res.status, error: 'non-JSON body' }; }
+  return { code: res.status, body };
+}
+
+/** Click PREVIEW on one row and measure first frame + 6 s of stalls. */
+async function measureArm(row, withPhase) {
+  const previewBtn = row.locator('button', { hasText: /preview/i }).first();
+  await row.scrollIntoViewIfNeeded({ timeout: 10000 }).catch(() => {});
+  // Mark every popup that already exists (the arm's target is the NEW one) and
+  // stamp the clock immediately before the click — scroll time is not a click.
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll('[role="application"]')) {
+      el.setAttribute('data-warm-gate-old', '1');
+    }
+    window.__warmGateStart = performance.now();
+    window.__warmGatePhase = { events: {}, rvfc: null, rvfcQueued: false };
+  });
+  await previewBtn.click({ timeout: 20000 });
+  const firstFrame = await page.evaluate(async ({ deadlineMs, withPhase }) => {
+    const t0 = window.__warmGateStart;
+    const end = performance.now() + deadlineMs;
+    while (performance.now() < end) {
+      const pops = [...document.querySelectorAll('[role="application"]')]
+        .filter((p) => !p.hasAttribute('data-warm-gate-old'));
+      const pop = pops[pops.length - 1];
+      const v = pop ? pop.querySelector('video') : null;
+      if (withPhase && v && window.__warmGatePhase && !window.__warmGatePhase.rvfcQueued
+        && typeof v.requestVideoFrameCallback === 'function') {
+        window.__warmGatePhase.rvfcQueued = true;
+        v.requestVideoFrameCallback(() => {
+          window.__warmGatePhase.rvfc = Math.round(performance.now() - window.__warmGateStart);
+        });
+      }
+      if (v && v.readyState >= 2 && v.currentTime > 0.05) {
+        return Math.round(performance.now() - t0);
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return null;
+  }, { deadlineMs: 20000, withPhase });
+
+  if (firstFrame === null) {
+    const phase = withPhase ? await collectPhase() : null;
+    await closeNewestPopup();
+    return { firstFrame: null, stalls: null, note: 'no first frame in 20 s', phase };
+  }
+
+  const stalls = await page.evaluate(async ({ windowMs, readyMs }) => {
+    const pops = [...document.querySelectorAll('[role="application"]')]
+      .filter((p) => !p.hasAttribute('data-warm-gate-old'));
+    const pop = pops[pops.length - 1];
+    const v = pop ? pop.querySelector('video') : null;
+    if (!v) return { error: 'video vanished after the first frame' };
+    let waiting = 0;
+    v.addEventListener('waiting', () => { waiting += 1; });
+    let lowSince = null;
+    let sustained = 0;
+    let worstLow = 0;
+    const t0 = performance.now();
+    while (performance.now() - t0 < windowMs) {
+      if (v.readyState < 3) {
+        if (lowSince === null) lowSince = performance.now();
+      } else if (lowSince !== null) {
+        const d = performance.now() - lowSince;
+        if (d > readyMs) sustained += 1;
+        if (d > worstLow) worstLow = d;
+        lowSince = null;
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    if (lowSince !== null) {
+      const d = performance.now() - lowSince;
+      if (d > readyMs) sustained += 1;
+      if (d > worstLow) worstLow = d;
+    }
+    return {
+      waiting,
+      sustained,
+      total: waiting + sustained,
+      worstLow: Math.round(worstLow),
+      readyState: v.readyState,
+      currentTime: Number(v.currentTime.toFixed(2)),
+    };
+  }, { windowMs: STALL_WINDOW, readyMs: STALL_READY_MS });
+
+  const phase = withPhase ? await collectPhase() : null;
+  await closeNewestPopup();
+  return { firstFrame, stalls, phase };
+}
+
+/**
+ * PHASE SPLIT — where the time between "segment on disk" and "decoded frame"
+ * goes, from the browser's own timers. No new dependency: `performance.now()`
+ * is the click, `performance.getEntriesByType('resource')` is every request the
+ * player made after it, and the capture-phase media-event listeners are the
+ * element's own milestones.
+ *
+ * `cache` in the dump: `transferSize === 0 && encodedBodySize > 0` means the
+ * body came out of the BROWSER's cache. A body the BACKEND served from its disk
+ * cache is still a normal HTTP transfer to the browser, so it shows `net` with
+ * full byte counts and a SMALL duration — that is why the status probe
+ * before/after is printed next to it.
+ */
+async function collectPhase() {
+  return page.evaluate(() => {
+    const t0 = window.__warmGateStart;
+    const source = (window.__warmGateResources && window.__warmGateResources.length)
+      ? window.__warmGateResources
+      : performance.getEntriesByType('resource');
+    const entries = source
+      .filter((e) => e.startTime >= t0 - 1)
+      .sort((a, b) => a.startTime - b.startTime);
+    const dump = (e) => ({
+      start: Math.round(e.startTime - t0),
+      dur: Math.round(e.duration),
+      status: e.responseStatus ?? null,
+      transferSize: e.transferSize ?? null,
+      encodedBodySize: e.encodedBodySize ?? null,
+      name: (e.name.split('/').pop() || e.name).slice(0, 46),
+    });
+    const isSession = (e) => e.name.includes('/api/preview/session');
+    const isProg = (e) => !isSession(e) && /\/stream\.mp4(\?|$)/.test(e.name);
+    const isMaster = (e) => !isSession(e) && !isProg(e) && e.name.includes('/master.m3u8');
+    const isPlaylist = (e) => !isSession(e) && !isProg(e) && !isMaster(e)
+      && (e.name.includes('window-playlist') || e.name.toLowerCase().includes('m3u8') || e.name.includes('playlist'));
+    const isSegment = (e) => !isSession(e) && !isProg(e) && !isMaster(e) && !isPlaylist(e) && e.name.includes('/resource');
+    const sessions = entries.filter(isSession);
+    const progs = entries.filter(isProg);
+    const masters = entries.filter(isMaster);
+    const playlists = entries.filter(isPlaylist);
+    const segments = entries.filter(isSegment);
+    const events = {};
+    for (const [k, v] of Object.entries(window.__warmGatePhase.events || {})) {
+      events[k] = Math.round(v);
+    }
+    return {
+      session: sessions.length ? dump(sessions[0]) : null,
+      prog: progs.length ? dump(progs[0]) : null,
+      master: masters.length ? dump(masters[0]) : null,
+      masterCount: masters.length,
+      masterLast: masters.length
+        ? Math.round(Math.max(...masters.map((e) => e.startTime - t0 + e.duration)))
+        : null,
+      media: playlists.length ? dump(playlists[0]) : null,
+      segments: segments.slice(0, 3).map(dump),
+      events,
+      rvfc: window.__warmGatePhase.rvfc,
+      resourceCount: entries.length,
+    };
+  });
+}
+
+/** One `name 120ms@+80ms[status,cache,tx,ebs]` cell for the phase line. */
+function phaseCell(part) {
+  if (!part) return '—';
+  const cache = part.transferSize === 0 && part.encodedBodySize > 0
+    ? 'cache'
+    : (part.transferSize === 0 && part.encodedBodySize === 0 ? 'opaque' : 'net');
+  return `${part.dur}ms@${part.start}ms[s=${part.status ?? '?'},${cache},tx=${part.transferSize ?? '?'},ebs=${part.encodedBodySize ?? '?'},${part.name ?? '?'}]`;
+}
+
+const msOrDash = (v) => (v == null ? '—' : `${v}ms`);
+const statusBrief = (s) => (s == null ? '—'
+  : s.missing ? 'route-missing'
+    : s.error ? `error(${s.error})`
+      : `r=${s.body?.ready} s=${s.body?.seconds}`);
+
+/**
+ * Media events do not bubble, but they still traverse the capture phase, so a
+ * capture listener on `document` sees them on the popup's <video>. Installed
+ * once; each arm resets the per-arm record just before its click.
+ */
+async function installPhaseListeners() {
+  await page.evaluate(() => {
+    if (window.__warmGatePhaseListeners) return;
+    window.__warmGatePhaseListeners = true;
+    // The default resource buffer (250) fills up long before the click in this
+    // app (channel load + hundreds of thumbnails), and then every NEW entry is
+    // dropped — the split would print "master —" for a player that clearly
+    // fetched one. Grow the buffer and drain it through an observer.
+    performance.setResourceTimingBufferSize(5000);
+    window.__warmGateResources = [];
+    try {
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) window.__warmGateResources.push(e);
+      }).observe({ type: 'resource', buffered: true });
+    } catch {
+      /* older engine: collectPhase falls back to getEntriesByType */
+    }
+    for (const ev of ['loadedmetadata', 'loadeddata', 'canplay', 'playing']) {
+      document.addEventListener(ev, (e) => {
+        const v = e.target;
+        if (!v || v.tagName !== 'VIDEO' || !window.__warmGatePhase) return;
+        const pop = v.closest ? v.closest('[role="application"]') : null;
+        if (pop && pop.hasAttribute('data-warm-gate-old')) return;
+        if (window.__warmGatePhase.events[ev] == null) {
+          window.__warmGatePhase.events[ev] = performance.now() - window.__warmGateStart;
+        }
+      }, true);
+    }
+  });
+}
+
+/** Dismiss the popup this arm opened (title is i18n: en/pt/es). */
+async function closeNewestPopup() {
+  const closed = await page.evaluate(() => {
+    const pops = [...document.querySelectorAll('[role="application"]')]
+      .filter((p) => !p.hasAttribute('data-warm-gate-old'));
+    const pop = pops[pops.length - 1];
+    if (!pop) return true;
+    const re = /close player|fechar player|cerrar reproductor/i;
+    const btn = [...pop.querySelectorAll('button')].find(
+      (b) => re.test(b.getAttribute('title') || '') || re.test(b.getAttribute('aria-label') || ''),
+    );
+    if (btn) { btn.click(); return true; }
+    return false;
+  });
+  if (!closed) fault('could not close the preview popup (no "Close player" button found)');
+  await page.waitForTimeout(250);
+}
+
+/** Capture every URL the app hands to window.open. A dev-server reload wipes
+ * the page context, so `openChannel()` re-applies this before re-enumerating. */
+async function installOpenPatch() {
+  await page.evaluate(() => {
+    if (window.__warmGateOpenPatched) return;
+    window.__warmGateOpenPatched = true;
+    window.__warmGateOpened = [];
+    window.open = function (u) {
+      try { window.__warmGateOpened.push(String(u)); } catch { /* noop */ }
+      return null;
+    };
+  });
+}
+
+/**
+ * CANAIS -> channel, with every platform chip ON and the recent window lifted
+ * so the 8th row (and the 9th control) exist. Called once at start, and again
+ * if the Vite dev server reloads the page mid-run (agents edit src/ while this
+ * five-minute gate runs; an HMR reload must cost one arm, not the whole run).
+ */
+async function openChannel() {
+  await dismissOverlays(page);
+  await installOpenPatch();
+  if (PHASE) await installPhaseListeners();
+
+  await page.locator('button', { hasText: /CANAIS/i }).first().click({ timeout: 25000 });
+  await page.waitForTimeout(1500);
+  const channelRow = page.locator(`[data-channel-row][data-channel-id="${CHANNEL}"] >> div[role=button]`).first();
+  await channelRow.scrollIntoViewIfNeeded({ timeout: 15000 });
+  await channelRow.click({ timeout: 15000 });
+
+  const rows = page.locator('[data-vod-row]');
+  for (let i = 0; i < 90; i++) {
+    if ((await rows.count()) > 0) break;
+    await page.waitForTimeout(400);
+  }
+
+  // The owner's contract is EVERY platform of the channel, but the app can have
+  // a platform filter OFF (the live settings have Kick off). Turn the missing
+  // platform chips ON in this throwaway browser only — the settings write is
+  // blocked by the caller, so nothing reaches the owner's saved config.
+  for (let pass = 0; pass < 2; pass++) {
+    for (const p of ['Kick', 'Twitch', 'YouTube']) {
+      const chip = page.locator('div[role="button"]:has(input.vod-cb-sm)')
+        .filter({ hasText: new RegExp(`^${p}`, 'i') }).first();
+      if ((await chip.count()) === 0) continue;
+      const checked = await chip.locator('input.vod-cb-sm').isChecked().catch(() => null);
+      if (checked === false) {
+        await chip.click({ timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(1200);
+      }
+    }
+  }
+
+  // The panel shows only a "recent" window per platform (measured on
+  // ch_mrafykd6: Twitch rendered 5 rows), but the owner's warm covers the
+  // newest EIGHT of each platform. "+N more" lifts the recent window and
+  // renders up to the cached list, so the 8th (and the 9th control) exist.
+  const countPlatforms = async () => rows.evaluateAll((els) => {
+    const m = {};
+    for (const el of els) {
+      const p = el.getAttribute('data-vod-platform') || '';
+      if (p) m[p] = (m[p] ?? 0) + 1;
+    }
+    return m;
+  });
+  const enoughRows = (counts) => {
+    const ps = Object.keys(counts);
+    const need = PER_PLATFORM + (CONTROL ? 1 : 0);
+    return ps.length > 0 && ps.every((p) => counts[p] >= need);
+  };
+  for (let i = 0; i < 5; i++) {
+    const counts = await countPlatforms();
+    if (enoughRows(counts)) break;
+    const more = page.locator('button', { hasText: /^\+\d+\s*more$/i }).first();
+    if ((await more.count()) === 0) break;
+    await more.click({ timeout: 8000 }).catch(() => {});
+    await page.waitForTimeout(1600);
+  }
+  const total = await rows.count();
+  log(`channel ${CHANNEL}: ${total} PREVIEW row(s) rendered`);
+  if (total === 0) throw new Error(`no [data-vod-row] rows for ${CHANNEL} — channel not loaded`);
+
+  // Wait for the list to settle: the expansion above can leave a silent
+  // refreshChannel fetch in flight that merges a new payload into the panel
+  // (measured: 268 rows, then the merge shrank it mid-enumeration).
+  let last = -1;
+  let stable = 0;
+  for (let i = 0; i < 30 && stable < 2; i++) {
+    const c = await rows.count();
+    stable = c === last ? stable + 1 : 0;
+    last = c;
+    await page.waitForTimeout(500);
+  }
+}
+
+// ── browser: invisible, our own ────────────────────────────────────────────
+const { browser, page } = await launchAppBrowser({ headed: HEADED, port: PORT });
+let exitCode = 3;
+try {
+  await page.waitForTimeout(9000);
+
+  // The app auto-POSTs platform toggles to /api/settings 800 ms after a change.
+  // This gate must never rewrite the OWNER's persisted settings, so every
+  // settings WRITE is blocked in this throwaway browser (reads still work).
+  await page.route('**/api/settings', (route) =>
+    route.request().method() === 'POST' ? route.abort() : route.continue());
+
+  await openChannel();
+
+  // ── enumerate: newest PER_PLATFORM per platform + one control ─────────────
+  // ONE in-page pass: every URL is read from the app itself (window.open is
+  // overridden), so no filter/URL logic is re-implemented here, and a DOM
+  // re-render can never invalidate a half-finished Playwright loop.
+  const enumerated = await page.evaluate(({ perPlatform }) => {
+    const out = [];
+    const counts = {};
+    const domRows = [...document.querySelectorAll('[data-vod-row]')];
+    domRows.forEach((row, domIndex) => {
+      const platform = (row.getAttribute('data-vod-platform') || '').trim().toLowerCase();
+      if (!platform) return;
+      const n = counts[platform] ?? 0;
+      if (n > perPlatform) return; // 8 warm arms + 1 control
+      const buttons = [...row.querySelectorAll('button')];
+      const previewBtn = buttons.find((b) => /preview/i.test(b.textContent || ''));
+      if (!previewBtn) return;
+      let url = platform === 'youtube' ? row.getAttribute('data-youtube-warm') : null;
+      if (!url) {
+        const openBtn = buttons[buttons.length - 1];
+        if (!openBtn || openBtn.disabled) {
+          out.push({ platform, ordinal: n + 1, domIndex, url: null });
+          return;
+        }
+        window.__warmGateOpened = [];
+        openBtn.click();
+        url = (window.__warmGateOpened || [])[0] || null;
+      }
+      counts[platform] = n + 1;
+      row.setAttribute('data-warm-gate-arm', `${platform}#${n + 1}`);
+      const label = (row.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      out.push({ platform, ordinal: n + 1, domIndex, url, label });
+    });
+    return out;
+  }, { perPlatform: PER_PLATFORM });
+
+  const byPlatform = new Map();
+  for (const item of enumerated) {
+    const bucket = byPlatform.get(item.platform) ?? [];
+    bucket.push(item);
+    byPlatform.set(item.platform, bucket);
+  }
+  for (const [platform, bucket] of byPlatform) {
+    for (const item of bucket) {
+      if (!item.url) fault(`could not read the URL of ${platform} row ${item.ordinal}`);
+    }
+  }
+
+  const arms = [];
+  const controls = [];
+  for (const [platform, bucket] of byPlatform) {
+    const warm = bucket.filter((i) => i.url).slice(0, PER_PLATFORM);
+    if (warm.length < PER_PLATFORM) fault(`${platform}: only ${warm.length} previewable row(s), expected ${PER_PLATFORM}`);
+    for (const arm of warm) arms.push(arm);
+    const control = bucket.filter((i) => i.url)[PER_PLATFORM];
+    if (CONTROL && control) controls.push(control);
+  }
+  if (arms.length === 0) throw new Error('enumerated zero warm arms');
+  // Self-check: an arm measured against anything but a real URL would make the
+  // status arm meaningless (the route would answer for an unknown platform).
+  for (const arm of [...arms, ...controls]) {
+    assert(/^https?:\/\/\S+/.test(arm.url), `arm url is not a real URL: ${JSON.stringify(arm.url)}`);
+  }
+  log(`platforms: ${[...byPlatform].map(([p, b]) => `${p}=${b.length}`).join(' ')} (per-platform target ${PER_PLATFORM} + control)`);
+
+  // ── 1. backend warm status ────────────────────────────────────────────────
+  if (NO_STATUS) {
+    log('status arm SKIPPED (--no-status): the verdict can never be GREEN');
+    for (const arm of [...arms, ...controls]) arm.status = { skipped: true };
+  } else {
+    const probe = await fetchWarmStatus(arms[0].url);
+    if (probe.missing) {
+      console.log(`RED: status route missing (GET /api/preview/warm/status -> 404 for ${arms[0].url})`);
+      exitCode = 3;
+      await browser.close();
+      process.exit(exitCode);
+    }
+    for (const arm of [...arms, ...controls]) {
+      arm.status = await fetchWarmStatus(arm.url).catch((err) => ({ error: String(err) }));
+    }
+  }
+
+  // ── 2+3. click PREVIEW per arm: first frame <= budget, zero stalls ────────
+  // Rows are found by the marker the enumeration stamped on them; if a React
+  // re-render replaced the node, re-scan the panel for the same
+  // per-platform ordinal (newest first) and re-mark it.
+  const findRow = async (arm) => {
+    const marker = `[data-warm-gate-arm="${arm.platform}#${arm.ordinal}"]`;
+    const rescan = async () => {
+      if ((await page.locator(marker).count()) > 0) return true;
+      return page.evaluate(({ platform, ordinal }) => {
+        let n = 0;
+        for (const row of document.querySelectorAll('[data-vod-row]')) {
+          if ((row.getAttribute('data-vod-platform') || '').trim().toLowerCase() !== platform) continue;
+          if (![...row.querySelectorAll('button')].some((b) => /preview/i.test(b.textContent || ''))) continue;
+          n += 1;
+          if (n === ordinal) {
+            row.setAttribute('data-warm-gate-arm', `${platform}#${ordinal}`);
+            return true;
+          }
+        }
+        return false;
+      }, { platform: arm.platform, ordinal: arm.ordinal });
+    };
+    let found = await rescan();
+    // A panel refetch can empty the list for a few seconds and then refill it;
+    // a persistent miss is an instrument fault, never a product verdict. The
+    // PLATFORM CHIP is re-checked each round: the app re-reads /api/settings on
+    // its own timer, and the owner's saved config has Kick OFF — so the chip the
+    // gate switched on at open time can flip back mid-run and drop every Kick
+    // row (measured: all 8 Kick arms lost while Twitch stayed perfect).
+    const chipLabel = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch' }[arm.platform] || arm.platform;
+    for (let i = 0; !found && i < 8; i++) {
+      const chip = page.locator('div[role="button"]:has(input.vod-cb-sm)')
+        .filter({ hasText: new RegExp(`^${chipLabel}`, 'i') }).first();
+      if ((await chip.count()) > 0) {
+        const checked = await chip.locator('input.vod-cb-sm').isChecked().catch(() => null);
+        if (checked === false) {
+          await chip.click({ timeout: 5000 }).catch(() => {});
+          await page.waitForTimeout(1200);
+        }
+      }
+      const more = page.locator('button', { hasText: /^\+\d+\s*more$/i }).first();
+      if ((await more.count()) > 0) {
+        await more.click({ timeout: 8000 }).catch(() => {});
+        await page.waitForTimeout(1200);
+      } else {
+        await page.waitForTimeout(1500);
+      }
+      found = await rescan();
+    }
+    return found ? page.locator(marker).first() : null;
+  };
+
+  // A Vite dev reload (another agent editing src/) destroys the page context
+  // mid-arm. That is a cost of the workspace, not a product failure: reopen the
+  // channel and retry the arm ONCE. A second failure still aborts as a fault.
+  const measureArmSafe = async (arm, withPhase) => {
+    const once = async () => {
+      const row = await findRow(arm);
+      return row
+        ? { ...(await measureArm(row, withPhase)), measured: true }
+        : { firstFrame: null, stalls: null, measured: false, note: 'row never rendered (panel emptied during the run)' };
+    };
+    try {
+      return await once();
+    } catch (err) {
+      if (!/destroyed|navigat/i.test(String(err))) throw err;
+      log(`${arm.platform}#${arm.ordinal}: page reloaded mid-arm (dev server) — reopening the channel, retrying once`);
+      await openChannel();
+      return once();
+    }
+  };
+
+  let red = 0;
+  for (const arm of arms) {
+    const statusText = arm.status?.skipped
+      ? 'ready=skipped seconds=skipped'
+      : arm.status?.missing
+        ? 'ready=route-missing seconds=route-missing'
+        : arm.status?.error
+          ? `ready=error(${arm.status.error}) seconds=?`
+          : `ready=${arm.status?.body?.ready} seconds=${arm.status?.body?.seconds}`;
+    const statusOk = !arm.status?.skipped && arm.status?.body?.ready === true
+      && Number(arm.status?.body?.seconds) >= MIN_SECONDS;
+
+    // PHASE: the disk answer immediately before and after THIS click. The
+    // batch snapshot above stays the assertion (one consistent population).
+    const before = PHASE ? await fetchWarmStatus(arm.url).catch((err) => ({ error: String(err) })) : null;
+    const measured = await measureArmSafe(arm, PHASE);
+    const after = PHASE ? await fetchWarmStatus(arm.url).catch((err) => ({ error: String(err) })) : null;
+
+    const first = measured.firstFrame;
+    const stalls = measured.stalls?.total ?? null;
+    const timingOk = first !== null && first <= FIRST_BUDGET;
+    const stallOk = measured.stalls != null && stalls === 0;
+    const measuredArm = measured.measured !== false;
+
+    if (!measuredArm) fault(`${arm.platform}#${arm.ordinal}: ${measured.note}`);
+    else if (!statusOk || !timingOk || !stallOk) red += 1;
+    const detail = measured.note
+      ? ` ${measured.note}`
+      : ` (waiting=${measured.stalls?.waiting ?? '?'} sustained=${measured.stalls?.sustained ?? '?'} worstLow=${measured.stalls?.worstLow ?? '?'}ms)`;
+    if (PHASE) {
+      const ph = measured.phase;
+      const ev = ph?.events ?? {};
+      const segs = (ph?.segments ?? []).map((s, i) => `seg${i} ${phaseCell(s)}`);
+      const sessionDur = ph?.session?.dur ?? 0;
+      const masterDur = ph?.master?.dur ?? 0;
+      const mediaDur = ph?.media?.dur ?? 0;
+      const masterCount = ph?.masterCount ?? 0;
+      const masterLast = ph?.masterLast;
+      const masterAnnot = masterCount > 1 ? ` x${masterCount}(last=${masterLast}ms)` : '';
+      const masterSpan = masterCount > 1 ? (masterLast ?? 0) - (ph?.master?.start ?? 0) : 0;
+      const phases = [
+        ['session-create', sessionDur],
+        ['master-retries', masterSpan],
+        ['playlist-network', Math.max(masterDur, mediaDur)],
+      ].sort((a, b) => b[1] - a[1]);
+      const attr = before?.body?.ready === true && phases[0][1] >= 200
+        ? ` ATTRIB: ${phases[0][0]}(${phases[0][1]}ms)-despite-ready`
+        : '';
+      console.log(
+        `row ${arm.ordinal} | ${arm.platform} | ready ${statusOk ? 'T' : 'F'}`
+        + ` | session ${phaseCell(ph?.session)}`
+        + ` | master ${phaseCell(ph?.master)}${masterAnnot}`
+        + ` | prog ${phaseCell(ph?.prog)}`
+        + ` | media ${phaseCell(ph?.media)}`
+        + ` | ${segs.length ? segs.join(' | ') : 'seg0 —'}`
+        + ` | meta ${msOrDash(ev.loadedmetadata)} | canplay ${msOrDash(ev.canplay)} | frame ${msOrDash(first)} | rvfc ${msOrDash(ph?.rvfc)}`
+        + ` | before ${statusBrief(before)} after ${statusBrief(after)}`
+        + ` | stalls=${stalls === null ? 'n/a' : stalls} | res=${ph?.resourceCount ?? 0}${attr}`
+      );
+    } else {
+      console.log(
+        `row ${arm.ordinal} | ${arm.platform} | ${statusText} first_frame=${first === null ? 'none' : first + ' ms'} | stalls=${stalls === null ? 'n/a' : stalls}${detail}`
+      );
+    }
+  }
+
+  // ── negative control: the 9th newest row of each platform ─────────────────
+  let controlExpectedFailures = 0;
+  let controlUnexpectedPasses = 0;
+  for (const arm of controls) {
+    const statusText = arm.status?.skipped
+      ? 'ready=skipped seconds=skipped'
+      : arm.status?.error
+        ? `ready=error(${arm.status.error}) seconds=?`
+        : `ready=${arm.status?.body?.ready} seconds=${arm.status?.body?.seconds}`;
+    const statusCold = !arm.status?.skipped && arm.status?.body?.ready !== true;
+    const measured = await measureArmSafe(arm, false);
+    const coldTiming = measured.measured === false
+      || measured.firstFrame === null
+      || measured.firstFrame > FIRST_BUDGET;
+    const failed = statusCold || coldTiming;
+    if (measured.measured !== false) {
+      if (failed) controlExpectedFailures += 1; else controlUnexpectedPasses += 1;
+    }
+    if (measured.measured === false) fault(`control ${arm.platform}#${arm.ordinal}: ${measured.note}`);
+    console.log(
+      `CONTROL row ${arm.ordinal} | ${arm.platform} | ${statusText} first_frame=${measured.firstFrame === null ? 'none' : measured.firstFrame + ' ms'} | stalls=${measured.stalls?.total ?? 'n/a'} -> ${measured.measured === false ? 'NOT-MEASURED (instrument fault)' : (failed ? 'EXPECTED-FAIL (gate can fail)' : 'UNEXPECTED-PASS (this row was not cold)')}`
+    );
+  }
+  if (CONTROL && controls.length === 0) {
+    log('CONTROL: no platform has a 9th row — negative control not exercised');
+  }
+
+  // ── verdict ───────────────────────────────────────────────────────────────
+  // Exit 0 is decided by the WARM ARMS only (status + first frame + stalls).
+  // The control is evidence that the instrument can fail, not an assertion of
+  // the product: an unwarmed row that still opens instantly means the control
+  // was not cold, which is reported as a warning, never a silent pass.
+  let green = red === 0 && !instrumentFault && !NO_STATUS;
+  if (red > 0) log(`RED: ${red}/${arms.length} warm arm(s) missed a budget`);
+  if (instrumentFault) log('RED: instrument fault(s) above');
+  if (NO_STATUS) log('RED: status arm skipped — the warm proof is missing');
+  if (CONTROL && controls.length > 0) {
+    log(`control: ${controlExpectedFailures} cold row(s) failed the budget as expected, ${controlUnexpectedPasses} unexpected pass(es)`);
+  }
+  log(`arm budgets: ready=true seconds>=${MIN_SECONDS} first_frame<=${FIRST_BUDGET} ms stalls=0 in ${STALL_WINDOW} ms (readyState<3 > ${STALL_READY_MS} ms)`);
+  console.log(green ? 'VERDICT: GREEN' : 'VERDICT: RED');
+  exitCode = green ? 0 : (instrumentFault ? 3 : 2);
+} catch (err) {
+  fault(`gate aborted: ${err && err.message ? err.message : err}`);
+  console.log('VERDICT: RED');
+  exitCode = 3;
+} finally {
+  await browser.close().catch(() => {});
+}
+process.exit(exitCode);

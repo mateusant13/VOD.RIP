@@ -2142,6 +2142,46 @@ _SEGMENT_HTTP.mount(
 )
 
 
+class RateCeiling:
+    """A byte-rate ceiling shared by every fetch thread of ONE download.
+
+    Background work (the instant-preview fill) and the owner's own download
+    share one line. A preview clip is four seconds of video, so it needs no
+    more than a few MB/s — but the fetch is what saturated the I: volume
+    (measured 2026-11-08: busy=193 %, 51 ms/op, and an interactive stutter the
+    owner can feel). The ceiling is a token bucket, not a sleep-per-chunk: each
+    fetcher reserves its bytes and waits only for what it is owed, so N
+    parallel workers still reach the ceiling TOGETHER instead of each getting
+    1/N of it.
+
+    Only a caller that names one gets one (``max_rate_bps``). A user download
+    never passes it, so the owner's own clicks keep the whole line.
+    """
+
+    __slots__ = ("bytes_per_s", "_lock", "_next")
+
+    def __init__(self, bytes_per_s: float) -> None:
+        self.bytes_per_s = float(bytes_per_s)
+        self._lock = threading.Lock()
+        self._next = time.monotonic()
+
+    def pace(self, n: int) -> None:
+        """Wait until `n` more bytes are inside the budget. Never raises."""
+        if n <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            start = self._next if self._next > now else now
+            self._next = start + n / self.bytes_per_s
+            wait = self._next - now
+        if wait > 0:
+            time.sleep(wait)
+
+
+def _ceiling_for(max_rate_bps: Optional[float]) -> Optional[RateCeiling]:
+    return RateCeiling(max_rate_bps) if max_rate_bps else None
+
+
 def _download_one_segment(
     index: int,
     seg: dict,
@@ -2152,6 +2192,7 @@ def _download_one_segment(
     *,
     platform: Optional[str] = None,
     origin: str = "auto",
+    ceiling: Optional[RateCeiling] = None,
 ) -> str:
     """Fetch one HLS segment; retry transient network/CDN errors with backoff.
 
@@ -2238,6 +2279,8 @@ def _download_one_segment(
                         _check_pause_cancel(cancel_event, pause_event)
                         if chunk:
                             f.write(chunk)
+                            if ceiling is not None:
+                                ceiling.pace(len(chunk))
             finally:
                 r.close()
             size = os.path.getsize(part)
@@ -2267,11 +2310,13 @@ def _download_segments(
     *,
     platform: Optional[str] = None,
     origin: str = "auto",
+    ceiling: Optional[RateCeiling] = None,
 ) -> list[str]:
     """Download HLS segment files into *temp_dir* (parallel).
 
     *platform* / *origin* only label the rl_counter bucket each segment
     fetch is counted into; the download behaves identically either way.
+    *ceiling* is the ONE byte-rate budget all the fetchers share.
     """
     total = len(segments)
     if total == 0:
@@ -2284,7 +2329,7 @@ def _download_segments(
     # functools.partial because pool.submit takes positional args only and
     # the counter bucket is a keyword.
     fetch_one = functools.partial(
-        _download_one_segment, platform=platform, origin=origin
+        _download_one_segment, platform=platform, origin=origin, ceiling=ceiling
     )
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
@@ -2373,6 +2418,7 @@ def _progressive_hls_copy_to_mp4(
     init_path: Optional[str] = None,
     platform: Optional[str] = None,
     origin: str = "auto",
+    ceiling: Optional[RateCeiling] = None,
 ) -> None:
     """Parallel-download HLS media and pipe TS or fragmented MP4 to ffmpeg.
 
@@ -2487,6 +2533,7 @@ def _progressive_hls_copy_to_mp4(
                 pause_event,
                 platform=platform,
                 origin=origin,
+                ceiling=ceiling,
             )
         # survival guarantee for per-segment download ÔÇö segment I/O may fail in many ways; skip to next segment
         except Exception as exc:
@@ -2790,6 +2837,7 @@ def download_hls_media_clip(
     *,
     platform: Optional[str] = None,
     origin: str = "auto",
+    max_rate_bps: Optional[float] = None,
 ) -> None:
     """Download an HLS media playlist clip by segment (Kick m3u8 URL or Twitch variant).
 
@@ -2808,6 +2856,7 @@ def download_hls_media_clip(
     user-initiated downloads, and that discriminator lives above us.
     """
     headers = headers or {}
+    ceiling = _ceiling_for(max_rate_bps)
     segments, stream_info = _parse_m3u8(media_url, headers, prefer_height)
     # Compute actual total duration from parsed segments so we never
     # rely on the caller's end_sec (which may be a sentinel like 999999).
@@ -2883,6 +2932,7 @@ def download_hls_media_clip(
                 pause_event,
                 platform=platform,
                 origin=origin,
+                ceiling=ceiling,
             )
             if is_fmp4:
                 init_path = _download_one_segment(
@@ -2894,6 +2944,7 @@ def download_hls_media_clip(
                     pause_event,
                     platform=platform,
                     origin=origin,
+                    ceiling=ceiling,
                 )
             elif _is_fragmented_mp4_segment(first_path):
                 raise RuntimeError(
@@ -2941,6 +2992,7 @@ def download_hls_media_clip(
                 init_path=init_path,
                 platform=platform,
                 origin=origin,
+                ceiling=ceiling,
             )
             if progress_hook:
                 progress_hook({"status": "downloading", "percent": 100})
@@ -2958,6 +3010,7 @@ def download_hls_media_clip(
                 index_offset=1,
                 platform=platform,
                 origin=origin,
+                ceiling=ceiling,
             )
             if len(selected) > 1
             else []
@@ -3027,6 +3080,7 @@ def _download_progressive_clip(
     mp4_faststart: bool = False,
     audio_only: bool = False,
     force_copy: bool = False,
+    ceiling: Optional[RateCeiling] = None,
 ) -> None:
     """Trim a direct MP4 URL (YouTube adaptiveFormats) via ffmpeg."""
     del prefer_height
@@ -3042,6 +3096,7 @@ def _download_progressive_clip(
             media_input = os.path.join(tmpdir, "in.mp4")
             ss = _fetch_googlevideo_window_local(
                 media_url, start_sec, end_sec, headers, media_input, cancel_event,
+                ceiling=ceiling,
             )
         except Exception:
             if tmpdir:
@@ -3277,6 +3332,8 @@ def _fetch_googlevideo_range_once(
     headers: Optional[dict],
     dest: str,
     cancel_event: Optional[threading.Event] = None,
+    *,
+    ceiling: Optional[RateCeiling] = None,
 ) -> None:
     """Single HTTP Range request to a local file.
 
@@ -3293,7 +3350,8 @@ def _fetch_googlevideo_range_once(
     for http_version in _googlevideo_transports(url):
         try:
             _fetch_googlevideo_range_try(
-                url, byte_range, headers, dest, http_version, cancel_event
+                url, byte_range, headers, dest, http_version, cancel_event,
+                ceiling=ceiling,
             )
             return
         except GooglevideoTruncatedBody:
@@ -3323,6 +3381,8 @@ def _fetch_googlevideo_range_try(
     dest: str,
     http_version: Optional[str],
     cancel_event: Optional[threading.Event] = None,
+    *,
+    ceiling: Optional[RateCeiling] = None,
 ) -> None:
     """One Range request on ONE transport. Raises on short bodies; never retries.
     """
@@ -3374,6 +3434,8 @@ def _fetch_googlevideo_range_try(
             if chunk:
                 written += len(chunk)
                 out.write(chunk)
+                if ceiling is not None:
+                    ceiling.pace(len(chunk))
     if expected is not None and written < expected:
         # googlevideo throttled URLs close the connection mid-body (206 with a
         # short body) — a silently truncated file muxes to audio-only. Treat as
@@ -3398,6 +3460,7 @@ def _fetch_googlevideo_span_resilient(
     cancel_event: Optional[threading.Event] = None,
     *,
     _depth: int = 0,
+    ceiling: Optional[RateCeiling] = None,
 ) -> None:
     """Fetch a byte span; bisect on transport errors, fail fast on expired URLs."""
     b0, b1 = byte_range
@@ -3406,7 +3469,9 @@ def _fetch_googlevideo_span_resilient(
             f"googlevideo bisect depth exceeded for {url[:80]}"
         ) from None
     try:
-        _fetch_googlevideo_range_once(url, byte_range, headers, dest, cancel_event)
+        _fetch_googlevideo_range_once(
+            url, byte_range, headers, dest, cancel_event, ceiling=ceiling,
+        )
         return
     except Exception as exc:
         stale = _is_stale_googlevideo_error(exc)
@@ -3454,6 +3519,7 @@ def _fetch_googlevideo_span_resilient(
                 dest,
                 cancel_event,
                 _depth=_depth + 1,
+                ceiling=ceiling,
             )
             _fetch_googlevideo_span_resilient(
                 url,
@@ -3462,6 +3528,7 @@ def _fetch_googlevideo_span_resilient(
                 part,
                 cancel_event,
                 _depth=_depth + 1,
+                ceiling=ceiling,
             )
             with open(dest, "ab") as out, open(part, "rb") as src:
                 shutil.copyfileobj(src, out)
@@ -3477,11 +3544,15 @@ def _fetch_googlevideo_range(
     dest: str,
     cancel_event: Optional[threading.Event] = None,
     max_workers: int = 1,
+    *,
+    ceiling: Optional[RateCeiling] = None,
 ) -> None:
     """HTTP Range fetch of a googlevideo slice to a local file."""
     b0, b1 = byte_range
     if b1 - b0 <= _GOOGLEVIDEO_RANGE_CHUNK_BYTES:
-        _fetch_googlevideo_span_resilient(url, byte_range, headers, dest, cancel_event)
+        _fetch_googlevideo_span_resilient(
+            url, byte_range, headers, dest, cancel_event, ceiling=ceiling,
+        )
         return
 
     total = b1 - b0 + 1
@@ -3514,6 +3585,7 @@ def _fetch_googlevideo_range(
                         part_files[idx],
                         cancel_event,
                         max_workers=1,
+                        ceiling=ceiling,
                     )
 
                 with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -3548,6 +3620,7 @@ def _fetch_googlevideo_range(
                     headers,
                     part,
                     cancel_event,
+                    ceiling=ceiling,
                 )
                 with open(part, "rb") as src:
                     shutil.copyfileobj(src, out)
@@ -3698,6 +3771,7 @@ def _fetch_googlevideo_window_local(
     fmt: Optional[dict] = None,
     vod_duration: float = 0.0,
     max_workers: int = 4,
+    ceiling: Optional[RateCeiling] = None,
 ) -> float:
     """Fetch a seekable local googlevideo window; return ffmpeg -ss for the clip start."""
     media = _googlevideo_byte_range(
@@ -3719,7 +3793,8 @@ def _fetch_googlevideo_window_local(
         _trim_fragmented_tail(dest)
         return start_sec
     _fetch_googlevideo_range(
-        url, (0, mb1), headers, dest, cancel_event, max_workers=max_workers
+        url, (0, mb1), headers, dest, cancel_event, max_workers=max_workers,
+        ceiling=ceiling,
     )
     _trim_fragmented_tail(dest)
     return start_sec
@@ -3784,6 +3859,7 @@ def _download_muxed_dash_clip(
     use_byte_range: bool = True,
     video_prefix_cache: Optional[str] = None,
     audio_prefix_cache: Optional[str] = None,
+    ceiling: Optional[RateCeiling] = None,
 ) -> None:
     """Trim separate video+audio googlevideo URLs and mux to MP4 or MPEG-TS."""
     duration = max(0.1, end_sec - start_sec)
@@ -3843,6 +3919,7 @@ def _download_muxed_dash_clip(
                 v_local,
                 cancel_event,
                 prefix_cache=video_prefix_cache,
+                ceiling=ceiling,
             )
             _t_v = time.monotonic()
             a_ss = _fetch_googlevideo_window_local(
@@ -3853,6 +3930,7 @@ def _download_muxed_dash_clip(
                 a_local,
                 cancel_event,
                 prefix_cache=audio_prefix_cache,
+                ceiling=ceiling,
             )
             _t_a = time.monotonic()
             # The mux's own waterfall. `wait_mux -> mux_ready 8 242 ms` on the
@@ -4539,6 +4617,7 @@ def _download_hls_clip(
     audio_only: bool = False,
     platform: str = "",
     origin: str = "auto",
+    max_rate_bps: Optional[float] = None,
 ) -> None:
     """Download only the HLS segments covering *start_sec*ÔÇô*end_sec*.
 
@@ -4548,9 +4627,14 @@ def _download_hls_clip(
     and defaults to 'auto', the conservative default: this path serves
     both the worker and the on-demand preview, and mislabelling a user's
     request as background work is the direction that costs latency only.
+
+    *max_rate_bps* is the caller's byte-rate budget for the bytes this clip
+    pulls (see RateCeiling). The instant-preview fill names one; a user's own
+    download names nothing and keeps the whole line.
     """
     from services.youtube_innertube import extract_video_id
 
+    ceiling = _ceiling_for(max_rate_bps)
     extract_opts = dict(opts)
     if extract_video_id(url):
         if not extract_opts.get("_youtube_session"):
@@ -4595,6 +4679,7 @@ def _download_hls_clip(
                     video_encoder=video_encoder,
                     mp4_faststart=mp4_faststart,
                     audio_only=True,
+                    ceiling=ceiling,
                 )
                 return
         if https_formats:
@@ -4617,6 +4702,7 @@ def _download_hls_clip(
                     mp4_faststart=mp4_faststart,
                     audio_only=audio_only,
                     force_copy=True,
+                    ceiling=ceiling,
                 )
                 return
             audio_fmt = info.get("_preview_audio_format")
@@ -4636,6 +4722,7 @@ def _download_hls_clip(
                     video_encoder=video_encoder,
                     mp4_faststart=mp4_faststart,
                     video_fmt=video_fmt,
+                    ceiling=ceiling,
                 )
                 return
             # Fallback: try to resolve audio from formats list when _preview_audio_format not set
@@ -4656,6 +4743,7 @@ def _download_hls_clip(
                     video_encoder=video_encoder,
                     mp4_faststart=mp4_faststart,
                     video_fmt=video_fmt,
+                    ceiling=ceiling,
                 )
                 return
         if audio_only:
@@ -4694,6 +4782,7 @@ def _download_hls_clip(
             mp4_faststart=mp4_faststart,
             audio_only=audio_only,
             force_copy=True,
+            ceiling=ceiling,
         )
         return
 
@@ -4724,6 +4813,7 @@ def _download_hls_clip(
             # anything else stays in the unattributed 'hls' bucket.
             platform=platform or ("youtube" if extract_video_id(url) else "hls"),
             origin=origin,
+            max_rate_bps=max_rate_bps,
         )
         if audio_only and temp_video:
             _extract_hls_audio(temp_video, output_path, ffmpeg_exe)

@@ -34,6 +34,7 @@ from urllib.parse import urlparse
 
 from services.http_fingerprint import BROWSER_USER_AGENT
 from services.preview._state import _validate_proxy_url
+from services.preview.long_vod_window import set_window_position as _set_window_position
 from services.preview.playlist import (
     _ORIGIN_RE,
     _install_playlist_body,
@@ -609,6 +610,15 @@ def open_progressive_proxy(
         spliced = deps.prog_head_splice(session, range_header)
         if spliced is not None:
             return spliced
+    elif session.platform in ("Twitch", "Kick"):
+        # Same contract for the progressive Twitch/Kick sources (clips): the
+        # head is served from disk and the live upstream is spliced in on the
+        # first byte past it.
+        from services.preview.vod_head import try_vod_head_proxy
+
+        spliced = try_vod_head_proxy(session, range_header, deps.open_upstream)
+        if spliced is not None:
+            return spliced
     # cached full-VOD mux shortcut. The session was originally HLS
     # (window-HLS) but a full mux finished in the background; flipping kind
     # to progressive + setting cached_progressive_path is the bridge. Serve
@@ -817,6 +827,29 @@ def open_segment_proxy(
     if not session:
         raise ValueError("Preview session not found or expired")
     _seg_t0 = time.monotonic()
+
+    # Twitch/Kick VOD head: the SAME "first seconds from disk" contract as the
+    # prog_head, in HLS units. `vod_head` caches the init + leading segments of
+    # the picked variant as raw bytes and maps them back by upstream URL, so the
+    # segments this player asks for first are answered from disk. A range past
+    # the cached bytes falls through, exactly like the prefetch lane below.
+    from services.preview.vod_head import lookup_segment
+
+    head_bytes = lookup_segment(session, upstream_url)
+    if head_bytes is not None and _range_satisfiable(head_bytes, range_header):
+        _note_proxied_segment(
+            session,
+            session_id,
+            "vod_head",
+            started=_seg_t0,
+            total_bytes=len(head_bytes),
+            extra=f"fp={_segment_url_fp(upstream_url)}",
+        )
+        return _open_memory_bytes_proxy(
+            head_bytes,
+            _guess_content_type(upstream_url),
+            range_header,
+        )
 
     # Instant-preview prefetch: the first ~8s segments of the 5 newest VODs
     # per (channel, platform) are stored byte-identical to upstream in the
@@ -1322,6 +1355,23 @@ def _fetch_and_rewrite_playlist_streaming(
     return bytes(out), status
 
 
+def _split_window_position(resource_id: str) -> Tuple[str, Optional[float]]:
+    """``<rid>@<sec>`` -> (rid, sec). Any other id is returned untouched.
+
+    The suffix is how a long-VOD window slide reaches the server on the
+    playlist request itself (see ``resolve_upstream``). Resource ids are
+    8-hex digests, so ``@`` cannot occur upstream and an id that happens to
+    carry one is still resolved verbatim when the tail is not a number.
+    """
+    rid, sep, pos = resource_id.rpartition("@")
+    if not sep or not rid:
+        return resource_id, None
+    try:
+        return rid, max(0.0, float(pos))
+    except ValueError:
+        return resource_id, None
+
+
 def resolve_upstream(
     session_id: str, resource_id: Optional[str], *, deps: "ProxyDeps"
 ) -> str:
@@ -1336,6 +1386,14 @@ def resolve_upstream(
         raise ValueError("Preview session not found or expired")
     if not resource_id:
         raise ValueError("Missing preview resource id")
+    # Long-VOD window slide rides the SAME request as the playlist: the client
+    # suffixes the media-playlist id (`<rid>@<sec>`) so one GET both asks for
+    # the new window and fetches it - no extra round trip, no new route, and
+    # no re-created session. Segment ids never carry a suffix, so they resolve
+    # exactly as before.
+    resource_id, window_pos = _split_window_position(resource_id)
+    if window_pos is not None:
+        _set_window_position(session, window_pos)
     if getattr(session, "dash_window_hls", False) and (
         resource_id == WINDOW_HLS_PLAYLIST_RESOURCE
         or resource_id == "init.mp4"

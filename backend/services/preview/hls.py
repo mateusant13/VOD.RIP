@@ -62,10 +62,12 @@ from services.preview.proxy import (
     _bytes_response_for_range,
     _guess_content_type,
     _is_playlist_url,
+    _range_satisfiable,
     _request_headers,
     _segment_url_fp,
 )
 from services.preview._state import _validate_proxy_url
+from services.preview import long_vod_window
 # Twitch CloudFront URLs handed out at preview-start can turn 403 mid-stream
 # (token TTL elapsed, manifest URL expired, new edges promoted). Single-flight
 # re-fetch from PlaybackAccessToken + remap to the nearest-height variant
@@ -1702,13 +1704,92 @@ def _audit_playlist_body_sids(served_for: str, body: bytes, upstream_url: str) -
         logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
 
-def proxy_playlist(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict, int]:
+def proxy_playlist(
+    session_id: str,
+    upstream_url: str,
+    position_sec: Optional[float] = None,
+) -> Tuple[bytes, str, dict, int]:
+    """Serve one playlist. ``position_sec`` moves a long-VOD window (a seek).
+
+    The window is applied HERE, around `_proxy_playlist_inner`, so every arm that
+    can produce a body (cache hit, stale rung, prefetch, fresh fetch) is windowed
+    by one rule and `_proxy_playlist_inner` keeps the signature its callers and
+    their tests already use.
+    """
+    session = get_session(session_id)
+    if session is not None and position_sec is not None:
+        long_vod_window.set_window_position(session, position_sec)
     out = _proxy_playlist_inner(session_id, upstream_url)
+    if session is not None:
+        body = _long_vod_window_body(session, upstream_url, out[0])
+        if body is not out[0]:
+            out = (body, out[1], out[2], out[3])
     try:
         _audit_playlist_body_sids(session_id, out[0], upstream_url)
     except Exception:  # noqa: BLE001
         logger.debug("hls: swallowed in a best-effort path", exc_info=True)
     return out
+
+
+def long_vod_window_seek(session_id: str, position_sec: float) -> bool:
+    """Move the long-VOD window to *position_sec*; False when not applicable.
+
+    Call site: ``POST /api/preview/session/{id}/seek``. Sliding the window needs
+    no new session — the client's next playlist GET (same resource id) comes back
+    as the window containing this position, the shape `window_hls` already uses
+    for YouTube (session state + playlist reload).
+    """
+    session = get_session(session_id)
+    if not session:
+        return False
+    # Stored unconditionally: a seek can arrive before the player's playlist GET
+    # (the client POSTs /seek then reloads), and the next GET must already land
+    # on the new window. Sessions whose playlist is not windowed simply never
+    # read it.
+    long_vod_window.set_window_position(session, position_sec)
+    # True once this session has actually been served a window, so the caller
+    # knows a slide happened rather than a no-op on a whole-playlist session.
+    return long_vod_window.was_served(session)
+
+
+def _long_vod_window_body(session, upstream_url: str, body: bytes) -> bytes:
+    """Window a served long-VOD media playlist; the body unchanged otherwise.
+
+    Applied at THIS chokepoint — after the rewrite, whatever path produced it —
+    so the cache-hit, stale-rung, prefetch and fresh-fetch arms are all covered
+    by one rule, and playlists at or below the threshold keep their bytes.
+    """
+    if not long_vod_window.windowable(session, upstream_url):
+        return body
+    text = body.decode("utf-8", "replace")
+    window = long_vod_window.window_playlist(
+        text, long_vod_window.window_position(session)
+    )
+    if window is None:
+        return body
+    windowed, windowed_start = window
+    long_vod_window.mark_served(session)
+    windowed_bytes = windowed.encode("utf-8")
+    try:
+        from services.preview_timing import log_preview_timing
+
+        log_preview_timing(
+            platform=getattr(session, "platform", "") or "",
+            surface="server",
+            event="long_vod_window",
+            server_ms=0.0,
+            session_id=getattr(session, "session_id", "") or "",
+            detail=(
+                f"pos={long_vod_window.window_position(session):.1f} "
+                f"window_start={windowed_start:.1f} "
+                f"upstream_entries={long_vod_window.entry_count(text)} "
+                f"served_entries={long_vod_window.entry_count(windowed)} "
+                f"upstream_bytes={len(body)} served_bytes={len(windowed_bytes)}"
+            ),
+        )
+    except Exception:  # noqa: BLE001 - timing must never fail a serve
+        logger.debug("hls: swallowed in a best-effort path", exc_info=True)
+    return windowed_bytes
 
 
 def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, str, dict, int]:
@@ -1818,6 +1899,22 @@ def _proxy_playlist_fetch(session, upstream_url: str) -> Tuple[bytes, str, dict,
     now = time.time()
     cache = _playlist_cache(session)
 
+    # Twitch/Kick VOD head: the warm already paid for the master and the open
+    # rung's media playlist (measured 250-437 ms upstream on this box). Serve
+    # the per-session rewrite from disk; VOD-only (a growing/live body never
+    # stores), and anything unknown still goes upstream below.
+    from services.preview.vod_head import lookup_playlist
+
+    head_pl = lookup_playlist(session, upstream_url)
+    if head_pl is not None:
+        _cache_playlist(session, upstream_url, head_pl, now)
+        return (
+            head_pl,
+            "application/vnd.apple.mpegurl",
+            {"Cache-Control": "no-cache"},
+            200,
+        )
+
     # Instant-preview prefetch: media playlists of COMPLETED VODs are stored
     # verbatim (a multi-hour VOD playlist is 0.5-2MB — the dominant first-play
     # cost once the segments are cached); serve the per-session rewrite, no
@@ -1915,6 +2012,26 @@ def proxy_segment(
         except Exception:
             # Timing must never fail a request that already succeeded.
             logger.debug("hls: swallowed in a best-effort path", exc_info=True)
+    # Twitch/Kick VOD head: the warm stored the init + leading segments of the
+    # open rung on disk, mapped by exact upstream URL. Those URLs are the HEAD of
+    # the playlist this player was served, so they are the first bytes the click
+    # asks for — measured 2026-11-08: 50 requests whose URL was byte-identical to
+    # a warmed segment still read `path=upstream` here, because this function
+    # (the route the browser actually uses, `/api/preview/hls/<sid>/resource`)
+    # had no head lookup while `proxy.open_segment_proxy` did.
+    # A head is a PREFIX of the stream: a range past the cached block is not
+    # servable from it, so it falls through instead of truncating.
+    from services.preview.vod_head import lookup_segment
+
+    head_bytes = lookup_segment(session, upstream_url)
+    if head_bytes is not None and _range_satisfiable(head_bytes, range_header):
+        body, hdrs, status = _bytes_response_for_range(head_bytes, range_header)
+        _note_seg(
+            "vod_head",
+            f"bytes={len(body)} fp={_segment_url_fp(upstream_url)}",
+        )
+        return body, _guess_content_type(upstream_url), hdrs, status
+
     # Instant-preview prefetch: the first ~8s segments of the 5 newest VODs
     # per (channel, platform) are served from the cross-session prefix cache
     # (raw bytes, byte-identical to upstream — see services/prefetch_cache.py).

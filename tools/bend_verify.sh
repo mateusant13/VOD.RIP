@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Bend laws gate -- the "one proof, not a green test" check for codeintel.
+# Bend laws gate -- the "one proof, not a green test" check for VOD.RIP's
+# preview decision core (bend_core/).
 #
 # Usage:
 #   tools/bend_verify.sh            # verify PROOF.bend (must pass)
@@ -237,7 +238,7 @@ if [ "${1:-}" = "--selftest" ]; then
 Error:
 BendTT: out of scope: - use: an application with no known head type"              out-of-scope
   selftest_case "proof-fail"   "SOME PROOFS FAIL
-Location: Laws.Row.span_end_within_file"                                          proof-fail
+Location: Laws.judge_deadline_never_fires_both"                                   proof-fail
   selftest_case "garbage"      "bend: parse error at line 3"                        no-verdict
   if [ "$selftest_fail" -ne 0 ]; then
     exit 3
@@ -320,9 +321,18 @@ if [ "$LAWS_STATUS" -ne 0 ]; then
 fi
 echo "PASS: every law in LAWS.bend checks (proofs in PROOF.bend)."
 
-# One negative control per law family, in its own file. The kernel stops at the
-# FIRST failing law, so two false claims in one file would only ever exercise the
-# first: splitting them is what makes each control a real control.
+# One negative control per MODEL DEF that a real defect can get wrong, each in
+# its own file: `choose` (source selection, family 1), `judge_deadline` (the
+# two-ceiling judgement, families 2 and 3) and `retry_decides` (the escalation
+# rule, family 4). The kernel stops at the FIRST failing law, so two false
+# claims in one file would only ever exercise the first: splitting them is what
+# makes each control a real control.
+#
+# `next_attempts` (family 5) has no control on purpose: its three laws are
+# single computed rows (`next_attempts(False{}, was_retry, prev) == 0n`, ...),
+# so a "mutant" there is not a plausible production defect with a different
+# shape -- it is the same arithmetic with a different constant, and the kernel
+# refutes it by reduction on the row itself.
 #
 # A control must fail for the RIGHT reason, not merely fail. Measured on bend
 # 2.0.37:
@@ -341,6 +351,7 @@ echo "PASS: every law in LAWS.bend checks (proofs in PROOF.bend)."
 EXPECTED_CONTROLS="$(cat <<'EOF'
 NEGATIVE.bend=retry_decides_is_the_session_silence
 NEGATIVE_SELECT.bend=choose_the_candidate_that_exists
+NEGATIVE_DEADLINE.bend=judge_deadline_never_fires_both
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -468,12 +479,16 @@ echo "PASS: LAWS.bend alone reports its laws as open claims: $(echo "$CLAIMS_OUT
 # to read proof state must refuse both. They are built from PROOF.bend, because
 # that is where the proofs live since the P0.42 split. Measured on 2.0.39:
 #
-#   copy A: whole `def Laws.Nat.min_le_r` block deleted
-#           -> SOME PROOFS FAIL, Location: Laws.Row.span_end_within_file (the
-#              use site), "- expected : a filled definition (an unfilled law is a
-#              dead claim: live code cannot use it)"
-#   copy B: `def Laws.Row.span_end_within_file` kept, body replaced by `{==}`
-#           -> SOME PROOFS FAIL, Location: Laws.Row.span_end_within_file
+#   copy A: the body of `def Laws.choose_the_candidate_that_exists` replaced by
+#           one that PROVES THE OPPOSITE (the `True{}` arm answers `False{}`)
+#           -> SOME PROOFS FAIL, Location: Laws.choose_the_candidate_that_exists,
+#              "- expected : {True{} == True{} : Bool} / observed : Bool"
+#   copy B: `def Laws.judge_deadline_never_fires_both` kept, body replaced by the
+#           bare `{==}`
+#           -> SOME PROOFS FAIL, Location: Laws.judge_deadline_never_fires_both,
+#              "- expected : Bool.and(...) / observed : False{}"
+#
+# (both outputs re-measured on 2.0.39 in this repository, 2026-11-08)
 #
 # The Location form changed with the split: bend names the DEF, alias included,
 # not the bare law name. That is why the expected names below carry `Laws.`.

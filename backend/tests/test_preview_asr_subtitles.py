@@ -2,9 +2,9 @@
 
 Neither platform publishes caption tracks, so a preview can only show words by
 transcribing locally. The design is bounded at every layer because the
-alternative is useless: the archive path pulls the WHOLE VOD (a 6h Twitch VOD
-is ~350 MB) because transcription genuinely needs all of it, while a preview
-only needs its head.
+alternative is useless: the archive path pulls the WHOLE VOD (a 39.3 h Twitch
+VOD measured 2.31 GB as FLAC s16) because transcription genuinely needs all of
+it, while a preview only needs its head.
 
 What these pin:
   - ffmpeg's -t goes BEFORE -i, which is what bounds the HLS read. After -i it
@@ -141,9 +141,17 @@ def test_whole_vod_fetch_still_works_through_the_shared_resolver(monkeypatch, tm
         archive_transcribe, "_resolve_remote_playback",
         lambda p, v, c: ("https://cdn.example/master.m3u8", {"referer": "x"}),
     )
-    archive_transcribe._fetch_remote_audio_wav(
-        "twitch", "v", "c", tmp_path / "audio.wav")
-    assert "-t" not in seen["cmd"], "the archive path must stay unbounded"
+    archive_transcribe._fetch_remote_audio(
+        "twitch", "v", "c", tmp_path / "audio.flac")
+    cmd = seen["cmd"]
+    assert "-t" not in cmd, "the archive path must stay unbounded"
+    # The container is a declared cost ceiling, not a preference: PCM wav
+    # wrote 32,000 B per media-second and a 39.3 h VOD blew the 30 min fetch
+    # bound (_FETCH_BYTES_PER_MEDIA_SEC). Dropping -sample_fmt makes ffmpeg
+    # pick 24-bit FLAC (32,335 B/s, zero saving); dropping -c:a flac restores
+    # wav. Both must go RED here, not on the machine.
+    assert cmd[cmd.index("-c:a") + 1] == "flac", cmd
+    assert cmd[cmd.index("-sample_fmt") + 1] == "s16", cmd
 
 
 # --------------------------------------------------------------------------
