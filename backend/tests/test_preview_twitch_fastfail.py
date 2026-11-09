@@ -134,25 +134,3 @@ def test_playback_sync_passes_the_measured_token_state(monkeypatch):
     with pytest.raises(RuntimeError, match="stop here"):
         tgs.get_vod_playback_sync("https://www.twitch.tv/videos/999")
     assert seen.get("token_refused") is False, seen
-
-
-
-
-def test_router_rejects_a_twitch_clip_fast_and_explicitly():
-    """A clip is a different Twitch resource, not a VOD id.
-
-    Measured 2026-10-11 against the live API: a clips.twitch.tv URL drained
-    into the Twitch VOD chain and answered 500 "Preview failed - try again."
-    after 8,034 ms. The contract is a fast explicit 400 naming the supported
-    alternative - never a retryable 500, never a hang. Kick clips are
-    canonicalized earlier and must keep working.
-    """
-    with TestClient(app) as c:
-        resp = c.post(
-            "/api/preview/session",
-            json={"url": "https://clips.twitch.tv/AwkwardHelplessSalamanderSwiftRage"},
-        )
-    assert resp.status_code == 400, resp.text[:300]
-    detail = str(resp.json()["detail"]).lower()
-    assert "clip" in detail and "not supported" in detail, resp.text[:300]
-    assert "videos/" in detail, "the message must name the working alternative"

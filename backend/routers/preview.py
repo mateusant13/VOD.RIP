@@ -1330,26 +1330,13 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             preview_url = canonical_kick_clip_url(preview_url)
     except ValueError:
         logger.debug("preview: swallowed in a best-effort path", exc_info=True)
-    # Twitch clips are a DIFFERENT resource (clips.twitch.tv/<slug>), not a VOD
-    # id: before this guard the URL drained into the Twitch VOD chain and
-    # answered 500 "Preview failed - try again." after 8,034 ms (measured
-    # 2026-10-11 against the live API with a real clip URL shape). Kick clips
-    # keep their own canonicalization above. Fast 400 with the alternative.
-    try:
-        from services.ytdlp_download import is_clip_url
-        from services.ytdlp_service import detect_platform as _detect_platform
-        if is_clip_url(preview_url) and _detect_platform(preview_url) == "Twitch":
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "Twitch clips are not supported for preview - open the VOD "
-                    "(twitch.tv/videos/<id>) or the channel page instead."
-                ),
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.debug("preview: swallowed in a best-effort path", exc_info=True)
+    # Twitch clips used to be REFUSED here (a 400 added 2026-10-11, when the
+    # clip URL drained into the Twitch VOD chain and answered 500 after 8,034
+    # ms). That refusal outlived its reason: resolve_stream_info has resolved
+    # clips on the signed GQL path ever since, returning a single progressive
+    # MP4 that the proxy serves at `stream.mp4` (the "progressive sources
+    # (Twitch clips)" contract). Measured 2026-11-09: the 400 was the ONLY
+    # thing standing between a clip click and a working preview.
     # mark the URL the user is actively previewing in a context var so
     # stale warm jobs (channel-list scroll-over, hover) yield INFO_EXECUTOR
     # workers instead of stampeding the backend.
