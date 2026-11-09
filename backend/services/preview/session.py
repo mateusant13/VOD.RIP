@@ -3892,6 +3892,21 @@ def _extract_youtube_preview_info(
     from services.yt_gate import youtube_gate_active
 
     if _gate_armed:
+        # A RUNG THAT PLAYS BEATS A HALF HOUR OF NOTHING. The gate is an
+        # IP-level bot wall; the anonymous ladder is documented (above) to
+        # survive it, and the only reason its answer was set aside is that a
+        # cookie-holder deserves a full ladder. During an armed gate there is no
+        # ladder to lose, so the declined 360p rung is the preview. Without
+        # this, every YouTube click for the whole freeze window answered
+        # "YouTube preview unavailable", the client retried the master 39 times
+        # and painted no frame - measured 2026-11-09 on the warm gate, row 3:
+        # 39 x master.m3u8 = 404 over 19 069 ms.
+        if anon_declined is not None and _anon_answer_is_playable(anon_declined):
+            logger.info(
+                "preview resolve: gate armed, serving the anonymous rung vid=%s",
+                (vid or full_url)[:40],
+            )
+            return anon_declined
         logger.info(
             "preview resolve skipped: YouTube gate armed (LOGIN_REQUIRED) vid=%s",
             (vid or full_url)[:40],
