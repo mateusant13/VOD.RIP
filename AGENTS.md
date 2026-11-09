@@ -58,6 +58,32 @@ already held, which the tests could not see because they called the helper WITHO
 found by one review pass, not by the tests. So: point the test at the ROUTE (or the exact caller), and prove
 RED by re-injecting the defect for one run before claiming green.
 
+## Owner rules from retro 2026-11-09 — the ceiling covers LIGHT spawns too, and a ladder never fronts a click
+
+**6. Many light children ARE a heavy job — the cage is not optional because one command "is small".** The
+ceiling paragraph above says a *heavy* hand-launched command goes through `watcher run --cpu 40`; today's
+stutter DM (`I:/!watcher/state/herdr-inbox/dm-87e79129b909a25d26ed.md`, 2026-11-09) was produced by the
+opposite shape: a series of `py -3 -c` one-shots. Each one re-imports `backend/app.py`, `yt_dlp`,
+`curl_cffi` and opens `archive.db` (the `yt-dlp remote challenge solver ENABLED …` banner on every run IS
+the proof of the re-import), so ten "trivial" probes cost hundreds of MB of module reads and a WAL open
+each — measured shape of the DM: `disk=26.68 ms per op≥25`, `creation=34.53/s≥5`, ranked against a watcher
+tree whose only children were idle panes. So: **one caged interpreter per QUESTION, not per answer.** All
+of a measurement's sub-questions go into one script under `watcher run --cpu 40`, and a question the
+running app can already answer is asked over HTTP at `127.0.0.1:7897` — never by booting a second copy of
+the app to ask it. Residual, named rather than hidden: `ffmpeg.exe` at ~1.3 MB write / 20 s is product work
+(clip generation), not measurement churn — receipt `runs/TC-20261109-kick-live-and-stutter.md`.
+
+**7. A retry ladder that belongs to the background must never run in front of a click.** Measured
+2026-11-09: `GET /api/live/kick?slug=totallynotmu1` answered in **21 855 ms** while two other live channels
+answered in 452-517 ms, because `services/kick_api_service._get_json` runs `_BACKOFF_MAX_ATTEMPTS = 8` with
+a doubling 1→30 s backoff and its `>= 500` branch retries the whole ladder, so one momentary upstream 5xx
+costs ~16 s of sleeps before the click is even answered. `origin` was already threaded through the call
+chain — the click path just never set it. Now `_USER_MAX_ATTEMPTS = 2` for `origin="user"`,
+`kick_live_info(slug, origin=…)` passes it, and `/api/live/{platform}` marks the call `user`. This does not
+contradict owner rule 2: no work is abandoned — the fast answer is "not live yet / cached", and the badge
+re-polls while the background ladder keeps its 8 attempts. The pattern generalises to every `_get_json`-style
+chokepoint in this repo: **a ladder is a background policy; a user-origin call gets at most 2 attempts.**
+
 ## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
 `docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,
 sha256 in that file). Read it, then `docs/bend/BEND_PROOFS_REFERENCE.md`, then
