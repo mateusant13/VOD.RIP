@@ -5847,13 +5847,39 @@ def _apply_growing_vod_duration(session: PreviewSession) -> None:
         return
     if getattr(session, "dash_window_hls", False) or not session.entry_url:
         return
-    try:
-        from services.preview.hls import _playlist_raw_bytes
+    entry_is_playlist = ".m3u8" in session.entry_url
+    text = ""
+    if not entry_is_playlist:
+        # A WARM session's entry is the VOD PAGE (session.entry_url = url, kept
+        # for provenance), so the probe below was an HTTP GET of an HTML page on
+        # every warm click — measured 2026-11-09 (gate --phase, 8 rows/platform):
+        # session-create 181-236 ms on Twitch and 115-128 ms on Kick, against
+        # 35-50 ms on YouTube, which never takes this branch. The page can never
+        # sum to a duration, so the fetch bought nothing. What the probe wants is
+        # the MEDIA PLAYLIST the warm pass already stored on disk, and the head
+        # answers that with a read.
+        try:
+            from services.preview.vod_head import lookup_playlist, warmed_media_playlist
 
-        data = _playlist_raw_bytes(session, session.entry_url)
-    except Exception:
-        return
-    text = data.decode("utf-8", errors="replace")
+            warmed = warmed_media_playlist(
+                getattr(session, "vod_url", "") or "", session.platform or ""
+            )
+            if warmed:
+                body = lookup_playlist(session, warmed[0])
+                if body:
+                    text = body.decode("utf-8", errors="replace")
+        except Exception:
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
+        if not text:
+            return
+    else:
+        try:
+            from services.preview.hls import _playlist_raw_bytes
+
+            data = _playlist_raw_bytes(session, session.entry_url)
+        except Exception:
+            return
+        text = data.decode("utf-8", errors="replace")
     total = _playlist_total_duration(text)
     session.growing_vod = "#EXT-X-ENDLIST" not in text
     # Seed the proxy's rewritten-playlist cache from this probe — the browser's
@@ -5863,7 +5889,7 @@ def _apply_growing_vod_duration(session: PreviewSession) -> None:
     # until hls.js asks; growing VODs keep the short TTL so live knobs pick up
     # newly published segments.
     session.playlist_ttl_sec = 2.0 if session.growing_vod else 30.0
-    if text.lstrip().startswith("#EXTM3U"):
+    if entry_is_playlist and text.lstrip().startswith("#EXTM3U"):
         try:
             rewritten = _rewrite_playlist(text, session, session.entry_url)
             _playlist_cache(session)[session.entry_url] = (
