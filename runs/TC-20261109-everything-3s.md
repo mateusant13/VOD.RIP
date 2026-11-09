@@ -1128,3 +1128,21 @@ Two separate facts, neither of them a Kick-live regression:
    2 548 ms twenty minutes earlier — this run overlapped a warm gate and two lanes at cpu 40 % ceiling. That is
    the box reading the receipt already records (§ open claims), not a new regression: the arm is re-measured
    on a quiet window before any verdict.
+
+## §43 Retro (owner order via the stutter DMs) — what the sessions say about this project
+
+Instrument: `py -3 scripts/retro-scan.py --home H:/pi-agent --project "<this repo>" --days 14 --limit 0
+--format json` -> `sessions_scanned 3`, `owner_turns 313`, `candidates 262 of 262 files in window`,
+`after_success_claim 6`, `frustration 18`, `corrections 51`. Three sessions is a thin window: these are
+the surviving patterns, not a census.
+
+| pattern | verbatim evidence | root cause | fix landed |
+|---|---|---|---|
+| a claim of "works" measured on the API instead of the surface | "tu e incapaz de testar e fazer essa porra funcionar? EU ACABEI DE ATUALIZAR O LOCALHOST (F5), FUI NUM CANAL, CLIQUEI NO PREVIEW, E ESSA PORRA TA CARREGANDO POR MUITOS SEGUNDOS." (2026-11-08T05:59Z) · "ME FALA COMO QUE ESSE BUG SO ACONTECE **QUANDO EU USO E QUANDO TU TESTA ESSA PORRA FUNCIONA**?" (06:03Z) | an API body (`playlist_ready=true`) is treated as a frame | `.github/copilot-instructions.md`: "a preview claim is measured on the surface the owner uses", with today's clip measurement (session ready, card paints nothing) as the worked example |
+| opening windows/browsers on the owner's screen | "e para de abrir a porra do novo chrome JA QUE TU TA USANDO O MEU" (06:23Z) · "É TU QUE TA ABRINDO UM MONTE DE TERMINAL NA PORRA DA MINHA TELA?" (2026-10-28T00:59Z) | the instrument had no attach mode | already enforced (attach mode, `--headless=new`, hidden spawn); this section's runs all used a hidden Chromium |
+| the agent's own work is the stutter | "por que meu pc ta travando ainda, colega? dando stutter?" (2026-10-30T12:49Z) + the two stutter DMs of today | the dev stack's reload churn (1.65 GB per reload) and the transcribe child dying with it | `scripts/dev-all.mjs` quiet window 4 s + 8 s floor + re-arm; the lane's `Popen(detach=)` for the two supervisors |
+
+Not applied, deliberately: "cap? tira todos os caps. pare de ser imbecil. nao e assim que se faz engenharia de
+software" (2026-11-08T05:03Z) is a standing REFUSAL of caps as an engineering answer for the PRODUCT path — it is
+why the fixes above cut cost at the source (a reload that does not re-pay a model load; a fetch whose budget equals
+its delivery) instead of throttling a preview.
