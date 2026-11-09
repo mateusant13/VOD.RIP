@@ -13,6 +13,7 @@ from services import ytdlp_env  # noqa: F401 - import order before yt-dlp
 # faulthandler output). Import for the side effect, before anything can fetch.
 from services import http_opener  # noqa: F401
 from services import hidden_spawn
+from services import inflight as services_inflight
 from services.ytdlp_guard import assert_ytdlp_safe
 
 import asyncio
@@ -47,6 +48,7 @@ from routers import (
     downloads,
     entities,
     info,
+    inflight,
     live,
     preview,
     previews,
@@ -1909,7 +1911,28 @@ class _ActivityRateLimitASGI:
         # Throttled activity stamp: never on the event loop, never blocking.
         if _activity_stamp_due():
             _request_activity_stamp()
-        await self.app(scope, receive, send)
+
+        # HOW MANY ARE INSIDE RIGHT NOW (2026-11-09). The warm gate's `held` cell
+        # reported 20-30 s for entries that no server thread was holding (py-spy:
+        # zero threads in archive_db/sqlite3 in 18 of 20 dumps), because a
+        # browser-queued fetch and a server-held one look identical from the page.
+        # The count is two dict operations, and the header rides on the response
+        # the request was already producing - the gate diffs it against its own
+        # pending map to name the real holder.
+        family = services_inflight.enter(path)
+        try:
+            inflight_now = services_inflight.snapshot()["total"]
+
+            async def send_with_inflight(message):
+                if message["type"] == "http.response.start":
+                    headers = list(message.get("headers") or [])
+                    headers.append((b"x-vodrip-inflight", str(inflight_now).encode("latin-1")))
+                    message = {**message, "headers": headers}
+                await send(message)
+
+            await self.app(scope, receive, send_with_inflight)
+        finally:
+            services_inflight.exit(family)
 
 
 app.add_middleware(_ActivityRateLimitASGI)
@@ -1940,6 +1963,7 @@ app.include_router(preview.router)
 app.include_router(previews.router)
 app.include_router(channels.router)
 app.include_router(info.router)
+app.include_router(inflight.router)
 app.include_router(live.router)
 app.include_router(downloads.router)
 app.include_router(system.router)
