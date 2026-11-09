@@ -39,7 +39,6 @@ went through this file, or it is visible as the rule being broken.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -99,17 +98,22 @@ def main(argv: list[str]) -> int:
         env.setdefault(key, "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
 
+    # The child must keep the CALLER's working directory (a relative
+    # `backend/tests/...` path is meaningless anywhere else), so `watcher` is
+    # reached through PYTHONPATH instead of by changing directory.
+    watcher_reachable = (WATCHER_ROOT / "watcher" / "__main__.py").is_file()
     cmd = [py, *rest]
-    if cpu > 0 and (WATCHER_ROOT / "watcher").is_dir() and shutil.which("py"):
+    if cpu > 0 and watcher_reachable:
         # `python -m watcher run --cpu N -- <cmd>` returns the child's own exit
         # code; the Job Object bounds the whole tree, grandchildren included.
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(WATCHER_ROOT), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(WATCHER_ROOT)]
+        )
         cmd = [py, "-m", "watcher", "run", "--cpu", str(int(cpu)), "--", *cmd]
-        cwd_for_watcher = str(WATCHER_ROOT)
     else:
-        cwd_for_watcher = None
         print(
-            f"hidden-py: CEILING DISABLED (cpu={cpu:g}) — the work is unbounded and "
-            "the owner's interactive session can wait behind it",
+            f"hidden-py: CEILING DISABLED (cpu={cpu:g}, watcher_reachable={watcher_reachable}) — "
+            "the work is unbounded and the owner's interactive session can wait behind it",
             file=sys.stderr,
         )
 
@@ -119,7 +123,6 @@ def main(argv: list[str]) -> int:
         text=True,
         encoding="utf-8",
         errors="replace",
-        cwd=cwd_for_watcher,
         env=env,
         **hidden_exec.hidden_kwargs({}),
     )

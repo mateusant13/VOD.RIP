@@ -2020,7 +2020,17 @@ const skipped = results.filter((r) => !r.attempted);
 const invalid = attempted.filter((r) => r.valid === false && r.unobservable !== true);
 const unknown = attempted.filter((r) => r.valid === null && r.unobservable !== true);
 
+// THE SURFACE IS PART OF THE CLAIM (owner, 2026-11-08T05:59: "EU ACABEI DE ATUALIZAR O
+// LOCALHOST (F5), FUI NUM CANAL, CLIQUEI NO PREVIEW, E ESSA PORRA TA CARREGANDO POR
+// MUITOS SEGUNDOS"). This script drives a HEADLESS guest on :5173 unless it is told to
+// attach to a browser - a green run here proves the guest path and says nothing about
+// the tab the owner clicks, and a receipt that copies "PASS" without this line loses
+// exactly that distinction. Printed above the arm table and repeated in the verdict.
+const SURFACE = ATTACH
+  ? `owner-CDP ${ATTACH} at ${BASE} (the tab he already has open)`
+  : `guest-headless chrome at ${BASE} (NOT the owner's tab: he must open this URL himself and the arm must then be re-run with VODRIP_ATTACH)`;
 console.log('');
+console.log(`SURFACE: ${SURFACE}`);
 console.log(
   `limit ${LIMIT_MS} ms | attempted ${attempted.length} | failed ${failed.length} | skipped ${skipped.length}` +
     ` | invalid ${invalid.length} | restarts-unknown ${unknown.length} | no-verdict ${unobservable.length}`,
@@ -2152,6 +2162,7 @@ if (instrumentFaults.length > 0) {
   process.exit(3);
 }
 
+console.log(`SURFACE (this verdict belongs to this surface alone): ${SURFACE}`);
 process.exit(
   failed.length === 0 && skipped.length === 0 && invalid.length === 0 &&
     unknown.length === 0 && attempted.length >= 1
