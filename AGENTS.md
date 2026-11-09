@@ -114,12 +114,20 @@ directory never sees it. One command answers it, by evidence (`git worktree list
 every `.git` FILE on any mounted volume whose `gitdir:` points into the project):
 
 ```
-python I:/!watcher/tools/artifact-census.py --project "C:/Users/Administrador/Desktop/Nova pasta (3)/TESTE/VOD.RIP"
-python I:/!watcher/tools/artifact-census.py --project <root> --budget-gib 40 --gate
+python I:/!watcher/tools/artifact-census.py --project "C:/Users/Administrador/Desktop/Nova pasta (3)/TESTE/VOD.RIP" --max-seconds 120
+python I:/!watcher/tools/artifact-census.py --project <root> --budget-gib 40 --max-seconds 300 --gate
 ```
+
+`--max-seconds` is NOT optional in practice: without it the walk of every mounted volume ran past **30 minutes**
+on this box (measured 2026-11-09, killed at the 1 800 s ceiling) and printed nothing. A cut walk reports
+`truncated:true` and `--gate` then refuses a budget verdict (exit 3) — that refusal is the correct answer, never
+a pass.
 
 Name-only matches print as UNPROVEN and are never summed, and a cut walk refuses a budget verdict.
 Measured context for this repo: 60 registered worktrees (AGENTS.md §storage above), all on `I:`.
+First run of the documented command, 2026-11-09 (`--max-seconds 90`, exit 0, 95.7 s): name-only matches
+**15.06 GiB, NOT summed** — `H:\VOD.RIP-data` 14.20 GiB, `I:\VOD.RIP-data` 485 MiB, `H:\jcode-target-gnu` 397 MiB,
+the rest under 2 MiB each.
 
 ## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
 `docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,
