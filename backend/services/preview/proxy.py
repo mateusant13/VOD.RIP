@@ -640,7 +640,15 @@ def open_progressive_proxy(
         # Serve it when it is the only thing that exists: the player decodes at
         # once, and as soon as the resolve lands the normal progressive path
         # (with the live upstream spliced past the head) takes the next request.
-        if session.platform == "YouTube" and not (getattr(session, "entry_url", "") or ""):
+        #
+        # A PLAYLIST ENTRY IS THE SAME CASE (measured 2026-11-09, youtube row1
+        # wqjecNJPAnU): the warm snapshot's `entry_url` is a media playlist, so
+        # `master.m3u8` cannot serve it and this route is the fallback — it used
+        # to refuse because `entry_url` was merely non-empty. The cached head is
+        # the local MP4 prefix either way; `prog_head` now stops the response at
+        # the head instead of appending playlist text.
+        entry = (getattr(session, "entry_url", "") or "").lower()
+        if session.platform == "YouTube" and (not entry or ".m3u8" in entry):
             spliced = deps.prog_head_splice(session, range_header)
             if spliced is not None:
                 return spliced

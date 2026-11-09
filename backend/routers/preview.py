@@ -558,10 +558,24 @@ async def preview_warm(req: PreviewWarmRequest):
     """
     url = (req.url or "").strip()
     if not url:
-        return {"warmed": False, "reason": "empty"}
+        return {"warmed": False, "reason": "empty", "session_available": False}
     from services.ytdlp_service import detect_platform
+    # THE FLAG DESCRIBES THE DISK, NOT THE PLATFORM. It used to be hardcoded
+    # False for every non-YouTube row, which is what kept a warm Kick/Twitch
+    # click on the POST lane: the client caches this answer from the hover warm
+    # and uses it to choose the one request the click pays. A head on disk now
+    # answers True there too (the GET builds the same session from it).
+    from services.preview.session import warm_session_available
+
+    _avail = warm_session_available(url, 360)
     if detect_platform(url) != "YouTube":
-        return {"warmed": False, "reason": "not_youtube"}
+        return {"warmed": False, "reason": "not_youtube", "session_available": _avail}
+    # THE ROW'S WARM SUMMARY CARRIES THE DISK-LANE FACT. The client already
+    # posts this on hover (mouseenter) and caches the answer, so its click can
+    # decide WITHOUT another round trip: false means the click takes the one
+    # unchanged POST, true means the disk lane is worth the GET. Answered on
+    # every branch - including the gate refusal below - because the flag
+    # describes the DISK, not whether this particular warm ran.
     from deps import settings_mgr
     opts = settings_mgr.get()
 
@@ -585,6 +599,7 @@ async def preview_warm(req: PreviewWarmRequest):
             "warmed": False,
             "reason": "gate",
             "retry_in": round(gate_remaining_sec(), 1),
+            "session_available": _avail,
         }
     kickoff_youtube_warm(
         url,
@@ -597,7 +612,7 @@ async def preview_warm(req: PreviewWarmRequest):
             cookies_file=opts.youtube_cookies_file or None,
             prefer_height=req.prefer_height or 720,
         )
-    return {"warmed": True}
+    return {"warmed": True, "session_available": _avail}
 
 
 # WARM-BATCH COALESCER.
@@ -1203,7 +1218,7 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
 
 
 @router.get("/api/preview/warm/status")
-async def preview_warm_status(url: str = ""):
+async def preview_warm_status(url: str = "", session: int = 0, prefer_height: int = 0):
     """Is the head (and its playlist) for *url* on disk?
     `{ready, bytes, seconds, platform, playlist_cached}`.
 
@@ -1216,6 +1231,17 @@ async def preview_warm_status(url: str = ""):
     playlist is an upstream fetch). YouTube needs none: its master is synthetic
     and its media playlist is the locally muxed window, so it reports false with
     no upstream playlist fetch on the open path at all.
+
+    `session=1` IS THE WARM CLICK'S PLAYER BODY. The client asks for it at
+    `pointerdown`, and a row whose warm shell is on disk answers `session` — the
+    SAME body `POST /api/preview/session` returns, rebuilt from that shell with
+    no resolve and no network (`session.create_warm_session`). The click then
+    attaches without the POST, which measured 48-80 ms on a warm row
+    (2026-11-09). Every other row — cold, a Twitch/Kick warm head (one
+    rendition, no ladder, no duration), a live/clip URL — answers NO `session`
+    key and the client keeps its unchanged create path. Nothing is minted unless
+    the caller asks: the plain probe stays a pure read, so the gate's
+    before/after probes cannot leak sessions.
     """
     raw = (url or "").strip()
     platform = (detect_platform(raw) or "") if raw else ""
@@ -1224,18 +1250,42 @@ async def preview_warm_status(url: str = ""):
 
         out = prog_head_status(raw)
         out.setdefault("playlist_cached", False)
-        return out
-    if platform in ("Twitch", "Kick"):
+    elif platform in ("Twitch", "Kick"):
         from services.preview.vod_head import vod_head_status
 
-        return vod_head_status(raw, platform)
-    return {
-        "ready": False,
-        "bytes": 0,
-        "seconds": 0.0,
-        "platform": platform,
-        "playlist_cached": False,
-    }
+        out = vod_head_status(raw, platform)
+    else:
+        out = {
+            "ready": False,
+            "bytes": 0,
+            "seconds": 0.0,
+            "platform": platform,
+            "playlist_cached": False,
+        }
+    # COULD THE DISK LANE SERVE THIS ROW RIGHT NOW? Disk only, no mint, no
+    # network, never throws. The client asks this BEFORE paying a round trip:
+    # measured 2026-11-09 (main seat, `warm-gate-after-clicklane.log`), asking
+    # `session=1` blindly on every click cost the status GET (50-130 ms) on top
+    # of the unchanged POST for rows that had no snapshot, and warm sessions
+    # went 48-80 ms -> 84-320 ms. With this flag a click that cannot use the
+    # disk lane makes ONE request (the POST) and only a row that can pays the
+    # GET.
+    from services.preview.session import warm_session_available
+
+    out["session_available"] = warm_session_available(raw, prefer_height)
+    if session and out.get("ready") and out["session_available"]:
+        from services.preview.session import UnservableSession, create_warm_session
+
+        loop = asyncio.get_running_loop()
+        try:
+            warm = await loop.run_in_executor(
+                PREVIEW_EXECUTOR, lambda: create_warm_session(raw, prefer_height),
+            )
+        except UnservableSession as exc:
+            out["session_error"] = str(exc)[:200]
+        else:
+            out["session"] = _preview_session_response(warm)
+    return out
 
 
 @router.get("/api/preview/warm/refresh")
@@ -1437,6 +1487,38 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
     try:
         import time as _time
         t0 = _time.monotonic()
+        # A WARM ROW'S CREATE IS A DISK READ, NOT A RESOLVE. `create_session`
+        # already short-circuits the resolve for a Twitch/Kick warm head (and
+        # reads the YouTube snapshot), but it still pays the pending shell, the
+        # PREVIEW_EXECUTOR hop, the adoption, the manager sweep and a full
+        # session-JSON rewrite — and this route's own comments record that hop
+        # answering in seconds when its pool is starved. Measured 2026-11-09
+        # (gate `--phase`, 76.6% box load): the server answered this POST in
+        # 29-159 ms while the BROWSER queued it for 240-3 996 ms, i.e. the
+        # request itself is the cost. A row whose warm is on disk answers here
+        # with the same body `GET warm/status?session=1` builds, in single-digit
+        # ms, and a cold row keeps the unchanged pending path below.
+        from services.preview.session import (
+            UnservableSession,
+            create_warm_session,
+            warm_session_available,
+        )
+
+        if warm_session_available(preview_url, req.prefer_height):
+            try:
+                warm = create_warm_session(preview_url, req.prefer_height)
+            except UnservableSession as exc:
+                logger.info(
+                    "preview warm create refused url=%s: %s — taking the pending path",
+                    preview_url[:80],
+                    exc,
+                )
+            else:
+                from services.preview_timing import log_server_session_created
+
+                warm_ms = (_time.monotonic() - t0) * 1000.0
+                log_server_session_created(warm, resolve_ms=warm_ms)
+                return _preview_session_response(warm, warm_ms)
         # INSTANT CREATE. The POST used to hold this response for the whole
         # cold YouTube resolve (10.4-13.6 s measured through the Vite proxy).
         # Every timeout tried on that wait made it worse — 4 s failed 100% of

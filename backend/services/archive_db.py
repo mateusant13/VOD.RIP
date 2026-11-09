@@ -767,6 +767,7 @@ def _init_schema() -> None:
         _ensure_jobs_retry_columns(_conn)
         _ensure_jobs_work_heartbeat_column(_conn)
         _ensure_jobs_worker_pid_column(_conn)
+        _ensure_jobs_stall_count_column(_conn)
         _ensure_jobs_status_paused(_conn)
         _ensure_rate_limit_events(_conn)
         _ensure_youtube_channel_outcomes_table(_conn)
@@ -1617,7 +1618,8 @@ def _ensure_jobs_status_paused(conn: sqlite3.Connection) -> None:
              max_attempts INTEGER NOT NULL DEFAULT 3,
              next_retry_at TEXT,
              work_heartbeat TEXT,
-             worker_pid   INTEGER
+             worker_pid   INTEGER,
+             stall_count  INTEGER
            )"""
     )
     # Copy only the columns this DB actually has; anything absent takes the
@@ -1630,7 +1632,7 @@ def _ensure_jobs_status_paused(conn: sqlite3.Connection) -> None:
         "id", "kind", "platform", "video_id", "status", "progress", "error",
         "priority", "created_at", "updated_at", "heartbeat",
         "attempts", "max_attempts", "next_retry_at", "work_heartbeat",
-        "worker_pid",
+        "worker_pid", "stall_count",
     ]
     cols = [c for c in target if c in existing]
     conn.execute(
@@ -1725,6 +1727,28 @@ def _ensure_jobs_worker_pid_column(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(archive_jobs)")}
     if "worker_pid" not in cols:
         conn.execute("ALTER TABLE archive_jobs ADD COLUMN worker_pid INTEGER")
+
+
+def _ensure_jobs_stall_count_column(conn: sqlite3.Connection) -> None:
+    """Idempotent migration: add archive_jobs.stall_count.
+
+    A STALL (the audio pull stopped arriving inside its window) charges an
+    attempt — it is a real attempt spent — but it is not a verdict about the
+    video, so `max_attempts` must not be what ends it, and the generic failure
+    backoff (60 s doubling) would put the same dead row straight back at the
+    head of a 1 285-row queue. The worker counts stalls here and parks the row
+    out of the claim order after a named threshold
+    (archive_transcribe._STALL_PARK_AFTER). `attempts` cannot answer this: it
+    counts EVERY failed attempt, and a row that failed once for a network blip
+    has no stall history.
+
+    NULL means "never stalled" (every pre-existing row and every fresh enqueue);
+    the reader COALESCEs it to 0. Additive only; the PRAGMA guard makes
+    repeated calls no-ops.
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(archive_jobs)")}
+    if "stall_count" not in cols:
+        conn.execute("ALTER TABLE archive_jobs ADD COLUMN stall_count INTEGER")
 
 
 # Columns of rate_limit_events declared in SCHEMA, in order. A later lane

@@ -1,5 +1,5 @@
 import Hls from 'hls.js';
-import { ApiError, apiPost } from './hooks/useApiClient';
+import { ApiError, apiDelete, apiPost } from './hooks/useApiClient';
 import { detectUrlPlatform, isClipUrl } from './channelUtils';
 import { isShortsVideo } from './channelContentFilter';
 import type { PreviewSessionResponse, PreviewSessionStatusResponse } from './types';
@@ -142,6 +142,198 @@ export async function createPreviewSessionWithRetry(
 
 const _sessionCreateInflight = new Map<string, Promise<PreviewSessionResponse>>();
 
+/**
+ * The create body, spelled ONCE.
+ *
+ * The early (pointerdown) request and the popup's own fallback must ask for the
+ * same thing, or the dedupe in `createPreviewSessionWithRetry` never fires and
+ * the click pays two sessions. `crop_end=0` is "no trim yet" — the backend falls
+ * back to the extract's duration.
+ */
+export function previewSessionCreateBody(
+  url: string,
+  durationSec: number,
+  preferHeight: number,
+): { url: string; crop_start: number; crop_end: number; prefer_height: number } {
+  return {
+    url,
+    crop_start: 0,
+    crop_end: durationSec > 0 ? durationSec : 0,
+    prefer_height: preferHeight,
+  };
+}
+
+/**
+ * The warm row's player body, straight from disk.
+ *
+ * `GET /api/preview/warm/status?session=1` answers the SAME shape as
+ * `POST /api/preview/session` when the row's warm shell can serve a master with
+ * no resolve (today: a YouTube row whose snapshot is on disk). Every other row —
+ * cold, a Twitch/Kick warm head, a live/clip URL, or an older backend that does
+ * not know the flag — answers without a `session` key, and the caller keeps the
+ * unchanged POST path. Never throws: a miss is a fallback, not a failure.
+ */
+async function fetchWarmPreviewSession(
+  url: string,
+  preferHeight: number,
+): Promise<PreviewSessionResponse | null> {
+  try {
+    const res = await fetch(
+      `/api/preview/warm/status?url=${encodeURIComponent(url)}&session=1`
+      + `&prefer_height=${Math.round(preferHeight) || 0}`,
+    );
+    if (!res.ok) return null;
+    const body = (await res.json()) as { session?: PreviewSessionResponse };
+    const session = body?.session;
+    return session && session.session_id && session.master_url ? session : null;
+  } catch {
+    return null;
+  }
+}
+
+/** How long a pointer that never became a click may leave its session open. */
+const EARLY_PREVIEW_SESSION_ORPHAN_MS = 20_000;
+const _earlySessions = new Map<string, Promise<PreviewSessionResponse>>();
+
+/**
+ * Start a warm row's session at the EARLIEST user intent — `pointerdown`, which
+ * Windows fires before `click`, and `focus` for the keyboard.
+ *
+ * MEASURED 2026-11-09 (`verify-warm-instant.mjs --phase`, 8 rows/platform): the
+ * first request of a warm click left the browser at **94-483 ms** after the
+ * click, because it waited for the popup to mount — React state update, render,
+ * commit, then a `useEffect`, then a layout measurement — before it could start
+ * a session the backend already had on disk. The same run's best arms were
+ * 322-330 ms total, so that wait was the largest removable chunk of the click.
+ *
+ * Starting here means the request is already answered when the popup mounts; the
+ * popup CLAIMS this promise instead of asking again (`takeEarlyPreviewSession`),
+ * so exactly one session exists per click. An unconsumed one (a pointer that
+ * lands and drags away) is deleted after 20 s rather than held for the TTL.
+ *
+ * ONE REQUEST, NOT TWO. The disk lane costs a `warm/status` GET before the POST,
+ * and that GET is pure loss on a row whose snapshot cannot serve a session.
+ * Measured 2026-11-09 (main seat, `warm-gate-after-clicklane.log`): paying it
+ * blindly moved warm sessions from 48-80 ms to 84-320 ms. `sessionAvailable`
+ * comes from the hover warm the row already paid for, so `false` (or unknown —
+ * no hover, an older server) goes STRAIGHT to the POST, and only a row the
+ * backend confirmed can serve from disk pays the probe.
+ */
+export function startEarlyPreviewSession(opts: {
+  url: string;
+  durationSec: number;
+  preferHeight: number;
+  sessionAvailable?: boolean;
+}): void {
+  const url = opts.url.trim();
+  if (!url || _earlySessions.has(url)) return;
+  const known = opts.sessionAvailable ?? _warmSessionAvailable.get(url);
+  // WHICH LANE, AND WHY `unknown` PROBES.
+  //
+  // The disk lane now serves EVERY platform (a YouTube snapshot, or a
+  // Twitch/Kick warm head — one predicate in `services.preview.session`), so
+  // the probe is the cheap request on any row: the GET answers a whole session
+  // from disk in 8-15 ms and the POST costs 48-80 ms even warm. Measured
+  // 2026-11-09 (gate `--phase`, 76.6% box load): the SERVER answered that POST
+  // in 29-159 ms while the BROWSER queued it for 240-3 996 ms behind the page's
+  // other requests — a request the click should not need, and the one it can
+  // skip when the disk can serve the row.
+  //
+  // `false` is the hover warm's own answer ("this row has no servable warm"), so
+  // it goes STRAIGHT to the POST and pays ONE request. Unknown (no hover, a row
+  // never warmed, an older server) probes: a miss costs one cheap GET before the
+  // unchanged POST, a hit removes the create from the click entirely.
+  const probe = known !== false;
+  const body = previewSessionCreateBody(url, opts.durationSec, opts.preferHeight);
+  // The gap probe: `preview-early-session` is stamped HERE (the gesture's own
+  // task) and compared with the first `/api/preview/` request's `startTime` once
+  // it lands. It answers "does the pointerdown lane actually leave the browser
+  // before the popup mounts", which no gate cell reports.
+  const lane = probe ? 'probe' : 'post';
+  try { performance.mark('preview-early-session'); } catch { /* diagnostics */ }
+  const promise = (probe
+    ? fetchWarmPreviewSession(url, opts.preferHeight)
+      .then((warm) => warm ?? createPreviewSessionWithRetry(body))
+      .catch(() => createPreviewSessionWithRetry(body))
+    : createPreviewSessionWithRetry(body));
+  _recordEarlySessionGap(url, lane);
+  _earlySessions.set(url, promise);
+  promise.then(
+    (res) => {
+      window.setTimeout(() => {
+        if (_earlySessions.get(url) !== promise) return; // the popup claimed it
+        _earlySessions.delete(url);
+        if (res?.session_id) void apiDelete(`/api/preview/session/${res.session_id}`).catch(() => {});
+      }, EARLY_PREVIEW_SESSION_ORPHAN_MS);
+    },
+    () => { if (_earlySessions.get(url) === promise) _earlySessions.delete(url); },
+  );
+}
+
+/** The pointerdown→first-request stamp a probe reads off the page. */
+export type EarlySessionTiming = {
+  url: string;
+  lane: 'probe' | 'post';
+  mark: number;
+  firstRequest: number;
+  gap: number;
+  name: string;
+};
+
+declare global {
+  interface Window {
+    __previewEarlyTiming?: EarlySessionTiming;
+  }
+}
+
+/**
+ * Stamp the pointerdown→first-request gap on the page, for a probe to read.
+ *
+ * `window.__previewEarlyTiming` = `{url, lane, mark, firstRequest, gap, name}`.
+ * `gap` is the honest number the gate cannot show: the gate stamps its clock
+ * before Playwright's own click dispatch (scroll, actionability, hit test, mouse
+ * move), so its `@Nms` is not the app's chain.
+ */
+function _recordEarlySessionGap(url: string, lane: 'probe' | 'post'): void {
+  const read = () => {
+    try {
+      const marks = performance.getEntriesByName('preview-early-session');
+      const mark = marks[marks.length - 1];
+      const first = performance.getEntriesByType('resource')
+        .find((e) => (e as PerformanceResourceTiming).name.includes('/api/preview/')
+          && e.startTime >= (mark?.startTime ?? 0));
+      if (!mark || !first) return;
+      window.__previewEarlyTiming = {
+        url,
+        lane,
+        mark: Math.round(mark.startTime),
+        firstRequest: Math.round(first.startTime),
+        gap: Math.round(first.startTime - mark.startTime),
+        name: first.name.replace(window.location.origin, ''),
+      };
+    } catch { /* diagnostics only */ }
+  };
+  // The request's timing entry appears only once the response is dispatched, so
+  // poll for up to 3 s instead of guessing two timeouts (measured 2026-11-09:
+  // the two-shot version left `__previewEarlyTiming` null on a real click).
+  let tries = 0;
+  const poll = () => {
+    read();
+    if (window.__previewEarlyTiming || ++tries >= 30) return;
+    window.setTimeout(poll, 100);
+  };
+  window.setTimeout(poll, 0);
+}
+
+/** Claim the session started by `startEarlyPreviewSession` (one owner: the popup). */
+export function takeEarlyPreviewSession(url: string): Promise<PreviewSessionResponse> | null {
+  const key = url.trim();
+  const promise = _earlySessions.get(key);
+  if (!promise) return null;
+  _earlySessions.delete(key);
+  return promise;
+}
+
 /** Run `fn` once per `key` while in flight; concurrent callers share the promise. */
 function _dedupInflight<K, T>(map: Map<K, Promise<T>>, key: K, fn: () => Promise<T>): Promise<T> {
   const inflight = map.get(key);
@@ -163,6 +355,23 @@ function _dedupInflight<K, T>(map: Map<K, Promise<T>>, key: K, fn: () => Promise
 
 const _warmInflight = new Set<string>();
 const _warmTimers = new Map<string, number>();
+/**
+ * URL → can the DISK lane serve a session right now?
+ *
+ * Filled by the hover warm's answer (`POST /api/preview/warm` carries
+ * `session_available`, computed from the snapshot store with no network). The
+ * click needs it BEFORE it pays a request: measured 2026-11-09 (main seat,
+ * `warm-gate-after-clicklane.log`), asking `warm/status?...&session=1` on every
+ * click cost the status GET (50-130 ms) on top of the unchanged POST for rows
+ * with no servable snapshot, and warm sessions went 48-80 ms → 84-320 ms.
+ * `undefined` (never warmed, or an old server) reads as "no disk lane".
+ */
+const _warmSessionAvailable = new Map<string, boolean>();
+
+/** The disk-lane fact the hover warm already paid for, or undefined. */
+export function warmSessionAvailable(url: string): boolean | undefined {
+  return _warmSessionAvailable.get(url.trim());
+}
 
 /** YouTube watch URL → 11-char video id. */
 export function youtubeVideoIdFromUrl(url: string): string | null {
@@ -183,8 +392,14 @@ export function warmYoutubePreview(url: string, delayMs = 0): void {
     _warmTimers.delete(trimmed);
     if (_warmInflight.has(trimmed)) return;
     _warmInflight.add(trimmed);
-    void apiPost<{ warmed?: boolean }>('/api/preview/warm', { url: trimmed }, { signal: backgroundSignal() })
-      .then(() => { _warmCache.set(trimmed, Date.now()); _persistWarmCache(); })
+    void apiPost<{ warmed?: boolean; session_available?: boolean }>('/api/preview/warm', { url: trimmed }, { signal: backgroundSignal() })
+      .then((res) => {
+        _warmCache.set(trimmed, Date.now());
+        _persistWarmCache();
+        if (typeof res?.session_available === 'boolean') {
+          _warmSessionAvailable.set(trimmed, res.session_available);
+        }
+      })
       .catch(() => {})
       .finally(() => { _warmInflight.delete(trimmed); });
   };

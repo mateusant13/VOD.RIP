@@ -119,6 +119,23 @@ async function measureArm(row, withPhase) {
     for (const el of document.querySelectorAll('[role="application"]')) {
       el.setAttribute('data-warm-gate-old', '1');
     }
+    // WHAT THE CLICK QUEUES BEHIND. The phase dump already shows the click's
+    // own request waiting 240-3 996 ms between `startTime` and `requestStart`
+    // (browser queue) while the server answered in 29-159 ms — but it never
+    // said WHAT held the six connection slots. Sampled here, before the click,
+    // from two sources that need no extra dependency: `document.images` with
+    // `complete === false` (the panel's lazy thumbnails) and the fetch/XHR
+    // counters patched by `installPhaseListeners`.
+    const imgs = [...document.images];
+    const pending = imgs.filter((i) => !i.complete);
+    const net = window.__warmGateNet || { fetch: 0, xhr: 0 };
+    window.__warmGateInflight = {
+      imgs: imgs.length,
+      pendingImgs: pending.length,
+      fetch: net.fetch,
+      xhr: net.xhr,
+      sample: pending.slice(0, 3).map((i) => (i.currentSrc || i.src || '').slice(-48)),
+    };
     window.__warmGateStart = performance.now();
     window.__warmGatePhase = { events: {}, rvfc: null, rvfcQueued: false, posterSeen: null, posterPainted: null };
   });
@@ -130,7 +147,18 @@ async function measureArm(row, withPhase) {
       const pops = [...document.querySelectorAll('[role="application"]')]
         .filter((p) => !p.hasAttribute('data-warm-gate-old'));
       const pop = pops[pops.length - 1];
-      const v = pop ? pop.querySelector('video') : null;
+      // The SESSION element, never the instant-preview overlay (see the
+      // `isInstantOverlay` note in installPhaseListeners): the budget is about
+      // the stream the click asked for, and the overlay is a local file whose
+      // 100-200 ms paint would make every arm look green for the wrong reason.
+      const vids = pop ? [...pop.querySelectorAll('video')] : [];
+      const isOverlay = (v) => (v.getAttribute('src') || '').includes('/api/previews/');
+      const v = vids.find((x) => !isOverlay(x)) || null;
+      const overlay = vids.find(isOverlay) || null;
+      if (overlay && window.__warmGatePhase && window.__warmGatePhase.overlayFrame == null
+        && overlay.readyState >= 2 && overlay.currentTime > 0.05) {
+        window.__warmGatePhase.overlayFrame = Math.round(performance.now() - window.__warmGateStart);
+      }
       // THE POSTER IS THE OWNER'S "INSTANT". A click that paints the row's
       // thumbnail at once and plays 300-1200 ms later feels immediate; without
       // this the number only said when media started, never when the surface
@@ -171,7 +199,8 @@ async function measureArm(row, withPhase) {
     const pops = [...document.querySelectorAll('[role="application"]')]
       .filter((p) => !p.hasAttribute('data-warm-gate-old'));
     const pop = pops[pops.length - 1];
-    const v = pop ? pop.querySelector('video') : null;
+    const vids = pop ? [...pop.querySelectorAll('video')] : [];
+    const v = vids.find((x) => !(x.getAttribute('src') || '').includes('/api/previews/')) || null;
     if (!v) return { error: 'video vanished after the first frame' };
     let waiting = 0;
     v.addEventListener('waiting', () => { waiting += 1; });
@@ -243,15 +272,32 @@ async function collectPhase() {
     const entries = source
       .filter((e) => e.startTime >= t0 - 1)
       .sort((a, b) => a.startTime - b.startTime);
+    // WHERE THE REQUEST TIME WENT. `dur` alone cannot separate "the browser
+    // queued it" from "the server took it": on 2026-11-09 one warm kick arm
+    // showed `session 10027ms@108ms` and neither the resolve (16-31 ms measured
+    // against the same server) nor a proxy hop (45 ms through Vite) can produce
+    // that. `q` is time before the request left the browser (connection slot,
+    // cache check), `ttfb` is the server's own time to first byte, `xfer` is the
+    // body. Same-origin entries expose all three.
+    const span = (from, to) => (from > 0 && to >= from ? Math.round(to - from) : null);
     const dump = (e) => ({
       start: Math.round(e.startTime - t0),
       dur: Math.round(e.duration),
+      q: span(e.startTime, e.requestStart),
+      ttfb: span(e.requestStart, e.responseStart),
+      xfer: span(e.responseStart, e.responseEnd),
       status: e.responseStatus ?? null,
       transferSize: e.transferSize ?? null,
       encodedBodySize: e.encodedBodySize ?? null,
       name: (e.name.split('/').pop() || e.name).slice(0, 46),
     });
-    const isSession = (e) => e.name.includes('/api/preview/session');
+    // THE CLICK PAYS ONE SESSION REQUEST, AND IT MAY BE EITHER LANE: the disk
+    // lane's `GET /api/preview/warm/status?...&session=1`, or the unchanged
+    // `POST /api/preview/session` when the row has no servable warm. Matching
+    // only the POST made the disk lane invisible in the row line (measured
+    // 2026-11-09: the cell read `session —` while the click had paid a GET).
+    const isSession = (e) => e.name.includes('/api/preview/session')
+      || e.name.includes('/api/preview/warm/status');
     const isProg = (e) => !isSession(e) && /\/stream\.mp4(\?|$)/.test(e.name);
     const isMaster = (e) => !isSession(e) && !isProg(e) && e.name.includes('/master.m3u8');
     const isPlaylist = (e) => !isSession(e) && !isProg(e) && !isMaster(e)
@@ -282,7 +328,9 @@ async function collectPhase() {
       segments: segments.slice(0, 3).map(dump),
       events,
       rvfc: window.__warmGatePhase.rvfc,
+      overlay: window.__warmGatePhase.overlayFrame ?? null,
       resourceCount: entries.length,
+      inflight: window.__warmGateInflight || null,
     };
   });
 }
@@ -293,10 +341,34 @@ function phaseCell(part) {
   const cache = part.transferSize === 0 && part.encodedBodySize > 0
     ? 'cache'
     : (part.transferSize === 0 && part.encodedBodySize === 0 ? 'opaque' : 'net');
-  return `${part.dur}ms@${part.start}ms[s=${part.status ?? '?'},${cache},tx=${part.transferSize ?? '?'},ebs=${part.encodedBodySize ?? '?'},${part.name ?? '?'}]`;
+  return `${part.dur}ms@${part.start}ms[q=${part.q ?? '?'},ttfb=${part.ttfb ?? '?'},s=${part.status ?? '?'},${cache},tx=${part.transferSize ?? '?'},ebs=${part.encodedBodySize ?? '?'},${part.name ?? '?'}]`;
 }
 
 const msOrDash = (v) => (v == null ? '—' : `${v}ms`);
+
+/**
+ * The one phase that cost the most, named with its number — or '' when the
+ * warm status was not `ready` before the click (then the cost is the missing
+ * warm, not a phase) or when no phase crossed the 200 ms bar.
+ *
+ * Shared by the per-arm verdict and the detailed row line so the two can never
+ * disagree about WHY an arm was slow.
+ */
+function attribFor(measured, before) {
+  const ph = measured?.phase;
+  if (!ph || before?.body?.ready !== true) return '';
+  const masterCount = ph.masterCount ?? 0;
+  const masterSpan = masterCount > 1 ? (ph.masterLast ?? 0) - (ph.master?.start ?? 0) : 0;
+  const lane = ph.session?.name?.startsWith('session') ? 'session-create' : 'session-get';
+  const phases = [
+    [lane, ph.session?.dur ?? 0],
+    ['master-retries', masterSpan],
+    ['playlist-network', Math.max(ph.master?.dur ?? 0, ph.media?.dur ?? 0)],
+  ].sort((a, b) => b[1] - a[1]);
+  if (phases[0][1] < 200) return '';
+  return ` ATTRIB: ${phases[0][0]}(${phases[0][1]}ms)-despite-ready`;
+}
+
 const statusBrief = (s) => (s == null ? '—'
   : s.missing ? 'route-missing'
     : s.error ? `error(${s.error})`
@@ -324,10 +396,58 @@ async function installPhaseListeners() {
     } catch {
       /* older engine: collectPhase falls back to getEntriesByType */
     }
+    // IN-FLIGHT COUNTERS. Resource timing only publishes an entry when the
+    // request FINISHES, so the pending ones are invisible there — and the click
+    // is queued behind exactly those. `<img>` is read straight from the DOM
+    // (`complete`), fetch/XHR from these wrappers (the app's own calls and
+    // hls.js's segment loads both go through them).
+    window.__warmGateNet = { fetch: 0, xhr: 0 };
+    const rawFetch = window.fetch;
+    window.fetch = function (...args) {
+      window.__warmGateNet.fetch += 1;
+      const done = () => { window.__warmGateNet.fetch -= 1; };
+      try {
+        return rawFetch.apply(this, args).finally(done);
+      } catch (err) {
+        done();
+        throw err;
+      }
+    };
+    const rawSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (...args) {
+      window.__warmGateNet.xhr += 1;
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.__warmGateNet.xhr -= 1;
+      };
+      this.addEventListener('loadend', done, { once: true });
+      try {
+        return rawSend.apply(this, args);
+      } catch (err) {
+        done();
+        throw err;
+      }
+    };
+    // THE POPUP HAS TWO <video> ELEMENTS. The main one plays the session; the
+    // instant-preview overlay plays a LOCAL 8 s clip while the session boots.
+    // The listener used to record the FIRST event of each name from EITHER, so
+    // `loadedmetadata`/`canplay` were the overlay's on every arm where the row
+    // has a local clip (measured 2026-11-09: Twitch row 4 reported meta=276ms
+    // while its master response only STARTED at 456ms — impossible for the
+    // session element). The overlay is the one whose `src` is an app preview
+    // path; hls.js drives the session element through MSE (blob:/empty src).
+    const isInstantOverlay = (v) => {
+      const src = v.getAttribute('src') || '';
+      return src.includes('/api/previews/');
+    };
+    window.__warmGateIsInstantOverlay = isInstantOverlay;
     for (const ev of ['loadedmetadata', 'loadeddata', 'canplay', 'playing']) {
       document.addEventListener(ev, (e) => {
         const v = e.target;
         if (!v || v.tagName !== 'VIDEO' || !window.__warmGatePhase) return;
+        if (isInstantOverlay(v)) return;
         const pop = v.closest ? v.closest('[role="application"]') : null;
         if (pop && pop.hasAttribute('data-warm-gate-old')) return;
         if (window.__warmGatePhase.events[ev] == null) {
@@ -713,6 +833,8 @@ try {
   };
 
   let red = 0;
+  /** budget name -> number of arms that missed it (an arm may miss several). */
+  const budgetFailures = new Map();
   // WALL CAP: THIS GATE IS THE BIGGEST THING THIS LANE RUNS ON THE OWNER'S BOX.
   // Measured 2026-11-09 by the box's own watcher during an owner-visible
   // stutter: the tree of the terminal host was the top pressure at 22.5% of the
@@ -760,6 +882,51 @@ try {
 
     if (!measuredArm) fault(`${arm.platform}#${arm.ordinal}: ${measured.note}`);
     else if (!statusOk || !timingOk || !stallOk) red += 1;
+
+    // WHICH BUDGET, WITH ITS OWN NUMBER. The aggregate line used to name only
+    // the count ("24/24 warm arm(s) missed a budget"), so a RED log could not
+    // say whether the warm was missing, the frame was late, or the stream
+    // stalled — three different owners. Every arm now prints a verdict that
+    // names each budget with its measured value and, when it fails, the exact
+    // miss; the run ends with a per-budget tally.
+    const armTag = `${arm.platform}#${arm.ordinal}`;
+    const statusBody = arm.status?.body;
+    const secondsVal = Number(statusBody?.seconds);
+    const armFailures = [];
+    if (!measuredArm) armFailures.push(['instrument', measured.note || 'arm not measured']);
+    if (arm.status?.skipped) armFailures.push(['status', 'skipped (--no-status)']);
+    else if (arm.status?.missing) armFailures.push(['status', 'route-missing (404)']);
+    else if (arm.status?.error) armFailures.push(['status', `error(${arm.status.error})`]);
+    else {
+      if (statusBody?.ready !== true) armFailures.push(['ready', `ready=${statusBody?.ready}`]);
+      if (!(secondsVal >= MIN_SECONDS)) armFailures.push(['seconds', `seconds=${statusBody?.seconds} < ${MIN_SECONDS}`]);
+    }
+    if (!timingOk) {
+      armFailures.push(['first_frame', first === null ? 'no frame in 20 s' : `${first}ms > ${FIRST_BUDGET}ms`]);
+    }
+    if (!stallOk) {
+      armFailures.push(['stalls', `${stalls === null ? 'not measured' : `${stalls} != 0`}`]);
+    }
+    for (const [budgetName] of armFailures) {
+      budgetFailures.set(budgetName, (budgetFailures.get(budgetName) ?? 0) + 1);
+    }
+    const diskLane = statusBody?.session_available;
+    const armAttr = attribFor(measured, before);
+    console.log(
+      `VERDICT ${armTag} | ${armFailures.length === 0 ? 'PASS' : 'FAIL'}`
+      + ` | ready ${statusBody?.ready === true ? 'T' : 'F'} (needs true)`
+      + ` | seconds ${Number.isFinite(secondsVal) ? secondsVal : '?'} (needs >=${MIN_SECONDS})`
+      + ` | first_frame ${first === null ? 'none' : `${first}ms`} (needs <=${FIRST_BUDGET}ms)`
+      + ` | stalls ${stalls === null ? 'n/a' : stalls} (needs 0)`
+      + ` | disk_lane ${diskLane === undefined ? 'unknown' : diskLane}`
+      + (armFailures.length
+        ? ` | FAILED: ${armFailures.map(([b, d]) => `${b} [${d}]`).join('; ')}`
+        : '')
+      + (armFailures.length && armAttr ? ` |${armAttr}` : '')
+    );
+    if (armFailures.length && !armAttr && diskLane === false) {
+      console.log(`VERDICT ${armTag} | NOTE: warm head on disk (ready=${statusBody?.ready}) but the disk lane refuses the row (session_available=false) — the click paid POST /api/preview/session`);
+    }
     const detail = measured.note
       ? ` ${measured.note}`
       : ` (waiting=${measured.stalls?.waiting ?? '?'} sustained=${measured.stalls?.sustained ?? '?'} worstLow=${measured.stalls?.worstLow ?? '?'}ms)`;
@@ -767,21 +934,10 @@ try {
       const ph = measured.phase;
       const ev = ph?.events ?? {};
       const segs = (ph?.segments ?? []).map((s, i) => `seg${i} ${phaseCell(s)}`);
-      const sessionDur = ph?.session?.dur ?? 0;
-      const masterDur = ph?.master?.dur ?? 0;
-      const mediaDur = ph?.media?.dur ?? 0;
       const masterCount = ph?.masterCount ?? 0;
       const masterLast = ph?.masterLast;
       const masterAnnot = masterCount > 1 ? ` x${masterCount}(last=${masterLast}ms)` : '';
-      const masterSpan = masterCount > 1 ? (masterLast ?? 0) - (ph?.master?.start ?? 0) : 0;
-      const phases = [
-        ['session-create', sessionDur],
-        ['master-retries', masterSpan],
-        ['playlist-network', Math.max(masterDur, mediaDur)],
-      ].sort((a, b) => b[1] - a[1]);
-      const attr = before?.body?.ready === true && phases[0][1] >= 200
-        ? ` ATTRIB: ${phases[0][0]}(${phases[0][1]}ms)-despite-ready`
-        : '';
+      const attr = attribFor(measured, before);
       console.log(
         `row ${arm.ordinal} | ${arm.platform} | ${String(arm.url || '?').replace(/^https?:\/\//, '')} | ready ${statusOk ? 'T' : 'F'}`
         + ` | session ${phaseCell(ph?.session)}`
@@ -791,8 +947,12 @@ try {
         + ` | ${segs.length ? segs.join(' | ') : 'seg0 —'}`
         + ` | meta ${msOrDash(ev.loadedmetadata)} | canplay ${msOrDash(ev.canplay)} | frame ${msOrDash(first)} | rvfc ${msOrDash(ph?.rvfc)}`
         + ` | poster ${ph?.poster?.painted ?? (ph?.poster?.seen === -1 ? 'none' : msOrDash(ph?.poster?.seen))}`
+        + ` | overlay ${msOrDash(ph?.overlay)}`
         + ` | before ${statusBrief(before)} after ${statusBrief(after)}`
-        + ` | stalls=${stalls === null ? 'n/a' : stalls} | res=${ph?.resourceCount ?? 0}${attr}`
+        + ` | stalls=${stalls === null ? 'n/a' : stalls} | res=${ph?.resourceCount ?? 0}`
+        + ` | inflight ${ph?.inflight
+          ? `img=${ph.inflight.pendingImgs}/${ph.inflight.imgs} fetch=${ph.inflight.fetch} xhr=${ph.inflight.xhr}${ph.inflight.sample?.length ? ` [${ph.inflight.sample.join(',')}]` : ''}`
+          : '—'}${attr}`
       );
     } else {
       console.log(
@@ -859,7 +1019,13 @@ try {
     instrumentFault = true;
   }
   let green = red === 0 && !instrumentFault && !NO_STATUS;
-  if (red > 0) log(`RED: ${red}/${arms.length} warm arm(s) missed a budget`);
+  if (red > 0) {
+    const tally = [...budgetFailures.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, n]) => `${name} ${n}/${arms.length}`)
+      .join(', ');
+    log(`RED: ${red}/${arms.length} warm arm(s) missed a budget — per budget: ${tally}`);
+  }
   if (instrumentFault) log('RED: instrument fault(s) above');
   if (NO_STATUS) log('RED: status arm skipped — the warm proof is missing');
   if (CONTROL && controls.length > 0) {

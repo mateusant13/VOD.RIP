@@ -9,7 +9,9 @@ import {
   previewSeekNeedsServerWindow,
   shouldWaitForPreviewMux,
   snapHeightToTier,
+  startEarlyPreviewSession,
   startPreviewPlayback,
+  takeEarlyPreviewSession,
   waitForPreviewMuxReady,
   waitForPreviewMuxVerdict,
   waitForPreviewSessionReady,
@@ -447,6 +449,180 @@ describe('resolvePreviewPlayback (the session body decides the kind)', () => {
     expect(resolvePreviewPlayback('https://www.twitch.tv/videos/123', {
       master_url: '/api/preview/hls/s4/master.m3u8',
     }).kind).toBe('hls');
+  });
+});
+
+/**
+ * THE CLICK'S FIRST REQUEST LEAVES AT POINTERDOWN.
+ *
+ * Measured 2026-11-09 (`verify-warm-instant.mjs --phase`): the warm click's
+ * session request started 94-483 ms AFTER the click because it waited for the
+ * popup to mount (state update → render → effect → layout measure), while the
+ * best arms finished the whole click in 322-330 ms. These pin the two halves of
+ * the fix: the early request exists before the popup, and the popup CLAIMS it
+ * (one session per click, no duplicate POST).
+ */
+describe('startEarlyPreviewSession / takeEarlyPreviewSession', () => {
+  const SESSION_BODY = {
+    session_id: 'early1',
+    master_url: '/api/preview/hls/early1/master.m3u8',
+    playback_url: '/api/preview/hls/early1/master.m3u8',
+    kind: 'progressive',
+  };
+
+  let realFetch: typeof global.fetch;
+  beforeEach(() => { realFetch = global.fetch; });
+  afterEach(() => { global.fetch = realFetch; });
+
+  it('a warm row answers from the disk route: no POST, and the popup claims that body', async () => {
+    const calls: string[] = [];
+    global.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(`${url.split('?')[0]}`);
+      if (url.includes('/api/preview/warm/status')) {
+        return new Response(JSON.stringify({ ready: true, session: SESSION_BODY }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof global.fetch;
+
+    const url = 'https://www.youtube.com/watch?v=earlywarm1';
+    startEarlyPreviewSession({ url, durationSec: 120, preferHeight: 480, sessionAvailable: true });
+    // A second gesture for the same row (pointerdown + focus) must not open a
+    // second session.
+    startEarlyPreviewSession({ url, durationSec: 120, preferHeight: 480, sessionAvailable: true });
+
+    const claimed = takeEarlyPreviewSession(url);
+    expect(claimed).not.toBeNull();
+    const body = await claimed!;
+    expect(body.session_id).toBe('early1');
+    expect(calls.filter((c) => c === '/api/preview/session')).toHaveLength(0);
+    expect(calls.filter((c) => c === '/api/preview/warm/status')).toHaveLength(1);
+    // One owner: the popup that opened took it.
+    expect(takeEarlyPreviewSession(url)).toBeNull();
+  });
+
+  it('a row the backend says cannot serve from disk pays ONE request', async () => {
+    // Measured 2026-11-09 (main seat, warm-gate-after-clicklane.log): asking the
+    // disk lane blindly put the status GET (50-130 ms) in front of the POST on
+    // every row whose snapshot cannot serve a session, and warm sessions went
+    // 48-80 ms -> 84-320 ms. `sessionAvailable: false` must skip the probe.
+    const calls: string[] = [];
+    global.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(`${url.split('?')[0]}`);
+      return new Response(JSON.stringify({ ...SESSION_BODY, session_id: 'one1' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof global.fetch;
+
+    const url = 'https://www.youtube.com/watch?v=onedisk0';
+    startEarlyPreviewSession({ url, durationSec: 30, preferHeight: 480, sessionAvailable: false });
+    const body = await takeEarlyPreviewSession(url)!;
+    expect(body.session_id).toBe('one1');
+    expect(calls).toEqual(['/api/preview/session']);
+  });
+
+  it('an unknown lane on a YouTube row still takes the disk GET (it is the cheap request)', async () => {
+    // The backend may predate `session_available` (a running server not yet
+    // restarted), so the flag is often unknown on the first click. The GET
+    // answers a whole session from disk in 8-15 ms; the POST costs 48-80 ms
+    // even warm. Unknown on YouTube must therefore probe, not POST.
+    const calls: string[] = [];
+    global.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url.split('?')[0]);
+      if (url.includes('/api/preview/warm/status')) {
+        return new Response(JSON.stringify({ ready: true, session: SESSION_BODY }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify(SESSION_BODY), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof global.fetch;
+
+    const url = 'https://www.youtube.com/watch?v=unknown0000';
+    startEarlyPreviewSession({ url, durationSec: 30, preferHeight: 480 });
+    const body = await takeEarlyPreviewSession(url)!;
+    expect(body.session_id).toBe('early1');
+    expect(calls).toEqual(['/api/preview/warm/status']);
+  });
+
+  it('an unknown lane on a Twitch/Kick row probes too — the head can serve it', async () => {
+    // The predicate is no longer platform-gated: a warm head answers the disk
+    // GET with a whole session, and the POST was measured at 240-3 996 ms of
+    // BROWSER QUEUE on a busy page for a row the disk already had.
+    const calls: string[] = [];
+    global.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url.split('?')[0]);
+      if (url.includes('/api/preview/warm/status')) {
+        return new Response(JSON.stringify({ ready: true, session: { ...SESSION_BODY, session_id: 'kickwarm' } }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify(SESSION_BODY), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof global.fetch;
+
+    const url = 'https://kick.com/somechannel?video=abc';
+    startEarlyPreviewSession({ url, durationSec: 30, preferHeight: 480 });
+    const body = await takeEarlyPreviewSession(url)!;
+    expect(body.session_id).toBe('kickwarm');
+    expect(calls).toEqual(['/api/preview/warm/status']);
+  });
+
+  it('an unknown lane whose probe misses falls back to the one POST', async () => {
+    const calls: string[] = [];
+    global.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url.split('?')[0]);
+      if (url.includes('/api/preview/warm/status')) {
+        return new Response(JSON.stringify({ ready: false, session_available: false }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ...SESSION_BODY, session_id: 'miss1' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof global.fetch;
+
+    const url = 'https://www.twitch.tv/videos/111111111';
+    startEarlyPreviewSession({ url, durationSec: 30, preferHeight: 480 });
+    const body = await takeEarlyPreviewSession(url)!;
+    expect(body.session_id).toBe('miss1');
+    expect(calls).toEqual(['/api/preview/warm/status', '/api/preview/session']);
+  });
+
+  it('a cold row (the backend says no disk lane) keeps the unchanged POST body', async () => {
+    const posts: unknown[] = [];
+    const calls: string[] = [];
+    global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url.split('?')[0]);
+      if (url === '/api/preview/session' && init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ ...SESSION_BODY, session_id: 'cold1' }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof global.fetch;
+
+    const url = 'https://www.twitch.tv/videos/987654321';
+    startEarlyPreviewSession({ url, durationSec: 60, preferHeight: 720, sessionAvailable: false });
+    const body = await takeEarlyPreviewSession(url)!;
+    expect(body.session_id).toBe('cold1');
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toEqual({
+      url, crop_start: 0, crop_end: 60, prefer_height: 720,
+    });
+    // `sessionAvailable: false` is the hover warm's answer that THIS row has no
+    // servable warm — the click must not spend a probe on it.
+    expect(calls).toEqual(['/api/preview/session']);
   });
 });
 

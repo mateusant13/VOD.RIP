@@ -976,6 +976,35 @@ def proxy_master(
         raise PreviewProgressiveReady(
             "Preview session is progressive - use stream.mp4"
         )
+    # A WARM YOUTUBE HEAD IS THE ONLY THING GUARANTEED TO DECODE NOW.
+    #
+    # MEASURED 2026-11-09 (`verify-warm-instant.mjs --phase`, youtube row1
+    # wqjecNJPAnU): this route answered 503 four times over 12.4 s (the first
+    # attempt alone took 6.1 s) while the row's warm head had been on disk the
+    # whole time — the gate's own status probe read `ready=true seconds=6`
+    # immediately before and after the click, and the frame landed at 13 385 ms
+    # against a 400 ms budget. The session carried an upstream master from the
+    # warm snapshot, so this route proxied a signed googlevideo playlist whose
+    # signature no longer served and hls.js retried it. The head is not signed
+    # and `stream.mp4` already knows how to serve it (`prog_head` splices past it
+    # when there is an upstream to continue with). Answering 409 moves the player
+    # to the local bytes in ONE step, which is the whole contract of a warm row.
+    #
+    # Only the shape with NO synthetic master can reach here: every resolved
+    # YouTube HLS session carries `custom_master` and returned above, so a
+    # healthy window-HLS preview never takes this branch.
+    if (
+        getattr(session, "platform", "") == "YouTube"
+        and not getattr(session, "is_live", False)
+        and not session.custom_master
+    ):
+        from services.preview.prog_head import prog_head_status
+        from services.preview.proxy import PreviewProgressiveReady
+
+        if prog_head_status(getattr(session, "vod_url", "") or "").get("ready"):
+            raise PreviewProgressiveReady(
+                "Preview session is progressive - use stream.mp4"
+            )
     # Some create paths store the LOCAL proxy path in `master_url` (the YT
     # window-HLS and progressive builders do exactly that). Handing a relative
     # URL to the upstream fetch is not a blocked host — it is no host at all,
@@ -1081,8 +1110,15 @@ def proxy_master(
 
             if rebuild_session_master(session_id):
                 return proxy_master(session_id, range_header)
+            # The next 12 s loop must be diagnosable from the RESPONSE: the gate
+            # cell only shows `s=503`, and the 2026-11-09 outlier
+            # (`master-retries(12442ms)-despite-ready`) named neither the row
+            # nor why the rebuild failed, so it had to be re-derived by hand.
             raise PreviewMasterUnavailable(
-                "Preview session has no upstream master yet — retry"
+                "Preview session has no upstream master yet — retry "
+                f"[session={session_id[:8]} "
+                f"url={getattr(session, 'vod_url', '') or '?'} "
+                f"error={getattr(session, 'recovery_error', None) or 'none'}]"
             )
         upstream_master = fallback
     body, ctype, headers, status = proxy_playlist(session_id, upstream_master)

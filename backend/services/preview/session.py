@@ -973,6 +973,7 @@ class PreviewManager:
         prefer_height: int,
         snapshot: dict,
         anonymous: bool = False,
+        prove_muxed: bool = True,
     ) -> PreviewSession:
         """rebuild a PreviewSession from the warm's prebuilt snapshot.
 
@@ -984,6 +985,13 @@ class PreviewManager:
         The session_id and cache_dir come from the snapshot so the window-HLS
         master (which bakes session_id into the resource URL) matches the
         live session. The cache_dir was already created by the warm.
+
+        ``prove_muxed=False`` skips the one NETWORK call on this path (the
+        muxed-tier probe below). The disk-only warm-session route passes it: a
+        snapshot that would have been promoted to progressive instead keeps its
+        HLS kind, and the master route answers it from the warm head (409) —
+        the same bytes, one step later, with no upstream probe inside a route
+        that promises no network.
         """
         from services.youtube_innertube import extract_video_id
 
@@ -1034,7 +1042,7 @@ class PreviewManager:
         # still the fastest thing YouTube offers - so the click proves it and
         # promotes, with the same evidence the resolve uses. A refused tier keeps
         # the ladder; nothing is decided on doubt.
-        if session.kind != "progressive" and session.variant_muxed:
+        if prove_muxed and session.kind != "progressive" and session.variant_muxed:
             muxed_urls = [
                 (int(h), u)
                 for h, u in session.variant_entries
@@ -3184,12 +3192,25 @@ def _youtube_entry_needs_mux(session: PreviewSession) -> bool:
 
 
 def _finalize_youtube_session(
-    session: PreviewSession, crop_start: float, *, defer_warm: bool = False
+    session: PreviewSession,
+    crop_start: float,
+    *,
+    defer_warm: bool = False,
+    disk_only: bool = False,
 ) -> PreviewSession:
     """post-register work that both the inline and snapshot-reuse
     create_session paths share. Runs the mux cache check, schedules the
     background full mux / window-HLS mux, prewarms the first segment,
-    and emits the diagnostic log line."""
+    and emits the diagnostic log line.
+
+    `disk_only` is the warm-snapshot route's promise made true: that route
+    answers "no resolve, no network", and the playlist warm below is a real
+    upstream fetch. MEASURED 2026-11-09 against the running server:
+    `GET /api/preview/warm/status?session=1` cost a CONSTANT 2 021 ms per call
+    (three calls, same session id) because of it — which is 2 s of black screen
+    for a click that the disk lane was meant to make free. The player fetches
+    the playlist through the proxy when it needs one; the route must not.
+    """
     session_id = session.session_id
     from services.preview.hls import proxy_playlist
 
@@ -3239,7 +3260,8 @@ def _finalize_youtube_session(
         return session
 
     if (
-        session.platform == "YouTube"
+        not disk_only
+        and session.platform == "YouTube"
         and session.entry_url
         and not session.custom_master
     ):
@@ -7410,6 +7432,153 @@ def create_session_pending(
     _PENDING_RESOLVE_EXECUTOR.submit(_job)
     done.wait(max(0.0, inline_wait_sec))
     return shell
+
+
+def _warm_snapshot_for(url: str, prefer_height: int) -> Optional[dict]:
+    """The snapshot `create_warm_session` would reuse for *url*, or None.
+
+    Disk only (a stat + one JSON read through the snapshot store, which itself
+    drops an entry whose signature expired) and it never raises: this is the
+    PREDICATE callers ask before paying a round trip, so a broken store must
+    read as "not available", not as a 500.
+
+    A TWITCH/KICK ROW IS ANSWERED BY ITS WARM HEAD, not by a snapshot file: the
+    head stores the media playlist URL it fetched plus that playlist's text, so
+    `warmed_media_playlist` is the whole question ("is there a rendition with a
+    servable playlist on disk right now"). Measured 2026-11-09 (`verify-warm-
+    instant --phase`, 76.6% box load): 15 of 24 arms answered `ready=true` and
+    still paid `POST /api/preview/session`; the gate's own split then showed the
+    server answering that POST in 29-159 ms while the BROWSER queued it for
+    240-3 996 ms — a request the click does not need at all.
+    """
+    from services.youtube_innertube import extract_video_id
+
+    platform = detect_platform(url)
+    if platform in ("Twitch", "Kick") and not is_clip_url(url):
+        from services.preview.vod_head import warmed_media_playlist
+
+        warmed = warmed_media_playlist(url, platform)
+        if not warmed:
+            return None
+        return {"warm_head": warmed[0], "platform": platform}
+    if platform != "YouTube":
+        return None
+    vid = extract_video_id((url or "").strip())
+    if not vid:
+        return None
+    snapshot = _get_session_snapshot(vid, prefer_height)
+    if snapshot is None:
+        closest = _get_session_snapshot_closest(vid, prefer_height)
+        if closest is not None:
+            snapshot = closest[1]
+    return snapshot or None
+
+
+def warm_session_available(url: str, prefer_height: int = 0) -> bool:
+    """Could `create_warm_session` serve *url* right now, from disk, for free?
+
+    Measured 2026-11-09 (main seat, `warm-gate-after-clicklane.log`): the client
+    asked `warm/status?...&session=1` on EVERY click and the route refused
+    almost every row (`snapshot_store.load()` drops entries whose signature
+    expired, and a reload empties the in-process map), so a warm click paid the
+    status GET (50-130 ms) AND the unchanged POST — sessions went from 48-80 ms
+    to 84-320 ms. A caller that can ask this question FIRST pays one request.
+
+    True only when a snapshot exists that the store still trusts. It does not
+    build a session and touches no network. `create_warm_session` can still
+    refuse a snapshot it finds unservable; that refusal drops the snapshot, so
+    the next ask is false and the caller is back to one request.
+    """
+    try:
+        return bool(_warm_snapshot_for(url, prefer_height or 360))
+    except Exception:  # noqa: BLE001 - a predicate must never fail the caller
+        logger.debug("warm_session_available: swallowed", exc_info=True)
+        return False
+
+
+def _warm_head_session(url: str, platform: str, prefer_height: int) -> PreviewSession:
+    """Register a Twitch/Kick session whose bytes are already on disk.
+
+    The same session `create_session` builds through the warm-head shortcut in
+    `resolve_stream_info` — master built by the route from the head, no ladder,
+    duration summed from the warmed media playlist — WITHOUT the shell, the
+    worker hop, the adoption, the manager sweep and the full session-JSON
+    rewrite that `create_session_pending` pays. On 2026-11-09 that POST answered
+    in 29-159 ms of server time on a 76.6%-busy box, so this route is not a
+    rescue from a slow create: it is the removal of a request the click never
+    needed (`GET warm/status?session=1` answers it from disk in single digits).
+    """
+    session_id = secrets.token_hex(8)
+    cache_dir = preview_root() / session_id
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    session = PreviewSession(
+        session_id=session_id,
+        vod_url=url,
+        # The master route builds the manifest from the warm head (this is the
+        # URL `create_session` returns for the same row).
+        master_url=f"/api/preview/hls/{session_id}/master.m3u8",
+        # Provenance, exactly like the warm-head branch of `create_session`:
+        # the head answers the media playlist, the page is never fetched for it.
+        entry_url=url,
+        platform=platform,
+        kind="hls",
+        prefer_height=prefer_height,
+        cache_dir=cache_dir,
+    )
+    with _manager._lock:
+        _manager._sessions[session_id] = session
+        session.timing_created_mono = time.monotonic()
+    # Fills `growing_vod`, the playlist TTL and the duration from the WARMED
+    # media playlist (disk read). Without it the rail reports 0 s and the
+    # finalizer falls back to its 7200 s placeholder.
+    _apply_growing_vod_duration(session)
+    return _finalize_youtube_session(session, 0.0, disk_only=True)
+
+
+def create_warm_session(url: str, prefer_height: int = 0) -> PreviewSession:
+    """Register a preview session for a WARM row from DISK ONLY.
+
+    The whole session a warm click needs — master URL, kind, variant ladder,
+    trim window, mux bounds, duration — is already on disk: either in the warm
+    snapshot (`services.preview.snapshot_store`), because the warm built a
+    complete session shell and persisted it, or in the warm HEAD (Twitch/Kick),
+    because the head holds the media playlist and the first segments. This
+    rebuilds the LIVE session object from that disk state: a stat plus a small
+    read, NO resolve and NO network, so the click can skip
+    `POST /api/preview/session` entirely.
+
+    Measured 2026-11-09 against the running server: that POST answered a warm
+    row in 48-80 ms (of which `resolve_ms` was 31 ms of cached resolve), and it
+    was the second-largest removable chunk of a click whose best arms finished
+    in 322-330 ms.
+
+    YOUTUBE COMES FROM THE SNAPSHOT; TWITCH/KICK FROM THE HEAD. A head holds
+    ONE rendition and no ladder, so the session it produces pins the player to
+    the warmed rung with no quality menu — that is what the warm actually is,
+    and the alternative (the POST) resolves the same warm head to the same
+    single rung. Clips stay on the real create: a clip has no head at all.
+
+    Raises `UnservableSession` for anything that is not a warm row — the caller
+    keeps its unchanged path.
+    """
+    prefer_height = prefer_height or 360
+    # ONE PREDICATE: `warm_session_available` asks the same question for callers
+    # that must decide before paying a round trip. They may not diverge.
+    snapshot = _warm_snapshot_for(url, prefer_height)
+    if not snapshot:
+        raise UnservableSession("no warm snapshot on disk")
+    if snapshot.get("warm_head"):
+        return _warm_head_session(url, snapshot["platform"], prefer_height)
+    session = _manager._reuse_youtube_snapshot(
+        url,
+        0.0,
+        0.0,
+        prefer_height,
+        snapshot,
+        anonymous=_youtube_preview_is_anonymous(),
+        prove_muxed=False,
+    )
+    return _finalize_youtube_session(session, 0.0, disk_only=True)
 
 if __name__ == "__main__":
     assert _formats_are_dash_https([{"protocol": "https", "url": "https://x/v.mp4"}])

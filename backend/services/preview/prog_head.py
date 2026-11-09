@@ -854,15 +854,25 @@ def _try_prog_head_proxy(
         return None
     height = deps.active_height(session) or int(session.prefer_height or 360)
     found = _prog_head_lookup(vid, height)
-    if not found and not (getattr(session, "entry_url", "") or ""):
+    if not found:
         # NO RESOLVE YET MEANS NO ACTIVE TIER, so the head's own tier is the
         # only truth. A YouTube session is registered before its resolve lands
         # (`create_session_pending`), and the click's first bytes arrive in
         # that window: measured 2026-11-09 (`verify-warm-instant.mjs --phase`,
         # youtube row2) — `master.m3u8` answered 503, hls.js retried 1 004 ms
-        # later, and the head was on disk the whole time. There is no upstream
-        # incarnation to mismatch here either (`_prog_head_stale_reason` needs
-        # an entry URL), so the freshest head is safe to serve as-is.
+        # later, and the head was on disk the whole time.
+        #
+        # A RESOLVED SESSION WHOSE ACTIVE TIER IS NOT THE WARMED ONE IS THE SAME
+        # CASE (measured 2026-11-09, youtube row1 wqjecNJPAnU): the warm wrote
+        # its head at 360 while the click asked for 480, so the lookup at 480
+        # missed; this used to give up whenever `entry_url` was set, and
+        # `master.m3u8` then proxied a signed media playlist that answered 503
+        # four times over 12.4 s (first attempt alone 6.1 s) while the gate's own
+        # status probe read `ready=true seconds=6` immediately before and after
+        # the click. The frame landed at 13 385 ms. The head is not signed, and
+        # `_prog_head_stale_reason` below still refuses to mix it with bytes from
+        # another incarnation, so the freshest head of ANY tier is safe to serve
+        # as the prefix.
         found = _best_prog_head(vid)
     if not found:
         return None
@@ -884,6 +894,14 @@ def _try_prog_head_proxy(
     if bounds is None:
         return None  # beyond the cached head — plain upstream path
     start, end = bounds
+    # A PLAYLIST UPSTREAM IS NOT THE FILE THE HEAD WAS CAPTURED FROM. YouTube's
+    # `entry_url` is a media playlist, so splicing "everything past the head"
+    # would append that playlist's TEXT to the MP4 head and declare a length the
+    # splice can never fill. Serve the cached head alone, as a complete prefix:
+    # the first frame never waits on an upstream that has nothing to give, and
+    # the session's own resolve/mux answers the rest.
+    if end >= head_len and ".m3u8" in (getattr(session, "entry_url", "") or "").lower():
+        end = head_len - 1
 
     def _generate():
         head_end = min(end, head_len - 1)

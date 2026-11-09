@@ -111,3 +111,75 @@ def test_the_master_route_answers_409_and_not_500(monkeypatch):
         assert "stream.mp4" in str(exc.detail)
     else:
         raise AssertionError("a ready warm MP4 must answer 409 from the master route")
+
+
+def test_a_warm_head_answers_409_when_no_synthetic_master(_patch_session, monkeypatch):
+    """The 12.4 s retry loop: the head was on disk, the master was signed dead.
+
+    Measured 2026-11-09 (`verify-warm-instant.mjs --phase`, youtube row1
+    wqjecNJPAnU): `master.m3u8` answered 503 four times over 12.4 s (first
+    attempt 6.1 s) while the status probe read `ready=true seconds=6` before and
+    after the click; the frame landed at 13 385 ms. The session's snapshot
+    carried an upstream playlist whose signature no longer served, so this route
+    proxied it. With the head on disk the answer is 409 — one step to the local
+    bytes, never a retry loop.
+    """
+    import services.preview.prog_head as prog_head
+
+    monkeypatch.setattr(
+        prog_head,
+        "prog_head_status",
+        lambda url: {"ready": True, "bytes": 1_000_000, "seconds": 6.0, "platform": "YouTube"},
+    )
+    _patch_session["session"] = _session(
+        vod_url="https://www.youtube.com/watch?v=wqjecNJPAnU",
+        master_url="https://rr1---sn.example.googlevideo.com/videoplayback/expire/1/m.m3u8",
+        entry_url="https://rr1---sn.example.googlevideo.com/videoplayback/expire/1/m.m3u8",
+    )
+    with pytest.raises(PreviewProgressiveReady):
+        hls.proxy_master("s1", None)
+
+
+def test_without_a_warm_head_the_upstream_master_is_untouched(_patch_session, monkeypatch):
+    """No head on disk means no local bytes: the old path must stand."""
+    import services.preview.prog_head as prog_head
+
+    monkeypatch.setattr(
+        prog_head, "prog_head_status", lambda url: {"ready": False, "bytes": 0}
+    )
+    called = {}
+
+    def _playlist(sid, url):
+        called["url"] = url
+        return b"#EXTM3U\n", "application/vnd.apple.mpegurl", {}, 200
+
+    monkeypatch.setattr(hls, "proxy_playlist", _playlist)
+    _patch_session["session"] = _session(
+        vod_url="https://www.youtube.com/watch?v=cold1",
+        master_url="https://cdn.example/master.m3u8",
+        entry_url="https://cdn.example/media.m3u8",
+    )
+    body, _ctype, _headers, status = hls.proxy_master("s1", None)
+    assert status == 200
+    assert called["url"] == "https://cdn.example/master.m3u8"
+    assert body.startswith(b"#EXTM3U")
+
+
+def test_a_live_youtube_session_keeps_its_master(_patch_session, monkeypatch):
+    """A live session's synthetic master IS its media playlist; never 409 it."""
+    import services.preview.prog_head as prog_head
+
+    monkeypatch.setattr(
+        prog_head, "prog_head_status", lambda url: {"ready": True, "bytes": 1}
+    )
+    _patch_session["session"] = _session(
+        vod_url="https://www.youtube.com/watch?v=live1",
+        is_live=True,
+        master_url="https://cdn.example/master.m3u8",
+    )
+    monkeypatch.setattr(
+        hls, "proxy_playlist",
+        lambda sid, url: (b"#EXTM3U\n", "application/vnd.apple.mpegurl", {}, 200),
+    )
+    _body, _ctype, _headers, status = hls.proxy_master("s1", None)
+    assert status == 200

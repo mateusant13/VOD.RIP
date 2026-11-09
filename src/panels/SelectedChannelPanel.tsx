@@ -17,6 +17,10 @@ import { platformBulkDownloadBtn, type PlatformStyleKey } from '../platformStyle
 import {
   cancelWarmYoutubePreviewFull,
   channelRowWarmKind,
+  initialPreviewPreferHeight,
+  measurePlayerHeightCap,
+  startEarlyPreviewSession,
+  warmSessionAvailable,
   warmTwitchVodPreview,
   warmYoutubePreview,
   warmYoutubePreviewFull,
@@ -496,6 +500,30 @@ export default function SelectedChannelPanel({
             const isActiveVod = url.trim() === fullUrl.trim();
             const rowAccent = platformAccentColor(v.platform);
             const rowBorder = platformActiveBorder(v.platform);
+            // THE CLICK'S FIRST REQUEST STARTS HERE, not in the popup's mount
+            // effect. `pointerdown` (and `focus`, for the keyboard) precedes
+            // `click` on Windows, and the popup is only mounted a state update
+            // + render + effect later — measured 2026-11-09: the warm click's
+            // session request left the browser 94-483 ms after the click, while
+            // the best arms finished in 322-330 ms. The popup claims this
+            // session, so the click still creates exactly one.
+            const earlyPreviewSession = () => {
+              if (isSyntheticYt) return;
+              startEarlyPreviewSession({
+                url: fullUrl,
+                durationSec: durSec ?? 0,
+                preferHeight: initialPreviewPreferHeight(
+                  isClipItem,
+                  measurePlayerHeightCap(null),
+                  { youtube: isYoutubePlatformLabel(v.platform) },
+                ),
+                // The hover warm already asked the backend whether this row's
+                // snapshot can serve a session, and cached the answer. Unknown
+                // (no hover, non-YouTube, older server) reads as "no disk lane"
+                // so the click pays ONE request — the POST.
+                sessionAvailable: warmSessionAvailable(fullUrl),
+              });
+            };
             return (
               <div
                 key={`${v.platform}-${v.id}-${i}`}
@@ -506,6 +534,14 @@ export default function SelectedChannelPanel({
                 data-vod-row="true"
                 data-vod-platform={(v.platform || '').toLowerCase()}
                 data-youtube-warm={isYoutubePlatformLabel(v.platform) && !isMembersOnly && !isClipItem && !isShortItem ? fullUrl : undefined}
+                // THE ROW IS WHAT THE USER PRESSES. `onClick` (selectVod →
+                // popup mount) runs a state update + render + effect later;
+                // `pointerdown` precedes it on Windows by design, so the
+                // session request leaves here. One session per URL: the popup
+                // claims it (`takeEarlyPreviewSession`), and an unconsumed one
+                // is deleted after 20 s.
+                onPointerDown={earlyPreviewSession}
+                onFocus={earlyPreviewSession}
                 onClick={() => {
                   if (isSyntheticYt) return;
                   selectVod(fullUrl, {
@@ -641,6 +677,8 @@ export default function SelectedChannelPanel({
                 <button
                   type="button"
                   title={isClipItem ? t('Preview clip') : t('Preview VOD')}
+                  onPointerDown={earlyPreviewSession}
+                  onFocus={earlyPreviewSession}
                   onMouseEnter={() => {
                     // Same decision as the row body - one helper, one
                     // spelling rule (the platform is the UI LABEL).

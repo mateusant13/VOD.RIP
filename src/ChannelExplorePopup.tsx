@@ -55,6 +55,8 @@ import {
   type PreviewLevelOption,
   isValidPreviewUrl,
   createPreviewSessionWithRetry,
+  previewSessionCreateBody,
+  takeEarlyPreviewSession,
   pinHlsToLowestLevel,
 } from './previewPlayerUtils';
 import { PreviewTiming, waitVideoPlayable } from './previewTiming';
@@ -216,6 +218,8 @@ function ChannelExplorePopupInner({
     reuseSession?: { sessionId: string; trimTimeline: boolean } | null;
   } | null>(null);
   const clipNoticeTimerRef = useRef<number | null>(null);
+  /** The pointerdown session this mount claimed, and for which url. */
+  const earlyClaimRef = useRef<{ url: string; promise: Promise<PreviewSessionResponse> } | null>(null);
   const [mediaDurationSec, setMediaDurationSec] = useState(0);
   const [sessionDurationSec, setSessionDurationSec] = useState(0);
   const [windowHlsMuxEndSec, setWindowHlsMuxEndSec] = useState(0);
@@ -705,12 +709,36 @@ function ChannelExplorePopupInner({
         // the info fetch in parallel; if it returns a real duration, send a
         // seek to clamp the trim window.
         const knownDuration = vodDurationRef.current;
-        const sessionPromise = createPreviewSessionWithRetry({
-          url: vod.url,
-          crop_start: 0,
-          crop_end: knownDuration > 0 ? knownDuration : 0,
-          prefer_height: preferHeight,
-        }, guard.signal ?? undefined);
+        // A session started at POINTERDOWN is already in flight (or answered):
+        // claim it instead of asking again. The claim is exclusive, so the popup
+        // that opens is the session's only owner — no duplicate POST, no orphan.
+        // A row opened by any other route (archive search, drag-drop) has no
+        // early entry and takes the unchanged create path below.
+        //
+        // CLAIM ONCE PER MOUNT. StrictMode runs this effect twice on the same
+        // instance; the first run consumed the entry, so the second found null
+        // and POSTed — MEASURED 2026-11-09 (probe-click-lane.mjs): a warm
+        // YouTube click made the 8 ms disk GET *and* a 94 ms POST for the same
+        // row. The ref holds the claim for this url; a rejected claim is
+        // dropped so a retry starts fresh.
+        const heldClaim = earlyClaimRef.current;
+        let early: Promise<PreviewSessionResponse> | null;
+        if (heldClaim && heldClaim.url === vod.url) {
+          early = heldClaim.promise;
+        } else {
+          early = takeEarlyPreviewSession(vod.url);
+          if (early) {
+            const claimed = early;
+            earlyClaimRef.current = { url: vod.url, promise: claimed };
+            claimed.catch(() => {
+              if (earlyClaimRef.current?.promise === claimed) earlyClaimRef.current = null;
+            });
+          }
+        }
+        const sessionPromise = early ?? createPreviewSessionWithRetry(
+          previewSessionCreateBody(vod.url, knownDuration, preferHeight),
+          guard.signal ?? undefined,
+        );
         const [clipInfo, res] = await Promise.all([clipInfoPromise, sessionPromise]);
         if (cancelled) {
           // StrictMode runs this effect twice. The in-flight dedup
