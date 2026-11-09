@@ -50,6 +50,16 @@ FLAC_BYTES_PER_AUDIO_SEC = 8.25 * 1024
 FLOOR_RTFX = 4.0
 CEILING_RTFX = 64.0
 
+# What a fetch may use when the disk headroom probe could NOT RUN. The docstring
+# above promises that an unreadable probe "can only make the pace slower, never
+# remove the cap", and the code did the opposite: a 0.0 headroom simply skipped
+# the disk term, leaving the ASR-derived pace alone. Measured 2026-11-09 during
+# an owner-visible stutter: `background_fetch_pace()` answered **29.5x** (ASR
+# 118x / 4) with the disk probe unavailable, the transcriber's tree pulled
+# 11.7 MB/s, and the volume reported 45 ms per op. 8x keeps a 12 h VOD's fetch
+# at 1.5 h while the interactive disk never waits behind it.
+UNKNOWN_DISK_PACE = 8.0
+
 _disk_probe: Optional[float] = None  # MB/s, None = not measured yet
 
 
@@ -123,4 +133,7 @@ def background_fetch_pace() -> float:
     if headroom_mb_s > 0:
         allowed_bytes_s = headroom_mb_s * 1024 * 1024 * BACKGROUND_WRITE_SHARE
         pace = min(pace, allowed_bytes_s / FLAC_BYTES_PER_AUDIO_SEC)
+    else:
+        # Unknown is not "fast": see UNKNOWN_DISK_PACE.
+        pace = min(pace, UNKNOWN_DISK_PACE)
     return max(FLOOR_RTFX, min(CEILING_RTFX, pace))
