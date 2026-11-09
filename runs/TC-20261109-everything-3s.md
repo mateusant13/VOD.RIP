@@ -1105,3 +1105,26 @@ is gone" path exists to fix and does not.
 
 Lane `TranscribeStall` is dispatched with this evidence (its brief names the three candidate causes and forbids
 guessing). Not fixed here.
+
+## §42 Kick live through the card is NOT MEASURABLE by this instrument (and the default VOD arm paid the load)
+
+```
+node scripts/verify-preview-platform-matrix.mjs --url=https://kick.com/grettaalive
+  live#1  1797 PASS   live#2  1109 PASS   startup 1780 PASS (renderer_stall=177 ms)
+  vod     5590 FAIL   to playing  row6 (Twitch) 11[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!!
+  url:card null -> "NO ARM REPORTED"
+  child exit 1
+```
+
+Two separate facts, neither of them a Kick-live regression:
+
+1. **`url:card` cannot carry a CHANNEL url.** The pin fills the input whose placeholder matches `LINK`/`VOD`
+   (`src/panels/UrlTabPanel.tsx:154`, `COLE O LINK DE VOD OU CLIPE...`), and a channel page
+   (`kick.com/grettaalive`) belongs in the *other* input (`src/App.tsx:7295`,
+   `KICK / TWITCH / YOUTUBE NAME OR URL...`). The instrument pastes into the wrong box and reports NO ARM —
+   an instrument limit, not a product one. Kick live as the owner reaches it is the saved-channel strip,
+   which is measured above (1 797 / 1 109 ms) and by the API (resolve 618 ms, §89.1).
+2. **The default `vod` arm (a Twitch row) measured 5 590 ms in the same run** where the same row type measured
+   2 548 ms twenty minutes earlier — this run overlapped a warm gate and two lanes at cpu 40 % ceiling. That is
+   the box reading the receipt already records (§ open claims), not a new regression: the arm is re-measured
+   on a quiet window before any verdict.
