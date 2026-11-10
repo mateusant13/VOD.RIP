@@ -7560,6 +7560,12 @@ def missing_embedding_segments(limit: int = 0) -> list[sqlite3.Row]:
 # first search over fresh content stays interactive); the background backfill
 # covers the rest within its own bounded budget.
 _EMBED_BACKFILL_CAP = 2_000
+# Segments the REQUEST PATH may embed. Measured 2026-11-10 the moment an
+# embedder was installed on this archive (3.9M segments missing): one semantic
+# query embedded 2 000 texts, blew the 12 s budget and the route answered
+# `search_timeout` after 30-49 s — three times in a row. One ONNX batch (128)
+# is what fits inside a click; the paced background loop owns the backlog.
+_EMBED_LAZY_CAP = 128
 # Hard time budget for the semantic pass. The 300s wedge that killed the
 # listener was a RAM blow-up: the matrix used to be copied out of its mmap
 # (2.8GB) and converted to an fp16 GPU tensor (another 1.4GB this box
@@ -7637,6 +7643,11 @@ SEMANTIC_EMPTY_INDEX = "empty_index"
 SEMANTIC_MATRIX_UNAVAILABLE = "matrix_unavailable"
 SEMANTIC_MATRIX_SCOPE_MISMATCH = "matrix_scope_mismatch"
 SEMANTIC_TIME_BUDGET = "time_budget_exceeded"
+# The stored vectors were produced by a DIFFERENT embedder. Ranking a query
+# against them is meaningless, and re-embedding 5.8M segments on a request
+# path is not a repair — it is the 30 s timeout measured 2026-11-10. The
+# request refuses in one statement; the re-embed is a background decision.
+SEMANTIC_MODEL_CHANGED = "model_changed_reembed_required"
 SEMANTIC_NO_TRANSCRIPT_SOURCE = "no_transcript_source"
 SEMANTIC_FAILED = "semantic_pass_failed"
 
@@ -7876,6 +7887,31 @@ def semantic_status(refresh: bool = False) -> dict:
     }
 
 
+def _newest_matrix_pair_at_or_below(mx: int) -> Optional[tuple[Path, Path]]:
+    """The newest persisted (ids, mat) pair whose head id is <= `mx`.
+
+    The pair is a snapshot of the corpus at one head. A later row id has no
+    vector in it, which is exactly what the scope intersect handles; what must
+    never happen is a query paying to rebuild the whole matrix because the
+    queue added a segment two seconds ago.
+    """
+    dbp = Path(_db_path())
+    best: Optional[tuple[int, Path, Path]] = None
+    for ids_p in dbp.parent.glob(f".{dbp.name}.embeddings.*.ids.npy"):
+        try:
+            head = int(ids_p.name.split(".")[-3])
+        except (IndexError, ValueError):
+            continue
+        if head > mx:
+            continue
+        mat_p = dbp.parent / ids_p.name.replace(".ids.npy", ".mat.npy")
+        if not mat_p.exists():
+            continue
+        if best is None or head > best[0]:
+            best = (head, ids_p, mat_p)
+    return (best[1], best[2]) if best else None
+
+
 def _embed_matrix() -> tuple[object, object]:
     """(sorted transcript_ids, vec matrix) — lazy full-corpus cache.
 
@@ -7909,6 +7945,17 @@ def _embed_matrix() -> tuple[object, object]:
             return hit[1], hit[2]
         ids, mat = None, None
         ids_p, mat_p = _embed_matrix_paths(mx)
+        # A pair whose head is the CURRENT max is what we want, but the queue
+        # writes new vectors every few seconds, so demanding exact equality
+        # missed every time: measured 2026-11-10, the .npy pair on disk was at
+        # head 2 838 935 while MAX(transcript_id) had already moved, and the
+        # fallback below rebuilt 1.96M blobs into RAM — 3.31 GB resident, then
+        # 7.56 GB during one search, on a box whose commit charge is 51 GB.
+        # ANY pair at or below the current max is a valid snapshot: ids above
+        # its head simply have no vector there yet (the scope intersect below
+        # drops them), and the next background pass eventually re-saves.
+        if not (ids_p.exists() and mat_p.exists()):
+            ids_p, mat_p = _newest_matrix_pair_at_or_below(mx) or (ids_p, mat_p)
         try:
             if ids_p.exists() and mat_p.exists():
                 ids = np.load(ids_p, mmap_mode="r")
@@ -8172,27 +8219,26 @@ def _semantic_search(
         stored_fp = fp_row[0]["value"]
     model_stale = stored_fp != efp
     if model_stale and efp is not None:
-        for p in _embed_matrix_paths(mx_emb):
-            try:
-                p.unlink(missing_ok=True)
-            except Exception:
-                logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
-        missing = query(
-            "SELECT id AS transcript_id, text AS text FROM transcripts LIMIT ?",
-            (_EMBED_BACKFILL_CAP,),
-        )
-    elif mx_tr > mx_emb:
-        missing = missing_embedding_segments(_EMBED_BACKFILL_CAP)
-    else:
-        missing = []
-    if missing:
-        if _over_budget():
-            return _stop(SEMANTIC_TIME_BUDGET)
-        vecs = archive_embed.embed_texts([r["text"] for r in missing], "passage: ")
-        if vecs is None:
-            return _stop(SEMANTIC_PASSAGE_EMBED_FAILED)
-        for r, v in zip(missing, vecs):
-            set_transcript_embedding(r["transcript_id"], v.astype("<f4").tobytes())
+        # Two failure modes lived here, both measured 2026-11-10 on the real
+        # archive (3.9M segments awaiting a vector): the request path UNLINKED
+        # the 3 GB matrix cache, and it re-embedded 2 000 segments from the
+        # first rows of `transcripts` — the same 2 000 rows on every query,
+        # whether or not they already carried a vector — and the answer was
+        # `search_timeout` at 30-49 s. A mismatched stamp means every stored
+        # vector lives in another space, so there is nothing to rank: say so
+        # once, cheaply, and let a re-embed be a deliberate background job
+        # (`scripts/repair-embed-fingerprint.py` measures whether the vectors
+        # actually disagree before anyone pays for 5.8M embeddings).
+        return _stop(SEMANTIC_MODEL_CHANGED)
+    # NO inline backfill on the request path. MEASURED 2026-11-10 on this
+    # archive (3.9M segments awaiting a vector): `missing_embedding_segments`
+    # alone cost 7.3 s per query before a single embedding ran, and the pass
+    # still blew its 12 s budget. An interactive query is a READ; the paced
+    # background loop (`app.py` -> `_embed_backfill_guarded`, 150 ms per 128
+    # segments, 20k per boot) is the writer, and it keeps coverage climbing
+    # without a click ever paying for it. `mx_tr`/`mx_emb` stay: the status
+    # payload reports the backlog.
+    del mx_tr, mx_emb  # reported by semantic_status(); not a request-path job
 
     if _over_budget():
         return _stop(SEMANTIC_TIME_BUDGET)
@@ -8243,13 +8289,14 @@ def _semantic_search(
         scores = _matmul_scores(mat, qv)
     else:
         idx = np.searchsorted(ids, scope_ids)
-        # Every scope id must exist in the matrix (scope JOINs on has-vec);
-        # a miss means a concurrent write raced the cache — degrade, the
-        # next query rebuilds.
-        if np.any(idx >= len(ids)) or np.any(
-            ids[np.minimum(idx, len(ids) - 1)] != scope_ids
-        ):
-            return _stop(SEMANTIC_MATRIX_SCOPE_MISMATCH)
+        # The SQL scope joins on "has a vector NOW", which can name ids newer
+        # than the in-memory snapshot's head. Those have no row in `ids`, so
+        # they cannot be scored — drop them instead of refusing the whole
+        # query (a single new vector used to degrade every filtered search).
+        keep = (idx < len(ids)) & (ids[np.minimum(idx, len(ids) - 1)] == scope_ids)
+        idx = idx[keep]
+        if idx.size == 0:
+            return _done([])  # every vector in scope is newer than the snapshot
         scores = _matmul_scores(mat, qv, idx=idx)
     if _over_budget():
         return _stop(SEMANTIC_TIME_BUDGET)

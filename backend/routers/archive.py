@@ -739,6 +739,10 @@ _SEMANTIC_REASON_TEXT = {
     "no_transcript_source": "semantic mode only covers transcripts (source=chat/video has none)",
     "search_timeout": "the search timed out before the concept pass finished",
     "status_unavailable": "the semantic index state could not be read",
+    "model_changed_reembed_required": (
+        "the stored vectors were built by a different embedder, so they cannot "
+        "be ranked against this one; the corpus needs a re-embed"
+    ),
     "semantic_pass_failed": "the concept pass failed",
     "semantic_unavailable": "the concept pass is unavailable",
 }
