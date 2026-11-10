@@ -5509,18 +5509,29 @@ def _fetch_into_parts(
         # spent on GROWTH; a stale pull gets the liveness touch only, which
         # keeps the coarse reclaim window off a live executor without pretending
         # it is delivering.
-        last_written = -1
+        # Seeded from the parts ALREADY on disk, never -1: with -1 the first
+        # tick saw `written(0) != last_written(-1)`, took the growth branch and
+        # stamped the work mark for a pull that had delivered nothing —
+        # `test_a_wedged_pull_does_not_stamp_a_work_mark` caught exactly that
+        # (measured 2026-11-09, the arm stayed RED after the first fix). The
+        # bytes a resumed attempt finds are not this attempt's growth; only a
+        # sample that is LARGER than the previous one is.
+        def _scratch_bytes() -> int:
+            total = 0
+            for p in outdir.glob(_FETCH_PART_GLOB):
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    continue      # finalized/removed under us: not an error
+            return total
+
+        last_written = _scratch_bytes()
         while not watchdog_stop.wait(_FETCH_HEARTBEAT_INTERVAL_S):
             if not job_id:
                 continue
-            written = 0
-            for p in outdir.glob(_FETCH_PART_GLOB):
-                try:
-                    written += p.stat().st_size
-                except OSError:
-                    continue      # finalized/removed under us: not an error
+            written = _scratch_bytes()
             try:
-                if written == last_written:
+                if written <= last_written:
                     # Nothing arrived: a liveness touch, NOT a work mark.
                     archive_db.update_job(job_id)
                     continue
@@ -6178,12 +6189,13 @@ _STALE_JOB_TIMEDELTA = timedelta(minutes=45)
 # So a row holds a lane only while it can PROVE work inside this window: the
 # work mark (`work_heartbeat`, advanced by progress/status writes ONLY) is
 # newer than the window, and its recorded owner pid is alive. 1 500 s is
-# `worker_server.JOB_LIVENESS_BOUND_S` (1 350 s) plus one 150 s poll: the
-# worker already condemns a row that has not stamped progress in 1 350 s as
-# lifeless, so a row past that bound must not be the reason the queue stands
-# still. The same window is the stale-reclaim cutoff below, so a row the cap
-# stops counting is ALSO the row the claim reclaims in that same pass — the
-# escape cannot lag the gate by the old 45 minutes.
+# `worker_server.JOB_LIVENESS_BOUND_S` (1 350 s) plus a 150 s margin, which
+# covers that reaper's 60 s poll with room: the worker already condemns a row
+# that has not stamped progress in 1 350 s as lifeless, so a row past that
+# bound must not be the reason the queue stands still. The same window is the
+# stale-reclaim cutoff below, so a row the cap stops counting is ALSO the row
+# the claim reclaims in that same pass — the escape cannot lag the gate by the
+# old 45 minutes.
 _TRANSCRIBE_WORK_WINDOW_S = 1500.0
 _TRANSCRIBE_WORK_WINDOW = timedelta(seconds=_TRANSCRIBE_WORK_WINDOW_S)
 # Chat-history backfills run one yt-dlp/GQL pass per video; a 13.5h VOD's

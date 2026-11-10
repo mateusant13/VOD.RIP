@@ -94,16 +94,18 @@ def test_fetch_heartbeat_watchdog_refreshes_job_mid_fetch(scratch_db, monkeypatc
             ),
         )
 
-        def fake_run(cmd, **kwargs):
-            time.sleep(0.15)  # a throttled CDN — sp.run blocks for 150 ms
-            pathlib.Path(cmd[-1]).write_bytes(b"\x00" * 64)  # the out wav
-            # stdout carries the empty nvidia-smi compute-apps answer: the fetch
-            # path asks the GPU-hold probe while the download runs, and a double
-            # without `.stdout` is an AttributeError, not a fake (measured in the
-            # full run: "'Proc' object has no attribute 'stdout'").
-            return type("Proc", (), {"returncode": 0, "stderr": b"", "stdout": ""})()
+        # The seam moved when the fetch gained a stall watchdog: the pull is
+        # launched by `_run_fetch_child` (Popen + poll loop), not by `sp.run`, so
+        # patching `sp.run` let a REAL ffmpeg run against http://hls.test and the
+        # arm failed on DNS ("Failed to resolve hostname hls.test"). Measured
+        # 2026-11-09 by running this file. Patching the child runner keeps the
+        # arm about the WATCHDOG, which is what it asserts.
+        def fake_fetch(cmd, timeout, watch_path=None, **_kw):
+            time.sleep(0.15)  # a throttled CDN — the pull blocks for 150 ms
+            pathlib.Path(watch_path or cmd[-1]).write_bytes(b"\x00" * 64)
+            return 0, b""
 
-        monkeypatch.setattr(at.sp, "run", fake_run)
+        monkeypatch.setattr(at, "_run_fetch_child", fake_fetch)
         # Backdate the heartbeat: the watchdog (not the claim-time stamp)
         # must be what refreshes it during the fetch.
         stale = _iso(timedelta(minutes=-40))
@@ -125,32 +127,47 @@ def test_fetch_heartbeat_watchdog_refreshes_job_mid_fetch(scratch_db, monkeypatc
 
 
 def test_transcribe_reclaim_window_is_45min(scratch_db):
-    """P1-2 contract: _STALE_JOB_TIMEDELTA must sit ABOVE the fetch timeout
-    (30 min) + watchdog gap — a running job with a 40-min-old heartbeat is
-    still live; only past 45 min is it reclaimable."""
+    """The 45 min constant governs 'chat' and every other kind; a TRANSCRIBE
+    row is governed by its WORK mark inside `_TRANSCRIBE_WORK_WINDOW_S`.
+
+    2026-11-09: the transcribe cap stopped counting a row whose work mark is
+    older than 1500 s (worker_server.JOB_LIVENESS_BOUND_S 1350 + 150 margin), so
+    the reclaim has to use the SAME window — otherwise the cap frees the lane
+    and the reclaim keeps the row for another 20 minutes, and the next claim
+    starts a SECOND row instead of recovering the first. This test pins both:
+    the constant stays 45 min for the kinds it still governs, and the transcribe
+    row is reclaimable exactly when its work mark leaves the work window.
+    """
     assert at._STALE_JOB_TIMEDELTA == timedelta(minutes=45), (
-        "the transcribe reclaim window must exceed the 30 min fetch timeout"
+        "the chat/reclaim window must exceed the 30 min fetch timeout"
     )
+    window = at._TRANSCRIBE_WORK_WINDOW_S
+    assert window == 1500.0, "the work window is derived: 1350 s + 150 s margin"
     _seed_twitch("wnd-0001")
     job_id = "transcribe-twitch-wnd-0001"
     archive_db.enqueue_job(job_id, "transcribe", "twitch", "wnd-0001", priority=0)
     archive_db.update_job(job_id, status="running")
 
+    # Inside the window: THREE stamps backdated together — heartbeat, updated_at
+    # and the work mark. Backdating only the heartbeat would leave the work mark
+    # at claim time, and the row would (correctly) still hold the lane.
+    inside = _iso(timedelta(seconds=-(window - 60.0)))
     archive_db.execute(
-        "UPDATE archive_jobs SET heartbeat=?, updated_at=? WHERE id=?",
-        (_iso(timedelta(minutes=-40)), _iso(timedelta(minutes=-40)), job_id),
+        "UPDATE archive_jobs SET heartbeat=?, updated_at=?, work_heartbeat=? WHERE id=?",
+        (inside, inside, inside, job_id),
     )
     assert at._claim_next_job() is None, (
-        "a 40-min-old heartbeat is inside the 45 min window — must NOT be reclaimed"
+        "a row whose work mark is INSIDE its window is live work — must NOT be reclaimed"
     )
 
+    outside = _iso(timedelta(seconds=-(window + 60.0)))
     archive_db.execute(
-        "UPDATE archive_jobs SET heartbeat=?, updated_at=? WHERE id=?",
-        (_iso(timedelta(minutes=-46)), _iso(timedelta(minutes=-46)), job_id),
+        "UPDATE archive_jobs SET heartbeat=?, updated_at=?, work_heartbeat=? WHERE id=?",
+        (outside, outside, outside, job_id),
     )
     claimed = at._claim_next_job()
     assert claimed is not None and claimed["id"] == job_id, (
-        "past the 45 min window a wedged job IS reclaimed"
+        "past the WORK window a wedged transcribe job IS reclaimed"
     )
 
 

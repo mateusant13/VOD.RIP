@@ -140,6 +140,14 @@ def test_progressing_pull_is_not_killed_at_the_old_predicted_budget():
     64 KB/s, 3.3x `_FETCH_STALL_FLOOR_BPS` (19 608 B/s, one media-second per
     second). A writer below the floor IS a stall now — that is the point of
     `test_a_trickling_pull_is_killed_by_the_stall_floor`.
+
+    The window is 12 s, not 2.5 s. A 2.5 s window measured the BOX's
+    scheduling as much as the predicate: on 2026-11-09 the machine sat at 97.7 %
+    (pressure guard closed, other lanes) and this arm went RED inside
+    `suite-gate --cpu 20` because the writer's own interpreter had not been
+    scheduled inside 2.5 s — the stall verdict was correct about a starved
+    child and wrong about the code under test. 12 s covers a starved start
+    with room; the CONTRAST arm below still proves the old semantics die.
     """
     tmp = Path(tempfile.mkdtemp(prefix="vodrip-fetch-progress-"))
     watched = tmp / "part-0001.flac"
@@ -149,12 +157,12 @@ def test_progressing_pull_is_not_killed_at_the_old_predicted_budget():
         "import sys,time\n"
         f"p={str(watched)!r}\n"
         "f=open(p,'ab')\n"
-        "for _ in range(24):\n"
+        "for _ in range(60):\n"
         "    f.write(b'x'*16384); f.flush(); time.sleep(0.25)\n",
     ]
-    # 6 s of steady arrival against a 2.5 s stall window: the pull must live.
+    # 15 s of steady arrival against a 12 s stall window: the pull must live.
     started = time.monotonic()
-    rc, _err = at._run_fetch_child(writer, 120.0, watch_path=watched, stall_s=2.5)
+    rc, _err = at._run_fetch_child(writer, 120.0, watch_path=watched, stall_s=12.0)
     elapsed = time.monotonic() - started
     assert rc == 0, "a progressing pull was reported as failed"
     assert elapsed > 5.0, f"the writer finished in {elapsed:.1f}s — nothing was proven"
@@ -321,14 +329,23 @@ def test_a_wedged_pull_does_not_stamp_a_work_mark(monkeypatch, tmp_path):
         monkeypatch.setattr(at, "_FETCH_HEARTBEAT_INTERVAL_S", 0.2)
         monkeypatch.setattr(at, "_FETCH_POLL_S", 0.05)
         monkeypatch.setattr(at, "_FETCH_STALL_WINDOW_S", 60.0)
-        monkeypatch.setattr(at, "_fetch_timeout_s", lambda *_a, **_k: 10.0)
+        # 600 s, not 10 s: the ceiling must not be the thing that ends this
+        # attempt. Measured 2026-11-09 on this box at 97.7 % with the pressure
+        # guard closed: booting the child's interpreter alone took longer than
+        # 10 s, the fetch ceiling fired instead of the watchdog's touch, and the
+        # arm went RED asserting the work mark of a row whose attempt had been
+        # ended by the ceiling — a verdict about the box, not about the code.
+        monkeypatch.setattr(at, "_fetch_timeout_s", lambda *_a, **_k: 600.0)
         monkeypatch.setattr(at, "_video_duration_sec", lambda *_a, **_k: 600.0)
         monkeypatch.setattr(at, "_resolve_remote_playback",
                             lambda *_a, **_k: ("http://fake/x.m3u8", {}))
         monkeypatch.setattr(
             at, "_fetch_audio_cmd",
             lambda ffmpeg, url, headers, out_audio, start_s=0.0: [
-                sys.executable, "-c", "import time; time.sleep(1.2)"
+                # 6 s, not 1.2 s: at least one 0.2 s tick must land even if this
+                # box starves the parent thread for a second — the arm asserts
+                # that the tick TOUCHED the heartbeat, so the tick has to exist.
+                sys.executable, "-c", "import time; time.sleep(6.0)"
             ],
         )
         outdir = tmp_path / "vodrip-transcribe-twitch-wedged"
@@ -390,12 +407,17 @@ def test_a_stall_aborts_the_attempt_and_the_row_keeps_its_partial(monkeypatch, t
             at, "_resolve_remote_playback", lambda *_a, **_k: ("http://fake/x.m3u8", {})
         )
         monkeypatch.setattr(at, "_video_duration_sec", lambda *_a, **_k: 0.0)
-        monkeypatch.setattr(at, "_FETCH_STALL_WINDOW_S", 2.5, raising=False)
-        monkeypatch.setattr(at, "_fetch_timeout_s", lambda *_a, **_k: 8.0)
+        # The window is what must fire, so the WHOLE-ATTEMPT ceiling is moved out
+        # of the race. Measured 2026-11-09 on this box at 97.7 %: with an 8 s
+        # ceiling the child's interpreter could still be booting when the ceiling
+        # fired, and the row's error said "hit its 8s ceiling" — the arm then
+        # failed on the box's scheduling while the stall predicate was fine.
+        monkeypatch.setattr(at, "_FETCH_STALL_WINDOW_S", 20.0, raising=False)
+        monkeypatch.setattr(at, "_fetch_timeout_s", lambda *_a, **_k: 600.0)
         trickle = (
             "import sys,time\n"
             "f=open(sys.argv[1],'ab')\n"
-            "for _ in range(200):\n"
+            "for _ in range(3600):\n"
             "    f.write(b'x'); f.flush(); time.sleep(0.1)\n"
         )
         monkeypatch.setattr(

@@ -19,16 +19,24 @@ it"), so between the two nothing releases the row. Measured on this box: a
 controlled reproduction of that exact state leaves the row unclaimed after
 120 s with the real worker running.
 
-THE FIX: the gate counts only rows whose heartbeat is still inside the stale
-window. A row past the window is not consuming a slot - it is an orphan - so
-it must not count against the cap. The stale-reclaim CAS itself is untouched
-(one attempt, one backoff, one winner), so one-VOD-at-a-time for LIVE work
-and crash recovery for DEAD work both hold.
+THE FIX: the gate counts only rows that are still LIVE. A row past the window
+is not consuming a slot - it is an orphan - so it must not count against the
+cap. The counter and the stale-reclaim CAS agree on the same window (one
+attempt, one backoff, one winner), so one-VOD-at-a-time for LIVE work and
+crash recovery for DEAD work both hold.
 
 RED ARM: test_a_stale_running_row_is_reclaimable_under_the_default_cap is the
 arm. Before the fix it fails (claim -> None, the production bug); after the
 fix it passes (claim -> the stale row, attempts 0 -> 1). The other tests
 pin the behaviour the fix must NOT change.
+
+2026-11-09, second round: the window that decides "live" is no longer the
+45-minute HEARTBEAT but the row's WORK mark inside `_TRANSCRIBE_WORK_WINDOW_S`
+(1500 s) plus a live owner pid — the fetch watchdog stamps the heartbeat every
+300 s whether or not a byte moved, so a wedged pull certified itself as working
+and held all 645 rows with a DEAD pid (measured 21:12Z). The boundary test below
+moved to the new window; the arms and the red period live in
+test_transcribe_cap_work_window.py.
 """
 from __future__ import annotations
 
@@ -51,9 +59,11 @@ import pytest  # noqa: E402
 
 from services import archive_db  # noqa: E402
 from services import archive_transcribe as at  # noqa: E402
-from services.archive_transcribe import _claim_next_job, _STALE_JOB_TIMEDELTA  # noqa: E402
+from services.archive_transcribe import (  # noqa: E402
+    _claim_next_job, _TRANSCRIBE_WORK_WINDOW_S,
+)
 
-STALE_SECONDS = int(_STALE_JOB_TIMEDELTA.total_seconds())
+WORK_WINDOW_S = _TRANSCRIBE_WORK_WINDOW_S
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -156,17 +166,26 @@ def test_a_live_running_row_still_enforces_one_vod_at_a_time():
     assert _row("transcribe-twitch-livevod")["attempts"] == 0
 
 
-def test_a_row_inside_the_stale_window_still_counts_as_running():
-    """The boundary: a row just inside the window (e.g. a slow decode chunk
-    refreshing its heartbeat every few minutes) is live work, not an orphan."""
+def test_a_row_inside_the_work_window_still_counts_as_running():
+    """The boundary: a row that stamped work 60 s INSIDE the transcribe work
+    window is live work, not an orphan.
+
+    This used to pin the 45-minute HEARTBEAT window. The cap now reads the row's
+    WORK mark inside `_TRANSCRIBE_WORK_WINDOW_S` (1500 s) — the signal that only
+    advances on real progress — so the boundary this test pins moved with the
+    predicate it pins. See test_transcribe_cap_work_window.py for the arms and
+    for the measured live ghost the change answers (a 'running' row with a dead
+    pid and 0 KB/s that shut all 645 queued rows on 2026-11-09 21:12Z).
+    """
     at._transcribe_cap[0] = 1
     archive_db.enqueue_job("transcribe-twitch-slowvod", "transcribe", "twitch", "slowvod")
     archive_db.update_job("transcribe-twitch-slowvod", status="running", progress=0.5)
-    _stale("transcribe-twitch-slowvod", seconds=STALE_SECONDS - 60)
+    _stale("transcribe-twitch-slowvod", seconds=WORK_WINDOW_S - 60.0)
     _queued("transcribe-twitch-next2", "next2")
 
     assert _claim_next_job() is None, (
-        "a row inside its stale window is live work and must hold the cap")
+        "a row that stamped work inside its work window is live work and must "
+        "hold the cap")
     assert _row("transcribe-twitch-slowvod")["attempts"] == 0
 
 
