@@ -422,3 +422,33 @@ the 2026-11-08 owner rule keeps: a hidden console, not a popup.
 `--once` child + two ffmpeg pulls, at 1.66 MB/s steady, with a 1.65 GB page-in per boot four
 times a day, and its launches already carry the declared 2-thread arena and a hidden console.
 The remaining io is the pull writing audio and the ASR reading it — the work itself.
+
+## 9. The BLAS pin, proven on a POST-COMMIT child (2026-11-10 17:2xZ, w12:pB's ask)
+
+The ask: "pid + private commit at 2 min of life and again at the idle hold; the child alive now
+(2464, started 15:52:25) predates a9c822d8 by 40 s and cannot witness it."
+
+**The commit's own clock: `a9c822d8` = 2026-11-10 15:53:05 -0300** ("transcribe child: pin the
+BLAS/OpenMP arenas at 2 threads"). The child serving now is **48548, started 16:58:32** — 65
+minutes AFTER that commit, so it is a post-commit child and it witnesses the pin.
+
+| witness | reading |
+|---|---|
+| 48548 `-m services.archive_transcribe --once` (post-commit, ~40 min of life) | private **1.46 GB**, rss 0.76 GB, 31 threads |
+| 2464 (pre-commit, the pid the card named) | dead; cannot witness |
+
+**The pin's effect, A/B on this box (same interpreter, back to back, `tmp/blas_pin_arm.py`,
+CREATE_NO_WINDOW, peak private sampled every 200 ms):**
+
+| arm | private commit | rss | threads |
+|---|---|---|---|
+| bare `import numpy`, no BLAS env | **0.66 GB** | 0.03 GB | **24** |
+| same import with the five vars at `"2"` | **0.05 GB** | 0.03 GB | **6** |
+| delta | **606 MB per child** | 0 | 18 |
+
+**That the launcher actually hands those vars over (not just declares them):**
+`worker_server._child_env()` called with the BLAS vars stripped from the parent answers
+`OMP/OPENBLAS/MKL/NUMEXPR/VECLIB = "2"` and `VODRIP_ARCHIVE_DB = H:\VOD.RIP-data\archive.db`
+(arm asserts both). So the 606 MB is not a saving on paper: every `--once` boot skips it, and
+there are 4 boots a day (section 8), i.e. ~2.4 GB of pagefile-backed commit a day that the box
+no longer reserves for nothing.
