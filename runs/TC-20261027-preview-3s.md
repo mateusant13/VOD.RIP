@@ -14125,3 +14125,23 @@ at **501 ms**, i.e. the cold Kick session was fully served within ~631 ms of the
 So the dedupe stays: it is the client's rule, it is a proven law (`classify_row(dup, url).deduped ==
 dup`, LAW FAMILY 6 + `src/warmScope.test.ts`), and the number that would contradict it has to come from
 the browser arm, not from this one. The browser arm needs a quiet box (see the CLASS-INVALID run above).
+
+### §101.1 the dedupe fix, before -> after on the same settings (commit 7175681c)
+
+| | before | after |
+|---|---|---|
+| plan candidates Twitch | 214 | 215 |
+| planned rows | 312 | 313 |
+| deduped | 20 | 16 |
+| gaules 2917403174 / 2915577131 | planned=False | planned=True |
+
+The freed rows partly displace each channel's 8th slot, which is why four fewer dedupes move the
+planned count by one: the slice is still newest-8 per platform per channel, and the two gaules re-runs
+are now inside it. `same_warm_stream`'s law family 6 is untouched — the laws quantify over an abstract
+`duplicate: Bool`, and the platform scope sits UPSTREAM of `classify_row`, so `tools/bend_verify.sh`
+stays green (32 laws, 6 negative controls, every pinned law named by a mirror) and
+`src/warmScope.test.ts` is 8/8, including its 7-Kick-copy cross-platform arm.
+
+DARK until the next API spawn: the plan is built inside the serving process, so the owner's own clicks
+keep the old plan until dev-all reloads (a reload buys the 1.65 GB model re-read — §100/§ of the
+dev stack, i.e. the owner's call, not a lane kill).
