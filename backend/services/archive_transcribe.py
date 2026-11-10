@@ -1317,31 +1317,6 @@ def _make_pool(plan: list[tuple[str, str]], budget: int) -> ThreadPoolExecutor:
 # the AIMD semaphore (2..8), not the pool, is what limits real concurrency.
 _download_pool: Optional[ThreadPoolExecutor] = None
 _DOWNLOAD_POOL_SIZE = 4  # fallback width when the governor is unavailable
-_CONTENDED_PULL_WIDTH = 2  # a contended box gets two pulls, not eight (see _download_pool_width)
-
-
-def _download_pool_width() -> int:
-    """Width of the download pool, in threads = concurrent pulls.
-
-    MEASURED 2026-11-10 (watcher stutter DM dm-64960896362c5563887a, tree of
-    pid 42512): three to four `ffmpeg` pulls ran at once, each writing
-    100-153 KB/s (912.9 KB/s aggregate for the whole drain, runs/
-    TC-20261110-transcribe-drain-attribution.md), alongside the ASR child's
-    ~1.15 cores — 2.4 cores and six processes for one queue that only advances
-    as fast as the ASR lane anyway (ASR becomes the binding phase at 6.0 d vs
-    the pull's 4.4 d). The extra connections buy no drain and cost an interrupt
-    storm, a conhost each and scratch churn, so on a CONTENDED box the fan-out
-    is cut to two pulls; the pool only exists to overlap I/O with inference,
-    never to run four fetches for two lanes."""
-    if _cpu_load_high():
-        return _CONTENDED_PULL_WIDTH
-    try:
-        if '_GOVERNOR_AVAILABLE' in globals() and _GOVERNOR_AVAILABLE:
-            from services.resource_governor import _POOL_SIZE
-            return int(_POOL_SIZE)
-    except Exception:
-        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
-    return _DOWNLOAD_POOL_SIZE
 
 
 def _get_download_pool() -> ThreadPoolExecutor:
@@ -1349,10 +1324,15 @@ def _get_download_pool() -> ThreadPoolExecutor:
     if _download_pool is None:
         with _model_lock:
             if _download_pool is None:
-                _download_pool = ThreadPoolExecutor(
-                    max_workers=_download_pool_width(),
-                    thread_name_prefix="download",
-                )
+                # P2-2: keep pool at 8, gate via governor semaphore (2..8)
+                try:
+                    if '_GOVERNOR_AVAILABLE' in globals() and _GOVERNOR_AVAILABLE:
+                        from services.resource_governor import _POOL_SIZE
+                        _download_pool = ThreadPoolExecutor(max_workers=_POOL_SIZE, thread_name_prefix="download")
+                    else:
+                        _download_pool = ThreadPoolExecutor(max_workers=_DOWNLOAD_POOL_SIZE, thread_name_prefix="download")
+                except Exception:
+                    _download_pool = ThreadPoolExecutor(max_workers=_DOWNLOAD_POOL_SIZE, thread_name_prefix="download")
     return _download_pool
 
 def _governor_download_acquire(timeout: float = 30.0) -> bool:
