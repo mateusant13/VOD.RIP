@@ -886,7 +886,7 @@ py -3 -m pytest backend/tests/test_warm_list_refresh.py -q
 ### 19.6 sha256 of every file touched
 
 ```
-ec4fd2d008a51f6b656cc7dae3fd27f84fb7d2b68a36e8b534aa89c27f1bb40c  backend/services/preview/warm_refresher.py
+d043ad36cdc680e78ad6ff7907cf15bad57bb5da53b24f1f9bd3ff011d3abe45  backend/services/preview/warm_refresher.py
 0a74c930473d2579de9f278e306468f9378a4c3e7a3cb8ee70868b573d5cc022  backend/tests/test_warm_plan_input_law.py
 871747b033a0c83e8fdf10e343d564f1812fc70d2df7879a72dfd27b4a1e7788  bend_core/LAWS.bend
 9953f17a6712e9dcfc710c897d3a5d1d53d0d4d5cfbe82fdf798c1ab1a5554e2  bend_core/PROOF.bend
