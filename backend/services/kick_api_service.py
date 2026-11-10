@@ -107,6 +107,52 @@ class KickNotFound(ValueError):
     """
 
 
+class KickVideoUnavailable(KickNotFound):
+    """One video has no playable source any more — the ROW's answer, not a block.
+
+    Measured 2026-11-09: `GET https://kick.com/api/v1/video/bc9d7a60-...`
+    answers **403 with the video object in the body** (`source: ""`,
+    `deleted_at` set, `is_pruned: 1`) while two other ids answer 200 from the
+    same session, in the same seconds, with the same headers. The generic 403
+    branch read that as a Cloudflare bot block, armed a 60 s platform cooldown
+    and the warm refresher closed the whole Kick platform for the pass —
+    73 of 90 Kick rows skipped behind one dead video.
+
+    This class exists so a row that is merely gone costs that row: the caller
+    marks it dead and continues, the platform stays open, and the retry ladder
+    is not spent on a body that already told us the answer.
+    """
+
+
+def _row_unavailable_reason(resp: Any) -> Optional[str]:
+    """Why THIS row has no source, when a 403 body is Kick's own object.
+
+    A Cloudflare block answers HTML (or a challenge stub); Kick's API answers
+    `application/json` with the video object itself and a 403 status when the
+    source is gone — private, deleted, pruned, or simply empty. The three
+    fields below are the whole reason set the object carries, so the message
+    names the one that applies instead of "403".
+    """
+    ctype = str((getattr(resp, "headers", {}) or {}).get("content-type", "")).lower()
+    if "application/json" not in ctype:
+        return None
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001 - a body that is not JSON is not a row answer
+        return None
+    if not isinstance(data, dict) or not (data.get("id") or data.get("uuid")):
+        return None
+    if data.get("deleted_at"):
+        return f"deleted upstream ({data.get('deleted_at')})"
+    if data.get("is_pruned"):
+        return "pruned upstream (is_pruned)"
+    if data.get("is_private"):
+        return "private upstream (is_private)"
+    if not str(data.get("source") or "").strip():
+        return "no source (the video object carries an empty source)"
+    return None
+
+
 def _governor_admit(origin: str, path: str) -> None:
     """Pace this call against the learned Kick budget. Never raises.
 
@@ -201,6 +247,21 @@ def _get_json(
             # expired". The caller labels the entity; the router maps this type.
             raise KickNotFound(f"{not_found} not found: {referer}")
         if resp.status_code == 403:
+            # A 403 THAT CARRIES KICK'S OWN OBJECT IS THE ROW'S ANSWER.
+            #
+            # Measured 2026-11-09: id `bc9d7a60-...` answers 403 +
+            # `application/json` with the video object (`source: ""`,
+            # `deleted_at` set, `is_pruned: 1`) while `3a4c4809-...` and
+            # `50c09a3b-...` answer 200 in the same seconds from the same
+            # session. Arming the platform gate for that parks every other Kick
+            # row behind one dead video (measured: `gate_closed_skipped: 73` of
+            # 90 in a single pass), so the row is charged and the platform is
+            # left alone.
+            row_reason = _row_unavailable_reason(resp)
+            if row_reason is not None:
+                raise KickVideoUnavailable(
+                    f"Kick video unavailable: {row_reason}: {referer}"
+                )
             # Cloudflare classification (bot block): record the event and
             # arm the gate cooldown; consecutive events escalate to a long
             # freeze (kick_gate).
