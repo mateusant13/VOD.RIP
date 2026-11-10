@@ -448,5 +448,11 @@
     "watcher_break": "py -3 -m watcher run was dead for every lane (config.py:260 unknown perf keys) from the *_mbps toml landing until PerfSettings gained the three fields; arm tests/test_config_defaults.py::test_every_perf_key_in_the_shipped_toml_is_a_PerfSettings_field"
   },
   "latest": "YouTube is a list-refresh platform (commits fb2d45bb, b3be3d8d): plan/contract overlap 38 -> 61 of 103 rows, leg now plans+queues the cold rows (planned 105, already 72, queued 30); the 1.44 GB COMMIT DM was OpenBLAS reservation, pinned at launch 1235.9 -> 642.6 MB private commit, ceiling <= 900 MB declared",
-  "receipt": "runs/TC-20261110-warm-plan-freshness.md"
+  "receipt": "runs/TC-20261110-warm-plan-freshness.md",
+  "warm_plan_freshness": {
+    "record": "runs/TC-20261110-warm-plan-freshness.md",
+    "sections": "§17-§18.5",
+    "head": "2abdebf1 warm status: a falsey height reads the default verdict, and the gate stops counting a no-progressive row as a miss",
+    "verdict": "SS18 (2026-11-10): the 7 REAL misses of the fleet gate are three different defects, measured in-process against the owner's live settings, not guessed. (1) PLAN COVERAGE: plan_youtube_rows returns 96 rows; VfJedNCmmIU / ZYuSNsj7gPw / GrRGS8d_gPU are IN the plan while H6M9nmHBIS4 / A2A6kK5hrR0 / FN8OKT8yglY are NOT PLANNED although the live list offers them, and the plan object carries candidates {Twitch:216, Kick:98} with NO YouTube key at all (leg lane WarmPlanSource). (2) DASH-ONLY CLASS: yt-dlp -F on VfJedNCmmIU lists only `video only` formats at every height, so no progressive head can exist; prog_head's own store holds 14 such verdicts in 6 h and the gate priced them as misses. Fixed today: head_mode() reads the default height when the route forwards its 0 (commit 2abdebf1; the route answered `unknown` for a row whose _360 verdict was 111 min old), and measure-warm-coverage.py removes the class from the denominator, printing `unwarmable by class=N` (--self-check arm added, self-check OK, 3 pytest arms green). (3) The lane DashHeadWarm owns the DASH head-mux path that would actually serve (2)."
+  }
 }
