@@ -14040,3 +14040,88 @@ way to force the spawn without dropping them, so it is left to the natural one.
 
 Scratch census at that minute: 124 dirs / 1 984.7 MB, 4 live (1 189.6 MB), 120 stale (881.1 MB), of
 which **25 belong to rows still `queued` = 340.8 MB = 5.21 h of audio already pulled**.
+
+## §101 — the warm matrix measured again, and the 35 cold rows named (2026-11-10 19:0xZ)
+
+Instrument: `scripts/measure-warm-coverage.py` (in-process, `population()` + `measure()`, 12 workers,
+under `watcher run --cpu 40`), rows = settings `saved_channels[].vodVideos`, newest 8 per platform with
+retention applied. Output kept at `runs/warm-coverage-now.json`.
+
+| platform | rows | ready | ready % | session |
+|---|---|---|---|---|
+| Twitch | 217 | 212 | 97.7 | 205 |
+| Kick | 100 | 84 | 84.0 | 84 |
+| YouTube | 105 | 91 | 86.7 | 92 |
+| **total** | **422** | **387** | **91.7** | **381** |
+
+That is the same instrument that read 75.7 % (258/341) and YouTube 43.2 % before the leg work; the
+YouTube leg now plans FULL coverage — `youtube_leg_row_cap()` returns 112 (14 carriers x 8), the pass
+logged `planned=105 examined=105 queued=98` at 15:59:36, and `plan_youtube_rows(chans, max_rows=112)`
+returns 104 rows with every previously starved channel's rows present (nicklink/seeelbr/NecrosOW/
+jb_sniper all `planned=True`). The cap is not the gap any more.
+
+### The 35 cold rows, attributed — none of them by guessing
+
+**Kick 16 = the cross-platform dedupe, working as designed and producing a cold click.** xqc's settings
+carry 16 Kick rows; the plan took `b054e4a9, 0d1fd875, 6c2265bd, 6c3676a7` + four older ones and
+skipped every newer row `740b79a4 (11-09), c8b334f5 (11-06), 6398d731 (11-05), 11140899 (11-03),
+025962f7 (11-02), c4a80015 (10-31)` — each of which is the same broadcast as a Twitch row the plan
+accepted first (`same_warm_stream`: same title, |Δduration| <= 120 s, dates overlapping; the Twitch and
+Kick ids pair by date). Measured per row: `_is_warmable_row` True, `_past_retention` False, `_started_ts`
+descending — so the rows were DEDUPED, not filtered. The rule is the client's `sameWarmVod` mirrored
+(§ of `previewPlayerUtils.ts`, LAW FAMILY 6, `src/warmScope.test.ts` asserts `plan.deduped === 7`), and
+`mergeVodLists` keys by platform+id — so the Kick copy stays a CLICKABLE row in the grid whose URL is
+never warmed. The module docstring already states the principle the rule breaks for Kick: *"dropping the
+Twitch row would leave the Twitch row cold — the opposite of the owner's order."* Same sentence applies
+to the Kick row. OPEN: a browser measurement of a cold Kick simulcast click decides whether this costs
+the 3 s budget (a server-side number cannot: § of the clip card measured a 40 s no-paint behind a
+`playlist_ready` at 1 125 ms).
+
+**Twitch 5 (cellbit 3, gaules 2) = subscriber-only, and the log could not say so.** Reproduced from the
+API log and then by hand: `Usher fetch failed → cloudfront bypass → variants=5 → vod warm refresh: failed
+… head_failed`, and the cloudfront segments answer `<Code>AccessDenied</Code>` (111 B). The playback
+token carries the answer the whole time:
+`chansub.restricted_bitrates = ["160p30","360p30","480p30","720p60","audio_only","chunked"]` — every
+rendition, i.e. sub-only. FIXED: `_chansub_blocks_every_rendition()` +
+`raise TwitchVodUnavailable` before the Usher fetch (the type every caller already maps), so the row
+now reads `TwitchVodUnavailable` in the ledger and gets the 1 h cooldown on merit. Verified: the sub-only
+id raises, the free id 2924308181 still resolves `variants=6`; 34 tests in the slice green. gaules'
+two rows carry no log line at all — never attempted (retention/plan), own item.
+
+**YouTube 14 = three distinct reasons, none of them the cap.** (a) `extract fail
+reason=all_fallbacks_exhausted auth=cookies_file+po_token+visitor_data` for seeelbr/nicklink/NecrosOW
+ids — a real extraction failure with auth present, next item. (b) `YouTube preview unavailable for this
+video` (IMJNe9n8_5Y: removed by the uploader) — legitimately cold, the dead-mark is correct. (c) live
+rows whose head is `innertube_live_head` with 6 formats and no progressive tier — the VOD head path is
+the wrong instrument for them; live is measured by the live arm.
+
+### The YouTube 403s are transient and already recovered
+
+72 `prog head warm: <vid> upstream HTTP 403` lines today, and the retry path (`signature rejected →
+drop every resolve cache layer → re-resolve once`) works: all eight vid ids that 403'd
+(cbcHzVTidTQ 6x, jdvtNuPmtSI, b54wR97srB0, T1F1QZxXh3c, PQAsERaqRs4, IKahvMnLky4, CU6-whDITqg,
+It3zpDkV4R4) answer `ready=True bytes=335402..2173164 seconds=6.0` now. Not a signature-poison either:
+the SAME googlevideo URL fetched 6x sequentially and 6x in parallel with the app's own headers answered
+206 every time (a fresh tier for cbcHzVTidTQ: `progressive-18`, 64 603 649 B). What remains is that the
+retry is not counted as its own outcome in the pass line.
+
+### The 3 s falsifier was run and is NOT a verdict: CLASS-INVALID
+
+`node scripts/verify-live-preview-3s.mjs` at 19:0xZ, guest-headless: `startup 2226 ms`, `live#1 729`,
+`live#2 485`, `live:hover 637`, `vod 3980 FAIL`, `vod:hold 20 s PLAYED THROUGH`, 7 attempted / 1 failed,
+`host at measurement: cpu=80% of 20 (16 busy)`, governor `mood=emergency … stutter.machine=crit`, and
+the instrument's own line: `measurement class: CLASS-INVALID (attribute before fixing)`. The box was
+busy with this lane's own probes plus other lanes; no product claim may be taken from it, and the next
+run waits for a quiet box (the standing item).
+
+### The dedupe does not cost the budget on the server half (measured, same minute)
+
+A cold Kick simulcast click measured against the LIVE API (pid on :7897), same xqc pair:
+`POST /api/preview/session` for `kick.com/xqc/videos/740b79a4…` answered in **130 ms** with
+`mux_ready=False playlist_ready=False segment_buffer_ready=False` (the warm Twitch twin answered in
+**48 ms** with all three True), and `GET /api/preview/session/28c2588a0ce8bc06` reported all three True
+at **501 ms**, i.e. the cold Kick session was fully served within ~631 ms of the click. The warm twin is
+~580 ms faster and the cold row is still an order of magnitude inside the 3 s budget ON THE SERVER.
+So the dedupe stays: it is the client's rule, it is a proven law (`classify_row(dup, url).deduped ==
+dup`, LAW FAMILY 6 + `src/warmScope.test.ts`), and the number that would contradict it has to come from
+the browser arm, not from this one. The browser arm needs a quiet box (see the CLASS-INVALID run above).

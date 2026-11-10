@@ -985,7 +985,17 @@ export function planChannelWarmUrls(
     const newest = [...list].sort((a, b) => startOf(b) - startOf(a)).slice(0, limit);
     const urls: string[] = [];
     for (const row of newest) {
-      if (accepted.some((a) => sameWarmVod(a, row))) {
+      // SAME-PLATFORM PAIRS ARE NEVER THE SAME OBJECT (measured 2026-11-10):
+      // `gaules` re-runs one broadcast, so 2921302210 / 2917403174 / 2915577131
+      // read 172799 / 172798 / 172796 s with one identical title and the 5 s
+      // fingerprint collapsed three CLICKABLE rows into one warmed URL. Two rows
+      // of one platform are two different videos by construction.
+      if (
+        accepted.some(
+          (a) =>
+            warmPlatformSlug(a.platform) !== slug && sameWarmVod(a, row),
+        )
+      ) {
         deduped += 1;
         continue;
       }

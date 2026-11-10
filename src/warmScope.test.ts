@@ -145,3 +145,30 @@ describe('warm scope — law family 6 mirror (partition of every planned row)', 
     expect(plan.urls).toEqual(expectedUrls);
   });
 });
+
+/**
+ * MEASURED 2026-11-10 (`gaules`, the owner's own settings): six Twitch rows carry
+ * the identical title "RERUN: Lobby do Alastro! - !socio - Siga" and three read
+ * 172799 / 172798 / 172796 s — inside the 5 s duration fingerprint — so the
+ * planner collapsed three DIFFERENT re-runs into one warmed URL and left two
+ * clickable rows cold (`runs/warm-coverage-now.json`: ready=false while their
+ * twins answered ready=true). Two rows of ONE platform are two different videos
+ * by construction; only a copy on a DIFFERENT platform is the same stream.
+ */
+describe('warm scope — same-platform rows are never duplicates', () => {
+  const GAULES = 'RERUN: Lobby do Alastro! - !socio - Siga';
+  const rows: WarmPlanRow[] = [
+    { platform: 'Twitch', id: '2921302210', title: GAULES, duration: 172799, created_at: '2026-11-06T18:00:22Z', url: 'https://www.twitch.tv/videos/2921302210', content_kind: 'vod' },
+    { platform: 'Twitch', id: '2917403174', title: GAULES, duration: 172798, created_at: '2026-11-02T07:34:27Z', url: 'https://www.twitch.tv/videos/2917403174', content_kind: 'vod' },
+    { platform: 'Twitch', id: '2915577131', title: GAULES, duration: 172796, created_at: '2026-10-31T07:34:27Z', url: 'https://www.twitch.tv/videos/2915577131', content_kind: 'vod' },
+    // The SAME broadcast on Kick: this one may be collapsed onto the Twitch URL.
+    { platform: 'Kick', id: 'a2ff047a-ec53-454c-8ae3-f4f57000dfca', title: GAULES, duration: 172802, created_at: '2026-11-06T10:00:00Z', url: 'https://kick.com/gaules/videos/a2ff047a-ec53-454c-8ae3-f4f57000dfca', content_kind: 'vod' },
+  ];
+
+  it('keeps all three Twitch re-runs and collapses only the Kick copy', () => {
+    const plan = planChannelWarmUrls({ id: 'ch_gaules', vodVideos: rows });
+    expect(plan.deduped).toBe(1);
+    expect(plan.urls.filter((u) => u.includes('twitch.tv'))).toHaveLength(3);
+    expect(plan.urls.some((u) => u.includes('a2ff047a'))).toBe(false);
+  });
+});

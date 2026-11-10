@@ -275,7 +275,21 @@ def same_warm_stream(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     fingerprint; otherwise the two date fields must at least describe
     overlapping broadcasts (one platform dates an archive by its END — measured
     on titiltei: the same 6.4 h stream reads 19:21 on YouTube and 12:43 on Kick).
+
+    SAME-PLATFORM PAIRS ARE NEVER THE SAME OBJECT (measured 2026-11-10). A
+    channel that RE-RUNS one broadcast publishes N rows on ONE platform with the
+    same title and a length that matches to the second — measured on `gaules`:
+    2921302210 / 2917403174 / 2915577131 read 172799 / 172798 / 172796 s with the
+    identical title "RERUN: Lobby do Alastro! - !socio - Siga", and the 5 s
+    fingerprint called all three the same broadcast, so two CLICKABLE rows were
+    planned away and read cold forever. Two rows of the same platform always name
+    two different videos (different ids, both in the grid); only a row on a
+    DIFFERENT platform can be the same stream re-published.
     """
+    if _platform_name((a or {}).get("platform")) == _platform_name(
+        (b or {}).get("platform")
+    ):
+        return False
     title = _title_key((a or {}).get("title"))
     if not title or title != _title_key((b or {}).get("title")):
         return False

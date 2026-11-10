@@ -120,6 +120,30 @@ class TwitchVodUnavailable(RuntimeError):
     reproduce the same failure — the caller surfaces it immediately.
     """
 
+
+def _chansub_blocks_every_rendition(token_value: str) -> bool:
+    """Does this playback token restrict EVERY rendition (a sub-only VOD)?
+
+    The token carries its own verdict in `chansub.restricted_bitrates`; a free
+    VOD answers with an empty list. MEASURED 2026-11-10 on `cellbit`
+    2882165083: `["160p30","360p30","480p30","720p60","audio_only","chunked"]`
+    - audio AND the chunked transport both listed, which is what "nothing is
+    playable" looks like in this field. Requiring both keeps the predicate from
+    firing on a VOD that merely hides a high tier from a non-subscriber.
+    """
+    try:
+        raw = json.loads(str(token_value or "") or "{}")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(raw, dict):
+        return False
+    restricted = ((raw or {}).get("chansub") or {}).get("restricted_bitrates") or []
+    if not isinstance(restricted, list):
+        return False
+    lowered = {str(item or "").strip().lower() for item in restricted}
+    return "audio_only" in lowered and "chunked" in lowered
+
+
 CLIPS_CARDS_USER_HASH = "90c33f5e6465122fba8f9371e2a97076f9ed06c6fed3788d002ab9eba8f91d88"
 CLIP_ACCESS_TOKEN_HASH = "993d9a5131f15a37bd16f32342c44ed1e0b1a9b968c6afdb662d2cddd595f6c5"
 CLIP_ACCESS_TOKEN_HASH_COBALT = "36b89d2507fce29e5ca551df756d27c1cfe079e2609642b4390aa4c35796eb11"  # cobalt twitch.js — fallback for PersistedQueryNotFound
@@ -834,6 +858,23 @@ def _resolve_vod_playback_uncached(
     token_node = data.get("videoPlaybackAccessToken") or data.get("playbackAccessToken") or {}
     sig = token_node.get("signature")
     token = token_node.get("value")
+
+    if sig and token and _chansub_blocks_every_rendition(token):
+        # A SUB-ONLY VOD HAS NO PLAYBACK PATH, and both fallbacks below burn a
+        # resolve to prove it: MEASURED 2026-11-10 on `cellbit` 2882165083, the
+        # playback token's `chansub.restricted_bitrates` was
+        # ["160p30","360p30","480p30","720p60","audio_only","chunked"], Usher
+        # answered HTTP 403 with that same token echoed back, and the cloudfront
+        # bypass handed back a 87 KB media playlist whose first segment answered
+        # `<Code>AccessDenied</Code>` (111 B). The warm pass then recorded the
+        # row as the generic `head_failed`, which is why five cellbit rows read
+        # cold with no nameable cause. The token is the platform's own verdict:
+        # report it as `TwitchVodUnavailable`, the type every caller already
+        # maps (preview router, session, transcribe, warm pass).
+        raise TwitchVodUnavailable(
+            "subscriber-only Twitch VOD: no rendition is playable without a "
+            "channel-subscription cookie"
+        )
 
     if sig and token:
         query = urlencode({

@@ -140,3 +140,65 @@ def test_the_403_recovery_asks_for_a_fresh_url(monkeypatch):
     H._twitch_refresh_and_remap(session, "https://cdn.example/720/expired.m3u8")
 
     assert seen and seen[0].get("force_refresh") is True, seen
+
+
+# --- sub-only VODs: the token is the verdict (measured 2026-11-10) -----------
+#
+# MEASURED on `cellbit` 2882165083: the playback token's
+# `chansub.restricted_bitrates` was ["160p30","360p30","480p30","720p60",
+# "audio_only","chunked"], Usher answered HTTP 403 with that token echoed back,
+# and the cloudfront bypass returned an 87 KB playlist whose first segment
+# answered `<Code>AccessDenied</Code>` (111 B). Both fallbacks were burned to
+# discover what the token already said, and the warm pass recorded the row as the
+# generic `head_failed` - which is why five cellbit rows read cold with no
+# nameable cause. These two arms are behavioural, not textual: the first proves
+# the USHER CALL IS NEVER MADE, the second proves a free VOD is not swept up.
+_SUB_ONLY_TOKEN = json.dumps(
+    {"authorization": {"forbidden": False}, "chansub": {"restricted_bitrates": [
+        "160p30", "360p30", "480p30", "720p60", "audio_only", "chunked",
+    ]}}
+)
+
+
+def _token_fixture(monkeypatch, counted, token_value: str):
+    def fake_gql(op, hash_, variables, source="auto", **_kw):
+        counted["gql"] += 1
+        return {"videoPlaybackAccessToken": {"signature": "sig", "value": token_value}}
+
+    monkeypatch.setattr(T, "_gql_persisted", fake_gql)
+    with T._VOD_PLAYBACK_CACHE_LOCK:
+        T._VOD_PLAYBACK_CACHE.clear()
+
+
+def test_a_sub_only_vod_raises_before_the_usher_call(counted, monkeypatch):
+    _token_fixture(monkeypatch, counted, _SUB_ONLY_TOKEN)
+
+    with pytest.raises(T.TwitchVodUnavailable):
+        T.get_vod_playback_sync("https://www.twitch.tv/videos/2882165083")
+
+    assert counted["gql"] == 1, counted
+    assert counted["usher"] == 0, counted
+
+
+def test_a_free_vod_is_not_mistaken_for_sub_only(counted, monkeypatch):
+    _token_fixture(monkeypatch, counted, json.dumps({"chansub": {"restricted_bitrates": []}}))
+
+    master, _headers, variants = T.get_vod_playback_sync("https://www.twitch.tv/videos/2924308181")
+
+    assert "usher.ttvnw.net/vod/v2/2924308181.m3u8" in master
+    assert len(variants) == 1
+    assert counted["usher"] == 1, counted
+
+
+def test_a_partially_restricted_vod_still_resolves(counted, monkeypatch):
+    """The predicate's narrowness, pinned: a hidden TOP tier is not a sub-only VOD."""
+    _token_fixture(
+        monkeypatch, counted, json.dumps({"chansub": {"restricted_bitrates": ["1080p60"]}})
+    )
+
+    master, _headers, _variants = T.get_vod_playback_sync(
+        "https://www.twitch.tv/videos/2924308181"
+    )
+
+    assert "usher.ttvnw.net" in master
+    assert counted["usher"] == 1, counted
