@@ -51,6 +51,26 @@ def _pid_alive(pid: int) -> bool:
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_CPU = 20
+TESTS = Path("backend/tests")
+
+# NAMED SLICES. A slice you have to re-type is a slice that gets forgotten, and
+# the files nobody types rot silently: measured 2026-11-10, BOTH
+# test_asr_plan_oscillation.py and test_worker_lane_planner.py faked
+# `_claim_next_job` as `lambda: None` while `run_worker` calls it with
+# `exclude_ids=`, so the worker thread died with TypeError and SEVEN arms in the
+# first file were red at HEAD — nobody had run them, because nothing names them.
+# Globs, not lists, so a new file in the same family is covered the day it lands.
+SLICES = {
+    "transcribe": [
+        "test_*transcri*.py", "test_asr_*.py", "test_worker*.py",
+        "test_parakeet*.py", "test_*scratch*.py", "test_*fetch*.py",
+    ],
+    "warm": [
+        "test_*warm*.py", "test_prog_head*.py", "test_youtube*.py",
+        "test_preview*.py", "test_instant*.py",
+    ],
+    "search": ["test_archive_search*.py", "test_*search*.py", "test_semantic*.py"],
+}
 
 
 def main(argv: list[str]) -> int:
@@ -59,8 +79,28 @@ def main(argv: list[str]) -> int:
                     help="percent of the machine, inherited by every child")
     ap.add_argument("--watcher", default="I:/!watcher",
                     help="the watcher checkout that carries `run --cpu`")
+    ap.add_argument("--slice", choices=sorted(SLICES),
+                    help="named test family (%s); expands to its files"
+                         % ", ".join(sorted(SLICES)))
     ap.add_argument("targets", nargs="*", help="pytest targets (default: backend/tests)")
     args = ap.parse_args(argv)
+
+    if args.slice:
+        if args.targets:
+            print("suite-gate: --slice and explicit targets are exclusive", file=sys.stderr)
+            return 2
+        found = sorted({
+            str(path).replace("\\", "/")
+            for pattern in SLICES[args.slice]
+            for path in TESTS.glob(pattern)
+        })
+        if not found:
+            # A slice that names nothing is a silent pass — the exact failure
+            # this option exists to remove.
+            print("suite-gate: slice %r matched no file under %s"
+                  % (args.slice, TESTS), file=sys.stderr)
+            return 2
+        args.targets = found
 
     # A JUnit XML is the VERDICT, because stdout is not guaranteed: measured
     # 2026-11-08, `watcher run` does not relay the child's stdout through every

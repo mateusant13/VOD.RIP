@@ -1149,3 +1149,21 @@ call's shell>)` and then `count=0 rate=0.00/s`; an in-process psutil sample that
 1.0 creations/s, every one parented in ANOTHER pane. A `bash` call per question is itself a process-creation
 burst that the stutter census attributes to this lane. Use `bash` for real binaries and short fact
 pipelines; use the kernel (`eval`) for reading, sampling and computing.
+
+## A test file nobody runs is a test file that rots (measured 2026-11-10)
+
+`backend/tests/test_asr_plan_oscillation.py` and `backend/tests/test_worker_lane_planner.py` both faked
+`_claim_next_job` as `lambda: None` after `run_worker` began calling it with `exclude_ids=`. The worker
+thread died with `TypeError` inside the thread, so **seven arms in the first file were red at HEAD** and
+nobody saw it: a slice was a hand-typed file list, and nothing on any lane's path named those two files.
+A gate you have to re-type is a gate that gets forgotten.
+
+`scripts/suite-gate.py` now carries **named slices** — `--slice transcribe|warm|search`, glob patterns
+resolved against `backend/tests`, and a slice that matches no file exits 2 instead of passing vacuously
+(a silent empty run is the same defect one layer up).
+
+An edit under `backend/services/archive_transcribe.py`, `asr_runtime.py`, `photon_asr.py`,
+`backend/worker_server.py`, `backend/services/preview/warm*.py` or `backend/services/preview/vod_head.py`
+re-checks with `py -3 scripts/suite-gate.py --slice transcribe` (or `--slice warm`), never with a list
+reconstructed from memory. Before/after of the change that added this line: the same slice, 45 passed
+after, and the previously invisible 7 red arms are green.
