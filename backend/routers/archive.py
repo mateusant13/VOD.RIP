@@ -819,6 +819,22 @@ async def archive_search(
         # per-token vocab scans, the FTS5 phrase/AND MATCH sizes, and the
         # title pass (O(q_tokens × videos × title_tokens)).
         raise HTTPException(status_code=400, detail="q too long (max 500 characters)")
+    if q.strip() and len(q.strip()) < 2:
+        # A 1-char query is not a search: nothing ranks on it, and it is the
+        # single most expensive shape this endpoint accepts. In EXACT mode the
+        # phrase pass has no token to rank by, so FTS5 walks that token's
+        # entire postings list before LIMIT can stop. MEASURED 2026-11-10 on
+        # the live archive (25.6M chat / 5.86M transcript rows, cold read-only
+        # connection): '"a"' alone costs 16.1 s on transcripts_fts and 19.6 s
+        # on messages_fts per MATCH pass. Warm through this endpoint the same
+        # query still costs 4.7 s (q=a&mode=exact&source=transcript,chat)
+        # against a 347 ms p50 over 24 real queries, and with a channel filter
+        # 7.5 s — i.e. the ceiling is approached by a request that can never
+        # return a meaningful page. The UI refuses to send it
+        # (ArchiveSearchPopup gates on `query.trim().length < 2`) and the
+        # deep-search sibling already enforces this floor (len(query) < 2 →
+        # 400), so the plain search endpoint was the only door that accepted it.
+        raise HTTPException(status_code=400, detail="q needs at least 2 characters")
     # channel_hint: search() understands a leading channel-slug token (see
     # archive_db.search) and reports the matched slug through the out-param.
     # hint=False (UI dismissed the chip) disables the whole implicit-scope

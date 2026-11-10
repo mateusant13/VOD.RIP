@@ -213,3 +213,16 @@ async def test_router_rejects_oversized_query():
         await archive_search(q="a" * 501, limit=20)
     assert exc.value.status_code == 400
     assert "too long" in exc.value.detail
+
+
+async def test_router_rejects_single_character_query():
+    # A 1-char query matches most of the corpus and has no token to rank by:
+    # measured 16.1/19.6 s per MATCH pass on the live archive (see the router
+    # comment). The UI never sends one; the API must not accept it.
+    from fastapi import HTTPException
+    from routers.archive import archive_search
+
+    with pytest.raises(HTTPException) as exc:
+        await archive_search(q="a", limit=20)
+    assert exc.value.status_code == 400
+    assert "at least 2 characters" in exc.value.detail
