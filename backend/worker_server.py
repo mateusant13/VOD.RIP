@@ -1631,10 +1631,19 @@ def main() -> int:
                 )
                 if advanced:
                     idle_wait = EMPTY_PASS_PAUSE_S
+                # NAME THE GATE, not a menu of three: measured 2026-11-09, this line
+                # printed 14 times in 30 min while 643 rows stood ready, and the real
+                # answer was "cap=1 held by one live row" — the queue was healthy.
+                try:
+                    from services.archive_transcribe import claim_gate_reason
+
+                    why = claim_gate_reason()
+                except Exception as exc:  # noqa: BLE001
+                    why = f"claim gate could not be read ({type(exc).__name__})"
                 _log(
                     logf,
                     "worker exited rc=0 with open rows — nothing was claimable this "
-                    f"pass (cap/gate/stale); polling again in {idle_wait:.0f}s",
+                    f"pass: {why}; polling again in {idle_wait:.0f}s",
                 )
                 _empty_pass_pause(idle_wait)
                 if not advanced:

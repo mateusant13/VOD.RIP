@@ -6242,6 +6242,62 @@ _transcribe_cap: list[int] = [0]
 _live_placeholder_swept = False
 
 
+def claim_gate_reason() -> str:
+    """WHICH gate left a queued row unclaimable — the sentence the log never said.
+
+    MEASURED 2026-11-09: the worker logged `nothing was claimable this pass
+    (cap/gate/stale)` 14 times in 30 min while 643 transcribe rows stood ready, and
+    the answer was none of the three in the abstract: the cap (1) was held by ONE
+    live row that was heartbeating a minute earlier, i.e. the queue was working as
+    designed. A sentence that lists three possibilities without saying which one
+    fired makes every reader re-derive it with a DB session, and the next reader is
+    the owner. This returns the one that fired, named with its evidence.
+    """
+    try:
+        import os as _os
+
+        from services.queue_policy import transcribe_job_concurrency
+
+        cap = transcribe_job_concurrency()
+        if cap > 0:
+            now = datetime.now(timezone.utc)
+            cutoff = (now - _STALE_JOB_TIMEDELTA).isoformat(timespec="seconds")
+            running = archive_db.query(
+                "SELECT id, COALESCE(heartbeat, updated_at) AS hb FROM archive_jobs "
+                "WHERE kind='transcribe' AND status='running' "
+                "AND COALESCE(heartbeat, updated_at) >= ? ORDER BY hb DESC",
+                (cutoff,),
+            )
+            if len(running) >= cap:
+                held = running[0]
+                return (
+                    f"cap={cap} held by {held['id']} (heartbeat {held['hb']}) — "
+                    f"one VOD at a time is the configured policy, not a stall"
+                )
+        focus = queue_policy.active_focus()
+        if focus is not None:
+            return f"user focus on {focus[0]} {focus[1]} — other transcribe rows wait"
+        if youtube_gate_active():
+            return "the YouTube bot-gate is up — YouTube jobs are left queued to drain later"
+        ready = archive_db.query(
+            "SELECT COUNT(*) AS n FROM archive_jobs WHERE status='queued' "
+            "AND kind IN ('transcribe','events','chat') "
+            "AND (next_retry_at IS NULL OR next_retry_at <= ?)",
+            (datetime.now(timezone.utc).isoformat(timespec="seconds"),),
+        )
+        if int(ready[0]["n"] or 0) == 0:
+            return (
+                "no queued row is due: every open row is inside its retry backoff "
+                "or paused (next_retry_at in the future)"
+            )
+        return (
+            f"{int(ready[0]['n'] or 0)} row(s) are due but none was claimed — that is "
+            f"a CLAIM DEFECT, not a gate (pid {_os.getpid()})"
+        )
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must never raise
+        return f"claim gate could not be read ({type(exc).__name__})"
+
+
 def _claim_next_job() -> Optional[dict]:
     """Atomically claim the newest queued transcribe/events/chat job (crash-stale too).
 
