@@ -31,6 +31,25 @@
 # no debug port and never restarts the browser, so the user's session
 # survives untouched.
 #
+# CDP IS BACK on Chrome 156 when the instance was started with
+# --enable-unsafe-extension-debugging (the owner's C:\ChromeDebugProfile is:
+# measured 2026-11-10, Chrome/156.0.8078.80 on 127.0.0.1:9222).
+# `Extensions.loadUnpacked {path}` over the BROWSER-level WebSocket installs
+# an unpacked folder into the live profile in ONE call, returns the extension
+# id, creates no window and needs no UIA — and it is what actually worked for
+# the Dark Reader fork (G:\darkreader-lean\ext, id eimadpbcbfnmbkopoojfekhnkhdbieeh,
+# location 4, disable_reasons []). `Extensions.uninstall` then a fresh
+# `loadUnpacked` clears a carried-over user-disable; there is no setEnabled
+# command in the domain (verified against /json/protocol).
+# WHY THAT MATTERS: the UIA path CANNOT run against that profile while the
+# instance is alive — `chrome.exe --new-window --user-data-dir=<live profile>`
+# exits with **rc 21** and creates ZERO Chrome_WidgetWin windows in 10 s, with
+# or without the running instance's debug flags, from a session-1 shell where
+# a fresh profile DOES open a window. A second launcher into a live profile is
+# refused by its singleton, so prefer the CDP route whenever the profile
+# exposes --enable-unsafe-extension-debugging, and treat rc 21 here as
+# "profile busy", never as a UIA or window-station fault.
+#
 # stdlib/BCL only (Add-Type P/Invoke + UIAutomation). No npm/PyPI deps.
 #
 # Usage:
@@ -802,11 +821,20 @@ try {
         # instance to forward to). Its window belongs to a PID that did not
         # exist before the spawn, so the pre-spawn PID filter below could never
         # accept it — ask the spawned process itself first.
-        for ($i = 0; $i -lt 100 -and $newWin -eq [IntPtr]::Zero; $i++) {
+        for ($i = 0; $i -lt 100 -and ($null -eq $newWin -or $newWin -eq [IntPtr]::Zero); $i++) {
             try { $p.Refresh(); $mainWin = $p.MainWindowHandle } catch { $mainWin = [IntPtr]::Zero }
-            if ($mainWin -ne [IntPtr]::Zero) { $newWin = $mainWin; break }
+            # `$mainWin` can come back EMPTY (not [IntPtr]::Zero): once the
+            # spawn has exited, Process.MainWindowHandle is not always a
+            # materialised IntPtr, and `$null -ne [IntPtr]::Zero` is TRUE in
+            # PowerShell — so an unguarded test stored $null in $newWin and
+            # every later [ExtWin]::Title($newWin) died with
+            # 'nao e possivel converter o argumento "h"' instead of the real
+            # 'new browser window not found'. Measured 2026-11-10 (Chrome/156,
+            # live profile: spawn exits 21, no window ever appears).
+            if ($null -ne $mainWin -and $mainWin -ne [IntPtr]::Zero) { $newWin = $mainWin; break }
             Start-Sleep -Milliseconds 40
         }
+        if ($null -eq $newWin) { $newWin = [IntPtr]::Zero }
     }
     if ($newWin -eq [IntPtr]::Zero) {
         # Fallback (rare event miss): one bounded scan, then give up.
@@ -822,7 +850,23 @@ try {
             }
             Start-Sleep -Milliseconds 40
         }
-        if ($newWin -eq [IntPtr]::Zero) { throw 'new browser window not found' }
+        if ($newWin -eq [IntPtr]::Zero) {
+            # Chrome exits WITHOUT a window when the profile's singleton is
+            # alive and the new command line cannot be forwarded. MEASURED
+            # 2026-11-10 against Chrome/156 running with
+            # --user-data-dir=C:\ChromeDebugProfile: the spawn returns rc 21
+            # and creates ZERO Chrome_WidgetWin windows in 10 s (same with
+            # --remote-debugging-port copied from the running argv), while a
+            # fresh profile in the same shell DOES open a window — so the
+            # live profile refuses a second launcher, it is not a window
+            # station problem. The CDP route (Extensions.loadUnpacked on the
+            # running instance) is the one that works on such a profile.
+            $spawnState = 'spawn still running'
+            if ($null -ne $p) {
+                try { $p.Refresh(); if ($p.HasExited) { $spawnState = "spawn exit code $($p.ExitCode)" } } catch { }
+            }
+            throw "new browser window not found ($spawnState)"
+        }
     }
     $sweepSpawned = $false
     Write-ProgressLog ("auto-install: window '" + [ExtWin]::Title($newWin) + "'")
@@ -1072,7 +1116,14 @@ try {
     $result.error = $_.Exception.Message
     Write-ProgressLog "auto-install error: $($result.error)"
 } finally {
-    if ($newWin -ne [IntPtr]::Zero) {
+    # `$null -ne` is NOT redundant: PowerShell compares $null against an
+    # [IntPtr] as "not equal", so a null $newWin used to enter this branch and
+    # the [ExtWin]::IsWindow($null) call threw a type-conversion error from
+    # INSIDE finally — replacing the real catch message with
+    # 'nao e possivel converter o argumento "h", com valor: ""'. Measured
+    # 2026-11-10 while installing the Dark Reader fork: the operator saw the
+    # conversion text, not 'new browser window not found'.
+    if ($null -ne $newWin -and $newWin -ne [IntPtr]::Zero) {
         try { [ExtWin]::Close($newWin) } catch { }
         # The frontend opens the clip editor right after the route reports
         # 'installed' — if this extensions window is still alive then, the
@@ -1089,6 +1140,7 @@ try {
     # Sweep stray folder pickers: the picker is a separate top-level window
     # and survives the extensions-window close (seen live: 3 orphans).
     foreach ($h in [ExtWin]::AllWindows()) {
+        if ($null -eq $h) { continue }
         $t = [ExtWin]::Title($h)
         if ($t -match 'Selecionar o dir|Select the direct') {
             try { [ExtWin]::Close($h) } catch { }
@@ -1102,6 +1154,7 @@ try {
     # tab was closed by the old unconditional sweep).
     if ($sweepSpawned) {
         foreach ($h in [ExtWin]::AllWindows()) {
+            if ($null -eq $h) { continue }
             if ($before -contains $h) { continue }
             $t = [ExtWin]::Title($h)
             if ($t -match 'Nova guia|New Tab|xtens') {
