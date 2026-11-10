@@ -21,6 +21,29 @@ _has_pool = hasattr(at, "_get_download_pool")
 _skip_no_pool = pytest.mark.skipif(not _has_pool, reason="download pool not implemented yet")
 
 
+@pytest.fixture(autouse=True)
+def _quiet_box(monkeypatch):
+    """Pin the load signal the pool width reads.
+
+    `_download_pool_width()` cuts the fan-out to two pulls on a contended box
+    (measured 2026-11-10, stutter DM dm-64960896362c5563887a). Without this pin
+    the width would depend on whatever the machine happened to be doing when
+    the suite ran, which is exactly the kind of arm that reports red on a busy
+    box and green on an idle one.
+    """
+    monkeypatch.setattr(at, "_cpu_load_high", lambda: False, raising=False)
+
+
+def test_a_contended_box_gets_two_pulls(monkeypatch):
+    """Three to four ffmpeg pulls bought no drain and cost an interrupt storm."""
+    monkeypatch.setattr(at, "_cpu_load_high", lambda: True, raising=False)
+    assert at._download_pool_width() == at._CONTENDED_PULL_WIDTH == 2
+
+
+def test_a_quiet_box_keeps_the_governed_width():
+    assert at._download_pool_width() in (at._DOWNLOAD_POOL_SIZE, 8)
+
+
 # ---------------------------------------------------------------------------
 # 1. Pool creation
 # ---------------------------------------------------------------------------
