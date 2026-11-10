@@ -500,3 +500,27 @@ $ echo $?
 The `why` line is now emitted for **every** miss (a cold row that reports a `head_mode` is a real
 miss and says so), and the table prints `accounted structurally: N ... REAL MISSES: N` so the two
 halves are never read as one number.
+
+### 16.2 Green arm on a real population, and the frame arm still has no quiet box
+
+```
+$ PYTHONPATH=I:/!watcher py -3 -m watcher run --cpu 20 --single warmgate -- \
+    py -3 scripts/measure-warm-coverage.py --channel titiltei --negative --per-platform 8 --workers 6
+  ... negative control (outside the contract): 3 row(s)
+  cold  titiltei / Twitch  https://www.twitch.tv/videos/2900632885        ready=False seconds=0.0
+  WARM  titiltei / Kick    https://kick.com/titiltei/videos/b188ee68-...  ready=True  seconds=10.0
+  WARM  titiltei / YouTube https://www.youtube.com/watch?v=cbcHzVTidTQ    ready=True  seconds=6.0
+  wall 65.1s rows=27
+child exit code 0 — total 69.5s (startup 3.2s, wait 56.0s, wrapper cpu 0.69s, child cpu 0.06s)
+$ GATE-RC=0
+```
+
+The exit 0 is the CONTRACT's, not the pipeline's: `main()` returns 0 only when `real_misses()` is
+empty, and that run's only cold contract row is the live broadcast of §16. The 9th-row control
+behaves (Twitch cold, Kick/YouTube warm past the ceiling).
+
+**The frame half still cannot be measured**: the box measured **95.8 % busy over a 5 s kernel
+sample** at 18:5xZ (`GetSystemTimes`, idle delta vs total delta — no process sampling, so the
+figure is the machine's own). `verify-warm-instant.mjs` reports CLASS-INVALID above 25 %, so a run
+now would spend two minutes to produce no verdict. Card for the frame arms stays blocked on the
+quiet box; the server half of the Warm-8 contract (this section) is green and does not need one.
