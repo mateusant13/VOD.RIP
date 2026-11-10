@@ -1002,12 +1002,17 @@ def refresh_youtube_plan_inputs(
         saved = [ch for ch in saved_channels if isinstance(ch, dict)]
         write_back = persist
     groups: Dict[str, List[dict]] = {}
+    loaded = False
 
     def _rows_for(chan: Dict[str, Any]) -> List[dict]:
+        nonlocal loaded
         if index_rows is not None:
             return list(index_rows(chan) or ())
-        if not groups:
+        if not loaded:
+            # ONE scan per pass even when the index answers nothing: an empty
+            # grouping must not re-read the table for every channel.
             groups.update(_youtube_index_groups())
+            loaded = True
         out: Dict[str, dict] = {}
         for key in _channel_index_keys(chan):
             for row in groups.get(key) or ():
