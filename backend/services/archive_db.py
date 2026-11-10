@@ -633,6 +633,15 @@ def _open_conn(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=10000")
     conn.execute("PRAGMA synchronous=NORMAL")
+    # MEASURED 2026-11-10 03:2xZ: the transcribe child held this 12.2 GB file open
+    # and pulled 38.3 MB/s of READS plus 36.3 MB/s of WRITES for a whole 20 s
+    # window (the watcher's own stutter DM ranked the tree first on io). The
+    # default page cache is 2 MB, so every probe against idx_transcripts_video
+    # and every FTS trigger page went to disk on a file that no longer fits in
+    # anything but RAM. 128 MB is the writer's working set for one video's row
+    # set; it is bounded (one shared write connection) and it does not touch the
+    # thread-local READ connections, whose count grows with the thread count.
+    conn.execute("PRAGMA cache_size=-131072")
     # Name the opener BEFORE the registry append, so a reader that finds the
     # connection can always name the thread that made it (see _last_opener).
     # DEBUG: one line per connection, and connections are rare by design.
@@ -5794,6 +5803,7 @@ def search(
     mode: str = "broad",
     _channel_hint_out: Optional[list] = None,
     username: Optional[str] = None,
+    _semantic_out: Optional[dict] = None,
 ) -> list[dict]:
     """BM25 across transcripts + messages, memoised on the exact arguments.
 
@@ -5809,6 +5819,11 @@ def search(
     replayed from the cache on a hit so the response shape is identical
     either way. Semantics, ordering and mode handling all live in
     _search_uncached below.
+    A semantic call is also never a silent degradation: `_semantic_out`
+    (an out-param like _channel_hint_out) receives `served` plus a
+    SEMANTIC_* `reason` when the concept pass could not run, so the route
+    can answer with a distinct status instead of a lexical hit list.
+
     Semantic (embedding) searches are NOT memoised. Their result depends on
     the embed model's fingerprint, which changes when the model files change
     — with no transcript/chat write for the generation counter to see — so a
@@ -5832,6 +5847,7 @@ def search(
             mode=mode,
             _channel_hint_out=_channel_hint_out,
             username=username,
+            _semantic_out=_semantic_out,
         )
     search_tables = _search_tables_for_source(source)
     gen = _search_gen_now(search_tables)
@@ -5902,6 +5918,7 @@ def _search_uncached(
     mode: str = "broad",
     _channel_hint_out: Optional[list] = None,
     username: Optional[str] = None,
+    _semantic_out: Optional[dict] = None,
 ) -> list[dict]:
     """BM25 across transcripts + messages. Returns unified hits ordered by
     relevance: complete matches lead (exact phrase, then all-words), partial
@@ -6472,18 +6489,29 @@ def _search_uncached(
         out.append(h)
     if semantic and "transcript" in wanted:
         # Concept pass: tiered hybrid merge (exact lexical > semantic >
-        # partial lexical). Any embedding failure degrades to pure lexical.
+        # partial lexical). A failure no longer degrades silently: the
+        # status out-param carries the reason to the route, which refuses
+        # instead of dressing lexical rows as semantic hits.
+        sem_status: dict[str, Any] = {"served": False, "reason": SEMANTIC_FAILED}
         try:
             sem = _semantic_search(
                 q, fetch, platforms=platforms, video_id=video_id,
                 channel=channel, kinds=kinds, date_from=date_from,
                 date_to=date_to, lang=lang, want_yt_video=want_yt_video,
+                status_out=sem_status,
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - the concept pass is optional
+            logger.debug("archive_db: semantic pass raised", exc_info=True)
             sem = None
+        if _semantic_out is not None:
+            _semantic_out.update(sem_status)
         if sem:
             out = _merge_semantic_hits(out, sem, limit=int(limit))
             return _attach_platforms(out)
+    elif semantic and _semantic_out is not None:
+        _semantic_out.update(
+            served=False, reason=SEMANTIC_NO_TRANSCRIPT_SOURCE, matches=0
+        )
     return _attach_platforms(out[:limit])
 
 
@@ -7596,6 +7624,258 @@ def _embed_matrix_paths(mx: int) -> tuple[Path, Path]:
     return dbp.parent / f"{stem}.ids.npy", dbp.parent / f"{stem}.mat.npy"
 
 
+# Reason codes for the semantic pass: stable machine-readable tokens a caller
+# (the search route, the UI, an operator) branches on instead of parsing
+# prose. `_semantic_search` fills a status_out dict with one of these, and
+# semantic_status() names the request-time embedder verdict.
+SEMANTIC_EMBEDDER_MISSING = "embedder_missing"
+SEMANTIC_EMBEDDER_UNLOADABLE = "embedder_unloadable"
+SEMANTIC_EMBEDDER_UNAVAILABLE = "embedder_unavailable"
+SEMANTIC_QUERY_EMBED_FAILED = "query_embed_failed"
+SEMANTIC_PASSAGE_EMBED_FAILED = "passage_embed_failed"
+SEMANTIC_EMPTY_INDEX = "empty_index"
+SEMANTIC_MATRIX_UNAVAILABLE = "matrix_unavailable"
+SEMANTIC_MATRIX_SCOPE_MISMATCH = "matrix_scope_mismatch"
+SEMANTIC_TIME_BUDGET = "time_budget_exceeded"
+SEMANTIC_NO_TRANSCRIPT_SOURCE = "no_transcript_source"
+SEMANTIC_FAILED = "semantic_pass_failed"
+
+# Index-state reporting for the semantic pass. Cost, measured 2026-11-10 on
+# the live archive: `COUNT(*) FROM transcripts` 0.11 s warm / 0.85 s cold;
+# `COUNT(*) FROM transcript_embeddings` walks the 3.0 GB blob b-tree and
+# took 5.9-64 s. So the transcript count is queried on every call, the
+# vector count is read from the persisted .npy id header when that pair
+# matches the current head (exact for the snapshot `as_of` names), and the
+# blob COUNT(*) is only a fallback, memoised 60 s and stamped `counted_at`.
+_SEMANTIC_STATUS_TTL_S = 60.0
+_semantic_count_cache: dict[str, tuple[float, int]] = {}
+
+
+def _embedding_count_from_matrix(head_id: int) -> Optional[int]:
+    """Exact vector count from the persisted .npy id header, or None.
+
+    The ids array saved next to the matrix carries the count in its
+    128-byte header — the blob b-tree behind
+    `SELECT COUNT(*) FROM transcript_embeddings` took 5.9-64 s here."""
+    try:
+        import numpy as np
+
+        ids_p, _ = _embed_matrix_paths(head_id)
+        if ids_p.exists():
+            return int(np.load(ids_p, mmap_mode="r").shape[0])
+    except Exception:  # noqa: BLE001 - a broken .npy falls back to SQL
+        logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
+    return None
+
+
+def _vector_count_cached(db_key: str, refresh: bool) -> tuple[int, Optional[str]]:
+    """(embedded rows, ISO read time) — the exact COUNT(*), 60 s memoised.
+
+    Only the fallback path reaches this (no matching .npy header); the
+    timestamp travels with the number so a caller can see its age instead
+    of reading a cached count as live."""
+    now = time.monotonic()
+    hit = _semantic_count_cache.get(db_key)
+    if hit is not None and not refresh and now - hit[0] < _SEMANTIC_STATUS_TTL_S:
+        from datetime import datetime, timezone
+
+        read_at = datetime.fromtimestamp(
+            time.time() - (now - hit[0]), tz=timezone.utc
+        ).isoformat(timespec="seconds")
+        return hit[1], read_at
+    n = int(query("SELECT COUNT(*) AS n FROM transcript_embeddings")[0]["n"])
+    _semantic_count_cache[db_key] = (time.monotonic(), n)
+    from datetime import datetime, timezone
+
+    return n, datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _as_int(value: Optional[str]) -> Optional[int]:
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _backfill_state(
+    transcripts: int, indexed: int, head_id: int, table_max: int
+) -> dict:
+    """Why the vector index is where it is — the number alone hides exactly
+    the distinction the owner needs ("backfill disabled by feature X" vs
+    "running, cursor N of M" vs "stalled: cursor N, no completed cycle").
+
+    Read-only: no setting is flipped, no backfill is started."""
+    meta: dict[str, str] = {}
+    try:
+        for row in query(
+            "SELECT key, value FROM semantic_meta WHERE key IN (?, ?, ?)",
+            (_EMBED_CURSOR_KEY, _EMBED_CYCLE_MAX_KEY, _EMBED_CYCLE_FP_KEY),
+        ):
+            meta[str(row["key"])] = str(row["value"])
+    except sqlite3.Error:
+        pass
+    cursor = _as_int(meta.get(_EMBED_CURSOR_KEY))
+    cycle_max = _as_int(meta.get(_EMBED_CYCLE_MAX_KEY))
+    try:
+        from services.feature_registry import is_enabled
+
+        feature_enabled: Optional[bool] = bool(is_enabled("transcribe-vod"))
+    except Exception:  # noqa: BLE001 - a probe that cannot answer says so
+        feature_enabled = None
+    try:
+        # <db>.embed-backfill.lock is created by the running pass and
+        # removed when it exits (services/archive_embed.py).
+        running = Path(str(_db_path()) + ".embed-backfill.lock").exists()
+    except OSError:
+        running = False
+    if feature_enabled is False:
+        state = "disabled_by_feature"
+    elif running:
+        state = "running"
+    elif cursor and cycle_max is None:
+        # A walk advanced the cursor and never completed the range: the
+        # queue keeps resuming from a cursor with no cycle_max stamp.
+        state = "incomplete_cycle"
+    elif cycle_max is not None and table_max and table_max <= cycle_max:
+        state = "complete"
+    else:
+        state = "pending"
+    detail = {
+        "disabled_by_feature": "backfill disabled by feature transcribe-vod",
+        "running": f"backfill running (cursor {cursor} of {table_max})",
+        "incomplete_cycle": f"backfill stalled: cursor {cursor} with no completed cycle",
+        "complete": f"backfill complete through id {cycle_max}",
+        "pending": "backfill pending",
+        "unknown": "backfill state unknown",
+    }[state]
+    ahead = bool(cursor and head_id and cursor > head_id)
+    if ahead:
+        detail += f" (cursor {cursor} is ahead of the last written id {head_id})"
+    return {
+        "state": state,
+        "detail": detail,
+        "feature": "transcribe-vod",
+        "feature_enabled": feature_enabled,
+        "cursor": cursor,
+        "cycle_max": cycle_max,
+        "cycle_fingerprint": meta.get(_EMBED_CYCLE_FP_KEY),
+        "lock": "held" if running else "absent",
+        "cursor_ahead_of_head": ahead,
+        "missing": max(0, int(transcripts) - int(indexed)),
+    }
+
+
+def semantic_status(refresh: bool = False) -> dict:
+    """What the semantic pass can answer RIGHT NOW, and over how much.
+
+    `available` is the per-request verdict the search route refuses on: the
+    embedder resolves and can produce a query vector. `reason` carries the
+    machine-readable WHY when it cannot — `embedder_missing` (the model files
+    are absent) or `embedder_unloadable` (present but the ONNX session
+    failed). A model installed mid-process is picked up on the next call.
+
+    `index` always describes the stored vectors, so a caller can tell a
+    caught-up index from "33.5 % and frozen in August":
+      indexed / transcripts / coverage_fraction / missing — segments with
+        a vector, out of the transcript rows (both queried)
+      head_id — MAX(transcript_id) carrying a vector
+      table_max_id — MAX(transcripts.id)
+      indexed_source — "matrix_header" (the .npy snapshot, exact for the
+        head it was built at) or "count" (blob COUNT(*), see counted_at)
+      as_of — mtime of the persisted matrix pair (the vector snapshot date)
+      matrix — "ready" when the .npy pair for head_id exists, else "absent"
+      fingerprint_match — stored vectors came from the CURRENT model (None
+        when the model files are absent, so there is nothing to compare)
+      backfill — state/detail/cursor/cycle_max/lock for the embed queue
+
+    `refresh` re-reads the fallback COUNT(*) as well.
+    """
+    from services import archive_embed  # lazy: onnxruntime stays out of boot
+
+    db_key = str(_db_path())
+    index: dict[str, Any] = {
+        "indexed": 0,
+        "indexed_source": "unknown",
+        "counted_at": None,
+        "transcripts": 0,
+        "coverage_fraction": 0.0,
+        "missing": 0,
+        "head_id": 0,
+        "table_max_id": 0,
+        "as_of": None,
+        "matrix": "absent",
+        "fingerprint_match": None,
+        "backfill": {"state": "unknown", "detail": "backfill state unknown"},
+    }
+    try:
+        transcripts = int(query("SELECT COUNT(*) AS n FROM transcripts")[0]["n"])
+        head_id = int(query(
+            "SELECT COALESCE(MAX(transcript_id), 0) AS mx FROM transcript_embeddings"
+        )[0]["mx"])
+        table_max = int(query(
+            "SELECT COALESCE(MAX(id), 0) AS mx FROM transcripts"
+        )[0]["mx"])
+        indexed = _embedding_count_from_matrix(head_id)
+        counted_at: Optional[str] = None
+        if indexed is None:
+            indexed, counted_at = _vector_count_cached(db_key, refresh)
+            indexed_source = "count"
+        else:
+            indexed_source = "matrix_header"
+        ids_p, mat_p = _embed_matrix_paths(head_id)
+        matrix_ready = ids_p.exists() and mat_p.exists()
+        as_of = None
+        if matrix_ready:
+            from datetime import datetime, timezone
+
+            as_of = datetime.fromtimestamp(
+                mat_p.stat().st_mtime, tz=timezone.utc
+            ).isoformat(timespec="seconds")
+        index = {
+            "indexed": indexed,
+            "indexed_source": indexed_source,
+            "counted_at": counted_at,
+            "transcripts": transcripts,
+            "coverage_fraction": (
+                round(indexed / transcripts, 4) if transcripts else 0.0
+            ),
+            "missing": max(0, transcripts - indexed),
+            "head_id": head_id,
+            "table_max_id": table_max,
+            "as_of": as_of,
+            "matrix": "ready" if matrix_ready else "absent",
+            "fingerprint_match": None,
+            "backfill": _backfill_state(transcripts, indexed, head_id, table_max),
+        }
+    except (sqlite3.Error, OSError):
+        logger.debug("archive_db: semantic index state unavailable", exc_info=True)
+
+    fingerprint = archive_embed.embed_fingerprint()
+    available = archive_embed.model_available()
+    if available:
+        reason = None
+    elif fingerprint is None:
+        reason = SEMANTIC_EMBEDDER_MISSING
+    else:
+        reason = SEMANTIC_EMBEDDER_UNLOADABLE
+    stored_fp: Optional[str] = None
+    try:
+        row = query("SELECT value FROM semantic_meta WHERE key = 'embed_fingerprint'")
+        stored_fp = row[0]["value"] if row else None
+    except sqlite3.Error:
+        pass
+    # None = the current model files cannot be fingerprinted, so a stored
+    # vector-space stamp cannot be compared (not the same as "mismatched").
+    index["fingerprint_match"] = (stored_fp == fingerprint) if fingerprint else None
+    return {
+        "available": available,
+        "reason": reason,
+        "model": archive_embed.MODEL_ID,
+        "model_fingerprint": fingerprint,
+        "index": index,
+    }
+
+
 def _embed_matrix() -> tuple[object, object]:
     """(sorted transcript_ids, vec matrix) — lazy full-corpus cache.
 
@@ -7783,13 +8063,18 @@ def _semantic_search(
     date_to: Optional[str],
     lang: Optional[str],
     want_yt_video: bool = False,
+    status_out: Optional[dict] = None,
 ) -> Optional[list[dict]]:
     """Concept pass over transcript embeddings: cosine scan of the filtered
     scope with segments embedded lazily (bounded per query), ranked by
     cosine similarity alone — no second-stage model sits on top. Returns hits shaped
     like _table_search rows with score (0..1) and a 'semantic' flag, or
-    None when the embedding backend is unavailable — the caller then serves
-    pure lexical results.
+    None when the pass could not run.
+
+    A None is never silent: `status_out` (when the caller passes a dict)
+    gets `served: False` plus a SEMANTIC_* `reason`, so the search route can
+    refuse instead of dressing lexical rows as semantic hits. An empty scope
+    is a SERVED pass with zero concept matches (`served: True, matches: 0`).
 
     Hot path: the scope query selects ids only (no vec blobs, no text), the
     scan is a numpy BLAS matmul over the mmap'd matrix cache, and metadata
@@ -7797,6 +8082,20 @@ def _semantic_search(
     import numpy as np
 
     from services import archive_embed  # lazy: onnxruntime stays out of boot
+
+    def _stop(reason: str) -> None:
+        if status_out is not None:
+            status_out["served"] = False
+            status_out["reason"] = reason
+            status_out["matches"] = 0
+        return None
+
+    def _done(hits: list[dict]) -> list[dict]:
+        if status_out is not None:
+            status_out["served"] = True
+            status_out["reason"] = None
+            status_out["matches"] = len(hits)
+        return hits
 
     # Fail fast when the embedder is absent (this box has no ONNX model):
     # one memoized-load probe, then straight back to the caller's lexical
@@ -7807,7 +8106,7 @@ def _semantic_search(
     # sub-millisecond FileNotFoundError, so the gate is cheaper than
     # negative-caching a degraded verdict would be.
     if not archive_embed.model_available():
-        return None
+        return _stop(SEMANTIC_EMBEDDER_UNAVAILABLE)
 
     # Time budget: the pass must never wedge the request path on a slow
     # box. Checked between phases only (numpy ops cannot be cancelled); an
@@ -7838,17 +8137,17 @@ def _semantic_search(
     cached = _semantic_resp_cache.get(resp_key)
     if cached is not None:
         if time.monotonic() - cached[0] <= _SEMANTIC_RESP_TTL_S:
-            return [dict(h) for h in cached[1]]
+            return _done([dict(h) for h in cached[1]])
         _semantic_resp_cache.pop(resp_key, None)
 
     qkey = (q_embed, efp, archive_embed.embed_query)
     qv = _embed_query_cache.get(qkey)
     if qv is None:
         if _over_budget():
-            return None
+            return _stop(SEMANTIC_TIME_BUDGET)
         raw = archive_embed.embed_query(q_embed)
         if raw is None:
-            return None
+            return _stop(SEMANTIC_QUERY_EMBED_FAILED)
         qv = np.asarray(raw).reshape(-1).copy()  # (1, dim) -> (dim,)
         if len(_embed_query_cache) >= _EMBED_QUERY_CACHE_MAX:
             _embed_query_cache.popitem(last=False)
@@ -7888,20 +8187,24 @@ def _semantic_search(
         missing = []
     if missing:
         if _over_budget():
-            return None
+            return _stop(SEMANTIC_TIME_BUDGET)
         vecs = archive_embed.embed_texts([r["text"] for r in missing], "passage: ")
         if vecs is None:
-            return None
+            return _stop(SEMANTIC_PASSAGE_EMBED_FAILED)
         for r, v in zip(missing, vecs):
             set_transcript_embedding(r["transcript_id"], v.astype("<f4").tobytes())
 
     if _over_budget():
-        return None
-    ids, mat = _embed_matrix()
+        return _stop(SEMANTIC_TIME_BUDGET)
+    try:
+        ids, mat = _embed_matrix()
+    except Exception:  # noqa: BLE001 - an unloadable matrix is reported, never raised
+        logger.debug("archive_db: embed matrix unavailable", exc_info=True)
+        return _stop(SEMANTIC_MATRIX_UNAVAILABLE)
     if len(ids) == 0:
-        return None
+        return _stop(SEMANTIC_EMPTY_INDEX)
     if _over_budget():
-        return None
+        return _stop(SEMANTIC_TIME_BUDGET)
 
     # Scope ids: every matching transcript that has a vector. Unfiltered
     # searches (the common case) reuse the matrix ids — no per-query scan.
@@ -7909,7 +8212,7 @@ def _semantic_search(
         scope_ids = ids
     else:
         if _over_budget():
-            return None
+            return _stop(SEMANTIC_TIME_BUDGET)
         # LEFT JOIN videos, matching the lexical passes: transcript rows
         # whose video was never indexed stay in scope when only segment-
         # native filters (platform/video_id/lang) are active; video-backed
@@ -7933,7 +8236,7 @@ def _semantic_search(
         scope_ids = np.asarray([r["id"] for r in query(sql, params)], dtype=np.int64)
 
     if len(scope_ids) == 0:
-        return None
+        return _done([])  # the pass ran; nothing in scope has a vector
     if scope_ids is ids:
         # Full-corpus scope: score the matrix directly (indexing would copy
         # 2.8GB for zero benefit).
@@ -7946,16 +8249,16 @@ def _semantic_search(
         if np.any(idx >= len(ids)) or np.any(
             ids[np.minimum(idx, len(ids) - 1)] != scope_ids
         ):
-            return None
+            return _stop(SEMANTIC_MATRIX_SCOPE_MISMATCH)
         scores = _matmul_scores(mat, qv, idx=idx)
     if _over_budget():
-        return None
+        return _stop(SEMANTIC_TIME_BUDGET)
     order = np.argsort(-scores)
     top_n = min(max(fetch * 2, 30), _SEMANTIC_CAND_CAP)
     cand_ids = [int(scope_ids[int(i)]) for i in order[:top_n]]
     cand_scores = [float(scores[int(i)]) for i in order[:top_n]]
     if not cand_ids:
-        return None
+        return _done([])
     rows = query(
         "SELECT t.id AS transcript_id, t.platform, t.video_id, t.start_sec, "
         "t.text, t.lang AS lang, v.channel, "
@@ -8021,7 +8324,7 @@ def _semantic_search(
     if len(_semantic_resp_cache) >= _SEMANTIC_RESP_CACHE_MAX:
         _semantic_resp_cache.popitem(last=False)
     _semantic_resp_cache[resp_key] = (time.monotonic(), [dict(h) for h in out])
-    return out
+    return _done(out)
 
 
 # Channel-slug cache for the channel_hint query understanding: (loaded_at,

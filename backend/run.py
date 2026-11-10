@@ -288,6 +288,94 @@ def _listener_present(host: str, port: int) -> bool:
         return False
 
 
+def _reclaim_wedged_listener(host: str, port: int) -> bool:
+    """Free the port when a WEDGED VOD.RIP API of this repo owns it.
+
+    MEASURED 2026-11-10 00:00-03:01Z: `/api/exit` ran, the old process did NOT
+    exit (232 threads, 63 of them a leaked yt extract pool), and it kept the
+    :7897 listener open under SO_EXCLUSIVEADDRUSE. Every relaunch died on
+    `WinError 10048` and every client got `connection refused` for **1932 s**
+    (dev-all: "API dead on :7897 for 1932s ... attempt 60, never giving up") -
+    the API came back 9 s after the zombie was killed by hand.
+
+    The takeover is deliberately narrow. It acts ONLY when all three hold:
+      * the pid owning the port has `run.py` in its cmdline AND its cwd is THIS
+        repository, so a foreign program is never touched;
+      * `/api/health` does not answer 200 - a healthy sibling is the first-wins
+        case and exits 0 instead;
+      * the pid is not this process.
+    Returns True when the port was freed (the caller then re-binds).
+    """
+    try:
+        import psutil
+    except Exception:
+        return False
+
+    healthy = False
+    try:
+        from services.server_lifecycle import vodrip_api_healthy
+
+        healthy = bool(vodrip_api_healthy(port))
+    except Exception:
+        healthy = False
+    if healthy:
+        return False
+
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    victims = []
+    try:
+        for conn in psutil.net_connections(kind="inet"):
+            if not conn.laddr or conn.laddr.port != port or not conn.pid:
+                continue
+            if conn.pid == os.getpid():
+                continue
+            try:
+                proc = psutil.Process(conn.pid)
+                cmdline = " ".join(proc.cmdline())
+                cwd = proc.cwd()
+            except Exception:
+                continue
+            if "run.py" not in cmdline:
+                continue
+            try:
+                if os.path.normcase(os.path.abspath(cwd)) != os.path.normcase(here):
+                    continue
+            except Exception:
+                continue
+            victims.append(proc)
+    except Exception:
+        return False
+
+    freed = False
+    for proc in victims:
+        try:
+            print(
+                f"Port {port} is held by a WEDGED VOD.RIP API (pid {proc.pid}, "
+                f"{proc.num_threads()} threads) that does not answer /api/health - "
+                "reclaiming the listener",
+                file=sys.stderr,
+            )
+            proc.terminate()
+            try:
+                proc.wait(timeout=8)
+            except psutil.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except psutil.NoSuchProcess:
+                    pass
+            freed = True
+        except psutil.NoSuchProcess:
+            freed = True     # it was already gone: the port is free, which is the goal
+        except Exception as exc:
+            print(f"could not reclaim pid {proc.pid}: {exc}", file=sys.stderr)
+    if freed:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and _listener_present(host, port):
+            time.sleep(0.25)
+    return freed
+
+
 def _boot_station_bind(host: str, port: int, attempts: int = 3) -> socket.socket:
     """Take the listening socket, or exit/raise WITHOUT importing the app.
 
@@ -306,6 +394,11 @@ def _boot_station_bind(host: str, port: int, attempts: int = 3) -> socket.socket
                 print(f"VOD.RIP API already serving :{port} — exiting")
                 sys.exit(0)
             if attempt < attempts:
+                # A listener that answers nothing is either a WEDGED sibling of
+                # this repo (measured: 1932 s of dead API) or a foreign program.
+                # The reclaim only touches the former; otherwise the wait below
+                # is the whole answer.
+                _reclaim_wedged_listener(host, port)
                 wait_s = attempt * 2
                 print(
                     f"Port {port} is held by a listener that is not a healthy VOD.RIP "

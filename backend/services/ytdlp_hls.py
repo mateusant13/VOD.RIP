@@ -87,6 +87,24 @@ from services.ytdlp_guard import ytdlp_console_logger, ytdlp_js_runtimes
 
 logger = logging.getLogger(__name__)
 
+# ONE bounded pool per extract race, never a pool PER CALL.
+#
+# MEASURED 2026-11-10 03:00Z on the live API (pid 57124, py-spy dump): 23 + 22
+# + 18 = 63 idle "yt-preview"/"yt-fallback" threads, all `wait (threading.py)`,
+# out of 232 total. A per-call ThreadPoolExecutor cannot be reaped by
+# `shutdown(wait=False, cancel_futures=True)` once a leg is already RUNNING, and
+# a yt-dlp extract can run for minutes after the race deadline - so every
+# preview click that lost its race left up to three threads behind. Those
+# threads are non-daemon, so they also keep the interpreter (and its :7897
+# listener) alive after /api/exit: the process that would not die and made every
+# relaunch fail with WinError 10048 for 1932 s.
+#
+# Sized 2x the legs so one stuck generation cannot starve the next race while
+# the ceiling stays a number: 6 + 4 + 4 = 14 threads, whatever the click rate.
+_PREVIEW_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="yt-preview")
+_EXTRACT_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="yt-extract")
+_FALLBACK_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="yt-fallback")
+
 
 class StaleGooglevideoUrl(RuntimeError):
     """Signed googlevideo URL expired (403/404/410) — re-resolve before retry."""
@@ -837,7 +855,7 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
     winner: Optional[dict] = None
     source = ""
     fatal: Optional[BaseException] = None
-    pool = ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="yt-preview")
+    pool = _PREVIEW_POOL
     pending: set = set()
     try:
         futures = {pool.submit(fn): src for fn, src in tasks}
@@ -902,8 +920,6 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
                     break
     finally:
         settled.set()
-        with contextlib.suppress(Exception):
-            pool.shutdown(wait=False, cancel_futures=True)
     if winner:
         log_extract_ok(vid, source, winner, yt_session)
         return winner
@@ -960,7 +976,7 @@ def _youtube_extract_parallel_fast(
     winner: Optional[dict] = None
     source = ""
     fatal: Optional[BaseException] = None
-    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="yt-extract")
+    pool = _EXTRACT_POOL
     try:
         futures = {
             pool.submit(_inn): "innertube_pass",
@@ -997,8 +1013,6 @@ def _youtube_extract_parallel_fast(
                 break
     finally:
         settled.set()
-        with contextlib.suppress(Exception):
-            pool.shutdown(wait=False, cancel_futures=True)
     if winner:
         log_extract_ok(vid, source, winner, yt_session)
         return winner
@@ -1229,7 +1243,7 @@ def _youtube_extract_preview_with_retries(url: str, opts: dict) -> dict:
                     return None
                 return _youtube_extract_with_retries(url, slow_opts, attempts=2)
 
-            pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="yt-fallback")
+            pool = _FALLBACK_POOL
             try:
                 futures = {
                     pool.submit(_slow_inn): "innertube_slow",
@@ -1261,8 +1275,6 @@ def _youtube_extract_preview_with_retries(url: str, opts: dict) -> dict:
                             return info
             finally:
                 settled.set()
-                with contextlib.suppress(Exception):
-                    pool.shutdown(wait=False, cancel_futures=True)
 
     from services.youtube_diag import log_extract_fail
     from services.youtube_innertube import extract_video_id
