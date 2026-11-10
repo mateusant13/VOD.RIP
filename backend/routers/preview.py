@@ -1614,10 +1614,8 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         resolve_ms = (_time.monotonic() - t0) * 1000.0
         from services.preview_timing import log_server_session_created
         log_server_session_created(session, resolve_ms=resolve_ms)
-        # The resolve DID produce a session, so any stored gone-verdict is
-        # either stale or was wrong: clear it on the same row (no-op statement
-        # when there is no marker, which is the ordinary click).
-        _vodavail.forget(preview_url)
+        # A stored gone-verdict is cleared by the resolve pipeline itself
+        # (_resolve_pending_session), which is the writer for every resolve.
         # The badge fields this session's response will read, filled AFTER the
         # player has its `master_url` — the same fire-and-forget shape as the
         # transcribe bump below, and on the same dedicated pool so an archive
@@ -1712,8 +1710,9 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         # Kick said 404 for a thing that does exist in our archive (293 merged
         # live recordings had their upstream removed). That is "gone", not a
         # bad request, and the message must name the VOD — not the channel.
+        # The marker write lives in the resolve pipeline, which is where this
+        # exception is actually born (deferred resolves never reach this handler).
         logger.info("preview: upstream gone url=%s: %s", preview_url[:100], e)
-        _vodavail.remember_gone(preview_url, str(e))
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         logger.warning("preview session rejected url=%s: %s", preview_url[:100], e)
@@ -1767,22 +1766,19 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
                 "preview session rejected url=%s status=404 msg=%s",
                 preview_url[:100], e,
             )
-            # Twitch itself says there is no playable source for this VOD. That
-            # verdict is what makes the NEXT click answer in ~ms instead of
-            # paying the same resolve again (measured 9.0 s per click on
-            # 2883275549 before this write existed).
-            _vodavail.remember_gone(preview_url, str(e))
+            # The next click answers from the stored verdict in ~ms instead of
+            # paying this resolve again (measured 9.0 s per click on 2883275549);
+            # the write itself belongs to _resolve_pending_session, the one
+            # place that sees the exception however the resolve was dispatched.
             raise HTTPException(status_code=404, detail=str(e))
         # One structured-playability lookup for both the status and the message,
         # so a probe landing between two lookups cannot pair a 404 with "try
         # again" (or a 503 with "This video is unavailable.").
         status, message = youtube_error_response(e, preview=True, url=preview_url)
         logger.warning("preview session rejected url=%s status=%d msg=%s", preview_url[:100], status, message)
-        # 404 from the structured playability lookup is terminal (removed,
-        # private, does not exist); 503 is the transient bot gate and must NEVER
-        # be remembered -- that would hide a playable video for the window.
-        if status == 404:
-            _vodavail.remember_gone(preview_url, message)
+        # 404 = terminal (removed / private / does not exist) and the resolve
+        # pipeline marks the row; 503 = the transient bot gate and is never
+        # remembered. Same classification in one place: vod_availability.
         headers = {}
         if status == 503:
             # Gap 1: transient YouTube gate — the 30s negative cache makes an

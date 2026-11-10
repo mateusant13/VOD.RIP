@@ -7322,9 +7322,32 @@ def _resolve_pending_session(
         shell.resolve_exc = exc
         shell.mux_status = "error"
         shell.resolving = False
+        # THE VERDICT IS PERSISTED HERE, not in the route: a deferred resolve
+        # fails on this thread AFTER the POST has answered, so the route's
+        # exception handlers never see it (measured 2026-11-10: three POSTs on
+        # the dead VOD 2883275549 answered 200 in ~100 ms each and the row was
+        # still unmarked, because the failure only ever existed on the shell).
+        # One writer for every resolve, inline or deferred.
+        try:
+            from services import vod_availability
+
+            if vod_availability.is_terminal_gone(exc, url):
+                vod_availability.remember_gone(url, shell.resolve_error)
+        except Exception:  # noqa: BLE001 - never let the marker break the failure path
+            logger.debug("preview: vod marker write skipped url=%s", url[:100], exc_info=True)
         return
     try:
         _adopt_resolved_session(shell, resolved)
+        # A resolve that DID produce a session proves any stored gone-verdict
+        # wrong or stale. Same single writer as the failure branch above; the
+        # statement is a no-op when the row carries no marker (the ordinary
+        # click), so it costs one UPDATE and no WAL churn.
+        try:
+            from services import vod_availability
+
+            vod_availability.forget(url)
+        except Exception:  # noqa: BLE001 - never let the marker break a serve
+            logger.debug("preview: vod marker clear skipped url=%s", url[:100], exc_info=True)
         # The player's FIRST read of a progressive session opens the upstream
         # connection itself (measured 2026-10-31: first range 3 058 ms, next
         # 64 KB 99 ms). That cost is the connection, so it belongs in the

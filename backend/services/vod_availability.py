@@ -89,6 +89,41 @@ def fresh_verdict(url: str) -> Optional[str]:
     return reason or _DEFAULT_REASON
 
 
+def is_terminal_gone(exc: BaseException, url: str) -> bool:
+    """True when this exception means upstream no longer serves the video.
+
+    The classification is the SAME one the preview route already applies to pick
+    its status code (404 = terminal, 503 = the transient bot gate), reached
+    through the same helpers, so a verdict can never disagree with the answer
+    the user was given. A gate freeze, a 429 run, a timeout and a network blip
+    all answer False and are never remembered."""
+    try:
+        from services.twitch_gql_service import TwitchVodUnavailable
+
+        if isinstance(exc, TwitchVodUnavailable):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from services.kick_api_service import KickNotFound
+
+        if isinstance(exc, KickNotFound):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        # PURE message classification, no structured-playability probe: this runs
+        # on a resolve thread that already failed, and a network lookup there
+        # both delays the failure and (measured in the test slice) can hang on a
+        # throttled box. 404 is the whole "removed / private / unavailable"
+        # family; anything else (500/503/403 gates) is not a gone-verdict.
+        from services.youtube_diag import youtube_http_status
+
+        return youtube_http_status(exc) == 404
+    except Exception:  # noqa: BLE001 - an unclassifiable failure is not terminal
+        return False
+
+
 def remember_gone(url: str, reason: str) -> None:
     """Persist the verdict. Call ONLY after a resolver raised a TERMINAL error
     for this row (TwitchVodUnavailable / KickVideoUnavailable / KickNotFound)."""

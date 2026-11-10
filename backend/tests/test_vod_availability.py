@@ -85,6 +85,53 @@ def test_an_unparseable_url_can_never_be_marked():
     assert vod_availability.fresh_verdict("https://www.twitch.tv/videos/999999999") is None
 
 
+def test_the_resolve_thread_marks_a_terminal_failure(monkeypatch):
+    """The writer: a deferred resolve that fails terminally marks the row even
+    though the POST already answered (that is where the verdict is born)."""
+    from types import SimpleNamespace
+
+    from services.preview import session as sess
+    from services.twitch_gql_service import TwitchVodUnavailable
+
+    class _ManagerRaises:
+        def create_session(self, *a, **k):
+            raise TwitchVodUnavailable("Twitch reports no playable source")
+
+    monkeypatch.setattr(sess, "_manager", _ManagerRaises())
+    _seed()
+    shell = SimpleNamespace(
+        session_id="t-terminal", resolve_error="", resolve_exc=None,
+        mux_status="", resolving=True,
+    )
+    sess._resolve_pending_session(shell, VOD_URL, 0.0, 0.0, 360)
+
+    assert shell.resolve_exc is not None  # the failure itself is unchanged
+    assert vod_availability.fresh_verdict(VOD_URL) == shell.resolve_error
+
+
+def test_a_transient_failure_is_never_remembered(monkeypatch):
+    """The other half of the writer: a gate/network failure must never write the
+    marker, or a playable VOD is hidden for the whole window."""
+    from types import SimpleNamespace
+
+    from services.preview import session as sess
+
+    class _ManagerTransient:
+        def create_session(self, *a, **k):
+            raise RuntimeError("kick gate armed, retry later")
+
+    monkeypatch.setattr(sess, "_manager", _ManagerTransient())
+    _seed()
+    shell = SimpleNamespace(
+        session_id="t-transient", resolve_error="", resolve_exc=None,
+        mux_status="", resolving=True,
+    )
+    sess._resolve_pending_session(shell, VOD_URL, 0.0, 0.0, 360)
+
+    assert shell.resolve_exc is not None
+    assert vod_availability.fresh_verdict(VOD_URL) is None
+
+
 def test_the_route_refuses_with_the_stored_verdict_before_any_resolve(monkeypatch):
     """The click path: a fresh marker answers 404 carrying the STORED reason
     (which is what proves the guard answered, not the resolver), and the
@@ -124,6 +171,13 @@ def test_without_the_guard_the_same_click_reaches_the_resolver(monkeypatch):
 
     monkeypatch.setattr(preview_router, "create_session_pending", _resolver_reached)
     monkeypatch.setattr(vod_availability, "fresh_verdict", lambda url: None)
+    # The route's generic handler classifies failures with a playability probe
+    # (network). Keep this arm deterministic: the point is only that the click
+    # REACHED the resolver and got the generic answer, not what upstream said.
+    monkeypatch.setattr(
+        preview_router, "youtube_error_response",
+        lambda exc, **k: (500, "Preview failed — try again."),
+    )
 
     _seed()
     vod_availability.remember_gone(VOD_URL, "This VOD was removed upstream")
