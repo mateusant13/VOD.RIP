@@ -91,6 +91,24 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
+# BLAS/OpenMP arenas are sized from the CPU count when numpy/torch IMPORT, and
+# a reserved arena is pagefile-backed commit the box pays for whether or not a
+# byte of it is touched. Measured on this 20-core box (watcher dm-ce527bc2 /
+# dm-dfbed877): this child held 5.51 GB private against 0.03 GB resident, and
+# a bare `import numpy` costs 0.62 GB unpinned vs 0.05 GB at 2 threads. The
+# launch path (worker_server._child_env) sets the same defaults; they are
+# repeated here so a hand-started `python -m services.archive_transcribe`
+# cannot recreate the reservation. An explicit value from the caller wins.
+for _blas_var in (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+):
+    os.environ.setdefault(_blas_var, "2")
+del _blas_var
+
 # --- `--once` preflight: answer "someone else owns the queue" BEFORE the ----
 # ASR graph is imported. The guard in __main__ below asks the same question,
 # but by the time it runs this module has already imported sherpa/panns/

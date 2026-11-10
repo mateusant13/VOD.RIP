@@ -90,3 +90,39 @@ def test_the_termination_branch_runs_before_the_crash_counter():
         "the termination branch falls through into the crash counter"
     )
     assert src.count("crashes += 1") == 1, "a second crash counter site appeared"
+
+
+def test_the_child_env_pins_the_blas_arenas_even_when_the_db_path_is_known(monkeypatch):
+    """The arena reservation is paid whether or not the path shortcut returns.
+
+    Measured 2026-11-10 (watcher dm-ce527bc2007c160bbb84 / dm-dfbed8775a2c01ff4361):
+    the transcribe child held 5.51 GB of private commit against 0.03 GB of
+    resident memory, 183.7x its working set, and the lever named by the DMs is
+    the launch-time thread pin. The path shortcut below used to be the FIRST
+    statement and returned early, so an env built with VODRIP_ARCHIVE_DB already
+    set carried no pin at all - the branch this arm takes.
+    """
+    from worker_server import _BLAS_THREADS, _BLAS_THREAD_VARS, _child_env
+
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", r"H:\VOD.RIP-data\archive.db")
+    for var in _BLAS_THREAD_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+    env = _child_env()
+
+    missing = [v for v in _BLAS_THREAD_VARS if env.get(v) != _BLAS_THREADS]
+    assert not missing, f"unpinned BLAS vars on the early-return branch: {missing}"
+
+
+def test_the_child_env_never_overrides_an_explicit_ceiling(monkeypatch):
+    """A caller that already chose a ceiling keeps it; setdefault, not assign."""
+    from worker_server import _BLAS_THREAD_VARS, _child_env
+
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", r"H:\VOD.RIP-data\archive.db")
+    monkeypatch.setenv(_BLAS_THREAD_VARS[0], "2")
+    monkeypatch.setenv(_BLAS_THREAD_VARS[1], "1")
+
+    env = _child_env()
+
+    assert env[_BLAS_THREAD_VARS[0]] == "2"
+    assert env[_BLAS_THREAD_VARS[1]] == "1", "an explicit OMP ceiling must survive"

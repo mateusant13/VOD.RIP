@@ -202,6 +202,19 @@ def worker_live_cheap(age_s: int = 30, tag: str = "transcribe") -> Optional[bool
     return bool(row)
 
 
+# The child's BLAS/OpenMP arena ceiling, declared as a NUMBER (the stutter DM
+# contract asks for one on every process this repo starts). Two threads is the
+# same value the API uses in run.py, and it is enough for a single VOD lane.
+_BLAS_THREADS = "2"
+_BLAS_THREAD_VARS = (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
+
+
 def _child_env() -> dict:
     """The child's environment, with the archive DB path made explicit.
 
@@ -215,6 +228,15 @@ def _child_env() -> dict:
     import exactly as before, so this can only make the child cheaper.
     """
     env = dict(os.environ)
+    # BLAS/OpenMP arenas are sized from the CPU count at IMPORT, and reserved
+    # commit is pagefile-backed: the SAME 20-core box measured the child at
+    # 5.51 GB private commit against 0.03 GB resident (watcher dm-ce527bc2),
+    # and a bare `import numpy` costs 0.62 GB private unpinned vs 0.05 GB
+    # pinned to 2 threads. Sherpa/numpy in this child are not thread-hungry
+    # (one VOD, one lane), so the arena buys nothing and only feeds the
+    # pagefile the owner's interactive class waits behind.
+    for _var in _BLAS_THREAD_VARS:
+        env.setdefault(_var, _BLAS_THREADS)
     if env.get("VODRIP_ARCHIVE_DB", "").strip():
         return env
     path = queue_db_path_cheap()
