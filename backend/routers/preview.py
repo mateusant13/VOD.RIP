@@ -1244,6 +1244,18 @@ async def preview_warm_status(url: str = "", session: int = 0, prefer_height: in
     before/after probes cannot leak sessions.
     """
     raw = (url or "").strip()
+    if not raw:
+        # A caller that sends the wrong parameters (platform/video_id, a typo,
+        # no query at all) used to get `ready=false` for every row — MEASURED
+        # 2026-11-10: an audit armed with `platform=&video_id=` read 40/40 cold
+        # while the same rows answered 84/104 warm through `url=`, and the
+        # false row looks exactly like a warm regression. The endpoint probes a
+        # URL; say so in the status code, not in a body that reads as data.
+        raise HTTPException(
+            status_code=400,
+            detail="url is required (this endpoint probes a preview URL; "
+                   "platform/video_id are not parameters)",
+        )
     platform = (detect_platform(raw) or "") if raw else ""
     if platform == "YouTube":
         from services.preview.prog_head import head_mode, prog_head_status

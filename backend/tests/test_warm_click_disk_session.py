@@ -365,3 +365,23 @@ def test_a_playlist_entry_still_reaches_the_cached_head(monkeypatch):
     assert ctype == "video/mp4"
     assert b"".join(gen()) == b"ftyp-head"
     assert calls["range"] == "bytes=0-"
+
+
+def test_the_probe_refuses_a_call_with_no_url_instead_of_answering_false():
+    """MEASURED 2026-11-10: an audit armed with `?platform=&video_id=` read 40/40
+    `ready=false` while the SAME rows answered 84/104 warm through `?url=` —
+    the wrong-parameter body is indistinguishable from a total warm regression.
+    The endpoint probes a URL, so a missing one is a caller error (400), never
+    data."""
+    from fastapi import HTTPException
+
+    from routers.preview import preview_warm_status
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(preview_warm_status(url="", session=1, prefer_height=0))
+    assert caught.value.status_code == 400
+    assert "url is required" in str(caught.value.detail)
+
+    with pytest.raises(HTTPException) as blank:
+        asyncio.run(preview_warm_status(url="   ", session=0, prefer_height=0))
+    assert blank.value.status_code == 400
