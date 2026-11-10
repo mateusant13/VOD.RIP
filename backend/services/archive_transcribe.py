@@ -6838,6 +6838,40 @@ def _now_iso() -> str:
 _transcribe_cap: list[int] = [0]
 
 
+# How many CHAT-BACKFILL jobs one child may have in flight at once.
+#
+# The refill loop below claims while `len(pending) < budget`, and `budget` is
+# the LANE count (GPU + CPU lanes, 2..4 on this host), while `_claim_next_job`
+# hands back ANY kind. So a single pass could run that many chat replays at
+# once, each pulling a CDN stream and INSERTing into the same archive.db.
+#
+# WHY a ceiling: chat backfill is bulk network + insert work competing for the
+# disk the owner's interactive session needs, while transcription is what the
+# queue exists for. MEASURED 2026-11-10 on this box: the child
+# (`python -m services.archive_transcribe --once --poll-interval 2`, pid 50052)
+# read 148.5 MB/s with H:\VOD.RIP-data\archive.db (12.24 GB) open — 14 863 MB
+# read / 1 019 MB written over its lifetime — and a `py-spy record` fired
+# during a >20 MB/s burst put the hot thread in `_process_chat_job` (~line
+# 7337) inside yt-dlp `download_content`/`_parse_json`.
+#
+# Default 1: one chat replay per child pass. The knob exists so an operator can
+# widen it deliberately (up to 8); a garbage/absent value falls back to 1.
+# Nothing else is bounded here — transcriber concurrency, model loading,
+# `readrate` and the DB pragmas are untouched.
+_CHAT_BACKFILL_CONCURRENCY_ENV = "VODRIP_CHAT_BACKFILL_CONCURRENCY"
+_CHAT_BACKFILL_CONCURRENCY_MAX = 8
+
+
+def _chat_backfill_concurrency() -> int:
+    """Chat-backfill jobs allowed in flight per child (default 1, clamp 1..8)."""
+    raw = os.environ.get(_CHAT_BACKFILL_CONCURRENCY_ENV, "").strip()
+    try:
+        wanted = int(raw)
+    except ValueError:
+        return 1
+    return max(1, min(_CHAT_BACKFILL_CONCURRENCY_MAX, wanted))
+
+
 _live_placeholder_swept = False
 
 
@@ -6948,7 +6982,9 @@ def claim_gate_reason() -> str:
         return f"claim gate could not be read ({type(exc).__name__})"
 
 
-def _claim_next_job(exclude_ids: Optional[Iterable[str]] = None) -> Optional[dict]:
+def _claim_next_job(
+    exclude_ids: Optional[Iterable[str]] = None, *, allow_chat: bool = True,
+) -> Optional[dict]:
     """Atomically claim the newest queued transcribe/events/chat job (crash-stale too).
 
     A 'running' job is reclaimed only if untouched past its kind's stale
@@ -6993,6 +7029,13 @@ def _claim_next_job(exclude_ids: Optional[Iterable[str]] = None) -> Optional[dic
     WRITE: it flipped the row to 'running' and then the pass walked away from
     it, leaving a ghost that held the only lane with a dead pid — see
     `_release_unrun_claim`). Filtering it HERE means the row is never moved.
+
+    *allow_chat*=False drops 'chat' from the claimable kinds: the worker's
+    chat-backfill ceiling (`_chat_backfill_concurrency`, default one in
+    flight) is already spent, so the claim must not hand back a second chat
+    replay. The row is never MOVED by this — the filter is in the SELECT, not
+    a claim-then-release, so no 'running' ghost is manufactured and no hot
+    loop can re-claim the same row 2 ms later.
     """
     now = datetime.now(timezone.utc)
     # A transcribe row is RECLAIMABLE once its WORK mark leaves the same window
@@ -7057,16 +7100,20 @@ def _claim_next_job(exclude_ids: Optional[Iterable[str]] = None) -> Optional[dic
         at_cap = False
     if at_cap:
         # Cap reached: the only claimable kinds are the uncapped ones.
-        kinds_sql = "'events','chat'"
+        kinds = ["events", "chat"] if allow_chat else ["events"]
         focus_sql, focus_params = "", []
     elif focus is not None:
         # Focus held: the focused VOD's transcribe job wins, everything
         # else's transcribe work waits.
-        kinds_sql = "'transcribe','events','chat'"
+        kinds = ["transcribe", "events", "chat"] if allow_chat else ["transcribe", "events"]
         focus_sql = " AND (kind <> 'transcribe' OR (platform = ? AND video_id = ?))"
         focus_params = [focus[0], focus[1]]
     else:
-        kinds_sql, focus_sql, focus_params = "'transcribe','events','chat'", "", []
+        kinds = ["transcribe", "events", "chat"] if allow_chat else ["transcribe", "events"]
+        focus_sql, focus_params = "", []
+    # Static literals only (never row data), so the interpolation is safe and
+    # the parameter order below stays (focus, exclude, cutoffs).
+    kinds_sql = ",".join(f"'{k}'" for k in kinds)
     # String comparison is valid: both sides come from _now_iso (UTC, same width).
     exclude = [str(i) for i in (exclude_ids or ()) if i]
     exclude_sql, exclude_params = "", []
@@ -8639,6 +8686,15 @@ def _run_worker(
         once_grace = _once_grace_seconds() if once else 0.0
         last_work_at: list = [None]
 
+        def _chat_in_flight() -> int:
+            """Chat backfills this pass is running RIGHT NOW.
+
+            `pending` maps Future -> claimed job, so this is the authoritative
+            count: a job leaves it when its future settles, which is exactly
+            when a chat lane frees up. See `_chat_backfill_concurrency` for why
+            the ceiling exists and what it was measured against."""
+            return sum(1 for job in pending.values() if job.get("kind") == "chat")
+
         def _refill() -> None:
             while len(pending) < budget:
                 if _WORKER_STOP.is_set():
@@ -8667,7 +8723,13 @@ def _run_worker(
                         )
                         time.sleep(_RSS_CHECK_INTERVAL_S)
                         continue
-                job = _claim_next_job(exclude_ids=once_seen_ids if once else None)
+                # A second chat replay is claimed only while the ceiling is
+                # unspent; with it spent the claim's SELECT simply stops
+                # returning 'chat' rows (no claim-then-release, so no ghost).
+                job = _claim_next_job(
+                    exclude_ids=once_seen_ids if once else None,
+                    allow_chat=_chat_in_flight() < _chat_backfill_concurrency(),
+                )
                 if job is None:
                     return
                 if once:

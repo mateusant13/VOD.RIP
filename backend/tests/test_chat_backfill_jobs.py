@@ -332,8 +332,12 @@ def test_claim_next_job_reclaims_stale_heartbeat_only(scratch_db):
     # stale-heartbeat running twitch job -> reclaimed, heartbeat refreshed
     archive_db.enqueue_job("tw-bf-stale", "chat", "twitch", "9002")
     archive_db.update_job("tw-bf-stale", status="running")
+    # work_heartbeat dominates the claim's stale predicate
+    # (COALESCE(work_heartbeat, heartbeat, updated_at)) and update_job() stamps
+    # it fresh, so BOTH liveness marks must age — with only `heartbeat` aged the
+    # row stayed fresh through work_heartbeat and the reclaim never fired.
     archive_db.execute(
-        "UPDATE archive_jobs SET heartbeat=? WHERE id=?",
+        "UPDATE archive_jobs SET heartbeat=?, work_heartbeat=NULL WHERE id=?",
         ("2020-01-01T00:00:00Z", "tw-bf-stale"),
     )
     claimed = archive_transcribe._claim_next_job()
@@ -360,7 +364,7 @@ def test_claim_next_job_reclaims_stale_heartbeat_only(scratch_db):
         "a yt chat job with NULL heartbeat keeps the flat 2h window"
     )
     archive_db.execute(
-        "UPDATE archive_jobs SET updated_at=? WHERE id=?",
+        "UPDATE archive_jobs SET updated_at=?, work_heartbeat=NULL WHERE id=?",
         ("2020-01-01T00:00:00Z", "chat-youtube-9003"),
     )
     claimed = archive_transcribe._claim_next_job()
@@ -373,7 +377,8 @@ def test_claim_next_job_reclaims_stale_heartbeat_only(scratch_db):
     archive_db.enqueue_job("tr-stale", "transcribe", "youtube", "9004")
     archive_db.update_job("tr-stale", status="running")
     archive_db.execute(
-        "UPDATE archive_jobs SET updated_at=?, heartbeat=? WHERE id=?",
+        "UPDATE archive_jobs SET updated_at=?, heartbeat=?, work_heartbeat=NULL "
+        "WHERE id=?",
         ("2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z", "tr-stale"),
     )
     claimed = archive_transcribe._claim_next_job()

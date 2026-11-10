@@ -64,6 +64,15 @@ SLICES = {
     "transcribe": [
         "test_*transcri*.py", "test_asr_*.py", "test_worker*.py",
         "test_parakeet*.py", "test_*scratch*.py", "test_*fetch*.py",
+        # The chat-backfill claim/dispatch surface lives in
+        # archive_transcribe.py (the refill loop + _claim_next_job), so its
+        # tests belong to the family that edits it. Without this glob
+        # test_chat_backfill_concurrency.py — the arm that pins ONE chat job in
+        # flight per child — matched no slice and would rot unrun. Deliberately
+        # NOT "test_*chat*.py": that also drags test_chat_full_history_e2e_real
+        # (network) into a capped slice.
+        "test_chat_backfill*.py", "test_chat_job_budget_requeue.py",
+        "test_scheduler_yt_chat_backfill.py",
     ],
     "warm": [
         "test_*warm*.py", "test_prog_head*.py", "test_youtube*.py",
