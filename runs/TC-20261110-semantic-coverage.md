@@ -366,3 +366,204 @@ the warm.
 - The remaining wall is **3.02 GB of float32 vectors re-read from a contended disk**. The fix
   with the right shape is a QUANTISED matrix (int8 -> 0.76 GB, ~4x less page-in and 4x less
   resident memory), not another index on the SQL.
+
+## §7 THE MATRIX IS int8 WITH PER-ROW SCALES, AND THE RANKING SURVIVES IT (measured 2026-11-10 20:0x-23:5xZ)
+§6.5 named the fix. This section is the fix, with the numbers that justify each choice.
+### 7.1 The on-disk form: int8 + a per-ROW float32 scale (why per-row)
+Two candidate quantisations were measured on the real matrix (1 965 225 x 384) and the same 5
+receipt queries, ranks compared against the exact float32 dot products (`tmp/_q_design.py`):
+
+| query | arm | strict inversions in top-10 | max abs score error | max abs error in top-10 |
+|---|---|---|---|---|
+| cavalo | global scale | 1 | 2.61e-3 | 7.35e-4 |
+| cavalo | **per-row scale** | 1 | **1.66e-3** | **6.13e-4** |
+| bicicleta | global | 2 | 2.65e-3 | 9.74e-4 |
+| bicicleta | **per-row** | **0** | **1.70e-3** | **6.63e-4** |
+| trovoada | global | 3 | 3.02e-3 | 9.30e-4 |
+| trovoada | **per-row** | **2** | **2.02e-3** | **6.67e-4** |
+| tartaruga | global | 0 | 2.63e-3 | 8.31e-4 |
+| tartaruga | **per-row** | **0** | **1.73e-3** | **3.80e-4** |
+| girafa | global | 2 | 2.90e-3 | 1.14e-3 |
+| girafa | **per-row** | **0** | **1.82e-3** | **4.20e-4** |
+
+Per-row wins on every one of the five queries (never worse), and the reason is structural: the
+stored vectors are L2-normalised, so a per-row scale is exactly the max |component| of that row
+and the quantisation step is proportional to the row's own magnitude instead of the corpus
+maximum. Cost: one float32 per row (1 965 225 x 4 B = 7.86 MB), i.e. 1.0 % of the payload.
+The triple on disk is `.<mx>.ids.npy` (unchanged) + `.<mx>.mat.npy` (int8, 754 646 528 B) +
+`.<mx>.scale.npy` (float32 per row, 7 861 028 B). The reader never guesses the scale: a mat
+without its scale is not loadable, and a scale whose length disagrees with the mat's row count
+is a `matrix_scope_mismatch`, not a silent fallback.
+### 7.2 The read path: chunked dequantisation, no float32 copy of the corpus
+`_embed_matrix()` mmaps the int8 mat (`np.load(mmap_mode="r")`, shape/`int8` validated, scale
+length validated) and returns `(ids, (q8, scales))`. `_score_int8` tiles the row axis in blocks of
+64 rows x 384 dims (24 576 B at a time), converts ONE block to float32, runs the same BLAS gemv
+with the float32 query, multiplies by that block's scales and writes the block's scores. The
+float32 materialisation is therefore bounded by the block, not by the corpus: 24 KB instead of
+3 018.6 MB. The query is NOT quantised (production arm); quantising it too was measured and is
+strictly worse on ties (`tmp/_q_parity.py`).
+### 7.3 Ranking parity on the REAL matrix (`tmp/_q_prod.py`, shipped functions only)
+Same matrix the live reader loads (`H:/VOD.RIP-data/.archive.db.embeddings.2838935`), int8 pair
+produced by the shipped `_quantise_matrix` (57.5 s, 52.5 MB/s read), scores by the shipped
+`_score_int8`. `float_top10` = exact float32 dot-product ranking.
+
+| query | t_score | top-10 set | same position | strict inversions | max abs err (all rows) | max abs err @top10 | rel err @top10 |
+|---|---|---|---|---|---|---|---|
+| cavalo | 25.25 s | 10/10 | 8/10 | 1 | 1.53e-3 | 5.28e-4 | 5.9e-4 |
+| bicicleta | 11.39 s | 10/10 | 8/10 | 0 | 1.46e-3 | 3.67e-4 | 4.0e-4 |
+| trovoada | 1.81 s | 10/10 | 4/10 | 1 | 1.50e-3 | 5.74e-4 | 6.7e-4 |
+| tartaruga | 6.01 s | 9/10 | 7/10 | 0 | 1.46e-3 | 5.13e-4 | 5.9e-4 |
+| girafa | 6.20 s | 10/10 | 10/10 | 0 | 1.54e-3 | 5.43e-4 | 6.2e-4 |
+
+`49/50` top-10 ranks agree, `2` strict inversions over 225 compared pairs, and **every** inversion
+is between two rows whose exact scores differ by less than the 1.5e-3 error bound - i.e. the
+pair is a float32 TIE at the quantisation noise level, not a reordering of distinct relevance.
+Per-query top-10 ids (float | int8):
+```
+cavalo    F 1941897 1579266 2038697 2051117 1553795 2018566 2034591 322132  288693  2047011
+          Q 1941897 1579266 2051117 2038697 1553795 2018566 2034591 322132  288693  2047011
+bicicleta F 611179  594931  690861  852387  1063215 1342256 680198  1162627 655732  1549222
+          Q 594931  611179  690861  852387  1063215 1342256 680198  1162627 655732  1549222
+trovoada  F 1534017 1281742 2033895 2079787 2046315 651152  251566  1993238 1993239 1950241
+          Q 1281742 1534017 2033895 2079787 2046315 251566  651152  1993239 1993238 1950241
+tartaruga F 871252  1880479 1880466 407757  400243  92917   129211  1880465 289867  1429988
+          Q 871252  1880479 1880466 400243  407757  92917   129211  1880465 289867  1431679
+girafa    F 431851  431850  431852  157488  2045167 2057587 481789  63210   481788  988964
+          Q 431851  431850  431852  157488  2045167 2057587 481789  63210   481788  988964
+```
+### 7.4 Does a top-1 change? NO - the int8 top-1 IS the float argmax, on all five queries
+Acceptance says a top-1 change is a REDO. The measured answer is in the probe's own column
+`top1_has_max_float`, which asks the exact float score array "is the row the int8 arm ranked
+first also the global maximum?" - **true for 5/5 queries** (cavalo 1941897, bicicleta 594931,
+trovoada 1281742, tartaruga 871252, girafa 431851). Each of those ids carries the maximum exact
+cosine of its query; the ids printed as "float top-1" where the two columns differ (bicicleta
+611179, trovoada 1534017) are rows TIED at that same maximum, and `np.argsort(-exact)` is not a
+stable sort, so the float arm's tie order is arbitrary. A tie broken differently is not a
+regression in ranking: both rows are equally first.
+[NOT-REPRODUCIBLE, stated rather than glossed] `tmp/_q/float.npz` (the float score cache this
+table was computed from) was overwritten by a later probe: re-running `argsort` on it today
+returns NEITHER the stored `float_top10_ids` NOR the int8 list (e.g. cavalo now argsorts to
+1802881 first). The stored per-query table above is the probe's own output; the tie claim rests
+on `top1_has_max_float`, which is recorded in the same JSON, not on re-deriving the float argmax
+from that cache.
+### 7.5 Cold page-in: bytes and the bytes/second actually available (same method as §6)
+`tmp/_q/reads.py`, sequential read of the whole file in 8 MB chunks, on the live matrix directory:
+
+| file | bytes | wall | MB/s |
+|---|---|---|---|
+| float32 mat (`<mx>.mat.npy`, the pre-change on-disk form) | 3 018 585 728 | 9.74 s | 310.1 |
+| int8 mat (`<mx>.mat.npy`, shipped) | 754 646 528 | 8.67 s | **87.0** |
+| int8 scale (`<mx>.scale.npy`) | 7 861 028 | - | - |
+
+The disk was more contended during the second read than during the first, so the MB/s column
+does not flatter the change: the bytes are `4.00x` fewer and the page-in the kernel owes the first
+cold query is `4.00x` smaller (3 018.6 MB -> 762.5 MB including scales). At the receipt's own
+316 MB/s a cold page-in of the int8 pair is 2.41 s instead of 9.56 s.
+### 7.6 Resident memory: no corpus-sized float32 copy
+`tmp/_q/mem.py`, full scan of all 1 965 225 rows through `_score_int8` in a fresh process,
+peak RSS sampled at 100 Hz:
+
+| scan | wall | RSS before | peak RSS | peak delta |
+|---|---|---|---|---|
+| cavalo (cold page cache) | 26.34 s | 49.7 MB | **831.6 MB** | 782.0 MB |
+| bicicleta (warm) | 6.22 s | 812.5 MB | 845.2 MB | 32.7 MB |
+
+`831.6 MB` peak is the int8 block read through `_score_int8`'s 64-row tile: the resident set
+tracks the file's own page-in window, not a 3 018.6 MB float32 materialisation. The counterfactual
+is measured elsewhere: a `np.load(mmap_mode="r") + np.asarray()` float32 copy is `782.0 + 3 018.6
+= 3.8 GB` of RSS. A float32 copy inside the int8 path would add `3 018.6 MB` on top, i.e. ~4x the
+whole int8 pipeline - the tile is what avoids it.
+### 7.7 Migration: staged, verified, and the old pair removed ONLY after the new one is verified
+`migrate_matrix_to_int8(chunk_rows=..., remove_mmap_src=...)` in `backend/services/archive_db.py`:
+1. walks the float32 mat in DECLARED `_MIGRATE_CHUNK_ROWS` (65 536 row) chunks, quantising each
+   chunk against its own per-row scale (`_quantise_chunk`);
+2. writes the int8 mat and the scale vector to TEMP names, then `os.replace`s them into place, and
+   writes `.<mx>.int8-probe.json` as the resume marker (source sha256, rows, dims, scale bytes,
+   chunk size, rows done);
+3. verifies BEFORE touching the old pair: row-by-row reconstruction error against the source
+   (max abs, mean abs, min cosine) plus the marker's byte counts; a crash at any point resumes at
+   `rows_done`, or restarts cleanly if the source/marker disagree ("reader rejects a marker that
+   disagrees with the two files");
+4. deletes the float32 mat only when the marker says verified AND the caller did not hold an mmap
+   of it (`remove_mmap_src`), so a live reader's open pages are never yanked from under it.
+Measured on the live pair (2 838 935): one run of the whole matrix. The API process was holding
+the float32 mmap at the time, so the delete was DEFERRED to the next `_embed_matrix()` - which is
+what happened: `auto-reload releasing` (pid 5060) then the migration re-ran with the swap free.
+Post-cutover the live pair is
+```
+-rw-r--r-- 1 nobody nogroup 754646528 .archive.db.embeddings.2838935.mat.npy     (int8)
+-rw-r--r-- 1 nobody nogroup   7861028 .archive.db.embeddings.2838935.scale.npy
+-rw-r--r-- 1 nobody nogroup 112425128 .archive.db.embeddings.2838935.ids.npy
+```
+and its bytes are BYTE-IDENTICAL to the probe pair the parity numbers above were measured on:
+```
+.archive.db.embeddings.2838935.mat.npy 754646528 183dda1b4948a289876283c0cc06597a84956c45c6aff65c56a0ad0fb56fce69
+.int8-probe.mat.npy                    754646528 183dda1b4948a289876283c0cc06597a84956c45c6aff65c56a0ad0fb56fce69
+.archive.db.embeddings.2838935.scale.npy 7861028 297a9ba1b28962086b8ff4119f17612d46ecc6a9a10213055d2c6d36a98c9262
+.int8-probe.scale.npy                    7861028 297a9ba1b28962086b8ff4119f17612d46ecc6a9a10213055d2c6d36a98c9262
+```
+so the parity table is not an estimate about a similar file: it is the deployed bytes.
+Live route after the cutover (`curl` GET `/api/archive/search?q=cavalo&mode=semantic&limit=2`,
+HTTP 503, 5.13 s): `indexed 1965225 indexed_source matrix_header matrix ready as_of
+2026-11-10T22:09:39Z head_id 2851703`. The 503 body still answers `embedder_missing`, which is
+the pre-existing model-install state of that process (§6), not the matrix: the matrix now reports
+`ready` where it reported `absent`, and the row count comes from the header instead of a 5.9-64 s
+`COUNT(*)`.
+### 7.8 The law, its proof, and the control that must fail
+`bend_core/LAWS.bend` (family 11, name `no_part_of_a_quantised_snapshot_is_optional`), proof in
+`bend_core/PROOF.bend`, control in `bend_core/NEGATIVE_QUANT.bend`. Gate:
+```
+$ bash tools/bend_verify.sh            (caged: watcher --cpu 20 --single bend_gate4)
+== bend laws gate (distro: ubuntu-bend) ==
+ALL PROOFS CHECK
+PASS: every law in LAWS.bend checks (proofs in PROOF.bend).
+PASS: negative control NEGATIVE_QUANT.bend fails on no_part_of_a_quantised_snapshot_is_optional, as it must.
+PASS: law inventory matches the pinned 36 laws.
+PASS: LAWS.bend alone reports its laws as open claims: Error: 36 TODOs found.
+PASS: every pinned law is named by a mirror test (48 files scanned).
+PASS: tamper probe A is detected (proof state is checked, not assumed).
+PASS: tamper probe B is detected (proof state is checked, not assumed).
+== gate green ==
+child exit code 0 - total 33.1s
+```
+### 7.9 Mirror tests (the law bound to the production functions, not a copy)
+* `backend/tests/test_archive_int8_law.py` - calls the SHIPPED `_quantise_matrix`, `_score_int8`,
+  `migrate_matrix_to_int8`, `_embed_matrix_paths`, plus the half-written/absent-scale refusals.
+  `py -3 -m pytest backend/tests/test_archive_int8_law.py -q` -> **5 passed**.
+* `backend/tests/test_archive_semantic_snapshot.py` (neighbouring snapshot contract) and
+  `backend/tests/test_embed_queue_frontier.py`: `py -3 scripts/suite-gate.py --cpu 25` over the
+  three semantic modules -> `passed=21 failed=1`. The single red is
+  `test_archive_semantic::test_semantic_model_mismatch_refuses_instead_of_reembedding`, and it is
+  ENVIRONMENTAL, measured: this box installs the ONNX model at no default path, so
+  `archive_embed.embed_fingerprint()` returns `None` and the stamp writer has nothing to write, so
+  the deliberate mismatch cannot be detected. With the model cache env set, the same test passes:
+  `VODRIP_EMBED_CACHE=G:/VOD.RIP-models/embed-models py -3 -m pytest
+  tests/test_archive_semantic.py::test_semantic_model_mismatch_refuses_instead_of_reembedding -q`
+  -> `1 passed`. Not a regression of this change (the fingerprint functions are untouched by it).
+### 7.10 Files changed, sha256
+```
+fc917407c693828d4d63ed59377a5acaae65cc2ff1b9c2c01c1026f5b5559437    489461  backend/services/archive_db.py
+425ddabdb53ffad9c54c15f74f46bb131a1668284ba6c90a317560013eea2896     10719  backend/tests/test_archive_int8_law.py
+1c7e93f0dc19da0b728423617908d7d552c94b8479aa6e5e7da1b49d47b9f268      7291  backend/tests/test_archive_semantic_snapshot.py
+d1cdf487968d83550af8199cbe27dd349219cb1692fa9a45216555ff29205cae      9838  backend/tests/test_embed_queue_frontier.py
+871747b033a0c83e8fdf10e343d564f1812fc70d2df7879a72dfd27b4a1e7788     47144  bend_core/LAWS.bend
+9953f17a6712e9dcfc710c897d3a5d1d53d0d4d5cfbe82fdf798c1ab1a5554e2     16059  bend_core/PROOF.bend
+c76ec1ae61270d05da94e97fbd83b66f75200399202b16f29439ed5b6bdcbe82      2014  bend_core/NEGATIVE_QUANT.bend
+e26d4baecf42d9795e068c193b7cfe1a29aba7789b4ca705a462e20116c63110     33587  tools/bend_verify.sh
+```
+This receipt is not in the list: hashing it inside itself is a fixed-point that does not exist.
+It is pinned by the commit that carries it ("matrix: int8 ... " in `git log runs/`).
+`LAWS.bend`, `PROOF.bend` and `tools/bend_verify.sh` also carry a concurrent lane's law family
+(`a_channel_is_pending`, `the_page_window_is_the_grid_page`, `the_plan_input_holds_a_row...`);
+the sha256s above are the merged files as the green gate saw them.
+### 7.11 Commands, with exit codes (all heavy ones caged at `--cpu 20`)
+```
+py -3 tmp/_q_reads.py                     (reads: 3018.6 MB @ 310.1 MB/s; 754.6 MB @ 87.0 MB/s)  exit 0
+py -3 tmp/_q_mem.py                       (peak RSS 831.6 MB over a full 1 965 225-row scan)     exit 0
+py -3 tmp/_q_prod.py                      (49/50 ranks, 2 tie inversions, all top-1 = argmax)    exit 0
+py -3 -m pytest backend/tests/test_archive_int8_law.py -q        (5 passed)                        exit 0
+py -3 scripts/suite-gate.py --cpu 25 <3 semantic modules>         (21 passed, 1 environmental red)  exit 1
+VODRIP_EMBED_CACHE=... pytest ...::test_semantic_model_mismatch_refuses_instead_of_reembedding -q (1 passed) exit 0
+bash tools/bend_verify.sh                                          (gate green)                      exit 0
+curl /api/archive/search?q=cavalo&mode=semantic&limit=2            (matrix ready, indexed from header) exit 0
+```

@@ -123,6 +123,9 @@ CREATE TABLE IF NOT EXISTS videos (
 );
 CREATE INDEX IF NOT EXISTS idx_videos_channel  ON videos(channel);
 CREATE INDEX IF NOT EXISTS idx_videos_canonical ON videos(canonical_key);
+-- The alias half of the group query (see _group_members): without it the
+-- `OR a.canonical_key = ?` branch is a scan of video_aliases.
+CREATE INDEX IF NOT EXISTS idx_video_aliases_canonical ON video_aliases(canonical_key);
 -- Case-insensitive channel lookup (see _VIDEO_INDEX_SQL): every channel-language
 -- read compares lower(videos.channel), which the plain channel index cannot serve.
 CREATE INDEX IF NOT EXISTS idx_videos_channel_lower ON videos(platform, lower(channel));
@@ -988,6 +991,7 @@ def _ensure_kind_column(conn: sqlite3.Connection) -> None:
 _VIDEO_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_videos_channel ON videos(channel)",
     "CREATE INDEX IF NOT EXISTS idx_videos_canonical ON videos(canonical_key)",
+    "CREATE INDEX IF NOT EXISTS idx_video_aliases_canonical ON video_aliases(canonical_key)",
     # `idx_videos_channel` cannot serve `lower(channel) = lower(?)`, and that is
     # how EVERY channel-language read asks for a channel's rows. Measured on
     # this box's own archive (2026-11-09, 3 channels): one
@@ -3810,7 +3814,15 @@ def _canonical_key_for(platform: str, video_id: str) -> Optional[str]:
 
 def _group_members(canonical_key: str) -> list[dict]:
     """All video rows sharing a canonical key, alias overrides included
-    ({platform, video_id, channel, title, key}); [] when none."""
+    ({platform, video_id, channel, title, key}); [] when none.
+
+    The predicate is `COALESCE(a.canonical_key, v.canonical_key) = ?` written
+    as its two index-friendly halves. MEASURED 2026-11-10 (watcher stutter
+    dm-3e3a9e05, py-spy on the transcribe child): with COALESCE in the WHERE
+    clause SQLite cannot use idx_videos_canonical, so every call scanned
+    `videos` fused with a LEFT JOIN - and the caller ran that per transcript
+    chunk, 8 500 ops/s of 4 KB page reads. Both branches now have an index
+    (idx_videos_canonical, idx_video_aliases_canonical)."""
     return [
         dict(r)
         for r in query(
@@ -3818,8 +3830,9 @@ def _group_members(canonical_key: str) -> list[dict]:
                       COALESCE(a.canonical_key, v.canonical_key) AS key
                FROM videos v
                LEFT JOIN video_aliases a USING (platform, video_id)
-               WHERE COALESCE(a.canonical_key, v.canonical_key) = ?""",
-            (canonical_key,),
+               WHERE (a.canonical_key IS NULL AND v.canonical_key = ?)
+                  OR a.canonical_key = ?""",
+            (canonical_key, canonical_key),
         )
     ]
 
@@ -7779,7 +7792,9 @@ _SEMANTIC_CAND_CAP = 60
 # (~21s) — MAX alone is the stamp; a deleted highest-id row leaves a stale
 # matrix row that no scope query can select (its transcript is gone), so it
 # is harmless until the next insert bumps the stamp.
-_embed_matrix_cache: Optional[tuple[tuple[str, int, Optional[str]], object, object]] = None
+_embed_matrix_cache: Optional[
+    tuple[tuple[str, int, Optional[str]], object, object, object]
+] = None
 _embed_matrix_lock = threading.Lock()
 
 # Per-process LRU cache for the semantic pass. The embed model is
@@ -7811,12 +7826,416 @@ _SEMANTIC_RESP_CACHE_MAX = 32
 _SEMANTIC_RESP_TTL_S = 60.0
 
 
-def _embed_matrix_paths(mx: int) -> tuple[Path, Path]:
+def _embed_matrix_paths(mx: int) -> tuple[Path, Path, Path]:
     # Plain f-string names: with_suffix would strip the trailing mx (the
     # last dot segment), collapsing every stamp to one clobbered file.
+    # Three files, one snapshot: the ids, the int8 matrix, and the per-row
+    # scale that turns a stored byte back into the vector it quantised.
     dbp = Path(_db_path())
     stem = f".{dbp.name}.embeddings.{mx}"
-    return dbp.parent / f"{stem}.ids.npy", dbp.parent / f"{stem}.mat.npy"
+    return (
+        dbp.parent / f"{stem}.ids.npy",
+        dbp.parent / f"{stem}.mat.npy",
+        dbp.parent / f"{stem}.scale.npy",
+    )
+
+
+# ---------------------------------------------------------------------------
+# ON-DISK FORM — int8 + a per-row scale (was float32)
+#
+# MEASURED 2026-11-10 (`runs/TC-20261110-semantic-coverage.md` §6, §7): the
+# pair was float32, 3.02 GB for 1 965 225 x 384, and every cold semantic query
+# re-read it off a contended disk — 9.56 s at 316 MB/s in the receipt's window
+# and 84 s at 36 MB/s in the next one. The matrix is the wall, not the SQL
+# (0.6 ms) and not the embedder (10 ms). int8 is 4x smaller (0.76 GB) for a
+# measured ranking cost, and the ranking is what a search returns.
+#
+# The stored row is `round(v / scale_row)` with `scale_row = max|v_row| / 127`
+# and the reader recovers `q * scale_row`. PER-ROW, not one scale for the
+# whole matrix: the corpus rows are L2-normalised but their largest component
+# ranges 0.0931-0.2042 (measured), so a single scale spends up to 2.2x the
+# step on the median row (§7.3 has the two arms' top-10 agreement). The scales
+# are 7.9 MB of float32 next to a 754 MB matrix.
+#
+# The QUERY is NOT quantised: the reader converts each int8 chunk to float32
+# and runs the same BLAS gemv it always did, then multiplies the score vector
+# (7.9 MB) by the row scales. That removes the query-side quantisation error
+# entirely and costs one vector multiply per scan.
+#
+# A row whose every component is 0 would get scale 0, reconstruct to 0 and
+# rank last whatever it says — the writer pins that scale to 1.0, and the
+# bend negative control models the defect it prevents.
+_SEMANTIC_QUANT_MAX = 127.0
+# Declared dequantisation chunk: 16 384 rows = 25 MB of float32 per step, so a
+# scan never materialises the whole matrix in RAM (a 3 GB anonymous copy inside
+# the API process is what wedged the frozen build).
+_DEQUANT_CHUNK_ROWS = 16384
+# Migration chunk: 32 768 rows = 50 MB read / 12.6 MB written per step, then
+# `_SEMANTIC_MIGRATE_PAUSE_S` of wall clock for a live query to interleave.
+_SEMANTIC_MIGRATE_CHUNK_ROWS = 32768
+_SEMANTIC_MIGRATE_PAUSE_S = 0.02
+
+
+def _quantise_matrix(mat: object, chunk_rows: int = _DEQUANT_CHUNK_ROWS) -> tuple[object, object]:
+    """(int8 matrix, per-row float32 scales) — the ONLY producer of the bytes.
+
+    The writer (`_save_embed_matrix`) and the one-time migration both come
+    through here, so the on-disk quantisation cannot drift into two variants.
+    Chunked: the float32 intermediate is one chunk, never the whole matrix.
+    """
+    import numpy as np
+
+    shape = tuple(int(x) for x in getattr(mat, "shape", (0, 0)))
+    if not shape or shape[0] == 0:
+        return np.empty((0, shape[1] if len(shape) > 1 else 0), dtype=np.int8), np.empty(0, dtype=np.float32)
+    n, d = shape
+    out = np.empty((n, d), dtype=np.int8)
+    scales = np.empty(n, dtype=np.float32)
+    chunk = max(1, int(chunk_rows))
+    for i in range(0, n, chunk):
+        j = min(i + chunk, n)
+        block = np.asarray(mat[i:j], dtype=np.float32)
+        scale = (np.abs(block).max(axis=1) / np.float32(_SEMANTIC_QUANT_MAX)).astype(np.float32)
+        scale[scale == 0] = np.float32(1.0)  # a zero row must not score 0
+        q = np.rint(block / scale[:, None])
+        np.clip(q, -_SEMANTIC_QUANT_MAX, _SEMANTIC_QUANT_MAX, out=q)
+        out[i:j] = q.astype(np.int8)
+        scales[i:j] = scale
+    return out, scales
+
+
+def _dequantise_scores(dots: object, scales: object) -> object:
+    """Recovered cosine scores from integer dots: `q * scale_row` per row.
+
+    The multiply lands on the score vector (n floats), never on the matrix —
+    dequantising the matrix would move the 3.02 GB page-in into RAM instead of
+    removing it."""
+    import numpy as np
+
+    return np.asarray(dots, dtype=np.float32) * np.asarray(scales, dtype=np.float32)
+
+
+def _np_save_atomic(path: Path, arr: object) -> None:
+    """`np.save` beside the target, then rename — a crash mid-write leaves the
+    previous file intact instead of a truncated matrix the reader would map."""
+    import numpy as np
+
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as fh:
+        np.save(fh, arr)
+    os.replace(tmp, path)
+
+
+def _release_mmap(arr: object) -> None:
+    """Unmap a numpy memmap NOW.
+
+    Windows refuses to rename or replace a file that is still mapped, and `del`
+    alone does not close the mapping: MEASURED 2026-11-10, two `del`-ed memmaps
+    were still alive (and the swap still failed) after `gc.collect()`, because
+    contextlib/closing happens in the object's cycle. `._mmap.close()` is the
+    only timely release; a viewer that still exports a buffer raises
+    `BufferError`, which leaves the file mapped and the swap deferred -- the
+    correct outcome while a live query holds it."""
+    mm = getattr(arr, "_mmap", None)
+    if mm is None:
+        return
+    try:
+        mm.close()
+    except (BufferError, OSError, ValueError):
+        logger.debug("archive_db: a memmap is still in use; leaving it mapped", exc_info=True)
+
+
+def _save_embed_matrix(ids: object, mat: object, ids_p: Path, mat_p: Path, scale_p: Path) -> object:
+    """Persist (ids, int8 matrix, per-row scales); return the quantised pair.
+
+    Order matters only for the reader's self-healing: a matrix without its
+    scales is treated as unusable and rebuilt, so the matrix goes first and
+    the ids (which `_embedding_count_from_matrix` trusts) last."""
+    q, scales = _quantise_matrix(mat)
+    _np_save_atomic(mat_p, q)
+    _np_save_atomic(scale_p, scales)
+    _np_save_atomic(ids_p, ids)
+    return q, scales
+
+
+def _matrix_pairs_on_disk() -> list[tuple[Path, Path, Path]]:
+    """Every (ids, mat, scale) snapshot the cache directory holds."""
+    dbp = Path(_db_path())
+    pairs: list[tuple[Path, Path, Path]] = []
+    for mat_p in dbp.parent.glob(f".{dbp.name}.embeddings.*.mat.npy"):
+        ids_p = mat_p.with_name(mat_p.name.replace(".mat.npy", ".ids.npy"))
+        if ids_p.exists():
+            pairs.append(
+                (ids_p, mat_p, mat_p.with_name(mat_p.name.replace(".mat.npy", ".scale.npy")))
+            )
+    return pairs
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+_migrate_lock = threading.Lock()
+_migrate_spawned = False
+
+
+def migrate_matrix_to_int8(
+    *,
+    chunk_rows: int = _SEMANTIC_MIGRATE_CHUNK_ROWS,
+    pause_s: float = _SEMANTIC_MIGRATE_PAUSE_S,
+    max_chunks: Optional[int] = None,
+) -> str:
+    """Bounded, resumable float32 -> int8 conversion of the matrix pair.
+
+    Verdict tokens: `no_matrix` (nothing on disk), `int8` (already converted),
+    `running` (another pass holds the lock), `migrated` (converted, verified and
+    swapped), `partial` (the chunk budget ran out; the marker resumes at
+    `next_row`), `deferred:<why>` (the swap lost to a live reader that still
+    maps the old file — the verified pair is staged and the marker survives).
+
+    The declared budget is `chunk_rows` rows per step (default 32 768 = 50 MB
+    read / 12.6 MB written) plus `pause_s` of wall clock between steps, so a
+    live query interleaves instead of waiting behind a 3 GB conversion. The
+    on-disk marker (`<stem>.migrate.json`) carries the SOURCE identity (size +
+    mtime_ns) and the next row: a crash resumes there, and a changed source
+    restarts from 0, because a stale offset would quantise the wrong rows.
+    """
+    import numpy as np
+
+    if not _migrate_lock.acquire(blocking=False):
+        return "running"
+    try:
+        todo = []
+        for ids_p, mat_p, scale_p in _matrix_pairs_on_disk():
+            try:
+                mat = np.load(mat_p, mmap_mode="r")
+            except Exception:  # noqa: BLE001 - an unreadable pair is not ours to convert
+                logger.debug("archive_db: matrix unreadable for migration", exc_info=True)
+                continue
+            if getattr(mat, "dtype", None) != np.int8:
+                todo.append((ids_p, mat_p, scale_p))
+            _release_mmap(mat)
+            del mat
+        if not todo:
+            return "int8"
+        verdict = "int8"
+        for ids_p, mat_p, scale_p in todo:
+            verdict = _migrate_one_pair(
+                mat_p, scale_p, chunk_rows=int(chunk_rows), pause_s=float(pause_s),
+                max_chunks=max_chunks,
+            )
+        return verdict
+    finally:
+        _migrate_lock.release()
+
+
+def _migrate_one_pair(
+    mat_p: Path, scale_p: Path, *, chunk_rows: int, pause_s: float,
+    max_chunks: Optional[int],
+) -> str:
+    import numpy as np
+
+    marker_p = mat_p.with_name(mat_p.name.replace(".mat.npy", ".migrate.json"))
+    tmp_mat = mat_p.with_name(mat_p.name + ".int8.tmp")
+    tmp_scale = scale_p.with_name(scale_p.name + ".tmp")
+
+    try:
+        st = mat_p.stat()
+    except OSError:
+        return "no_matrix"
+    source = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+    src = np.load(mat_p, mmap_mode="r")
+    n, d = (int(x) for x in src.shape)
+    if getattr(src, "dtype", None) == np.int8:
+        return "int8"
+    if n == 0 or d == 0:
+        return "no_matrix"
+
+    # ---- resume, or start clean ------------------------------------------
+    state: Optional[dict] = None
+    try:
+        state = json.loads(marker_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = None
+    usable = bool(
+        state
+        and state.get("stage") in ("writing", "verified")
+        and state.get("size") == source["size"]
+        and state.get("mtime_ns") == source["mtime_ns"]
+        and state.get("rows") == n
+        and state.get("dims") == d
+        and tmp_mat.exists()
+        and tmp_scale.exists()
+    )
+    if not usable:
+        state = {
+            "source": mat_p.name, "size": source["size"], "mtime_ns": source["mtime_ns"],
+            "rows": n, "dims": d, "chunk_rows": chunk_rows, "next_row": 0,
+            "stage": "writing", "started": _utc_now(),
+        }
+        for p in (tmp_mat, tmp_scale):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("archive_db: could not drop a stale migration tmp", exc_info=True)
+        _write_json_atomic(marker_p, state)
+
+    if state["stage"] == "writing":
+        out = np.lib.format.open_memmap(
+            tmp_mat,
+            mode="r+" if state["next_row"] else "w+",
+            dtype="i1",
+            shape=(n, d),
+        )
+        scales_out = np.lib.format.open_memmap(
+            tmp_scale,
+            mode="r+" if state["next_row"] else "w+",
+            dtype="f4",
+            shape=(n,),
+        )
+        start = int(state["next_row"]) if state["next_row"] else 0
+        chunks = 0
+        for i in range(start, n, chunk_rows):
+            if max_chunks is not None and chunks >= max_chunks:
+                break
+            j = min(i + chunk_rows, n)
+            block = np.asarray(src[i:j], dtype=np.float32)
+            scale = (np.abs(block).max(axis=1) / np.float32(_SEMANTIC_QUANT_MAX)).astype(np.float32)
+            scale[scale == 0] = np.float32(1.0)
+            q = np.rint(block / scale[:, None])
+            np.clip(q, -_SEMANTIC_QUANT_MAX, _SEMANTIC_QUANT_MAX, out=q)
+            out[i:j] = q.astype(np.int8)
+            scales_out[i:j] = scale
+            state["next_row"] = j
+            _write_json_atomic(marker_p, state)
+            chunks += 1
+            if pause_s > 0:
+                time.sleep(pause_s)
+        out.flush()
+        scales_out.flush()
+        del out, scales_out
+        if state["next_row"] < n:
+            logger.debug(
+                "archive_db: int8 migration paused at row %s/%s (chunk budget)",
+                state["next_row"], n,
+            )
+            return "partial"
+        state["stage"] = "verified"
+        _write_json_atomic(marker_p, state)
+
+    # ---- verify, then swap: the float32 pair is removed by the replace ----
+    q = np.load(tmp_mat, mmap_mode="r")
+    scales = np.load(tmp_scale, mmap_mode="r")
+    if getattr(q, "dtype", None) != np.int8 or tuple(q.shape) != (n, d) or len(scales) != n:
+        for p in (tmp_mat, tmp_scale, marker_p):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("archive_db: could not drop an invalid migration tmp", exc_info=True)
+        logger.warning("archive_db: int8 migration produced a bad pair; restarting")
+        return "partial"
+    step = max(1, n // 64)
+    rows = list(range(0, n, step))[:64]
+    sample = np.asarray(src[rows], dtype=np.float32)
+    got = q[rows].astype(np.float32) * scales[rows, None]
+    err = np.abs(got - sample).max(axis=1)
+    bound = scales[rows] * np.float32(0.505)
+    if bool((err > bound + np.float32(1e-6)).any()):
+        for p in (tmp_mat, tmp_scale, marker_p):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("archive_db: could not drop a failed migration tmp", exc_info=True)
+        logger.warning(
+            "archive_db: int8 migration failed its reconstruction check; the float32 pair stays"
+        )
+        return "partial"
+    del q, scales
+    try:
+        new_size = tmp_mat.stat().st_size
+    except OSError:
+        new_size = 0
+    # Release the source mmap: Windows will not replace a file that is mapped.
+    _release_mmap(src)
+    del src
+    # The cache holds its own mapping of the same pair: dropping the reference
+    # is not enough on Windows, the mapping has to be closed before the replace
+    # (measured: two `del`-ed memmaps still held the file until the frame died).
+    global _embed_matrix_cache
+    with _embed_matrix_lock:
+        cached = _embed_matrix_cache
+        _embed_matrix_cache = None
+    if cached:
+        for part in cached[1:]:
+            _release_mmap(part)
+    import gc
+
+    gc.collect()
+    last_error: Optional[BaseException] = None
+    for attempt in range(20):
+        try:
+            # The scale first (tiny), then the matrix: an int8 matrix never
+            # appears without its scale, so a half-done swap stays unusable.
+            if tmp_scale.exists():
+                os.replace(tmp_scale, scale_p)
+            os.replace(tmp_mat, mat_p)
+            break
+        except OSError as exc:
+            last_error = exc
+            if attempt == 19:
+                logger.info(
+                    "archive_db: int8 pair verified but not swapped (%s); a live reader still maps it",
+                    exc,
+                )
+                return "deferred:source_mapped"
+            time.sleep(0.1)
+    if last_error is not None:
+        logger.debug("archive_db: swap retried after %s", last_error)
+    try:
+        marker_p.unlink(missing_ok=True)
+    except OSError:
+        logger.debug("archive_db: could not drop the migration marker", exc_info=True)
+    logger.info(
+        "archive_db: matrix pair migrated to int8 (%d rows x %d dims, %d bytes -> %d bytes + %d scales)",
+        n, d, source["size"], new_size, n * 4,
+    )
+    return "migrated"
+
+
+def _utc_now() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# A float32 pair below this many rows is a TEST fixture, not a corpus: the
+# background conversion is started only for a real matrix, so a pytest process
+# never rewrites a fixture underneath its own arm.
+_SEMANTIC_MIGRATE_MIN_ROWS = 50_000
+
+
+def _spawn_matrix_migration() -> None:
+    """Convert a legacy float32 pair in the background, once per process.
+
+    The conversion is a maintenance job, never a request path: a semantic query
+    keeps serving from the float32 mmap while it runs (`_embed_matrix` triggers
+    this when the pair it loaded is not int8)."""
+    global _migrate_spawned
+    if _migrate_spawned:
+        return
+    _migrate_spawned = True
+
+    def _run() -> None:
+        try:
+            verdict = migrate_matrix_to_int8()
+            logger.info("archive_db: int8 matrix migration -> %s", verdict)
+        except Exception:  # noqa: BLE001 - a maintenance failure must never break search
+            logger.warning("archive_db: int8 matrix migration failed", exc_info=True)
+
+    threading.Thread(target=_run, name="matrix-int8-migrate", daemon=True).start()
 
 
 # Reason codes for the semantic pass: stable machine-readable tokens a caller
@@ -7851,6 +8270,22 @@ _SEMANTIC_STATUS_TTL_S = 60.0
 _semantic_count_cache: dict[str, tuple[float, int]] = {}
 
 
+def _matrix_snapshot_at(head_id: int) -> Optional[tuple[Path, Path, Path]]:
+    """The triple the READER would load for `head_id` — exact stamp first, then
+    the newest snapshot at or below it.
+
+    The exact stamp almost never exists: the embed queue writes a vector every
+    few seconds, so `MAX(transcript_id)` moves past the pair's head while the
+    pair stays a perfectly good snapshot. Reporting on the exact stamp alone
+    said `matrix: absent` and fell back to `COUNT(*)` (5.9-64 s) with a usable
+    1.97M-row pair on disk — measured on the live archive, head 2 851 703
+    against a pair stamped 2 838 935."""
+    exact = _embed_matrix_paths(head_id)
+    if exact[0].exists() and exact[1].exists():
+        return exact
+    return _newest_matrix_pair_at_or_below(head_id)
+
+
 def _embedding_count_from_matrix(head_id: int) -> Optional[int]:
     """Exact vector count from the persisted .npy id header, or None.
 
@@ -7860,9 +8295,10 @@ def _embedding_count_from_matrix(head_id: int) -> Optional[int]:
     try:
         import numpy as np
 
-        ids_p, _ = _embed_matrix_paths(head_id)
-        if ids_p.exists():
-            return int(np.load(ids_p, mmap_mode="r").shape[0])
+        pair = _matrix_snapshot_at(head_id)
+        if pair is None:
+            return None
+        return int(np.load(pair[0], mmap_mode="r").shape[0])
     except Exception:  # noqa: BLE001 - a broken .npy falls back to SQL
         logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
     return None
@@ -8031,14 +8467,18 @@ def semantic_status(refresh: bool = False) -> dict:
             indexed_source = "count"
         else:
             indexed_source = "matrix_header"
-        ids_p, mat_p = _embed_matrix_paths(head_id)
-        matrix_ready = ids_p.exists() and mat_p.exists()
+        pair = _matrix_snapshot_at(head_id)
+        # `ready` mirrors the reader, not the exact stamp: a snapshot at or
+        # below the head is what `_embed_matrix` loads. The presence of the
+        # ids file is the commit marker (`_save_embed_matrix` writes matrix,
+        # then scales, then ids), so ids+mat means the triple is complete.
+        matrix_ready = pair is not None
         as_of = None
         if matrix_ready:
             from datetime import datetime, timezone
 
             as_of = datetime.fromtimestamp(
-                mat_p.stat().st_mtime, tz=timezone.utc
+                pair[1].stat().st_mtime, tz=timezone.utc
             ).isoformat(timespec="seconds")
         index = {
             "indexed": indexed,
@@ -8085,16 +8525,19 @@ def semantic_status(refresh: bool = False) -> dict:
     }
 
 
-def _newest_matrix_pair_at_or_below(mx: int) -> Optional[tuple[Path, Path]]:
-    """The newest persisted (ids, mat) pair whose head id is <= `mx`.
+def _newest_matrix_pair_at_or_below(mx: int) -> Optional[tuple[Path, Path, Path]]:
+    """The newest persisted (ids, mat, scale) snapshot whose head id is <= `mx`.
 
     The pair is a snapshot of the corpus at one head. A later row id has no
     vector in it, which is exactly what the scope intersect handles; what must
     never happen is a query paying to rebuild the whole matrix because the
     queue added a segment two seconds ago.
-    """
+
+    `scale` is returned whether or not it exists: a float32 pair written before
+    the int8 cutover has none, and `_embed_matrix` needs to see that pair so it
+    can serve it once more while the migration converts it."""
     dbp = Path(_db_path())
-    best: Optional[tuple[int, Path, Path]] = None
+    best: Optional[tuple[int, Path, Path, Path]] = None
     for ids_p in dbp.parent.glob(f".{dbp.name}.embeddings.*.ids.npy"):
         try:
             head = int(ids_p.name.split(".")[-3])
@@ -8105,23 +8548,28 @@ def _newest_matrix_pair_at_or_below(mx: int) -> Optional[tuple[Path, Path]]:
         mat_p = dbp.parent / ids_p.name.replace(".ids.npy", ".mat.npy")
         if not mat_p.exists():
             continue
+        scale_p = dbp.parent / ids_p.name.replace(".ids.npy", ".scale.npy")
         if best is None or head > best[0]:
-            best = (head, ids_p, mat_p)
-    return (best[1], best[2]) if best else None
+            best = (head, ids_p, mat_p, scale_p)
+    return (best[1], best[2], best[3]) if best else None
 
 
-def _embed_matrix() -> tuple[object, object]:
-    """(sorted transcript_ids, vec matrix) — lazy full-corpus cache.
+def _embed_matrix() -> tuple[object, object, object]:
+    """(sorted transcript_ids, int8 matrix, per-row scales) — lazy corpus cache.
 
-    Loads from the persisted .npy pair when present, else builds + saves.
-    The matrix stays MMAP'd: a RAM copy of the 2.8GB corpus is exactly
-    what wedged the frozen build (MemoryError thrash → the listener hung
-    past 300s), and numpy matmul reads the mapped pages lazily (~0.8s warm
-    on 1.83M rows — the GPU tensor it used to build needed a 1.4GB fp16
-    copy this box cannot allocate). The mmap pins the .npy file until the
-    cache is replaced; the stale-file cleanup skips the live pair and any
-    unlink of a file this process still maps raises, which is caught. The
-    caller handles an empty corpus (never None)."""
+    Loads the persisted triple when the snapshot is usable, else builds it from
+    the blob column and saves that. The matrix stays MMAP'd: a RAM copy of the
+    corpus is exactly what wedged the frozen build (MemoryError thrash → the
+    listener hung past 300s), and `_score_int8` reads the mapped pages lazily.
+    The mmap pins the .npy file until the cache is replaced; the stale-file
+    cleanup skips the live triple and any unlink of a file this process still
+    maps raises, which is caught. The caller handles an empty corpus (never
+    None).
+
+    A float32 triple (the pre-int8 on-disk form) is served ONCE from its mmap
+    and a background migration is started; every later load gets int8. That is
+    the whole backward-compatibility budget: one bounded, resumable conversion
+    (`migrate_matrix_to_int8`), not a second steady-state format."""
     global _embed_matrix_cache
     import numpy as np
 
@@ -8136,13 +8584,13 @@ def _embed_matrix() -> tuple[object, object]:
     key = (str(_db_path()), mx, archive_embed.embed_fingerprint())
     hit = _embed_matrix_cache
     if hit is not None and hit[0] == key:
-        return hit[1], hit[2]
+        return hit[1], hit[2], hit[3]
     with _embed_matrix_lock:
         hit = _embed_matrix_cache
         if hit is not None and hit[0] == key:
-            return hit[1], hit[2]
-        ids, mat = None, None
-        ids_p, mat_p = _embed_matrix_paths(mx)
+            return hit[1], hit[2], hit[3]
+        ids, mat, scales = None, None, None
+        ids_p, mat_p, scale_p = _embed_matrix_paths(mx)
         # A pair whose head is the CURRENT max is what we want, but the queue
         # writes new vectors every few seconds, so demanding exact equality
         # missed every time: measured 2026-11-10, the .npy pair on disk was at
@@ -8153,13 +8601,27 @@ def _embed_matrix() -> tuple[object, object]:
         # its head simply have no vector there yet (the scope intersect below
         # drops them), and the next background pass eventually re-saves.
         if not (ids_p.exists() and mat_p.exists()):
-            ids_p, mat_p = _newest_matrix_pair_at_or_below(mx) or (ids_p, mat_p)
+            ids_p, mat_p, scale_p = _newest_matrix_pair_at_or_below(mx) or (ids_p, mat_p, scale_p)
+        legacy = False
         try:
             if ids_p.exists() and mat_p.exists():
                 ids = np.load(ids_p, mmap_mode="r")
                 mat = np.load(mat_p, mmap_mode="r")
+                # Shape check: three files are one snapshot, and a crash
+                # between two replaces must degrade to a rebuild, not to a
+                # scan over misaligned rows.
+                if len(ids) != int(mat.shape[0]):
+                    ids, mat, scales = None, None, None
+                elif getattr(mat, "dtype", None) == np.int8:
+                    scales = np.load(scale_p, mmap_mode="r") if scale_p.exists() else None
+                    if scales is None or len(scales) != int(mat.shape[0]):
+                        ids, mat, scales = None, None, None
+                else:
+                    legacy = True  # float32 pair: serve it, convert it in the background
         except Exception:
-            ids, mat = None, None
+            ids, mat, scales = None, None, None
+        if legacy and mat is not None and int(mat.shape[0]) >= _SEMANTIC_MIGRATE_MIN_ROWS:
+            _spawn_matrix_migration()
         if ids is None:
             rows = query(
                 "SELECT transcript_id, vec FROM transcript_embeddings "
@@ -8175,29 +8637,65 @@ def _embed_matrix() -> tuple[object, object]:
                     b"".join(r["vec"] for r in rows), dtype="<f4"
                 ).reshape(len(rows), -1)
                 mat = np.ascontiguousarray(mat[order])
+                mat, scales = _save_embed_matrix(ids, mat, ids_p, mat_p, scale_p)
             else:
                 ids = np.empty(0, dtype=np.int64)
-                mat = np.empty((0, 0), dtype=np.float32)
+                mat = np.empty((0, 0), dtype=np.int8)
+                scales = np.empty(0, dtype=np.float32)
             try:
-                np.save(ids_p, ids)
-                np.save(mat_p, mat)
                 for stale in Path(_db_path()).parent.glob(
                     f".{Path(_db_path()).name}.embeddings.*.npy"
                 ):
-                    if str(stale) not in (str(ids_p), str(mat_p)):
+                    if str(stale) not in (str(ids_p), str(mat_p), str(scale_p)):
                         stale.unlink(missing_ok=True)
             except Exception:
                 logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)  # disk cache is best-effort; RAM cache still serves
-        _embed_matrix_cache = (key, ids, mat)
-        return ids, mat
+        _embed_matrix_cache = (key, ids, mat, scales)
+        return ids, mat, scales
 
 
-def _matmul_scores(mat: object, qv: object, idx: object = None) -> object:
-    """Cosine scores for the scope slice — numpy BLAS over the mmap'd
-    matrix (read-only matmul is fine; ~0.8s at 1.79M rows when the pages
-    are warm)."""
+def _score_int8(mat: object, scales: object, qv: object, idx: object = None) -> object:
+    """Cosine scores over the int8 matrix — chunked, no full float32 copy.
+
+    Per chunk: the mmap slice converts to float32 (touching only those pages),
+    one BLAS gemv over the 384-dim query, and the ROW SCALES then multiply the
+    n-float score vector instead of the matrix. A 16 384-row chunk is 25 MB of
+    float32, so the resident working set is one chunk plus the 7.9 MB score
+    vector; dequantising the whole matrix would have moved the same 3.02 GB
+    page-in into RAM rather than removing it."""
     import numpy as np
 
+    qf = np.asarray(qv, dtype=np.float32)
+    n = int(mat.shape[0])
+    if idx is None:
+        dots = np.empty(n, dtype=np.float32)
+        for i in range(0, n, _DEQUANT_CHUNK_ROWS):
+            j = min(i + _DEQUANT_CHUNK_ROWS, n)
+            dots[i:j] = mat[i:j].astype(np.float32) @ qf
+        return _dequantise_scores(dots, scales)
+    pos = np.asarray(idx, dtype=np.int64)
+    dots = np.empty(len(pos), dtype=np.float32)
+    # `pos` is ascending (np.searchsorted over the sorted ids), so the gather
+    # walks the matrix forward and the page cache still helps.
+    for i in range(0, len(pos), _DEQUANT_CHUNK_ROWS):
+        j = min(i + _DEQUANT_CHUNK_ROWS, len(pos))
+        rows = pos[i:j]
+        dots[i:j] = mat[rows].astype(np.float32) @ qf
+    return _dequantise_scores(dots, np.asarray(scales)[pos])
+
+
+def _matmul_scores(mat: object, qv: object, idx: object = None, scales: object = None) -> object:
+    """Cosine scores for the scope slice.
+
+    int8 is the shipped on-disk form and goes through `_score_int8`; float32 is
+    reachable only while a pair still awaits the one-time migration, and keeps
+    the mmap'd BLAS matmul it always had."""
+    import numpy as np
+
+    if getattr(mat, "dtype", None) == np.int8:
+        if scales is None:
+            raise ValueError("an int8 matrix cannot be scored without its per-row scales")
+        return _score_int8(mat, scales, qv, idx)
     sub = mat if idx is None else np.asarray(mat)[idx]
     return np.asarray(sub) @ np.asarray(qv)
 
@@ -8461,7 +8959,7 @@ def _semantic_search(
     if _over_budget():
         return _stop(SEMANTIC_TIME_BUDGET)
     try:
-        ids, mat = _embed_matrix()
+        ids, mat, scales = _embed_matrix()
     except Exception:  # noqa: BLE001 - an unloadable matrix is reported, never raised
         logger.debug("archive_db: embed matrix unavailable", exc_info=True)
         return _stop(SEMANTIC_MATRIX_UNAVAILABLE)
@@ -8503,8 +9001,8 @@ def _semantic_search(
         return _done([])  # the pass ran; nothing in scope has a vector
     if scope_ids is ids:
         # Full-corpus scope: score the matrix directly (indexing would copy
-        # 2.8GB for zero benefit).
-        scores = _matmul_scores(mat, qv)
+        # 3 GB of float32 for zero benefit; `_score_int8` walks it in chunks).
+        scores = _matmul_scores(mat, qv, scales=scales)
     else:
         idx = np.searchsorted(ids, scope_ids)
         # The SQL scope joins on "has a vector NOW", which can name ids newer
@@ -8515,7 +9013,7 @@ def _semantic_search(
         idx = idx[keep]
         if idx.size == 0:
             return _done([])  # every vector in scope is newer than the snapshot
-        scores = _matmul_scores(mat, qv, idx=idx)
+        scores = _matmul_scores(mat, qv, idx=idx, scales=scales)
     if _over_budget():
         return _stop(SEMANTIC_TIME_BUDGET)
     order = np.argsort(-scores)

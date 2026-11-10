@@ -97,12 +97,17 @@ def _add(video_id: str, text: str) -> int:
     return int(archive_db.query("SELECT MAX(id) AS mx FROM transcripts")[0]["mx"])
 
 
-def _save_pair(head: int, ids: list[int], vecs: np.ndarray) -> tuple[Path, Path]:
-    p_ids, p_mat = archive_db._embed_matrix_paths(head)
-    np.save(p_ids, np.asarray(sorted(ids), dtype=np.int64))
+def _save_pair(head: int, ids: list[int], vecs: np.ndarray) -> tuple[Path, Path, Path]:
+    p_ids, p_mat, p_scale = archive_db._embed_matrix_paths(head)
     order = np.argsort(np.asarray(ids))
-    np.save(p_mat, vecs[order].astype("<f4"))
-    return p_ids, p_mat
+    # The REAL writer: int8 + per-row scales. A fixture that hand-rolled the
+    # bytes could drift from production quantisation without failing.
+    archive_db._save_embed_matrix(
+        np.asarray(sorted(ids), dtype=np.int64),
+        np.ascontiguousarray(vecs[order].astype(np.float32)),
+        p_ids, p_mat, p_scale,
+    )
+    return p_ids, p_mat, p_scale
 
 
 def test_picks_the_newest_pair_at_or_below_the_head_and_ignores_a_future_one() -> None:
@@ -111,6 +116,9 @@ def test_picks_the_newest_pair_at_or_below_the_head_and_ignores_a_future_one() -
     assert archive_db._newest_matrix_pair_at_or_below(200) == older
     assert archive_db._newest_matrix_pair_at_or_below(300) == newer
     assert archive_db._newest_matrix_pair_at_or_below(50) is None
+    # The stored matrix is int8 and its scale file is the only way back.
+    assert np.load(older[1], mmap_mode="r").dtype == np.int8
+    assert np.load(older[2], mmap_mode="r").shape == (2,)
 
 
 def test_a_grown_corpus_mmaps_the_older_pair_instead_of_rebuilding_it() -> None:
@@ -126,14 +134,15 @@ def test_a_grown_corpus_mmaps_the_older_pair_instead_of_rebuilding_it() -> None:
     archive_db.set_transcript_embedding(
         late, _fake_vec(["um cao latiu"], "passage: ")[0].astype("<f4").tobytes()
     )
-    p_ids, p_mat = archive_db._embed_matrix_paths(tid)
-    before = (p_ids.stat().st_mtime_ns, p_mat.stat().st_mtime_ns)
+    p_ids, p_mat, p_scale = archive_db._embed_matrix_paths(tid)
+    before = (p_ids.stat().st_mtime_ns, p_mat.stat().st_mtime_ns, p_scale.stat().st_mtime_ns)
 
-    ids, mat = archive_db._embed_matrix()
+    ids, mat, scales = archive_db._embed_matrix()
 
     assert isinstance(mat, np.memmap), f"a rebuild materialised the matrix in RAM: {type(mat)}"
+    assert mat.dtype == np.int8, "the snapshot must be stored quantised"
     assert list(np.asarray(ids)) == [tid], "the snapshot must keep its own id set"
-    assert (p_ids.stat().st_mtime_ns, p_mat.stat().st_mtime_ns) == before, "the pair was rewritten"
+    assert (p_ids.stat().st_mtime_ns, p_mat.stat().st_mtime_ns, p_scale.stat().st_mtime_ns) == before, "the pair was rewritten"
     assert int(archive_db.query("SELECT COALESCE(MAX(transcript_id),0) AS mx FROM transcript_embeddings")[0]["mx"]) >= late
 
 
