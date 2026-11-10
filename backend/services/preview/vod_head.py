@@ -125,6 +125,61 @@ def _vod_head_dir() -> Path:
     return preview_root() / "vod_head"
 
 
+# --- the head directory's listing, shared by every probe ---------------------
+# Measured 2026-11-10 (watcher dm-d861d47dcd1f2ffea712): the dir held 1 429
+# entries and ONE `GET /api/preview/warm/status` globbed it TWICE (the head and
+# the playlist), so a single probe cost 278 (youtube) to 613 (kick) disk
+# operations in 8-23 ms. The client asks this before every click and the gate
+# asks it per row, so a wave of probes made the API the box's top IOPS producer
+# - 63 010 ops/s at 13.1 MB/s, against a steady state of 137 ops/s measured on
+# the same pid minutes later.
+#
+# One listing now serves every probe inside the window. A write in THIS process
+# invalidates it, so a warm that lands is visible on the very next probe (the
+# gate reads status before and after a warm and must see the transition); the
+# TTL only bounds how long a listing written by another process can be missed.
+_INDEX_TTL_SEC = 2.0
+_index_lock = threading.Lock()
+_index_cache: dict = {"at": 0.0, "key": None, "names": ()}
+
+
+def invalidate_head_index() -> None:
+    """Forget the cached listing; the next probe re-reads the directory."""
+    with _index_lock:
+        _index_cache["at"] = 0.0
+
+
+def _vod_head_names() -> tuple:
+    """The directory's entry NAMES (no glob, no stat), from a short index.
+
+    Keyed by the directory PATH as well as the clock: a re-pointed root (test
+    fixture, second profile) must never read the previous root's names.
+    """
+    directory = _vod_head_dir()
+    key = str(directory)
+    with _index_lock:
+        now = time.time()
+        if (
+            _index_cache["names"]
+            and _index_cache.get("dir") == key
+            and now - float(_index_cache["at"]) < _INDEX_TTL_SEC
+        ):
+            return _index_cache["names"]
+    try:
+        with os.scandir(directory) as it:
+            names = tuple(e.name for e in it)
+    except OSError:
+        names = ()
+    with _index_lock:
+        _index_cache.update(at=time.time(), names=names, dir=key)
+    return names
+
+
+def _vod_head_matching(prefix: str, suffix: str) -> list:
+    """Names starting with *prefix* and ending with *suffix* (no stat)."""
+    return [n for n in _vod_head_names() if n.startswith(prefix) and n.endswith(suffix)]
+
+
 def vod_identity(url: str, platform: str = "") -> Optional[Tuple[str, str]]:
     """Return ("Twitch"|"Kick", vod_id) for a VOD page or resolved URL."""
     raw = (url or "").strip()
@@ -170,10 +225,10 @@ def _best_vod_head(platform: str, vid: str) -> Optional[dict]:
     """The tier covering the most seconds among the cached heads for a VOD."""
     best: Optional[dict] = None
     try:
-        names = list(_vod_head_dir().glob(f"{platform.lower()}_{vid}_*.json"))
+        names = _vod_head_matching(f"{platform.lower()}_{vid}_", ".json")
     except OSError:
         return None
-    for meta_path in names:
+    for meta_path in (Path(n) for n in names):
         try:
             height = int(meta_path.stem.rsplit("_", 1)[1])
         except (IndexError, ValueError):
@@ -533,6 +588,7 @@ def _store_playlist(platform: str, vid: str, url: str, text: str) -> bool:
         tmp = path.with_suffix(".part")
         tmp.write_bytes(body)
         os.replace(tmp, path)
+        invalidate_head_index()
         return True
     except OSError:
         return False
@@ -626,7 +682,9 @@ def playlist_cached(platform: str, vid: str) -> bool:
     """True when at least one fresh, complete playlist is on disk — status only."""
     try:
         cutoff = time.time() - _VOD_HEAD_PLAYLIST_TTL_SEC
-        for path in _vod_head_dir().glob(f"{(platform or '').lower()}_{vid}_pl_*.m3u8"):
+        dir_path = _vod_head_dir()
+        for name in _vod_head_matching(f"{(platform or '').lower()}_{vid}_pl_", ".m3u8"):
+            path = dir_path / name
             if path.is_file() and path.stat().st_mtime > cutoff:
                 return True
     except OSError:
@@ -711,6 +769,7 @@ def _warm_progressive(
             tmp.unlink(missing_ok=True)
             return False
         os.replace(tmp, bin_path)
+        invalidate_head_index()
         media_seconds = written / bytes_per_sec if bytes_per_sec > 0 else 0.0
         meta_path.write_text(
             json.dumps(
@@ -870,6 +929,7 @@ def _warm_hls(
             tmp.unlink(missing_ok=True)
             return False
         os.replace(tmp, bin_path)
+        invalidate_head_index()
         # `seconds` is 0 for the EXT-X-MAP init (it is not media), so the sum is
         # exactly the playable duration on disk.
         head_seconds = sum(float(s["seconds"]) for s in segments)

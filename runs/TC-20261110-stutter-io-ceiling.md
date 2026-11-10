@@ -317,3 +317,56 @@ index, and the lock collision cost a *whole second transcribe pass* (the
 FTS5's `('merge', N)` is the mechanism for doing bounded merge work repeatedly;
 `archive_db._FTS_MERGE_PAGE_CEILING` is the one knob if the search lane measures
 that the chat index needs a bigger per-call budget.
+
+## 7. 63 010 IOPS from the API — the probe, not a loop (2026-11-10, dm-d861d47dcd1f2ffea712)
+
+**The DM's measurement, verbatim shape:** pid 52132 `python.exe run.py`, 9.70 MB/s read
++ 3.43 MB/s write = **13.1 MB/s at 63 010 operations per second**, open handles on
+`archive.db-shm` and `.archive.db.embeddings.2838935.{ids,mat}.npy`; H: is Disk #5
+Partition #0, the SAME device as C: and `H:\pagefile.sys`.
+
+**What had to be settled first: was a loop running, or was the window a burst?**
+The same pid measured minutes later, with nothing churning:
+
+| window | ops/s | read+write | private commit | cpu |
+|---|---|---|---|---|
+| the DM's 4 s tick | 63 010 | 13.1 MB/s | — | — |
+| after the reload (pid 65940) | **137** | 0.06 MB/s | 0.83 GB | 3.1 % |
+
+So the steady state is cheap and the 63 k was an EPISODE. The episode coincides with the
+warm-coverage audit this lane ran over 45 channels × newest 8 (349 rows, one
+`GET /api/preview/warm/status` each) — the instrument found the endpoint, not a runaway
+thread. That still names a production defect, because the CLIENT asks the same endpoint
+before every click.
+
+**The cost of one probe, measured against the live API (io_counters delta / calls):**
+
+| platform | ops/call before | wall/call before | ops/call after | wall/call after |
+|---|---|---|---|---|
+| kick | 613.1 | 19.7 ms | **9.1** | 3.7 ms |
+| twitch | 452.9 | 22.9 ms | **69.0** | 3.3 ms |
+| youtube | 278.4 | 8.1 ms | **125.1** | 6.9 ms |
+
+**Cause, named file:line.** `warm/status` is documented "a handful of `stat` calls and one
+small JSON read", but `_best_vod_head` and `playlist_cached` each did
+`Path.glob(f"{platform}_{vid}_*")` over the head directory — **1 429 entries** on this box
+(`H:\VOD.RIP-data\kd_preview\vod_head`: 506 `.json` + 506 `.bin` + 416 `.m3u8`). Two globs
+per probe = one full directory read twice. YouTube's `prog_head` had the same shape over
+**547 entries** (`services/preview/prog_head.py:413`).
+
+**Fix.** One shared `os.scandir` listing per directory, cached 2 s and invalidated by every
+write in-process (`invalidate_head_index()` / `invalidate_prog_head_index()` at the
+`os.replace(tmp, bin_path)` and `meta_path.write_text` sites). The write-side invalidation is
+what protects the gate's before/after contract: a warm that lands is visible on the very next
+probe, with no TTL wait — bound by an arm that writes a head after a `ready:false` probe and
+asserts `ready:true` on the next one, plus an arm that 26 probes cost exactly 1 listing.
+
+**Declared ceiling.** A warm/status probe costs ≤ 1 directory listing per 2 s window per
+directory, plus one `stat` + one small JSON read per tier it already had.
+
+**Not done in this pass, said plainly:** the DM's step 2 (move `H:\VOD.RIP-data` off the
+system disk) is IMPOSSIBLE on this box today — measured free space: **C: 20.4 GB, G: 28.4 GB,
+H: 5.8 GB**, and the data dir is **22.02 GB** (`archive.db` 12.2 GB + the 2.88 GB embeddings
+matrix). G: would receive 22 GB into 28.4 GB free, leaving 6 GB for a DB whose WAL has
+already been measured at 15.7 GB. It stays where it is until a volume with real headroom
+exists, and H: being at 99 % is itself the next item: the WAL needs room it does not have.

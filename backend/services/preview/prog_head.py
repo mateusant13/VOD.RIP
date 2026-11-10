@@ -74,6 +74,56 @@ class ProgHeadDeps:
 
 def _prog_head_dir() -> Path:
     return preview_root() / "prog_head"
+
+
+# --- the head directory's listing, shared by every probe ---------------------
+# Same defect and same fix as vod_head._vod_head_names (measured 2026-11-10,
+# watcher dm-d861d47dcd1f2ffea712): this dir held 547 entries and every
+# `warm/status` probe globbed it, so one YouTube probe cost 278 disk operations
+# in 8 ms — the client asks before every click. One listing serves every probe
+# inside the window; a write in this process invalidates it so a fresh head is
+# visible on the next probe, and the TTL only bounds a cross-process writer.
+_PROG_INDEX_TTL_SEC = 2.0
+_prog_index_lock = threading.Lock()
+_prog_index_cache: dict = {"at": 0.0, "dir": None, "names": ()}
+
+
+def invalidate_prog_head_index() -> None:
+    """Forget the cached listing; the next probe re-reads the directory."""
+    with _prog_index_lock:
+        _prog_index_cache["at"] = 0.0
+
+
+def _prog_head_names() -> tuple:
+    """The directory's entry NAMES (no glob, no stat), from a short index.
+
+    Keyed by the directory PATH, not just by time: a re-pointed root (a test
+    fixture, a second profile) must never read the previous root's names — that
+    made `_best_prog_head` answer None for a head that was on disk.
+    """
+    directory = _prog_head_dir()
+    key = str(directory)
+    with _prog_index_lock:
+        if (
+            _prog_index_cache["names"]
+            and _prog_index_cache.get("dir") == key
+            and time.time() - float(_prog_index_cache["at"]) < _PROG_INDEX_TTL_SEC
+        ):
+            return _prog_index_cache["names"]
+    try:
+        with os.scandir(directory) as it:
+            names = tuple(e.name for e in it)
+    except OSError:
+        names = ()
+    with _prog_index_lock:
+        _prog_index_cache.update(at=time.time(), names=names, dir=key)
+    return names
+
+
+def _prog_head_matching(prefix: str, suffix: str) -> list:
+    """Names starting with *prefix* and ending with *suffix* (no stat)."""
+    return [n for n in _prog_head_names() if n.startswith(prefix) and n.endswith(suffix)]
+
 # A 2 MiB head is ~20-35 s of 360p: enough for instant start + early playback.
 # It is NOT enough to answer `loadedmetadata`, which is the number the person
 # actually feels - see _PROG_HEAD_MAX_FILE_BYTES.
@@ -410,7 +460,8 @@ def _best_prog_head(video_id: str) -> Optional[Tuple[Path, int, dict]]:
     best: Optional[Tuple[Path, int, dict]] = None
     best_sec = -1.0
     try:
-        paths = list(_prog_head_dir().glob(f"{video_id}_*.json"))
+        directory = _prog_head_dir()
+        paths = [directory / n for n in _prog_head_matching(f"{video_id}_", ".json")]
     except OSError:
         return None
     now = time.time()
@@ -940,6 +991,7 @@ def _youtube_prog_head_warm(
             tmp.unlink(missing_ok=True)
             return False
         os.replace(tmp, bin_path)
+        invalidate_prog_head_index()
         media_bytes = max(0, written - int(target or 0))
         head_seconds = (
             media_bytes / bytes_per_sec if bytes_per_sec > 0 and media_bytes else 0.0
@@ -962,6 +1014,7 @@ def _youtube_prog_head_warm(
             # finish, and _prog_head_index_complete() re-warms those.
             meta["index_end"] = int(target or 0)
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        invalidate_prog_head_index()
         _clear_budget_refusal(vid)
         try:
             _no_prog_path(vid, picked_height or prefer_height).unlink(missing_ok=True)

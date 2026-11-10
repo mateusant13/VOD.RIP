@@ -123,3 +123,52 @@ def test_a_rotated_path_never_matches_another_rendition(head_signed_in_the_path)
     assert V.lookup_segment(_session(), _DIR_OTHER_RUNG) is None, (
         "720p60/0.ts is a different byte stream from 160p30/0.ts"
     )
+
+
+def test_a_warm_landing_after_the_listing_is_visible_on_the_next_probe(tmp_path, monkeypatch):
+    """The index must never hide a transition: a probe sees what a write wrote.
+
+    A cached directory listing is the cheap read this module needs (1 429
+    entries globbed twice per probe cost 278-613 disk operations, watcher
+    dm-d861d47d). The risk it buys is staleness, and the gate is the caller that
+    reads status BEFORE and AFTER a warm — so the write path invalidates and the
+    very next probe must answer ready=true with no TTL wait.
+    """
+    monkeypatch.setattr(V, "_vod_head_dir", lambda: tmp_path)
+    monkeypatch.setattr(V, "_index_cache", {"at": 0.0, "key": None, "names": ()})
+
+    assert V.vod_head_status(f"https://www.twitch.tv/videos/{_VID}", "twitch")["ready"] is False
+
+    head_bytes = b"H" * (V._VOD_HEAD_MIN_BYTES + 8)
+    (tmp_path / f"twitch_{_VID}_160.bin").write_bytes(head_bytes)
+    (tmp_path / f"twitch_{_VID}_160.json").write_text(
+        json.dumps({"bytes": len(head_bytes), "height": 160, "head_seconds": 6.0}),
+        encoding="utf-8",
+    )
+    V.invalidate_head_index()
+
+    out = V.vod_head_status(f"https://www.twitch.tv/videos/{_VID}", "twitch")
+    assert out["ready"] is True, out
+    assert out["bytes"] == len(head_bytes)
+
+
+def test_one_probe_listing_serves_the_whole_window(tmp_path, monkeypatch):
+    """N probes inside the window cost ONE directory listing, not N."""
+    for i in range(50):
+        (tmp_path / f"twitch_{i}_160.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(V, "_vod_head_dir", lambda: tmp_path)
+    monkeypatch.setattr(V, "_index_cache", {"at": 0.0, "key": None, "names": ()})
+
+    scans = {"n": 0}
+    real_scandir = V.os.scandir
+
+    def counting(path):
+        scans["n"] += 1
+        return real_scandir(path)
+
+    monkeypatch.setattr(V.os, "scandir", counting)
+
+    names = V._vod_head_names()
+    for _ in range(25):
+        assert V._vod_head_names() is names
+    assert scans["n"] == 1, f"the listing was read {scans['n']} times for 26 probes"
