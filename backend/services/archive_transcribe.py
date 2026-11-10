@@ -5274,6 +5274,46 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+# A process that wrote a file must have STARTED before that file's mtime; the
+# 2 s slack is FAT/exFAT mtime granularity, not a guess about scheduling.
+_PID_START_SLACK_S = 2.0
+
+
+def _pid_started_at(pid: int) -> "float | None":
+    """Epoch seconds when *pid* started, or None when it cannot be asked."""
+    try:
+        import psutil
+
+        return float(psutil.Process(pid).create_time())
+    except Exception:
+        return None
+
+
+def _pid_wrote_file(pid: int, path: Path) -> bool:
+    """True when *pid* can be the process that wrote *path*.
+
+    `_pid_alive` alone is not IDENTITY, and this box recycles pids fast:
+    MEASURED 2026-11-10, the pid inside a dead `vodrip-transcribe-*` dir's
+    `.owner` marker belonged to a live BrandOps tray process that had started
+    hours AFTER the marker was written (same for a bun daemon). A stale
+    `.fetch.lock` whose owner died is reclaimed by `_acquire_fetch_lock` only
+    when its pid reads dead — so a recycled pid keeps the lock forever and the
+    row can never pull ("another attempt is already pulling" on every attempt),
+    which is the same wall as a lost prefix, one layer up.
+
+    Unknown answers True: never steal a lock on a process we could not ask.
+    """
+    if not _pid_alive(pid):
+        return False
+    started = _pid_started_at(pid)
+    if started is None:
+        return True
+    try:
+        return started <= path.stat().st_mtime + _PID_START_SLACK_S
+    except OSError:
+        return True
+
+
 def _acquire_fetch_lock(outdir: Path) -> bool:
     """Claim *outdir* for this pull. False when another live process owns it.
 
@@ -5283,6 +5323,10 @@ def _acquire_fetch_lock(outdir: Path) -> bool:
     claims a row once, so this is the belt for the case it does not: a
     supervisor-spawned child whose row was reclaimed while its adopted ffmpeg
     was still alive (measured 2026-11-09: two ffmpeg under one child).
+
+    A stale lock is reclaimed on IDENTITY, not on `pid_exists`: this box
+    recycles pids (see `_pid_wrote_file`), so a lock whose owner died would
+    otherwise stay "live" forever and the row could never pull again.
     """
     lock = outdir / _FETCH_LOCK_NAME
     for _ in range(2):
@@ -5293,9 +5337,9 @@ def _acquire_fetch_lock(outdir: Path) -> bool:
                 pid = int(lock.read_text(encoding="ascii").strip() or "0")
             except (OSError, ValueError):
                 pid = 0
-            if pid and _pid_alive(pid):
+            if pid and _pid_wrote_file(pid, lock):
                 return False
-            lock.unlink(missing_ok=True)   # owner is gone: the lock is stale
+            lock.unlink(missing_ok=True)   # owner is gone (or its pid was reused)
             continue
         try:
             os.write(fd, str(os.getpid()).encode("ascii"))

@@ -23,6 +23,7 @@ No network: real FLAC files built with ffmpeg.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess as sp
 from pathlib import Path
 
@@ -195,6 +196,51 @@ def test_the_pull_refuses_to_open_an_existing_part(tmp_path, monkeypatch):
         at._fetch_into_parts("twitch", "v", "c", outdir / at._FETCH_FINAL_NAME, outdir, None)
 
     assert existing.read_bytes() == before, "the existing part's bytes were opened"
+
+
+# ---------------------------------------------------------------------------
+# A stale fetch lock is reclaimed even when its pid was RECYCLED
+# ---------------------------------------------------------------------------
+
+def test_a_reused_pid_does_not_keep_a_stale_fetch_lock(tmp_path, monkeypatch):
+    """A dead attempt's lock must not block the row forever.
+
+    MEASURED 2026-11-10: pids are recycled on this box — the pid inside a dead
+    scratch dir's `.owner` marker was, hours later, a live BrandOps tray
+    process. `_pid_alive(pid)` alone then answers "the owner is alive" for a
+    lock nobody holds.
+    """
+    outdir = tmp_path / "scratch"
+    outdir.mkdir()
+    lock = outdir / at._FETCH_LOCK_NAME
+    lock.write_text("38084", encoding="ascii")
+    monkeypatch.setattr(at, "_pid_alive", lambda _pid: True)
+    # The process now wearing that pid started an hour AFTER the lock was written.
+    monkeypatch.setattr(
+        at, "_pid_started_at", lambda _pid: lock.stat().st_mtime + 3600.0
+    )
+
+    assert at._acquire_fetch_lock(outdir) is True, (
+        "a lock whose pid was recycled by an unrelated process blocked the pull"
+    )
+    assert int(lock.read_text(encoding="ascii").strip()) == os.getpid()
+
+
+def test_a_real_live_owner_keeps_the_fetch_lock(tmp_path, monkeypatch):
+    """The belt still holds: a puller that DID start before the lock owns it."""
+    outdir = tmp_path / "scratch"
+    outdir.mkdir()
+    lock = outdir / at._FETCH_LOCK_NAME
+    lock.write_text("4242", encoding="ascii")
+    monkeypatch.setattr(at, "_pid_alive", lambda _pid: True)
+    monkeypatch.setattr(
+        at, "_pid_started_at", lambda _pid: lock.stat().st_mtime - 3600.0
+    )
+
+    assert at._acquire_fetch_lock(outdir) is False, (
+        "a live puller's lock was stolen: two ffmpeg would interleave one part"
+    )
+    assert lock.read_text(encoding="ascii").strip() == "4242"
 
 
 # ---------------------------------------------------------------------------
