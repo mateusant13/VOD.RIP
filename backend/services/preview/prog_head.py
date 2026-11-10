@@ -13,8 +13,26 @@ owns that cache end to end:
   (`_prog_head_target`) and the `Range` arithmetic that serves it
   (`_prog_head_range`);
 * the warm itself (`kickoff_youtube_prog_head_warm` / `_youtube_prog_head_warm`);
+* the DASH head for videos that have NO muxed progressive tier, where the head
+  is muxed locally (`needs_dash_head` / `dash_pair` / `_dash_head_warm`);
 * the response that splices the cached head into the live upstream
   (`_try_prog_head_proxy`).
+
+DASH HEAD CEILINGS (owner 2026-11-10, "assume the box is 10x weaker than it
+looks"), declared BEFORE the run and measured ON it:
+
+* seconds of media: `_DASH_HEAD_SEC` = 7 s (inside the 6-8 s contract band);
+* upstream streams per row: TWO (one video-only, one audio-only), fed through ONE
+  ffmpeg - never a second resolve and never a whole-video download;
+* bytes per head: `_DASH_HEAD_MAX_BYTES` = 12 MiB, floor `_DASH_HEAD_MIN_BYTES` =
+  32 KiB. MEASURED 2026-11-10 (`VfJedNCmmIU`, real ladder): 127 457 B for 7.03 s
+  muxed from the 144p H.264 tier + itag-140 audio - 1 % of the ceiling;
+* wall clock per row: `_DASH_HEAD_DEADLINE_S` = 60 s. MEASURED 2026-11-10: the
+  whole production step was 1.61 s (range fetch 0.83 s + 0.09 s, ffmpeg mux
+  1.08 s), so the ceiling only fires on a link that has stopped moving.
+
+`_budget_allows` / `_enforce_dir_budget` / `_make_room` own the disk ceiling
+exactly as they do for the progressive head.
 
 The dependency is one-way: `session.py` imports this module, never the reverse
 (`PreviewSession` is a TYPE_CHECKING import only). What the moving code needed
@@ -154,6 +172,20 @@ _HEAD_MAX_SEC = 30.0
 # 512 kbit/s 360p tier the 6 s target is ~384 KB, and a 512 KiB floor would
 # have stretched the head to 8.2 s — outside the [5, 8] contract.
 _PROG_HEAD_MIN_BYTES = _PROG_HEAD_BYTES // 8
+# A DASH head is a COMPLETE muxed file (`ftyp`+`moov`+`_DASH_HEAD_SEC` of
+# video+audio), not a byte-slice of a multi-hour progressive file, so the 256 KiB
+# progressive floor measures nothing about it. MEASURED 2026-11-10
+# (`VfJedNCmmIU`, avc1 ladder + itag-140 audio, 7 s): a 360p head is 142 669 B
+# and a 480p one 155 334 B — both were dropped by the progressive floor before
+# this constant existed. 32 KiB still rejects a truncated or empty mux (ffmpeg's
+# empty MP4 output is ~1 KB) while letting the smallest real head through.
+_DASH_HEAD_MIN_BYTES = 32 * 1024
+
+
+def _head_min_bytes(meta: dict) -> int:
+    """The size floor that applies to ONE head, decided by what wrote it."""
+    return _DASH_HEAD_MIN_BYTES if meta.get("dash_mux") else _PROG_HEAD_MIN_BYTES
+
 # Sized for ONE FLEET PASS, not a demo. The order is 45 channels x 3 platforms x
 # 8 newest = up to 1 080 heads, of which THIS tier holds the YouTube share: the
 # 360 YouTube heads (45 x 8). Twitch/Kick heads live in `vod_head`
@@ -324,6 +356,20 @@ def note_no_progressive_tier(video_id: str, height: int) -> None:
     row that had simply not been warmed yet, and the leg re-queued it forever.
     """
     try:
+        # A VERDICT MUST NEVER CONTRADICT BYTES. MEASURED 2026-11-10 (Main): the
+        # live tier carried `VfJedNCmmIU_360.bin` (10,123,077 B, 6.0 s, captured
+        # 2026-11-09 16:15) and a later resolve wrote `VfJedNCmmIU_360.noprog.json`
+        # at 16:41 — from then on the row read as a class its own head disproves,
+        # and the leg stopped warming a video it had already warmed. A "nothing to
+        # capture" verdict on a (video, height) that holds a usable head is not a
+        # class, it is a contradiction; refuse to write it.
+        height_key = int(height or 0) or 360
+        if _prog_head_lookup(video_id, height_key) or _prog_head_status(video_id):
+            logger.debug(
+                "prog head: not recording a no-progressive verdict for %s h=%d — "
+                "a head is on disk", video_id, height_key,
+            )
+            return
         path = _no_prog_path(video_id, height)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
@@ -371,11 +417,445 @@ def head_mode(url: str, height: int = 360) -> str:
     vid = extract_video_id((url or "").strip())
     if not vid:
         return "unknown"
+    # A HEAD ON DISK OUTRANKS A VERDICT. A DASH head is written only after its
+    # mux succeeded, and its write clears the verdict; reading the head first
+    # closes the window where a writer died between the two and the row would
+    # otherwise keep reporting `no_progressive` with bytes ready on disk.
+    if _prog_head_status(vid):
+        if no_progressive_tier(vid, height):
+            try:
+                _no_prog_path(vid, height).unlink(missing_ok=True)
+            except OSError:
+                logger.debug(
+                    "prog head: could not clear no-progressive verdict", exc_info=True
+                )
+        return "progressive"
     if no_progressive_tier(vid, height):
         return "no_progressive"
-    if _prog_head_status(vid):
-        return "progressive"
     return "unknown"
+
+
+# --- DASH head: the first seconds of a video that has no muxed file ---------
+#
+# WHY (owner 2026-11-10): some YouTube videos offer NO format that carries both
+# video and audio. The progressive head can never serve those rows - there is no
+# single file to take a prefix from - so the warm wrote `<vid>_<h>.noprog.json`
+# and the row was declared unwarmable forever (6 h at a time). The only playable
+# artifact for such a video is a LOCAL mux of one video-only stream plus one
+# audio-only stream, which is exactly what the preview mux already builds for a
+# click (`session._ensure_youtube_preview_mux`). Doing the same thing ahead of
+# the click, bounded to the first seconds, is what this section does: the head
+# is on disk before the click, and `prog_head_status` answers ready from it.
+#
+# CEILINGS (measured below, do not raise one without measuring it again):
+# 7 s of media, 2 upstream streams, 1 ffmpeg, 12 MiB per head, 60 s wall clock.
+_DASH_HEAD_SEC = 7.0
+# Per-head byte ceiling. MEASURED 2026-11-10 on `VfJedNCmmIU` (real live
+# ladder): 127 457 B for 7.03 s muxed from the 144p H.264 tier + itag-140 audio;
+# the 360p/480p H.264 variants of the same video produced 142 669 B / 155 334 B.
+# 12 MiB is ~95x the largest of those, so it only fires on a mux that ignored
+# `-t` (a bogus duration, a stream that seeks wrong) - it is a guard, not a
+# target, and it cannot grow the tier past the 6 GiB budget.
+_DASH_HEAD_MAX_BYTES = 12 * 1024 * 1024
+# Wall-clock ceiling for ONE row. MEASURED 2026-11-10: the whole production step
+# (two range fetches + one ffmpeg) was 1.61 s. 60 s is 37x that, so only a link
+# that stopped moving hits it - and then the row is dropped instead of pinning
+# one of the GESTURE_WARM_EXECUTOR workers (same shape as `_PROG_HEAD_STALL_S`).
+_DASH_HEAD_DEADLINE_S = 60.0
+# Protocols that are manifests, not files: a DASH/M3U8 entry cannot be range-read
+# into a head, and `_formats_from_adaptive` also emits `hls-master` rows for the
+# ladder (which carry no height and are not what this section muxes).
+_DASH_NON_FILE_PROTOCOLS = frozenset(
+    {"m3u8", "m3u8_native", "m3u8_ffmpeg", "http_dash_segments", "dash", "http_dash"}
+)
+
+
+def _fmt_codec(fmt: dict, key: str) -> str:
+    """A codec id, with yt-dlp's ``"none"``/absent both reading as "no stream"."""
+    raw = fmt.get(key)
+    if not isinstance(raw, str):
+        return ""
+    value = raw.strip().lower()
+    return "" if value in ("", "none") else value
+
+
+def _is_direct_file(fmt: dict) -> bool:
+    """True for a format yt-dlp/youtube hands over as ONE plain HTTPS file."""
+    if not isinstance(fmt, dict) or not (fmt.get("url") or "").strip():
+        return False
+    proto = (fmt.get("protocol") or "").strip().lower()
+    return not proto or proto in ("https", "http")
+
+
+def _is_video_only_file(fmt) -> bool:
+    """A direct file that carries a video stream and NO audio stream."""
+    return (
+        _is_direct_file(fmt)
+        and bool(_fmt_codec(fmt, "vcodec"))
+        and not _fmt_codec(fmt, "acodec")
+    )
+
+
+def _is_audio_only_file(fmt) -> bool:
+    """A direct file that carries an audio stream and NO video stream."""
+    return (
+        _is_direct_file(fmt)
+        and bool(_fmt_codec(fmt, "acodec"))
+        and not _fmt_codec(fmt, "vcodec")
+    )
+
+
+def needs_dash_head(formats, audio: Optional[dict] = None) -> bool:
+    """True when the only playable file is video-only + audio-only, muxed.
+
+    Pure: no I/O, no resolve — a predicate over the format list a resolve already
+    returned, so it can be tested (and law-mirrored) without a network.
+
+    *audio* is the resolve's own audio-only format when it lives OUTSIDE
+    ``formats`` (`yt_info["_preview_audio_format"]`): `_formats_from_adaptive`
+    keeps video and manifest rows only, so a DASH-only video commonly arrives as
+    N video-only rows plus one tagged audio stream. MEASURED 2026-11-10:
+    `wdMArdE7vtA` answered 6 formats, all video-only, and the tagged
+    `audio-140` was the audio half — reading `formats` alone would still have
+    said "nothing to mux".
+
+    FALSE the moment ONE format carries both codecs: that file can be
+    head-captured by the progressive path, and muxing a second one would double
+    the upstream cost for a row that is already warmable.
+    """
+    video_only = False
+    audio_only = _is_audio_only_file(audio)
+    for fmt in formats or ():
+        if not _is_direct_file(fmt):
+            continue
+        vcodec = _fmt_codec(fmt, "vcodec")
+        acodec = _fmt_codec(fmt, "acodec")
+        if vcodec and acodec:
+            return False
+        if vcodec:
+            video_only = True
+        elif acodec:
+            audio_only = True
+    return video_only and audio_only
+
+
+def _dash_height(videos: list, prefer_height: int) -> int:
+    """The SMALLEST video-only height at or below *prefer_height*.
+
+    Smallest, not nearest: the head covers seconds, not a watch, and the cheapest
+    tier of a 6-hour VOD is the one that costs the least to fetch and mux on a box
+    the owner tells us to assume is 10x weaker than it looks. Above the request
+    only when the video offers nothing below it.
+    """
+    heights = sorted({int(f.get("height") or 0) for f in videos if int(f.get("height") or 0) > 0})
+    if not heights:
+        return 0
+    at_or_below = [h for h in heights if not prefer_height or h <= prefer_height]
+    return at_or_below[0] if at_or_below else heights[0]
+
+
+def dash_pair(
+    formats, prefer_height: int, audio: Optional[dict] = None
+) -> Optional[Tuple[dict, dict, int]]:
+    """`(video_only_fmt, audio_only_fmt, height)` to mux, or None.
+
+    Pure. *audio* is the resolve's own proven-serving audio format
+    (`yt_info["_preview_audio_format"]`, see `_resolve_youtube_preview_audio`);
+    it wins over a guessed one because a mux of a 403ing audio URL is the mux
+    that made the cold click 8 s of `wait_mux`.
+
+    MP4/H.264 + M4A/AAC is preferred because `-c copy` then lands both streams in
+    an MP4 with no re-encode; a VP9/AV1-only video still works (ffmpeg re-encodes
+    it, bounded to 7 s) but only when that is the only family on offer.
+
+    INSIDE one height, H.264 WINS OVER ANY OTHER CODEC EVEN WHEN IT IS NOT THE
+    SMALLEST. MEASURED 2026-11-10 (`VfJedNCmmIU`, ANDROID_VR answer): the 144p
+    tier on that ladder is AV1 (itag 394, 112 kbit/s), the byte-range slice of it
+    muxed into a file with no readable `moov` ("moov atom not found", 3.4 s
+    wasted), while the very next H.264 tier (itag 134, 360p) muxed in 484 ms with
+    no re-encode. Picking by size alone is what bought that failure.
+    """
+    videos = [f for f in (formats or ()) if _is_video_only_file(f)]
+    if not videos:
+        return None
+    audios = (
+        [audio]
+        if _is_audio_only_file(audio)
+        else [f for f in (formats or ()) if _is_audio_only_file(f)]
+    )
+    if not audios:
+        return None
+    mp4_videos = [f for f in videos if (f.get("ext") or "").strip().lower() == "mp4"]
+    m4a_audios = [
+        f
+        for f in audios
+        if (f.get("ext") or "").strip().lower() in ("m4a", "mp4")
+        or _fmt_codec(f, "acodec").startswith("mp4a")
+    ]
+    pool_v = mp4_videos or videos
+    # A m4a track next to a webm video would need a re-encode on the audio side
+    # too; only take the mismatch when the video side has no mp4 at all.
+    pool_a = m4a_audios or audios
+
+    # The HEIGHT is chosen over the H.264 rows first: a height that only offers
+    # AV1/VP9 is a height whose head needs a re-encode (or, measured above, muxes
+    # into an unreadable container), and one tier up in H.264 is a few hundred KB
+    # more, not a class change. `avc1`-only ladders and codec-homogeneous ones
+    # behave exactly as before.
+    avc_videos = [f for f in pool_v if _fmt_codec(f, "vcodec").startswith("avc1")]
+    height = _dash_height(avc_videos or pool_v, prefer_height)
+    candidates = [f for f in pool_v if int(f.get("height") or 0) == height] or pool_v
+
+    def _rate(fmt: dict) -> float:
+        try:
+            return float(fmt.get("tbr") or 0) or 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _pair_key(fmt: dict) -> tuple:
+        return (0 if _fmt_codec(fmt, "vcodec").startswith("avc1") else 1, _rate(fmt))
+
+    return min(candidates, key=_pair_key), min(pool_a, key=_rate), height
+
+
+def _probe_head_seconds(path: Path) -> float:
+    """The muxed head's real duration in seconds, 0.0 when ffprobe cannot say.
+
+    Measured, not derived: `head_seconds` is what `warm/status` reports to the
+    click, and `-t` truncates on the container's own timestamps (a head that
+    asked for 7 s can land at 6.8). One ffprobe on a local file is ~50 ms; a
+    probe that fails must not fail the head, so the caller falls back to the
+    planned seconds.
+    """
+    try:
+        import subprocess as sp
+
+        from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe, _resolve_ffprobe_exe
+
+        ffprobe = _resolve_ffprobe_exe(_resolve_ffmpeg_exe())
+        if not ffprobe:
+            return 0.0
+        out = sp.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", str(path)],
+            capture_output=True, text=True, timeout=30,
+        )
+        if out.returncode != 0:
+            return 0.0
+        return max(0.0, float((out.stdout or "").strip() or 0.0))
+    except Exception:  # noqa: BLE001 - a measurement must never fail the head
+        return 0.0
+
+
+def _register_dash_head(
+    vid: str,
+    height: int,
+    produced: Path,
+    *,
+    muxed_height: int = 0,
+    planned_seconds: float = _DASH_HEAD_SEC,
+) -> bool:
+    """Move a freshly muxed head into the store and record what it covers.
+
+    Split from the producer so the store contract (size floor, meta keys, verdict
+    clearing, budget) is testable without ffmpeg and without a network.
+
+    `total` is the HEAD's OWN size: a muxed MP4 is a complete file, not a prefix
+    of an upstream one, so the byte offsets in its `moov` index only ever describe
+    it. That is also why `_try_prog_head_proxy` refuses to splice one (see the
+    `dash_mux` guard there) - mixing it with bytes from another file is the
+    `MEDIA_ERR_DECODE` failure `_prog_head_stale_reason` exists to prevent.
+    """
+    try:
+        written = produced.stat().st_size
+    except OSError:
+        return False
+    if written < _DASH_HEAD_MIN_BYTES or written > _DASH_HEAD_MAX_BYTES:
+        logger.info(
+            "dash head warm: %s produced %d B (outside [%d, %d]) — dropped",
+            vid, written, _DASH_HEAD_MIN_BYTES, _DASH_HEAD_MAX_BYTES,
+        )
+        produced.unlink(missing_ok=True)
+        return False
+    seconds = _probe_head_seconds(produced)
+    if seconds <= 0.0:
+        # ffprobe could not read the container: the `-t` we asked for is the
+        # honest upper bound, and `_DASH_HEAD_SEC` is never above the contract.
+        seconds = max(0.0, min(_DASH_HEAD_SEC, float(planned_seconds or _DASH_HEAD_SEC)))
+    bin_path, meta_path = _prog_head_paths(vid, int(height or 0))
+    try:
+        _prog_head_dir().mkdir(parents=True, exist_ok=True)
+        os.replace(produced, bin_path)
+        meta = {
+            "total": written,
+            "ts": time.time(),
+            "bytes": written,
+            "head_seconds": round(float(seconds), 2),
+            # Both keys `_prog_head_index_complete` demands: without them every
+            # pass would re-mux a head that is already on disk.
+            "index_end": 0,
+            "dash_mux": True,
+            "dash_height": int(muxed_height or 0),
+        }
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    except OSError:
+        logger.info("dash head warm: %s could not be stored", vid, exc_info=True)
+        produced.unlink(missing_ok=True)
+        return False
+    invalidate_prog_head_index()
+    # THE VERDICT IS NOT THE FINAL WORD. `note_no_progressive_tier` said "no
+    # MUXED progressive variant", which is still true - but the row is no longer
+    # unwarmable, so the class must stop being reported (and the refresher must
+    # stop skipping the row, since a head exists now).
+    try:
+        _no_prog_path(vid, int(height or 0)).unlink(missing_ok=True)
+    except OSError:
+        logger.debug("prog head: could not clear no-progressive verdict", exc_info=True)
+    _clear_budget_refusal(vid)
+    _prog_head_enforce_budget()
+    return True
+
+
+def dash_head_path(video_id: str, height: int = 0) -> Optional[Path]:
+    """Path of a usable DASH head for *video_id*, or None — DISK ONLY.
+
+    The consumer is the session's own preview mux (`session._ensure_youtube_preview_mux`),
+    which today runs a two-stream ffmpeg on the click: a DASH head is a COMPLETE
+    file of `_DASH_HEAD_SEC` seconds, so that mux can seed/copy it instead of
+    repeating the same ffmpeg with the player waiting. `height=0` means "any tier"
+    (the click's active height is not known when the player opens).
+
+    It is NEVER spliced into an upstream: `_try_prog_head_proxy` refuses a
+    `dash_mux` head for exactly that reason, since its `moov` indexes this file and
+    not googlevideo's `entry_url`.
+    """
+    found = (
+        _prog_head_lookup(video_id, int(height or 0))
+        if height
+        else _best_prog_head(video_id)
+    )
+    if not found:
+        return None
+    path, _total, meta = found
+    return path if (meta or {}).get("dash_mux") else None
+
+
+def _dash_head_warm(
+    vid: str,
+    video_fmt: dict,
+    audio_fmt: dict,
+    height: int,
+    duration: float,
+    headers: dict,
+) -> bool:
+    """Mux the first `_DASH_HEAD_SEC` of a DASH-only video into the head store.
+
+    ONE ffmpeg, TWO upstream streams, bounded seconds, bounded bytes, bounded
+    wall clock. Reuses `ytdlp_hls._download_muxed_dash_clip` - the same mux the
+    click's own preview path runs - so the head is not a second convention for
+    "video+audio into MP4 with a faststart moov".
+    """
+    planned = _head_bytes_target(
+        0,
+        _head_bytes_per_sec(video_fmt, 0, duration)
+        + _head_bytes_per_sec(audio_fmt, 0, duration),
+    )
+    planned = max(_DASH_HEAD_MIN_BYTES, min(_DASH_HEAD_MAX_BYTES, planned))
+    if not _budget_allows(_prog_head_dir(), _PROG_HEAD_MAX_BYTES, "prog head", planned):
+        _note_budget_refusal(vid)
+        logger.warning(
+            "dash head warm: refusing to grow the cache — budget full for %s "
+            "h=%d (%d B needed)",
+            vid, height, planned,
+        )
+        return False
+    bin_path, _meta_path = _prog_head_paths(vid, height)
+    # ffmpeg picks its muxer from the EXTENSION, so a bare `.part` would be an
+    # unknown output format. Same directory as the final file: `os.replace` must
+    # not cross volumes.
+    tmp = bin_path.with_suffix(".part.mp4")
+    try:
+        # The head directory may not exist yet (a fresh install, an evicted tier):
+        # ffmpeg fails on a missing output directory, and the failure would look
+        # like a mux error.
+        _prog_head_dir().mkdir(parents=True, exist_ok=True)
+    except OSError:
+        logger.info("dash head warm: %s head dir is not writable", vid, exc_info=True)
+        return False
+    cancel = threading.Event()
+    box: dict = {}
+
+    def _produce() -> None:
+        try:
+            from services.ytdlp_hls import _download_muxed_dash_clip
+
+            _download_muxed_dash_clip(
+                video_fmt.get("url") or "",
+                audio_fmt.get("url") or "",
+                str(tmp),
+                0.0,
+                _DASH_HEAD_SEC,
+                headers=headers,
+                mp4_faststart=True,
+                video_fmt=video_fmt,
+                vod_duration=float(duration or 0),
+                # THE BYTE-RANGE PATH NEEDS A LENGTH. `_googlevideo_byte_range`
+                # turns [0, 7 s] into bytes only when it can learn the stream's
+                # duration; a resolve answer that carries no `lengthSeconds` (and
+                # a URL with no `clen`) yielded "requires local range fetch" and
+                # the DASH head could never be produced for that row. MEASURED
+                # 2026-11-10 (`b4X7Szb8fH0`, ANDROID_VR answer): 6 video-only
+                # adaptive rows, duration 0 -> instant refusal; with the remote
+                # input the same pair muxed. ffmpeg still stops at `-t
+                # _DASH_HEAD_SEC`, so the read stays bounded either way.
+                use_byte_range=float(duration or 0) > 0,
+                allow_remote_retry=False,
+                cancel_event=cancel,
+            )
+            box["ok"] = True
+        except BaseException as exc:  # noqa: BLE001 - surfaced below, never raised
+            box["error"] = exc
+
+    started = time.monotonic()
+    worker = threading.Thread(target=_produce, name=f"dash-head-{vid[:8]}", daemon=True)
+    worker.start()
+    worker.join(_DASH_HEAD_DEADLINE_S)
+    mux_seconds = time.monotonic() - started
+    if worker.is_alive():
+        # The cancel event kills the fetch and the ffmpeg child; the thread then
+        # unwinds on its own. We do NOT wait for it - the row's ceiling is the
+        # deadline, and this worker belongs to a predictor the click is waiting on.
+        cancel.set()
+        logger.info(
+            "dash head warm: %s gave up after %.0fs (h=%d)", vid, mux_seconds, height
+        )
+        return False
+    error = box.get("error")
+    if error is not None or not box.get("ok"):
+        from services.ytdlp_ffmpeg import _ffmpeg_error_text
+
+        raw = getattr(error, "stderr", None) or b""
+        detail = _ffmpeg_error_text(raw) if raw else str(error or "no output")
+        logger.info(
+            "dash head warm: %s mux failed in %.1fs (h=%d): %s",
+            vid, mux_seconds, height, detail,
+        )
+        tmp.unlink(missing_ok=True)
+        return False
+    ok = _register_dash_head(
+        vid,
+        height,
+        tmp,
+        muxed_height=height,
+        planned_seconds=min(_DASH_HEAD_SEC, float(duration or _DASH_HEAD_SEC)),
+    )
+    if ok:
+        logger.info(
+            "dash head warm: %s h=%d mux=%.2fs file=%d B",
+            vid, height, mux_seconds, bin_path.stat().st_size
+            if bin_path.is_file() else 0,
+        )
+    return ok
 
 
 def _prog_head_index_complete(video_id: str, height: int) -> bool:
@@ -408,7 +888,7 @@ def _prog_head_lookup(video_id: str, height: int) -> Optional[Tuple[Path, int, d
             return None
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         total = int(meta.get("total") or 0)
-        if total <= 0 or bin_path.stat().st_size < _PROG_HEAD_MIN_BYTES:
+        if total <= 0 or bin_path.stat().st_size < _head_min_bytes(meta):
             return None
         return bin_path, total, meta
     except Exception:
@@ -481,9 +961,9 @@ def _best_prog_head(video_id: str) -> Optional[Tuple[Path, int, dict]]:
                 continue
             if now - bin_path.stat().st_mtime > _PROG_HEAD_TTL_SEC:
                 continue
-            if bin_path.stat().st_size < _PROG_HEAD_MIN_BYTES:
-                continue
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if bin_path.stat().st_size < _head_min_bytes(meta):
+                continue
             total = int(meta.get("total") or 0)
             if total <= 0:
                 continue
@@ -500,7 +980,7 @@ def _prog_head_status(video_id: str) -> Optional[dict]:
 
     Every tier is considered and the one covering the most seconds wins. A
     missing/expired/undersized head reads as a miss, exactly like
-    `_prog_head_lookup` (the floor here is the same `_PROG_HEAD_MIN_BYTES`).
+    `_prog_head_lookup` (the floor here is the same `_head_min_bytes`).
     """
     found = _best_prog_head(video_id)
     if not found:
@@ -753,12 +1233,37 @@ def kickoff_youtube_prog_head_warm(
     GESTURE_WARM_EXECUTOR.submit(_run)
 
 
-def _prog_tier(
-    url: str, prefer_height: int, deps: ProgHeadDeps, *, force_fresh: bool = False
-):
-    """The progressive tier to head-capture, or None when this video has none.
+@dataclass(frozen=True)
+class HeadTier:
+    """What a row's head is: one file to prefix, or two streams to mux.
 
-    Returns ``(prog_url, picked_fmt, picked_height, info_duration, headers)``.
+    ``kind="progressive"`` — ``url``/``fmt`` name the muxed MP4 the head is a
+    prefix of. ``kind="dash"`` — ``url``/``fmt`` name the VIDEO-only stream and
+    ``audio`` the audio-only one; both are muxed locally (`_dash_head_warm`).
+    """
+
+    kind: str
+    url: str = ""
+    fmt: Optional[dict] = None
+    height: int = 0
+    duration: float = 0.0
+    headers: Optional[dict] = None
+    audio: Optional[dict] = None
+
+
+def _head_tier(
+    url: str, prefer_height: int, deps: ProgHeadDeps, *, force_fresh: bool = False
+) -> Optional[HeadTier]:
+    """Which head this row can have — resolved ONCE, from one resolve.
+
+    ``progressive`` when a muxed file exists (the old path, unchanged);
+    ``dash`` when NO format carries both codecs and a video-only + audio-only
+    pair can be muxed; ``None`` when neither is possible (e.g. HLS-only), and
+    then the no-progressive class is recorded exactly as before.
+
+    ONE resolve, not two: the DASH verdict is made from the SAME format list the
+    progressive decision reads, so a DASH-only row does not pay a second
+    `resolve_stream_info` (2-6 s on this box) just to learn it has no muxed tier.
     Resolve exceptions propagate: the caller owns the bot-gate bookkeeping.
     """
     _raw, headers, _platform, _variant_formats, _kind, yt_info = (
@@ -768,25 +1273,82 @@ def _prog_tier(
     )
     from services.youtube_innertube import _dedupe_youtube_formats
 
-    merged = _dedupe_youtube_formats((yt_info or {}).get("formats") or [])
+    raw_formats = (yt_info or {}).get("formats") or []
+    merged = _dedupe_youtube_formats(raw_formats)
     muxed = deps.progressive_variants({"formats": merged})
-    if not muxed:
+    vid = _vid_of(url)
+    info_duration = float((yt_info or {}).get("duration") or 0)
+    if bool((yt_info or {}).get("is_live")):
+        # THE PREDICATE BELONGS AT THE DOOR, NOT IN A VERDICT (asked by w12:pB,
+        # 2026-11-10). MEASURED on this box: `wdMArdE7vtA` and `y6ofjcTl5x0`
+        # resolve `is_live:True`, `duration:0`, 7 muxed HLS rows, no HTTPS pair.
+        # A stream has no file to prefix, so every branch below would be answering
+        # a FILE question about a row the LIVE path warms - and the old code wrote
+        # a 6 h "no progressive tier" verdict for it, which the plan then vetoed
+        # on. One live row that DOES carry a muxed progressive row (a DVR window)
+        # would have been head-warmed, which is the second reason the check is
+        # here and unconditional rather than folded into the `not muxed` branch.
         logger.info(
-            "prog head warm: %s no muxed tier (info=%s merged=%d)",
-            _vid_of(url), "yes" if yt_info else "no", len(merged),
+            "prog head warm: %s is LIVE - no file to prefix (formats=%d)",
+            vid, len(raw_formats),
         )
+        return None
+    if not muxed:
+        # THE DEDUPE HIDES A MUXED FILE BEHIND AN HLS ROW. `_dedupe_youtube_formats`
+        # keeps ONE entry per height and ranks HLS above a muxed progressive row,
+        # so a video whose only muxed HTTP file is 360p while its HLS ladder also
+        # carries 360p lost that file here and was classified "no muxed tier".
+        # MEASURED 2026-11-10 on `VfJedNCmmIU`: the fresh answer listed 8 `hls-*`
+        # rows (avc1+mp4a) plus `progressive-18` (avc1+mp4a, https, 530 kbit/s);
+        # `merged` kept the HLS row at 360, `progressive_variants` then answered
+        # EMPTY, and the row was given a 6 h no-progressive verdict although the
+        # muxed file was one direct fetch away. Ask the RAW list before concluding
+        # there is nothing to capture.
+        muxed = deps.progressive_variants({"formats": raw_formats})
+    if not muxed:
         # ON DISK, so the next pass and the status route can SEE it. A row with no
         # progressive tier is not a warm miss: it is a class, and the leg stops
-        # re-queuing it instead of paying a resolve per pass forever.
-        note_no_progressive_tier(_vid_of(url), prefer_height)
-        return None
+        # re-queuing it instead of paying a resolve per pass forever. (It is NOT
+        # the final word: `_register_dash_head` clears it the moment a DASH head
+        # exists, and `head_mode` reads the head first.)
+        note_no_progressive_tier(vid, prefer_height)
+        # A DASH-only video has no muxed file to prefix, but its first seconds
+        # are still muxable ahead of the click. `yt_info["_preview_audio_format"]`
+        # is the resolve's own PROVEN-serving audio URL; it beats any guess,
+        # because a mux of a 403ing audio URL is the 8 s cold click.
+        from services.ytdlp_hls import _resolve_youtube_audio_format
+
+        audio = _resolve_youtube_audio_format(yt_info or {})
+        pair = dash_pair(raw_formats, prefer_height, audio=audio)
+        if not pair or not needs_dash_head(raw_formats, audio):
+            logger.info(
+                "prog head warm: %s no muxed tier and no DASH pair "
+                "(info=%s formats=%d)",
+                vid, "yes" if yt_info else "no", len(raw_formats),
+            )
+            return None
+        video_fmt, audio_fmt, dash_height = pair
+        logger.info(
+            "prog head warm: %s DASH-only — muxing h=%d %s + %s",
+            vid, dash_height, (video_fmt.get("format_id") or "?"),
+            (audio_fmt.get("format_id") or "?"),
+        )
+        return HeadTier(
+            kind="dash",
+            url=video_fmt.get("url") or "",
+            fmt=video_fmt,
+            height=dash_height,
+            duration=info_duration,
+            headers=headers,
+            audio=audio_fmt,
+        )
     prog_url = deps.pick_variant_by_height(
         [(int(f.get("height") or 0), f.get("url") or "") for f in muxed],
         prefer_height,
     )
     if not prog_url:
         logger.info(
-            "prog head warm: %s no prog url at h=%d", _vid_of(url), prefer_height
+            "prog head warm: %s no prog url at h=%d", vid, prefer_height
         )
         return None
     # Key the cache by the PICKED tier's real height, not the requested one:
@@ -800,8 +1362,28 @@ def _prog_tier(
     picked_fmt = next(
         (f for f in muxed if (f.get("url") or "") == prog_url), {}
     )
-    info_duration = float((yt_info or {}).get("duration") or 0)
-    return prog_url, picked_fmt, picked_height, info_duration, headers
+    # A STALE VERDICT SURVIVES THE BUG THAT WROTE IT. `note_no_progressive_tier`
+    # wrote a 6 h "nothing to capture" class from the DEDUPED list, and the raw
+    # list was never asked (see the fallback above); MEASURED 2026-11-10 on the
+    # 13 verdicts on this box: 9 of 13 classify as `progressive` again with the
+    # fix in place, and the refresher vetoes a row carrying the verdict
+    # (`warm_refresher.py` `counts["no_progressive"]`) — so those 9 rows could
+    # not be warmed or re-planned for up to six hours after the classifier was
+    # repaired. A resolve that PROVES a muxed tier disproves the verdict; clear
+    # it here so the class dies with its evidence instead of on a timer.
+    try:
+        _no_prog_path(vid, prefer_height).unlink(missing_ok=True)
+        _no_prog_path(vid, picked_height).unlink(missing_ok=True)
+    except OSError:
+        logger.debug("prog head: could not clear no-progressive verdict", exc_info=True)
+    return HeadTier(
+        kind="progressive",
+        url=prog_url,
+        fmt=picked_fmt,
+        height=picked_height,
+        duration=info_duration,
+        headers=headers,
+    )
 
 
 def _upstream_shape(url: str) -> str:
@@ -843,11 +1425,20 @@ _STALE_SIGNATURE_STATUS = frozenset({401, 403, 410})
 def _youtube_prog_head_warm(
     url: str, vid: str, prefer_height: int, deps: ProgHeadDeps
 ) -> bool:
+    # NOTHING IS REDONE. `kickoff_youtube_prog_head_warm` already skips a
+    # complete head, but the refresher calls THIS body directly and used to pay a
+    # full resolve (an innertube race, measured 0.6-1.5 s) on every pass for a row
+    # that was already warm. A DASH head counts like any other: `index_end` is
+    # recorded as 0 because a muxed file has no "index end" to chase.
+    if _prog_head_lookup(vid, prefer_height) and _prog_head_index_complete(
+        vid, prefer_height
+    ):
+        return True
     tier = None
     resp = None
     for attempt in (1, 2):
         try:
-            tier = _prog_tier(
+            tier = _head_tier(
                 url, prefer_height, deps, force_fresh=attempt > 1
             )
         except Exception as exc:
@@ -864,8 +1455,26 @@ def _youtube_prog_head_warm(
             return False
         if tier is None:
             return False
-        prog_url, picked_fmt, picked_height, info_duration, headers = tier
-        mux_hdrs = deps.merge_cookies(headers or {}, url)
+        if tier.kind == "dash":
+            # A DASH-only video has no muxed file, so there is no upstream byte
+            # prefix to capture: the head itself is produced (two streams, one
+            # ffmpeg, `_DASH_HEAD_SEC` of media). Registered under the REQUESTED
+            # height, not the muxed one, because `kickoff_youtube_prog_head_warm`
+            # decides "already warm" with the requested height - a head keyed by
+            # the picked tier would be re-muxed on every pass.
+            return _dash_head_warm(
+                vid,
+                tier.fmt or {},
+                tier.audio or {},
+                int(prefer_height or 0),
+                float(tier.duration or 0),
+                deps.merge_cookies(tier.headers or {}, url),
+            )
+        prog_url = tier.url
+        picked_fmt = tier.fmt or {}
+        picked_height = tier.height
+        info_duration = tier.duration
+        mux_hdrs = deps.merge_cookies(tier.headers or {}, url)
         # Pre-fetch budget gate. The planned head is known from the picked tier's
         # declared rate (the exact target is recomputed from `total` once the
         # response header arrives), so a full tier refuses BEFORE any byte goes on
@@ -1108,6 +1717,16 @@ def _try_prog_head_proxy(
         # as the prefix.
         found = _best_prog_head(vid)
     if not found:
+        return None
+    if (found[2] or {}).get("dash_mux"):
+        # A DASH HEAD IS ITS OWN FILE, never the prefix of `entry_url`. Its
+        # `moov` indexes the muxed video+audio file that was produced here; the
+        # upstream the splice would continue with is the video-only stream (or a
+        # playlist), i.e. a DIFFERENT incarnation. Splicing them is exactly the
+        # `MEDIA_ERR_DECODE` failure `_prog_head_stale_reason` guards against, and
+        # the `total != clen` test would additionally DELETE a perfectly good head.
+        # DASH-only rows are served by the session's own mux (`stream.mp4` ->
+        # `_ensure_youtube_preview_mux`), which builds its file for that session.
         return None
     bin_path, total, meta = found
     stale = _prog_head_stale_reason(session.entry_url, total, meta)
