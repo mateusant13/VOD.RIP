@@ -156,6 +156,54 @@ def diff(before_path, misses):
         print(f"  LOST   {key[0]} / {key[1]} {key[2]}")
 
 
+def plan_overlap(settings):
+    """THE PLAN vs THE CONTRACT: does the leg plan the rows a viewer can click?
+
+    MEASURED 2026-11-10 and the reason this exists: the YouTube leg planned a
+    snapshot only the CLIENT ever wrote, and overlapped the live newest-8 by 38
+    of 103 rows — 65 rows a viewer could click and the leg could never warm —
+    which is the whole of YouTube reading 43.7 % against Twitch's 89.1 % on the
+    same channels. `plan_youtube_rows` is pure (no disk, no network), so asking
+    it directly is the honest measurement.
+    """
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
+    from services.preview.warm_refresher import (  # noqa: PLC0415
+        plan_youtube_rows,
+        youtube_leg_row_cap,
+    )
+
+    saved = settings.get("saved_channels") or []
+    plan = plan_youtube_rows(saved, max_rows=youtube_leg_row_cap(saved))
+    planned = {r["url"] for r in plan if r.get("url")}
+    live = set()
+    for chan in saved:
+        slug = (chan.get("youtubeSlug") or "").strip()
+        if not slug:
+            continue
+        qs = urllib.parse.urlencode({
+            "url": f"https://www.youtube.com/@{slug}",
+            "limit": "8",
+            "platforms": "YouTube",
+            "youtube_slug": slug,
+        })
+        try:
+            with urllib.request.urlopen(BASE + "/api/channel/videos?" + qs, timeout=180) as r:
+                body = json.loads(r.read())
+        except Exception:  # noqa: BLE001 - a probe failure is data, not a crash
+            continue
+        for row in body.get("videos") or []:
+            if (row.get("platform") or "") == "YouTube" and row.get("url"):
+                live.add(row["url"])
+    missing = live - planned
+    print(f"YOUTUBE PLAN vs the contract: plan={len(planned)} live_newest8={len(live)} "
+          f"overlap={len(planned & live)} never_planned={len(missing)}")
+    for url in sorted(missing)[:10]:
+        print(f"  never planned: {url}")
+    return 0 if not missing else 1
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--per-platform", type=int, default=8)
@@ -164,9 +212,17 @@ def main(argv):
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--out", help="write the table here (implied by --diff)")
     parser.add_argument("--diff", help="compare against an earlier --out file")
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="ask whether the warm leg's YouTube PLAN contains the rows the "
+             "contract names (newest 8 per channel from the live list)",
+    )
     args = parser.parse_args(argv)
 
     settings = json.load(open(_settings_path(), encoding="utf-8"))
+    if args.plan:
+        return plan_overlap(settings)
     rows = population(settings, args.per_platform)
     started = time.monotonic()
     table = measure(rows, args.min_seconds, args.workers)

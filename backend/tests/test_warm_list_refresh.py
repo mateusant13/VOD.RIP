@@ -730,10 +730,16 @@ def test_a_youtube_list_is_refreshed_like_the_other_platforms():
     saved = seen[0]
     assert [c["id"] for c in saved] == ["necros", "other"], "a saved channel was dropped"
     assert saved[1] == other, "an unrelated channel's rows changed"
-    urls = [r.get("url") for r in saved[0]["vodVideos"]]
-    assert "https://www.youtube.com/watch?v=NEWROW00001" in urls, urls
-    # The fresh answer REPLACES the platform's block; it does not append to it.
-    assert "https://www.youtube.com/watch?v=OLDROW00001" not in urls, urls
+    heads = [r.get("url") for r in saved[0]["vodVideos"]]
+    assert heads[:2] == ["https://www.youtube.com/watch?v=NEWROW00001",
+                         "https://www.youtube.com/watch?v=NEWROW00002"], heads
+    # A YouTube answer ADDS; it must not delete a row the plan may still hold.
+    # Measured 2026-11-10 on a rate-limited forced pass: replace semantics cost
+    # the plan 26 of its 38 contract rows.
+    assert "https://www.youtube.com/watch?v=OLDROW00001" in heads, heads
+    assert [r.get("_list_order") for r in saved[0]["vodVideos"]] == [1, 2, 3], (
+        "the fresh answer owns 1..N and the carried rows rank after it"
+    )
 
 
 def test_a_planned_youtube_row_is_ranked_by_platform_order_not_date():
@@ -749,3 +755,35 @@ def test_a_planned_youtube_row_is_ranked_by_platform_order_not_date():
     urls = [r["url"] for r in plan]
     assert urls[0] == "https://www.youtube.com/watch?v=NEWEST00001", urls
     assert "https://www.youtube.com/watch?v=OLD00000007" not in urls, urls
+
+
+def test_youtube_list_fetches_are_budgeted_per_pass():
+    """The YouTube list limiter is GLOBAL and shared with the click path.
+
+    MEASURED 2026-11-10 on a forced pass over 45 channels: 15 YouTube channels x
+    2 tabs exhausted the budget, 20 of 103 fetches answered `rate limit budget
+    still exhausted after waiting 4s`, 1 channel was written, and the plan's
+    overlap with the owner's contract FELL from 38 to 12 of 103 rows. The list
+    refresh must spend a slice per pass and let the 30 min TTL carry the rest.
+    """
+    channels = [
+        {"id": f"c{i}", "displayName": f"c{i}", "youtubeSlug": f"yt{i}",
+         "vodVideos": [_ytrow(f"ROW{i:08d}", days_old=30)]}
+        for i in range(10)
+    ]
+    fetched = []
+
+    def fetch(plat, slug, limit):
+        fetched.append((plat, slug))
+        if plat == "YouTube":
+            return [_ytrow("NEW" + slug.replace("yt", "").zfill(8), days_old=0, order=1)]
+        return None
+
+    summary = WR.refresh_channel_lists(
+        channels, fetch=fetch, persist=lambda chans: None, force=True, now=NOW,
+    )
+    yt_calls = [c for c in fetched if c[0] == "YouTube"]
+    assert len(yt_calls) == WR.YOUTUBE_LIST_REFRESH_MAX_PER_PASS, yt_calls
+    # The channels left out are DEFERRED, not silently dropped: the scan is
+    # oldest-first so they are first in line on the next tick.
+    assert summary["skipped_bound"] >= 10 - WR.YOUTUBE_LIST_REFRESH_MAX_PER_PASS, summary

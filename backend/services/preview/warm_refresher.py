@@ -153,6 +153,15 @@ LIST_REFRESH_AFTER_SEC = 1800.0
 # budget. Oldest-list-first, so a channel never refreshed goes before one
 # refreshed a minute ago.
 LIST_REFRESH_MAX_PER_PASS = 20
+# YOUTUBE LIST FETCHES PER CALL. MEASURED 2026-11-10 on a forced pass over 45
+# channels: 15 YouTube channels x 2 tabs = 30 extracts inside one pass and the
+# platform answered `YouTube rate limit budget still exhausted after waiting 4s`
+# for most of them (20 of 103 fetches failed, 1 channel written, and the plan's
+# overlap with the owner's contract FELL from 38 to 12 of 103 rows). The limiter
+# is global and shared with the click path, so a list refresh must spend a small
+# slice of it per pass and let the 30 min TTL carry the rest: the scan is
+# oldest-first, so a deferred channel is simply first in line next tick.
+YOUTUBE_LIST_REFRESH_MAX_PER_PASS = 4
 # Rows asked from the platform: the plan wants PLAN_PER_PLATFORM per platform,
 # and the extra headroom absorbs shorts/dedupe drops without a second fetch.
 LIST_REFRESH_FETCH_LIMIT = PLAN_PER_PLATFORM * 2
@@ -358,13 +367,16 @@ def _fetch_vod_list(platform: str, slug: str, limit: int) -> Optional[List[dict]
             # went 38 -> 28 of 103 rows. A streams-tab failure degrades to the
             # /videos list alone (the route's own contract), never to nothing.
             vids = yt_list(ref, limit, playlist="videos", enrich=False, source="background")
+            streams: list = []
+            # The streams extract is the expensive half and it shares the platform's
+            # GLOBAL list limiter, so it is only spent after the videos tab answered:
+            # a rate-limited first extract means the second is a wasted refusal.
             try:
                 streams = yt_list(
                     ref, limit, playlist="streams", enrich=False, source="background"
                 )
             except Exception as exc:  # noqa: BLE001 - best effort, like the route
                 logger.debug("YouTube streams tab failed for %s: %s", slug, exc)
-                streams = []
             by_id: Dict[str, dict] = {str(v.get("id") or ""): v for v in streams}
             for v in vids:
                 by_id.setdefault(str(v.get("id") or ""), v)
@@ -501,7 +513,18 @@ def note_channel_view(
                 by_id.get(str(c.get("id") or c.get("displayName") or ""), c) for c in fresh
             ])
 
-        seen = list(rows)
+        # THE VIEW'S OWN ORDER IS THE PLATFORM'S ORDER. The route projects rows to
+        # its client schema, which drops private keys, so a YouTube row learned here
+        # arrives without `_list_order` — and the plan would then rank it by
+        # `created_at`, which is absent on a fresh upload (measured 2026-11-10: 7 of
+        # 8 live rows undated on `NecrosOW`). Stamping the page position keeps the
+        # grid's order usable by the plan (1 = newest, the same meaning the list
+        # fetch assigns).
+        seen = []
+        for _index, _row in enumerate(rows, start=1):
+            if isinstance(_row, dict) and _row.get("_list_order") is None:
+                _row = {**_row, "_list_order": _index}
+            seen.append(_row)
         # The page is a PARTIAL list (one page, and only this platform's share of
         # a merged page), while `refresh_channel_lists` replaces a platform's
         # rows with what the fetch returned. Union, don't replace: a view must
@@ -665,9 +688,30 @@ def refresh_channel_lists(
             oldest = min(float(attempts.get(f"{cid}|{p}") or 0.0) for p, _ in stale)
             pending.append((oldest, cid, chan, stale))
 
+    # A YouTube list costs TWO extracts (videos + streams, see `_fetch_vod_list`)
+    # and the platform's list limiter is global, so the platform gets its own
+    # per-call ceiling here rather than the channel bound above.
+    youtube_left = YOUTUBE_LIST_REFRESH_MAX_PER_PASS
+    groomed: List[Tuple[float, str, Dict[str, Any], List[Tuple[str, str]]]] = []
+    for item in pending:
+        stale = []
+        for plat, slug in item[3]:
+            if plat == "YouTube":
+                if youtube_left <= 0:
+                    summary["skipped_bound"] += 1
+                    continue
+                youtube_left -= 1
+            stale.append((plat, slug))
+        if stale:
+            groomed.append((item[0], item[1], item[2], stale))
+    pending = groomed
+
     pending.sort(key=lambda item: item[0])
     bound = max(0, int(max_channels))
-    summary["skipped_bound"] = max(0, len(pending) - bound)
+    # ADDITIVE: the YouTube ceiling above may already have deferred platforms,
+    # and an assignment here would erase that count (measured: the budget arm
+    # read skipped_bound=0 while 6 channels had been deferred).
+    summary["skipped_bound"] += max(0, len(pending) - bound)
     pending = pending[:bound]
 
     patched: Dict[str, dict] = {}
@@ -693,13 +737,37 @@ def refresh_channel_lists(
             # Nothing was written for this channel: `vodVideos` stays exactly as
             # the client left it and no row is marked dead.
             continue
+        existing = list(chan.get("vodVideos") or [])
         merged = [
-            row for row in (chan.get("vodVideos") or [])
+            row for row in existing
             if _list_platform((row or {}).get("platform")) not in freshened
         ]
         for plat in _LIST_PLATFORMS:
-            merged.extend(freshened.get(plat) or [])
-        merged.sort(key=_merge_order_key)
+            fresh = freshened.get(plat) or []
+            merged.extend(fresh)
+            if plat != "YouTube" or not fresh:
+                continue
+            # A YOUTUBE ANSWER ADDS, IT DOES NOT REPLACE. A partial answer (one
+            # extract, a 50-row window, a tab that answered and one that refused)
+            # must not delete rows the plan already holds: measured 2026-11-10 on
+            # a rate-limited forced pass, the replace semantics cost the plan 26 of
+            # its 38 contract rows. YouTube never removes a video from its tabs
+            # inside the platform's window, so the union is the honest shape; the
+            # carried rows are ranked AFTER the fresh answer (the fresh answer is
+            # the platform's own newest-first order and owns `_list_order` 1..N).
+            have = {str(r.get("url") or "") for r in fresh}
+            offset = len(fresh)
+            for row in existing:
+                if _list_platform((row or {}).get("platform")) != "YouTube":
+                    continue
+                url = str((row or {}).get("url") or "")
+                if not url or url in have:
+                    continue
+                have.add(url)
+                carried = dict(row)
+                offset += 1
+                carried["_list_order"] = offset
+                merged.append(carried)
         if _list_signature(merged) == _list_signature(chan.get("vodVideos") or []):
             # The platform answered with exactly the rows already saved: the
             # attempt stamp above is all this tick needed (see _list_signature).
