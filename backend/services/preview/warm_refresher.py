@@ -821,6 +821,37 @@ def _refresh_resolve(row: Dict[str, Any]) -> bool:
 # nothing (measured today: three queued warms, three `ready=false` 24 s later).
 YOUTUBE_LEG_MAX_PER_PASS = 96
 
+# ...but a cap BELOW full coverage starves a rank, and the owner's contract is
+# the NEWEST EIGHT rows of every channel. MEASURED 2026-11-10 on this box's own
+# settings: 14 saved channels carry YouTube rows -> 14 x 8 = 112 rows needed
+# against a cap of 96, and the last 16 ranks were simply never planned. Warm
+# status read row by row over the same data: `nicklink` 1/8 and `gaveta` 6/8,
+# and `plan_youtube_rows` reproduced exactly those counts (planned 1/8, 6/8) —
+# the leg was not broken, it was 16 rows short. Raising the floor to full
+# coverage costs one disk status read per warm row; the hard ceiling keeps a
+# pathological settings file from turning one pass into an hour.
+YOUTUBE_LEG_HARD_MAX_PER_PASS = 320
+
+
+def youtube_leg_row_cap(channels: Optional[Sequence[dict]]) -> int:
+    """Rows one YouTube leg pass may plan: full coverage, bounded by the ceiling.
+
+    Full coverage = PLAN_PER_PLATFORM rows for EVERY channel that actually
+    carries a YouTube row (a channel with none contributes nothing, so the cap
+    does not grow with channels that will never be planned)."""
+    carriers = 0
+    for channel in channels or []:
+        chan = channel or {}
+        if any(
+            str((row or {}).get("platform") or "") == "YouTube"
+            for row in (chan.get("vodVideos") or [])
+        ):
+            carriers += 1
+    return max(
+        YOUTUBE_LEG_MAX_PER_PASS,
+        min(YOUTUBE_LEG_HARD_MAX_PER_PASS, PLAN_PER_PLATFORM * carriers),
+    )
+
 # EVERY OUTCOME A PLANNED ROW CAN HAVE — `planned` must equal their sum.
 #
 # Three of these are new, and each one was a number nobody could act on:
@@ -1372,7 +1403,11 @@ def run_pass(
         # --- phase 3: the YouTube head (see YOUTUBE_LEG header) ---
         leg_channels = saved_channels if saved_channels is not None else _settings_saved_channels()
         stats["youtube"] = warm_youtube_rows(
-            plan_youtube_rows(leg_channels), stop=stop, deadline=deadline,
+            plan_youtube_rows(
+                leg_channels, max_rows=youtube_leg_row_cap(leg_channels)
+            ),
+            stop=stop,
+            deadline=deadline,
         )
 
         stats["pass_complete"] = cursor >= len(rows)

@@ -381,3 +381,45 @@ def test_a_capped_youtube_plan_never_starves_a_whole_channel():
     assert len(set(head)) == len(channels), (
         f"the first {len(channels)} planned rows must be one per channel, got {head}"
     )
+
+
+def test_the_leg_cap_covers_the_newest_eight_of_every_channel():
+    """A cap below full coverage is a rank nobody ever warms.
+
+    MEASURED 2026-11-10 on this box's own settings: 14 saved channels carry
+    YouTube rows, so the contract (newest 8 per channel) needs 112 rows while
+    `YOUTUBE_LEG_MAX_PER_PASS` was 96. The warm status read row by row showed
+    exactly the shortfall — `nicklink` 1/8, `gaveta` 6/8 — and the planner
+    reproduced it (planned 1/8, 6/8). The leg was not broken; it was 16 rows
+    short of its own contract.
+    """
+    from services.preview import warm_refresher
+
+    channels = _many_channels(14)
+    cap = warm_refresher.youtube_leg_row_cap(channels)
+
+    assert cap == 14 * warm_refresher.PLAN_PER_PLATFORM, cap
+    rows = warm_refresher.plan_youtube_rows(channels, max_rows=cap)
+    assert len(rows) == 14 * 8, f"every rank of every channel must be planned, got {len(rows)}"
+    per_channel = {}
+    for row in rows:
+        per_channel[row["channel"]] = per_channel.get(row["channel"], 0) + 1
+    short = {c: n for c, n in per_channel.items() if n != 8}
+    assert not short, f"channels planned fewer than 8 rows: {short}"
+
+
+def test_the_leg_cap_is_bounded_for_a_pathological_settings_file():
+    """A pass must finish: 200 channels cannot mean 1 600 planned rows."""
+    from services.preview import warm_refresher
+
+    cap = warm_refresher.youtube_leg_row_cap(_many_channels(200))
+    assert cap == warm_refresher.YOUTUBE_LEG_HARD_MAX_PER_PASS, cap
+
+
+def test_channels_without_youtube_rows_do_not_grow_the_cap():
+    from services.preview import warm_refresher
+
+    channels = _many_channels(3) + [
+        {"displayName": "twitch_only", "vodVideos": [{"platform": "Twitch", "url": "https://www.twitch.tv/videos/1"}]}
+    ]
+    assert warm_refresher.youtube_leg_row_cap(channels) == warm_refresher.YOUTUBE_LEG_MAX_PER_PASS
