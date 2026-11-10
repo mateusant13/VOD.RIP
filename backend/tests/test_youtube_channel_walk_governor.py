@@ -38,6 +38,7 @@ Run from backend/: python -m pytest tests/test_youtube_channel_walk_governor.py
 from __future__ import annotations
 
 import contextlib
+import time
 import types
 from pathlib import Path
 
@@ -106,6 +107,26 @@ def acquires(monkeypatch):
 
     monkeypatch.setattr(rate_budget, "acquire", _acquire)
     return ctl
+
+
+def _time_spy(slept: list) -> types.SimpleNamespace:
+    """A `time` stand-in for archive_ytdlp: ONE module's binds, not the global.
+
+    `archive_ytdlp.time` IS the process-wide `time` module, so
+    `setattr(archive_ytdlp.time, "sleep", ...)` redirected every sleep in the
+    interpreter — including background threads owned by nobody in this test.
+    The arm then failed on sleeps it never made: measured 2026-11-10, the warm
+    slice went RED on `slept == [2.0, 2.0, ...]` while the same file passed
+    alone and in either half of the slice, because some other thread's 2 s tick
+    landed inside the capture window. Bind the spy to the module under test.
+    """
+    real = time
+    return types.SimpleNamespace(
+        sleep=lambda s: slept.append(s),
+        monotonic=real.monotonic,
+        time=real.time,
+        perf_counter=real.perf_counter,
+    )
 
 
 def _decision(allowed, wait_s=0.0, source="auto"):
@@ -285,7 +306,7 @@ def test_app_walk_never_reaches_the_operator_script_gate(acquires, no_ytdlp, mon
 def test_exhausted_pool_waits_bounded_then_refuses(acquires, no_ytdlp, monkeypatch):
     """Bounded wait, then a clear failure. Never a hang."""
     slept: list[float] = []
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy(slept))
     acquires.script = [_decision(False, wait_s=1_000_000.0)]
 
     with pytest.raises(YtGovernorExhausted) as exc:
@@ -307,7 +328,7 @@ def test_pathological_wait_always_collapses_to_the_bound(acquires, no_ytdlp, mon
     and then a refusal. A 30-channel batch must not become 30 x 30s.
     """
     slept: list[float] = []
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy(slept))
     acquires.calls.clear()
     acquires.script = [_decision(False, wait_s=pathological)]
 
@@ -326,7 +347,7 @@ def test_user_scope_never_sleeps(acquires, no_ytdlp, monkeypatch):
     doubly important: every app call site already has a 25-30s HTTP timeout, so
     a 30s pacing sleep would surface as a useless 'timed out'."""
     slept: list[float] = []
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy(slept))
     # The decision echoes the coerced source, as the real acquire() does — a
     # USER pool is exhausted the moment it is spent, so there is nothing to wait
     # for even without the interactive flag.
@@ -339,7 +360,7 @@ def test_user_scope_never_sleeps(acquires, no_ytdlp, monkeypatch):
 
 def test_interactive_flag_short_circuits_the_wait(acquires, monkeypatch):
     slept: list[float] = []
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy(slept))
     acquires.script = [_decision(False, wait_s=600.0, source="auto")]
     with pytest.raises(YtGovernorExhausted):
         youtube_service._governor_admit_channel_walk("auto", "yt_channel_list", interactive=True)
@@ -350,7 +371,7 @@ def test_acquire_raising_is_caught_and_never_hangs(acquires, no_ytdlp, monkeypat
     """A broken governor is advisory, never a new failure mode — and never an
     unbounded wait."""
     slept: list[float] = []
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy(slept))
 
     def _boom(*a, **kw):
         raise RuntimeError("governor unavailable")
@@ -389,7 +410,7 @@ def test_rss_probe_union_breaks_instead_of_paying_per_candidate(acquires, no_ytd
     4-deep budget into a 4x stall inside one listing.
     """
     slept: list[float] = []
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy(slept))
     monkeypatch.setattr(
         youtube_service, "_fetch_youtube_rss_rows",
         lambda cid, content_kind="vod": [
@@ -418,7 +439,7 @@ def test_rss_probe_union_breaks_instead_of_paying_per_candidate(acquires, no_ytd
 def test_probe_refusal_is_never_cached(acquires, no_ytdlp, monkeypatch):
     """A dry pool says 'not now', not 'this video is unprobeable'. Caching the
     refusal would poison the module-wide probe cache for the process lifetime."""
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy([]))
     acquires.calls.clear()
     acquires.script = [_decision(False, wait_s=1.0, source="user")]
 
@@ -437,7 +458,7 @@ def test_sweep_enumeration_stops_the_whole_walk_on_a_dry_pool(acquires, no_ytdlp
     """
     from routers import archive as archive_router
 
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy([]))
     acquires.calls.clear()
     acquires.script = [_decision(False, wait_s=30.0, source="auto")]
 
@@ -491,7 +512,7 @@ def test_refusal_is_not_swallowed_into_an_empty_listing(acquires, no_ytdlp, monk
     """If the tab-walk refusal were inside the best-effort handler it would
     return [] with fetch_failed=True, get cached as a valid payload, and read to
     the caption sweep as 'this channel has no videos'."""
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy([]))
     acquires.script = [_decision(False, wait_s=1.0, source="auto")]
     with pytest.raises(YtGovernorExhausted):
         youtube_service.list_channel_videos_sync("@chan", 5, source="auto")
@@ -500,7 +521,7 @@ def test_refusal_is_not_swallowed_into_an_empty_listing(acquires, no_ytdlp, monk
 def test_refusal_is_not_swallowed_into_empty_search_hits(acquires, no_ytdlp, monkeypatch):
     """Same for the search fallback: the router must be able to say 'rate
     limited' instead of handing the user a silent empty hit list."""
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy([]))
     acquires.script = [_decision(False, wait_s=1.0)]
     with pytest.raises(YtGovernorExhausted):
         youtube_service.search_channel_videos_sync("chan", "q", 5)
@@ -512,7 +533,7 @@ def test_refusal_never_reads_as_a_bot_gate_or_a_permanent_verdict(acquires, no_y
     from services.yt_gate import classify_youtube_gate_error
     from services.youtube_diag import is_age_gate_error, is_age_gate_job_error
 
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy([]))
     acquires.script = [_decision(False, wait_s=1.0, source="auto")]
     with pytest.raises(YtGovernorExhausted) as exc:
         youtube_service.list_channel_videos_sync("@chan", 5, source="auto")
@@ -562,7 +583,7 @@ def test_production_caller_reaches_the_gate(acquires, no_ytdlp, monkeypatch):
         from routers import archive as archive_router
         return archive_router._deep_enumerate(handle)
 
-    monkeypatch.setattr(archive_ytdlp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(archive_ytdlp, "time", _time_spy([]))
     # Drive the sweep's own enumerator, the way the scheduler does.
     monkeypatch.setattr(
         "routers.archive._run_channel_caption_ingest", _fake_ingest, raising=True
