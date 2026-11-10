@@ -14239,3 +14239,9 @@ over 4 243 rows, not a silent schema change. Recorded as a card with these numbe
 (`services/download_cleanup.py:112`) renames the largest leftover partial to `<output>.partial` on a
 finalise failure, `drop_kept_partials` removes the evidence on success, both wired in
 `download_manager.py:485` / `:775`, with 3 arms in `test_youtube_audio_download.py`.
+
+**Delivery of that answer:** the lane that filed it (`w1A:p1`) no longer exists — `herdr-context.py`
+reports this seat as `wX:p2`/vodrip and `project-map.json` carries no vodrip panes, while the resolver
+says pane `w1A:p1` now belongs to `deteccaoaudiodoppler`. The reply landed in that lane
+(`dm-09f7c459ef8f20880d50`) and a one-line correction (`dm-…`) tells it to ignore the record; the
+answer of record is this section, not the mailbox.
