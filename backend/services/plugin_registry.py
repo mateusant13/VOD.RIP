@@ -210,6 +210,37 @@ PLUGIN_FEATURE_ALIAS: Dict[str, str] = {
     # the owner's chat-live choice is simply obeyed by the feature being on.
 }
 _BY_KEY: Dict[str, PluginDef] = {p.settingsKey: p for p in PLUGINS}
+# Reverse of PLUGIN_FEATURE_ALIAS: legacy feature id -> the plugin that owns it.
+_FEATURE_TO_PLUGIN: Dict[str, str] = {fid: pid for pid, fid in PLUGIN_FEATURE_ALIAS.items()}
+
+
+def feature_settings_key(feature_id: str) -> Optional[str]:
+    """The settingsKey of the plugin that OWNS this legacy feature id.
+
+    The two registries must not disagree. A plugin toggle writes
+    ``plugins["plugin_<id>"]`` and never the legacy ``features`` map, while
+    feature_registry reads only that map — measured 2026-11-10, settings.json
+    carried ``plugins["plugin_live_preview"] = true`` beside
+    ``features["live-preview"] = false``. A code path gated on the legacy flag
+    (the embed backfill gates on ``transcribe-vod``) therefore stayed off
+    forever after the owner switched the plugin ON, with no field saying so.
+    """
+    pid = _FEATURE_TO_PLUGIN.get(feature_id)
+    if pid is None:
+        return None
+    plugin = _BY_ID.get(pid)
+    return plugin.settingsKey if plugin else None
+
+
+def feature_flag(feature_id: str) -> Optional[bool]:
+    """Stored value of the plugin owning this feature id; None = the plugin
+    has no stored choice (its own migration resolves to the feature flag, so
+    there is nothing to overlay)."""
+    key = feature_settings_key(feature_id)
+    if key is None:
+        return None
+    stored = _stored_plugins()
+    return stored.get(key)
 # defaultOn por settingsKey — o que uma instalação nova (settings.json sem a
 # chave "plugins") deve responder.
 _DEFAULT_BY_KEY: Dict[str, bool] = {p.settingsKey: p.defaultOn for p in PLUGINS}

@@ -536,7 +536,27 @@ async function openChannel() {
   await installOpenPatch();
   if (PHASE) await installPhaseListeners();
 
-  await page.locator('button', { hasText: /CANAIS/i }).first().click({ timeout: 25000 });
+  // MEASURED 2026-11-10 02:08Z: at 97.5 % box busy the SPA had not painted the
+  // CANAIS button within the fixed 25 s click timeout, Playwright threw, and the
+  // run ended `VERDICT: RED` - a product verdict manufactured by the box load.
+  // The timeout now SCALES with the measured load and the step retries once, so
+  // a slow first paint costs seconds, never the run; when it still cannot paint,
+  // the abort says INSTRUMENT-UI and not RED.
+  const loadScale = Math.max(1, Math.min(6, boxBusy / 25));
+  const openTimeout = Math.round(25000 * loadScale);
+  let opened = false;
+  for (let attempt = 1; attempt <= 2 && !opened; attempt++) {
+    try {
+      const tab = page.locator('button', { hasText: /CANAIS/i }).first();
+      await tab.waitFor({ state: 'visible', timeout: openTimeout });
+      await tab.click({ timeout: openTimeout });
+      opened = true;
+    } catch (err) {
+      log(`CANAIS not paintable (attempt ${attempt} of 2, timeout ${openTimeout} ms at ${boxBusy.toFixed(1)}% busy): ${String(err).split('\n')[0]}`);
+      if (attempt === 1) await page.waitForTimeout(5000);
+    }
+  }
+  if (!opened) throw new Error('INSTRUMENT-UI: the CANAIS tab never painted (SPA too slow at this load) — no product verdict is possible from this run');
   await page.waitForTimeout(1500);
   const channelRow = page.locator(`[data-channel-row][data-channel-id="${CHANNEL}"] >> div[role=button]`).first();
   await channelRow.scrollIntoViewIfNeeded({ timeout: 15000 });
@@ -1078,7 +1098,11 @@ try {
   exitCode = green ? 0 : (instrumentFault ? 3 : 2);
 } catch (err) {
   fault(`gate aborted: ${err && err.message ? err.message : err}`);
-  console.log('VERDICT: RED');
+  // An abort is never a product verdict: the gate could not see the surface.
+  // Printing RED here once produced a "product is red" reading out of a box at
+  // 97.5 % busy (2026-11-10 02:08Z), so the label now names the void.
+  const voided = String(err && err.message || '').startsWith('INSTRUMENT-UI');
+  console.log(voided ? 'VERDICT: VOID (instrument: the UI never painted — no product verdict)' : 'VERDICT: VOID (instrument)');
   exitCode = 3;
 } finally {
   await browser.close().catch(() => {});

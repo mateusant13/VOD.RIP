@@ -98,6 +98,21 @@ def get_enabled_map() -> Dict[str, bool]:
     out: Dict[str, bool] = {
         fid: stored.get(fid, d) for fid, d in _DEFAULTS.items()
     }
+    # A feature whose slice is now a PLUGIN takes the plugin's stored value:
+    # the Plugins screen writes only "plugins", so reading only "features"
+    # let the two disagree (measured 2026-11-10: plugin_live_preview true,
+    # features["live-preview"] false; plugin_transcribe false, so the embed
+    # backfill gated on transcribe-vod never ran while /api/features said the
+    # same thing for a different reason). See plugin_registry.feature_flag.
+    try:
+        from services import plugin_registry as _pr
+
+        for fid in _ALL_IDS:
+            flag = _pr.feature_flag(fid)
+            if flag is not None:
+                out[fid] = bool(flag)
+    except Exception:
+        logger.debug("feature_registry: plugin overlay skipped", exc_info=True)
     _ENABLED_CACHE = out
     return out
 
@@ -117,19 +132,31 @@ def all_heavy_disabled() -> bool:
     return all(not m[fid] for fid in _HEAVY_IDS)
 
 
-def set_feature(feature_id: str, enabled: bool) -> Dict[str, bool]:
-    if feature_id not in _ALL_IDS:
-        raise ValueError(f"unknown feature {feature_id}")
-    from deps import settings_mgr
+def _feature_keys(updates: Dict[str, bool]) -> tuple[Dict[str, bool], Dict[str, bool]]:
+    """Split a feature toggle into the legacy map and the plugin map.
 
-    s = settings_mgr.get()
-    current = dict(getattr(s, "features", None) or {})
-    current[feature_id] = bool(enabled)
-    # persist via settings manager (atomic JSON write)
-    updated = s.model_copy(update={"features": current})
-    settings_mgr.save(updated)
-    invalidate_enabled_cache()
-    return get_enabled_map()
+    A feature that a plugin now owns MUST be written where the app reads it:
+    ``plugins["plugin_<id>"]``. Writing only "features" would leave the plugin
+    screen showing the old state (and the reader trusting the plugin key), so
+    the same click would appear to do nothing.
+    """
+    try:
+        from services import plugin_registry as _pr
+    except Exception:
+        return {fid: bool(v) for fid, v in updates.items()}, {}
+    legacy: Dict[str, bool] = {}
+    plugin: Dict[str, bool] = {}
+    for fid, val in updates.items():
+        key = _pr.feature_settings_key(fid)
+        if key is None:
+            legacy[fid] = bool(val)
+        else:
+            plugin[key] = bool(val)
+    return legacy, plugin
+
+
+def set_feature(feature_id: str, enabled: bool) -> Dict[str, bool]:
+    return set_features_bulk({feature_id: enabled})
 
 
 def set_features_bulk(updates: Dict[str, bool]) -> Dict[str, bool]:
@@ -138,11 +165,18 @@ def set_features_bulk(updates: Dict[str, bool]) -> Dict[str, bool]:
             raise ValueError(f"unknown feature {fid}")
     from deps import settings_mgr
 
+    legacy, plugin = _feature_keys(updates)
     s = settings_mgr.get()
     current = dict(getattr(s, "features", None) or {})
-    for fid, val in updates.items():
+    for fid, val in legacy.items():
         current[fid] = bool(val)
-    updated = s.model_copy(update={"features": current})
-    settings_mgr.save(updated)
+    patch: Dict[str, object] = {"features": current}
+    if plugin:
+        plugin_map = dict(getattr(s, "plugins", None) or {})
+        plugin_map.update(plugin)
+        patch["plugins"] = plugin_map
+    # model_copy carries _vodrip_base, so the CAS merge attributes this edit
+    # to us and a concurrent whole-object writer cannot revert either dict.
+    settings_mgr.save(s.model_copy(update=patch))
     invalidate_enabled_cache()
     return get_enabled_map()
