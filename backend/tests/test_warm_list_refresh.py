@@ -642,3 +642,31 @@ def test_a_forced_pass_is_not_bound_to_the_periodic_cap():
         f"a forced pass skipped {len(channels) - len(touched)} channel(s) behind the "
         f"periodic cap of {WR.LIST_REFRESH_MAX_PER_PASS}: touched {len(touched)}"
     )
+
+
+def test_a_queued_forced_pass_is_not_dropped(monkeypatch):
+    """`{"queued": true}` must mean the pass RUNS, not that it was discarded.
+
+    `run_pass` takes the pass lock non-blockingly, so a call queued while the
+    periodic tick was mid-flight returned immediately and the operator's
+    `?force=1` did nothing. Measured 2026-11-10 11:15Z: the forced pass answered
+    `lists=0/0` because it never ran.
+    """
+    import threading
+    import time as _time
+
+    WR._pass_lock.acquire()
+    seen: list = []
+    monkeypatch.setattr(WR, "run_pass", lambda **kw: seen.append(kw) or {"ran": True})
+    try:
+        WR.run_now(force=True)
+        _time.sleep(0.3)
+        assert seen == [], "the queued pass ran while another pass held the lock"
+    finally:
+        WR._pass_lock.release()
+    deadline = _time.monotonic() + 5.0
+    while _time.monotonic() < deadline and not seen:
+        _time.sleep(0.1)
+    assert seen and seen[0].get("force_lists") is True, (
+        f"the queued forced pass was dropped instead of running: {seen}"
+    )

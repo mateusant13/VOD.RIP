@@ -1661,6 +1661,12 @@ def running() -> bool:
     return bool(_thread is not None and _thread.is_alive())
 
 
+# How long a queued operator pass waits for the in-flight one before giving up.
+# Bounded so a wedged pass cannot leave threads parked forever, long enough to
+# outlast a full periodic tick (PASS_BUDGET_SEC 420 + list refresh).
+_RUN_NOW_JOIN_SEC = 900.0
+
+
 def run_now(force: bool = False) -> Dict[str, Any]:
     """Kick one pass on its own thread (the operator/probe entry point).
 
@@ -1671,12 +1677,36 @@ def run_now(force: bool = False) -> Dict[str, Any]:
     while the caller believed it had refreshed. A forced pass is how a stale
     list is repaired ON DEMAND instead of by waiting out the TTL.
     """
-    if not _pass_lock.acquire(blocking=False):
-        return {"running": True, "last": dict(_last_pass)}
-    _pass_lock.release()
-
+    # NO EARLY REFUSAL. This used to answer `{"running": True, "last": ...}` and
+    # return without queueing anything when a pass happened to be in flight —
+    # which is exactly when an operator presses the button. The `queued` promise
+    # is kept by `_run` below, which waits for the lock instead of asking once.
     def _run() -> None:
-        run_pass(force_lists=force)
+        # A QUEUED PASS IS A PROMISE, NOT A WISH. `run_pass` takes the pass lock
+        # non-blockingly and returns `{"running": True}` when it cannot — so a
+        # pass queued while the periodic tick was mid-flight was DROPPED, and the
+        # caller who asked for `?force=1` got `{"queued": true}` and nothing
+        # happened. Measured 2026-11-10 11:15Z: the forced pass answered
+        # `lists=0/0` because it never ran at all. Wait (bounded) for the lock
+        # instead of asking for it once.
+        deadline = time.monotonic() + _RUN_NOW_JOIN_SEC
+        while time.monotonic() < deadline:
+            # The PASS LOCK is what says "a pass is in progress" — `running()`
+            # only answers whether the periodic LOOP thread is alive, which is a
+            # different question (the loop is idle between ticks while a pass it
+            # started is still going).
+            if _pass_lock.acquire(blocking=False):
+                _pass_lock.release()
+                result = run_pass(force_lists=force)
+                # A pass that only reported `{"running": True}` did not run: the
+                # lock was taken in the window between the probe and the call.
+                if not (isinstance(result, dict) and set(result) == {"running"}):
+                    return
+            time.sleep(1.0)
+        logger.info(
+            "vod warm refresh: a queued pass gave up after %.0f s (another pass never ended)",
+            _RUN_NOW_JOIN_SEC,
+        )
 
     threading.Thread(target=_run, name="vod-warm-refresh-now", daemon=True).start()
     return {"running": True, "queued": True}
