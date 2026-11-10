@@ -899,3 +899,32 @@ clean); the hashes above are the files as this receipt was committed.
 `warm_refresher.py`'s hash is of the working-tree file, which ALSO carries the
 pre-existing uncommitted `_fetch_vod_list` hunk of §15.3 (not mine); this
 commit stages only the hunks of 19.2.
+
+### 19.7 Why the POST arm of 19.4 is named with a subprocess instead of the serving process
+
+`POST /api/preview/warm/refresh` answers `{"running": true, "queued": true}` and
+`GET /api/preview/warm/refresh` was read back for 12 minutes without a
+`last_pass`: the serving API was being RELOADED by peers' edits every 20-60 s, and
+each reload aborts the pass in flight (`tmp/vodrip-devall-supervisor.log`):
+
+```
+22:11:06 backend changed: backend\services\archive_db.py           — reloading API
+22:11:42 backend changed: backend\services\preview\warm_refresher.py — reloading API   (this lane's `loaded` flag)
+22:12:09 backend changed: backend\services\youtube_innertube.py     — reloading API
+22:12:47 backend changed: backend\services\preview\prog_head.py      — reloading API
+```
+
+An earlier read of the SAME serving process DID complete a pass with the change
+loaded — `ms 71 531`, `pass_complete true`, `youtube_input {channels 15,
+written 3, unchanged 12, rows 48}` — which is the field presence this section is
+about. For an uncontended, end-to-end number the pass was therefore run in a
+subprocess with production defaults (`tmp/run-one-pass.py`, caged at 20 % CPU):
+`ms 53 046` of `420 000`, reported in 19.4. The pass is the production `run_pass`;
+only the process differs, because the serving one is being reloaded by other lanes.
+
+Contract side of the same surface, read after the last reload
+(`GET /api/preview/warm/status?url=<row>` over the 8 live newest rows): `seeelbr`
+4/8 ready, `gaveta` 7/8 ready with `seconds >= 6.0` on every ready row — the plan
+now CONTAINS the rows (8/8 on both, 19.3); the warm fill is the queue's work and
+was still in flight at that read, which is why this section claims membership and
+not readiness.
