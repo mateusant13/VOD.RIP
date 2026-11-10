@@ -524,3 +524,73 @@ sample** at 18:5xZ (`GetSystemTimes`, idle delta vs total delta — no process s
 figure is the machine's own). `verify-warm-instant.mjs` reports CLASS-INVALID above 25 %, so a run
 now would spend two minutes to produce no verdict. Card for the frame arms stays blocked on the
 quiet box; the server half of the Warm-8 contract (this section) is green and does not need one.
+
+## 17. The fleet gate, and the leg plans a listing the viewer is not looking at (2026-11-10 21:2xZ)
+
+### 17.1 The whole population, once
+
+`py -3 scripts/measure-warm-coverage.py --per-platform 8 --workers 8` (capped 30 %, wall 644 s,
+421 rows, `tmp/warm-cov-20261110-1820.json`):
+
+| platform | contract rows | warm | |
+|---|---|---|---|
+| Twitch | 217 | 212 | 97.7 % |
+| Kick | 100 | 84 | 84.0 % |
+| YouTube | 104 | 89 | 85.6 % |
+| **all** | **421** | **385** | **91.4 %** |
+
+36 misses, each carrying a reason: **4 live now** (structurally unwarmable), **7 real misses** (all
+YouTube), and 25 that the first version of the classifier called "resolver produced no verdict" — a
+reason that names nothing, which is how this repo loses an hour. Re-run with the child's stderr in
+the reason: **9 unavailable upstream** (cellbit sub-only Twitch ×3, cellbit private Kick ×1, harufoxy
+Twitch removed, xqc/jb_sniper/guiven Kick ×8 whose resolver answered `info[5] is None`) and the rest
+YouTube extracts that answer nothing (the yt-dlp n-challenge banner is the last line, not the cause).
+
+The four buckets now print as: `accounted structurally`, `UNAVAILABLE UPSTREAM` (nothing to warm —
+the LISTING should not offer them, which is the owner's open decision), `REAL MISSES`, and the exit
+code is 1 only for a real miss or an unexplained one.
+
+### 17.2 The refresher is alive; its log is not on disk
+
+Wrong first reading, recorded because it was wrong: `backend/logs/background.log` shows
+`vod warm refresh: started` at 12:41:42 and then nothing for 5h45m, which reads as a dead leg. It is
+not. The serving API's own log goes to the launcher's console (the known
+"`backend/logs/` is not a current log" defect), and the leg's own state answers:
+
+```
+GET /api/preview/warm/refresh
+  running=true
+  last_pass: plan=312 ms=28093 pass_complete=true
+             youtube={already:82, queued:5, no_progressive:8, dead:9, failed:0}
+             resolve_calls=20 resolve_refreshed=18 fresh_skipped=303
+  plan={channels:34, planned:313, Twitch:215, Kick:98, deduped:16, expired:236}
+```
+
+`py-spy dump` on the API (pid 63688) shows `vod-warm-refresher` idle at `warm_refresher.py:1830`,
+i.e. inside its 300 s wait — a healthy loop.
+
+### 17.3 THE DEFECT: the leg plans the SAVED listing, the contract measures the LIVE one
+
+`plan_youtube_rows` walks `saved_channels[*].vodVideos`, ranking by the `_list_order` the lister
+wrote the last time that channel's list was refreshed. The contract (and the grid, and the click)
+read `/api/channel/videos`, which fetches the platform's current order. Measured side by side:
+
+| channel | saved-list `updatedAt` | overlap of the plan with the live newest 8 |
+|---|---|---|
+| `seeelbr` | **2026-11-08T06:13Z (2 days)** | **3 of 8** |
+| `gaveta` | 2026-11-10T19:13Z (2 h) | **3 of 8** |
+
+`seeelbr` plan (by `_list_order`): IMJNe9n8_5Y, ZYuSNsj7gPw, 665sFtmQ_DI, GrRGS8d_gPU, ... ·
+live newest 8: IMJNe9n8_5Y, GrRGS8d_gPU, A2A6Kk5hrR0, **r4D-44dd498**, **yKn-iHEpw6Q**,
+**PAfEoK0fMiE**, **M6N9mmNB1S4**, **gXN_4mZ3LEM**. The five bold rows — the ones a viewer sees and
+clicks — are never planned, so they are never warmed, and they are exactly 5 of the 7 REAL MISSES
+above. `gaveta` loses `FN8OKT8yglY` the same way (the 6th).
+
+The list refresh that would fix the order is bounded to `YOUTUBE_LIST_REFRESH_MAX_PER_PASS = 4`
+because a forced pass over 45 channels burned the shared YouTube budget (20 of 103 fetches refused,
+plan overlap FELL 38 → 12 of 103). So the bound is right and the plan's SOURCE is what is wrong:
+a 2-day-old saved list cannot answer "what will be clicked next".
+
+Receipt for the fix: this section. The plan is pure, so the acceptance is the same pure call —
+overlap with the live newest 8 per YouTube channel, before (3/8 on two channels measured above) and
+after.

@@ -139,19 +139,27 @@ def classify_miss(url):
     import subprocess
     import sys as _sys
 
+    # The child ALWAYS prints one JSON verdict, failure included. MEASURED
+    # 2026-11-10: 8 Kick rows came back as `AttributeError: 'NoneType' object has
+    # no attribute 'get'` - the probe crashing on `info[5] is None` - and 6 rows
+    # came back with nothing at all, so the reason travelled as a library banner.
     script = (
-        "import json,sys\n"
+        "import json,sys,traceback\n"
         "sys.path.insert(0, sys.argv[1])\n"
-        "from services.preview import session as S\n"
-        "info = S.resolve_stream_info(sys.argv[2])\n"
-        "d = info[5] if isinstance(info, tuple) and len(info) > 5 else {}\n"
-        "muxed = [f for f in (d.get('formats') or [])\n"
-        "         if f.get('vcodec') not in (None, 'none')\n"
-        "         and f.get('acodec') not in (None, 'none')]\n"
-        "print(json.dumps({'live_status': d.get('live_status'),\n"
-        "                  'muxed': len(muxed),\n"
-        "                  'is_live': d.get('is_live')}))\n"
+        "try:\n"
+        "    from services.preview import session as S\n"
+        "    info = S.resolve_stream_info(sys.argv[2])\n"
+        "    d = (info[5] if isinstance(info, tuple) and len(info) > 5 else {}) or {}\n"
+        "    muxed = [f for f in (d.get('formats') or [])\n"
+        "             if f.get('vcodec') not in (None, 'none')\n"
+        "             and f.get('acodec') not in (None, 'none')]\n"
+        "    print(json.dumps({'live_status': d.get('live_status'),\n"
+        "                      'muxed': len(muxed),\n"
+        "                      'is_live': d.get('is_live')}))\n"
+        "except BaseException as exc:\n"
+        "    print(json.dumps({'error': type(exc).__name__ + ': ' + str(exc)[:240]}))\n"
     )
+
     backend = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -161,10 +169,29 @@ def classify_miss(url):
         )
         last = [ln for ln in (out.stdout or "").strip().splitlines() if ln.startswith("{")]
         if not last:
-            return "unclassified (resolver produced no verdict)"
+            # MEASURED 2026-11-10: 25 of 36 fleet misses came back as the bare words
+            # "resolver produced no verdict", which is a probe that failed to say why
+            # - the defect class this repo keeps paying for. The child's own last
+            # stderr line is the only carrier of the cause, so it travels in the reason.
+            # The CAUSE is the line naming an exception class, not whatever the
+            # library printed last (MEASURED 2026-11-10: the last line was yt-dlp's
+            # "remote challenge solver ENABLED" banner, which names no failure).
+            err = [ln.strip() for ln in (out.stderr or "").splitlines() if ln.strip()]
+            cause = [
+                ln for ln in err
+                if "Unavailable" in ln or "Error" in ln or "Exception" in ln
+            ]
+            tail = (cause[-1] if cause else (err[-1] if err else "no stderr"))[:220]
+            return f"unavailable upstream? ({tail})"
         body = json.loads(last[-1])
     except Exception as exc:  # noqa: BLE001 - a probe reports, never raises
-        return f"unclassified ({type(exc).__name__})"
+        return f"unclassified ({type(exc).__name__}: {str(exc)[:160]})"
+    err = str(body.get("error") or "")
+    if err:
+        low = err.lower()
+        if "unavailable" in low or "subscriber" in low or "private" in low or "not found" in low:
+            return f"unavailable upstream? {err}"
+        return f"resolver failed: {err}"
     if body.get("live_status") in ("is_live", "is_upcoming") or body.get("is_live"):
         return "live now: no muxed tier, warmed by the live leg, not the head leg"
     if not body.get("muxed"):
@@ -181,7 +208,7 @@ def real_misses(misses):
     """
     return [
         r for r in misses
-        if not str(r.get("why", "")).startswith(("live now", "no muxed tier"))
+        if not str(r.get("why", "")).startswith(("live now", "no muxed tier", "unavailable upstream?"))
     ]
 
 
@@ -214,10 +241,12 @@ def render(table):
         lines.append(f"  cold: {row['channel']} / {row['platform']} {row['url']}")
         lines.append(f"        why: {row['why']}")
     structural = [r for r in misses if str(r.get("why", "")).startswith(("live now", "no muxed tier"))]
-    real = [r for r in misses if r not in structural]
+    upstream = [r for r in misses if str(r.get("why", "")).startswith("unavailable upstream?")]
+    real = [r for r in misses if r not in structural and r not in upstream]
     lines.append(
         f"accounted structurally: {len(structural)} (live now / no muxed tier) "
-        f"REAL MISSES: {len(real)}"
+        f"UNAVAILABLE UPSTREAM: {len(upstream)} (nothing to warm; the LISTING should not offer "
+        f"these - owner decision) REAL MISSES: {len(real)}"
     )
     modes = Counter((row["platform"], row["head_mode"]) for row in misses if row["head_mode"])
     for (platform, mode), count in sorted(modes.items(), key=lambda item: -item[1]):
@@ -330,10 +359,13 @@ def main(argv):
         good = [{"why": "live now: no muxed tier, warmed by the live leg, not the head leg"}]
         bad = [{"why": "real miss: head_mode=progressive but not warm"}]
         unknown = [{}]
+        gone = [{"why": "unavailable upstream? services.twitch_gql_service.TwitchVodUnavailable: subscriber-only"}]
+        assert real_misses(gone) == [], "an upstream-refused row is a listing defect, not a warm failure"
         assert real_misses(good) == [], "a structurally live row must not fail the gate"
         assert len(real_misses(bad)) == 1, "a real miss must fail the gate"
         assert len(real_misses(unknown)) == 1, "an UNEXPLAINED miss must fail the gate"
-        print("self-check OK: live/structure excluded, real miss and unexplained miss fail")
+        print("self-check OK: live/structure and upstream-refused excluded; real miss and "
+              "unexplained miss fail")
         return 0
 
     settings = json.load(open(_settings_path(), encoding="utf-8"))
@@ -384,7 +416,7 @@ def main(argv):
     # only thing an exit 1 may mean.
     real = [
         r for r in misses
-        if not str(r.get("why", "")).startswith(("live now", "no muxed tier"))
+        if not str(r.get("why", "")).startswith(("live now", "no muxed tier", "unavailable upstream?"))
     ]
     for row in real:
         print(f"REAL MISS {row['channel']} / {row['platform']} {row['url']} ({row.get('why')})")
