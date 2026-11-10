@@ -65,11 +65,16 @@ def _live_session(platform: str = "twitch"):
     from services.preview_service import PreviewSession, get_session
     import services.preview.session as session_mod
 
+    # entry_url carries a host, exactly as POST /api/live leaves it: readiness is
+    # `_servability_error`'s answer (session.py:56), which looks for a custom
+    # master, an entry host, a window master or a warm head. With entry_url=""
+    # the fixture described a session that could never serve a master, so
+    # mux_ready answered False for a reason unrelated to the 403 under test.
     session = PreviewSession(
         session_id="a" * 16,
         vod_url="https://usher.ttvnw.net/api/channel/hls/xqc.m3u8",
-        master_url="https://usher.ttvnw.net/api/channel/hls/xqc.m5u8",
-        entry_url="",
+        master_url="https://usher.ttvnw.net/api/channel/hls/xqc.m3u8",
+        entry_url="https://usher.ttvnw.net/api/channel/hls/xqc.m3u8",
         platform=platform,
         is_live=True,
     )
