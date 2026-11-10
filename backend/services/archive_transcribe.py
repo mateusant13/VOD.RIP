@@ -1751,6 +1751,23 @@ def _idle_close_seconds() -> float:
         return 600.0
 
 
+HOLD_ENV = "VODRIP_WHISPER_IDLE_HOLD"
+
+
+def _idle_hold_seconds() -> float:
+    """Upper bound on holding a 4.31 GB parked commit while work waits.
+
+    Measured 2026-11-10 (watcher commit DM dm-004cf065aa255ec326cf): the loaded
+    engine parks 4.31 GB of private commit at 70 % charge with no CPU progress,
+    and a pull-only wait on a 24.5 ks VOD lasts ~25 min. Holding across a short
+    gap between jobs is right; holding through the whole pull is not. Past this
+    many idle seconds the commit is released even though rows are queued."""
+    try:
+        return float(os.environ.get(HOLD_ENV, "1800") or "1800")
+    except ValueError:
+        return 1800.0
+
+
 ONCE_MAX_ENV = "VODRIP_TRANSCRIBE_ONCE_MAX_SEC"
 ONCE_GRACE_ENV = "VODRIP_TRANSCRIBE_ONCE_GRACE_SEC"
 
@@ -1907,27 +1924,40 @@ def _drop_thread_models() -> None:
 
 
 def _maybe_close_idle_model() -> None:
-    """Close shared + process-global parakeet recognizers after
-    VODRIP_WHISPER_IDLE_CLOSE seconds without use. VAD stays per-thread.
+    """Close idle recognizers — but hold them across a short gap while work waits.
 
-    NEVER unloads while a queued/running row still exists: the next claim
-    would pay the whole parakeet reload again (measured 2026-11-10, the
-    watcher's own history.jsonl, this child as the accused tree: RSS
-    1 270 -> 2 082 MB and read 400-522 MB/s in single ticks at 03:52-03:53Z,
-    cpu 4 % — a ~1.2 GiB weights read per reload). `close_model` also
-    shuts the download pool, so an "idle" tick in the middle of a long pull
-    both drops the weights and kills the pulls' executors. The `--once`
-    exit already uses the same superset predicate (`_has_any_job_row`), so
-    an idle child on an empty queue still frees RAM exactly as before."""
+    Two measured pressures pull in opposite directions:
+
+    * RELOAD COST (the stutter DM, 2026-11-10): dropping the recognizer and
+      reloading it is a ~1.2 GiB read burst plus a 0.8-9.6 s stall. When rows
+      are queued the next claim pays it immediately, so an unload between jobs
+      is pure loss.
+    * PRIVATE COMMIT (the commit DM, same day): the loaded engine parks
+      **4.31 GB** of private commit. Parked commit at 70 % charge is what the
+      owner feels as a freeze, and a 25 min pull-only wait is a long time to
+      park it.
+
+    So the hold is BOUNDED, not unconditional: recognizers survive a gap up to
+    `VODRIP_WHISPER_IDLE_HOLD` seconds (default 1800) while `_has_any_job_row()`
+    says work is coming; past that the commit is released regardless. Declared
+    ceiling: at most 4.4 GB of private commit, at most 30 min past the last
+    decode. An empty queue releases immediately, as it always did."""
     if _parakeet_resident:
         return
     idle_sec = _idle_close_seconds()
     has_models = _parakeet_global is not None or bool(_shared_models)
-    if not has_models or time.monotonic() - _parakeet_last_used <= idle_sec:
+    if not has_models:
         return
-    if _has_any_job_row():
-        return  # work is waiting: the reload would cost more than the RAM
-    logger.info("Parakeet recognizer idle for %.0fs — unloading", idle_sec)
+    idle_for = time.monotonic() - _parakeet_last_used
+    if idle_for <= idle_sec:
+        return
+    if idle_for <= _idle_hold_seconds() and _has_any_job_row():
+        return  # work is coming: the reload would cost more than a short hold
+    logger.info(
+        "Parakeet recognizer idle for %.0fs — unloading (hold ceiling %.0fs)",
+        idle_for,
+        _idle_hold_seconds(),
+    )
     close_model()
 
 
