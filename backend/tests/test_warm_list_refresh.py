@@ -787,3 +787,73 @@ def test_youtube_list_fetches_are_budgeted_per_pass():
     # The channels left out are DEFERRED, not silently dropped: the scan is
     # oldest-first so they are first in line on the next tick.
     assert summary["skipped_bound"] >= 10 - WR.YOUTUBE_LIST_REFRESH_MAX_PER_PASS, summary
+
+
+def test_the_youtube_list_is_ranked_the_way_the_grid_ranks_it(monkeypatch):
+    """MEASURED 2026-11-10 on `gaveta`: the warm leg's top 8 and the grid's top 8
+    shared ZERO ids.
+
+    The leg fetched both tabs with `enrich=False` (no upload dates at all) and
+    merged them seeding `/streams` first, so its "rank 1..8" was the channel's 8
+    old recorded broadcasts. `GET /api/channel/videos` enriches and sorts by
+    date, so the person clicking saw the 8 newest VIDEOS. The leg warmed rows
+    nobody sees while the rows on screen stayed cold.
+
+    The control at the end rebuilds the pre-fix merge over the same data: same
+    rows, different first pick, so the assertion is about the RANKING and not
+    about the fixture.
+    """
+    from services import youtube_service
+
+    streams = [
+        {"id": f"STREAM{index:06d}", "platform": "YouTube", "title": "old broadcast",
+         "content_kind": "stream",
+         "url": f"https://www.youtube.com/watch?v=STREAM{index:06d}",
+         "created_at": datetime.datetime.utcfromtimestamp(
+             NOW - (40 + index) * DAY).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        for index in range(8)
+    ]
+    videos = [
+        {"id": f"VIDEO{index:06d}", "platform": "YouTube", "title": "new upload",
+         "content_kind": "video",
+         "url": f"https://www.youtube.com/watch?v=VIDEO{index:06d}",
+         "created_at": datetime.datetime.utcfromtimestamp(
+             NOW - index * DAY).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        for index in range(3)
+    ] + [
+        # The normal fresh upload: no date at all.
+        {"id": f"UNDATED{index:04d}", "platform": "YouTube", "title": "fresh",
+         "content_kind": "video",
+         "url": f"https://www.youtube.com/watch?v=UNDATED{index:04d}"}
+        for index in range(5)
+    ]
+
+    def fake_list(ref, limit, *, playlist="videos", enrich=False, **kwargs):
+        assert enrich is True, "the leg must enrich: a date-less list cannot rank"
+        return list(streams if playlist == "streams" else videos)
+
+    monkeypatch.setattr(
+        youtube_service, "list_channel_videos_sync", fake_list, raising=True
+    )
+
+    rows = WR._fetch_vod_list("YouTube", "gaveta", 8)
+    assert rows, "the list answered and the leg returned nothing"
+    ids = [r["id"] for r in rows]
+    # 1 = newest, and the newest row is a VIDEO, not a 40-day-old broadcast.
+    assert ids[0] == "VIDEO000000", ids
+    assert [r["_list_order"] for r in rows] == list(range(1, len(rows) + 1)), ids
+    # The dated newest uploads outrank every old broadcast.
+    assert ids.index("VIDEO000002") < ids.index("STREAM000000"), ids
+    # And the top 8 is the grid's top 8: three dated uploads, then no broadcasts
+    # before the undated uploads they tie with.
+    assert not any(i.startswith("STREAM") for i in ids[:3]), ids
+
+    # CONTROL: the pre-fix merge over the SAME rows picks a broadcast first.
+    by_id = {str(v.get("id") or ""): v for v in streams}
+    for v in videos:
+        by_id.setdefault(str(v.get("id") or ""), v)
+    old_first = next(iter(by_id.values()))["id"]
+    assert old_first.startswith("STREAM"), (
+        "the control must reproduce the defect: streams seeded first, no sort"
+    )
+    assert old_first != ids[0], "the ranking change did not move the first pick"

@@ -14390,3 +14390,80 @@ head: **10 123 077 B, ~40 s** (one `kickoff_youtube_prog_head_warm`, capped at 3
 because the only video I had classified as DASH-only resolves with a muxed tier today. The wiring is inert when no
 DASH head exists (one `dash_head_path` call that returns `None`), so it cannot regress the progressive path. The
 sub-card is corrected to: re-classify the `*.noprog.json` vids against the APP's resolve, not yt-dlp's `-F`.
+
+### §180 - the `no_progressive` class was a DEDUPE ARTEFACT: 9 of 13 verdicts are refuted by their own muxed file, and a LIVE row was receiving one too
+
+**WHY.** §179 refuted the receipt's own "every format is video only" claim (that
+evidence was `yt-dlp -F`, i.e. the player answer, not the app's InnerTube answer).
+The next question was whether the 13 `*.noprog.json` verdicts on this box were
+also an artefact. They were: the verdict is written from the DEDUPED format list
+(`_dedupe_youtube_formats` keeps ONE row per height and ranks HLS above a muxed
+`progressive-18` row), so a video whose only muxed file is 360p while its HLS
+ladder also carries 360p lost that file and was classed "no muxed tier" - and the
+verdict was trusted for six hours.
+
+**MEASURED (2026-11-10, capped at 30 % CPU, one batched child, the app's OWN
+classifier `prog_head._head_tier`, `force_fresh=True`, one resolve per vid):**
+
+| vid | verdict on disk | re-classified | evidence |
+|---|---|---|---|
+| 9Lf_n7Lc5O8 | no_progressive | **progressive** h=360 fmt=18 | 18.3 s (first resolve of the run) |
+| FN8OKT8yglY | no_progressive | **progressive** h=360 fmt=progressive-18 | 0.8 s |
+| FiSLExYsHpo | no_progressive | **progressive** h=360 fmt=progressive-18 | 1.8 s |
+| Og2pUxYZAA4 | (none on disk) | **progressive** h=360 fmt=18 | 7.2 s |
+| T1F1QZxXh3c | no_progressive | **progressive** h=144 fmt=progressive-18 | 2.4 s |
+| b54wR97srB0 | no_progressive | **progressive** h=640 fmt=progressive-18 | 0.9 s |
+| nltIgsramMI | (none on disk) | **progressive** h=360 fmt=18 | 7.7 s |
+| qIbR9JBFwU4 | no_progressive | **progressive** h=144 fmt=progressive-18 | 0.6 s |
+| yKn-iHEpw6Q | no_progressive | **progressive** h=360 fmt=progressive-18 | 0.5 s |
+| YqdjrrYR_VQ / b4X7Szb8fH0 / wdMArdE7vtA / y6ofjcTl5x0 | no_progressive | still NONE | see the two classes below |
+
+`TOTAL muxed=9 dash=0 still-none=4 of 13`. The four survivors were then resolved
+raw (`deps.resolve_stream_info`) and split into two DIFFERENT classes, neither of
+which is "a VOD with no muxed tier":
+
+* **LIVE (2 rows: `wdMArdE7vtA`, `y6ofjcTl5x0`)**: `is_live:True`, `duration:0`,
+  7 muxed `hls-*` rows, `dash_https=0`. A stream has no file to prefix, so
+  "no progressive tier" is a category error about a row the LIVE path warms.
+  `YqdjrrYR_VQ` resolves the same shape.
+* **HLS-ONLY VOD (1 row: `b4X7Szb8fH0`)**: `dur=28570 s`, 6 muxed HLS rows at
+  144-1080, `dash_https=0`, `needs_dash_head=False`, `dash_pair=None`. Muxed media
+  exists but only behind `m3u8`; neither head mechanism can capture it. Genuine
+  gap, needs an HLS prefix mode (open card).
+
+**THE COST, not cosmetic.** `warm_refresher.warm_youtube_rows` vetoes any row whose
+`(vid, 360)` carries the verdict (`counts["no_progressive"] -> continue`), so the
+nine refuted rows could not be planned, could not be warmed, and nothing re-ran
+the classifier that wrote them: the 6 h TTL was the only exit, and every pass in
+between paid a resolve to learn nothing. And the progressive write path never
+cleared the file, so a row could hold a usable head AND a verdict (that exact
+contradiction is what `head_mode`'s "head outranks a verdict" branch exists for).
+
+**FIXED, at the source, three places - one per finding:**
+1. `prog_head._head_tier` (progressive branch): a resolve that PROVES a muxed tier
+   deletes the verdict at both `prefer_height` and the picked height. A class now
+   dies with its evidence instead of on a timer.
+2. `warm_refresher._youtube_head_unwarmable` (new predicate, used by the plan):
+   the veto reads `head_mode`, so a head on disk outranks a stale verdict and the
+   contradiction is cleared by the read.
+3. `prog_head._head_tier` (LIVE guard): a row whose resolve says `is_live` writes
+   NO verdict - there is nothing to capture and the live path is what warms it.
+
+**DATA REPAIRED with the fix itself** (the production code did the sweep, not a
+hand `rm`): 7 verdict files cleared across the 6 refuted vids; the 4 genuine-class
+rows kept theirs. Verified after: `prog_head/*.noprog.json` holds only
+`YqdjrrYR_VQ_360`, `b4X7Szb8fH0_360`, `wdMArdE7vtA_{360,720}`, `y6ofjcTl5x0_360`.
+
+**ARMS** (`backend/tests/test_no_progressive_verdict_stale.py`, each watched RED on
+the pre-fix code and green after - the pre-fix run is quoted in the commit):
+* `test_a_proven_muxed_tier_deletes_the_stale_verdict` - RED: `assert not
+  verdict.is_file()` -> `assert not True`.
+* `test_the_plan_is_not_vetoed_by_a_verdict_a_head_disproves` - RED: `assert
+  warm_refresher._youtube_head_unwarmable(url) is True` -> `assert False is True`.
+* `test_a_live_row_gets_no_verdict_at_all` - RED: `assert True is False`.
+* Green: `3 passed`; with the neighbour file `test_prog_head_dash_head.py`:
+  `15 passed`.
+
+**OPEN (not this section):** the HLS-only VOD class (`b4X7Szb8fH0`) has no head
+mechanism at all; the gate must print that class with its format proof instead of
+`cold`.

@@ -291,8 +291,14 @@ def test_a_video_with_no_progressive_tier_is_a_class_not_a_queue(monkeypatch):
         "services.preview.session.warm_session_available", lambda url, h=360: False
     )
     monkeypatch.setattr("services.preview.warm._warm_vid_dead", lambda key: False)
+    # THE SEAM IS `head_mode`, NOT THE RAW VERDICT (2026-11-10). The plan stopped
+    # reading `no_progressive_tier` directly because that veto outlived a head on
+    # disk: 9 of the 13 verdicts on this box were disproved by their own muxed
+    # file (receipt §180), and a row holding a usable head could still be skipped
+    # as a class. `head_mode` is the same decision with the head ranked above the
+    # verdict, so the arm asserts the same behaviour through the production call.
     monkeypatch.setattr(
-        "services.preview.prog_head.no_progressive_tier", lambda vid, h=360: True
+        "services.preview.prog_head.head_mode", lambda url, h=360: "no_progressive"
     )
 
     counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
@@ -321,7 +327,7 @@ def test_the_same_row_is_queued_when_the_tier_verdict_is_absent(monkeypatch):
     )
     monkeypatch.setattr("services.preview.warm._warm_vid_dead", lambda key: False)
     monkeypatch.setattr(
-        "services.preview.prog_head.no_progressive_tier", lambda vid, h=360: False
+        "services.preview.prog_head.head_mode", lambda url, h=360: "unknown"
     )
 
     counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))

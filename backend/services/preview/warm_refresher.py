@@ -380,25 +380,32 @@ def _fetch_vod_list(platform: str, slug: str, limit: int) -> Optional[List[dict]
             # not see the streams, and the plan's overlap with the live newest-8
             # went 38 -> 28 of 103 rows. A streams-tab failure degrades to the
             # /videos list alone (the route's own contract), never to nothing.
-            vids = yt_list(ref, limit, playlist="videos", enrich=False, source="background")
+            # `enrich=True` IS PART OF THE CONTRACT, not a nicety: the flat tab
+            # returns no upload date at all, and the date is the ONLY ranking
+            # that agrees with the grid. MEASURED 2026-11-10 on `gaveta`: the
+            # leg's top 8 and the grid's top 8 shared ZERO ids — the merge below
+            # put every /streams row first (8 old broadcasts) while the route,
+            # which enriches and sorts by date, showed the 8 newest videos.
+            vids = yt_list(ref, limit, playlist="videos", enrich=True, source="background")
             streams: list = []
             # The streams extract is the expensive half and it shares the platform's
             # GLOBAL list limiter, so it is only spent after the videos tab answered:
             # a rate-limited first extract means the second is a wasted refusal.
             try:
                 streams = yt_list(
-                    ref, limit, playlist="streams", enrich=False, source="background"
+                    ref, limit, playlist="streams", enrich=True, source="background"
                 )
             except Exception as exc:  # noqa: BLE001 - best effort, like the route
                 logger.debug("YouTube streams tab failed for %s: %s", slug, exc)
-            by_id: Dict[str, dict] = {str(v.get("id") or ""): v for v in streams}
-            for v in vids:
-                by_id.setdefault(str(v.get("id") or ""), v)
-            # `_list_order` is the MERGED position, i.e. the route's own row
-            # order, and it is the only ranking that survives a row yt-dlp returns
-            # undated (measured 2026-11-10: 7 of 8 live rows undated on
-            # `NecrosOW`). A `created_at` sort sinks those to the bottom, i.e.
-            # stored and still unplannable.
+            # THE ROUTE'S OWN MERGE AND ITS OWN RANK, imported rather than
+            # re-implemented: two merges is how the plan and the grid drifted
+            # apart in the first place (the local one seeded with /streams, the
+            # route's seeds by id and then sorts by date).
+            from services.youtube_service import merge_youtube_playlists, rank_youtube_rows
+
+            merged = rank_youtube_rows(merge_youtube_playlists(vids, streams))
+            # `_list_order` is then the ROW'S RANK IN THAT ORDER — 1 = newest,
+            # which is what every consumer of the key documents.
             return [{
                 "id": v["id"],
                 "platform": "YouTube",
@@ -413,7 +420,7 @@ def _fetch_vod_list(platform: str, slug: str, limit: int) -> Optional[List[dict]
                 "content_kind": v.get("content_kind") or "video",
                 "availability": v.get("availability"),
                 "_list_order": index,
-            } for index, v in enumerate(by_id.values(), start=1)]
+            } for index, v in enumerate(merged, start=1)]
         if platform == "Kick":
             from services.kick_api_service import list_channel_videos_sync
 
@@ -1480,6 +1487,19 @@ def _youtube_newest_first(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]
     return ranked + dated
 
 
+def _youtube_head_unwarmable(url: str) -> bool:
+    """True only when the row's OWN head classification says nothing can be captured.
+
+    A predicate, not a source check, so the two facts that outrank a verdict can be
+    tested without a plan: a head on disk (the row IS warmable, whatever a stale
+    verdict says) beats the verdict, and `head_mode` also deletes the contradiction
+    it finds, which is what unsticks a row the buggy classifier vetoed.
+    """
+    from services.preview.prog_head import head_mode
+
+    return head_mode(url, 360) == "no_progressive"
+
+
 def plan_youtube_rows(
     saved_channels: Optional[Sequence[dict]],
     *,
@@ -1569,7 +1589,7 @@ def warm_youtube_rows(
             "youtube warm leg: bot-gate armed — 0 of %d row(s) queued", len(rows)
         )
         return counts
-    from services.preview.prog_head import no_progressive_tier, prog_head_status
+    from services.preview.prog_head import prog_head_status
     from services.preview.session import warm_session_available
     from services.preview.warm import (
         YOUTUBE_QUEUE_OUTCOME_COUNTER,
@@ -1607,12 +1627,20 @@ def warm_youtube_rows(
             logger.info(
                 "youtube warm leg: dead check failed for %s", url[:60], exc_info=True
             )
-        # A VIDEO WITH NO PROGRESSIVE TIER CANNOT BE HEAD-WARMED, and the warm says
-        # so on disk (see `note_no_progressive_tier`, TTL 6 h). Counting it as
-        # `queued` made the leg resolve the same unwarmable row every pass and made
-        # the gate read it as a cold click; it is a class, not a miss.
+        # A VIDEO WITH NO PROGRESSIVE TIER AND NO DASH PAIR cannot be head-warmed,
+        # and the warm says so on disk (see `note_no_progressive_tier`, TTL 6 h).
+        # Counting it as `queued` made the leg resolve the same unwarmable row
+        # every pass and made the gate read it as a cold click; it is a class, not
+        # a miss.
+        # THE VETO READS `head_mode`, NOT THE RAW VERDICT. MEASURED 2026-11-10: the
+        # verdict was written from the deduped format list while the raw list still
+        # carried a muxed file, so 9 of the 13 verdicts on this box named a class
+        # their own bytes disprove — and this line skipped those rows, so nothing
+        # ever re-warmed them and nothing ever cleared the file. `head_mode` puts a
+        # head on disk ABOVE a verdict (and deletes the contradiction), so a row
+        # that can be warmed is never vetoed by a stale class again.
         try:
-            if key and no_progressive_tier(key, 360):
+            if key and _youtube_head_unwarmable(url):
                 counts["no_progressive"] += 1
                 continue
         except Exception:  # noqa: BLE001 - a status read must never break the leg
