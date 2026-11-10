@@ -70,13 +70,15 @@ def test_the_reap_lease_is_still_the_two_hour_default_for_a_live_foreign_owner(
     monkeypatch, live_foreign_pid
 ):
     """A periodic reap MUST NOT shorten the lease while another consumer lives."""
-    import inspect
-
     from services import archive_db
 
     assert archive_db.ORPHANED_JOB_LEASE_SEC >= 3600
-    src = inspect.getsource(at._run_worker)
-    assert "_reap_lease_seconds()" in src, "the reap must use the owner-aware lease"
+    # The wiring (does the loop USE this lease?) is proved by behaviour in
+    # `test_the_idle_path_reaps_orphans_but_not_once_per_poll`, which patches
+    # `_reap_lease_seconds` and reads the value that reaches the reap. A
+    # `inspect.getsource` check on top of that one only guards the TEXT, and it
+    # went falsely red the day a lane edited the module while the suite ran
+    # (measured 2026-11-10: linecache handed back stale line offsets).
 
     monkeypatch.setattr(archive_db, "worker_heartbeat_owner", lambda tag: live_foreign_pid)
     assert at._reap_lease_seconds() == archive_db.ORPHANED_JOB_LEASE_SEC

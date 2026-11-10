@@ -310,6 +310,39 @@ def test_a_killed_childs_scratch_is_reclaimed(monkeypatch, tmp_path):
     assert live.exists(), "another pid's scratch is not ours to delete"
     assert unmarked.exists(), "no marker means unknown owner: leave it to disk_hygiene"
 
+
+def test_a_killed_childs_pulled_audio_is_not_thrown_away(monkeypatch, tmp_path):
+    """A transcribe dir holding a sized part is a RESUMABLE PREFIX, not garbage.
+
+    MEASURED 2026-11-10 (worker.log, row 2912990723): a dir held 21 633.9 s of
+    pulled audio, the worker crashed, this sweep removed the dir, and the next
+    attempt restarted the pull at media second 0 — 3 700 s of audio lost. The
+    sweep must only reclaim a transcribe dir with nothing usable in it; a sized
+    prefix is left to `disk_hygiene`'s 24 h age sweep (this cache's lifetime).
+    """
+    import tempfile
+
+    import worker_server
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    dead_pid = 4243
+
+    resumable = tmp_path / "vodrip-transcribe-twitch-2900632885"
+    resumable.mkdir()
+    (resumable / "part-0001.flac").write_bytes(b"fLaC" + b"x" * 4096)
+    (resumable / ".owner").write_text(str(dead_pid), encoding="ascii")
+
+    empty = tmp_path / "vodrip-transcribe-kick-1"
+    empty.mkdir()
+    (empty / "part-0001.flac").write_bytes(b"")
+    (empty / ".owner").write_text(str(dead_pid), encoding="ascii")
+
+    removed = worker_server._sweep_child_scratch(dead_pid)
+
+    assert resumable.exists(), "a sized part set must survive a killed child"
+    assert not empty.exists(), "a dir with no usable audio is still reclaimed"
+    assert removed == 1, removed
+
 # --- the no-op pass must not import the ASR graph (2026-11-09) --------------
 # Measured on this box, one real pass, psutil io_counters, 5 ms sampler:
 #

@@ -1280,6 +1280,31 @@ def _stall_watchdog(
         return
 
 
+def _has_resumable_prefix(entry: Path) -> bool:
+    """True when a transcribe scratch dir holds audio worth keeping.
+
+    A killed child's transcribe dir is a RESUMABLE PREFIX, not garbage: the
+    pull writes `part-NNNN.flac` files and the next attempt resumes from their
+    measured length. MEASURED 2026-11-10 (worker.log, row 2912990723): the dir
+    held 21 633.9 s of audio at 22:15:54, the worker crashed at 22:22:55,
+    `scratch: removed 4 job dir(s) killed child 42536 left behind` ran at
+    22:39:33, and the 22:40:12 attempt restarted the pull at media second 0 —
+    3 700 s of pulled audio thrown away by this sweep. So the sweep only
+    reclaims a dir with no usable part; a sized prefix is left to
+    `disk_hygiene`'s 24 h age sweep, which is exactly this cache's lifetime.
+
+    Shard dirs (`vodrip-shards-*`) are a different family and keep the old
+    rule: they are decode output, not a resumable fetch.
+    """
+    try:
+        for part in entry.glob("part-*.flac"):
+            if part.is_file() and part.stat().st_size > 0:
+                return True
+    except OSError:
+        return True  # cannot ask: keep the bytes
+    return False
+
+
 def _sweep_child_scratch(child_pid: int, logf=None) -> int:
     """Delete the job scratch the killed child (pid) left behind.
 
@@ -1313,6 +1338,8 @@ def _sweep_child_scratch(child_pid: int, logf=None) -> int:
                 except (OSError, ValueError):
                     continue
                 if owner != int(child_pid):
+                    continue
+                if pat == "vodrip-transcribe-*" and _has_resumable_prefix(entry):
                     continue
                 shutil.rmtree(entry, ignore_errors=True)
                 if not entry.exists():
