@@ -854,10 +854,23 @@ and whether a channel is pending), discharged in `PROOF.bend`, falsified by
 bash tools/bend_verify.sh
 ALL PROOFS CHECK
 PASS: negative control NEGATIVE_INPUT.bend fails on the_plan_input_holds_a_row_exactly_when_a_source_holds_it_and_the_window_keeps_it, as it must.
-PASS: law inventory matches the pinned 35 laws.
-PASS: every pinned law is named by a mirror test (47 files scanned).
+PASS: law inventory matches the pinned 36 laws.
+PASS: LAWS.bend alone reports its laws as open claims: Error: 36 TODOs found.
+PASS: every pinned law is named by a mirror test (48 files scanned).
+PASS: tamper probe A is detected (proof state is checked, not assumed).
+PASS: tamper probe B is detected (proof state is checked, not assumed).
 == gate green ==   (exit 0)
 ```
+
+The gate went RED twice on the way (`bend --verdict PROOF.bend` -> `Error: 3
+TODOs found`, gate exit 2) for a reason worth naming, because it is the exact
+failure the gate's own tamper probes exist to catch: **the three proofs of this
+family were erased from `PROOF.bend` while a concurrent lane was writing the
+file** (bend printed `SOME PROOFS FAIL` with no `Location:`, which is what an
+UNPROVEN LAW looks like — not what a wrong proof looks like). The laws stayed in
+`LAWS.bend`, so `grep -c '^law '` said 36 while `def Laws.` said 33: the arithmetic
+`laws == defs` is the one-line detector for it, and it is now written down here
+instead of being rediscovered. Re-appended, and `36 == 36`.
 
 Mirror watched RED before the fix, then green:
 
@@ -875,12 +888,14 @@ py -3 -m pytest backend/tests/test_warm_list_refresh.py -q
 ```
 ec4fd2d008a51f6b656cc7dae3fd27f84fb7d2b68a36e8b534aa89c27f1bb40c  backend/services/preview/warm_refresher.py
 0a74c930473d2579de9f278e306468f9378a4c3e7a3cb8ee70868b573d5cc022  backend/tests/test_warm_plan_input_law.py
-d731a15c60807867bb033a50399b94dbacae152231f173e95186fbc6cc305922  bend_core/LAWS.bend
-93158eb8367eba5c63886be0edd88ef24b8dd63b6de0b7b650991c4816bac114  bend_core/PROOF.bend
+871747b033a0c83e8fdf10e343d564f1812fc70d2df7879a72dfd27b4a1e7788  bend_core/LAWS.bend
+9953f17a6712e9dcfc710c897d3a5d1d53d0d4d5cfbe82fdf798c1ab1a5554e2  bend_core/PROOF.bend
 3a7dbc140d9f8052cb63f8a4e827476edddaa984da0f5c53e0e8ba701e40f665  bend_core/NEGATIVE_INPUT.bend
 e26d4baecf42d9795e068c193b7cfe1a29aba7789b4ca705a462e20116c63110  tools/bend_verify.sh
 ```
 
+`bend_core/` was being written by a concurrent lane while this landed (`LAWS.bend`'s hash moved with a line-ending rewrite while `git diff` stayed
+clean); the hashes above are the files as this receipt was committed.
 `warm_refresher.py`'s hash is of the working-tree file, which ALSO carries the
 pre-existing uncommitted `_fetch_vod_list` hunk of §15.3 (not mine); this
 commit stages only the hunks of 19.2.

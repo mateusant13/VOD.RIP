@@ -408,3 +408,48 @@ def Laws.no_part_of_a_quantised_snapshot_is_optional(ids, matrix, scales):
           {==}
         case False{}:
           {==}
+
+# ===========================================================================
+# LAW FAMILY 11 -- THE PLAN'S INPUT IS THE PAGE THE GRID SERVES
+# ===========================================================================
+# Every law of this family is an EQUALITY of two `Bool` expressions, so the
+# kernel discharges each by normalization: after the case split the two sides are
+# the same term. Splits are only where a `match` sits on the LEFT (bend cannot
+# see through an open `match`), never over a flag that only appears as an
+# argument to an already-normalizing def.
+
+# `window_keeps(dated, in_window)` normalizes to `in_window` under a date and to
+# `True{}` without one; `or(not(dated), in_window)` normalizes to the same term,
+# so the split on `dated` closes both sides.
+def Laws.the_page_window_keeps_a_dated_row_exactly_inside_it(dated, in_window):
+  match dated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# The left side is `row_kept`, whose `match` is on `in_index` and then
+# `in_saved`; when ANY source holds the row both sides reduce to
+# `window_keeps(dated, in_window)` (the `or` collapses to `True{}` and the `and`
+# to its second argument), and when neither holds it both sides reduce to
+# `False{}` (the `and` matches its `False{}` first argument). `dated` and
+# `in_window` need no split: they occur unmodified on both sides.
+def Laws.the_plan_input_holds_a_row_exactly_when_a_source_holds_it_and_the_window_keeps_it(in_index, in_saved, dated, in_window):
+  match in_index:
+    case True{}:
+      {==}
+    case False{}:
+      match in_saved:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+# `channel_pending` matches `forced`: under `True{}` both sides are `True{}`, and
+# under `False{}` both sides are `Bool.not(fresh)`.
+def Laws.a_channel_is_pending_until_its_attempt_is_fresh(forced, fresh):
+  match forced:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
