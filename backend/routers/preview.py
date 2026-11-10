@@ -1294,11 +1294,18 @@ async def preview_warm_status(url: str = "", session: int = 0, prefer_height: in
     if session and out.get("ready") and out["session_available"]:
         from services.preview.session import UnservableSession, create_warm_session
 
-        loop = asyncio.get_running_loop()
+        # INLINE, not on PREVIEW_EXECUTOR. MEASURED 2026-11-10 on this box:
+        # this route answers a warm row in 31 ms (server) and 141 ms on the first
+        # connection, while the warm gate measured `ttfb=80-206 ms` for the same
+        # request at click time (`ATTRIB: session-get(223ms)-despite-ready`).
+        # The difference is the pool hop: the executor is shared with every
+        # resolve and was measured starved whenever a warm wave or a transcribe
+        # child was live, and `create_warm_session` is a stat + a small read off
+        # disk (its own docstring: 8-15 ms), so paying a queue for it only ever
+        # costs the click. Blocking the loop for one disk read is the cheaper
+        # contract; a cold row still takes the pooled path below.
         try:
-            warm = await loop.run_in_executor(
-                PREVIEW_EXECUTOR, lambda: create_warm_session(raw, prefer_height),
-            )
+            warm = create_warm_session(raw, prefer_height)
         except UnservableSession as exc:
             out["session_error"] = str(exc)[:200]
         else:
