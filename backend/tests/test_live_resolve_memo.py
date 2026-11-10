@@ -162,6 +162,13 @@ def test_a_blocked_payload_is_not_memoised(monkeypatch):
     assert first.status_code == 200 and second.status_code == 200
     assert first.json()["is_live"] is False and first.json()["reason_code"] == "kick_blocked"
     assert calls == ["blockedchan:user", "blockedchan:user"], f"blocked answer was memoised: {calls}"
+    # The warm wave writes into the SAME memo (`_live_resolve_prime`), so its
+    # guard is the second door a gate refusal could walk through: it must key on
+    # the URL, not on "the resolver returned a dict".
+    live_router._live_resolve_prime("kick", "blockedchan", blocked)
+    assert ("kick", "blockedchan") not in live_router._live_resolve_memo, (
+        "the warm wave primed a blocked payload — a gate refusal would outlive the gate"
+    )
 
 
 def test_a_raising_resolve_leaves_no_inflight_behind(monkeypatch):
