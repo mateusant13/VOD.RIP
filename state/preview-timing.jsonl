@@ -717,3 +717,30 @@
 {"ts": "2026-11-10T01:32:17", "platform": "Twitch", "surface": "server", "event": "live_keepwarm", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "tile3", "detail": "role=tile-master age_ms=0 fp=13159730"}
 {"ts": "2026-11-10T01:32:17", "platform": "Twitch", "surface": "server", "event": "live_keepwarm", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "tile", "detail": "role=tile-master age_ms=0 fp=53d6c584"}
 {"ts": "2026-11-10T01:32:31", "platform": "YouTube", "surface": "server", "event": "session_created", "open_ms": null, "seek_ms": null, "server_ms": 250, "sid": "sess-res", "detail": "kind=progressive dash_window=False"}
+{"ts": "2026-11-10T01:33:09", "platform": "youtube", "surface": "main", "event": "first_playable", "open_ms": 1234, "seek_ms": null, "server_ms": null, "sid": "abcd1234", "detail": "test"}
+{"ts": "2026-11-10T01:33:11", "platform": "twitch", "surface": "main", "event": "vod_warm_miss", "open_ms": null, "seek_ms": null, "server_ms": null, "sid": "", "detail": "channel=abc vod_videos=0"}
+{"ts": "2026-11-10T01:33:11", "platform": "twitch", "surface": "main", "event": "vod_warm_miss", "open_ms": null, "seek_ms": null, "server_ms": null, "sid": "", "detail": "channel=abc vod_videos=2"}
+{"ts": "2026-11-10T01:33:11", "platform": "twitch", "surface": "main", "event": "vod_warm_miss", "open_ms": null, "seek_ms": null, "server_ms": null, "sid": "", "detail": "garbage"}
+{"ts": "2026-11-10T01:33:11", "platform": "twitch", "surface": "main", "event": "click_to_open", "open_ms": 42, "seek_ms": null, "server_ms": null, "sid": "", "detail": ""}
+{"ts": "2026-11-10T01:33:11", "platform": "twitch", "surface": "main", "event": "first_playable", "open_ms": 99, "seek_ms": null, "server_ms": null, "sid": "", "detail": ""}
+{"ts": "2026-11-10T01:33:11", "platform": "twitch", "surface": "main", "event": "vod_warm_miss", "open_ms": null, "seek_ms": null, "server_ms": null, "sid": "", "detail": "channel=xyz vod_videos=0"}
+{"ts": "2026-11-10T01:33:22", "platform": "Twitch", "surface": "server", "event": "session_created", "open_ms": null, "seek_ms": null, "server_ms": 78, "sid": "c50f386e", "detail": "kind=hls dash_window=False"}
+{"ts": "2026-11-10T01:33:25", "platform": "Twitch", "surface": "server", "event": "session_resolved", "open_ms": null, "seek_ms": null, "server_ms": 4000, "sid": "c50f386e", "detail": "kind=hls"}
+{"ts": "2026-11-10T01:33:26", "platform": "Twitch", "surface": "server", "event": "session_resolved", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "8ecc0e76", "detail": "kind=hls"}
+{"ts": "2026-11-10T01:36:31", "platform": "Twitch", "surface": "server", "event": "live_keepwarm", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "watched", "detail": "role=master age_ms=45000 fp=dc018b89"}
+{"ts": "2026-11-10T01:36:31", "platform": "Twitch", "surface": "server", "event": "live_keepwarm", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "fresh", "detail": "role=master age_ms=0 fp=f9a28f9b"}
+{"ts": "2026-11-10T01:36:31", "platform": "Twitch", "surface": "server", "event": "live_keepwarm", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "fresh", "detail": "role=master age_ms=0 fp=f9a28f9b"}
+{"ts": "2026-11-10T01:36:31", "platform": "Twitch", "surface": "server", "event": "live_keepwarm", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "tile4", "detail": "role=tile-master age_ms=0 fp=8a7b0113"}
+{"ts": "2026-11-10T01:36:31", "platform": "Twitch", "surface": "server", "event": "live_keepwarm", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "tile3", "detail": "role=tile-master age_ms=0 fp=13159730"}
+{"ts": "2026-11-10T01:36:31", "platform": "Twitch", "surface": "server", "event": "live_keepwarm", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "tile", "detail": "role=tile-master age_ms=0 fp=53d6c584"}
+{"ts": "2026-11-10T01:36:38", "platform": "YouTube", "surface": "server", "event": "session_created", "open_ms": null, "seek_ms": null, "server_ms": 250, "sid": "sess-res", "detail": "kind=progressive dash_window=False"}
+{"ts": "2026-11-10T01:37:17", "platform": "youtube", "surface": "main", "event": "first_playable", "open_ms": 1234, "seek_ms": null, "server_ms": null, "sid": "abcd1234", "detail": "test"}
+{"ts": "2026-11-10T01:37:18", "platform": "twitch", "surface": "main", "event": "vod_warm_miss", "open_ms": null, "seek_ms": null, "server_ms": null, "sid": "", "detail": "channel=abc vod_videos=0"}
+{"ts": "2026-11-10T01:37:18", "platform": "twitch", "surface": "main", "event": "vod_warm_miss", "open_ms": null, "seek_ms": null, "server_ms": null, "sid": "", "detail": "channel=abc vod_videos=2"}
+{"ts": "2026-11-10T01:37:18", "platform": "twitch", "surface": "main", "event": "vod_warm_miss", "open_ms": null, "seek_ms": null, "server_ms": null, "sid": "", "detail": "garbage"}
+{"ts": "2026-11-10T01:37:18", "platform": "twitch", "surface": "main", "event": "click_to_open", "open_ms": 42, "seek_ms": null, "server_ms": null, "sid": "", "detail": ""}
+{"ts": "2026-11-10T01:37:18", "platform": "twitch", "surface": "main", "event": "first_playable", "open_ms": 99, "seek_ms": null, "server_ms": null, "sid": "", "detail": ""}
+{"ts": "2026-11-10T01:37:18", "platform": "twitch", "surface": "main", "event": "vod_warm_miss", "open_ms": null, "seek_ms": null, "server_ms": null, "sid": "", "detail": "channel=xyz vod_videos=0"}
+{"ts": "2026-11-10T01:37:29", "platform": "Twitch", "surface": "server", "event": "session_created", "open_ms": null, "seek_ms": null, "server_ms": 78, "sid": "c83836fb", "detail": "kind=hls dash_window=False"}
+{"ts": "2026-11-10T01:37:33", "platform": "Twitch", "surface": "server", "event": "session_resolved", "open_ms": null, "seek_ms": null, "server_ms": 4000, "sid": "c83836fb", "detail": "kind=hls"}
+{"ts": "2026-11-10T01:37:33", "platform": "Twitch", "surface": "server", "event": "session_resolved", "open_ms": null, "seek_ms": null, "server_ms": 0, "sid": "da57bd13", "detail": "kind=hls"}
