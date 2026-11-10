@@ -14145,3 +14145,66 @@ stays green (32 laws, 6 negative controls, every pinned law named by a mirror) a
 DARK until the next API spawn: the plan is built inside the serving process, so the owner's own clicks
 keep the old plan until dev-all reloads (a reload buys the 1.65 GB model re-read — §100/§ of the
 dev stack, i.e. the owner's call, not a lane kill).
+
+## §102 — the YouTube cold rows were 2 dead videos and 1 healthy one, and the log could not say so (2026-11-10 20:0xZ)
+
+The card said three rows answer `all_fallbacks_exhausted` and need "the per-fallback error captured".
+Measured, one at a time, on the surfaces that own each answer:
+
+| vid | oEmbed | anonymous yt-dlp | the running API | verdict |
+|---|---|---|---|---|
+| `GrRGS8d_gPU` | **404** | `This video is unavailable` | session never ready (0-12 s polled), dead-skip 6 h | genuinely removed |
+| `A2A6kK5hrR0` | **404** | `This video is unavailable` | not sampled | genuinely removed |
+| `BHYIttnIm04` | 200 `RUMO AO TOP 1 - NICKLINKCUP` | 50 formats, `m3u8`, 27-1080p | **`playlist_ready:true` in 2 s** | healthy |
+
+So the "cold" count was one real gap, not three: the two seeelbr ids are dead YouTube-side and the warm
+leg already dead-marks them for 6 h (`YouTube warm dead-skip … for 6h`). `BHYIttnIm04` resolves in two
+seconds through `/api/preview/session` + `/status`.
+
+**The defect that IS real, and it is the card's own half.** Both failure lines carried a wall time and
+nothing else, so a removed video and a bot gate were the same evidence:
+
+```
+WARNING VOD.RIP.youtube: extract fail video=GrRGS8d_gPU reason=preview_race_exhausted auth=… wall_ms=24031
+WARNING VOD.RIP.youtube: extract fail video=GrRGS8d_gPU reason=all_fallbacks_exhausted auth=…
+```
+
+Seven attempts in seven hours, 24 031/24 046/24 062/24 037 ms each, and the cause was only visible after
+a DEBUG capture of the lane loggers. The capture found two things:
+
+1. **yt-dlp answers in the box's locale.** With cookies the lanes run `pt`-translated fields and the fatal
+   text is `ERROR: [youtube] GrRGS8d_gPU: Este vídeo não está disponível` — it matches **none** of the
+   English `_YT_FATAL_MARKERS`, so `_extract_hls_info_quiet` swallowed a definitive answer as transient.
+   Bare (anonymous) yt-dlp on the same id says the English text, which is why a probe without cookies
+   could not see the cause.
+2. **Our own InnerTube clients DO speak English** — nine clients answered `This video is unavailable` /
+   `Video unavailable` — and their verdict is already classified by `_classify_playability`, whose
+   "unavailable is ambiguous → retry" branch is a MEASURED decision (2026-10-12, comment at
+   `youtube_innertube.py:1000-1027`: branding it fatal marked live videos dead for the process life).
+   That decision stands — a dead video and a bot wall share the wording, so the wording cannot decide.
+
+The landed change is therefore **diagnosis, not reclassification** (`backend/services/ytdlp_hls.py`,
+commit follows): an OUT list of `lane:text` threaded through `_youtube_extract_preview_race`,
+`_youtube_extract_parallel_fast`, `_extract_hls_info_quiet`, `_youtube_extract_pass` and both retry
+wrappers, ending in
+
+```
+extract fail video=… reason=preview_race_exhausted … wall_ms=… lanes=innertube_race:no-info | ytdlp_cookies:pending | innertube:retry:ERROR:This video is unavailable
+```
+
+`_reasons_detail` dedupes and caps at six lanes, and a lane still in flight at the deadline reads
+`:pending` (never answered) rather than `:no-info` (answered with nothing) — the two need different
+fixes. Measured before/after on the dead id:
+
+| | before | after |
+|---|---|---|
+| `preview_race_exhausted` detail | `wall_ms=24031` | `wall_ms=… lanes=innertube_race:no-info \| ytdlp_cookies:pending \| innertube:retry:ERROR:This video is unavailable` |
+| live probe `_youtube_extract_pass` (capped 20 %) | — | `lanes=innertube_race:no-info \| innertube:retry:ERROR:This video is unavailable` in 12.5 s |
+
+Regression arms: `backend/tests/test_extract_lane_reasons.py` (4 arms — the localised text survives the
+swallow, a fatal is still raised and records nothing, dedupe/cap order, and the `all_fallbacks_exhausted`
+line carrying the lanes). Deliberately NOT done: turning "This video is unavailable" fatal, which is the
+regression `youtube_innertube.py` documents; and reclassifying yt-dlp's localised text, which would make
+the classifier locale-dependent.
+
+DARK in the serving API until the next dev-all spawn, like §101.

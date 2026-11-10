@@ -756,11 +756,41 @@ def _merge_fresh_youtube_session(opts: dict, url: str) -> dict:
     return merged
 
 
-def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
-    """Preview SLA: race InnerTube + yt-dlp (cookies + bare) — first playable wins."""
+def _reasons_detail(reasons: Optional[list[str]]) -> str:
+    """One log-safe line naming WHY each lane lost (deduped, capped).
+
+    `preview_race_exhausted` and `all_fallbacks_exhausted` used to carry a wall
+    time only, so a removed video and a bot gate read the same. Measured
+    2026-11-10 on GrRGS8d_gPU (oEmbed 404, nine InnerTube clients answering
+    "This video is unavailable"): the cause was invisible until a DEBUG capture,
+    and yt-dlp answers in the box's locale, so the reason text is the evidence.
+    """
+    if not reasons:
+        return "lanes=none-recorded"
+    seen: list[str] = []
+    for r in reasons:
+        if r not in seen:
+            seen.append(r)
+    return "lanes=" + " | ".join(seen[:6])
+
+
+def _youtube_extract_preview_race(
+    url: str, opts: dict, reasons: Optional[list[str]] = None
+) -> Optional[dict]:
+    """Preview SLA: race InnerTube + yt-dlp (cookies + bare) — first playable wins.
+
+    ``reasons`` is an OUT list: every lane that lost appends one short line
+    (`lane:text`). It exists because `preview_race_exhausted` used to end with
+    only a wall time, so a genuinely removed video and a bot gate were the same
+    log line — measured 2026-11-10, GrRGS8d_gPU (oEmbed 404, nine InnerTube
+    clients answering "This video is unavailable") cost 24 031 ms per attempt
+    and was retried seven times in seven hours because nothing recorded WHY.
+    """
     from services.youtube_diag import log_extract_ok
     from services.youtube_innertube import extract_video_id
 
+    if reasons is None:
+        reasons = []
     vid = extract_video_id(url) or url[:32]
     yt_session = opts.get("_youtube_session")
     sock = min(int(opts.get("socket_timeout") or 10), _YOUTUBE_PREVIEW_SOCKET_SEC)
@@ -844,7 +874,7 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
     def _ydl(ytdl_opts: dict) -> Optional[dict]:
         if settled.wait(_PREVIEW_YTDLP_GATE_SEC):
             return None
-        return _extract_hls_info_quiet(url, ytdl_opts)
+        return _extract_hls_info_quiet(url, ytdl_opts, reasons)
 
     tasks: list[tuple[object, str]] = [
         (_inn, "innertube_race"),
@@ -871,10 +901,12 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
                         fatal = exc
                         pending.clear()
                         break
+                    reasons.append(f"{futures[fut]}:{str(exc)[:120]}")
                     logger.debug("preview race %s %s: %s", vid, futures[fut], exc)
                     continue
                 if info and _youtube_info_playable(info):
                     if not _wins(info, futures[fut], last_lane=not pending):
+                        reasons.append(f"{futures[fut]}:single-rung-held")
                         logger.debug(
                             "preview race %s/%s: single-rung held as fallback (cookies present)", vid, futures[fut]
                         )
@@ -883,6 +915,7 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
                     source = futures[fut]
                     pending.clear()
                     break
+                reasons.append(f"{futures[fut]}:{'unplayable' if info else 'no-info'}")
             if winner or fatal:
                 break
         # long VOD yt-dlp often lands just after race deadline — brief grace
@@ -902,12 +935,14 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
                             fatal = exc
                             pending.clear()
                             break
+                        reasons.append(f"{futures[fut]}:{str(exc)[:120]}")
                         logger.debug(
                             "preview race grace %s %s: %s", vid, futures[fut], exc
                         )
                         continue
                     if info and _youtube_info_playable(info):
                         if not _wins(info, futures[fut], last_lane=not pending):
+                            reasons.append(f"{futures[fut]}:single-rung-held")
                             logger.debug(
                                 "preview race grace %s/%s: single-rung held as fallback (cookies present)", vid, futures[fut],
                             )
@@ -920,6 +955,21 @@ def _youtube_extract_preview_race(url: str, opts: dict) -> Optional[dict]:
                     break
     finally:
         settled.set()
+    if not winner and fatal is None:
+        # A lane still in flight at the deadline is NOT a lane that answered
+        # nothing: it is the difference between "yt-dlp said the video is gone"
+        # and "yt-dlp never finished", and the two need different fixes.
+        for fut in pending:
+            reasons.append(f"{futures.get(fut, 'lane')}:pending")
+        # The locale-independent half of the answer: our InnerTube probes speak
+        # English while yt-dlp answers in the box's locale ("Este vídeo não está
+        # disponível", measured 2026-11-10), so the verdict kind is the only
+        # field that compares across lanes.
+        from services.youtube_innertube import innertube_playability_verdict
+
+        _kd, _st, _rs = innertube_playability_verdict(vid) or ("", "", "")
+        if _kd:
+            reasons.append(f"innertube:{_kd}:{_st}:{(_rs or '')[:80]}")
     if winner:
         log_extract_ok(vid, source, winner, yt_session)
         return winner
@@ -939,6 +989,7 @@ def _youtube_extract_parallel_fast(
     opts: dict,
     yt_session,
     vid: str,
+    reasons: Optional[list[str]] = None,
 ) -> Optional[dict]:
     """Race InnerTube vs yt-dlp+cookies ÔÇö first playable within ~4.5s wins (preview SLA)."""
     from services.youtube_diag import log_extract_ok
@@ -971,7 +1022,7 @@ def _youtube_extract_parallel_fast(
     def _ydl() -> Optional[dict]:
         if settled.wait(_PREVIEW_YTDLP_GATE_SEC):
             return None
-        return _extract_hls_info_quiet(url, cookie_opts)
+        return _extract_hls_info_quiet(url, cookie_opts, reasons)
 
     winner: Optional[dict] = None
     source = ""
@@ -994,12 +1045,14 @@ def _youtube_extract_parallel_fast(
                         fatal = exc
                         pending.clear()
                         break
+                    reasons.append(f"{futures[fut]}:{str(exc)[:120]}")
                     logger.debug(
                         "parallel extract %s failed %s: %s", vid, futures[fut], exc
                     )
                     continue
                 if info and _youtube_info_playable(info):
                     if futures[fut].startswith("innertube") and not info.get("_preview_serves"):
+                        reasons.append(f"{futures[fut]}:unsigned-refused")
                         logger.info(
                             "parallel extract %s/%s: unsigned URL does not serve - ignored",
                             vid,
@@ -1009,10 +1062,14 @@ def _youtube_extract_parallel_fast(
                     winner = info
                     source = futures[fut]
                     break
+                reasons.append(f"{futures[fut]}:{'unplayable' if info else 'no-info'}")
             if winner or fatal:
                 break
     finally:
         settled.set()
+    if not winner and fatal is None and reasons is not None:
+        for fut in pending:
+            reasons.append(f"{futures.get(fut, 'lane')}:pending")
     if winner:
         log_extract_ok(vid, source, winner, yt_session)
         return winner
@@ -1021,14 +1078,16 @@ def _youtube_extract_parallel_fast(
     return None
 
 
-def _youtube_extract_pass(url: str, opts: dict) -> Optional[dict]:
+def _youtube_extract_pass(
+    url: str, opts: dict, reasons: Optional[list[str]] = None
+) -> Optional[dict]:
     from services.youtube_diag import log_extract_ok
     from services.youtube_innertube import extract_video_id
 
     vid = extract_video_id(url) or url[:32]
     if opts.get("_preview_fast"):
         started = time.monotonic()
-        info = _youtube_extract_preview_race(url, opts)
+        info = _youtube_extract_preview_race(url, opts, reasons)
         if info:
             return info
         # ONE race per click, not two. The anon re-race below used to run
@@ -1045,7 +1104,7 @@ def _youtube_extract_pass(url: str, opts: dict) -> Optional[dict]:
             return None
         if _youtube_manual_auth_configured():
             anon_opts = _merge_fresh_youtube_session(_bare_ytdlp_opts(opts), url)
-            info = _youtube_extract_preview_race(url, anon_opts)
+            info = _youtube_extract_preview_race(url, anon_opts, reasons)
             if info:
                 return info
         return None
@@ -1056,18 +1115,18 @@ def _youtube_extract_pass(url: str, opts: dict) -> Optional[dict]:
 
     # Anonymous: race InnerTube vs yt-dlp+cookies (~4.5s), then bare last resort.
     if not has_auth:
-        info = _youtube_extract_parallel_fast(url, opts, yt_session, vid)
+        info = _youtube_extract_parallel_fast(url, opts, yt_session, vid, reasons)
         if info:
             return info
         if opts.get("_preview_fast"):
             return None
-        info = _extract_hls_info_quiet(url, bare_opts)
+        info = _extract_hls_info_quiet(url, bare_opts, reasons)
         if info and _youtube_info_playable(info):
             log_extract_ok(vid, "ytdlp_bare", info, yt_session)
         return info
 
     if _youtube_cookie_path(opts) or opts.get("cookiesfrombrowser"):
-        info = _extract_hls_info_quiet(url, opts)
+        info = _extract_hls_info_quiet(url, opts, reasons)
         if info and _youtube_info_playable(info):
             log_extract_ok(vid, "ytdlp_cookies", info, yt_session)
             return info
@@ -1084,16 +1143,20 @@ def _youtube_extract_pass(url: str, opts: dict) -> Optional[dict]:
         )
         anon_opts = _merge_fresh_youtube_session(_bare_ytdlp_opts(opts), url)
         anon_session = anon_opts.get("_youtube_session")
-        info = _youtube_extract_parallel_fast(url, anon_opts, anon_session, vid)
+        info = _youtube_extract_parallel_fast(url, anon_opts, anon_session, vid, reasons)
         if info:
             return info
-    info = _extract_hls_info_quiet(url, bare_opts)
+    info = _extract_hls_info_quiet(url, bare_opts, reasons)
     if info and _youtube_info_playable(info):
         log_extract_ok(vid, "ytdlp_bare", info, yt_session)
     return info
 
 
-def _youtube_extract_with_retries(url: str, opts: dict, attempts: int = 3) -> dict:
+def _youtube_extract_with_retries(
+    url: str, opts: dict, attempts: int = 3, reasons: Optional[list[str]] = None
+) -> dict:
+    if reasons is None:
+        reasons = []
     working = dict(opts)
     has_auth = _youtube_has_user_auth(working)
     max_attempts = attempts if has_auth else 2
@@ -1101,7 +1164,7 @@ def _youtube_extract_with_retries(url: str, opts: dict, attempts: int = 3) -> di
     refreshed = False
     for i in range(max_attempts):
         try:
-            info = _youtube_extract_pass(url, working)
+            info = _youtube_extract_pass(url, working, reasons)
             if info and _youtube_info_playable(info):
                 return info
         except Exception as exc:
@@ -1127,6 +1190,7 @@ def _youtube_extract_with_retries(url: str, opts: dict, attempts: int = 3) -> di
         "all_fallbacks_exhausted",
         working.get("_youtube_session"),
         final=True,
+        detail=_reasons_detail(reasons),
     )
     raise RuntimeError("YouTube preview unavailable for this video")
 
@@ -1134,6 +1198,7 @@ def _youtube_extract_with_retries(url: str, opts: dict, attempts: int = 3) -> di
 def _youtube_extract_preview_with_retries(url: str, opts: dict) -> dict:
     """Preview SLA: parallel race, one fresh-session retry, then full extract fallback."""
     t0 = time.monotonic()
+    reasons: list[str] = []
     attempts: list[dict] = [opts]
     from services.youtube_innertube import (
         extract_video_id as _evid,
@@ -1152,7 +1217,7 @@ def _youtube_extract_preview_with_retries(url: str, opts: dict) -> dict:
     for i, attempt_opts in enumerate(attempts):
         if time.monotonic() - t0 > _PREVIEW_EXTRACT_MAX_WALL_SEC:
             break
-        info = _youtube_extract_pass(url, attempt_opts)
+        info = _youtube_extract_pass(url, attempt_opts, reasons)
         if info and _youtube_info_playable(info):
             return info
         # InnerTube's definitive verdict (deleted/private/members/age/region)
@@ -1241,7 +1306,9 @@ def _youtube_extract_preview_with_retries(url: str, opts: dict) -> dict:
             def _slow_ydl() -> Optional[dict]:
                 if settled.wait(_FALLBACK_YTDLP_GATE_SEC):
                     return None
-                return _youtube_extract_with_retries(url, slow_opts, attempts=2)
+                return _youtube_extract_with_retries(
+                    url, slow_opts, attempts=2, reasons=reasons
+                )
 
             pool = _FALLBACK_POOL
             try:
@@ -1284,7 +1351,7 @@ def _youtube_extract_preview_with_retries(url: str, opts: dict) -> dict:
         "preview_race_exhausted",
         opts.get("_youtube_session"),
         final=True,
-        detail=f"wall_ms={int((time.monotonic() - t0) * 1000)}",
+        detail=f"wall_ms={int((time.monotonic() - t0) * 1000)} {_reasons_detail(reasons)}",
     )
     raise RuntimeError("YouTube preview unavailable for this video")
 
@@ -1749,17 +1816,26 @@ def warm_youtube_extract(
         return False
 
 
-def _extract_hls_info_quiet(url: str, opts: dict) -> Optional[dict]:
+def _extract_hls_info_quiet(
+    url: str, opts: dict, reasons: Optional[list[str]] = None
+) -> Optional[dict]:
     """yt-dlp extract without raising; stderr suppressed unless DEBUG.
 
     Fatal "definitively unplayable" errors (members-only, private, removed)
     still raise — swallowing them turned a 1s answer into a 60s retry grind.
+
+    A NON-fatal error is still the only evidence a lane produces, so it goes
+    into ``reasons`` (when the caller passed a list) before being swallowed:
+    yt-dlp answers in the box's locale, and the Portuguese "Este vídeo não está
+    disponível" is exactly what a dead video looked like from the outside.
     """
     try:
         return _extract_hls_info(url, opts)
     except Exception as exc:
         if _youtube_fatal_extract_error(exc):
             raise
+        if reasons is not None:
+            reasons.append(f"ytdlp:{str(exc)[:120]}")
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("yt-dlp fallback failed for %s: %s", url, exc)
         return None
