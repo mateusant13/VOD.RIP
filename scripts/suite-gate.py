@@ -150,6 +150,14 @@ def main(argv: list[str]) -> int:
     # truncate an honest one, and tools/perf_offenders.py (SPAWN-NO-TIMEOUT)
     # refuses a spawn that declares no wall at all.
     RUN_CEILING_S = 43200
+    # A GATE WHOSE TREE MOVED IS NOT A VERDICT. `inspect.getsource` re-reads a
+    # module from DISK while a test's line offsets came from the module as it
+    # was IMPORTED, so an edit during the run makes text assertions read the
+    # wrong block and report reds that do not exist. Measured TWICE on
+    # 2026-11-10 (`--slice transcribe`: first `_run_worker`, then `main`), each
+    # cleared by one re-run on a frozen tree. Same rule as `--max-wall`'s "a cut
+    # run is never GREEN": detect it, say it, exit 3.
+    before = _tree_stamp()
     # hidden_kwargs: a console child spawned from a console-less parent makes
     # Windows allocate a NEW console and Windows Terminal paints it on the
     # owner's screen. The repo's own census (test_no_console_children) caught this
@@ -166,6 +174,16 @@ def main(argv: list[str]) -> int:
             **hidden_kwargs({"cwd": str(REPO), "env": env}),
         )
         _summarise(report, rc)
+        moved = _tree_moved(before)
+        if moved:
+            print(
+                "suite-gate: TREE MOVED DURING THE RUN (%d module(s) changed, e.g. %s) — "
+                "the verdict is not GREEN; re-run on a frozen tree. Red arms named above "
+                "may be the edit, not the code (inspect.getsource reads from disk)."
+                % (len(moved), ", ".join(moved[:3])),
+                file=sys.stderr,
+            )
+            return 3
         return rc
     except subprocess.TimeoutExpired:
         print(
@@ -174,6 +192,33 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 5
+
+
+def _tree_stamp() -> dict:
+    """(path -> (mtime_ns, size)) for every .py this repo's tests can import."""
+    stamp = {}
+    for path in REPO.glob("backend/**/*.py"):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        stamp[str(path)] = (st.st_mtime_ns, st.st_size)
+    return stamp
+
+
+def _tree_moved(before: dict) -> list:
+    """Files whose mtime or size changed while the suite ran."""
+    after = _tree_stamp()
+    changed = [p for p, sig in after.items() if before.get(p) != sig]
+    changed += [p for p in before if p not in after]
+
+    def _short(p: str) -> str:
+        try:
+            return str(Path(p).relative_to(REPO))
+        except ValueError:
+            return p
+
+    return sorted(_short(p) for p in changed)
 
 
 def _summarise(report: Path, rc: int) -> None:
