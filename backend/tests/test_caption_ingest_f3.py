@@ -352,25 +352,29 @@ def test_a_live_caption_cursor_is_left_alone():
 
     This is the guard the old refusal protected: the reaper must not touch it,
     and it must not touch a `kind='deep'` row either (that family has its own
-    `_deep_mark_orphaned`).
+    `_deep_mark_orphaned`). Both negatives are paired with a POSITIVE in the
+    same call — a stale sibling that MUST flip and a `deep` row whose stamp is
+    old enough that only the `kind` filter keeps it alive — because a negative
+    alone passes vacuously when the reaper does nothing at all.
     """
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
 
     from services import archive_db
 
     _put_caption_cursor("caption-live", scanned=7, total=50, cursor=7)
-    # Strictly after this process's start, which is what a live pump writes.
-    live = (
-        datetime.now(timezone.utc) + timedelta(seconds=1)
-    ).isoformat(timespec="seconds")
+    # Inside this process's lifetime, which is what a live pump writes.
+    live = datetime.now(timezone.utc).isoformat(timespec="seconds")
     archive_db.execute(
         "UPDATE deep_jobs SET updated_at=? WHERE id='caption-live'", (live,)
     )
+    _put_caption_cursor("caption-stale-sibling", scanned=11, total=99, cursor=11)
+    _age_cursor("caption-stale-sibling", 3 * 24 * 3600)
+    # Old enough that a reaper missing the `kind` filter would take it.
     archive_db.execute(
         "INSERT INTO deep_jobs (id, kind, handle, handle_norm, query, status,"
         " scanned, total, cursor, truncated, no_transcript, started_at, updated_at)"
         " VALUES ('deep-stale','deep','h','h','q','running',1,2,1,0,0,?,?)",
-        (live, "2026-01-01T00:00:00+00:00"),
+        ("2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
     )
 
     archive._deep_reap_stale_caption_cursors()
@@ -382,7 +386,52 @@ def test_a_live_caption_cursor_is_left_alone():
         f"the reaper flipped a LIVE caption cursor: {dict(row)}"
     )
     assert int(row["scanned"]) == 7 and int(row["cursor"]) == 7, dict(row)
+    stale = archive_db.query(
+        "SELECT status FROM deep_jobs WHERE id='caption-stale-sibling'"
+    )[0]
+    assert stale["status"] == "interrupted", (
+        "the positive control did not flip, so the negative arm is vacuous: "
+        f"{dict(stale)}"
+    )
     deep = archive_db.query("SELECT status FROM deep_jobs WHERE id='deep-stale'")[0]
     assert deep["status"] == "running", (
         "the caption reaper must not touch the kind='deep' family"
     )
+
+
+def test_a_broken_reap_never_escapes_into_the_router(monkeypatch):
+    """The reaper runs from `_ensure_deep_jobs_table`, i.e. on the first
+    deep_jobs touch of every process — including the API's startup path. A DB
+    failure there is bookkeeping, not a request error: it must be logged and
+    dropped, never raised into `_deep_jobs_put`/`_run_channel_caption_ingest`.
+
+    HEAD before this change caught only `sqlite3.Error`, so any other failure
+    (a closed connection, a locked attach, a driver `RuntimeError`) escaped.
+    The positive control keeps the arm non-vacuous: the same call must flip a
+    stale cursor when the DB works.
+    """
+    from services import archive_db
+
+    _put_caption_cursor("caption-guard-ok", scanned=5, total=9, cursor=5)
+    _age_cursor("caption-guard-ok", 3 * 24 * 3600)
+    assert archive._deep_reap_stale_caption_cursors() >= 1, (
+        "positive control: the reaper did not flip a stale cursor"
+    )
+
+    _put_caption_cursor("caption-guard-broken", scanned=1, total=9, cursor=1)
+    _age_cursor("caption-guard-broken", 3 * 24 * 3600)
+    real_execute = archive_db.execute
+
+    def _boom(sql, *args, **kwargs):
+        if "UPDATE deep_jobs SET status" in sql:
+            raise RuntimeError("connection gone mid-reap")
+        return real_execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(archive_db, "execute", _boom)
+    assert archive._deep_reap_stale_caption_cursors() == 0, (
+        "a failing reap must report 0, not raise"
+    )
+    row = archive_db.query(
+        "SELECT status FROM deep_jobs WHERE id='caption-guard-broken'"
+    )[0]
+    assert row["status"] == "running", dict(row)

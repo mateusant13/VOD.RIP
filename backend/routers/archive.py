@@ -2005,7 +2005,7 @@ def _deep_reap_stale_caption_cursors() -> int:
             (_ARCHIVE_ROUTER_STARTED_AT,),
         )
         reaped = int(getattr(cur, "rowcount", 0) or 0)
-    except sqlite3.Error as exc:
+    except Exception as exc:  # noqa: BLE001 — startup bookkeeping must never break the router
         logger.debug("caption cursor reap failed: %s", exc)
         return 0
     if reaped:
