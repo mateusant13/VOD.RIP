@@ -89,7 +89,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from itertools import count
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 # --- `--once` preflight: answer "someone else owns the queue" BEFORE the ----
 # ASR graph is imported. The guard in __main__ below asks the same question,
@@ -6449,9 +6449,21 @@ def _claim_next_job(exclude_ids: Optional[Iterable[str]] = None) -> Optional[dic
     * USER FOCUS (queue_policy.active_focus): while the user is on item X,
       only X's transcribe job is claimable. chat/events keep draining, and
       the focus record expires on its own (FOCUS_TTL_S) so a closed app can
-      never wedge the queue."""
+      never wedge the queue.
+
+    *exclude_ids* is the caller's "I already ran this one in THIS pass" set
+    (the `--once` pass used to discover that AFTER claiming, and a claim is a
+    WRITE: it flipped the row to 'running' and then the pass walked away from
+    it, leaving a ghost that held the only lane with a dead pid — see
+    `_release_unrun_claim`). Filtering it HERE means the row is never moved.
+    """
     now = datetime.now(timezone.utc)
-    transcribe_cutoff = (now - _STALE_JOB_TIMEDELTA).isoformat(timespec="seconds")
+    # A transcribe row is RECLAIMABLE once its WORK mark leaves the same window
+    # the cap stops counting it in — see _live_transcribe_lanes. Two different
+    # windows made the gate and the escape disagree: the cap dropped a wedged
+    # row at once, but the row stayed unreclaimable for the 45-minute heartbeat
+    # window, so the claim started a SECOND row instead of recovering the first.
+    work_cutoff = (now - _TRANSCRIBE_WORK_WINDOW).isoformat(timespec="seconds")
     twitch_chat_cutoff = (now - _CHAT_HEARTBEAT_STALE).isoformat(timespec="seconds")
     yt_chat_cutoff = (now - _CHAT_STALE_TIMEDELTA).isoformat(timespec="seconds")
     now_iso = now.isoformat(timespec="seconds")
@@ -6519,12 +6531,19 @@ def _claim_next_job(exclude_ids: Optional[Iterable[str]] = None) -> Optional[dic
     else:
         kinds_sql, focus_sql, focus_params = "'transcribe','events','chat'", "", []
     # String comparison is valid: both sides come from _now_iso (UTC, same width).
+    exclude = [str(i) for i in (exclude_ids or ()) if i]
+    exclude_sql, exclude_params = "", []
+    if exclude:
+        # A parameterised IN-list, never an interpolated one: job ids reach
+        # this from the DB, and a quote in one must not become SQL.
+        exclude_sql = " AND id NOT IN (%s)" % ",".join("?" * len(exclude))
+        exclude_params = exclude
     rows = archive_db.query(
         f"""SELECT * FROM archive_jobs
-           WHERE kind IN ({kinds_sql}){focus_sql}
+           WHERE kind IN ({kinds_sql}){focus_sql}{exclude_sql}
              AND ((status = 'queued' AND (next_retry_at IS NULL OR next_retry_at <= ?))
                   OR (status = 'running' AND
-                  COALESCE(heartbeat, updated_at) <
+                  COALESCE(work_heartbeat, heartbeat, updated_at) <
                   CASE WHEN kind = 'chat' AND platform = 'twitch' THEN ?
                        WHEN kind = 'chat' THEN ?
                        ELSE ? END))
@@ -6636,16 +6655,56 @@ def _claim_next_job(exclude_ids: Optional[Iterable[str]] = None) -> Optional[dic
             "UPDATE archive_jobs SET status = 'running', updated_at = ?, heartbeat = ?, "
             "work_heartbeat = ?, attempts = ?, next_retry_at = ?, worker_pid = ? "
             "WHERE id = ? AND status = 'running' AND COALESCE(attempts, 0) = ? "
-            "AND COALESCE(heartbeat, updated_at) < "
+            "AND COALESCE(work_heartbeat, heartbeat, updated_at) < "
             "CASE WHEN kind = 'chat' AND platform = 'twitch' THEN ? "
             "WHEN kind = 'chat' THEN ? ELSE ? END",
             (_now_iso(), _now_iso(), _now_iso(), plan["attempts"],
              archive_db._now_iso_plus(plan["backoff_s"]), os.getpid(), row["id"],
-             prior_attempts, twitch_chat_cutoff, yt_chat_cutoff, transcribe_cutoff),
+             prior_attempts, twitch_chat_cutoff, yt_chat_cutoff, work_cutoff),
         )
         if cur.rowcount == 1:
             return dict(row)
     return None
+
+
+def _release_unrun_claim(job_id: Optional[str]) -> bool:
+    """Hand back a row this process CLAIMED and then decided not to run.
+
+    `_claim_next_job` is a WRITE: it flips the row to 'running', records this
+    pid and stamps heartbeat/work_heartbeat. A caller that abandons the row
+    afterwards leaves a GHOST — 'running', owned by a pid that then exits — and
+    the transcribe cap counts a ghost until the work window expires.
+
+    MEASURED 2026-11-09 21:12:09Z on the live worker: the `--once` pass claimed
+    `transcribe-kick-72e564c1`, recognised it as a row it had already run, and
+    ended the pass; the row stayed 'running' with `worker_pid=43960` — a pid
+    that was already gone — 0 ffmpeg children, 0 KB/s of network and 0 % of CPU
+    for the whole 130 s sample, while 645 rows sat due and
+    `claim_gate_reason()` called it "the configured policy".
+
+    The attempt is NOT charged and `next_retry_at` is NOT touched: nothing ran,
+    so nothing was spent, and the row's own backoff (a stall, a rate gate) is
+    still the truth. Compare-and-set on `status='running' AND worker_pid=me`, so
+    it can never steal a row another executor has since taken.
+    """
+    if not job_id:
+        return False
+    try:
+        cur = archive_db.execute(
+            "UPDATE archive_jobs SET status = 'queued', updated_at = ?, heartbeat = ?, "
+            "worker_pid = NULL WHERE id = ? AND status = 'running' AND worker_pid = ?",
+            (_now_iso(), _now_iso(), job_id, os.getpid()),
+        )
+        moved = bool(getattr(cur, "rowcount", 0))
+    except Exception:
+        logger.debug("unrun-claim release failed for %s", job_id, exc_info=True)
+        return False
+    if moved:
+        logger.warning(
+            "job %s was claimed but not run this pass — returned to the queue "
+            "instead of holding a lane as a ghost", job_id,
+        )
+    return moved
 
 
 def _process_events_job(job_id: str, platform: str, video_id: str) -> dict:
@@ -8028,6 +8087,11 @@ def _run_worker(
         # sighting of the same row; `once_deadline` bounds it even if the DB
         # keeps producing new work.
         once_seen: set = set()
+        # The ids half of once_seen, handed to the CLAIM as an exclusion. The
+        # claim is a write, so discovering "already ran this" after it has
+        # already moved the row is what manufactured a ghost (see
+        # _release_unrun_claim).
+        once_seen_ids: list = []
         once_deadline = time.monotonic() + _once_max_seconds() if once else None
         # When this pass last HELD work. A pass that has loaded the ASR graph
         # must not give that up because of a momentary gap (a requeued row in
@@ -8066,7 +8130,7 @@ def _run_worker(
                         )
                         time.sleep(_RSS_CHECK_INTERVAL_S)
                         continue
-                job = _claim_next_job()
+                job = _claim_next_job(exclude_ids=once_seen_ids if once else None)
                 if job is None:
                     return
                 if once:
@@ -8077,14 +8141,22 @@ def _run_worker(
                         job.get("video_id"),
                     )
                     if key in once_seen:
+                        # Unreachable while exclude_ids is passed, and kept as
+                        # the escape for it: the claim already MOVED this row,
+                        # so returning here would abandon it as a 'running'
+                        # ghost owned by a pid that is about to exit
+                        # (MEASURED 2026-11-09 21:12Z: that ghost held the only
+                        # lane at 0 KB/s and 0 %cpu with 645 rows due).
+                        _release_unrun_claim(job.get("id"))
                         logger.info(
-                            "archive transcribe: --once pass met job %s again — ending "
-                            "the pass (one pass per invocation; the next invocation "
-                            "retries it)",
+                            "archive transcribe: --once pass met job %s again — "
+                            "returned it to the queue and ending the pass (one "
+                            "pass per invocation; the next invocation retries it)",
                             key[0],
                         )
                         return
                     once_seen.add(key)
+                    once_seen_ids.append(key[0])
                 last_work_at[0] = time.monotonic()
                 pending[pool.submit(_process_job, job, multi=multi)] = job
 
