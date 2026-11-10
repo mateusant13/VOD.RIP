@@ -153,6 +153,17 @@ def find_invisible_program_spawns(path: Path) -> list[str]:
     """
     tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
     aliases, direct = _module_alias(tree)
+    # THE ONE DECLARED EXCEPTION. A module that states in source that it must
+    # inherit the caller's console (`INHERITS_CALLER_CONSOLE = True`) may spawn
+    # without the hidden flags - but only a call that passes `env=`, i.e. one
+    # that controls its own environment instead of a bare spawn. The exemption
+    # is reported by the caller, never silent.
+    inherits_console = any(
+        isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "INHERITS_CALLER_CONSOLE" for t in node.targets)
+        and isinstance(node.value, ast.Constant) and node.value.value is True
+        for node in tree.body
+    )
     try:
         rel = path.relative_to(ROOT).as_posix()
     except ValueError:  # a temp file from the negative control
@@ -171,6 +182,8 @@ def find_invisible_program_spawns(path: Path) -> list[str]:
         if target is None:
             continue
         if "hidden_kwargs" in ast.dump(node) or "startupinfo" in ast.dump(node):
+            continue
+        if inherits_console and any(k.arg == "env" for k in node.keywords):
             continue
         found.append(f"{rel}:{node.lineno} subprocess.{target}(...) with no hidden flags")
     return found
@@ -291,6 +304,35 @@ def test_no_invisible_program_spawn_in_tools():
         "a raw subprocess spawn must carry the hidden flags — use hidden_exec.run/popen\n"
         "or unpack **hidden_kwargs(...) on the same call:\n" + "\n".join(offenders)
     )
+
+
+def test_console_inherit_exemption_is_narrow(tmp_path):
+    """`INHERITS_CALLER_CONSOLE` excuses only a spawn that also passes `env=`."""
+    inheriting = tmp_path / "inheriting.py"
+    inheriting.write_text(
+        "import subprocess\n"
+        "INHERITS_CALLER_CONSOLE = True\n"
+        "subprocess.run(['x'], env={'A': '1'})\n",
+        encoding="utf-8",
+    )
+    assert find_invisible_program_spawns(inheriting) == [], "a declared, env-carrying re-exec is allowed"
+
+    bare = tmp_path / "bare.py"
+    bare.write_text(
+        "import subprocess\n"
+        "INHERITS_CALLER_CONSOLE = True\n"
+        "subprocess.run(['x'])\n",
+        encoding="utf-8",
+    )
+    hits = find_invisible_program_spawns(bare)
+    assert hits and "no hidden flags" in hits[0], "the declaration alone must not excuse a bare spawn"
+
+    undeclared = tmp_path / "undeclared.py"
+    undeclared.write_text(
+        "import subprocess\nsubprocess.run(['x'], env={'A': '1'})\n",
+        encoding="utf-8",
+    )
+    assert find_invisible_program_spawns(undeclared), "env= alone must not excuse a spawn"
 
 
 def test_no_ps1_starts_a_console_host_un_hidden():

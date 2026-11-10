@@ -22,6 +22,15 @@ import os
 import sys
 
 CAGED_ENV = "VODRIP_CAGED"
+# A truthful exception to the hidden-spawn rule, and the ONLY one in this repo:
+# this re-exec must INHERIT the caller's console. The caller already ran a CLI
+# from a shell; hiding the child gave the watcher parent a fresh hidden console
+# and every line of its output went there (measured 2026-11-10: `--check`
+# printed only the cage line). The guard in
+# backend/tests/test_no_console_children.py honours this flag only when the
+# call also passes `env=`, and it prints the exemption list so a growing set is
+# visible instead of silent.
+INHERITS_CALLER_CONSOLE = True
 WATCHER_HOME_ENV = "WATCHER_HOME"
 DEFAULT_WATCHER_HOME = r"I:\!watcher"
 DEFAULT_CPU = 40
