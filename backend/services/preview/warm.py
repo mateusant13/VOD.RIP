@@ -1486,6 +1486,22 @@ def warm_youtube_resolve_only(
 
         if not _youtube_fatal_extract_error(exc):
             _enqueue_full_warm(url, cookies_file, prefer_height)
+        else:
+            # MEMBERS-ONLY / age-gated / deleted: the full chain would fail the
+            # same way, so nothing is enqueued — and until this mark existed
+            # nothing recorded it either, so EVERY leg pass re-extracted the row
+            # and its warm status stayed cold with no reason attached. Measured
+            # 2026-11-10 on this box's own settings: `Mandiocaa` 1/8 warm with
+            # seven cold rows, each `join this channel from your cookies`
+            # (runs 16 000-20 000 s), and the same shape on `seeelbr` and
+            # `surtepi`. The TTL keeps the mark honest: an interactive click
+            # still resolves the row, and warm re-validates when it expires.
+            _mark_vid_warm_dead(_warm_evid((url or "").strip()) or "")
+            logger.info(
+                "YouTube warm: %s is not warmable (members-only/unavailable), "
+                "dead-marked for %.0fs: %s",
+                url[:70], _WARM_DEAD_VID_TTL_SEC, exc,
+            )
         logger.debug("YouTube batch warm resolve skipped for %s: %s", url[:80], exc)
         return False
     # preflight the head + mux so the first 5s of playable bytes are
