@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 92,
-  "commit": "185eec2b",
-  "verdict": "SS92 (2026-11-09): the warm click is now 0-2 ms from pointerdown to first request (was 94-483 ms); a hidden 2021 ms upstream fetch inside GET warm/status?session=1 was removed (disk_only) and the route answers 7-18 ms; no arm returns 503 any more (was a 12.4 s retry loop). The gate is still RED on ONE budget - first_frame<=400 ms - missed on 24/24 arms at 47.9% box busy; ready=true and seconds>=5 pass on 23/24. Attribution: session-create despite ready on 15 of 24 arms (kick up to 10 027 ms), plus 292 ms before canplay and 121 ms canplay->frame on the best arm. Bend gate green with 30 laws / 8 negative controls / 45 mirror files (section 7 proves the transcribe stall decisions).",
+  "section": 93,
+  "commit": "abcd850f",
+  "verdict": "SS93 (2026-11-10 00:0x-00:4xZ): warm-8 SERVER half is 8/8 on ALL THREE platforms (twitch titiltei, kick titiltei, youtube gaveta) with ready=true, seconds=6.0 and session_available=true; the two youtube rows that read RED were a ROW CLASS, not a warm miss (a video with no muxed progressive tier), now a class on disk with a head_mode field (45b3cb33), and a rejected signature is re-resolved once with the URL shape on the log line (161ee9d8). The FRAME half (first_frame<=400 ms) is still not measurable: box busy 91-100% for 45 s (mean 96%) from other projects' uncaged lanes (demucs 12.1% of machine, rustc x2 7.0%, an omp session 8.9%); the gate refuses a verdict above 25% and a deliberate --allow-busy probe is running. Bend gate green: 30 laws / 8 negative controls / 45 mirror files / 2 tamper probes, and the gate script itself is now guarded against the CRLF rewrite that made it unrunnable (abcd850f). Transcribe: the claim gate now NAMES the gate that fired (0f619a40) and the drain is measured at 0.67 VOD/h for 645 queued (~40 days), handed to lane TranscribeDrain2.",
   "claimed_at": "2026-11-09T01:45Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "measure-everything",
@@ -20,7 +20,7 @@
     "frontend_full_after": "1371 passed / 93 files",
     "falsifier_after": "7/7 arms green, limit 3000 ms, 0 failed",
     "click_timeline": "live click 1.1-1.25 s end to end (real Chromium, built bundle)",
-    "bend_gate": "tools/bend_verify.sh rc=0 (14 laws, 2 controls, inventory, 2 tamper probes)",
+    "bend_gate": "tools/bend_verify.sh rc=0 after LF repair (30 laws, 8 negative controls, 45 mirror files, inventory pin, 2 tamper probes); tests/test_bend_gate_files.py 2 arms green",
     "frontend_full_after_paste": "1342/1342 (91 files, 49.7 s), tsc --noEmit clean",
     "backend_three_chunks": "A 1020 passed / B 1056 passed / C 772 passed (2848 total, 8 failed)",
     "backend_failures_remaining": "all pre-existing and outside the §77 diff: 3 need a GPU or model cache this box does not have free (test_gpu_batching, test_photon_asr_weights, test_preview_asr_worker), 2 pin App.tsx strings that no longer exist (test_sync_ceiling_is_measured_not_guessed, test_telemetry_does_not_spend_the_click_connections), 1 is order-dependent (test_ytdlp_download_opts passes alone), 2 are network-dependent (test_original_titles, and the asr fetch-ceiling timing assertion)",
@@ -132,7 +132,10 @@
     "falsifier_final_20261109": "node scripts/verify-live-preview-3s.mjs -> exit 0, 6 attempted / 0 failed / 0 skipped: startup 2 056, live#1 1 520, live#1:hold 20 000 PLAYED THROUGH, live#2 1 411, live:hover 916, vod 913 ms; host cpu 96% of 20, governor mood=emergency; class passed-in-stalled-window",
     "live_plugin_gate": "root cause of the live NO MEDIA: the profile had plugin_live_preview OFF while the strip painted ungated and the popup rendered an EnablePluginPrompt. Fixed (App.tsx:346/6360/6404/7284 + a negative-control test), plugin enabled, and the falsifier now checks GET api/plugins for live arms: disabled -> NO-VERDICT naming the plugin (measured both directions)",
     "viewer_counts": "the strip read 'viewer_count' while the backend emits 'viewers' -> no count ever painted; client renamed at 6 read sites, measured 60/16/299 on the tiles in real Chromium",
-    "falsifier_built_20261109": "built bundle on :7897 -> exit 0, 6 attempted / 0 failed: startup 275, live#1 1080, live#1:hold 20000 PLAYED THROUGH, live#2 780, live:hover 1042, vod 1273 ms; host cpu 95% of 20, gate=GREEN, governor mood=emergency, class passed-in-stalled-window"
+    "falsifier_built_20261109": "built bundle on :7897 -> exit 0, 6 attempted / 0 failed: startup 275, live#1 1080, live#1:hold 20000 PLAYED THROUGH, live#2 780, live:hover 1042, vod 1273 ms; host cpu 95% of 20, gate=GREEN, governor mood=emergency, class passed-in-stalled-window",
+    "warm8_server_20261110": "twitch 8/8, kick 8/8, youtube 8/8 (ready=true seconds=6.0 session_available=true), receipt sections 14d/14e",
+    "claim_gate_20261110": "claim_gate_reason() names the gate; 4 arms green; live read = cap=1 held by a live row",
+    "box_busy_20261110": "45 s series 100 97 95 96 94 95 91 100 100 97 97 96 96 94 96 (mean 96%, min 91%); owners demucs 12.1%, omp bun 8.9%, rustc 7.0%, watcher serve 3.5%"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
