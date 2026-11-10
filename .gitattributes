@@ -14,3 +14,11 @@
 # every line — `syntax error near unexpected token '{\r'` at the first function
 # and `cd: .../tools\r/..` — so the gate could not run at all.
 *.sh text eol=lf
+
+# Bend sources are read by the WSL binary and by the ledger script; keep them LF
+# like the gate script. Measured 2026-11-09: `tools/bend_verify.sh` had been
+# rewritten CRLF in the worktree and the gate could not run (bash: `$'\r': command
+# not found`), while `git ls-files --eol` still said `eol=lf` — the attribute was
+# right and the WORKTREE was wrong, which no reader catches. The arm in
+# tests/test_bend_gate_files.py is what catches it now.
+*.bend text eol=lf
