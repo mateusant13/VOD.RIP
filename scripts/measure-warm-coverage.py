@@ -215,7 +215,14 @@ def real_misses(misses):
 def render(table):
     lines = []
     agg = defaultdict(lambda: [0, 0])
-    for row in table:
+    # A ROW WITH NO MUXED TIER IS NOT WARMABLE, so it is not in the denominator.
+    # MEASURED 2026-11-10 (receipt SS18.2): `VfJedNCmmIU` has `video only` formats at
+    # every height (`yt-dlp -F`), and the head leg recorded that as a `_360.noprog`
+    # verdict - counting it as a warm miss priced the leg for a class it cannot serve
+    # and kept the YouTube percentage low for a reason that is not effort.
+    unwarmable = [row for row in table if row.get("head_mode") == "no_progressive"]
+    warmable = [row for row in table if row.get("head_mode") != "no_progressive"]
+    for row in warmable:
         agg[row["platform"]][0] += 1
         agg[row["platform"]][1] += 1 if row["warm"] else 0
     total = [0, 0]
@@ -225,6 +232,11 @@ def render(table):
         total[0] += plan
         total[1] += warm
     lines.append(f"{'ALL':8s} warmable={total[0]:4d} warm={total[1]:4d} {100 * total[1] / max(1, total[0]):3.0f}%")
+    if unwarmable:
+        lines.append(
+            f"unwarmable by class={len(unwarmable)} (head_mode=no_progressive: no muxed tier at any "
+            f"height, so no progressive head can exist - a DASH head-mux path is a separate card)"
+        )
     misses = [row for row in table if not row["warm"]]
     lines.append(f"misses={len(misses)}")
     for row in misses:
@@ -234,7 +246,17 @@ def render(table):
         # the script returned 0 whenever `total[0]` (the row COUNT) was non-zero,
         # i.e. it could not fail at all - the gate card asked for an exit 0 and the
         # exit code meant nothing.
-        if row["head_mode"] in (None, "unknown"):
+        if row["head_mode"] == "no_progressive":
+            # A CLASS, not a miss: `yt-dlp -F` proves every video format is `video only`
+            # at every height, so the progressive head leg has nothing to capture. The
+            # verdict starts with "no muxed tier" because that is the vocabulary
+            # `real_misses()` excludes - a row is either warm, structurally impossible
+            # or a defect, and this one is the middle.
+            row["why"] = (
+                "no muxed tier at any height: yt-dlp -F lists only `video only` formats "
+                "(head_mode=no_progressive), so no progressive head can exist"
+            )
+        elif row["head_mode"] in (None, "unknown"):
             row["why"] = classify_miss(row["url"])
         else:
             row["why"] = f"real miss: head_mode={row['head_mode']} but not warm"
@@ -360,6 +382,19 @@ def main(argv):
         bad = [{"why": "real miss: head_mode=progressive but not warm"}]
         unknown = [{}]
         gone = [{"why": "unavailable upstream? services.twitch_gql_service.TwitchVodUnavailable: subscriber-only"}]
+        # A no-progressive row: cold, a head_mode on it, and STILL not a failure. This
+        # arm exists because render() used to label it `real miss: head_mode=...`, i.e.
+        # the gate priced the leg for a class it cannot serve (receipt SS18.2).
+        noprog = [{"channel": "lubu", "platform": "YouTube", "url": "u", "warm": False,
+                   "head_mode": "no_progressive"}]
+        noprog_text, noprog_total, noprog_misses = render(noprog)
+        assert noprog_total == [0, 0], (
+            f"an unwarmable row must leave the denominator, got {noprog_total}"
+        )
+        assert real_misses(noprog_misses) == [], (
+            "a no_progressive row is a class, not a gate failure"
+        )
+        assert "why: no muxed tier" in noprog_text, "the reason must name the class"
         assert real_misses(gone) == [], "an upstream-refused row is a listing defect, not a warm failure"
         assert real_misses(good) == [], "a structurally live row must not fail the gate"
         assert len(real_misses(bad)) == 1, "a real miss must fail the gate"

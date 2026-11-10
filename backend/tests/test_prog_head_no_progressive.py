@@ -34,6 +34,26 @@ def test_the_verdict_is_recorded_and_reported_as_a_class(tmp_path, monkeypatch):
     ) == "no_progressive"
 
 
+def test_the_route_default_height_zero_reads_the_360_verdict(tmp_path, monkeypatch):
+    """The status route forwards `prefer_height`, whose default is 0.
+
+    MEASURED 2026-11-10 before this arm: `no_progressive_tier(vid, 0)` looked for
+    `<vid>_0.noprog.json`, found nothing and answered `unknown` for a row whose
+    `_360` verdict was on disk, so the class was invisible on exactly the path the
+    gate uses. A falsey height must mean the default, and both spellings are pinned
+    here so the fix cannot be undone by one call site.
+    """
+    monkeypatch.setattr(prog_head, "preview_root", lambda: tmp_path)
+    prog_head.note_no_progressive_tier("VfJedNCmmIU", 360)
+
+    url = "https://www.youtube.com/watch?v=VfJedNCmmIU"
+    assert prog_head.head_mode(url) == "no_progressive", "no height at all"
+    assert prog_head.head_mode(url, 0) == "no_progressive", "the route's own default"
+    assert prog_head.head_mode(url, 720) == "unknown", (
+        "a height with no verdict must stay unknown, or every row would read no_progressive"
+    )
+
+
 def test_the_verdict_expires_so_a_reupload_is_not_ignored(tmp_path, monkeypatch):
     """The TTL is the whole point of writing a timestamp: a re-encode that brings a
     progressive tier back must be picked up the same day, not never."""

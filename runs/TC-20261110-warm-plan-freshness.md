@@ -655,3 +655,37 @@ before #16 can close: `dash_only` (with the format proof) is a contract decision
   channels' overlap goes from 3/8 to 8/8 with no raise of the 4-per-pass list bound.
 - 18.2: 14 vids in the last 6 h of the owner's own channels; needs a DASH head-mux path
   and its own budget, and until then those rows must read `dash_only`, not `cold`.
+
+### 18.4 The class was invisible on the route's own default path - fixed
+
+`/api/preview/warm/status` forwards its `prefer_height`, whose default is **0**, into
+`prog_head.head_mode(url, height)`, whose default is **360**. The verdict store is keyed
+by height, so the route asked for `VfJedNCmmIU_0.noprog.json`, found nothing and answered
+`head_mode: "unknown"` for a row whose `_360` verdict was 111 minutes old. Measured pair
+on the owner's own store:
+
+    no_progressive_tier("VfJedNCmmIU", 0)   -> False     (what the route asked for)
+    head_mode(url, 0)                       -> no_progressive   (after the fix)
+    head_mode(url)                          -> no_progressive
+    head_mode(url, 720)                     -> unknown         (control: no verdict there)
+
+Fixed in `prog_head.head_mode` (`height = int(height or 0) or 360`), one line, with the
+arm `test_the_route_default_height_zero_reads_the_360_verdict` pinning both spellings and
+the 720 control. `backend/tests/test_prog_head_no_progressive.py`: **3 passed** (capped
+slice, exit 0). DARK in the serving API until the next dev-all spawn.
+
+### 18.5 The gate no longer prices the leg for 18.2
+
+`scripts/measure-warm-coverage.py` printed `real miss: head_mode=no_progressive but not
+warm` for that class and counted it in the `warmable` denominator. Now:
+
+- the row carries `why: no muxed tier at any height: yt-dlp -F lists only 'video only'
+  formats (head_mode=no_progressive), so no progressive head can exist`;
+- it leaves the denominator, and the table prints
+  `unwarmable by class=N (head_mode=no_progressive ...)`;
+- `real_misses()` keeps excluding it, so the gate's exit code still fails on a real miss
+  and an unexplained miss only.
+
+`--self-check` gained the arm that builds exactly that row and asserts the denominator is
+`[0, 0]`, that `real_misses` is empty and that the printed reason names the class:
+**self-check OK**, exit 0 (capped slice).

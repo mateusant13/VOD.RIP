@@ -356,9 +356,18 @@ def head_mode(url: str, height: int = 360) -> str:
     A row class, not a warm state: `no_progressive` says the first frame cannot come
     from a progressive head at all (the video has none), which is a different fact
     from "this row is not warm yet" and must not be reported as the same miss.
+
+    A FALSEY HEIGHT MEANS THE DEFAULT, and that is not cosmetic: the status route
+    forwards its own `prefer_height`, whose default is 0, so every caller that did
+    not ask for a height read `VfJedNCmmIU_0.noprog.json` and answered `unknown`
+    while the verdict sat on disk as `_360`. MEASURED 2026-11-10: `/api/preview/
+    warm/status?url=https://www.youtube.com/watch?v=VfJedNCmmIU` answered
+    `head_mode:"unknown"` for a row whose `VfJedNCmmIU_360.noprog.json` was 111
+    minutes old, i.e. the class was invisible on the default path.
     """
     from services.youtube_innertube import extract_video_id
 
+    height = int(height or 0) or 360
     vid = extract_video_id((url or "").strip())
     if not vid:
         return "unknown"
