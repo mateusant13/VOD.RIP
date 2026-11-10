@@ -7753,6 +7753,18 @@ def _park_stalled_attempt(job_id: str, message: str) -> bool:
     return moved
 
 
+def _merge_transcript_fts() -> None:
+    """Merge the transcript FTS index ONE job just wrote — bounded, own index only.
+
+    The choke point for the post-job merge, so the bound is testable:
+    `messages_fts` (26.1M chat docs, 374.7 MB of segments + 287.5 MB of
+    docsize, measured on the live archive 2026-11-10) is never touched by a
+    transcript write, and the merge itself is page-bounded
+    (archive_db._FTS_MERGE_PAGE_CEILING) instead of the unbounded 'optimize'
+    that rewrote both indexes on every job."""
+    archive_db.optimize_fts(tables=("transcripts_fts",))
+
+
 def _process_job(job: dict, *, multi: bool = False) -> dict:
     """Run one claimed job; never raises — failures land in archive_jobs.error.
 
@@ -8256,8 +8268,12 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             # Heavy batch writes just finished — merge the FTS b-tree
             # segments so search stays fast (best-effort inside). Skipped
             # for tiny jobs: a few segments don't fragment anything.
+            # ONLY the index this job wrote: messages_fts (26.1M chat docs,
+            # 374.7 MB of segments + 287.5 MB of docsize, measured on the live
+            # archive 2026-11-10) is untouched by a transcript write, and the
+            # merge is page-bounded (see archive_db._FTS_MERGE_PAGE_CEILING).
             if stats.get("segments", 0) >= 50:
-                archive_db.optimize_fts()
+                _merge_transcript_fts()
         return stats
     except _AsrUnsupportedLanguage as exc:
         # A KNOWN language outside parakeet's 26-language coverage: a verdict

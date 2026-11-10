@@ -172,7 +172,11 @@ async def _run_backfill(
                 # fetch actually ran).
                 _backfill_failed_resumes[video_id] = 0
         # Bulk chat inserts leave the FTS index fragmented; merge after every
-        # completed backfill (manual or auto) so searches stay fast.
+        # completed backfill (manual or auto) so searches stay fast. ONLY the
+        # index the backfill wrote (`messages_fts`): a chat backfill never
+        # touches `transcripts_fts`, and the merge itself is page-bounded
+        # (archive_db._FTS_MERGE_PAGE_CEILING, 32 MiB) instead of the
+        # whole-index 'optimize' this used to run.
         #
         # OFF THE EVENT LOOP. Measured 2026-10-13 with py-spy against a silent API
         # process, and this was the MainThread itself:
@@ -184,14 +188,16 @@ async def _run_backfill(
         #       _run (asyncio/events.py:84)
         #
         # The function already offloads the backfill with asyncio.to_thread two
-        # lines above, then ran the FTS merge inline. optimize_fts rewrites the
-        # whole FTS index - millions of rows here - and on the loop that means
+        # lines above, then ran the FTS merge inline. The merge rewrites index
+        # pages - millions of docs here - and on the loop that means
         # /api/health cannot answer at all until it finishes, so the supervisor
         # restarts an API that was only merging an index.
         try:
-            await asyncio.to_thread(archive_db.optimize_fts)
+            await asyncio.to_thread(
+                archive_db.optimize_fts, tables=("messages_fts",)
+            )
         except Exception:
-            logger.exception("fts optimize failed after backfill")
+            logger.exception("fts merge failed after backfill")
 
 
 def _kick_backfill(

@@ -5626,16 +5626,38 @@ def video_transcript_kind(platform: str, video_id: str) -> Optional[str]:
     return row[0]["transcript_kind"] if row else None
 
 
-def optimize_fts() -> None:
-    """Run FTS5 optimize on both indexes (merge b-trees after bulk writes).
+# CEILING for one FTS merge, in pages (4 KiB each -> 32 MiB). A bare
+# `('optimize')` rewrites EVERY segment of the index it is issued on, so its
+# cost is the index size: MEASURED 2026-11-10 on the live archive
+# (H:/VOD.RIP-data/archive.db, read-only) — transcripts_fts holds 170.7 MB of
+# segment blobs and 5.92M docsize rows (63.7 MB), messages_fts holds 374.7 MB
+# and 26.10M rows (287.5 MB). One call of the old two-index optimize therefore
+# read ~0.9 GB and rewrote the same, on every transcribe job, for a chat index
+# that job never wrote. `('merge', N)` is FTS5's incremental form: it merges at
+# most N pages and leaves the rest of the index alone, so one call can never
+# scan more than this budget no matter how large the index grew.
+_FTS_MERGE_PAGE_CEILING = 8192
 
-    Called after a transcribe job finishes and after a chat backfill; cheap
-    no-op on quiet indexes, wrapped in try/except per index."""
-    for fts in ("transcripts_fts", "messages_fts"):
+
+def optimize_fts(
+    tables: tuple[str, ...] = ("transcripts_fts", "messages_fts"),
+    *,
+    merge_pages: int = _FTS_MERGE_PAGE_CEILING,
+) -> None:
+    """Merge FTS segments, bounded and only on the indexes the caller wrote.
+
+    `tables` MUST name the index the write was on: the transcribe path passes
+    ("transcripts_fts",). Optimizing `messages_fts` (26.1M chat docs) from a
+    transcript write was measured at 374.7 MB of segment blobs + 287.5 MB of
+    docsize rows per job. Wrapped in try/except per index."""
+    budget = max(1, int(merge_pages))
+    for fts in tables:
         try:
-            execute(f"INSERT INTO {fts}({fts}) VALUES('optimize')")
+            execute(
+                f"INSERT INTO {fts}({fts}, rank) VALUES('merge', ?)", (budget,),
+            )
         except sqlite3.Error:
-            logger.warning("fts optimize failed for %s", fts)
+            logger.warning("fts merge failed for %s", fts)
 
 
 # --- search ---------------------------------------------------------------

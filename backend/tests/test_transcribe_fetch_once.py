@@ -175,7 +175,7 @@ def test_engine_failure_still_retries_once_and_reuses_the_fetch():
                       return_value=True), \
          patch.object(archive_transcribe, "_transcribe_youtube_captionless",
                       side_effect=_fake_captionless), \
-         patch.object(archive_transcribe, "optimize_fts", create=True), \
+         patch.object(archive_transcribe, "_merge_transcript_fts"), \
          patch("services.archive_ytdlp.download_bestaudio", side_effect=_fake_download):
         archive_transcribe._process_job(
             {"id": job_id, "kind": "transcribe", "platform": "youtube",

@@ -103,3 +103,217 @@ Lesson (the level it generalises at): **a guard whose pass condition is a
 substring of prose will pass on the prose that denies it.** Every self-cage
 check must match the POSITIVE verdict shape, and the refusing arm must be
 watched failing before it is trusted.
+
+---
+
+# DM dm-44da8bd4af959ebbdab2 / dm-1f3111cf79ba3bd9d253 — the 33.6/62.8 MB/s tree, attributed per call site, and the FTS merge that cost 0.9 GB a job
+
+Measured 2026-11-10 05:50-07:30 local on this box (20 logical cores, 47.7 GB
+RAM). Accused tree: `python.exe(57648)` = `backend/worker_server.py` **plus**
+its `-m services.archive_transcribe --once --poll-interval 2` child
+(`48376`, then `41892` after the 07:16 respawn) and the ffmpeg pull grandchildren.
+
+## 1. First measurement — the tree, from its own counters
+
+`GetProcessIoCounters` via psutil (the meter the watcher uses), earliest sample:
+
+| pid | what | lifetime read | lifetime written | read ops |
+|---|---|---|---|---|
+| 57648 | `worker_server.py` (supervisor) | 361.9 MB at the tick, 2.9 GB by 07:0x | 0.1 MB | - |
+| 48376 | `archive_transcribe --once` child | **27.9 GB** | **4.1 GB** | **6 119 995** |
+
+6.12 M read ops over 27.9 GB = **4.4 KB per read**. Nothing in this tree reads
+big blocks: it is thousands of small reads, which is exactly the shape that
+makes the *worst volume* (I: holds the DB, the code and the Chrome profile)
+stutter instead of streaming.
+
+The DM's 33.6 / 62.8 MB/s are the *instantaneous* tree rate at the episode.
+The pull grandchildren alone carry that: `ffmpeg -readrate 1x` writes one
+audio stream per lane, measured 8.2 MB/s (python/48376) plus 9.1 and 14.5 MB/s
+in the two ffmpeg pulls at the same minute — i.e. up to 43.5 MB/s of
+*continuous* write with three look-ahead lanes, on top of the transcribe pass.
+
+## 2. Attribution — one real pass, every byte billed to its call site
+
+Instrument: the repo's own `runs/TC-20261109-data/pass-once.py` entry
+(`_run_worker(once=True)` — the same path the CLI child runs) wrapped with a
+per-call-site IO meter (process IO counters read across each wrapped call;
+nested calls therefore double-count, so read the table as "what this call
+included"), on a **clone** DB, against the real audio of an 18 343 s VOD
+(`G:\Temp\vodrip-transcribe-twitch-PROBEVID\audio.flac`, 316 MB FLAC). The
+pass ran to completion: VAD -> ASR -> 1 448 inserts -> events -> transcript-fix.
+
+| site | calls | read MB | write MB | reads |
+|---|---|---|---|---|
+| `_transcribe_audio_source` | 1 | 3 172.9 | 657.9 | 235 018 |
+| `_parakeet_model` (`archive_transcribe.py:2812`) | 3 | **1 256.5** | 0.0 | 440 |
+| `_ShardedAudio.read` (`archive_transcribe.py:6332` ASR chunk reads) | 3 715 | **1 083.9** | 2.4 | 8 528 |
+| `_transcribe_chunks_hybrid` | 1 | 847.4 | 70.3 | 13 834 |
+| `_decode_to_shards` (ffmpeg stdout -> shards) | 63 | 590.2 | **587.0** | **210 592** |
+| `_clips_to_audio` | 1 692 | 260.5 | 2.5 | 4 240 |
+| `archive_db.query` | 4 424 | 43.5 | 0.0 | 9 823 |
+| `insert_transcript` (`archive_db.py`) | 1 448 | **30.5** | 69.7 | 5 357 |
+| `vad_speech_seconds` | 62 | 20.2 | 0.4 | 2 416 |
+| `transcript_fix.fix_segment` | 2 887 | 2.6 | 0.0 | 31 |
+| `_append_manifest_entry` | 1 692 | 1.5 | 0.1 | 31 |
+| `gpu_thermal_guard` | 1 692 | 0.9 | 0.2 | 50 |
+| **process lifetime** | | **3 194.2** | **658.1** | **237 223** |
+
+Reading it honestly:
+
+- **The transcript insert is NOT the storm**: 1 448 inserts cost 30.5 MB read
+  / 69.7 MB written. (Same conclusion as the in-vitro live-index insert test:
+  11.7 kB read per row on a live-scale index.)
+- **The audio round-trip is**: `_decode_to_shards` writes 587 MB of shards
+  (210 592 write ops) and `_ShardedAudio.read` reads **1 083.9 MB back** for
+  the ASR chunks — 1.67 GB of disk traffic per pass to hand the same PCM to
+  the decoder that just wrote it. This is `_SHARD_SECONDS`/
+  `_ShardedAudio` (`archive_transcribe.py:6332`), and it is the single largest
+  byte producer in a pass.
+- **The model is re-read 3 times per pass**: `_parakeet_model` 3 calls =
+  1 256.5 MB. Two of them are the documented cpu+cuda sessions (`Parakeet
+  recognizer loaded in 2.1s (provider=cuda)` / `1.5s`) — the third is a
+  *rebuild for the same device* and is 418 MB of pure model re-read
+  (`_load_parakeet`, `archive_transcribe.py:2760`).
+- Everything else (events, fix, manifest, governor, queries) is noise.
+
+## 3. The defect found in the log, with its blast radius
+
+`backend/logs/worker.log` 2026-11-10:
+
+```
+06:52:38 VAD: 24579.7s total, 10882.9s speech (44%), 13696.8s dead air skipped
+06:52:56 Parakeet recognizer loaded in 5.4s (provider=cpu ...)
+06:53:00 Parakeet recognizer loaded in 4.0s (provider=cuda ...)
+06:54:37 WARNING parakeet failed for kick/fc120f47-... (OperationalError: database is locked) — retrying job once
+```
+
+The retry re-enters `_transcribe_audio_source`, i.e. **the whole decode + VAD +
+ASR is paid twice for one lock collision** (587 MB of shards rewritten,
+1.1 GB re-read) — and the collision is manufactured by the job itself:
+`archive_transcribe.py:8260` (pre-fix) called `archive_db.optimize_fts()` after
+every transcribe job with >= 50 segments, and that helper
+(`archive_db.py:5638` pre-fix) issued
+
+```sql
+INSERT INTO transcripts_fts(transcripts_fts) VALUES('optimize');
+INSERT INTO messages_fts(messages_fts) VALUES('optimize');
+```
+
+FTS5's `'optimize'` **rewrites every segment of the index it is issued on, so
+its cost is the index size**. Measured on the live archive
+(`H:/VOD.RIP-data/archive.db`, read-only probe of the blob/docsize tables):
+
+| index | segment blobs | docsize rows | docsize bytes read |
+|---|---|---|---|
+| `transcripts_fts` | 170.7 MB | 5 923 979 | 63.7 MB |
+| `messages_fts` | 374.7 MB | 26 103 370 | 287.5 MB |
+
+**One post-job call reads ~905 MB and rewrites the same**, 83 % of it
+(`messages_fts`, 26.1M chat docs) an index the transcript job never wrote. It
+also holds the write lock for seconds — longer than the 10 s
+`PRAGMA busy_timeout=10000` under load — which is what produced the
+`database is locked` above and therefore the double pass.
+
+## 4. Fix at the source (declared ceiling, no throttle)
+
+`backend/services/archive_db.py`:
+
+```python
+_FTS_MERGE_PAGE_CEILING = 8192      # 4 KiB pages -> 32 MiB per call, hard
+
+def optimize_fts(tables=("transcripts_fts", "messages_fts"), *, merge_pages=_FTS_MERGE_PAGE_CEILING):
+    budget = max(1, int(merge_pages))
+    for fts in tables:
+        execute(f"INSERT INTO {fts}({fts}, rank) VALUES('merge', ?)", (budget,))
+```
+
+`backend/services/archive_transcribe.py:7756` — the post-job choke point, so
+the bound is testable:
+
+```python
+def _merge_transcript_fts() -> None:
+    archive_db.optimize_fts(tables=("transcripts_fts",))
+```
+
+`('merge', N)` is FTS5's incremental form: it merges at most N pages and leaves
+the rest of the index alone. **Ceiling: 32 MiB read + 32 MiB written per
+transcribed job, on one index instead of ~905 MB read + ~905 MB rewritten on
+two.**
+
+## 5. Before/after pair — same instrument, same data
+
+`py -3 tmp/measure-optimize-pair.py`: two identically seeded scratch DBs
+(1 000 000 transcript + 1 000 000 chat rows each, same insert order; both
+indexes end at 12 segments / 30.1 MB of `messages_fts` blobs). ARM A runs the
+pre-fix statement pair verbatim, ARM B the landed path; both measured with this
+process's own IO counters (`GetProcessIoCounters` via psutil) around the call:
+
+```
+before: messages_fts segments=12 segment_bytes=30.1 MB
+BEFORE optimize() [both indexes, unbounded]       129.3 MB read    130.0 MB written     31576 reads   3.50s    74.0 MB/s
+before: messages_fts segments after arm = 1
+after: messages_fts segments=12 segment_bytes=30.1 MB
+AFTER _merge_transcript_fts() [bounded]             2.7 MB read      2.8 MB written       670 reads   0.07s    82.4 MB/s
+after: messages_fts segments after arm = 12
+fts integrity-check: ok on both arms
+```
+
+**48x less read, 46x less written, 50x fewer read ops per job**, and the chat
+index is left with its 12 segments instead of being collapsed to 1 (proof the
+call no longer touches it). Scaled to the live indexes (905 MB of
+blob+docsize vs 60 MB here, ~15x), the before arm is the ~905 MB read + ~905 MB
+rewritten measured directly on the live tables in §3; the after arm stays at
+the 32 MiB page budget regardless of index growth.
+
+CANNOT-MEASURE in this pass: the *tree's* MB/s after the fix on a live
+transcribe job — the running child (41892) holds the pre-fix code in memory and
+the tree must not be restarted (a respawn costs the 1.65 GB model re-read). The
+fix is live for the **next** child the supervisor spawns; a burst-triggered
+`py-spy record` (20 MB/s threshold, `tmp/io-burst-spy.py`) was left armed on the
+live child to capture that job's stack if it lands before this lane closes.
+
+## 6. Producers this lane did NOT own (still on the table)
+
+1. **`_decode_to_shards` -> `_ShardedAudio.read` round-trip: 587 MB written +
+   1 083.9 MB read per pass** (`archive_transcribe.py:6332`). One audio array
+   for a 5 h VOD is ~587 MB; the shard spill is a memory bound, not a disk
+   bound on a 47.7 GB box. Fixing it means either keeping the PCM in memory
+   under a declared ceiling or streaming ffmpeg output straight into the ASR
+   chunks (no shard files at all). Sibling of the fix landed here; not touched.
+2. **The third `_parakeet_model` build per pass** (418 MB re-read,
+   `archive_transcribe.py:2812`): `_shared_models` is keyed by device, so the
+   extra build is a same-device rebuild — a cache-key/caller bug, not a policy.
+3. **Three concurrent pull lanes** writing real-time audio (~43.5 MB/s
+   continuous) — the steady part of the DM's number; `_PULL_LANES`
+   (`archive_transcribe.py:1385`), owned by the previous section's lane.
+4. **`insert_transcript` FTS cost is small** (30.5 MB / 1 448 inserts): the
+   live-scale insert experiment agrees (11.7 kB/row). No fix needed there.
+
+## 4b. The same defect on the chat side (fixed in the same pass)
+
+`backend/routers/archive.py:196` merged the FTS index after every chat
+backfill with the same no-argument `archive_db.optimize_fts()` — i.e. it also
+rewrote `transcripts_fts` (170.7 MB of segments + 63.7 MB of docsize), an index
+a chat backfill never writes. It now passes `tables=("messages_fts",)` (the
+index it just wrote) and inherits the same 32 MiB page ceiling. Its
+off-the-event-loop rationale (py-spy on 2026-10-13, the MainThread inside
+`optimize_fts`) still holds and is unchanged.
+
+`backend/tests/test_transcribe_fetch_once.py:178` patched
+`archive_transcribe.optimize_fts` with `create=True` — a name that only ever
+existed as a patch target, not in the module. It now patches the real choke
+point, `archive_transcribe._merge_transcript_fts`.
+
+### Trade-off declared
+
+`runs/TC-20261110-search-audit.md` (sibling lane, §2.1) measured that a single
+`optimize_fts()` "never keeps up" with chat ingest (10.8 rows/s -> thousands of
+leaf segments in `messages_fts`). A 32 MiB page budget per call does LESS
+defragmentation per call than the old whole-index rewrite — that is the point:
+the old call bought a full rewrite with a multi-second write lock on a 26.1M-doc
+index, and the lock collision cost a *whole second transcribe pass* (the
+`database is locked` -> retry chain in §3), i.e. more io than the merge saved.
+FTS5's `('merge', N)` is the mechanism for doing bounded merge work repeatedly;
+`archive_db._FTS_MERGE_PAGE_CEILING` is the one knob if the search lane measures
+that the chat index needs a bigger per-call budget.
