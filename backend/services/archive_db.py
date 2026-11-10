@@ -5124,13 +5124,41 @@ def worker_heartbeat(tag: str, pid: Optional[int] = None) -> None:
         "ON CONFLICT(tag) DO UPDATE SET "
         "at = excluded.at, pid = COALESCE(excluded.pid, worker_heartbeats.pid)"
     )
+    # A heartbeat is an ADVISORY write: it tells search enrichment and the
+    # background daemon that somebody drains the queue. It must never be the
+    # thing that kills the only consumer. Measured 2026-11-09, three times in
+    # one day (`backend/logs/worker.log`: 15:33, 20:18, 21:31): a transient
+    # `database is locked` raised out of THIS function, the supervisor counted
+    # it as crash #3, and transcription stopped for the rest of the day behind
+    # the 15 min `worker-gave-up` cooldown. `execute`'s 10 s busy_timeout is
+    # not enough when another writer holds the file longer, so retry here and
+    # give up QUIETLY — a missing heartbeat costs a redundant supervisor boot,
+    # which the named mutex dedupes; a dead process costs the whole queue.
+    def _stamp(params) -> None:
+        # `execute` already waits busy_timeout=10 s per attempt, so a SECOND
+        # attempt is the whole retry budget: 20 s of a poll iteration is
+        # already generous, and the next poll stamps it anyway.
+        for attempt in range(2):
+            try:
+                execute(sql, params)
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e).lower():
+                    raise
+                if attempt:
+                    logger.debug(
+                        "archive_db: heartbeat %r skipped after 2 locked attempts", tag
+                    )
+                    return
+                time.sleep(0.2)
+
     # _HB_PID_COL is a per-process cache, but the connection can be rebound
     # (tests point VODRIP_ARCHIVE_DB at fresh scratch DBs; a fresh DB has no
     # pid column). The flag alone would skip the migration on a rebound DB,
     # so a column error self-heals: ALTER + retry once.
     if _HB_PID_COL:
         try:
-            execute(sql, (tag, _now_iso(), pid))
+            _stamp((tag, _now_iso(), pid))
             return
         except sqlite3.OperationalError as e:
             if "no column named pid" not in str(e):
@@ -5140,7 +5168,7 @@ def worker_heartbeat(tag: str, pid: Optional[int] = None) -> None:
     except sqlite3.OperationalError as e:
         if "duplicate column" not in str(e):
             raise
-    execute(sql, (tag, _now_iso(), pid))
+    _stamp((tag, _now_iso(), pid))
     _HB_PID_COL = True
 
 

@@ -843,6 +843,26 @@ def _finished_job_count() -> Optional[int]:
         return None
 
 
+def _child_exit_was_a_transient_lock(log_path: Path) -> bool:
+    """True when the child's own tail names a SQLite lock as the cause.
+
+    A lock is the DATABASE's answer, not the worker's fault, and the supervisor
+    could not tell the two apart: on 2026-11-09 three `database is locked`
+    exits (15:33, 20:18, 21:31, all raised from `archive_db.worker_heartbeat`)
+    were counted as consecutive crashes and the only queue consumer gave up
+    for the rest of the day. The reason is one read away — the child's traceback
+    is in this very log — so read it instead of guessing from `rc`.
+    """
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 8192))
+            tail = fh.read().decode("utf-8", "replace").lower()
+    except OSError:
+        return False
+    return "database is locked" in tail or "database table is locked" in tail
+
+
 def _should_stop_after_clean_exit() -> bool:
     """A clean child exit may end the supervisor ONLY if the queue is empty.
 
@@ -1648,6 +1668,9 @@ def main() -> int:
                 _empty_pass_pause(idle_wait)
                 if not advanced:
                     idle_wait = min(IDLE_BACKOFF_MAX_S, idle_wait * 2)
+                # A child that ran a whole pass without dying is evidence the
+                # worker WORKS, so the next failure is not "consecutive".
+                crashes = 0
                 continue
 
             if _STALL_RECOVERED.is_set():
@@ -1662,6 +1685,18 @@ def main() -> int:
                 wait = BACKOFF_SECONDS[0]
                 _log(logf, f"restarting in {wait}s...")
                 time.sleep(wait)
+                continue
+
+            if _child_exit_was_a_transient_lock(log_path):
+                # The DB was busy, the worker was not broken: give it back the
+                # queue instead of spending one of three strikes (measured
+                # 2026-11-09 — three locks in six hours ended transcription).
+                _log(
+                    logf,
+                    f"worker exited rc={rc} after a SQLite lock — not counted as a "
+                    f"crash ({crashes}/{MAX_CONSECUTIVE_CRASHES} so far); retrying",
+                )
+                time.sleep(BACKOFF_SECONDS[0])
                 continue
 
             crashes += 1
