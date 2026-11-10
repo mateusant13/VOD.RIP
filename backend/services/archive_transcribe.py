@@ -4573,19 +4573,33 @@ _FETCH_RW_TIMEOUT_US = 30_000_000
 #     never fires, and the pull owns the fetch slot until its ceiling
 #     (MEASURED 2026-11-09: one row running 30 h, 1 285 queued, 0 done/hour,
 #     249 MB of part on disk = 2.3 KB/s averaged over the 30 h).
-#     The floor is ONE media-second per wall-clock second (19 600 B/s of
-#     FLAC): a pull slower than realtime cannot hand back a transcript while
-#     the VOD is still fresh, and the queue — not the row — pays for it. The
-#     healthy deliveries measured on this box are 5.53x (108 KB/s) to 12x
-#     (~235 KB/s), so a healthy pull is 5.5x above the floor; the stalled row
-#     was 8.5x below it.
+#     The floor is ONE media-second per wall-clock second, priced at the
+#     sparsest FLAC this box writes (16 928 B/media-second — see
+#     _FETCH_STALL_FLOOR_BPS): a pull slower than realtime cannot hand back a
+#     transcript while the VOD is still fresh, and the queue — not the row —
+#     pays for it. The healthy deliveries measured on this box are 5.53x
+#     (108 KB/s) to 12x (~235 KB/s), so a healthy pull is 5.5x above the floor;
+#     the stalled row was 8.5x below it.
 #   * CEILING: `_fetch_timeout_s` — a hard per-attempt bound so a pull that
 #     dribbles one byte every 100 s cannot run forever. Derived from the row's
 #     own duration and the DECLARED pace, times `_FETCH_CEILING_SLACK`: 3x
 #     covers the measured 12 -> 5.53 delivery gap (2.17x) with margin.
 # Between them, the wall budget follows the pull instead of predicting it.
 _FETCH_STALL_WINDOW_S = 120.0
-_FETCH_STALL_FLOOR_BPS = _FETCH_BYTES_PER_MEDIA_SEC
+# The floor is ONE media-second of audio per wall-clock second, priced at the
+# SPARSEST FLAC this box actually writes: 16 928 B/media-second, measured on the
+# live archive 2026-11-09 from the two parts the stalled rows left on disk —
+# 151 257 088 B / 8 935.3 s and 82 051 072 B / 4 670.1 s (a third sample read
+# 17 569.6). It used to reuse `_FETCH_BYTES_PER_MEDIA_SEC` (19 600), which is
+# the DENSEST sample and is the right number for the progress ESTIMATE, where
+# over-shooting is the safe direction. As a floor it silently demanded 1.12x
+# realtime: a pull delivering exactly realtime writes 17 570 B/s, i.e. 0.90 of
+# the floor, and was aborted as a stall (MEASURED 2026-11-09 21:12Z — "no new
+# audio for 122s" from a row whose own part proves 17 569.5 B/media-second).
+# A floor must sit at or BELOW the density of the audio being pulled, or
+# "slower than realtime" becomes "slower than 1.12x realtime" and delivering
+# rows spend their attempt budget and get parked.
+_FETCH_STALL_FLOOR_BPS = 16_928.0
 _FETCH_CEILING_SLACK = 3.0
 # How many STALLS one row may spend before it is parked out of the claim order.
 # A stall charges an attempt (it IS a spent attempt), but it is not a verdict
