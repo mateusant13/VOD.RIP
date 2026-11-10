@@ -615,3 +615,30 @@ def test_a_forced_pass_refetches_a_list_the_ttl_would_skip():
         "a forced refresh fetched nothing, so an operator has no way to repair a "
         f"stale list before the TTL expires (calls: {calls})"
     )
+
+
+def test_a_forced_pass_is_not_bound_to_the_periodic_cap():
+    """`?force=1` must repair EVERY list, not the next 20-channel slice.
+
+    Measured 2026-11-10: the forced pass answered `list_bound=20` and left the
+    other 25 channels untouched, so reaching channel 41 took three fires. The
+    bound exists to keep a PERIODIC tick inside its 420 s budget; an operator who
+    asks for a repair is asking for all of it.
+    """
+    channels = [
+        {"id": f"c{i}", "displayName": f"chan{i}", "kickSlug": "", "twitchSlug": f"chan{i}",
+         "vodVideos": []}
+        for i in range(WR.LIST_REFRESH_MAX_PER_PASS + 6)
+    ]
+    calls: list = []
+    written, persist = _capture_persist()
+    WR.refresh_channel_lists(
+        channels,
+        fetch=lambda p, s, limit: (calls.append((p, s)) or None),
+        persist=persist, force=True, now=NOW,
+    )
+    touched = {slug for _p, slug in calls}
+    assert len(touched) == len(channels), (
+        f"a forced pass skipped {len(channels) - len(touched)} channel(s) behind the "
+        f"periodic cap of {WR.LIST_REFRESH_MAX_PER_PASS}: touched {len(touched)}"
+    )

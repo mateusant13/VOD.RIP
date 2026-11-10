@@ -514,6 +514,13 @@ def refresh_channel_lists(
     review 2026-11-10 (finding 4).
     """
     now = time.time() if now is None else float(now)
+    if force:
+        # A FORCED pass repairs EVERY list. The bound exists to keep a PERIODIC
+        # tick inside its 420 s budget; an operator who asks for a repair is
+        # asking for all of it. Measured 2026-11-10: `?force=1` answered
+        # `list_bound=20` and left the other 25 channels untouched, so reaching
+        # channel 41 took three fires — the opposite of what "force" promises.
+        max_channels = 10**6
     fetch = fetch or _fetch_vod_list
     if saved_channels is None:
         saved: List[dict] = _settings_saved_channels()
