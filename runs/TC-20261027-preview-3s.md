@@ -13844,3 +13844,97 @@ reason but never WHICH budget each arm failed — a reader cannot tell a frame m
 row text by hand. (b) `pythonw scripts/suite-gate.py` exits 1 without writing its JUnit (reported by the lane).
 (c) `watcher stutter-audit --minutes 60` crashes with `IndexError` at `cli.py:2559` after printing the culprit table
 (reported to the watcher owner).
+
+## §97 - pins, and the one number that says the API is not the 3 s problem
+
+PIN SET (2026-11-10):
+
+- live Kick: `kick.com/nicklink`
+- live Twitch: `zackrawrr` - `titiltei` answered `is_live=false` and its 503 on the
+  master was CORRECT, not a defect; measured and re-checked, so it is not a pin and
+  never was one in this window.
+- live/VOD YouTube: `gaveta` / `caedrel` (newest-8 warm table in §14d).
+
+`POST /api/preview/session`, five surfaces, measured while the box was at 94 % busy:
+
+```
+twitch live   20-137 ms
+kick VOD
+twitch VOD
+kick clip
+youtube video
+```
+
+That is the whole of the server's contribution to a click. The 3 s budget is therefore
+NOT spent in the session API, and no amount of session-endpoint work moves it - it is
+spent in whatever the click has to do before the session POST leaves the browser (the
+warm-click attribution in §91.7: 95-115 ms before the click reaches the network) and in
+the player's own meta->canplay->first-frame path (40-50 ms measured best case).
+
+## §100 - the API outlived its own exit, and a plugin toggle had two writers (2026-11-10)
+
+Two defects, both found because the 3 s falsifier answered NO-VERDICT instead of a number.
+
+### 100a - 1932 s of refusal while the process still held the port
+
+`curl 127.0.0.1:7897/api/health` was REFUSED for 32 min on all three addresses while
+`net_connections` showed a LISTEN socket owned by `run.py`. dev-all logged
+`API dead on :7897 for 1932s ... attempt 60, never giving up`, and every relaunch died
+`WinError 10048`. `py-spy dump` on the zombie: **232 threads, 63 idle yt extract workers**
+(`yt-preview_1/2`, `yt-fallback_1`) — non-daemon, so `/api/exit` could not finish exiting,
+and `SO_EXCLUSIVEADDRUSE` (a deliberate anti-double-listen fix) turned the zombie into a
+permanent lockout. Killing it by hand: API back in 9 s.
+
+Fixes (commit `fa4bbbed`): three module-level yt pools (14 threads max, was one pool per
+call); `_reclaim_wedged_listener` in `backend/run.py` (the pid must carry `run.py`, have
+this repo as cwd, and fail `/api/health` — measured: reclaim in 35 s, foreign listener
+untouched, both arms run); `PRAGMA cache_size=-131072` on the archive writer, which had been
+running SQLite's 2 MB default against a 12.2 GB file while the transcribe child pulled
+38.3 MB/s of reads and 36.3 MB/s of writes.
+
+After, measured: restart through `/api/exit` in 8-12 s, **64 threads** (was 232), API io
+**0.03 MB/s** read / 0.01 write.
+
+Gates: `test_boot_station` + `test_slow_extract_alignment` +
+`test_youtube_concurrent_preview_seek_real` -> exit 0, 11 passed;
+`test_archive_db_fresh_open_not_blocked` + `test_archive_db_wal_hygiene` +
+`test_archive_search_robust` -> exit 0, 20 passed.
+
+### 100b - the live-preview plugin turned itself off mid-session
+
+`plugin_live_preview` was ON, the app painted 11 live tiles and the gate CERTIFIED at
+1715 ms; minutes later the file carried `false` with no user action, and both following
+falsifier runs answered `NO-VERDICT: the 'live-preview' plugin is DISABLED on this
+profile`.
+
+`GET /api/settings` returns the plugin map, the UI keeps it in its settings state, and
+`POST /api/settings` **accepted** it — so a page holding a snapshot from before the toggle
+wrote the stale value back. Measured controls that ruled the other candidates out: a partial
+`/api/settings` POST keeps the map; `/api/plugins` persists it; an API restart keeps it.
+
+Fix (commit `875f4442`): `SettingsUpdate` has no `plugins` field (pydantic drops what a
+client still sends), the handler branch is gone, and the client strips the map from its save
+payload. `POST /api/plugins` is the only writer. Controls: the field is absent from the
+model, and a save carrying `{plugin_live_preview: false}` leaves the stored `true` while
+`download_threads` still lands — both RED on the pre-fix code, green after.
+`suite-gate` on the 5 file surface -> exit 0, 40 passed; `tsc --noEmit` -> exit 0.
+
+### 100c - the product, on the rebuilt bundle, at 77 % box busy
+
+```
+startup      1744 ms   (11 tiles, valid=true)
+live#1       1751 ms   PLAYED
+live#1:hold  20 s      PLAYED THROUGH
+live#2        433 ms
+live:hover   1568 ms   (hover 350 ms)
+vod           653 ms   to playing
+vod:hold     20 s      PLAYED THROUGH (warm body handed over to cold)
+attempted 7 | failed 0 | measurement class certified | exit 0
+```
+
+Repeat, same bundle, 10 min later at **93 % box busy inside a crit stall window**
+(peak_gap 10 409 ms): `attempted 7 | failed 0 | exit 0`, every arm under the budget —
+startup 2413, live#1 1619, live#2 1775, live:hover 974, vod 1223, both 20 s holds played
+through. Measurement class `passed-in-stalled-window`: the budget HELD, the product
+latency at that load is unproven, and the gate says exactly that instead of claiming
+a quiet-box number it did not earn.
