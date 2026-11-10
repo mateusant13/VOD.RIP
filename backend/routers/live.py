@@ -1,6 +1,7 @@
 """Live-stream info and DVR endpoints."""
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -10,7 +11,7 @@ import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -225,8 +226,162 @@ async def _captions_sse_gen(request: Request, captioner, queue: asyncio.Queue) -
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Per-click live resolve memo: (platform, identifier) -> 25 s + single flight
+# ---------------------------------------------------------------------------
+#
+# MEASURED 2026-11-10 against the live API on :7897, plain HTTP timing, each
+# call its own request: `GET /api/live/twitch?login=zackrawrr` cost 3 436 /
+# 6 533 / 6 445 ms on three consecutive calls and never answered from anything
+# memoised, while `GET /api/live/kick?slug=nicklink` cost 936 ms then 113 ms
+# (kick_api_service memoises its channel read). The Twitch cost is ONE uncached
+# resolve — a GQL live-status read plus a freshly minted usher master — and the
+# owner's budget is "a preview inside 3 s from the first click", so the click
+# was paying the whole resolve before the player could even ask for a master.
+#
+# WHY 25 s: the value this call produces is a PLAYBACK TOKEN. A Twitch usher
+# master carries a GQL PlaybackAccessToken that is valid for minutes, not
+# seconds, so serving it for 25 s cannot hand the player an expired URL — while
+# a token that IS rotated or revoked is re-resolved within the same window a
+# strip poll uses. 25 s also sits UNDER the 60 s status TTL (`_LIVE_STATUS_TTL_SEC`),
+# so the strip's own warm wave always lands the memo entry the click then hits.
+#
+# NOTHING NEGATIVE IS MEMOISED. A resolve returning None/offline, a blocked
+# payload (`url: ""` from kick_gate) or a raise is never stored, so the next
+# click re-asks upstream — that is the 2026-11-09 defect (an empty payload sat
+# in a cache for the next 60 s and painted a live grid as offline).
+_LIVE_RESOLVE_TTL_SEC = 25.0
+_LIVE_RESOLVE_MAX_ENTRIES = 256
+# How long a coalesced caller waits for the in-flight resolve before doing its
+# own. Bounded, because the waiter holds an anyio threadpool slot; a resolve
+# that outlives this is failing on its own and the retry is the honest answer.
+_LIVE_RESOLVE_JOIN_SEC = 30.0
+_live_resolve_memo: Dict[Tuple[str, str], Tuple[float, dict]] = {}
+_live_resolve_inflight: Dict[Tuple[str, str], "Future"] = {}
+_live_resolve_lock = threading.Lock()
+# Value stored in the in-flight Future when the owner's resolve produced nothing
+# memoise-worthy: the waiters must retry upstream themselves, never inherit it.
+_LIVE_RESOLVE_FAILED = object()
+
+
+def _live_resolve_uncached(plat: str, ident: str) -> Optional[dict]:
+    """One real resolve — the expensive call the memo exists to absorb."""
+    if plat == "kick":
+        # USER origin: this call IS the click (the strip's badge is cached; an
+        # uncached channel asked here is one the user is opening), so it gets
+        # the short retry ladder instead of the background one — measured
+        # 2026-11-09, 21 855 ms vs 452 ms on the same ladder for two live
+        # channels (kick_api_service._USER_MAX_ATTEMPTS).
+        return kick_live_info(ident, origin="user")
+    if plat == "twitch":
+        return twitch_live_info(ident)
+    return youtube_live_info(ident)
+
+
+def _live_resolve(plat: str, ident: str) -> Tuple[Optional[dict], str]:
+    """Memoised live resolve. Returns ``(info, state)``, state = hit|miss|shared.
+
+    ``miss``  — this caller did the upstream resolve (and memoised it if live).
+    ``hit``   — served from an entry younger than ``_LIVE_RESOLVE_TTL_SEC``.
+    ``shared``— a concurrent caller's resolve for the same key was awaited and
+                reused, so ONE upstream call answered every caller.
+
+    A failed resolve is reported as ``miss`` and never stored.
+    """
+    raw = (ident or "").strip()
+    key = (plat, raw.lower())
+    deadline = time.monotonic() + _LIVE_RESOLVE_JOIN_SEC
+    while True:
+        now = time.monotonic()
+        with _live_resolve_lock:
+            entry = _live_resolve_memo.get(key)
+            if entry is not None and (now - entry[0]) < _LIVE_RESOLVE_TTL_SEC:
+                return copy.deepcopy(entry[1]), "hit"
+            fut = _live_resolve_inflight.get(key)
+            owner = fut is None
+            if owner:
+                fut = Future()
+                _live_resolve_inflight[key] = fut
+
+        if not owner:
+            remaining = max(0.001, deadline - time.monotonic())
+            try:
+                shared = fut.result(timeout=remaining)
+            except Exception:
+                shared = _LIVE_RESOLVE_FAILED
+            if shared is not _LIVE_RESOLVE_FAILED:
+                return copy.deepcopy(shared), "shared"
+            if time.monotonic() >= deadline:
+                # The shared resolve failed or timed out: ask upstream
+                # ourselves rather than serve a negative nobody confirmed.
+                return _live_resolve_uncached_or_none(plat, raw), "miss"
+            continue  # another caller may have started a fresh resolve
+
+        # We own this key: do the work on THIS thread (no dedicated pool — the
+        # click that arrives first is the one that pays, as before) and hand the
+        # result to everyone waiting.
+        ok = False
+        payload: Optional[dict] = None
+        try:
+            payload = _live_resolve_uncached(plat, raw)
+            # Only a live answer with a URL is worth serving again; a negative
+            # or a gate-blocked payload must be re-asked on the next click.
+            ok = bool(isinstance(payload, dict) and payload.get("url"))
+        finally:
+            with _live_resolve_lock:
+                if _live_resolve_inflight.get(key) is fut:
+                    _live_resolve_inflight.pop(key, None)
+                if ok:
+                    _live_resolve_memo[key] = (time.monotonic(), copy.deepcopy(payload))
+                    _live_resolve_trim_locked()
+            fut.set_result(copy.deepcopy(payload) if ok else _LIVE_RESOLVE_FAILED)
+        return copy.deepcopy(payload) if payload is not None else None, "miss"
+
+
+def _live_resolve_uncached_or_none(plat: str, ident: str) -> Optional[dict]:
+    """Retry path for a coalesced caller whose shared resolve produced nothing."""
+    try:
+        return _live_resolve_uncached(plat, ident)
+    except Exception:  # noqa: BLE001 - report offline, never a 500 for the click
+        logger.debug("live resolve retry failed for %s/%s", plat, ident, exc_info=True)
+        return None
+
+
+def _live_resolve_trim_locked() -> None:
+    """Drop expired entries, then the oldest, so the memo cannot grow forever."""
+    if len(_live_resolve_memo) <= _LIVE_RESOLVE_MAX_ENTRIES:
+        return
+    now = time.monotonic()
+    for k, (ts, _payload) in list(_live_resolve_memo.items()):
+        if (now - ts) >= _LIVE_RESOLVE_TTL_SEC:
+            _live_resolve_memo.pop(k, None)
+    while len(_live_resolve_memo) > _LIVE_RESOLVE_MAX_ENTRIES:
+        oldest = min(_live_resolve_memo.items(), key=lambda kv: kv[1][0])[0]
+        _live_resolve_memo.pop(oldest, None)
+
+
+def _live_resolve_prime(plat: str, ident: str, info: Optional[dict]) -> None:
+    """Store a live answer the strip's warm wave already paid for.
+
+    The existing warm wave (the boot burst and every `/api/channels/live-status`
+    refresh — `_fetch_channel_live_payload`, on `_PLATFORM_FETCH_POOL`) already
+    resolves each saved channel's platforms every status TTL. Without this the
+    click on a tile paid the SAME resolve a second time; with it the click hits
+    the entry the strip pre-resolved. Same rule as `_live_resolve`: only a live
+    answer carrying a URL is stored, so a negative/blocked answer is never
+    primed. No thread, no second warmer — the wave that exists does the work.
+    """
+    if not isinstance(info, dict) or not info.get("url"):
+        return
+    key = (plat, (ident or "").strip().lower())
+    with _live_resolve_lock:
+        _live_resolve_memo[key] = (time.monotonic(), copy.deepcopy(info))
+        _live_resolve_trim_locked()
+
+
 @router.get("/live/{platform}")
 def check_live_status(
+    response: Response,
     platform: str,
     slug: Optional[str] = Query(None),
     login: Optional[str] = Query(None),
@@ -238,6 +393,10 @@ def check_live_status(
     - Kick: ``slug``
     - Twitch: ``login``
     - YouTube: ``handle``
+
+    Answered through the per-click memo above; ``X-Vodrip-Live-Cache`` says
+    whether this response was a ``hit``, paid the resolve itself (``miss``), or
+    shared a concurrent caller's resolve (``shared``).
     """
     plat = platform.lower()
     label = _PLATFORM_LABEL.get(plat, platform.capitalize())
@@ -245,22 +404,20 @@ def check_live_status(
     if plat == "kick":
         if not slug:
             raise HTTPException(422, "slug query parameter required for Kick")
-        # USER origin: this call IS the click (the strip's badge is cached; an
-        # uncached channel asked here is one the user is opening), so it gets
-        # the short retry ladder instead of the background one — measured
-        # 2026-11-09, 21 855 ms vs 452 ms on the same ladder for two live
-        # channels (kick_api_service._USER_MAX_ATTEMPTS).
-        info = kick_live_info(slug, origin="user")
+        ident = slug
     elif plat == "twitch":
         if not login:
             raise HTTPException(422, "login query parameter required for Twitch")
-        info = twitch_live_info(login)
+        ident = login
     elif plat == "youtube":
         if not handle:
             raise HTTPException(422, "handle query parameter required for YouTube")
-        info = youtube_live_info(handle)
+        ident = handle
     else:
         raise HTTPException(400, f"Unsupported platform: {platform}")
+
+    info, cache_state = _live_resolve(plat, ident)
+    response.headers["X-Vodrip-Live-Cache"] = cache_state
 
     if info is None:
         return LiveStatus(is_live=False, platform=label)
@@ -485,13 +642,13 @@ def _fetch_channel_live_payload(
     ts = (channel.get("twitchSlug") or "").strip()
     ys = (channel.get("youtubeSlug") or "").strip()
 
-    jobs: list[tuple[str, "object"]] = []
+    jobs: list[tuple[str, str, "object"]] = []
     if ks:
-        jobs.append(("kick", pool.submit(kick_live_info, ks)))
+        jobs.append(("kick", ks, pool.submit(kick_live_info, ks)))
     if ts:
-        jobs.append(("twitch", pool.submit(twitch_live_info, ts)))
+        jobs.append(("twitch", ts, pool.submit(twitch_live_info, ts)))
     if ys:
-        jobs.append(("youtube", pool.submit(youtube_live_info, ys)))
+        jobs.append(("youtube", ys, pool.submit(youtube_live_info, ys)))
 
     # Settle all futures. A single platform outage (Kick/Twitch/YT down or
     # parsing broken) must NOT fail the whole channel refresh — that drops
@@ -500,7 +657,7 @@ def _fetch_channel_live_payload(
     # Each platform's error is logged; succeeded platforms' entries survive.
     infos: dict[str, dict] = {}
     ok_fetches = 0
-    for plat, fut in jobs:
+    for plat, ident, fut in jobs:
         try:
             info = fut.result()
         except Exception as exc:
@@ -516,6 +673,9 @@ def _fetch_channel_live_payload(
         ok_fetches += 1
         if info and isinstance(info, dict):
             infos[plat] = info
+            # The strip just paid this resolve — hand it to the click memo so
+            # opening the tile does not pay it again. No thread, no warmer.
+            _live_resolve_prime(plat, ident, info)
 
     if jobs and ok_fetches == 0:
         # Every platform errored. Caching the empty payload here is how a
