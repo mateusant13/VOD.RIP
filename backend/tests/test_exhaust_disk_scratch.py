@@ -663,3 +663,67 @@ def test_a_vodrip_node_that_is_not_test_scratch_is_never_reaped(monkeypatch, tmp
         "a vodrip- node that is not test scratch must survive"
     )
     assert report.removed == ("vodrip-tests-stale",), report
+
+
+# --- the age sweep must not destroy a pull that is still resumable --------
+
+def test_hygiene_keeps_pulled_audio_for_a_row_still_in_the_queue(
+        monkeypatch, tmp_path):
+    """A stale dir holding real audio for a QUEUED row is work in progress.
+
+    MEASURED 2026-11-10: this sweep deleted 120 stale transcribe dirs / 881 MB,
+    25 of them for rows that were still queued — 5.21 h of audio already pulled
+    — and the next attempt restarted at media second 0. The age gate stays for a
+    row that is done, failed or gone, which is what bounds the keep.
+    """
+    from services import disk_hygiene
+
+    old = time.time() - 25 * 3600
+    pending = tmp_path / "vodrip-transcribe-twitch-2900632885"
+    pending.mkdir()
+    part = pending / "part-0001.flac"
+    part.write_bytes(b"fLaC" + b"x" * 4096)
+    for p_ in (pending, part):
+        os.utime(p_, (old, old))
+
+    finished = tmp_path / "vodrip-transcribe-kick-b188ee68"
+    finished.mkdir()
+    gone = finished / "part-0001.flac"
+    gone.write_bytes(b"fLaC" + b"x" * 4096)
+    for p_ in (finished, gone):
+        os.utime(p_, (old, old))
+
+    # raising=False on purpose: the assertion has to be able to fail against
+    # the pre-fix module, where the guard does not exist at all.
+    monkeypatch.setattr(
+        disk_hygiene, "_transcribe_row_pending",
+        lambda platform, vid: (platform, vid) == ("twitch", "2900632885"),
+        raising=False,
+    )
+    stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
+
+    assert pending.exists(), "a queued row's pulled audio must survive the sweep"
+    assert not finished.exists(), "a row that is gone is still an orphan"
+    assert stats["transcribe"] == 1, stats
+    assert stats["transcribe_kept"] == 1, stats
+
+
+def test_hygiene_still_sweeps_a_queued_rows_dir_with_no_audio(
+        monkeypatch, tmp_path):
+    """Only a NON-EMPTY part is a prefix: an empty attempt leaves garbage."""
+    from services import disk_hygiene
+
+    old = time.time() - 25 * 3600
+    empty = tmp_path / "vodrip-transcribe-twitch-1"
+    empty.mkdir()
+    part = empty / "part-0001.flac"
+    part.write_bytes(b"")
+    for p_ in (empty, part):
+        os.utime(p_, (old, old))
+
+    monkeypatch.setattr(
+        disk_hygiene, "_transcribe_row_pending", lambda *a: True, raising=False)
+    stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
+
+    assert not empty.exists(), "an empty attempt is not a resumable prefix"
+    assert stats["transcribe"] == 1 and stats.get("transcribe_kept", 0) == 0, stats

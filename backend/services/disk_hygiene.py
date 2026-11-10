@@ -122,6 +122,47 @@ def _job_scratch_is_stale(path: Path, cutoff: float) -> bool:
     return newest < cutoff
 
 
+def _transcribe_dir_identity(entry: Path) -> Optional[tuple]:
+    """('kick', 'b188ee68') for `vodrip-transcribe-kick-b188ee68-…`, else None.
+
+    The fetch writes its scratch as `vodrip-transcribe-<platform>-<video_id>`
+    (`archive_transcribe`), so the directory NAME is the only thing that ties
+    the bytes on disk back to the queue row that would resume from them.
+    """
+    parts = entry.name.split("-")
+    if len(parts) < 4 or parts[0] != "vodrip" or parts[1] != "transcribe":
+        return None
+    return parts[2], "-".join(parts[3:])
+
+
+def _has_sized_part(entry: Path) -> bool:
+    """True when the dir holds at least one NON-EMPTY `part-*.flac`."""
+    try:
+        for part in entry.glob("part-*.flac"):
+            if part.is_file() and part.stat().st_size > 0:
+                return True
+    except OSError:
+        return True  # cannot ask: keep the bytes
+    return False
+
+
+def _transcribe_row_pending(platform: str, video_id: str) -> bool:
+    """True when a queued/running row still exists for this (platform, video)."""
+    try:
+        from services import archive_db
+
+        rows = archive_db.query(
+            "SELECT status FROM archive_jobs "
+            "WHERE platform=? AND video_id=? AND status IN ('queued','running') "
+            "LIMIT 1",
+            (platform, video_id),
+        )
+    except Exception:
+        logger.debug("disk_hygiene: row probe failed; keeping the prefix", exc_info=True)
+        return True  # cannot ask: keep the bytes
+    return bool(rows)
+
+
 def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
     """Delete age-guarded orphaned files/dirs. Returns {sweep: deleted_count}.
 
@@ -169,6 +210,7 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
     #    standalone transcribe e2e test's scratch — crashed/killed workers
     #    leave the former behind.
     removed = 0
+    kept = 0
     for pat in (
         "vodrip-transcribe-*",
         "yt-transcribe-*",
@@ -176,11 +218,24 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
         "kick-transcribe-*",
     ):
         for entry in temp_dir.glob(pat):
-            if entry.is_dir() and _job_scratch_is_stale(entry, orphan_cutoff):
-                shutil.rmtree(entry, ignore_errors=True)
-                if not entry.exists():
-                    removed += 1
+            if not entry.is_dir() or not _job_scratch_is_stale(entry, orphan_cutoff):
+                continue
+            # A DIR WITH AUDIO FOR A ROW STILL IN THE QUEUE IS WORK IN PROGRESS,
+            # not an orphan. MEASURED 2026-11-10: this age sweep deleted 120
+            # stale transcribe dirs / 881 MB, 25 of them belonging to rows that
+            # were still queued — 5.21 h of already-pulled audio — and the pull
+            # then restarted at media second 0. The 24 h+6 h age gate stays for
+            # a row that is finished, failed or gone, which is what makes this
+            # bounded.
+            identity = _transcribe_dir_identity(entry)
+            if identity and _has_sized_part(entry) and _transcribe_row_pending(*identity):
+                kept += 1
+                continue
+            shutil.rmtree(entry, ignore_errors=True)
+            if not entry.exists():
+                removed += 1
     stats["transcribe"] = removed
+    stats["transcribe_kept"] = kept
 
     # 2b) vodrip-shards-* and vodrip-pending-*: two families this repo creates
     #     under tempfile.gettempdir() and never reaped. Measured 2026-10-28 on
