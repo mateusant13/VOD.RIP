@@ -78,12 +78,56 @@ def _audit_channel(chan: dict) -> list[dict]:
     return out
 
 
+def _plan_overlap(saved: list[dict]) -> int:
+    """Does the warm leg's YouTube plan contain the rows the OWNER's contract
+    asks for (newest 8 per channel from the live list)?
+
+    This is the measurement that found the defect it now guards. MEASURED
+    2026-11-10: the plan read a saved snapshot only the CLIENT ever wrote, and it
+    overlapped the live newest-8 by 38 of 103 rows — 65 rows a viewer can click
+    that the leg could never plan — which is the whole of YouTube reading 43.7 %
+    ready against Twitch's 89.1 % on the same channels. `plan_youtube_rows` is
+    pure (no disk, no network), so importing it is the honest way to ask.
+    """
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
+    from services.preview.warm_refresher import plan_youtube_rows, youtube_leg_row_cap
+
+    plan = plan_youtube_rows(saved, max_rows=youtube_leg_row_cap(saved))
+    planned = {r["url"] for r in plan if r.get("url")}
+    live: set[str] = set()
+    for chan in saved:
+        slug = (chan.get("youtubeSlug") or "").strip()
+        if not slug:
+            continue
+        qs = {"url": f"https://www.youtube.com/@{slug}", "limit": str(LIMIT),
+              "platforms": "YouTube", "youtube_slug": slug}
+        try:
+            body = _get("/api/channel/videos?" + urllib.parse.urlencode(qs), 180.0)
+        except Exception:  # noqa: BLE001 - a probe failure is data, not a crash
+            continue
+        for row in body.get("videos") or []:
+            if (row.get("platform") or "") == "YouTube" and row.get("url"):
+                live.add(row["url"])
+    missing = live - planned
+    print(f"\nYOUTUBE PLAN vs the owner's contract: plan={len(planned)} live_newest8={len(live)} "
+          f"overlap={len(planned & live)} never_planned={len(missing)}")
+    for url in list(missing)[:8]:
+        print(f"   never planned: {url}")
+    return 0 if not missing else 1
+
+
 def main() -> int:
-    settings = json.load(open(sys.argv[1], encoding="utf-8")) if len(sys.argv) > 1 else None
+    positional = [a for a in sys.argv[1:] if not a.startswith("--")]
+    settings = json.load(open(positional[0], encoding="utf-8")) if positional else None
     if settings is None:
         saved = _get("/api/settings", 60.0).get("saved_channels") or []
     else:
         saved = settings.get("saved_channels") or []
+    if "--plan" in sys.argv:
+        return _plan_overlap(saved)
     report: list[dict] = []
     with cf.ThreadPoolExecutor(max_workers=4) as pool:
         for chunk in pool.map(_audit_channel, saved):

@@ -15,6 +15,28 @@ import traceback
 # bundled bgutil duplicate-register warning (PoTokenProvider BgUtilHTTP already
 # registered) that fires when yt-dlp 2026.07.04 plugin discovery runs twice.
 # getpot_wpc is still blocked by ytdlp_guard.assert_ytdlp_safe().
+#
+# THE BLAS THREAD COUNT IS A PRIVATE-COMMIT CEILING, NOT A TUNING KNOB, and it
+# has to be set BEFORE the first numpy import (hence above the `services`
+# imports). MEASURED 2026-11-10 on this box, same instrument, same interpreter:
+#
+#   bare python                                9.7 MB private commit
+#   + `import numpy` (defaults, 20-core box) 630.5 MB   <- rss only 33.2 MB
+#   + `import numpy`, OPENBLAS/OMP/MKL = 2    52.8 MB   <- rss 32.9 MB
+#
+# 577.7 MB of RESERVED-BUT-UNTOUCHED commit from OpenBLAS's per-thread buffers:
+# the watcher's COMMIT DMs read that reservation as a backend "parked at 1.44 GB"
+# while the API held 161 MB of resident memory (dm-f0bd864d28e157dd9555,
+# dm-1f3d20c7df981c6c3f6b, dm-02e496da — three reports, one cause). The API's
+# vector work is tiny (search rerank over a few thousand floats), so two BLAS
+# threads cost nothing measurable in latency and remove the reservation.
+# Declared ceiling for this process: **<= 900 MB private commit**, lifetime = the
+# lifetime of the dev server; anything above that is a leak, not a pool.
+for _blas_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                  "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+    os.environ.setdefault(_blas_var, "2")
+del _blas_var
+
 from services import loop_beat as _loop_beat
 from services import hidden_spawn
 from services import ytdlp_env  # noqa: F401

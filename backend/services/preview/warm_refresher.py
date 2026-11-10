@@ -182,6 +182,31 @@ WARM_DEDUPE_START_SLACK_MS = 60 * 60 * 1000
 
 # Claimant order for this pass (NOT the client's): Twitch before Kick.
 _PLATFORM_ORDER: Tuple[str, ...] = ("Twitch", "Kick")
+# THE LIST-REFRESH PLATFORMS: whose VOD LISTS this module keeps fresh. NOT the
+# head plan's vocabulary — `build_plan` skips YouTube on purpose (`prog_head`
+# owns that cache) — but the list refresh is a different question, and keeping
+# YouTube out of it is what starved the leg. MEASURED 2026-11-10: a YouTube list
+# was only ever written by the CLIENT, so `plan_youtube_rows` read a snapshot
+# that could not hold a video published since the last client fetch. On
+# `NecrosOW` the newest row (published 2026-11-10T05:00) was ABSENT from the
+# saved list while `/api/channel/videos` served it — a row a viewer can click and
+# the leg could never plan — and the plan overlapped the live newest-8 by only
+# 38 of 103 rows. That is the whole of YouTube reading 43.7 % ready against
+# Twitch's 89.1 % on the same 45 channels.
+_LIST_PLATFORMS: Tuple[str, ...] = ("Twitch", "Kick", "YouTube")
+
+
+def _list_platform(raw: Any) -> Optional[str]:
+    """`_platform_name` plus YouTube — the LIST vocabulary, never the plan's.
+
+    `_platform_name` answers None for YouTube deliberately (`build_plan` must not
+    take it). The list refresh, the merge and the view note DO need the name, and
+    using the plan's vocabulary for them silently dropped every YouTube list row.
+    """
+    name = _platform_name(raw)
+    if name:
+        return name
+    return "YouTube" if str(raw or "").strip().lower() == "youtube" else None
 # Long-form VOD only: a clip/short/members-only row is cheap or impossible on
 # click, so background traffic must not spend a Kick token on it. Same filter as
 # the client's `isWarmablePlanRow`.
@@ -286,6 +311,13 @@ def _is_warmable_row(row: Dict[str, Any]) -> bool:
 
 # --- refreshing a channel's VOD list (network; runs BEFORE planning) ---------
 
+_SLUG_FIELD: Dict[str, str] = {
+    "Kick": "kickSlug",
+    "Twitch": "twitchSlug",
+    "YouTube": "youtubeSlug",
+}
+
+
 def _platform_slug(chan: Dict[str, Any], platform: str) -> str:
     """The slug this channel is known by on `platform`, or "" when unknown.
 
@@ -295,9 +327,13 @@ def _platform_slug(chan: Dict[str, Any], platform: str) -> str:
     channel saved only by its Twitch login (`lubu`) still discover its Kick
     list, which the measured state had 0 rows for while the platform returned 10.
     """
-    explicit = str(chan.get("kickSlug" if platform == "Kick" else "twitchSlug") or "").strip()
+    explicit = str(chan.get(_SLUG_FIELD.get(platform, "twitchSlug")) or "").strip()
     if explicit:
         return explicit
+    if platform == "YouTube":
+        # No cross-platform fallback: an @handle never equals a login, and
+        # guessing one fetches somebody else's channel.
+        return ""
     return str(chan.get("twitchSlug" if platform == "Kick" else "kickSlug") or "").strip()
 
 
@@ -310,6 +346,48 @@ def _fetch_vod_list(platform: str, slug: str, limit: int) -> Optional[List[dict]
     fact and must never overwrite a good list with nothing.
     """
     try:
+        if platform == "YouTube":
+            from services.youtube_service import list_channel_videos_sync as yt_list
+
+            ref = f"https://www.youtube.com/@{slug.lstrip('@')}"
+            # BOTH TABS, exactly as `routers/channels.py::channel_videos` does it:
+            # the /videos flat playlist never lists a recorded broadcast, so a
+            # streamer's channel is mostly on /streams. MEASURED 2026-11-10: the
+            # videos-only fetch replaced a client-written list with one that could
+            # not see the streams, and the plan's overlap with the live newest-8
+            # went 38 -> 28 of 103 rows. A streams-tab failure degrades to the
+            # /videos list alone (the route's own contract), never to nothing.
+            vids = yt_list(ref, limit, playlist="videos", enrich=False, source="background")
+            try:
+                streams = yt_list(
+                    ref, limit, playlist="streams", enrich=False, source="background"
+                )
+            except Exception as exc:  # noqa: BLE001 - best effort, like the route
+                logger.debug("YouTube streams tab failed for %s: %s", slug, exc)
+                streams = []
+            by_id: Dict[str, dict] = {str(v.get("id") or ""): v for v in streams}
+            for v in vids:
+                by_id.setdefault(str(v.get("id") or ""), v)
+            # `_list_order` is the MERGED position, i.e. the route's own row
+            # order, and it is the only ranking that survives a row yt-dlp returns
+            # undated (measured 2026-11-10: 7 of 8 live rows undated on
+            # `NecrosOW`). A `created_at` sort sinks those to the bottom, i.e.
+            # stored and still unplannable.
+            return [{
+                "id": v["id"],
+                "platform": "YouTube",
+                "title": v.get("title") or "Untitled",
+                "duration": v.get("duration"),
+                "duration_string": v.get("duration_string"),
+                "created_at": v.get("created_at"),
+                "views": v.get("views"),
+                "thumbnail_url": v.get("thumbnail_url"),
+                "url": v.get("url") or f"https://www.youtube.com/watch?v={v['id']}",
+                "channel": v.get("channel") or slug,
+                "content_kind": v.get("content_kind") or "video",
+                "availability": v.get("availability"),
+                "_list_order": index,
+            } for index, v in enumerate(by_id.values(), start=1)]
         if platform == "Kick":
             from services.kick_api_service import list_channel_videos_sync
 
@@ -430,7 +508,7 @@ def note_channel_view(
         # add rows to the plan's input, never truncate a good list to one page.
         have = [
             row for row in (target[0].get("vodVideos") or [])
-            if _platform_name((row or {}).get("platform")) == plat
+            if _list_platform((row or {}).get("platform")) == plat
         ]
         by_url = {str((r or {}).get("url") or ""): r for r in seen}
         for row in have:
@@ -459,6 +537,26 @@ def note_channel_view(
     finally:
         with _NOTE_LOCK:
             _NOTE_INFLIGHT.discard(key)
+
+
+def _merge_order_key(row: Dict[str, Any]) -> tuple:
+    """Stored order: grouped by platform, newest first INSIDE each block.
+
+    Groups are what matters — every reader filters by platform — and grouping is
+    also what stops one platform's ranking from reordering another's. YouTube is
+    ranked by the platform's OWN order (`_list_order`, 1 = newest) rather than by
+    `created_at`, because its dates are frequently absent (measured 2026-11-10: 7
+    of 8 live rows undated on `NecrosOW`) and an undated row sinks to the bottom,
+    i.e. it is stored and still unplannable.
+    """
+    plat = _list_platform((row or {}).get("platform")) or ""
+    if plat == "YouTube":
+        try:
+            order = float((row or {}).get("_list_order"))
+        except (TypeError, ValueError):
+            order = float("inf")
+        return (plat, order, -_started_ts(row))
+    return (plat, 0.0, -_started_ts(row))
 
 
 def _list_signature(rows: Sequence[dict]) -> tuple:
@@ -551,7 +649,7 @@ def refresh_channel_lists(
         if not cid:
             continue
         stale: List[Tuple[str, str]] = []
-        for plat in _PLATFORM_ORDER:
+        for plat in _LIST_PLATFORMS:
             if only_platforms is not None and plat not in only_platforms:
                 continue
             slug = _platform_slug(chan, plat)
@@ -597,11 +695,11 @@ def refresh_channel_lists(
             continue
         merged = [
             row for row in (chan.get("vodVideos") or [])
-            if _platform_name((row or {}).get("platform")) not in freshened
+            if _list_platform((row or {}).get("platform")) not in freshened
         ]
-        for plat in _PLATFORM_ORDER:
+        for plat in _LIST_PLATFORMS:
             merged.extend(freshened.get(plat) or [])
-        merged.sort(key=_started_ts, reverse=True)
+        merged.sort(key=_merge_order_key)
         if _list_signature(merged) == _list_signature(chan.get("vodVideos") or []):
             # The platform answered with exactly the rows already saved: the
             # attempt stamp above is all this tick needed (see _list_signature).
@@ -1040,6 +1138,26 @@ def _yt_id(url: Any) -> str:
         return ""
 
 
+def _youtube_newest_first(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Newest first, by the platform's own walk order when the row carries it.
+
+    `_list_order` is assigned by the YouTube lister as it walks the tab
+    (1 = newest), so it is the ranking that survives an undated row. Rows written
+    before that marker existed have no order and are ranked by date after the
+    ordered ones — the alternative (one key for both) either pushes a dated row
+    above a newer ranked one or sinks the undated row the whole fix is about.
+    """
+    ranked = [r for r in rows if (r or {}).get("_list_order") is not None]
+    dated = [r for r in rows if (r or {}).get("_list_order") is None]
+    ranked.sort(
+        key=lambda r: float(r["_list_order"])
+        if isinstance(r.get("_list_order"), (int, float))
+        else float("inf")
+    )
+    dated.sort(key=_started_ts, reverse=True)
+    return ranked + dated
+
+
 def plan_youtube_rows(
     saved_channels: Optional[Sequence[dict]],
     *,
@@ -1070,12 +1188,11 @@ def plan_youtube_rows(
     for channel in saved_channels or []:
         chan = channel or {}
         name = str(chan.get("displayName") or chan.get("id") or "").strip()
-        yt = [
+        yt = _youtube_newest_first([
             row for row in (chan.get("vodVideos") or [])
             if str((row or {}).get("platform") or "").strip().lower() == "youtube"
             and str((row or {}).get("url") or "").startswith("http")
-        ]
-        yt.sort(key=_started_ts, reverse=True)
+        ])
         per_channel.append([
             {
                 "platform": "YouTube",

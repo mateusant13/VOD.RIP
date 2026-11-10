@@ -153,6 +153,8 @@ def test_refresh_discovers_a_platform_the_list_never_had():
         calls.append((platform, slug))
         if platform == "Kick":
             return [_row("Kick", _kvid(700 + i), days_old=1) for i in range(3)]
+        if platform == "YouTube":
+            return [_ytrow("YTROW00000" + str(i), days_old=1, order=i + 1) for i in range(2)]
         return [_row("Twitch", 800 + i, days_old=1) for i in range(2)]
 
     channels = [{"id": "lubu", "displayName": "lubu / lubumr",
@@ -160,13 +162,16 @@ def test_refresh_discovers_a_platform_the_list_never_had():
                  "vodVideos": [_row("Twitch", 600 + i, days_old=2) for i in range(5)]}]
     written, persist = _capture_persist()
     summary = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist, now=NOW)
-    assert calls == [("Twitch", "lubu"), ("Kick", "lubu")], calls
+    # YouTube is a LIST platform too (see `_LIST_PLATFORMS`): its list was only
+    # ever written by the client, which is why its coverage trailed Twitch/Kick.
+    assert calls == [("Twitch", "lubu"), ("Kick", "lubu"), ("YouTube", "lubumr")], calls
     assert "lubu|Kick" in summary["refreshed"], summary
 
     vods = written[0][0]["vodVideos"]
     assert sum(1 for r in vods if r["platform"] == "Kick") == 3, (
         "the Kick rows the channel never had are still missing"
     )
+    assert sum(1 for r in vods if r["platform"] == "YouTube") == 2, vods
     # The Twitch slice was refreshed too (it was stale as well) — and no
     # duplicate of the old rows survived.
     assert sum(1 for r in vods if r["platform"] == "Twitch") == 2, vods
@@ -670,3 +675,77 @@ def test_a_queued_forced_pass_is_not_dropped(monkeypatch):
     assert seen and seen[0].get("force_lists") is True, (
         f"the queued forced pass was dropped instead of running: {seen}"
     )
+
+
+# --- (h) YouTube is a LIST platform, not an invisible one --------------------
+
+def _ytrow(vid: str, *, days_old=None, order=None):
+    """A client-shaped YouTube row. `days_old=None` means yt-dlp dated it not at
+    all, which is the normal case on a fresh upload (measured 2026-11-10: 7 of 8
+    live rows on `NecrosOW` came back with no `created_at`)."""
+    row = {
+        "id": vid,
+        "platform": "YouTube",
+        "title": f"video {vid}",
+        "duration": 600,
+        "url": f"https://www.youtube.com/watch?v={vid}",
+        "content_kind": "video",
+    }
+    if days_old is not None:
+        row["created_at"] = datetime.datetime.utcfromtimestamp(
+            NOW - days_old * DAY
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if order is not None:
+        row["_list_order"] = order
+    return row
+
+
+def test_a_youtube_list_is_refreshed_like_the_other_platforms():
+    """MEASURED 2026-11-10: with YouTube outside the list-refresh platforms, a
+    YouTube list was only ever written by the CLIENT, so the warm leg planned a
+    snapshot that could not hold a video published since. On `NecrosOW` the newest
+    row (published 2026-11-10T05:00) was absent from the saved list while
+    `/api/channel/videos` served it: a row a viewer can click and the leg can never
+    plan. YouTube read 43.7 % ready against Twitch's 89.1 % on the same channels."""
+    chan = {"id": "necros", "displayName": "NecrosOW", "youtubeSlug": "NecrosOW",
+            "vodVideos": [_ytrow("OLDROW00001", days_old=30)]}
+    other = {"id": "other", "displayName": "other", "twitchSlug": "otherch",
+             "vodVideos": [_row("Twitch", 9000, days_old=1)]}
+    seen: list = []
+    fetched: list = []
+
+    def fetch(plat, slug, limit):
+        fetched.append((plat, slug, limit))
+        if plat != "YouTube":
+            return None
+        return [_ytrow("NEWROW00001", days_old=0, order=1),
+                _ytrow("NEWROW00002", days_old=1, order=2)]
+
+    summary = WR.refresh_channel_lists(
+        [chan, other], fetch=fetch, persist=lambda chans: seen.append(chans),
+        max_channels=1, force=True, now=NOW,
+    )
+    assert ("YouTube", "NecrosOW", WR.LIST_REFRESH_FETCH_LIMIT) in fetched, fetched
+    assert summary["wrote_channels"] == 1, summary
+    saved = seen[0]
+    assert [c["id"] for c in saved] == ["necros", "other"], "a saved channel was dropped"
+    assert saved[1] == other, "an unrelated channel's rows changed"
+    urls = [r.get("url") for r in saved[0]["vodVideos"]]
+    assert "https://www.youtube.com/watch?v=NEWROW00001" in urls, urls
+    # The fresh answer REPLACES the platform's block; it does not append to it.
+    assert "https://www.youtube.com/watch?v=OLDROW00001" not in urls, urls
+
+
+def test_a_planned_youtube_row_is_ranked_by_platform_order_not_date():
+    """`_list_order` is the only ranking that survives an undated row, and an
+    undated row is what a fresh upload looks like. A `created_at` sort sinks it to
+    the bottom of the channel's list, i.e. the plan stores it and never warms it."""
+    rows = [_ytrow(f"OLD{index:08d}", days_old=10 + index, order=index + 2)
+            for index in range(8)]
+    rows.append(_ytrow("NEWEST00001", days_old=None, order=1))
+    chan = {"id": "necros", "displayName": "NecrosOW", "youtubeSlug": "NecrosOW",
+            "vodVideos": rows}
+    plan = WR.plan_youtube_rows([chan], max_rows=8)
+    urls = [r["url"] for r in plan]
+    assert urls[0] == "https://www.youtube.com/watch?v=NEWEST00001", urls
+    assert "https://www.youtube.com/watch?v=OLD00000007" not in urls, urls

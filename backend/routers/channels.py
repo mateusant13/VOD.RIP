@@ -1042,13 +1042,18 @@ async def channel_videos(
             # page back into the saved channel's `vodVideos` so a row published
             # after the last list refresh is plannable instead of paying a cold
             # resolve on the click (see warm_refresher.note_channel_view).
-            # TWITCH AND KICK ONLY. `_platform_name` — the seam's own platform
-            # vocabulary — answers "YouTube" for nothing, so a YouTube entry here
-            # lands in the union with an empty `have`, is appended to `vodVideos`
-            # on EVERY view without bound, and changes `_list_signature` each
-            # time, i.e. a 4.81 MB settings write per view for rows the plan does
-            # not even read (review finding 3, 2026-11-10).
-            _note = {"Kick": kick_ch, "Twitch": twitch_ch}
+            # TWITCH, KICK AND YOUTUBE. YouTube was left out because the seam's
+            # own vocabulary (`_platform_name`) answers "YouTube" for nothing, so
+            # the union saw an empty `have` and appended on EVERY view for rows
+            # the plan did not even read (review finding 3, 2026-11-10). The seam
+            # now has a LIST vocabulary that knows YouTube
+            # (`warm_refresher._list_platform`, used by `refresh_channel_lists`
+            # and the merge), so the same call dedupes by url and keeps the
+            # platform's own order — and without it a YouTube row published since
+            # the last list refresh could be VISIBLE in the grid, clickable, and
+            # impossible for the warm leg to plan (measured on `NecrosOW`: the
+            # newest row was absent from the saved list while this route served it).
+            _note = {"Kick": kick_ch, "Twitch": twitch_ch, "YouTube": youtube_ch}
             _by_plat: Dict[str, list] = {}
             for _row in page_slice:
                 _p = str((_row or {}).get("platform") or "")
