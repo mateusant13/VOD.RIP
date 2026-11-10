@@ -803,3 +803,68 @@ law a_stall_below_the_threshold_backs_off:
 law a_stall_never_ends_the_row:
   for at_limit: Bool
   {StallOutcome.terminal(stall_outcome(at_limit)) == False{} : Bool}
+
+
+# ===========================================================================
+# LAW FAMILY 10 -- A DISCOVERED PLATFORM MUST BE REACHABLE
+# ===========================================================================
+# WHY THIS ONE EXISTS: the list refresh finds a platform through
+# `_platform_slug`'s cross-platform fallback, so a channel saved only by its
+# Twitch login gets Kick rows written into `vodVideos` — and the panel renders
+# rows by the channel's OWN slugs (`App.tsx:1136`:
+# `channelHasKick = Boolean(kickSlug.trim())`). Measured 2026-11-10 on `xqc`:
+# 16 Kick rows saved, `kickSlug: ''`, `/api/channel/videos` answering Kick in
+# 195 ms, the panel rendering Twitch only, and the warm gate unable to measure a
+# single Kick arm while the warm plan spent 90 of its 305 rows on rows no click
+# could ever reach.
+#
+# The decision "which slug does the channel carry afterwards" is a pure function
+# of two facts the refresh already knows — `declared` (the owner wrote a slug)
+# and `discovered` (a platform answered for the fallback slug) — so it is a law
+# rather than a comment, and the one thing it must never do is overwrite a slug
+# the owner declared.
+
+type SlugChoice is Data:
+  SlugChoice{records: Bool, keeps_declared: Bool}
+
+# Does the refresh write a slug at all? (declared OR discovered)
+def SlugChoice.records(c: SlugChoice) -> Bool:
+  match c:
+    case SlugChoice{records, keeps_declared}:
+      records
+
+# Is the slug written the DECLARED one? False exactly when the discovered slug
+# is the one recorded into an empty slot.
+def SlugChoice.keeps_declared(c: SlugChoice) -> Bool:
+  match c:
+    case SlugChoice{records, keeps_declared}:
+      keeps_declared
+
+# The decision production performs (warm_refresher.refresh_channel_lists): with a
+# declared slug the channel keeps it; with none, the slug a platform actually
+# answered for is recorded.
+def slug_choice(declared: Bool, discovered: Bool) -> SlugChoice:
+  match declared:
+    case True{}:
+      SlugChoice{True{}, True{}}
+    case False{}:
+      SlugChoice{discovered, False{}}
+
+# A DECLARED SLUG IS NEVER REPLACED.
+#
+# REJECTS: a refresh that rewrites `kickSlug` from the fallback slug, silently
+# pointing the owner's channel at a different account than the one they declared.
+law a_declared_slug_is_never_replaced:
+  for declared: Bool
+  for discovered: Bool
+  {Bool.and(declared, Bool.not(SlugChoice.keeps_declared(slug_choice(declared, discovered)))) == False{} : Bool}
+
+# The refresh records a slug EXACTLY when one is known (extensional pin, F-6b).
+#
+# REJECTS: the dead-data defect above (a discovered platform left unrecorded, so
+# its rows cannot render) AND its mirror (recording a slug for a platform nobody
+# answered for, which would make the panel fetch an account that does not exist).
+law the_recorded_slug_is_the_declared_or_the_discovered:
+  for declared: Bool
+  for discovered: Bool
+  {SlugChoice.records(slug_choice(declared, discovered)) == Bool.or(declared, discovered) : Bool}

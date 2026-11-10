@@ -1246,6 +1246,7 @@ def run_pass(
     resolve_phase: Optional[bool] = None,
     max_rows: Optional[int] = None,
     refresh_lists: bool = True,
+    force_lists: bool = False,
 ) -> Dict[str, Any]:
     """One bounded, resumable slice of the refresh. Never raises.
 
@@ -1267,7 +1268,7 @@ def run_pass(
 
         list_refresh: Dict[str, Any] = {}
         if refresh_lists and saved_channels is None:
-            list_refresh = refresh_channel_lists(stop=stop)
+            list_refresh = refresh_channel_lists(stop=stop, force=force_lists)
         now = time.time()
         state = load_state()
         # Still-recording rows learned by an earlier pass: excluded from the plan
@@ -1653,14 +1654,22 @@ def running() -> bool:
     return bool(_thread is not None and _thread.is_alive())
 
 
-def run_now() -> Dict[str, Any]:
-    """Kick one pass on its own thread (the operator/probe entry point)."""
+def run_now(force: bool = False) -> Dict[str, Any]:
+    """Kick one pass on its own thread (the operator/probe entry point).
+
+    `force` re-fetches every channel list instead of trusting the TTL. Without
+    it this entry point is a no-op for the thing an operator runs it FOR: a list
+    that is 29 minutes old is "fresh" by the 1800 s TTL, so a re-scan triggered
+    by hand skipped 9 of 18 lists (measured 2026-11-10) and answered `wrote=0`
+    while the caller believed it had refreshed. A forced pass is how a stale
+    list is repaired ON DEMAND instead of by waiting out the TTL.
+    """
     if not _pass_lock.acquire(blocking=False):
         return {"running": True, "last": dict(_last_pass)}
     _pass_lock.release()
 
     def _run() -> None:
-        run_pass()
+        run_pass(force_lists=force)
 
     threading.Thread(target=_run, name="vod-warm-refresh-now", daemon=True).start()
     return {"running": True, "queued": True}

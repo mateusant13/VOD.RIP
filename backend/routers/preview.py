@@ -1329,15 +1329,18 @@ async def preview_warm_refresh_status():
 
 
 @router.post("/api/preview/warm/refresh")
-async def preview_warm_refresh_now():
+async def preview_warm_refresh_now(force: bool = False):
     """Queue one refresher pass on its own thread (probe/operator entry point).
 
     Never runs inline: one Kick capture may legitimately wait 21 s inside the
     rate governor, which must not be the event loop's problem.
+
+    `?force=1` re-fetches every channel list instead of trusting the TTL — the
+    only way to repair a stale list on demand (see `warm_refresher.run_now`).
     """
     from services.preview import warm_refresher
 
-    return warm_refresher.run_now()
+    return warm_refresher.run_now(force=force)
 
 
 @router.post("/api/preview/timing")

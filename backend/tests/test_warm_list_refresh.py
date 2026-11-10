@@ -583,3 +583,35 @@ def test_a_platform_found_by_fallback_becomes_the_channels_slug():
         f'{by_id["c1"].get("kickSlug")!r}'
     )
     assert by_id["c2"]["kickSlug"] == "mine", "an explicit slug must never be overwritten"
+
+
+# --- an operator can repair a stale list ON DEMAND -------------------------
+
+def test_a_forced_pass_refetches_a_list_the_ttl_would_skip():
+    """`run_pass(force_lists=True)` fetches what the 1800 s TTL calls "fresh".
+
+    Measured 2026-11-10: a hand-triggered pass (`POST /api/preview/warm/refresh`)
+    answered `lists=9/18 fresh_skipped=9 wrote=0` minutes after a reload, so the
+    operator entry point could not refresh the thing it exists for. `force_lists`
+    is that seam, and `run_now(force=True)` is what carries it.
+    """
+    channels = [{
+        "id": "c1", "displayName": "chan", "kickSlug": "", "twitchSlug": "chan",
+        "vodVideos": [_row("Twitch", 701, days_old=1)],
+    }]
+    calls: list = []
+
+    def listener(platform, slug, limit):
+        calls.append((platform, slug))
+        return None
+
+    written, persist = _capture_persist()
+    # First pass inside the TTL: the list is fresh, so nothing is fetched.
+    WR.refresh_channel_lists(channels, fetch=listener, persist=persist, force=False, now=NOW)
+    after_first = len(calls)
+    # A forced pass must fetch anyway.
+    WR.refresh_channel_lists(channels, fetch=listener, persist=persist, force=True, now=NOW + 60)
+    assert len(calls) > after_first, (
+        "a forced refresh fetched nothing, so an operator has no way to repair a "
+        f"stale list before the TTL expires (calls: {calls})"
+    )

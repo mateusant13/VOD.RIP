@@ -358,3 +358,28 @@ def Laws.a_stall_never_ends_the_row(at_limit):
       {==}
     case False{}:
       {==}
+
+# ===========================================================================
+# LAW FAMILY 10 -- A DISCOVERED PLATFORM MUST BE REACHABLE
+# ===========================================================================
+
+# The declared branch keeps `keeps_declared` true, so the conjunction's second
+# argument is a literal `False{}` and reduces; the undeclared branch has the
+# conjunction's FIRST argument literal instead. Splitting the binder is what
+# gives the kernel a literal on one side either way.
+def Laws.a_declared_slug_is_never_replaced(declared, discovered):
+  match declared:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# With a declared slug both sides are `True{}`; without one both are
+# `discovered`, because `records` is that very binder and `Bool.or(False{}, _)`
+# reduces to it.
+def Laws.the_recorded_slug_is_the_declared_or_the_discovered(declared, discovered):
+  match declared:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
