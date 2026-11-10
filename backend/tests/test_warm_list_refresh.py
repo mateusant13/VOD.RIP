@@ -549,3 +549,37 @@ def test_a_scoped_note_stamps_only_its_own_platform():
         "the note stamped Twitch for a fetch it never made — the periodic pass "
         f"will now skip Twitch as fresh: {stamped}"
     )
+
+
+# --- a discovered platform must be RENDERABLE ------------------------------
+
+def test_a_platform_found_by_fallback_becomes_the_channels_slug():
+    """Rows for a platform the channel does not declare are DEAD DATA.
+
+    The stale scan finds a platform through `_platform_slug`'s cross-platform
+    fallback and writes its rows into `vodVideos`, but the panel renders rows by
+    the channel's own slugs (`App.tsx:1136`), so on `xqc` 16 Kick rows were
+    saved with `kickSlug: ''` and never rendered while the warm plan warmed them
+    (measured 2026-11-10). The refresh now records the slug the platform actually
+    answered for — and never overwrites a slug the owner declared.
+    """
+    channels = [
+        {"id": "c1", "displayName": "xqc", "kickSlug": "", "twitchSlug": "xqc",
+         "vodVideos": [_row("Twitch", 601, days_old=1)]},
+        {"id": "c2", "displayName": "declared", "kickSlug": "mine", "twitchSlug": "declared",
+         "vodVideos": [_row("Twitch", 602, days_old=1)]},
+    ]
+    written, persist = _capture_persist()
+    WR.refresh_channel_lists(
+        channels,
+        fetch=lambda p, s, limit: ([_row("Kick", _kvid(603), days_old=0)]
+                                   if p == "Kick" else None),
+        persist=persist, force=True, now=NOW + 1,
+    )
+    assert len(written) == 1, written
+    by_id = {c["id"]: c for c in written[0]}
+    assert by_id["c1"]["kickSlug"] == "xqc", (
+        "the discovered Kick slug was not recorded, so its rows stay unrenderable: "
+        f'{by_id["c1"].get("kickSlug")!r}'
+    )
+    assert by_id["c2"]["kickSlug"] == "mine", "an explicit slug must never be overwritten"

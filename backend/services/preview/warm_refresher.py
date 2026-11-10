@@ -602,6 +602,22 @@ def refresh_channel_lists(
             continue
         new_chan = dict(chan)
         new_chan["vodVideos"] = merged
+        # A DISCOVERED PLATFORM MUST BECOME REACHABLE. The stale scan finds a
+        # platform through `_platform_slug`'s cross-platform fallback, so a
+        # channel saved only by its Twitch login gets Kick rows written into
+        # `vodVideos` — and the panel renders rows by the channel's OWN slugs
+        # (`App.tsx:1136`: `channelHasKick = Boolean(kickSlug.trim())`), so those
+        # rows were unreachable dead data while the warm plan spent its budget on
+        # them. Measured 2026-11-10 on `xqc`: 16 Kick rows saved, `kickSlug: ''`,
+        # `/api/channel/videos` serving Kick, and the panel rendering Twitch only.
+        # Writing the slug the platform actually answered for makes the
+        # discovery consequential: the rows become clickable and the arms
+        # measurable. Only when the field is EMPTY — an explicit slug is the
+        # owner's declaration and is never overwritten.
+        for _plat, _slug in stale:
+            _key = "kickSlug" if _plat == "Kick" else "twitchSlug"
+            if _plat in freshened and not str(new_chan.get(_key) or "").strip() and _slug.strip():
+                new_chan[_key] = _slug.strip()
         patched[cid] = new_chan
         summary["wrote_channels"] += 1
 
