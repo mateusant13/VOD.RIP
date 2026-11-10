@@ -29,6 +29,14 @@ Two owner sentences keep recurring, and both are about the SAME two defects:
   probe), or the words `[INFERENCE]`. "Should work now" is not a claim about this repo.
 - **Two findings is two fixes, in the same pass.** When a measurement names siblings, closing one and reporting
   the class as handled is the defect the owner keeps reading back.
+- **A ceiling on the AGENT'S OWN job is required; a cap on the OWNER'S pipeline is forbidden.** Both
+  sentences are his and they are not in conflict: *"cap? tira todos os caps. pare de ser imbecil. nao e
+  assim que se faz engenharia de software"* (2026-11-08T05:03Z) against *"e pra tu mandar otimizar, nao
+  parar"* — a `watcher run --cpu N` Job Object around a build/scan/suite makes MY cost invisible to his
+  interactive session, while a `--jobs 1` / readrate / thread cap that makes the PRODUCT do less work
+  is the thing he refuses. The self-cage lives in `scripts/lib/cage.py`; a tool that walks a table calls
+  `ensure_caged()` as its first statement.
+
 - **Re-check by SLICE, never by re-running the whole suite.** `scripts/suite-gate.py` runs every check under a
   declared CPU ceiling (12 % by default) and returns the child's exit code; six uncapped full-suite runs in one
   day put ~1.9 cores and 14.5 MB/s on the I: volume and the owner's interactive work waited behind it. A heavy
