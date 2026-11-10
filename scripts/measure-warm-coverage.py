@@ -12,9 +12,15 @@ numerator is `GET /api/preview/warm/status` answering `ready` with
 `seconds >= --min-seconds`. YouTube carries `head_mode` (`unknown` = the leg
 never probed it), Twitch/Kick do not — that difference is the diagnosis.
 
-    py -3 scripts/measure-warm-coverage.py                  # current coverage
-    py -3 scripts/measure-warm-coverage.py --json --out tmp/cov1.json
-    py -3 scripts/measure-warm-coverage.py --diff tmp/cov1.json   # convergence
+    py -3 -m watcher run --cpu 20 -- py -3 scripts/measure-warm-coverage.py
+    py -3 -m watcher run --cpu 20 -- py -3 scripts/measure-warm-coverage.py --json --out tmp/cov1.json
+    py -3 -m watcher run --cpu 20 -- py -3 scripts/measure-warm-coverage.py --diff tmp/cov1.json
+
+The cage is not optional: the script spawns the backend app (one child per batch of
+24 cold rows), so it re-execs itself under `watcher run --cpu 20` through
+`scripts/lib/cage.py` (measured 2026-11-10, watcher dm-3c32a2ef: run bare it was
+the box's top io producer). `--self-check` and `--plan` spawn nothing and may run
+bare.
 
 Read-only: settings are opened for reading only and the app is only asked
 `status`. Never warm anything from here.
@@ -125,67 +131,43 @@ def measure(rows, min_seconds, workers):
     return table
 
 
-def classify_miss(url):
-    """WHY a contract row is cold: live now, no muxed tier, or a real miss.
+_MISS_PROBE_BATCH = 24      # urls per child; the app import is paid ONCE per batch
+_MISS_PROBE_TIMEOUT_S = 600  # whole batch, not per row
+_MISS_PROBE_CHILD_THREADS = "2"  # declared ceiling: the child's BLAS/omp pools
 
-    MEASURED 2026-11-10 on `titiltei`: the single cold YouTube row of the newest 8
-    was a broadcast IN PROGRESS (title "... 2026-11-10 18:04"), whose resolve
-    answers HLS with ZERO muxed formats at any height — the progressive head leg
-    cannot warm it by construction, and its tile is the live leg's job. Its
-    FINISHED siblings keep `content_kind: "stream"` and DO carry a muxed tier, so
-    the saved listing's `content_kind` is NOT the predicate (it excluded 9 rows,
-    7 of them warm). Ask the resolver instead; this runs ONLY on a miss.
+_MISS_PROBE_SCRIPT = (
+    "import json,sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "for url in sys.argv[2:]:\n"
+    "    verdict = {}\n"
+    "    try:\n"
+    "        from services.preview import session as S\n"
+    "        info = S.resolve_stream_info(url)\n"
+    "        d = (info[5] if isinstance(info, tuple) and len(info) > 5 else {}) or {}\n"
+    "        muxed = [f for f in (d.get('formats') or [])\n"
+    "                 if f.get('vcodec') not in (None, 'none')\n"
+    "                 and f.get('acodec') not in (None, 'none')]\n"
+    "        prog = S._deduped_progressive_variants(d)\n"
+    "        verdict = {'live_status': d.get('live_status'), 'muxed': len(muxed),\n"
+    "                   'progressive': len(prog), 'is_live': d.get('is_live')}\n"
+    "    except BaseException as exc:\n"
+    "        verdict = {'error': type(exc).__name__ + ': ' + str(exc)[:240]}\n"
+    "    verdict['url'] = url\n"
+    "    print(json.dumps(verdict), flush=True)\n"
+)
+
+
+def _why_from_verdict(body):
+    """The reason a row is cold, from one probe verdict (or a probe failure).
+
+    The MUXED-PROGRESSIVE test is the production one, `session._deduped_
+    progressive_variants` - the same function the warm leg's deps call - not a
+    local "both codecs" test. MEASURED 2026-11-10: `VfJedNCmmIU` counted as
+    "a muxed tier exists" under the local test while the leg's own predicate
+    found no PROGRESSIVE tier (its muxed entries are HLS), so the row was
+    reported as a defect when it is a class. An instrument that disagrees with
+    production about the predicate prices the leg for work it cannot do.
     """
-    import subprocess
-    import sys as _sys
-
-    # The child ALWAYS prints one JSON verdict, failure included. MEASURED
-    # 2026-11-10: 8 Kick rows came back as `AttributeError: 'NoneType' object has
-    # no attribute 'get'` - the probe crashing on `info[5] is None` - and 6 rows
-    # came back with nothing at all, so the reason travelled as a library banner.
-    script = (
-        "import json,sys,traceback\n"
-        "sys.path.insert(0, sys.argv[1])\n"
-        "try:\n"
-        "    from services.preview import session as S\n"
-        "    info = S.resolve_stream_info(sys.argv[2])\n"
-        "    d = (info[5] if isinstance(info, tuple) and len(info) > 5 else {}) or {}\n"
-        "    muxed = [f for f in (d.get('formats') or [])\n"
-        "             if f.get('vcodec') not in (None, 'none')\n"
-        "             and f.get('acodec') not in (None, 'none')]\n"
-        "    print(json.dumps({'live_status': d.get('live_status'),\n"
-        "                      'muxed': len(muxed),\n"
-        "                      'is_live': d.get('is_live')}))\n"
-        "except BaseException as exc:\n"
-        "    print(json.dumps({'error': type(exc).__name__ + ': ' + str(exc)[:240]}))\n"
-    )
-
-    backend = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend")
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        out = subprocess.run(
-            [_sys.executable, "-c", script, backend, url],
-            capture_output=True, text=True, timeout=180, creationflags=flags,
-        )
-        last = [ln for ln in (out.stdout or "").strip().splitlines() if ln.startswith("{")]
-        if not last:
-            # MEASURED 2026-11-10: 25 of 36 fleet misses came back as the bare words
-            # "resolver produced no verdict", which is a probe that failed to say why
-            # - the defect class this repo keeps paying for. The child's own last
-            # stderr line is the only carrier of the cause, so it travels in the reason.
-            # The CAUSE is the line naming an exception class, not whatever the
-            # library printed last (MEASURED 2026-11-10: the last line was yt-dlp's
-            # "remote challenge solver ENABLED" banner, which names no failure).
-            err = [ln.strip() for ln in (out.stderr or "").splitlines() if ln.strip()]
-            cause = [
-                ln for ln in err
-                if "Unavailable" in ln or "Error" in ln or "Exception" in ln
-            ]
-            tail = (cause[-1] if cause else (err[-1] if err else "no stderr"))[:220]
-            return f"unavailable upstream? ({tail})"
-        body = json.loads(last[-1])
-    except Exception as exc:  # noqa: BLE001 - a probe reports, never raises
-        return f"unclassified ({type(exc).__name__}: {str(exc)[:160]})"
     err = str(body.get("error") or "")
     if err:
         low = err.lower()
@@ -194,9 +176,117 @@ def classify_miss(url):
         return f"resolver failed: {err}"
     if body.get("live_status") in ("is_live", "is_upcoming") or body.get("is_live"):
         return "live now: no muxed tier, warmed by the live leg, not the head leg"
-    if not body.get("muxed"):
-        return "no muxed tier at any height: unwarmable by the head leg"
-    return "real miss: a muxed tier exists and the head is cold"
+    if body.get("progressive"):
+        return "real miss: a progressive muxed tier exists and the head is cold"
+    if body.get("muxed"):
+        # NOT excluded from the gate. A row whose muxed formats are all HLS/DASH is
+        # NOT proven unwarmable - the leg can mux a DASH pair, and the row would be
+        # a warm miss the DASH path failed to serve. MEASURED 2026-11-10 (review
+        # finding 1): labelling this `no muxed tier` made `real_misses()` drop it,
+        # so the gate returned 0 on a class it had not proved.
+        return (
+            "real miss: muxed formats exist but none is a PROGRESSIVE variant the head "
+            "leg can prefix (HLS/DASH only) - the DASH head path must serve it or this "
+            "row stays cold"
+        )
+    return (
+        "no muxed tier at any height (the resolver's own format list): no format carries "
+        "both codecs, so the PROGRESSIVE head leg has nothing to prefix"
+    )
+
+
+def classify_misses(urls):
+    """WHY rows are cold, ONE child for the whole batch.
+
+    MEASURED 2026-11-10 (watcher STUTTER dm-3c32a2ef, culprit python.exe(11204)
+    whose argv was THIS function's inline '-c' probe): one child per row cost
+    118 893 io ops/s at 0.9 MB/s - 0 KB per op - because every child re-paid the
+    app import and then hammered the volume with page-granular writes, and the
+    owner's interactive work waited behind it. The fix is at the source: the app
+    is imported ONCE per batch of `_MISS_PROBE_BATCH` urls, the batch child runs
+    with `OMP_NUM_THREADS=2`, and it inherits the parent's Job Object ceiling
+    when the caller launched this script behind `watcher run --cpu N`.
+
+    The child ALWAYS prints one JSON verdict per url, failure included. MEASURED
+    2026-11-10: 8 Kick rows came back as `AttributeError: 'NoneType' object has
+    no attribute 'get'` - the probe crashing on `info[5] is None` - and 6 rows
+    came back with nothing at all, so the reason travelled as a library banner.
+
+    A CHILD THAT DIES SAYS SO, per row. MEASURED 2026-11-10 (review findings 2-3):
+    a dead child used to stamp every one of its 24 rows with `unavailable upstream?`,
+    which the gate EXCLUDES - one crash converted the whole batch into "listing
+    defects" and the run returned 0. The stamp is `unclassified` now, which the
+    gate counts, and a batch timeout keeps the verdicts the child already printed.
+    """
+    import subprocess
+    import sys as _sys
+
+    ordered = [u for u in dict.fromkeys(u for u in urls if u)]
+    if not ordered:
+        return {}
+
+    def _bodies(text):
+        found = {}
+        for line in (text or "").splitlines():
+            if not line.startswith("{"):
+                continue
+            try:
+                body = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            found[str(body.get("url") or "")] = body
+        return found
+
+    def _cause(text):
+        # The CAUSE is the line naming an exception class, not whatever the library
+        # printed last (MEASURED 2026-11-10: the last line was yt-dlp's "remote
+        # challenge solver ENABLED" banner, which names no failure).
+        err = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+        named = [ln for ln in err if "Unavailable" in ln or "Error" in ln or "Exception" in ln]
+        return (named[-1] if named else (err[-1] if err else "no stderr"))[:220]
+
+    backend = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    env = dict(os.environ)
+    env["OMP_NUM_THREADS"] = _MISS_PROBE_CHILD_THREADS
+    env["MKL_NUM_THREADS"] = _MISS_PROBE_CHILD_THREADS
+    reasons = {}
+    for start in range(0, len(ordered), _MISS_PROBE_BATCH):
+        chunk = ordered[start:start + _MISS_PROBE_BATCH]
+        stdout, stderr, timeout_hit = "", "", False
+        failure = ""
+        try:
+            out = subprocess.run(
+                [_sys.executable, "-c", _MISS_PROBE_SCRIPT, backend, *chunk],
+                capture_output=True, text=True, timeout=_MISS_PROBE_TIMEOUT_S,
+                creationflags=flags, env=env,
+            )
+            stdout, stderr = out.stdout or "", out.stderr or ""
+        except subprocess.TimeoutExpired as exc:
+            # The child was killed, but its stdout is still the record of the rows it
+            # already answered (review finding 3): throwing it away marked 19 good
+            # verdicts as failures on the strength of one hung row.
+            stdout, timeout_hit = exc.stdout or "", True
+            stderr = exc.stderr or ""
+            failure = f"batch timed out after {_MISS_PROBE_TIMEOUT_S:.0f}s"
+        except Exception as exc:  # noqa: BLE001 - a probe reports, never raises
+            failure = f"{type(exc).__name__}: {str(exc)[:160]}"
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", "replace")
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", "replace")
+        bodies = _bodies(stdout)
+        for url in chunk:
+            body = bodies.get(url)
+            if body is not None:
+                reasons[url] = _why_from_verdict(body)
+            elif timeout_hit:
+                reasons[url] = f"unclassified ({failure}; this row had not answered yet)"
+            else:
+                # NOT `unavailable upstream?`: that prefix is excluded from the gate,
+                # so a crashed child would have turned real misses into a pass.
+                reasons[url] = f"unclassified (batch child produced no verdict: {failure or _cause(stderr)})"
+    return reasons
 
 
 def real_misses(misses):
@@ -216,10 +306,14 @@ def render(table):
     lines = []
     agg = defaultdict(lambda: [0, 0])
     # A ROW WITH NO MUXED TIER IS NOT WARMABLE, so it is not in the denominator.
-    # MEASURED 2026-11-10 (receipt SS18.2): `VfJedNCmmIU` has `video only` formats at
-    # every height (`yt-dlp -F`), and the head leg recorded that as a `_360.noprog`
-    # verdict - counting it as a warm miss priced the leg for a class it cannot serve
-    # and kept the YouTube percentage low for a reason that is not effort.
+    # The class is what the HEAD LEG RECORDED (`<vid>_<h>.noprog.json`), and it is
+    # CORRECTED here by measurement: receipt SS18.2 claimed VfJedNCmmIU answers
+    # `video only` at every height, and a full `yt-dlp -F` (2026-11-10) REFUTES that
+    # -itag 18 (mp4 640x360, 1.47 GiB, https) is muxed, and `VfJedNCmmIU_360.bin`
+    # (10 123 077 B, `head_seconds: 6.0`) proves a head was captured. A LATER
+    # resolve then wrote `VfJedNCmmIU_360.noprog.json`, contradicting both. So the
+    # class means "the leg recorded no muxed variant at this height", not "proven
+    # unwarmable": 13 such notes exist and at least this one is wrong.
     unwarmable = [row for row in table if row.get("head_mode") == "no_progressive"]
     warmable = [row for row in table if row.get("head_mode") != "no_progressive"]
     for row in warmable:
@@ -234,11 +328,18 @@ def render(table):
     lines.append(f"{'ALL':8s} warmable={total[0]:4d} warm={total[1]:4d} {100 * total[1] / max(1, total[0]):3.0f}%")
     if unwarmable:
         lines.append(
-            f"unwarmable by class={len(unwarmable)} (head_mode=no_progressive: no muxed tier at any "
-            f"height, so no progressive head can exist - a DASH head-mux path is a separate card)"
+            f"unwarmable by class={len(unwarmable)} (head_mode=no_progressive: the leg recorded "
+            f"no muxed progressive variant at this height - RECORDED, not proven: at least one "
+            f"recorded note is refuted by its own captured head + a muxed itag 18)"
         )
     misses = [row for row in table if not row["warm"]]
     lines.append(f"misses={len(misses)}")
+    # ONE child for every row that needs the resolver (MEASURED 2026-11-10: one child
+    # per row was the stutter DM's culprit - 118 893 io ops/s at 0.9 MB/s). Rows whose
+    # class is already on disk never reach the resolver at all.
+    whys = classify_misses(
+        [row["url"] for row in misses if row.get("head_mode") in (None, "unknown")]
+    )
     for row in misses:
         # EVERY miss carries a reason, not only the unknown-head ones: a row that
         # reports a head_mode and is still cold is a real miss, and one that names
@@ -247,17 +348,20 @@ def render(table):
         # i.e. it could not fail at all - the gate card asked for an exit 0 and the
         # exit code meant nothing.
         if row["head_mode"] == "no_progressive":
-            # A CLASS, not a miss: `yt-dlp -F` proves every video format is `video only`
-            # at every height, so the progressive head leg has nothing to capture. The
-            # verdict starts with "no muxed tier" because that is the vocabulary
-            # `real_misses()` excludes - a row is either warm, structurally impossible
-            # or a defect, and this one is the middle.
+            # A CLASS, not a miss: the head leg recorded no muxed progressive variant
+            # for this row. MEASURED 2026-11-10: that record is NOT proof - itag 18 is
+            # muxed for VfJedNCmmIU and its `_360.bin` head exists, while a later
+            # resolve wrote `_360.noprog.json` over the same height. The verdict starts
+            # with "no muxed tier" because that is the vocabulary `real_misses()`
+            # excludes - the row is reported as a class, with the doubt named.
             row["why"] = (
-                "no muxed tier at any height: yt-dlp -F lists only `video only` formats "
-                "(head_mode=no_progressive), so no progressive head can exist"
+                "no muxed tier: the head leg recorded no muxed progressive variant at "
+                "this height (head_mode=no_progressive) - RECORDED, not proven: "
+                "VfJedNCmmIU refutes its own recorded note (muxed itag 18 + a captured "
+                "360 head)"
             )
         elif row["head_mode"] in (None, "unknown"):
-            row["why"] = classify_miss(row["url"])
+            row["why"] = whys.get(row["url"]) or "unclassified (no verdict returned)"
         else:
             row["why"] = f"real miss: head_mode={row['head_mode']} but not warm"
         lines.append(f"  cold: {row['channel']} / {row['platform']} {row['url']}")
@@ -377,6 +481,21 @@ def main(argv):
     )
     args = parser.parse_args(argv)
 
+    # A FAN-OUT IS CAGED AT LAUNCH, by the repo's ONE self-cage
+    # (`scripts/lib/cage.py`, owner correction 2026-11-10): this script spawns the
+    # backend app, one child per batch of `_MISS_PROBE_BATCH` rows, so it re-execs
+    # itself under `watcher run --cpu 20` and every child inherits the Job Object.
+    # MEASURED 2026-11-10 (watcher dm-3c32a2ef17e369ae9870): run bare it was ranked
+    # the box's top io producer - 118 893 ops/s at 0.9 MB/s, 0 KB per op.
+    # The two modes that spawn nothing (`--self-check`, `--plan`) are exempt; where
+    # the watcher is absent `ensure_caged` WARNS and runs (it never fails closed,
+    # `scripts/lib/cage.py:15-17`), which is why this is a re-exec and not a refusal.
+    if not (args.self_check or args.plan):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from lib.cage import ensure_caged  # noqa: PLC0415 - after the path fix
+
+        ensure_caged(cpu=20)
+
     if args.self_check:
         good = [{"why": "live now: no muxed tier, warmed by the live leg, not the head leg"}]
         bad = [{"why": "real miss: head_mode=progressive but not warm"}]
@@ -399,8 +518,21 @@ def main(argv):
         assert real_misses(good) == [], "a structurally live row must not fail the gate"
         assert len(real_misses(bad)) == 1, "a real miss must fail the gate"
         assert len(real_misses(unknown)) == 1, "an UNEXPLAINED miss must fail the gate"
+        # MEASURED 2026-11-10 (review findings 1-2): both of these used to be
+        # EXCLUDED, i.e. the gate returned 0 on a row it had not proved warmable and
+        # on a row whose verdict a crashed child never produced.
+        assert real_misses([{"why": _why_from_verdict({"muxed": 3})}]), (
+            "muxed-but-not-progressive is NOT proven unwarmable - the DASH head path can "
+            "serve it, so it must fail the gate"
+        )
+        assert not real_misses([{"why": _why_from_verdict({})}]), (
+            "a row with no muxed format at all is the class the leg records, not a failure"
+        )
+        assert real_misses([{"why": "unclassified (batch child produced no verdict: boom)"}]), (
+            "a dead batch child must FAIL the gate, not read as an upstream defect"
+        )
         print("self-check OK: live/structure and upstream-refused excluded; real miss and "
-              "unexplained miss fail")
+              "unexplained miss fail; muxed-only-HLS and a dead batch child fail too")
         return 0
 
     settings = json.load(open(_settings_path(), encoding="utf-8"))

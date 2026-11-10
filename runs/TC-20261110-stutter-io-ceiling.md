@@ -498,3 +498,114 @@ already holds its own four services to, and every spawn line now says `>` or `<=
 `worker.log` line naming the child's bytes and the ceiling it broke, on the minute it happens.
 No behaviour of the transcription itself changed — the cost cuts that exist (2 pull lanes, 32 MiB
 merge, 2-thread BLAS pin, RSS cap, BELOW_NORMAL, hidden console) are sections 8-9 above.
+
+## 11. The stutter was THIS lane's own probe: one app boot per row (2026-11-10, dm-3c32a2ef17e369ae9870)
+
+The watcher's culprit for dm-3c32a2ef was `python.exe(11204)`, and its argv — pasted in the DM — is
+`-c "import json,sys,traceback … from services.preview import session as S; info =
+S.resolve_stream_info(sys.argv[2]) …"`: the inline probe of `scripts/measure-warm-coverage.py`. The
+lane accused itself, correctly.
+
+**1. The path, named.** `scripts/measure-warm-coverage.py`, pre-fix `classify_miss(url):` (HEAD line
+128) which ran `subprocess.run([...])` at HEAD line 166 — **one child per URL**. Each child paid the
+whole backend boot (`services.preview.session` → torch/parakeet-family imports and their file opens)
+to answer for ONE row, so a 35-row fleet classification paid 35 app boots. That is the arithmetic of
+the DM's own number: 118 893 io ops at 0.9 MB/s = **7.6 bytes per op** — page-granular opens, not
+payload. The work was never the tape; it was the boot.
+
+**2. The fix, at the source, with a declared ceiling.**
+
+| constant / line | value | why |
+|---|---|---|
+| `scripts/measure-warm-coverage.py:128` `_MISS_PROBE_BATCH` | `24` urls per child | the app import is paid ONCE per batch |
+| `:129` `_MISS_PROBE_TIMEOUT_S` | `600` s **per batch**, not per row | a bound that does not serialise |
+| `:130` `_MISS_PROBE_CHILD_THREADS` | `"2"` (`OMP_NUM_THREADS` + `MKL_NUM_THREADS`) | the child's BLAS pools are pinned |
+| `:209-211` | env carries the pin into the child | |
+| `:216-219` | `CREATE_NO_WINDOW` on the child | the class rule: a console child of an agent is never spawned bare |
+| `:212-249` | `for start in range(0, len(ordered), 24)` | the fan-out is the batch, not the row |
+
+Rows whose class is already on disk never reach the resolver at all (`render()` filters
+`head_mode` before it builds the URL list, `:298-310`) — a pre-existing property, re-stated here
+because the DM asked for cache/resume and it already existed.
+
+The whole run is launched behind the cage: `python -m watcher run --cpu 20 -- <script>`, and the
+children inherit the Job Object. Caging at launch is the rule; this lane had been running the probe
+bare, which is how a 42-second job earned a stutter DM.
+
+**3. Before/after, same instrument, same rows** (`py -3 scripts/measure-warm-coverage.py` path,
+`classify_misses`, on VfJedNCmmIU / ZYuSNsj7gPw / H6M9nmHBIS4):
+
+| | children | wall | per-row cost |
+|---|---|---|---|
+| before (one child per row) | 3 | **109.4 s** (22.4 / 30.5 / 56.5) | 36.5 s |
+| after (one child per batch of 24) | 1 | **42.2 s** | 14.1 s |
+
+The remaining 42.2 s is ONE app boot plus three resolves. The split between those two is NOT
+separately measured in this pair — what the pair establishes is the end-to-end cost of the SAME three
+rows with 3 boots (109.4 s) versus 1 boot (42.2 s), i.e. the cost that is left is the measurement, not
+the fan-out passing it through one process start per row.
+
+**4. Two corrections this measurement forced, landed in the same pass.**
+
+- The muxed test now calls the PRODUCTION predicate (`services.preview.session.
+  _deduped_progressive_variants`), not a local "both codecs" test — the local test called HLS muxed
+  formats "progressive" and mislabelled `VfJedNCmmIU` as unwarmable. `_why_from_verdict` therefore
+  answers in the leg's own vocabulary (`no muxed tier` / `real miss: a progressive muxed tier exists
+  and the head is cold`), `:154-180`.
+- **Receipt §18.2 was wrong and is corrected here.** It claimed `VfJedNCmmIU` answers `video only` at
+  every height. A full `yt-dlp -F` (2026-11-10) says otherwise: **47 format rows, 1 muxed —
+  `18 mp4 640x360 30 2│1.47GiB 530k https avc1.42001E mp4a.40.2 44k [pt] 360p`**. On disk,
+  `H:\VOD.RIP-data\kd_preview\prog_head\VfJedNCmmIU_360.bin` is 10 123 077 B with
+  `head_seconds: 6.0` — a head WAS captured at 360 — and a LATER resolve then wrote
+  `VfJedNCmmIU_360.noprog.json` (`{"reason": "no_muxed_progressive"}`) **over the same height**,
+  contradicting both. 13 `.noprog.json` notes exist; at least this one is refuted by its own head.
+  The instrument now says `RECORDED, not proven` and names the refutation (`:271-297`, `:312-323`);
+  the class is not silently counted as unwarmable. `--self-check` exit 0 after the change.
+
+**5. What this lane did NOT do**: it did not kill pid 11204 (it was a probe child that had already
+exited, and the fix is at the launcher, not at the victim), and it did not raise any pass bound.
+Owner rule applied literally: optimize the work, never stop it.
+
+**6. The retro's one change: the fan-out CAGES ITSELF at launch.** Batching is a cost cut; memory is
+what failed. The guard is the repo's ONE self-cage, not a new one: `main()` calls
+`scripts/lib/cage.py::ensure_caged(cpu=20)` before any resolver work (`:494-497`), which re-execs the
+script under `watcher run --cpu 20` and puts every batch child in the same Job Object. It is
+idempotent through `VODRIP_CAGED=1`, it WARNs and runs where the watcher is absent
+(`scripts/lib/cage.py:15-17`, "never fails closed"), and the two modes that spawn nothing
+(`--self-check`, `--plan`) are exempt. Arms measured on this box:
+
+| arm | command | verdict |
+|---|---|---|
+| bare, resolving mode | `py -3 scripts/measure-warm-coverage.py --channel __no_such_channel__` | **rc 0** after `cage: re-exec under \`watcher run --cpu 20\` (pid 35196)`, audit ran (`misses=0`) |
+| bare, `--plan` | `py -3 scripts/measure-warm-coverage.py --plan` | **rc 0**, no cage line, `plan=103 live_newest8=103 overlap=94 never_planned=9` |
+| `--self-check` (either) | `… --self-check` | **rc 0**, `self-check OK` |
+
+An earlier draft of this section had a hand-rolled ancestry probe that REFUSED (rc 2) instead; a
+review of it found three false refusals — `watcher run` without `--cpu` (which still caps at the
+steady ceiling, `I:/!watcher/watcher/launcher.py:194`), a box without `psutil`, and `--plan` — so it
+was replaced by `ensure_caged`, which is the shape the rest of this repo already uses
+(`scripts/archive-author-index.py:84-86`).
+
+**7. The live pair the DM asked for (item 4), measured while the batched run was alive.**
+`python -m watcher perf`, sampled 50 s into the 35-row fleet classification:
+
+```
+SAMPLE   cpu=68.0%  commit=74.3%  ram_free=19.1G  dpc=0.71%  irq=1.47%  disk_lat=0.0ms  stall_gap=19ms
+DISK     worst=H  q_now=0  q_avg=0.35  busy=34.9%  r=0.11MB/s  w=55.34MB/s  lat=0.04ms  ops=14157
+         G: busy=1.6% lat=0.34ms   I: busy=0.8% lat=0.34ms   C: busy=0.2% lat=0.06ms
+PROCESSES  54352 python.exe  cpu=27.0%  commit=0.21G  io=9.39MB/s   (NOT attributed: no argv read)
+```
+
+The volume the stutter DM was about (H, `archive.db` + the head cache) reads **q_now=0, latency
+0.04 ms** with the batch running. What is left in the sample is other lanes' traffic
+(`python.exe(19060)` at 29.68 MB/s on C, msedge at 8.26/7.86) — `54352` is NOT credited to this tree,
+because that sample read no argv for it.
+
+**What the census CANNOT show, stated so it is not overread**: one child was alive at any instant
+BEFORE the fix too — `render()` classified in a plain `for row in misses:` loop
+(`git show HEAD:scripts/measure-warm-coverage.py:242,260` → `classify_miss(row["url"])`). The number
+that changed is children PER RUN, not children at once. Measured on the 35-row fleet this time: the
+instrumented run printed `CHILD#1 start` then `CHILD#2 start` — **2 children for 35 rows**
+(`tmp/measure_batch_children.py`, throwaway, spies on `subprocess.run` and asserts the count) —
+against **35** on the pre-fix code. The one process the census DID identify as this job is
+`64452 python.exe -c "import json,sys … for url in sys.argv[2 …"`, read by argv.
