@@ -172,6 +172,19 @@ def classify_miss(url):
     return "real miss: a muxed tier exists and the head is cold"
 
 
+def real_misses(misses):
+    """The misses that FAIL the gate: everything not excluded by construction.
+
+    Kept as a function so the exit contract has its own negative arm - MEASURED
+    2026-11-10, the script used to `return 0 if total[0] else 1`, i.e. it returned
+    0 for any non-empty population and could never report a failure.
+    """
+    return [
+        r for r in misses
+        if not str(r.get("why", "")).startswith(("live now", "no muxed tier"))
+    ]
+
+
 def render(table):
     lines = []
     agg = defaultdict(lambda: [0, 0])
@@ -188,10 +201,24 @@ def render(table):
     misses = [row for row in table if not row["warm"]]
     lines.append(f"misses={len(misses)}")
     for row in misses:
+        # EVERY miss carries a reason, not only the unknown-head ones: a row that
+        # reports a head_mode and is still cold is a real miss, and one that names
+        # no mode is classified by the resolver. MEASURED 2026-11-10: without this
+        # the script returned 0 whenever `total[0]` (the row COUNT) was non-zero,
+        # i.e. it could not fail at all - the gate card asked for an exit 0 and the
+        # exit code meant nothing.
         if row["head_mode"] in (None, "unknown"):
             row["why"] = classify_miss(row["url"])
-            lines.append(f"  cold: {row['channel']} / {row['platform']} {row['url']}")
-            lines.append(f"        why: {row['why']}")
+        else:
+            row["why"] = f"real miss: head_mode={row['head_mode']} but not warm"
+        lines.append(f"  cold: {row['channel']} / {row['platform']} {row['url']}")
+        lines.append(f"        why: {row['why']}")
+    structural = [r for r in misses if str(r.get("why", "")).startswith(("live now", "no muxed tier"))]
+    real = [r for r in misses if r not in structural]
+    lines.append(
+        f"accounted structurally: {len(structural)} (live now / no muxed tier) "
+        f"REAL MISSES: {len(real)}"
+    )
     modes = Counter((row["platform"], row["head_mode"]) for row in misses if row["head_mode"])
     for (platform, mode), count in sorted(modes.items(), key=lambda item: -item[1]):
         lines.append(f"  {count:3d}  miss with head_mode={mode} ({platform})")
@@ -283,6 +310,12 @@ def main(argv):
              "holds because the leg warmed exactly the newest 8",
     )
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--self-check",
+        action="store_true",
+        help="assert the exit contract itself (a structurally live row passes, a real "
+             "miss and an unexplained miss fail) and exit",
+    )
     parser.add_argument("--out", help="write the table here (implied by --diff)")
     parser.add_argument("--diff", help="compare against an earlier --out file")
     parser.add_argument(
@@ -292,6 +325,16 @@ def main(argv):
              "contract names (newest 8 per channel from the live list)",
     )
     args = parser.parse_args(argv)
+
+    if args.self_check:
+        good = [{"why": "live now: no muxed tier, warmed by the live leg, not the head leg"}]
+        bad = [{"why": "real miss: head_mode=progressive but not warm"}]
+        unknown = [{}]
+        assert real_misses(good) == [], "a structurally live row must not fail the gate"
+        assert len(real_misses(bad)) == 1, "a real miss must fail the gate"
+        assert len(real_misses(unknown)) == 1, "an UNEXPLAINED miss must fail the gate"
+        print("self-check OK: live/structure excluded, real miss and unexplained miss fail")
+        return 0
 
     settings = json.load(open(_settings_path(), encoding="utf-8"))
     if args.plan:
@@ -336,7 +379,16 @@ def main(argv):
         os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
         json.dump(table, open(target, "w", encoding="utf-8"), ensure_ascii=False)
         print(f"wrote {target}")
-    return 0 if total[0] else 1
+    # The gate's contract: every contract row is either warm or excluded BY
+    # CONSTRUCTION (live now, no muxed tier at any height). A real miss is the
+    # only thing an exit 1 may mean.
+    real = [
+        r for r in misses
+        if not str(r.get("why", "")).startswith(("live now", "no muxed tier"))
+    ]
+    for row in real:
+        print(f"REAL MISS {row['channel']} / {row['platform']} {row['url']} ({row.get('why')})")
+    return 0 if not real else 1
 
 
 if __name__ == "__main__":

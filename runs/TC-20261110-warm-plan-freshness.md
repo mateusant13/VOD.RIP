@@ -474,3 +474,29 @@ negative control (outside the contract): 3 row(s)
 need a browser and a box under 25 % busy. Measured 96.2 % busy at this minute (the load is the
 omp/bun fleet: 70 processes, 29.51 GB committed, per w12:pB's census), so that arm stays with the
 quiet-box card — running it now would print CLASS-INVALID, which is not a verdict.
+
+### 16.1 The gate's exit code meant nothing, and now it is asserted (2026-11-10 18:4xZ)
+
+Measured while wiring the contract: `main()` ended in `return 0 if total[0] else 1`, where
+`total[0]` is the row COUNT — so the script returned **0 for any non-empty population**, i.e.
+permanently, and card #16's "until the gate exits 0" could never be verified by it. The gate that
+cannot fail is the same class as the day's other instrument defects.
+
+Now:
+
+| verdict | condition | exit |
+|---|---|---|
+| green | every contract row is warm, or excluded **by construction** (`live now` / `no muxed tier`) | 0 |
+| red | any **real miss**, or any miss with **no reason at all** | 1 |
+| self | `--self-check` asserts the three arms above and exits | 0 |
+
+```
+$ py -3 scripts/measure-warm-coverage.py --self-check
+self-check OK: live/structure excluded, real miss and unexplained miss fail
+$ echo $?
+0
+```
+
+The `why` line is now emitted for **every** miss (a cold row that reports a `head_mode` is a real
+miss and says so), and the table prints `accounted structurally: N ... REAL MISSES: N` so the two
+halves are never read as one number.
