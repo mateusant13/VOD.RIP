@@ -7560,12 +7560,12 @@ def missing_embedding_segments(limit: int = 0) -> list[sqlite3.Row]:
 # first search over fresh content stays interactive); the background backfill
 # covers the rest within its own bounded budget.
 _EMBED_BACKFILL_CAP = 2_000
-# Segments the REQUEST PATH may embed. Measured 2026-11-10 the moment an
-# embedder was installed on this archive (3.9M segments missing): one semantic
-# query embedded 2 000 texts, blew the 12 s budget and the route answered
-# `search_timeout` after 30-49 s — three times in a row. One ONNX batch (128)
-# is what fits inside a click; the paced background loop owns the backlog.
+# Segments one interactive query may embed (one ONNX batch).
 _EMBED_LAZY_CAP = 128
+# Backlog above which the request path embeds NOTHING: the paced background
+# loop owns millions of segments, and the NOT EXISTS scan that finds them is
+# 7.3 s of SQL per query on this archive.
+_EMBED_INLINE_MAX_BACKLOG = 5_000
 # Hard time budget for the semantic pass. The 300s wedge that killed the
 # listener was a RAM blow-up: the matrix used to be copied out of its mmap
 # (2.8GB) and converted to an fp16 GPU tensor (another 1.4GB this box
@@ -7638,11 +7638,11 @@ SEMANTIC_EMBEDDER_MISSING = "embedder_missing"
 SEMANTIC_EMBEDDER_UNLOADABLE = "embedder_unloadable"
 SEMANTIC_EMBEDDER_UNAVAILABLE = "embedder_unavailable"
 SEMANTIC_QUERY_EMBED_FAILED = "query_embed_failed"
-SEMANTIC_PASSAGE_EMBED_FAILED = "passage_embed_failed"
 SEMANTIC_EMPTY_INDEX = "empty_index"
 SEMANTIC_MATRIX_UNAVAILABLE = "matrix_unavailable"
 SEMANTIC_MATRIX_SCOPE_MISMATCH = "matrix_scope_mismatch"
 SEMANTIC_TIME_BUDGET = "time_budget_exceeded"
+SEMANTIC_PASSAGE_EMBED_FAILED = "passage_embed_failed"
 # The stored vectors were produced by a DIFFERENT embedder. Ranking a query
 # against them is meaningless, and re-embedding 5.8M segments on a request
 # path is not a repair — it is the 30 s timeout measured 2026-11-10. The
@@ -8217,7 +8217,12 @@ def _semantic_search(
     fp_row = query("SELECT value FROM semantic_meta WHERE key = 'embed_fingerprint'")
     if fp_row:
         stored_fp = fp_row[0]["value"]
-    model_stale = stored_fp != efp
+    # Only a PRESENT stamp can disagree. An archive that has never been stamped
+    # (fresh db, tests, a corpus embedded before fingerprinting) is not "stale":
+    # its vectors are whatever its own writes produced, and the first backfill
+    # pass stamps them. Refusing on `None != efp` blanked semantic search on
+    # every fresh archive.
+    model_stale = bool(stored_fp) and stored_fp != efp
     if model_stale and efp is not None:
         # Two failure modes lived here, both measured 2026-11-10 on the real
         # archive (3.9M segments awaiting a vector): the request path UNLINKED
@@ -8230,15 +8235,29 @@ def _semantic_search(
         # (`scripts/repair-embed-fingerprint.py` measures whether the vectors
         # actually disagree before anyone pays for 5.8M embeddings).
         return _stop(SEMANTIC_MODEL_CHANGED)
-    # NO inline backfill on the request path. MEASURED 2026-11-10 on this
-    # archive (3.9M segments awaiting a vector): `missing_embedding_segments`
-    # alone cost 7.3 s per query before a single embedding ran, and the pass
-    # still blew its 12 s budget. An interactive query is a READ; the paced
-    # background loop (`app.py` -> `_embed_backfill_guarded`, 150 ms per 128
-    # segments, 20k per boot) is the writer, and it keeps coverage climbing
-    # without a click ever paying for it. `mx_tr`/`mx_emb` stay: the status
-    # payload reports the backlog.
-    del mx_tr, mx_emb  # reported by semantic_status(); not a request-path job
+    # Inline backfill stays, but ONLY in the steady state. A segment that was
+    # just transcribed should be searchable on the next query, and with a short
+    # backlog one ONNX batch (128 texts, ~0.15 s) makes that true.
+    #
+    # It must not run against a real backlog. MEASURED 2026-11-10 on this
+    # archive (3.9M segments awaiting a vector, cursor at 2 831 783):
+    # `missing_embedding_segments(128)` cost 7.3 s in the SQL alone — the
+    # NOT EXISTS scan is over millions of rows — before a single embedding ran,
+    # so the 12 s budget was gone and the route answered `search_timeout` at
+    # 30-49 s. Above this threshold the paced background loop
+    # (`app.py` -> `_embed_backfill_guarded`, 150 ms per 128 segments, 20k per
+    # boot) is the only writer and an interactive query is a pure read.
+    backlog = max(0, mx_tr - mx_emb)
+    if 0 < backlog <= _EMBED_INLINE_MAX_BACKLOG:
+        missing = missing_embedding_segments(_EMBED_LAZY_CAP)
+        if missing:
+            if _over_budget():
+                return _stop(SEMANTIC_TIME_BUDGET)
+            vecs = archive_embed.embed_texts([r["text"] for r in missing], "passage: ")
+            if vecs is None:
+                return _stop(SEMANTIC_PASSAGE_EMBED_FAILED)
+            for r, v in zip(missing, vecs):
+                set_transcript_embedding(r["transcript_id"], v.astype("<f4").tobytes())
 
     if _over_budget():
         return _stop(SEMANTIC_TIME_BUDGET)

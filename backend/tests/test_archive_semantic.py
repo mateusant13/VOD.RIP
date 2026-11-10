@@ -81,6 +81,19 @@ def _clean_slate():
     with archive_db.get_conn():
         archive_db.get_conn().execute("DELETE FROM transcripts")
         archive_db.get_conn().execute("DELETE FROM videos")
+    # A wipe is a NEW corpus, so every cache keyed on the old one is dead:
+    # ids restart at 1 in a scratch DB, so the second test to reach head id 2
+    # would otherwise be served the FIRST test's matrix (and its response
+    # cache entry) and answer with zero hits — measured as 10 of 13 tests
+    # failing in a batch while each passed alone.
+    archive_db._embed_matrix_cache = None
+    archive_db._semantic_resp_cache.clear()
+    archive_db._embed_query_cache.clear()
+    for stale in _TMP.glob(".archive.db.embeddings.*"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
 
 
 @pytest.fixture(autouse=True)
@@ -300,26 +313,37 @@ def test_semantic_hybrid_exact_lexical_leads(_patch_embedder):
     assert any(h["video_id"] == "sem-hy-b" and h["semantic"] for h in hits[1:])
 
 
-def test_semantic_fingerprint_invalidation_reembeds(_patch_embedder, monkeypatch):
+def test_semantic_model_mismatch_refuses_instead_of_reembedding(
+    _patch_embedder, monkeypatch
+):
+    """A foreign vector space is REPORTED, never repaired on a request path.
+
+    The old contract re-embedded the corpus inline on every mismatch. Measured
+    2026-11-10 on the real archive (3.9M segments awaiting a vector, a 3 GB
+    matrix cache) that was a 30-49 s `search_timeout` three times in a row, so
+    the pass now answers `model_changed_reembed_required` and leaves the
+    re-embed to `scripts/repair-embed-fingerprint.py`, which first measures
+    whether the stored vectors actually disagree.
+    """
     import services.archive_embed
 
     calls = _patch_embedder
     _add_video("sem-fp", "gaveta")
     _add_seg("sem-fp", 0, "o gato felino corre")
-    _add_seg("sem-fp", 1, "a lua brilha")
     archive_db.search("criatura peluda", semantic=True)
     n1 = len(calls)
-    assert n1 > 0
-    # model files changed -> stored vectors belong to another vector space
+    assert n1 > 0  # the honest path embedded the segments it needed
+
     monkeypatch.setattr(
         services.archive_embed, "embed_fingerprint", lambda: "other-model-v2"
     )
-    archive_db.search("criatura peluda", semantic=True)
-    assert len(calls) > n1  # full re-embed happened
-    n2 = len(calls)
-    # a different query with the same fingerprint: no re-embed
-    archive_db.search("outro conceito", semantic=True)
-    assert len(calls) == n2
+    status: dict = {}
+    hits = archive_db.search("criatura peluda", semantic=True, _semantic_out=status)
+    assert hits == [] or hits == None  # noqa: E711 - lexical may still answer
+    assert status.get("served") is False
+    assert status.get("reason") == archive_db.SEMANTIC_MODEL_CHANGED
+    # and the dangerous half: nothing was re-embedded on the request path
+    assert len(calls) == n1
 
 
 def test_semantic_noise_rows_never_rank(_patch_embedder):
