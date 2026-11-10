@@ -54,6 +54,25 @@ logger = logging.getLogger(__name__)
 # (preview extracts, other downloads, enrich).
 STALL_WATCHDOG_SEC = 90.0
 STALL_CHECK_INTERVAL_SEC = 10.0
+# How far the budget may stretch when several of OUR pulls share the pipe.
+STALL_BUDGET_MAX_SEC = STALL_WATCHDOG_SEC * 4
+
+
+def stall_budget_sec(active_pulls: int) -> float:
+    """Stall budget for a download when `active_pulls` are running — including it.
+
+    The watchdog's premise is "no bytes for 90 s means the source is dead". With
+    several queue workers pulling through one egress that premise is FALSE: a
+    dry spell is what a shared pipe looks like. Measured 2026-11-10 by lane
+    w1A:p1 (dm-938fd552aa4cc5b2bb93): 30 audio-only pulls in six minutes gave 13
+    completions and 14 failures, every failure
+    `download stalled (0 B/s) - cancelling to free the yt-dlp lock`, at 33-74 %
+    progress — while the SAME VODs completed when they won the race. Our own
+    concurrency is the competing explanation for a slow window, so the budget
+    grows with it, bounded by STALL_BUDGET_MAX_SEC so a genuine stall still frees
+    the process-wide yt-dlp lock it exists to free.
+    """
+    return STALL_WATCHDOG_SEC * max(1, min(4, int(active_pulls or 1)))
 
 
 def _stall_state(
@@ -485,6 +504,14 @@ class DownloadManager:
             while not stall_stop.wait(STALL_CHECK_INTERVAL_SEC):
                 with self._lock:
                     st = self._downloads.get(download_id)
+                    # How many pulls of OURS are running: our own concurrency is
+                    # the competing explanation for a 0 B/s window (see
+                    # stall_budget_sec), so it sets the budget for this check.
+                    active_pulls = sum(
+                        1
+                        for row in self._downloads.values()
+                        if row.status not in _DONE_STATUSES and row.status != "Paused"
+                    )
                 active = (
                     st is not None
                     and st.status not in _DONE_STATUSES
@@ -493,7 +520,8 @@ class DownloadManager:
                 if not active:
                     continue
                 if not _stall_tick(
-                    stall_holder, time.monotonic(), True, cancel_event, abort_fns
+                    stall_holder, time.monotonic(), True, cancel_event, abort_fns,
+                    stall_budget_sec(active_pulls),
                 ):
                     continue
                 logger.warning(

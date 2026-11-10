@@ -32,7 +32,10 @@ export async function launchAppBrowser({ headed = false, port = '5173' } = {}) {
   });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
-  await page.goto(`http://localhost:${port}/`, { waitUntil: 'commit', timeout: 40000 });
+  // 127.0.0.1, not `localhost`: the API binds IPv4 only, and Chrome resolves
+  // `localhost` to ::1 first — measured 2026-11-10, the built UI at :7897
+  // answered 200 on 127.0.0.1 and the gate died with ERR_CONNECTION_REFUSED.
+  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'commit', timeout: 40000 });
   return { browser, context, page };
 }
 

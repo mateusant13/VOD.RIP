@@ -445,3 +445,107 @@ def test_unchanged_platform_answer_does_not_rewrite_settings():
                                        force=True, now=NOW + 1)
     assert summary["wrote_channels"] == 1 and len(written) == 1, summary
     assert str(written[0][0]["vodVideos"][0]["id"]) == "4200", written[0][0]["vodVideos"][0]
+
+
+# --- the list clock must outrun the row rotation ---------------------------
+
+def test_list_ttl_and_bound_cycle_every_saved_channel_inside_the_ttl():
+    """The plan can only be as fresh as its INPUT list.
+
+    Measured 2026-11-10 with a 6 h TTL: stamped ages ran 2.1-5.5 h and on `xqc`
+    5 of the 8 Kick rows the platform returned were not in the plan at all, so a
+    click on a visible row paid the cold resolve. Two numbers have to hold
+    together — a list TTL that is shorter than the head clock (the rows move
+    faster than the files), and a per-pass bound big enough that every saved
+    channel is revisited inside that TTL. This is the arithmetic, not a probe:
+    45 saved channels were in the owner's settings when the gap was measured.
+    """
+    assert WR.LIST_REFRESH_AFTER_SEC < WR.HEAD_REFRESH_AFTER_SEC, (
+        "the list clock must be faster than the head clock"
+    )
+    saved_channels_measured = 45
+    # The LOOP period is not TICK_SEC: `_loop` runs a pass and THEN waits
+    # TICK_SEC, and a pass may spend its whole PASS_BUDGET_SEC, so the real
+    # period is TICK_SEC + PASS_BUDGET_SEC. Dividing by TICK_SEC alone asserted
+    # 45 channels when the loop can only deliver ~23 (review finding 5,
+    # 2026-11-10) — the test would have passed while the bound was short.
+    period = WR.TICK_SEC + WR.PASS_BUDGET_SEC
+    per_ttl = WR.LIST_REFRESH_MAX_PER_PASS * (WR.LIST_REFRESH_AFTER_SEC / period)
+    assert per_ttl >= saved_channels_measured, (
+        f"{WR.LIST_REFRESH_MAX_PER_PASS} channels per {period} s loop period covers "
+        f"{per_ttl:.1f} channels inside a {WR.LIST_REFRESH_AFTER_SEC} s TTL, "
+        f"short of the {saved_channels_measured} saved channels — raise "
+        f"LIST_REFRESH_MAX_PER_PASS or shorten LIST_REFRESH_AFTER_SEC"
+    )
+
+
+# --- the view is the front door (the plan reads what the grid shows) -------
+
+def test_a_channel_view_writes_its_own_rows_into_the_plan_input(monkeypatch):
+    """`note_channel_view` is the seam that makes a row VISIBLE in the grid and
+    PLANNED at the same time: it merges the page the route just served into that
+    channel's `vodVideos` for that platform only, and leaves every other saved
+    channel byte-identical (the plan only plans saved channels, so a write that
+    dropped the other 44 would be data loss, not a refresh)."""
+    other = {"id": "other", "displayName": "other", "twitchSlug": "otherch",
+             "vodVideos": [_row("Twitch", 9000, days_old=1)]}
+    xqc = {"id": "xqc", "displayName": "xqc", "kickSlug": "xqc",
+           "vodVideos": [_row("Kick", _kvid(1), days_old=2)]}
+    store = {"channels": [other, json.loads(json.dumps(xqc))]}
+
+    monkeypatch.setattr(WR, "_settings_saved_channels",
+                        lambda: store["channels"])
+    monkeypatch.setattr(WR, "_save_state", lambda patch: None)
+    written = []
+    monkeypatch.setattr(WR, "_persist_saved_channels",
+                        lambda chans: (written.append(json.loads(json.dumps(chans))),
+                                       store.update(channels=chans)))
+
+    fresh_row = _row("Kick", _kvid(2), days_old=0)
+    summary = WR.note_channel_view("Kick", "XQC", [fresh_row])
+    assert summary is not None and summary["wrote_channels"] == 1, summary
+    assert len(written) == 1, written
+    saved = written[0]
+    assert [c["id"] for c in saved] == ["other", "xqc"], "a saved channel was dropped"
+    assert saved[0] == other, "an unrelated channel's rows changed"
+    urls = [r.get("url") for r in saved[1]["vodVideos"]]
+    assert fresh_row["url"] in urls, urls
+    assert len(urls) == 2, urls
+
+    # An UNSAVED channel has no plan slot: the note is a no-op, not an insert.
+    assert WR.note_channel_view("Kick", "nobody", [fresh_row]) is None
+    # An empty answer never overwrites a good list.
+    assert WR.note_channel_view("Kick", "xqc", []) is None
+
+
+# --- the VIEW note must not stamp a platform it never asked -----------------
+
+def test_a_scoped_note_stamps_only_its_own_platform():
+    """`only_platforms` exists because the note answers `None` for the others.
+
+    A `None` fetch is documented as "the platform FAILED", and the attempt stamp
+    is written either way — so a note for Kick stamped `c1|Twitch` as freshly
+    checked and the periodic pass then skipped Twitch's REAL refresh for a whole
+    `LIST_REFRESH_AFTER_SEC`. Measured by review 2026-11-10 (finding 4).
+    """
+    channels = [{
+        "id": "c1", "displayName": "chan",
+        "kickSlug": "chan", "twitchSlug": "chan",
+        "vodVideos": [_row("Twitch", 501, days_old=1)],
+    }]
+    written, persist = _capture_persist()
+    summary = WR.refresh_channel_lists(
+        channels,
+        only_platforms=("Kick",),
+        fetch=lambda p, s, limit: ([_row("Kick", _kvid(502), days_old=0)]
+                                   if p == "Kick" else None),
+        persist=persist, force=True, now=NOW + 1,
+    )
+    assert summary["fetch_calls"] == 1, summary
+    assert summary["refreshed"] == ["c1|Kick"], summary
+    stamped = WR.load_state().get("lists") or {}
+    assert "c1|Kick" in stamped, stamped
+    assert "c1|Twitch" not in stamped, (
+        "the note stamped Twitch for a fetch it never made — the periodic pass "
+        f"will now skip Twitch as fresh: {stamped}"
+    )

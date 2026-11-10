@@ -558,7 +558,39 @@ async function openChannel() {
   }
   if (!opened) throw new Error('INSTRUMENT-UI: the CANAIS tab never painted (SPA too slow at this load) — no product verdict is possible from this run');
   await page.waitForTimeout(1500);
-  const channelRow = page.locator(`[data-channel-row][data-channel-id="${CHANNEL}"] >> div[role=button]`).first();
+  // The channel is addressed by its SAVED id (`data-channel-id={ch.id}`), which
+  // is not the slug a person types: measured 2026-11-10, `--channel xqc` timed
+  // out on `[data-channel-id="xqc"]` while the saved row is `idx_xqc`, and the
+  // run ended `VERDICT: VOID (instrument)` — a gate that cannot find its own
+  // subject is not measuring the product. Try the id, then a display-name match.
+  const byId = page.locator(`[data-channel-row][data-channel-id="${CHANNEL}"] >> div[role=button]`).first();
+  let channelRow = byId;
+  try {
+    await byId.waitFor({ state: 'attached', timeout: 5000 });
+  } catch {
+    // EXACT display name, never `hasText`: that is a case-insensitive
+    // SUBSTRING match over the row's whole text, so `--channel xqc` also matches
+    // a row whose name merely contains it and the gate then measures a channel
+    // it never named (review finding 6, 2026-11-10). The row's own label is
+    // compared through the DOM, and a miss is the instrument's own failure.
+    const index = await page.evaluate((want) => {
+      const rowsEl = [...document.querySelectorAll('[data-channel-row]')];
+      const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const i = rowsEl.findIndex((el) => {
+        const label = el.querySelector('[data-channel-name]')
+          ?? [...el.querySelectorAll('*')].find((n) => norm(n.textContent) === norm(want))
+          ?? null;
+        return label != null && norm(label.textContent) === norm(want);
+      });
+      return i;
+    }, CHANNEL);
+    if (index < 0) {
+      throw new Error(`INSTRUMENT-UI: no channel row named exactly "${CHANNEL}" (id lookup failed too) — the gate will not measure a different channel`);
+    }
+    channelRow = page.locator('[data-channel-row]').nth(index).locator('div[role=button]').first();
+    await channelRow.waitFor({ state: 'attached', timeout: 10000 });
+    log(`channel id "${CHANNEL}" not on the grid; matched by EXACT display name (row ${index})`);
+  }
   await channelRow.scrollIntoViewIfNeeded({ timeout: 15000 });
   await channelRow.click({ timeout: 15000 });
 
@@ -597,21 +629,43 @@ async function openChannel() {
     }
     return m;
   });
-  const enoughRows = (counts) => {
-    const ps = Object.keys(counts);
+
+  // THE EARLY BREAK WAS THE DEFECT. A per-platform predicate only looks at
+  // platforms that ALREADY rendered, so with `counts = {twitch: 10}` it was
+  // satisfied and the loop stopped before the window had been lifted far enough
+  // to reveal the channel's OTHER platforms — measured 2026-11-10:
+  // `platforms: twitch=10` on a channel whose saved rows are 16 Twitch + 16
+  // Kick, so every Kick arm went unmeasured and the gate reported a
+  // twitch-only contract. It now keeps lifting until there is nothing left to
+  // lift, or all three platforms render. Exposed as a function because the
+  // panel can COLLAPSE again between the lift and the read (a settings refresh
+  // resets the visible window), and the re-lift is this same operation.
+  const liftRowWindow = async () => {
     const need = PER_PLATFORM + (CONTROL ? 1 : 0);
-    return ps.length > 0 && ps.every((p) => counts[p] >= need);
+    for (let i = 0; i < 6; i++) {
+      const counts = await countPlatforms();
+      const more = page.locator('button', { hasText: /^\+\d+\s*more$/i }).first();
+      if ((await more.count()) === 0) break;
+      const present = Object.keys(counts);
+      if (present.length >= 3 && present.every((p) => counts[p] >= need)) break;
+      await more.click({ timeout: 8000 }).catch(() => {});
+      await page.waitForTimeout(1600);
+    }
   };
-  for (let i = 0; i < 5; i++) {
-    const counts = await countPlatforms();
-    if (enoughRows(counts)) break;
-    const more = page.locator('button', { hasText: /^\+\d+\s*more$/i }).first();
-    if ((await more.count()) === 0) break;
-    await more.click({ timeout: 8000 }).catch(() => {});
-    await page.waitForTimeout(1600);
-  }
+  await liftRowWindow();
   const total = await rows.count();
-  log(`channel ${CHANNEL}: ${total} PREVIEW row(s) rendered`);
+  // A row with no `data-vod-platform` is invisible to every arm: it cannot be
+  // enumerated, so it is silently outside the contract. Say so HERE instead of
+  // reporting a smaller platform list as if that were the channel's shape
+  // (measured 2026-11-10: 16 rows rendered, `platforms: twitch=10`, and the
+  // missing six were the channel's Kick rows, so the gate called it GREEN while
+  // one half of the owner's contract had never been looked at).
+  const untagged = await rows.evaluateAll((els) => els
+    .filter((el) => !(el.getAttribute('data-vod-platform') || '').trim())
+    .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60)));
+  log(`channel ${CHANNEL}: ${total} PREVIEW row(s) rendered` + (untagged.length
+    ? ` — ${untagged.length} WITHOUT data-vod-platform (unmeasurable: ${JSON.stringify(untagged.slice(0, 3))})`
+    : ''));
   if (total === 0) throw new Error(`no [data-vod-row] rows for ${CHANNEL} — channel not loaded`);
 
   // Wait for the list to settle: the expansion above can leave a silent
@@ -625,6 +679,7 @@ async function openChannel() {
     last = c;
     await page.waitForTimeout(500);
   }
+  return { total: last, liftRowWindow };
 }
 
 // ── box load: a latency verdict on a loaded machine is not a verdict ───────
@@ -661,24 +716,85 @@ if (boxTooBusy) {
 const { browser, page } = await launchAppBrowser({ headed: HEADED, port: PORT });
 let exitCode = 3;
 try {
-  await page.waitForTimeout(9000);
-
   // The app auto-POSTs platform toggles to /api/settings 800 ms after a change.
   // This gate must never rewrite the OWNER's persisted settings, so every
   // settings WRITE is blocked in this throwaway browser (reads still work).
-  await page.route('**/api/settings', (route) =>
-    route.request().method() === 'POST' ? route.abort() : route.continue());
+  //
+  // READS ARE REWRITTEN IN FLIGHT, never on disk: the owner's saved platform
+  // filters decide which rows exist in the grid, and he keeps Kick OFF. Clicking
+  // the chip was not enough — measured 2026-11-10, the run rendered
+  // `platforms: twitch=12` and every Kick arm went unmeasured, because the app
+  // re-reads settings mid-run and flips the chip back (the note at :810). So the
+  // three channel_*_enabled flags are forced TRUE in the response body only:
+  // nothing is POSTed, the server never sees a write, and the owner's file is
+  // untouched. If the read cannot be intercepted the gate proceeds unchanged.
+  await page.route('**/api/settings', async (route) => {
+    const req = route.request();
+    if (req.method() !== 'GET') {
+      await route.abort();
+      return;
+    }
+    try {
+      const resp = await route.fetch();
+      const body = await resp.json();
+      let flipped = 0;
+      for (const key of ['channel_kick_enabled', 'channel_twitch_enabled', 'channel_youtube_enabled']) {
+        if (key in body && body[key] !== true) {
+          body[key] = true;
+          flipped += 1;
+        }
+      }
+      if (flipped) log(`settings read rewritten for this browser only: ${flipped} platform filter(s) forced ON`);
+      await route.fulfill({
+        response: resp,
+        body: JSON.stringify(body),
+        headers: { ...resp.headers(), 'content-type': 'application/json' },
+      });
+    } catch {
+      await route.continue();
+    }
+  });
 
-  await openChannel();
+  // THE ROUTE MUST BE ARMED BEFORE THE APP'S OWN SETTINGS READ. The launcher's
+  // `goto` already fires it, so the first read escapes any later route (measured
+  // 2026-11-10: the rewrite logged `1 platform filter(s) forced ON` but the grid
+  // had rendered from the un-rewritten read and still showed `twitch=10`). One
+  // reload puts every settings read behind the route.
+  await page.reload({ waitUntil: 'commit', timeout: 40000 });
+  await page.waitForTimeout(9000);
+
+  const opened = await openChannel();
+  let channelRows = opened.total;
+  const liftRowWindow = opened.liftRowWindow;
 
   // ── enumerate: newest PER_PLATFORM per platform + one control ─────────────
   // ONE in-page pass: every URL is read from the app itself (window.open is
   // overridden), so no filter/URL logic is re-implemented here, and a DOM
   // re-render can never invalidate a half-finished Playwright loop.
   const CONTROL_DEPTH = 8;
-  const enumerated = await page.evaluate(({ perPlatform, CONTROL_DEPTH }) => {
+  const enumerateArms = () => page.evaluate(async ({ perPlatform, CONTROL_DEPTH }) => {
+    // LIFT THE WINDOW IN THE SAME TASK AS THE READ. The panel resets its
+    // visible window (10 rows) on a settings refresh, and a refresh landing
+    // between a lift and a separate enumerate is what produced `16 PREVIEW
+    // row(s)` followed milliseconds later by `platforms: twitch=10` with
+    // nothing recorded as skipped (measured 2026-11-10). Clicking "+N more" and
+    // reading the rows inside ONE evaluate keeps the read inside the same task
+    // chain, so the six Kick rows cannot vanish between the two.
+    for (let i = 0; i < 6; i++) {
+      const more = [...document.querySelectorAll('button')]
+        .find((b) => /^\+\d+\s*more$/i.test((b.textContent || '').trim()));
+      if (!more) break;
+      more.click();
+      await new Promise((r) => setTimeout(r, 350));
+    }
     const out = [];
     const counts = {};
+    // A row that renders but has no matching Preview button is INVISIBLE to the
+    // contract, and silence about it manufactures a platform list that is not
+    // the channel's (measured 2026-11-10: 16 rows, `platforms: twitch=10`).
+    // Every skip is recorded with what the row actually offers, so the reason is
+    // read from the DOM instead of guessed.
+    window.__warmGateSkipped = [];
     const domRows = [...document.querySelectorAll('[data-vod-row]')];
     domRows.forEach((row, domIndex) => {
       const platform = (row.getAttribute('data-vod-platform') || '').trim().toLowerCase();
@@ -692,7 +808,14 @@ try {
       if (n > perPlatform + CONTROL_DEPTH) return;
       const buttons = [...row.querySelectorAll('button')];
       const previewBtn = buttons.find((b) => /preview/i.test(b.textContent || ''));
-      if (!previewBtn) return;
+      if (!previewBtn) {
+        window.__warmGateSkipped.push({
+          platform,
+          buttons: buttons.map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24)),
+          label: (row.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+        });
+        return;
+      }
       let url = platform === 'youtube' ? row.getAttribute('data-youtube-warm') : null;
       if (!url) {
         const openBtn = buttons[buttons.length - 1];
@@ -709,11 +832,38 @@ try {
       const label = (row.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60);
       out.push({ platform, ordinal: n + 1, domIndex, url, label });
     });
-    return out;
+    return { out, skipped: window.__warmGateSkipped };
   }, { perPlatform: PER_PLATFORM, CONTROL_DEPTH });
 
+  let enumerated = await enumerateArms();
+  // A SETTINGS REFRESH CAN COLLAPSE THE WINDOW BETWEEN THE LIFT AND THE READ.
+  // Measured 2026-11-10: `16 PREVIEW row(s) rendered` and, milliseconds later,
+  // `platforms: twitch=10` with nothing recorded as skipped — the six Kick rows
+  // were GONE from the DOM, re-collapsed by the panel's own refresh merge, so the
+  // gate reported a twitch-only channel and called it GREEN. One re-open
+  // (which re-lifts +more) is enough; a second collapse is reported, not hidden.
+  for (let retry = 0; retry < 2; retry++) {
+    if (enumerated.out.length + enumerated.skipped.length >= channelRows) break;
+    log(`panel collapsed between the lift and the read (${channelRows} rows, ${enumerated.out.length} readable) — re-lifting (${retry + 1}/2)`);
+    // RE-LIFT, never re-open: `openChannel()` clicks CANAIS and the channel row
+    // again, and measured 2026-11-10 that path comes back with 0 rows while the
+    // panel is mid-refresh — `VERDICT: VOID (instrument)` for the gate's own
+    // retry. The lift is the operation that was lost, so it is the one repeated.
+    enumerated = await enumerateArms();
+    channelRows = await page.locator('[data-vod-row]').count();
+  }
+  if (enumerated.out.length + enumerated.skipped.length < channelRows) {
+    log(`INSTRUMENT: the panel keeps collapsing (${channelRows} rows, ${enumerated.out.length} readable) — the platform list below may be incomplete`);
+  }
+
+  if (enumerated.skipped.length) {
+    const byPlat = {};
+    for (const s of enumerated.skipped) byPlat[s.platform] = (byPlat[s.platform] ?? 0) + 1;
+    log(`SKIPPED rows (no Preview button, so outside every arm): ${JSON.stringify(byPlat)} — first: ${JSON.stringify(enumerated.skipped.slice(0, 2))}`);
+  }
+
   const byPlatform = new Map();
-  for (const item of enumerated) {
+  for (const item of enumerated.out) {
     const bucket = byPlatform.get(item.platform) ?? [];
     bucket.push(item);
     byPlatform.set(item.platform, bucket);
@@ -743,6 +893,42 @@ try {
     if (CONTROL && control) controls.push(control);
   }
   if (arms.length === 0) throw new Error('enumerated zero warm arms');
+
+  // A PLATFORM THE BACKEND SERVES AND THE PANEL DOES NOT RENDER IS OUTSIDE THE
+  // CONTRACT, SO IT CANNOT BE A PASS. Measured 2026-11-10: `xqc` holds 16 Twitch
+  // + 16 Kick + YouTube rows in settings, `/api/channel/videos` answers 25 rows
+  // (twitch 12 / kick 3 / youtube 10) in 195 ms, and the panel's recent window
+  // renders 10 rows — all Twitch — then re-collapses to that window after its
+  // own refresh, so the lift cannot hold. The gate used to call that GREEN
+  // because it only counted arms it managed to enumerate. It now asks the
+  // BACKEND which platforms the channel has and refuses to pass a channel it
+  // could not look at.
+  let instrumentGap = [];
+  try {
+    const url = `http://127.0.0.1:${PORT}/api/channel/videos?url=${encodeURIComponent(CHANNEL)}&platform=twitch&limit=25&page=1`;
+    const resp = await fetch(url);
+    const body = await resp.json();
+    const served = body?.platforms ?? null;
+    // The route answers `platforms` as a LIST of names today and a count map in
+    // an older shape; both are read, because a shape change here silently
+    // produced `wanted = []` and the coverage gap vanished (measured 2026-11-10:
+    // `backend platforms for xqc: ["Kick","Twitch","YouTube"]` with no
+    // INSTRUMENT line, i.e. `Number("Kick") > 0` is false on an array).
+    const wanted = Array.isArray(served)
+      ? served.map((p) => String(p).toLowerCase()).filter(Boolean)
+      : served && typeof served === 'object'
+        ? Object.entries(served).filter(([, n]) => Number(n) > 0).map(([p]) => p.toLowerCase())
+        : [];
+    const measured = new Set(byPlatform.keys());
+    instrumentGap = wanted.filter((p) => !measured.has(p));
+    log(`backend platforms for ${CHANNEL}: ${JSON.stringify(served)} — measured: ${[...measured].join(',') || 'none'}`);
+    if (instrumentGap.length) {
+      log(`INSTRUMENT: ${instrumentGap.join(', ')} rows exist and were NOT rendered by the panel, so no arm could measure them — this is a panel render gap, not a warm result`);
+    }
+  } catch (err) {
+    log(`INSTRUMENT: could not read the backend platform list (${String(err).split('\n')[0]}) — coverage unproven`);
+    instrumentGap = ['<unknown>'];
+  }
   // Self-check: an arm measured against anything but a real URL would make the
   // status arm meaningless (the route would answer for an unknown platform).
   for (const arm of [...arms, ...controls]) {
@@ -1094,7 +1280,18 @@ try {
     }
   }
   log(`arm budgets: ready=true seconds>=${MIN_SECONDS} first_frame<=${FIRST_BUDGET} ms stalls=0 in ${STALL_WINDOW} ms (readyState<3 > ${STALL_READY_MS} ms)`);
-  console.log(green ? 'VERDICT: GREEN' : 'VERDICT: RED');
+  // A CHANNEL THE GATE COULD NOT LOOK AT IS NOT A CHANNEL THAT PASSED. When the
+  // backend serves a platform the panel never rendered, the arms below are a
+  // PARTIAL measurement and the honest verdict is VOID, not GREEN (measured
+  // 2026-11-10: `/api/channel/videos` serves kick 3 + youtube 10 for `xqc`
+  // while the panel rendered 10 Twitch rows).
+  if (green && instrumentGap.length) {
+    log(`VERDICT withheld: ${instrumentGap.join(', ')} had rows the panel did not render — the arms measured a partial channel`);
+    console.log('VERDICT: VOID (instrument coverage)');
+    process.exitCode = 6;
+  } else {
+    console.log(green ? 'VERDICT: GREEN' : 'VERDICT: RED');
+  }
   exitCode = green ? 0 : (instrumentFault ? 3 : 2);
 } catch (err) {
   fault(`gate aborted: ${err && err.message ? err.message : err}`);

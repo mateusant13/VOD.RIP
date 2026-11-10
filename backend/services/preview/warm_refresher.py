@@ -133,20 +133,26 @@ FAILED_COOLDOWN_SEC = 3600.0
 # 0 Kick rows while the platform returned 10 Kick VODs in 2026 ms) could never
 # plan that platform at all. The list is therefore refreshed from the platform.
 #
-# A list is "stale" 6 h after the last attempt. The bound is the HEAD clock, not
-# the platforms' retention: Twitch keeps a VOD ~60 d for partners and less for
-# affiliates, Kick's own list is the authority, so retention only says which
-# rows are PROVABLY gone (`PLATFORM_VOD_RETENTION_DAYS`); what the plan needs is
-# the newest clickable row, and a head is recaptured every
-# HEAD_REFRESH_AFTER_SEC (6 h) anyway — a list older than the head budget cannot
-# describe a row the capture pass would already have rotated.
-LIST_REFRESH_AFTER_SEC = HEAD_REFRESH_AFTER_SEC
-# Bounded per pass: one channel fetch measured ~2 s of network (10 Kick VODs in
-# 2026 ms through /api/channel/videos) and the box is under a stutter watch, so
-# four channels (≤ 3 fetches each) keeps a pass under ~25 s of network and
-# cycles the 45 saved channels in about a dozen ticks. Oldest-list-first, so a
-# channel that has never been refreshed goes before one refreshed an hour ago.
-LIST_REFRESH_MAX_PER_PASS = 4
+# A list is "stale" 30 min after the last attempt, NOT the 6 h of the head
+# clock. The two clocks answer different questions: the head budget asks "would
+# a recapture rotate this file", the list asks "does this channel's newest 8
+# still name the rows the grid shows". Measured 2026-11-10: with a 6 h TTL the
+# stamped ages ran 2.1-5.5 h, and on `xqc` 5 of the 8 Kick rows the platform
+# returned were NOT in the plan at all (the old list's 16 rows put a different
+# 8 on top), so a click on a visible row paid the cold resolve. The plan can
+# only be as fresh as its input, and a busy channel's top-8 rotates in hours.
+LIST_REFRESH_AFTER_SEC = 1800.0
+# Bounded per pass. The number is not a preference, it is the TTL arithmetic:
+# the loop period is TICK_SEC (300 s) PLUS however much of PASS_BUDGET_SEC
+# (420 s) the pass spends, so 720 s is the honest period, and covering 45 saved
+# channels inside a 1800 s TTL needs `bound >= 45 * 720 / 1800 = 18`. Ten was
+# measured short (25 channels per TTL) by the invariant below, which is why it
+# now reads 20 (50 per TTL). Measured cost: one channel fetch ~2 s (10 Kick VODs
+# in 2026 ms through /api/channel/videos) and a 20-call pass took 119 s on the
+# real refresher (`lists=10/20 wrote=6`), i.e. the bound stays inside the pass
+# budget. Oldest-list-first, so a channel never refreshed goes before one
+# refreshed a minute ago.
+LIST_REFRESH_MAX_PER_PASS = 20
 # Rows asked from the platform: the plan wants PLAN_PER_PLATFORM per platform,
 # and the extra headroom absorbs shorts/dedupe drops without a second fetch.
 LIST_REFRESH_FETCH_LIMIT = PLAN_PER_PLATFORM * 2
@@ -367,6 +373,94 @@ def _persist_saved_channels(channels: List[dict]) -> None:
     settings_mgr.save(updated)
 
 
+_NOTE_LOCK = threading.Lock()
+_NOTE_INFLIGHT: set = set()
+
+
+def note_channel_view(
+    platform: str, slug: str, rows: Sequence[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """Feed a channel VIEW's own rows into the plan's input list. Never raises.
+
+    The grid shows what the platform answered seconds ago; the refresher's list
+    is only as fresh as `LIST_REFRESH_AFTER_SEC`. With a 6 h TTL and a busy
+    channel's top-8 rotating hourly (measured 2026-11-10: on `xqc`, 5 of the 8
+    Kick rows the platform returned were absent from the plan) a row could be
+    VISIBLE in the UI and unplannable at the same moment, so the click on it paid
+    the cold resolve. `/api/channel/videos` already holds the freshest list that
+    exists — it may as well be the list the plan reads.
+
+    One attempt per (platform, slug) at a time: a burst of channel opens must not
+    queue settings writes behind each other. Returns the refresh summary, or None
+    when the channel is not a saved one (the plan only plans saved channels).
+    """
+    plat = "Kick" if str(platform).lower() == "kick" else (
+        "Twitch" if str(platform).lower() == "twitch" else "YouTube"
+    )
+    want = str(slug or "").strip().lower()
+    if not want or not rows:
+        return None
+    key = f"{plat}|{want}"
+    with _NOTE_LOCK:
+        if key in _NOTE_INFLIGHT:
+            return None
+        _NOTE_INFLIGHT.add(key)
+    try:
+        saved = _settings_saved_channels()
+        target = [
+            ch for ch in saved
+            if _platform_slug(ch, plat).strip().lower() == want
+        ]
+        if not target:
+            return None
+
+        def persist(patched: List[dict]) -> None:
+            # Re-read before merging: the pass may have written another channel
+            # while this route was answering, and `patched` carries ONE channel.
+            fresh = _settings_saved_channels()
+            by_id = {str(c.get("id") or c.get("displayName") or ""): c for c in patched}
+            _persist_saved_channels([
+                by_id.get(str(c.get("id") or c.get("displayName") or ""), c) for c in fresh
+            ])
+
+        seen = list(rows)
+        # The page is a PARTIAL list (one page, and only this platform's share of
+        # a merged page), while `refresh_channel_lists` replaces a platform's
+        # rows with what the fetch returned. Union, don't replace: a view must
+        # add rows to the plan's input, never truncate a good list to one page.
+        have = [
+            row for row in (target[0].get("vodVideos") or [])
+            if _platform_name((row or {}).get("platform")) == plat
+        ]
+        by_url = {str((r or {}).get("url") or ""): r for r in seen}
+        for row in have:
+            by_url.setdefault(str((row or {}).get("url") or ""), row)
+        seen = [r for u, r in by_url.items() if u]
+        summary = refresh_channel_lists(
+            target,
+            # ONLY this platform: the fetch answers None for the others, and a
+            # None is recorded as a FAILED attempt — which would stamp the other
+            # platform as freshly checked and skip its real refresh for 30 min.
+            only_platforms=(plat,),
+            fetch=lambda p, s, limit: list(seen) if p == plat else None,
+            persist=persist,
+            max_channels=1,
+            force=True,
+        )
+        if summary.get("wrote_channels"):
+            logger.info(
+                "vod warm refresh: list from the VIEW %s %s -> %d rows written",
+                plat, want, len(seen),
+            )
+        return summary
+    except Exception:  # noqa: BLE001 - a view note must never fail a channel load
+        logger.debug("vod warm refresh: view note failed for %s/%s", plat, want, exc_info=True)
+        return None
+    finally:
+        with _NOTE_LOCK:
+            _NOTE_INFLIGHT.discard(key)
+
+
 def _list_signature(rows: Sequence[dict]) -> tuple:
     """Identity of a `vodVideos` list, for "did the platform tell us anything new".
 
@@ -394,6 +488,7 @@ def refresh_channel_lists(
     persist: Optional[Callable[[List[dict]], None]] = None,
     max_channels: int = LIST_REFRESH_MAX_PER_PASS,
     force: bool = False,
+    only_platforms: Optional[Sequence[str]] = None,
     now: Optional[float] = None,
     stop: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
@@ -409,6 +504,14 @@ def refresh_channel_lists(
 
     `saved_channels` injected => the caller owns persistence (no settings
     write) unless `persist` is given; production calls with no arguments.
+
+    `only_platforms` restricts the STALE SCAN to those platforms. The channel-VIEW
+    note needs it: it has one platform's rows and answers `None` for the others,
+    and a `None` answer is documented as "the fetch failed" — it stamps
+    `lists[<channel>|<Platform>]` for a platform nobody asked, which then makes
+    the periodic pass skip that platform as FRESH for a whole
+    `LIST_REFRESH_AFTER_SEC` while its list was never replaced. Measured by
+    review 2026-11-10 (finding 4).
     """
     now = time.time() if now is None else float(now)
     fetch = fetch or _fetch_vod_list
@@ -442,6 +545,8 @@ def refresh_channel_lists(
             continue
         stale: List[Tuple[str, str]] = []
         for plat in _PLATFORM_ORDER:
+            if only_platforms is not None and plat not in only_platforms:
+                continue
             slug = _platform_slug(chan, plat)
             if not slug:
                 summary["no_slug"] += 1
@@ -684,25 +789,40 @@ def load_state() -> Dict[str, Any]:
         return {}
 
 
+# Serialises `_save_state`'s read-merge-write across the pass thread and the
+# channel-view note pool (see its docstring). Guarded only around the file I/O.
+_STATE_LOCK = threading.Lock()
+
+
 def _save_state(state: Dict[str, Any]) -> None:
     """Merge `state` into the on-disk dict (keys given win, absent keys survive).
 
     The pass writes `done`/`dead` on every capture and the list refresh writes
     `lists`; a wholesale replace would make each writer erase the other's key
     (a refreshed list would be re-fetched every tick, exactly the bound the
-    refresh exists to enforce). Single-threaded by `_pass_lock`, so the
-    read-merge-write needs no lock of its own.
+    refresh exists to enforce).
+
+    IT NEEDS ITS OWN LOCK, and `_pass_lock` is not it. The channel-view note
+    (`note_channel_view`) runs `refresh_channel_lists` on a pool thread that
+    takes no pass lock — by design, because a note must never queue behind a
+    420 s pass — so a pass write and a note write can interleave on the SAME
+    `path.with_suffix(".part")` and on stale `load_state()` snapshots. The
+    failure mode is not a lost key: `load_state` swallows a JSON parse error and
+    returns `{}`, so a torn write wipes `done`/`dead`/`lists` and the next pass
+    re-captures everything. Serialising just the read-merge-write keeps both
+    writers honest without putting the note behind the pass.
     """
     try:
-        path = _state_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        merged = load_state()
-        merged.update(state)
-        tmp = path.with_suffix(".part")
-        tmp.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
-        import os
+        with _STATE_LOCK:
+            path = _state_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            merged = load_state()
+            merged.update(state)
+            tmp = path.with_suffix(".part")
+            tmp.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+            import os
 
-        os.replace(tmp, path)
+            os.replace(tmp, path)
     except Exception:  # noqa: BLE001 - resumability is best effort
         logger.debug("vod warm refresh: state save failed", exc_info=True)
 

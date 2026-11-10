@@ -11,7 +11,12 @@ import http from "node:http";
 import net from "node:net";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import path from "node:path";
-import { countActiveDownloads, transcribeBusy } from "./lib/download_activity.mjs";
+import {
+  countActiveDownloads,
+  transcribeBusy,
+  deferralBudget,
+  MAX_DEFER_MS,
+} from "./lib/download_activity.mjs";
 import {
   createBoundedLogWriter,
   mirrorConsoleToLog,
@@ -124,6 +129,7 @@ function webRestartBudgetSpent() {
 let watcherTimer = null; // backend poll interval
 let pendingAfterReload = null; // change detected mid-reload — re-applied when the reload settles
 let pendingChange = null; // edit a DEFERRED reload still owes (e.g. while a download runs)
+let deferStartedMs = null; // when the CURRENT deferral chain began (see MAX_DEFER_MS)
 let scheduleReload = null; // armed by startBackendWatcher; used by the deferral path
 let reloadMinGapMs = 8000; // set from VODRIP_DEVALL_RELOAD_MIN_GAP_MS by the watcher
 
@@ -1353,6 +1359,14 @@ async function reloadApi(changedFile) {
     `[dev] backend changed: ${path.relative(root, changedFile)} — reloading API`,
   );
   reloading = true;
+  // DO NOT clear `deferStartedMs` here. A deferred reload re-enters THIS
+  // function through `scheduleReload().fire()` → `reloadApi(changed.p)`, so a
+  // reset on entry stamped a fresh clock on every attempt and `deferralBudget`
+  // read 0 s every time: the cap could never be reached and the deferral
+  // protected a failure loop forever — the exact defect the cap exists to
+  // bound. MEASURED by review 2026-11-10 (finding 1). The chain is cleared
+  // where it ends: when the new API is HEALTHY (below), or when this attempt
+  // proves the reload happened by another route.
   restartAttempts = 0;
   const killTree = () => {
     if (process.platform === "win32") {
@@ -1379,16 +1393,36 @@ async function reloadApi(changedFile) {
     // ...and never interrupt a DOWNLOAD. Deferring is the whole point: the edit
     // is kept (pendingChange) and re-armed, so a 40-minute audio pull costs a
     // delay in picking up new code, never the work itself.
-    const busy = await activeDownloadCount();
-    if (busy > 0) {
-      reloading = false;
-      pendingChange = { p: changedFile };
+    //
+    // A DEFERRAL NEEDS AN UPPER BOUND. Measured 2026-11-10 09:5xZ: the transcribe
+    // child (pid 57648, started 03:48) was looping — `another attempt is already
+    // pulling kick/05a17e99` (a recycled pid holding a stale `.fetch.lock`),
+    // then `prefix is gone ... restarting the pull from what is actually there`
+    // — so its log stayed fresh for HOURS. The deferral predicate reads "fresh
+    // mtime = working" and therefore never released, the fixes committed at
+    // 00:56 (ba6b1e0e) and 02:52 (6703063c) stayed DARK in the serving child,
+    // and the stale lock that caused the loop was exactly what those fixes
+    // reclaim. A worker that keeps failing is not work worth protecting.
+    const defer = (why) => {
+      const budget = deferralBudget(deferStartedMs);
+      deferStartedMs = budget.startedMs;
+      const waitedMs = budget.waitedMs;
+      if (budget.defer) {
+        reloading = false;
+        pendingChange = { p: changedFile };
+        console.log(
+          `[dev] reload deferred: ${why} — the file change is kept and re-applied when it ends (${Math.round(waitedMs / 1000)}s of ${Math.round(MAX_DEFER_MS / 1000)}s)`,
+        );
+        scheduleReload();
+        return true;
+      }
       console.log(
-        `[dev] reload deferred: ${busy} download(s) in flight — the file change is kept and re-applied when the queue is idle`,
+        `[dev] reload deferral CAP reached after ${Math.round(waitedMs / 1000)}s of ${why}: reloading anyway — a change older than the work it waits for is how the fix never lands`,
       );
-      scheduleReload();
-      return;
-    }
+      return false;
+    };
+    const busy = await activeDownloadCount();
+    if (busy > 0 && defer(`${busy} download(s) in flight`)) return;
     // ...and never interrupt a TRANSCRIBE ROW either. A reload kills the child
     // (backend/worker_server.py:1408), the next one re-reads ~1.5 GB of models
     // before its first inference, and a row that was 30 minutes in restarts at
@@ -1396,13 +1430,7 @@ async function reloadApi(changedFile) {
     // row/progress step, so a fresh mtime means "working". Measured 2026-11-09
     // in the two stutter DMs naming this tree (io 24.4 / 32.4 MB/s).
     if (transcribeBusy(path.join(root, "backend", "logs", "worker.log"))) {
-      reloading = false;
-      pendingChange = { p: changedFile };
-      console.log(
-        "[dev] reload deferred: a transcribe row is in flight — the file change is kept and re-applied when the worker goes quiet",
-      );
-      scheduleReload();
-      return;
+      if (defer("a transcribe row is in flight")) return;
     }
     const ok = await gracefulApiExit();
     if (!ok && apiProcess && apiProcess.exitCode === null) {
@@ -1453,6 +1481,9 @@ async function reloadApi(changedFile) {
     if (!shuttingDown && healthy) {
       startApiHealthMonitor();
       startAlwaysOnWatchdog();
+      // The chain this reload waited on is DONE: a later deferral starts a
+      // fresh clock. Clearing it on entry instead made the cap unreachable.
+      deferStartedMs = null;
       console.log(`[dev] API reloaded (${path.relative(root, changedFile)})`);
     }
   } finally {

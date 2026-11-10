@@ -134,6 +134,25 @@ First run of the documented command, 2026-11-09 (`--max-seconds 90`, exit 0, 95.
 **15.06 GiB, NOT summed** — `H:\VOD.RIP-data` 14.20 GiB, `I:\VOD.RIP-data` 485 MiB, `H:\jcode-target-gnu` 397 MiB,
 the rest under 2 MiB each.
 
+## Which log is CURRENT — read this before grepping for a defect (measured 2026-11-10)
+
+`backend/logs/` holds **history, not the live log**: `server-<port>.log*` for ports 7897/7898/7899/7911/49477,
+last written 2026-11-05 and earlier (the per-port writer was retired with the dev-stack change). A diagnosis
+that greps `server-7897.log` finds nothing for a live defect and can read an Aug 7 line as today's.
+
+The files that ARE current, named per running process:
+
+| file | writer |
+|---|---|
+| `backend/logs/background.log` | the API's background jobs (rotates to `.1`, `.2`, `.3` at 5 MB) |
+| `backend/logs/worker.log` | `archive_transcribe --once` child passes |
+| `tmp/vodrip-devall-supervisor.log` | `scripts/dev-all.mjs` — every reload/restart decision |
+| `tmp/vodrip-devall-api.log` | the API's stdout under the dev stack (start here for a serving defect) |
+| `tmp/vodrip-devall-web.log` | the vite/web child |
+
+`state/preview-timing.jsonl` is the browser-side timing journal (the API goes deaf under load, so it is the
+instrument that cannot lose a sample).
+
 ## Bend 2 — MANDATORY reference bundle, read before any load-bearing claim (owner, 2026-10-29)
 `docs/bend/README.md` is the entry point (ported from consultgpt 2026-10-29, byte-identical copies,
 sha256 in that file). Read it, then `docs/bend/BEND_PROOFS_REFERENCE.md`, then

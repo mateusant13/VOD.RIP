@@ -63,3 +63,25 @@ export function transcribeBusy(logPath, nowMs = Date.now(), windowMs = 120_000) 
     return false;
   }
 }
+
+/** The reload deferral budget, bounded.
+ *
+ * A deferral protects work in progress; without an upper bound it protects a
+ * FAILURE loop. Measured 2026-11-10 09:5xZ: the transcribe child (pid 57648,
+ * started 03:48) alternated `another attempt is already pulling kick/05a17e99`
+ * with `prefix is gone ... restarting the pull from what is actually there`, so
+ * its log never went quiet, `transcribeBusy` never released, and the two fixes
+ * committed before it started (ba6b1e0e 00:56, 6703063c 02:52 — the very fixes
+ * that reclaim the stale lock causing the loop) stayed DARK in the serving
+ * child. `MAX_DEFER_MS` is therefore the age at which a pending change outranks
+ * the work it has been waiting for.
+ *
+ * Returns `{ defer, waitedMs, startedMs }`; `startedMs` is the caller's own
+ * clock, stamped on the first call of a chain and cleared when a reload runs. */
+export const MAX_DEFER_MS = Number(process.env.VODRIP_DEVALL_MAX_DEFER_MS || 20 * 60 * 1000);
+
+export function deferralBudget(startedMs, nowMs = Date.now(), capMs = MAX_DEFER_MS) {
+  const started = startedMs ?? nowMs;
+  const waitedMs = Math.max(0, nowMs - started);
+  return { defer: waitedMs < capMs, waitedMs, startedMs: started };
+}

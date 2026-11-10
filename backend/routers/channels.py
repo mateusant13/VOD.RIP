@@ -40,6 +40,7 @@ from deps import (
 from models.schemas import ChannelOutcomeReleaseRequest
 from services import youtube_service
 from services import ytdlp_outcomes
+from services.preview.warm_refresher import note_channel_view
 from services.archive_db import (
     channel_outcome_snapshot,
     channel_snapshot_age_sec,
@@ -1036,6 +1037,33 @@ async def channel_videos(
             # Effective channel language (WS-3) — null when undetected.
             "channel_language": eff_language,
         }
+        if page_norm == 1 and page_slice:
+            # The plan must read the SAME list the grid is showing: feed this
+            # page back into the saved channel's `vodVideos` so a row published
+            # after the last list refresh is plannable instead of paying a cold
+            # resolve on the click (see warm_refresher.note_channel_view).
+            # TWITCH AND KICK ONLY. `_platform_name` — the seam's own platform
+            # vocabulary — answers "YouTube" for nothing, so a YouTube entry here
+            # lands in the union with an empty `have`, is appended to `vodVideos`
+            # on EVERY view without bound, and changes `_list_signature` each
+            # time, i.e. a 4.81 MB settings write per view for rows the plan does
+            # not even read (review finding 3, 2026-11-10).
+            _note = {"Kick": kick_ch, "Twitch": twitch_ch}
+            _by_plat: Dict[str, list] = {}
+            for _row in page_slice:
+                _p = str((_row or {}).get("platform") or "")
+                if _p in _note and (_note[_p] or "").strip():
+                    _by_plat.setdefault(_p, []).append(_row)
+            for _p, _rows in _by_plat.items():
+                try:
+                    _fut = asyncio.get_running_loop().run_in_executor(
+                        _PRIORITY_MARK_POOL,
+                        note_channel_view, _p, _note[_p], _rows,
+                    )
+                    _PRIORITY_MARK_PENDING.add(_fut)
+                    _fut.add_done_callback(_PRIORITY_MARK_PENDING.discard)
+                except Exception:  # noqa: BLE001 — a note must never fail the page
+                    logger.debug("channel view note skipped for %s", _p, exc_info=True)
         if fetched:
             asyncio.create_task(_warm_youtube_previews(fetched))
         if any(v.get("platform") == "YouTube" for v in fetched):
