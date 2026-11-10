@@ -55,17 +55,25 @@ def _settings_path():
     return os.path.join(appdata, "VOD.RIP", "settings.json")
 
 
-def population(settings, per_platform):
-    """(channel, platform, url) rows the plan would hold, retention applied."""
+def population(settings, per_platform, channel_filter=None, per_platform_depth=None):
+    """(channel, platform, url) for the warmable population.
+
+    `per_platform_depth` widens the walk past the contract's newest-N so the
+    NEGATIVE arm (the row just OUTSIDE the contract) can be measured on the same
+    listing: contract row warm is only meaningful if its neighbour is cold.
+    """
     now = dt.datetime.now(dt.timezone.utc)
+    depth = per_platform_depth or per_platform
     rows = []
     for chan in settings.get("saved_channels") or []:
         name = str(chan.get("displayName") or chan.get("id") or "").strip()
+        if channel_filter and channel_filter.lower() not in name.lower():
+            continue
         seen = defaultdict(int)
         for row in chan.get("vodVideos") or []:
             platform = str((row or {}).get("platform") or "").strip()
             url = str((row or {}).get("url") or "").strip()
-            if platform not in WARMABLE or not url or seen[platform] >= per_platform:
+            if platform not in WARMABLE or not url or seen[platform] >= depth:
                 continue
             seen[platform] += 1
             started = _ts(row.get("created_at"))
@@ -117,6 +125,53 @@ def measure(rows, min_seconds, workers):
     return table
 
 
+def classify_miss(url):
+    """WHY a contract row is cold: live now, no muxed tier, or a real miss.
+
+    MEASURED 2026-11-10 on `titiltei`: the single cold YouTube row of the newest 8
+    was a broadcast IN PROGRESS (title "... 2026-11-10 18:04"), whose resolve
+    answers HLS with ZERO muxed formats at any height — the progressive head leg
+    cannot warm it by construction, and its tile is the live leg's job. Its
+    FINISHED siblings keep `content_kind: "stream"` and DO carry a muxed tier, so
+    the saved listing's `content_kind` is NOT the predicate (it excluded 9 rows,
+    7 of them warm). Ask the resolver instead; this runs ONLY on a miss.
+    """
+    import subprocess
+    import sys as _sys
+
+    script = (
+        "import json,sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from services.preview import session as S\n"
+        "info = S.resolve_stream_info(sys.argv[2])\n"
+        "d = info[5] if isinstance(info, tuple) and len(info) > 5 else {}\n"
+        "muxed = [f for f in (d.get('formats') or [])\n"
+        "         if f.get('vcodec') not in (None, 'none')\n"
+        "         and f.get('acodec') not in (None, 'none')]\n"
+        "print(json.dumps({'live_status': d.get('live_status'),\n"
+        "                  'muxed': len(muxed),\n"
+        "                  'is_live': d.get('is_live')}))\n"
+    )
+    backend = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        out = subprocess.run(
+            [_sys.executable, "-c", script, backend, url],
+            capture_output=True, text=True, timeout=180, creationflags=flags,
+        )
+        last = [ln for ln in (out.stdout or "").strip().splitlines() if ln.startswith("{")]
+        if not last:
+            return "unclassified (resolver produced no verdict)"
+        body = json.loads(last[-1])
+    except Exception as exc:  # noqa: BLE001 - a probe reports, never raises
+        return f"unclassified ({type(exc).__name__})"
+    if body.get("live_status") in ("is_live", "is_upcoming") or body.get("is_live"):
+        return "live now: no muxed tier, warmed by the live leg, not the head leg"
+    if not body.get("muxed"):
+        return "no muxed tier at any height: unwarmable by the head leg"
+    return "real miss: a muxed tier exists and the head is cold"
+
+
 def render(table):
     lines = []
     agg = defaultdict(lambda: [0, 0])
@@ -132,6 +187,11 @@ def render(table):
     lines.append(f"{'ALL':8s} warmable={total[0]:4d} warm={total[1]:4d} {100 * total[1] / max(1, total[0]):3.0f}%")
     misses = [row for row in table if not row["warm"]]
     lines.append(f"misses={len(misses)}")
+    for row in misses:
+        if row["head_mode"] in (None, "unknown"):
+            row["why"] = classify_miss(row["url"])
+            lines.append(f"  cold: {row['channel']} / {row['platform']} {row['url']}")
+            lines.append(f"        why: {row['why']}")
     modes = Counter((row["platform"], row["head_mode"]) for row in misses if row["head_mode"])
     for (platform, mode), count in sorted(modes.items(), key=lambda item: -item[1]):
         lines.append(f"  {count:3d}  miss with head_mode={mode} ({platform})")
@@ -209,6 +269,19 @@ def main(argv):
     parser.add_argument("--per-platform", type=int, default=8)
     parser.add_argument("--min-seconds", type=float, default=5.0)
     parser.add_argument("--workers", type=int, default=10)
+    parser.add_argument(
+        "--channel",
+        help="measure only channels whose display name contains this text "
+             "(the Warm-8 contract asks ONE channel: newest 8 hold, the 9th must not)",
+    )
+    parser.add_argument(
+        "--negative",
+        action="store_true",
+        help="also measure the row just OUTSIDE the contract (per-platform + 1 per "
+             "channel) and report it as the negative control: a contract that holds "
+             "only because everything is warm cannot be told apart from one that "
+             "holds because the leg warmed exactly the newest 8",
+    )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--out", help="write the table here (implied by --diff)")
     parser.add_argument("--diff", help="compare against an earlier --out file")
@@ -223,10 +296,34 @@ def main(argv):
     settings = json.load(open(_settings_path(), encoding="utf-8"))
     if args.plan:
         return plan_overlap(settings)
-    rows = population(settings, args.per_platform)
+    rows = population(
+        settings,
+        args.per_platform,
+        channel_filter=args.channel,
+        per_platform_depth=args.per_platform + 1 if args.negative else None,
+    )
     started = time.monotonic()
     table = measure(rows, args.min_seconds, args.workers)
-    text, total, misses = render(table)
+    if args.negative:
+        # The contract row is the first `per_platform` of each (channel, platform)
+        # in listing order; population() emits them newest-first, so the tail row
+        # is the one the contract does NOT promise.
+        order = defaultdict(int)
+        for row in table:
+            key = (row["channel"], row["platform"])
+            order[key] += 1
+            row["in_contract"] = order[key] <= args.per_platform
+        outside = [r for r in table if not r["in_contract"]]
+        text, total, misses = render([r for r in table if r["in_contract"]])
+        text += f"\nnegative control (outside the contract): {len(outside)} row(s)"
+        for row in outside:
+            text += (
+                f"\n  {'WARM' if row['warm'] else 'cold'}  {row['channel']} / "
+                f"{row['platform']} {row['url']} ready={row['ready']} "
+                f"seconds={row['seconds']:.1f} head_mode={row['head_mode']}"
+            )
+    else:
+        text, total, misses = render(table)
     if args.diff:
         diff(args.diff, misses)
     if args.json:
