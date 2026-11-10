@@ -594,3 +594,64 @@ a 2-day-old saved list cannot answer "what will be clicked next".
 Receipt for the fix: this section. The plan is pure, so the acceptance is the same pure call —
 overlap with the live newest 8 per YouTube channel, before (3/8 on two channels measured above) and
 after.
+
+## 18. The three ways a YouTube row stays cold, measured instead of guessed
+
+The fleet table (§17) said 7 REAL misses, all YouTube. Two lanes of the same surface
+were separated today by instrumenting the leg's own stores, and they need different fixes.
+
+### 18.1 The plan a viewer's row is NOT in (6 of 7) - WarmPlanSource owns it
+
+`plan_youtube_rows(saved_channels)` called in-process against the owner's live
+`settings.json` (the same function the leg calls, capped slice, 6.3 s):
+
+    plan rows 96
+      VfJedNCmmIU IN PLAN        ZYuSNsj7gPw IN PLAN       GrRGS8d_gPU IN PLAN
+      H6M9nmHBIS4 NOT PLANNED    A2A6kK5hrR0 NOT PLANNED   FN8OKT8yglY NOT PLANNED
+
+`YOUTUBE_LEG_MAX_PER_PASS=96` and the list is built from the SAVED listing, so rows the
+live list has and the saved copy does not are unreachable - the same defect §17.3 landed.
+The current plan block also proves the split at source: `candidates` is
+`{"Twitch": 216, "Kick": 98}` with NO YouTube key at all (the plan builder at
+`warm_refresher.py:887` only ever counts those two), so YouTube is not even part of the
+plan object - it is a second, separate leg.
+
+### 18.2 The row the plan DOES hold and the leg cannot warm (1 of 7) - DASH-only videos
+
+`/api/preview/warm/status?url=...` read for those three planned rows: all
+`ready:false, bytes:0, head_mode:unknown, session_available:false`. The leg's own
+per-row verdict store (`H:\VOD.RIP-data\kd_preview\prog_head\*.noprog.json`, TTL 6 h)
+holds 14 vids, including
+
+    VfJedNCmmIU_360.noprog.json   age 111.6 min
+    FN8OKT8yglY_360.noprog.json   age 39.8 min
+    FiSLExYsHpo / qIbR9JBFwU4 / wdMArdE7vtA_360 / wdMArdE7vtA_720 ...
+
+`yt-dlp -F https://www.youtube.com/watch?v=VfJedNCmmIU` (rc 0, capped slice) proves the
+verdict is a property of the VIDEO and not of the fetch:
+
+    299 mp4 1920x1080 60  4031k https  avc1.64002A  video only
+    398 mp4  1280x720 60  2006k https  av01.0.08M.08 video only
+    401 mp4 3840x2160 60 17363k https  av01.0.13M.08 video only
+    (every video format is `video only`; the audio is a separate stream)
+
+So there is no muxed progressive tier at ANY height: the progressive head warm
+(`prog_head`) cannot warm this row, and retrying it forever is exactly the loop
+`note_no_progressive_tier` was written to stop. The row is not a miss of the leg's
+effort; it is a class the current warm path does not cover. A second path would have to
+pull N seconds of the video-only stream plus N of audio and mux them locally (the
+transcribe path already does that with ffmpeg) - a real implementation, not a timeout.
+
+### 18.3 The gate must stop calling 18.2 a plain miss
+
+The gate reads `ready:false` and prints the row RED with no reason. A row with a
+`*.noprog.json` verdict and a `video only` format list is a DIFFERENT verdict from a row
+that was planned and never warmed, and the receipt has to be able to tell them apart
+before #16 can close: `dash_only` (with the format proof) is a contract decision, while
+`planned-not-warmed` is a defect. Same rule as §17: a reason for every miss.
+
+#### What each half costs, so the sizes are known
+- 18.1: 6 of 7 measured misses, one leg (`plan_youtube_rows`), acceptance = the two
+  channels' overlap goes from 3/8 to 8/8 with no raise of the 4-per-pass list bound.
+- 18.2: 14 vids in the last 6 h of the owner's own channels; needs a DASH head-mux path
+  and its own budget, and until then those rows must read `dash_only`, not `cold`.
