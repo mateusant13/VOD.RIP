@@ -78,6 +78,13 @@ def size_mb(conn: sqlite3.Connection, page_size: int) -> None:
 
 
 def main() -> int:
+    # FIRST statement: this tool reads the whole 12.24 GB db. Caged at launch,
+    # never after the DM (scripts/lib/cage.py, owner correction 2026-11-10).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from lib.cage import ensure_caged  # noqa: PLC0415 - after sys.path fix
+
+    ensure_caged()
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="report, never write")
     ap.add_argument("--drop", action="store_true", help="remove the indexes")
