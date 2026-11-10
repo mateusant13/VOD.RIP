@@ -4798,6 +4798,15 @@ _FETCH_PART_GLOB = "part-*.flac"
 _FETCH_FINAL_NAME = "audio.flac"
 _FETCH_LOCK_NAME = ".fetch.lock"
 _FETCH_CONCAT_LIST = "parts.txt"
+# The MONOTONE high-water mark for this outdir: {"offset": seconds}. Written by
+# every `_fetch_resume_offset` that could measure the disk, read by the next
+# one. MEASURED 2026-11-10 (worker.log, the
+# 0.36 rows/h drain, row 2912990723): the same outdir reported 21 633.9 s on
+# disk (`22:15:54`, "part 2, 21634s already on disk") and then no resume at all
+# at `22:40:12` — the prefix had been deleted, so the pull restarted at media
+# second 0 and 3 700 s of already-pulled audio were paid twice. A resume
+# offset for one outdir only ever moves UP; this file is what remembers it.
+_FETCH_OFFSET_NAME = ".offset"
 # Watchdog cadence for the fetch heartbeat (P1-2): refresh the job row every
 # 5 min while the blocking ffmpeg run is in flight, far under the 45 min
 # reclaim window. Tests shrink this to make the watchdog observable.
@@ -5239,10 +5248,19 @@ def _fetch_scratch_dir(platform: str, video_id: str) -> Path:
     writes a part file continuously) is never touched. `video_id` is sanitised
     because it reaches a path: a Kick id is a UUID, but nothing in the archive
     schema guarantees the charset.
+
+    NO `.owner` MARKER HERE, and that is load-bearing. `worker_server.
+    _sweep_child_scratch` deletes every `vodrip-transcribe-*` dir whose
+    `.owner` names the child it just killed — and a fetch longer than one
+    attempt's ceiling IS killed. MEASURED 2026-11-10 (worker.log, row
+    2912990723): the dir held 21 633.9 s of audio at 22:15:54; the worker
+    crashed at 22:22:55; `scratch: removed 4 job dir(s) killed child 42536
+    left behind` ran at 22:39:33; the attempt at 22:40:12 then found no part at
+    all and restarted the pull at media second 0. An unmarked dir is left to
+    the 24 h age sweep instead, which is exactly the lifetime of this cache.
     """
     outdir = _fetch_scratch_path(platform, video_id)
     outdir.mkdir(parents=True, exist_ok=True)
-    _mark_scratch_owner(outdir)
     return outdir
 
 
@@ -5294,8 +5312,34 @@ def _release_fetch_lock(outdir: Path) -> None:
         logger.debug("could not release fetch lock in %s", outdir, exc_info=True)
 
 
-def _flac_seconds(path: Path) -> float:
-    """Decoded audio length of a (possibly truncated) FLAC part, in seconds.
+# How many times the length probe is retried before it reports "could not
+# measure". MEASURED 2026-11-10 22:40:12 (worker.log, row 2912990723): ONE
+# failed probe of a 21 634 s part read as "0.0 seconds here" and
+# `_fetch_resume_offset` UNLINKED every part of the dir, so the next attempt
+# restarted at media second 0. A spawn that cannot run is not a verdict about
+# the audio, so the probe retries and a still-failing probe raises instead of
+# returning a number that means "empty".
+_FLAC_PROBE_ATTEMPTS = 3
+_FLAC_PROBE_BACKOFF_S = 0.2
+
+
+class _FetchPrefixUnmeasurable(RuntimeError):
+    """The prefix on disk exists but could not be measured.
+
+    The parts stay: a transient probe failure must never be turned into a
+    deleted prefix (see `_FLAC_PROBE_ATTEMPTS`). The attempt is abandoned
+    instead, which keeps the bytes and retries on the next claim.
+    """
+
+
+def _flac_seconds_probe(path: Path) -> tuple[float, bool]:
+    """(decoded seconds, answered) for *path*.
+
+    ``answered`` False means COULD NOT MEASURE — the ffmpeg binary is missing
+    or the decode spawn failed/timed out on every attempt. Callers that make a
+    destructive decision (deleting a prefix, deleting a finished file) MUST
+    treat False as "keep the bytes"; only True carries a length, and 0.0 with
+    True means "nothing usable here" (header-only / empty).
 
     Neither the container header nor a packet scan is the authority here:
 
@@ -5313,36 +5357,56 @@ def _flac_seconds(path: Path) -> float:
     `-progress`: exactly the audio that is on disk, whatever state the tail is
     in. Cost is negligible — measured 0.14 s for 600 s of FLAC (~4 300x
     realtime, so ~5 s for a 6.5 h VOD), once per attempt.
-
-    0.0 means "nothing usable here" (missing, unreadable, header-only).
     """
     cached = _flac_seconds_cached(path)
     if cached is not None:
-        return cached
+        return cached, True
+    if not path.is_file():
+        return 0.0, True      # missing IS a measurement: there is nothing there
     ffmpeg = _resolve_ffmpeg_exe()
-    if not ffmpeg or not path.is_file():
-        return 0.0
-    try:
-        proc = hidden_spawn.run(
-            # -threads 1: this is a disk read, not a decode worth a core. The
-            # default (one thread per logical core, 20 here) bought nothing and
-            # put a full-core burst behind a probe that is IO bound.
-            [ffmpeg, "-nostdin", "-v", "quiet", "-threads", "1", "-i", str(path),
-             "-f", "null", "-", "-progress", "pipe:1"],
-            capture_output=True, text=True, timeout=900,
-        )
-    except (OSError, sp.TimeoutExpired):
-        return 0.0
-    seconds = 0.0
-    for line in (proc.stdout or "").splitlines():
-        if not line.startswith("out_time_us="):
-            continue
+    if not ffmpeg:
+        logger.warning("FLAC length probe has no ffmpeg binary — cannot measure %s", path)
+        return 0.0, False
+    for attempt in range(1, _FLAC_PROBE_ATTEMPTS + 1):
         try:
-            seconds = max(seconds, int(line.split("=", 1)[1]) / 1_000_000.0)
-        except ValueError:
-            continue          # "out_time_us=N/A" on an empty file
-    _flac_seconds_store(path, seconds)
-    return seconds
+            proc = hidden_spawn.run(
+                # -threads 1: this is a disk read, not a decode worth a core.
+                # The default (one thread per logical core, 20 here) bought
+                # nothing and put a full-core burst behind an IO-bound probe.
+                [ffmpeg, "-nostdin", "-v", "quiet", "-threads", "1", "-i", str(path),
+                 "-f", "null", "-", "-progress", "pipe:1"],
+                capture_output=True, text=True, timeout=900,
+            )
+        except (OSError, sp.TimeoutExpired) as exc:
+            logger.warning(
+                "FLAC length probe failed for %s (attempt %d/%d): %s",
+                path, attempt, _FLAC_PROBE_ATTEMPTS, exc,
+            )
+            if attempt < _FLAC_PROBE_ATTEMPTS:
+                time.sleep(_FLAC_PROBE_BACKOFF_S * attempt)
+            continue
+        seconds = 0.0
+        for line in (proc.stdout or "").splitlines():
+            if not line.startswith("out_time_us="):
+                continue
+            try:
+                seconds = max(seconds, int(line.split("=", 1)[1]) / 1_000_000.0)
+            except ValueError:
+                continue          # "out_time_us=N/A" on an empty file
+        _flac_seconds_store(path, seconds)
+        return seconds, True
+    return 0.0, False
+
+
+def _flac_seconds(path: Path) -> float:
+    """The decoded length, or 0.0 when it could not be measured.
+
+    Convenience for callers that only need a number (the finalize's
+    verification, the tests). A caller that DELETES something must use
+    `_flac_seconds_probe` and honour its `answered` flag: 0.0 here is
+    ambiguous by design (nothing there, or no way to ask).
+    """
+    return _flac_seconds_probe(path)[0]
 
 
 def _flac_seconds_sidecar(path: Path) -> Path:
@@ -5384,6 +5448,41 @@ def _flac_seconds_store(path: Path, seconds: float) -> None:
         logger.debug("could not store the FLAC length cache for %s", path, exc_info=True)
 
 
+def _fetch_offset_read(outdir: Path) -> float:
+    """The last measured prefix for *outdir*, or 0.0 when there is none."""
+    try:
+        raw = (Path(outdir) / _FETCH_OFFSET_NAME).read_text(encoding="utf-8")
+        return max(0.0, float(json.loads(raw)["offset"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
+def _fetch_offset_write(outdir: Path, offset: float) -> None:
+    """Remember the measured prefix for the next attempt (see `_FETCH_OFFSET_NAME`)."""
+    try:
+        (Path(outdir) / _FETCH_OFFSET_NAME).write_text(
+            json.dumps({"offset": round(offset, 3)}), encoding="utf-8"
+        )
+    except (OSError, TypeError):
+        logger.debug("could not store the resume high-water mark in %s", outdir, exc_info=True)
+
+
+def _next_part_index(parts: Iterable[Path]) -> int:
+    """The first `part-NNNN.flac` index not already on disk.
+
+    Count + 1 is NOT enough: `_flac_seconds` only ever sees the parts the glob
+    returns, and a stray sweeper can leave `part-0001` gone while `part-0005`
+    stays. The pull must never open an EXISTING name (`ffmpeg -y` truncates it,
+    which is how a hand-written prefix disappears), so the highest index wins.
+    """
+    highest = 0
+    for part in parts:
+        match = re.search(r"(\d+)", part.name)
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return highest + 1
+
+
 def _fetch_resume_offset(outdir: Path) -> tuple[float, int]:
     """(decoded seconds already on disk, next part index) for *outdir*.
 
@@ -5391,21 +5490,65 @@ def _fetch_resume_offset(outdir: Path) -> tuple[float, int]:
     audio, and it is deleted together with everything after it so the parts
     stay one contiguous prefix of the VOD. A hole in the middle would resume
     from a length that is not the length.
+
+    MONOTONE, and the only number that may raise it is a decode of the bytes
+    on disk:
+
+    * a part that cannot be MEASURED raises `_FetchPrefixUnmeasurable` and
+      every byte stays. Returning 0.0 for "the probe failed" is what let one
+      transient failure delete a 21 634 s prefix (see `_FLAC_PROBE_ATTEMPTS`);
+    * when every part answered but the sum came out BELOW this dir's own
+      high-water mark, the high-water mark wins and the regression is logged
+      at WARNING. A prefix that only grew cannot measure shorter: the drop is
+      a mid-write/rewritten part, not audio that left the disk.
+    * the clamp needs the part set to be INTACT. A part that answered 0 is
+      deleted by the tail-only rule above (its bytes are really gone), and a
+      dir with no parts has no prefix: clamping those to the high-water mark
+      would resume past audio that is not there and leave `_finalize_fetch_parts`
+      refusing a file it can never produce. That case restarts from what the
+      disk actually holds, and says so.
     """
-    parts = sorted(outdir.glob(_FETCH_PART_GLOB))
+    parts = sorted(Path(outdir).glob(_FETCH_PART_GLOB))
+    high_water = _fetch_offset_read(outdir)
     offset = 0.0
+    intact = True
     for i, part in enumerate(parts):
-        seconds = _flac_seconds(part)
+        seconds, answered = _flac_seconds_probe(part)
+        if not answered:
+            raise _FetchPrefixUnmeasurable(
+                f"could not measure {part.name} after {_FLAC_PROBE_ATTEMPTS} attempts; "
+                f"{len(parts)} part(s) kept on disk for the next attempt"
+            )
         if seconds <= 0:
+            # Tail-only: this part holds no audio, so it and everything after it
+            # cannot be a prefix. An ANSWERED 0 is a real measurement (the old
+            # code's deletion rule), never the "could not measure" of above.
             for dead in parts[i:]:
                 try:
                     dead.unlink()
                 except OSError:
                     logger.debug("could not drop empty part %s", dead, exc_info=True)
             parts = parts[:i]
+            intact = False
             break
         offset += seconds
-    return offset, len(parts) + 1
+    if intact and parts and offset < high_water - 0.05:
+        logger.warning(
+            "audio parts measure %.1fs but this dir already measured %.1fs — "
+            "the prefix went BACKWARDS (a part was rewritten mid-pull); "
+            "keeping the high-water offset so nothing is re-pulled or skipped",
+            offset, high_water,
+        )
+        offset = high_water
+    elif high_water > offset + 0.05:
+        logger.warning(
+            "resume high-water for %s was %.1fs but the disk now holds %.1fs in "
+            "%d part(s): the prefix is gone (deleted or truncated); restarting "
+            "the pull from what is actually there",
+            Path(outdir).name, high_water, offset, len(parts),
+        )
+    _fetch_offset_write(outdir, offset)
+    return offset, _next_part_index(parts)
 
 
 def _scratch_bytes(outdir: Path) -> int:
@@ -5455,9 +5598,24 @@ def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0
     parts = sorted(outdir.glob(_FETCH_PART_GLOB))
     if not parts:
         raise RuntimeError("no audio parts to finalize")
-    expected = expected_s if expected_s > 0 else sum(_flac_seconds(p) for p in parts)
+    if expected_s > 0:
+        expected = expected_s
+    else:
+        expected = 0.0
+        for p in parts:
+            seconds, answered = _flac_seconds_probe(p)
+            if not answered:
+                raise RuntimeError(
+                    f"could not measure {p.name}: every part is kept for the next "
+                    "attempt instead of joining a shorter file"
+                )
+            expected += seconds
     if len(parts) == 1:
-        produced = _flac_seconds(parts[0])
+        produced, answered = _flac_seconds_probe(parts[0])
+        if not answered:
+            raise RuntimeError(
+                f"could not measure {parts[0].name}: the part is kept for the next attempt"
+            )
         if produced < expected - 2.0:
             raise RuntimeError(
                 f"fetched part holds {produced:.0f}s but {expected:.0f}s were pulled: "
@@ -5477,7 +5635,14 @@ def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0
          str(out_audio)],
         capture_output=True, timeout=3600,
     )
-    produced = _flac_seconds(out_audio) if proc.returncode == 0 else 0.0
+    produced, answered = (
+        _flac_seconds_probe(out_audio) if proc.returncode == 0 else (0.0, True)
+    )
+    if not answered:
+        raise RuntimeError(
+            f"concatenated audio could not be measured (ffmpeg rc={proc.returncode}): "
+            "keeping every part for the next attempt"
+        )
     if produced < expected - 2.0:
         raise RuntimeError(
             f"concatenated audio is {produced:.0f}s but {expected:.0f}s were pulled "
@@ -5669,8 +5834,17 @@ def _fetch_into_parts(
     """One attempt of the resumable pull (see _fetch_remote_audio)."""
     audio_url, headers = _resolve_remote_playback(platform, video_id, channel)
     total_sec = _video_duration_sec(platform, video_id)
+    offset_in = _fetch_offset_read(outdir)
     if out_audio.is_file():
-        done = _flac_seconds(out_audio)
+        done, answered = _flac_seconds_probe(out_audio)
+        if not answered:
+            # A finished file is 460 MB of audio. A probe that could not run is
+            # not evidence it is truncated, so it is kept and the attempt is
+            # retried instead (the sibling of the prefix rule).
+            raise _FetchPrefixUnmeasurable(
+                f"could not measure the finished {out_audio.name}; keeping it for "
+                "the next attempt"
+            )
         if done > 0 and (total_sec <= 0 or done >= total_sec - 1.0):
             # A previous attempt COMPLETED the pull and died in the ASR pass.
             # Re-pulling a finished 460 MB fetch is the same waste this whole
@@ -5684,13 +5858,23 @@ def _fetch_into_parts(
             return
         out_audio.unlink(missing_ok=True)   # truncated or stale: not the audio
     resume_at, part_index = _fetch_resume_offset(outdir)
+    parts = sorted(outdir.glob(_FETCH_PART_GLOB))
+    # ONE line per attempt, so a lost prefix is one grep away: offset_in is
+    # what the previous attempt left behind, offset_now what this attempt
+    # measured, parts how many files that measurement came from.
+    logger.info(
+        "%s %s audio fetch attempt: offset_in=%.3fs offset_now=%.3fs parts=%d "
+        "next_part=%d of %s",
+        platform, video_id, offset_in, resume_at, len(parts), part_index,
+        f"{total_sec:.0f}s" if total_sec > 0 else "unknown length",
+    )
     part = outdir / f"part-{part_index:04d}.flac"
-    if resume_at > 0:
-        logger.info(
-            "%s %s audio fetch resuming at %.1fs of %s (part %d, %s already on disk)",
-            platform, video_id, resume_at,
-            f"{total_sec:.0f}s" if total_sec > 0 else "unknown length",
-            part_index, f"{resume_at:.0f}s",
+    if part.exists():
+        # -y on an existing name TRUNCATES it: that is how a hand-written
+        # prefix disappears. _next_part_index already skips taken names, so
+        # this is the belt for a race between the glob and the spawn.
+        raise RuntimeError(
+            f"refusing to pull into the existing part {part.name} in {outdir}"
         )
     if total_sec > 0 and resume_at >= total_sec - 1.0:
         # A previous attempt fetched every second of the row but died before
@@ -5803,7 +5987,12 @@ def _fetch_into_parts(
             reason = f"stalled — no new audio for {int(exc.timeout)}s"
         else:
             reason = f"hit its {int(exc.timeout)}s ceiling"
-        kept = _fetch_resume_offset(outdir)[0]
+        try:
+            kept = _fetch_resume_offset(outdir)[0]
+        except _FetchPrefixUnmeasurable:
+            # The verdict must still name what survived the kill; the bytes are
+            # on disk either way, they just could not be measured right now.
+            kept = _fetch_offset_read(outdir)
         verdict = _YtDownloadTimedOut(
             f"{platform} VOD audio fetch {reason} for {video_id}; "
             f"{kept:.0f}s of audio kept on disk for the next attempt"
@@ -5825,9 +6014,13 @@ def _fetch_into_parts(
         )
     if not part.is_file() or part.stat().st_size == 0:
         raise RuntimeError(f"ffmpeg produced no audio for {platform}/{video_id}")
-    _finalize_fetch_parts(
-        outdir, out_audio, expected_s=resume_at + _flac_seconds(part)
-    )
+    part_seconds, answered = _flac_seconds_probe(part)
+    if not answered:
+        raise _FetchPrefixUnmeasurable(
+            f"could not measure {part.name} after this attempt wrote it; every part "
+            "is kept for the next attempt"
+        )
+    _finalize_fetch_parts(outdir, out_audio, expected_s=resume_at + part_seconds)
 
 
 def _has_local_archive(platform: str, video_id: str) -> bool:

@@ -87,8 +87,13 @@ def test_resume_offset_measures_the_decoded_part_not_its_header(tmp_path):
     assert next_index == 2, "the next attempt must write a NEW part, not overwrite"
 
 
-def test_resume_seeks_past_the_bytes_already_on_disk(tmp_path):
+def test_resume_seeks_past_the_bytes_already_on_disk(tmp_path, monkeypatch):
     """(a)+(d) Second attempt: same directory, same prefix, `-ss` past it."""
+    # The real temp dir is the worker's namespace and the suite's reaper skips
+    # `vodrip-transcribe-*` outright: a test-created dir there is never
+    # reclaimed (measured 2026-11-09 14:09: `G:\Temp\vodrip-transcribe-
+    # twitch-123456` from this very test). Pin it to the test's own root.
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     outdir = at._fetch_scratch_dir("twitch", "123456")
     assert outdir == at._fetch_scratch_dir("twitch", "123456"), (
         "the scratch dir must be STABLE per video — a new dir per attempt is "
