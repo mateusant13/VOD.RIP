@@ -785,6 +785,7 @@ def _init_schema() -> None:
         _ensure_original_columns(_conn)
         _ensure_captions_unavailable_column(_conn)
         _ensure_captions_unavailable_kind_column(_conn)
+        _ensure_vod_unavailable_columns(_conn)
         _ensure_transcript_kind_column(_conn)
         _ensure_original_failed_column(_conn)
         _ensure_lang_column(_conn)
@@ -1230,6 +1231,31 @@ def _ensure_captions_unavailable_kind_column(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_videos_captions_unavailable_kind "
         "ON videos(platform, captions_unavailable_kind)"
     )
+
+
+def _ensure_vod_unavailable_columns(conn: sqlite3.Connection) -> None:
+    """Idempotent migration: add videos.vod_unavailable_at / _reason.
+
+    Persists the "upstream says this VOD is gone" verdict so a click on an
+    expired VOD stops paying a full resolve to learn the same thing, and so
+    the listing can mark the row instead of offering it as clickable.
+    Measured 2026-11-10: 5 795 Twitch rows carry no archive_path, 4 243 of
+    them started before Twitch's ~60-day retention; VOD 2883275549 answered
+    `TwitchVodUnavailable` only after 9.0 s of resolve (24.8 s with the
+    capped boot) and the row's `status` had been the constant 'known'.
+
+    Deliberately NOT videos.status: that CHECK admits only
+    ('known','downloading','ready','failed') and an expired VOD is NONE of
+    those -- 'failed' would claim a download that never ran. These are two
+    nullable columns on the same row, the same shape as
+    captions_unavailable_at, and they are RELEASABLE (a VOD that comes back,
+    or a verdict that turns out to be transient, is cleared by the next
+    successful resolve). PRAGMA guard makes repeat calls no-ops."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)")}
+    if "vod_unavailable_at" not in cols:
+        conn.execute("ALTER TABLE videos ADD COLUMN vod_unavailable_at TEXT")
+    if "vod_unavailable_reason" not in cols:
+        conn.execute("ALTER TABLE videos ADD COLUMN vod_unavailable_reason TEXT")
 
 
 def _ensure_transcript_kind_column(conn: sqlite3.Connection) -> None:
@@ -5352,6 +5378,49 @@ def captions_unavailable_at(platform: str, video_id: str) -> Optional[str]:
         (platform, video_id),
     )
     return row[0]["captions_unavailable_at"] if row else None
+
+
+def mark_vod_unavailable(platform: str, video_id: str, reason: str) -> None:
+    """Stamp the upstream-gone verdict after a resolver PROVED it.
+
+    Only a terminal verdict belongs here: the resolver raised
+    TwitchVodUnavailable / KickVideoUnavailable / KickNotFound for this exact
+    row. A transient failure (gate freeze, 429, network blip) must never
+    reach this function -- a false marker hides a playable VOD for the whole
+    freshness window. No row writes nothing: the marker rides an existing row."""
+    execute(
+        "UPDATE videos SET vod_unavailable_at = ?, vod_unavailable_reason = ? "
+        "WHERE platform = ? AND video_id = ?",
+        (_now_iso(), str(reason)[:400], platform, video_id),
+    )
+
+
+def clear_vod_unavailable(platform: str, video_id: str) -> None:
+    """Clear the verdict after a resolve that DID produce a session.
+
+    Issued unconditionally: an UPDATE matching no rows (the common case, no
+    marker) modifies nothing, so the click path pays one statement and no
+    WAL churn instead of a read plus a conditional write."""
+    execute(
+        "UPDATE videos SET vod_unavailable_at = NULL, vod_unavailable_reason = NULL "
+        "WHERE platform = ? AND video_id = ? AND vod_unavailable_at IS NOT NULL",
+        (platform, video_id),
+    )
+
+
+def vod_unavailable(platform: str, video_id: str) -> Optional[tuple[Optional[str], Optional[str]]]:
+    """Stored (at, reason) for a video, or None when the row has no verdict.
+
+    Returns the raw stamp: the FRESHNESS decision belongs to the caller, the
+    same division as captions_unavailable_at (scheduler owns the TTL)."""
+    row = query(
+        "SELECT vod_unavailable_at, vod_unavailable_reason FROM videos "
+        "WHERE platform = ? AND video_id = ?",
+        (platform, video_id),
+    )
+    if not row:
+        return None
+    return row[0]["vod_unavailable_at"], row[0]["vod_unavailable_reason"]
 
 
 def captions_unavailable_kind(platform: str, video_id: str) -> Optional[str]:

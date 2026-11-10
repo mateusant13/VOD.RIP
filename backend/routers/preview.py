@@ -1500,6 +1500,23 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             preview_url = canonical_kick_clip_url(preview_url)
     except ValueError:
         logger.debug("preview: swallowed in a best-effort path", exc_info=True)
+    # A VOD THE RESOLVER ALREADY PROVED GONE IS REFUSED HERE, BEFORE ANY WORK.
+    # Measured 2026-11-10: Twitch VOD 2883275549 paid 9.0 s of resolve (24.8 s
+    # with the capped boot) on every click, forever, to learn what the previous
+    # click had already learned -- and `videos.status` recorded nothing, so the
+    # listing kept offering it. The verdict is written by the terminal handlers
+    # below (TwitchVodUnavailable / KickNotFound / a YouTube 404) and read here
+    # as one primary-key SELECT. Deliberately OUTSIDE the try below: an
+    # HTTPException raised inside it would be re-wrapped as a 500.
+    from services import vod_availability as _vodavail
+
+    _gone = _vodavail.fresh_verdict(preview_url)
+    if _gone:
+        logger.info(
+            "preview session refused from the persisted verdict url=%s: %s",
+            preview_url[:100], _gone[:200],
+        )
+        raise HTTPException(status_code=404, detail=_gone)
     # Twitch clips used to be REFUSED here (a 400 added 2026-10-11, when the
     # clip URL drained into the Twitch VOD chain and answered 500 after 8,034
     # ms). That refusal outlived its reason: resolve_stream_info has resolved
@@ -1546,6 +1563,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
 
                 warm_ms = (_time.monotonic() - t0) * 1000.0
                 log_server_session_created(warm, resolve_ms=warm_ms)
+                _vodavail.forget(preview_url)
                 return _preview_session_response(warm, warm_ms)
         # INSTANT CREATE. The POST used to hold this response for the whole
         # cold YouTube resolve (10.4-13.6 s measured through the Vite proxy).
@@ -1596,6 +1614,10 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         resolve_ms = (_time.monotonic() - t0) * 1000.0
         from services.preview_timing import log_server_session_created
         log_server_session_created(session, resolve_ms=resolve_ms)
+        # The resolve DID produce a session, so any stored gone-verdict is
+        # either stale or was wrong: clear it on the same row (no-op statement
+        # when there is no marker, which is the ordinary click).
+        _vodavail.forget(preview_url)
         # The badge fields this session's response will read, filled AFTER the
         # player has its `master_url` — the same fire-and-forget shape as the
         # transcribe bump below, and on the same dedicated pool so an archive
@@ -1691,6 +1713,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         # live recordings had their upstream removed). That is "gone", not a
         # bad request, and the message must name the VOD — not the channel.
         logger.info("preview: upstream gone url=%s: %s", preview_url[:100], e)
+        _vodavail.remember_gone(preview_url, str(e))
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         logger.warning("preview session rejected url=%s: %s", preview_url[:100], e)
@@ -1744,12 +1767,22 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
                 "preview session rejected url=%s status=404 msg=%s",
                 preview_url[:100], e,
             )
+            # Twitch itself says there is no playable source for this VOD. That
+            # verdict is what makes the NEXT click answer in ~ms instead of
+            # paying the same resolve again (measured 9.0 s per click on
+            # 2883275549 before this write existed).
+            _vodavail.remember_gone(preview_url, str(e))
             raise HTTPException(status_code=404, detail=str(e))
         # One structured-playability lookup for both the status and the message,
         # so a probe landing between two lookups cannot pair a 404 with "try
         # again" (or a 503 with "This video is unavailable.").
         status, message = youtube_error_response(e, preview=True, url=preview_url)
         logger.warning("preview session rejected url=%s status=%d msg=%s", preview_url[:100], status, message)
+        # 404 from the structured playability lookup is terminal (removed,
+        # private, does not exist); 503 is the transient bot gate and must NEVER
+        # be remembered -- that would hide a playable video for the window.
+        if status == 404:
+            _vodavail.remember_gone(preview_url, message)
         headers = {}
         if status == 503:
             # Gap 1: transient YouTube gate — the 30s negative cache makes an
