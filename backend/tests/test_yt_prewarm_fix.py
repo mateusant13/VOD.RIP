@@ -177,8 +177,16 @@ def test_batch_warm_skips_dead_vid_at_enqueue():
     assert captured == [], "dead vid must not be enqueued"
 
 
-def test_batch_warm_skips_run_during_gate_pause():
-    """During the global gate pause the warm _run fast-skips (no resolve)."""
+def test_batch_warm_refuses_at_submit_during_gate_pause():
+    """During the global gate pause the row is REFUSED, and says so.
+
+    Before 2026-11-10 the pause was only checked inside `_run`: the job was
+    submitted, registered in `_YOUTUBE_WARM_INFLIGHT` (so a click's
+    `create_session` could join a warm that would do nothing), and the chain
+    answered the caller nothing at all — the warm refresher's leg counted that
+    row `queued` on every pass. The answer is now part of the contract
+    (`YOUTUBE_QUEUE_OUTCOME_COUNTER`), so the refusal happens before the submit.
+    """
     _w._warm_bot_gate_pause_until = time.monotonic() + 3600
     captured: list = []
 
@@ -186,14 +194,11 @@ def test_batch_warm_skips_run_during_gate_pause():
         captured.append((fn, a, k))
 
     with um.patch("deps.WARM_EXECUTOR.submit", side_effect=_capture):
-        _w.kickoff_youtube_batch_warm(_vid_url("alivevid999"), prefer_height=360, channel_key="c1")
-    assert len(captured) == 1, captured
-    fn, args, kwargs = captured[0]
-    with um.patch.object(
-        _w, "warm_youtube_resolve_only",
-        side_effect=AssertionError("resolve must not run during gate pause"),
-    ):
-        fn(*args, **kwargs)
+        answer = _w.kickoff_youtube_batch_warm(
+            _vid_url("alivevid999"), prefer_height=360, channel_key="c1"
+        )
+    assert answer == "paused", answer
+    assert captured == [], "a paused platform must not occupy an executor slot"
 
 
 def test_warm_recent_channels_submits_and_dedups():

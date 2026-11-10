@@ -293,34 +293,69 @@ def kickoff_youtube_preflight_mux(
     from deps import GESTURE_WARM_EXECUTOR
 
     GESTURE_WARM_EXECUTOR.submit(_run)
+# WHAT THIS ANSWERED — the vocabulary `kickoff_youtube_batch_warm` returns.
+#
+# Every one of these was a silent `return` before, and the caller that matters
+# (the warm refresher's YouTube leg) has no other way to tell "the executor has
+# it" from "nothing will ever happen": measured 2026-11-10, a pass reported
+# `queued=6` and its log carries warm attempts for two of those six rows. The
+# leg counts these answers now (services/preview/warm_refresher.py::
+# YOUTUBE_QUEUE_OUTCOME_COUNTER), so a row that is dead, paused, rate-limited,
+# already in flight, or running on the fast-only lane is reported as itself
+# instead of as work in progress.
+YOUTUBE_QUEUE_OUTCOME_COUNTER = {
+    "queued": "queued",
+    "dead": "dead",
+    "paused": "skipped_paused",
+    "rate_limited": "skipped_rate_limited",
+    "inflight": "skipped_inflight",
+    "fast_only": "skipped_fast_only",
+    "no_key": "failed",
+}
+
+
 def kickoff_youtube_batch_warm(
     url: str,
     cookies_file: Optional[str] = None,
     prefer_height: int = 360,
     channel_key: str = "",
-) -> None:
-    """Lightweight warm for batch (startup) use.
+) -> str:
+    """Lightweight warm for batch (startup) use — returns one of
+    `YOUTUBE_QUEUE_OUTCOME_COUNTER`'s keys, so the caller can say WHY.
 
     - Deduped via the same _YOUTUBE_WARM_INFLIGHT set as kickoff_youtube_warm.
     - Skips the "active preview" bail so the user's first click doesn't
       cancel preloading.
     - Populates only the resolve cache (no preflight mux) so concurrent
       batch warm jobs don't fight over _PREFLIGHT_MUX_INFLIGHT.
+
+    The refusal checks that used to live only inside `_run` are taken HERE too
+    (`dead`, `paused`, `rate_limited`), because a caller that is told "queued"
+    for a job whose first byte of work is `return` cannot report a truthful
+    count. `_run` keeps them: the executor queue can be minutes deep, so the
+    state at submit is not the state at run — and when a run is dropped there
+    it now says so at INFO instead of vanishing at DEBUG.
     """
     from services.preview.session import create_session
     from services.ytdlp_hls import preview_fast_only_mode
 
     if preview_fast_only_mode():
-        return
+        return "fast_only"
     key = _youtube_warm_inflight_key(url)
-    if not key or _warm_vid_dead(key):
-        return
+    if not key:
+        return "no_key"
+    if _warm_vid_dead(key):
+        return "dead"
+    if time.monotonic() < _warm_bot_gate_pause_until:
+        return "paused"
+    if _warm_rate_limit_check():
+        return "rate_limited"
     # Register in-flight at ENQUEUE time (not run start) so create_session's
     # 1.5s + 3.0s wait can join a queued-but-not-running warm (startup storm
     # warms land within the wait window). Mirror kickoff_youtube_warm.
     with _YOUTUBE_WARM_LOCK:
         if key in _YOUTUBE_WARM_INFLIGHT:
-            return
+            return "inflight"
         done = threading.Event()
         _YOUTUBE_WARM_INFLIGHT[key] = done
 
@@ -328,11 +363,19 @@ def kickoff_youtube_batch_warm(
         from deps import WARM_WORK_SEMAPHORE
         try:
             if _warm_vid_dead(key):
+                logger.info("YouTube warm run dropped %s: dead mark armed", key[:11])
                 return
             if time.monotonic() < _warm_bot_gate_pause_until:
+                logger.info(
+                    "YouTube warm run dropped %s: bot-gate pause %.0fs left",
+                    key[:11], _warm_bot_gate_pause_until - time.monotonic(),
+                )
                 return
             # Rate-limit circuit breaker: skip if YouTube is rate-limiting us
             if _warm_rate_limit_check():
+                logger.info(
+                    "YouTube warm run dropped %s: rate-limit cooldown", key[:11]
+                )
                 return
             # warm_youtube_resolve_only itself builds + stashes the
             # session snapshot. Calling it twice would re-extract + re-build.
@@ -345,7 +388,11 @@ def kickoff_youtube_batch_warm(
                 _YOUTUBE_WARM_CONSECUTIVE_FAILURES = 0
                 _PRINTED_COOLDOWN = False
         except Exception as exc:
-            logger.debug("Warm failed for %s: %s", url, exc)
+            # Not DEBUG: a row whose whole chain failed is the reason a click
+            # stays cold, and "Warm failed" at DEBUG is a silence (report.md
+            # #12's class). The vid is enough to find the row, the message is
+            # what the resolve raised.
+            logger.info("YouTube warm failed for %s: %s", key[:11], exc)
             _record_warm_failure()
             raise
         finally:
@@ -357,6 +404,7 @@ def kickoff_youtube_batch_warm(
     from deps import WARM_EXECUTOR
 
     WARM_EXECUTOR.submit(_run)
+    return "queued"
 def _youtube_preflight_mux(
     url: str,
     prefer_height: int = 360,

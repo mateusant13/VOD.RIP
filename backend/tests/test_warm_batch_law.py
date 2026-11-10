@@ -29,6 +29,19 @@ YOUTUBE = "https://www.youtube.com/watch?v=cGohSg8mOfo"
 YOUTUBE2 = "https://www.youtube.com/watch?v=bXmj5_duK_s"
 
 
+def _accept(sink: list, url: str) -> str:
+    """Stub for `kickoff_youtube_batch_warm`: record the row, answer "queued".
+
+    The real function RETURNS its answer since 2026-11-10 (the vocabulary is
+    `services/preview/warm.py::YOUTUBE_QUEUE_OUTCOME_COUNTER`), and the leg turns
+    that answer into a counter. A stub returning None is now the "nobody knows
+    what happened to this row" case and counts as `failed` — so these arms would
+    otherwise pass vacuously.
+    """
+    sink.append(url)
+    return "queued"
+
+
 def _fresh_module():
     import importlib
 
@@ -43,7 +56,7 @@ def _drive(monkeypatch, gated: bool):
 
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: scheduled.append(url),
+        lambda url, prefer_height=360: _accept(scheduled, url),
     )
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: gated)
     monkeypatch.setattr("services.yt_gate.gate_remaining_sec", lambda: 1800.0)
@@ -111,7 +124,7 @@ def test_a_frozen_platform_never_starts_a_youtube_warm(monkeypatch):
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: True)
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: queued.append(url),
+        lambda url, prefer_height=360: _accept(queued, url),
     )
 
     rows = warm_refresher.plan_youtube_rows(_channels())
@@ -128,7 +141,7 @@ def test_an_open_platform_queues_the_newest_eight_per_channel(monkeypatch):
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: queued.append(url),
+        lambda url, prefer_height=360: _accept(queued, url),
     )
     monkeypatch.setattr(
         "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
@@ -157,7 +170,7 @@ def test_a_head_already_on_disk_is_not_re_queued(monkeypatch):
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: queued.append(url),
+        lambda url, prefer_height=360: _accept(queued, url),
     )
     monkeypatch.setattr(
         "services.preview.prog_head.prog_head_status", lambda url: {"ready": True}
@@ -182,7 +195,7 @@ def test_a_head_without_its_session_is_re_queued(monkeypatch):
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: queued.append(url),
+        lambda url, prefer_height=360: _accept(queued, url),
     )
     monkeypatch.setattr(
         "services.preview.prog_head.prog_head_status", lambda url: {"ready": True}
@@ -212,7 +225,7 @@ def test_a_video_its_chain_already_failed_is_counted_dead_not_queued(monkeypatch
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: queued.append(url),
+        lambda url, prefer_height=360: _accept(queued, url),
     )
     monkeypatch.setattr(
         "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
@@ -240,7 +253,7 @@ def test_the_same_row_is_queued_when_its_dead_mark_expired(monkeypatch):
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: queued.append(url),
+        lambda url, prefer_height=360: _accept(queued, url),
     )
     monkeypatch.setattr(
         "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
@@ -269,7 +282,7 @@ def test_a_video_with_no_progressive_tier_is_a_class_not_a_queue(monkeypatch):
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: queued.append(url),
+        lambda url, prefer_height=360: _accept(queued, url),
     )
     monkeypatch.setattr(
         "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
@@ -298,7 +311,7 @@ def test_the_same_row_is_queued_when_the_tier_verdict_is_absent(monkeypatch):
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: queued.append(url),
+        lambda url, prefer_height=360: _accept(queued, url),
     )
     monkeypatch.setattr(
         "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}

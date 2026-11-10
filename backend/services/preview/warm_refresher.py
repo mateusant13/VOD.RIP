@@ -821,6 +821,40 @@ def _refresh_resolve(row: Dict[str, Any]) -> bool:
 # nothing (measured today: three queued warms, three `ready=false` 24 s later).
 YOUTUBE_LEG_MAX_PER_PASS = 96
 
+# EVERY OUTCOME A PLANNED ROW CAN HAVE — `planned` must equal their sum.
+#
+# Three of these are new, and each one was a number nobody could act on:
+#
+#   * `deferred` — the walk stops at `PASS_BUDGET_SEC`/`stop`, but the leg
+#     reported the whole plan as if it had examined it. Measured 2026-11-10 in
+#     the detached worker's log (`backend/logs/background.log`, 00:02:31, its
+#     own process — NOT the API's): `planned=96 queued=0 already=0 frozen=0`,
+#     i.e. 96 rows planned and 96 rows nobody looked at, with nothing in the
+#     line to say so.
+#   * `skipped_*` — the warm chain refuses the row at submit (dead mark,
+#     bot-gate pause, rate-limit cooldown, already in flight, fast-only lane)
+#     and the leg counted it `queued` anyway. Measured 2026-11-10
+#     (`tmp/vodrip-devall-api.log` 00:30:12, the SAME process whose answer
+#     `/api/preview/warm/refresh` returned): `queued=6` in a pass whose log
+#     carries warm attempts for two of those six. The answers come from
+#     `services/preview/warm.py::kickoff_youtube_batch_warm`, which returns
+#     `YOUTUBE_QUEUE_OUTCOME_COUNTER`'s key.
+#   * `failed` — a kickoff that raised (or answered something the chain does
+#     not define) used to be swallowed at `logger.debug` and counted nowhere.
+_LEG_OUTCOME_KEYS: Tuple[str, ...] = (
+    "already",
+    "dead",
+    "no_progressive",
+    "gate_frozen",
+    "queued",
+    "failed",
+    "skipped_paused",
+    "skipped_rate_limited",
+    "skipped_inflight",
+    "skipped_fast_only",
+    "deferred",
+)
+
 
 def _yt_id(url: Any) -> str:
     """The 11-char YouTube id, or "" — used only for the ledger row."""
@@ -900,15 +934,18 @@ def warm_youtube_rows(
     stop: Optional[threading.Event] = None,
     deadline: Optional[float] = None,
 ) -> Dict[str, int]:
-    """Queue a warm per row unless the platform is frozen, dead, or the head is ready."""
-    counts = {
-        "planned": len(rows),
-        "queued": 0,
-        "already": 0,
-        "dead": 0,
-        "no_progressive": 0,
-        "gate_frozen": 0,
-    }
+    """Queue a warm per row and account for EVERY planned row.
+
+    `planned` is what the pass intended and `examined` what it actually looked
+    at, so `planned == examined + deferred` — a walk cut by the pass budget says
+    how many rows it never reached instead of dropping them from the numbers.
+    Every examined row then lands in exactly one outcome, so
+    `planned == sum(_LEG_OUTCOME_KEYS)` holds for every pass: the log line and
+    the `/api/preview/warm/refresh` body are an accounting, not a hint.
+    """
+    counts: Dict[str, int] = {key: 0 for key in _LEG_OUTCOME_KEYS}
+    counts["planned"] = len(rows)
+    counts["examined"] = 0
     from services.yt_gate import youtube_gate_active
 
     if youtube_gate_active():
@@ -919,76 +956,117 @@ def warm_youtube_rows(
             "youtube warm leg: bot-gate armed — 0 of %d row(s) queued", len(rows)
         )
         return counts
-    from services.preview.prog_head import prog_head_status
+    from services.preview.prog_head import no_progressive_tier, prog_head_status
     from services.preview.session import warm_session_available
-    from services.preview.warm import _warm_vid_dead, _youtube_warm_inflight_key
+    from services.preview.warm import (
+        YOUTUBE_QUEUE_OUTCOME_COUNTER,
+        _warm_vid_dead,
+        _youtube_warm_inflight_key,
+    )
+    from services.preview_service import kickoff_youtube_batch_warm
 
-    for row in rows:
-        if stop is not None and stop.is_set():
+    for index, row in enumerate(rows):
+        if (stop is not None and stop.is_set()) or (
+            deadline is not None and time.monotonic() >= deadline
+        ):
+            counts["deferred"] = len(rows) - index
             break
-        if deadline is not None and time.monotonic() >= deadline:
-            break
+        counts["examined"] += 1
         url = str(row.get("url") or "")
         if not url:
+            counts["failed"] += 1
             continue
-        # A DEAD ROW IS NOT A QUEUED ROW. `kickoff_youtube_batch_warm` returns
-        # immediately for a video whose chain already failed (`_warm_vid_dead`
-        # holds it for 6 h), but the leg counted it as "queued" anyway - so a
-        # plan could report "queued 20" on every pass while nothing was being
-        # warmed, and `already` never converged. MEASURED 2026-11-09: the 20
-        # unwarmed rows of a 96-row YouTube plan were videos yt-dlp itself calls
-        # "This video is unavailable" (2cXqQPbZztE, 71c06noLAeM), dead-marked
-        # after `extract fail reason=all_fallbacks_exhausted`. They are counted
-        # here instead of queued, so planned = already + dead + queued.
+        # A DEAD ROW IS NOT A QUEUED ROW. `kickoff_youtube_batch_warm` refuses a
+        # video whose chain already failed (`_warm_vid_dead` holds it for 6 h),
+        # and counting it `queued` made a plan report "queued 20" on every pass
+        # while nothing was being warmed. MEASURED 2026-11-09: the 20 unwarmed
+        # rows of a 96-row YouTube plan were videos yt-dlp itself calls "This
+        # video is unavailable" (2cXqQPbZztE, 71c06noLAeM), dead-marked after
+        # `extract fail reason=all_fallbacks_exhausted`. Counted here instead,
+        # and the chain's own `dead` answer lands in the same bucket below.
+        key = ""
         try:
             key = _youtube_warm_inflight_key(url)
             if key and _warm_vid_dead(key):
                 counts["dead"] += 1
                 continue
         except Exception:  # noqa: BLE001 - a status read must never break the leg
-            logger.debug("youtube warm leg: dead check failed", exc_info=True)
+            logger.info(
+                "youtube warm leg: dead check failed for %s", url[:60], exc_info=True
+            )
         # A VIDEO WITH NO PROGRESSIVE TIER CANNOT BE HEAD-WARMED, and the warm says
         # so on disk (see `note_no_progressive_tier`, TTL 6 h). Counting it as
         # `queued` made the leg resolve the same unwarmable row every pass and made
         # the gate read it as a cold click; it is a class, not a miss.
         try:
-            from services.preview.prog_head import no_progressive_tier
-
             if key and no_progressive_tier(key, 360):
                 counts["no_progressive"] += 1
                 continue
         except Exception:  # noqa: BLE001 - a status read must never break the leg
-            logger.debug("youtube warm leg: head-mode check failed", exc_info=True)
+            logger.info(
+                "youtube warm leg: head-mode check failed for %s", url[:60], exc_info=True
+            )
+        # THE SAME PREDICATE THE STATUS ROUTE READS, in the same order:
+        # `routers/preview.py::preview_warm_status` answers `ready` from
+        # `prog_head_status` and `session_available` from `warm_session_available`.
+        # `already` is reachable ONLY on the branch where `ready` came back True —
+        # written as two branches, not an `and`, because an `and` reads the same
+        # today and silently drifts the day either side gains a term, and because
+        # a row the status route calls cold must be impossible to count as warm.
+        head_ready = False
+        session_ready = False
         try:
-            # A HEAD ON DISK IS NOT A WARM CLICK. `prog_head_status.ready` says
-            # the opening 6 s are cached, which is what the first frame reads;
-            # the click also needs a SESSION SNAPSHOT (`create_warm_session`,
-            # disk only) to skip `POST /api/preview/session`. Those two expire
-            # on different clocks: the head lives 24 h, the snapshot carries a
-            # googlevideo signature that dies in hours. Skipping on the head
-            # alone therefore stopped re-warming a row whose snapshot had
-            # expired — measured 2026-11-09 on youtube LSfGpKm0Fr4:
-            # `prog_head_status -> ready=True, seconds=6.0` with
-            # `warm_session_available -> False`, i.e. `ready` in the gate's
-            # table and a 556-676 ms session POST on every click.
-            if prog_head_status(url).get("ready") and warm_session_available(
-                url, 360
-            ):
-                counts["already"] += 1
-                continue
+            head_ready = bool(prog_head_status(url).get("ready"))
+            if head_ready:
+                session_ready = warm_session_available(url, 360)
         except Exception:  # noqa: BLE001 - a status read must never break the leg
-            logger.debug("youtube warm leg: status read failed", exc_info=True)
+            logger.info(
+                "youtube warm leg: status read failed for %s", url[:60], exc_info=True
+            )
+        if head_ready and session_ready:
+            counts["already"] += 1
+            continue
+        # Head on disk but the snapshot expired (they expire on different clocks:
+        # the head lives 24 h, the snapshot's googlevideo signature dies in
+        # hours) — measured 2026-11-09 on youtube LSfGpKm0Fr4: `ready=True,
+        # seconds=6.0` with `session_available -> False`, i.e. `ready` in the
+        # gate's table and a 556-676 ms session POST on every click. Queued.
         try:
-            from services.preview_service import kickoff_youtube_batch_warm
+            answer = kickoff_youtube_batch_warm(url, prefer_height=360)
+        except Exception as exc:  # noqa: BLE001 - best effort
+            counts["failed"] += 1
+            logger.info("youtube warm leg: queue failed for %s: %s", url[:60], exc)
+            continue
+        bucket = YOUTUBE_QUEUE_OUTCOME_COUNTER.get(str(answer), "")
+        if not bucket:
+            # An answer the chain does not define is not "queued": it is a row
+            # nobody knows the fate of, and mixing it into `queued` is exactly
+            # how this leg reported work that never happened.
+            counts["failed"] += 1
+            logger.info(
+                "youtube warm leg: unknown queue answer %r for %s", answer, url[:60]
+            )
+            continue
+        counts[bucket] += 1
 
-            kickoff_youtube_batch_warm(url, prefer_height=360)
-            counts["queued"] += 1
-        except Exception:  # noqa: BLE001 - best effort
-            logger.debug("youtube warm leg: queue failed %s", url[:60], exc_info=True)
+    accounted = sum(counts[outcome] for outcome in _LEG_OUTCOME_KEYS)
+    if accounted != counts["planned"]:
+        # Cannot happen by construction (the loop assigns exactly one outcome
+        # per examined row and `deferred` takes the rest) — if it ever does, the
+        # counters are lying and that is worth an ERROR, not a wrong number.
+        logger.error(
+            "youtube warm leg: counters do not reconcile — planned=%d outcomes=%d %s",
+            counts["planned"], accounted, counts,
+        )
     logger.info(
-        "youtube warm leg: planned=%d queued=%d already=%d dead=%d noprog=%d frozen=%d",
-        counts["planned"], counts["queued"], counts["already"], counts["dead"],
-        counts["no_progressive"], counts["gate_frozen"],
+        "youtube warm leg: planned=%d examined=%d deferred=%d already=%d queued=%d "
+        "dead=%d noprog=%d frozen=%d failed=%d paused=%d rate=%d inflight=%d "
+        "fastonly=%d",
+        counts["planned"], counts["examined"], counts["deferred"],
+        counts["already"], counts["queued"], counts["dead"],
+        counts["no_progressive"], counts["gate_frozen"], counts["failed"],
+        counts["skipped_paused"], counts["skipped_rate_limited"],
+        counts["skipped_inflight"], counts["skipped_fast_only"],
     )
     return counts
 

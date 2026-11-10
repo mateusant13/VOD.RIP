@@ -311,5 +311,10 @@ def test_the_hover_warm_refuses_to_claim_a_gated_warm(monkeypatch):
     monkeypatch.setattr("services.yt_gate.gate_remaining_sec", lambda: 42.0)
 
     body = asyncio.run(mod.preview_warm(mod.PreviewWarmRequest(url=YOUTUBE)))
-    assert body == {"warmed": False, "reason": "gate", "retry_in": 42.0}, body
+    # The route also answers `session_available` (a disk fact about the row, not
+    # part of the gate claim), so compare the claim's own keys instead of the
+    # whole body — the committed expectation predates that key.
+    assert {k: body[k] for k in ("warmed", "reason", "retry_in")} == {
+        "warmed": False, "reason": "gate", "retry_in": 42.0,
+    }, body
     assert called == []
