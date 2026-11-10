@@ -262,8 +262,14 @@ export function useSettingsSync({
   const handleSaveSettings = useCallback(async () => {
     if (!settings) return;
     try {
+      // The plugin map belongs to POST /api/plugins alone. GET returns it,
+      // and a page that echoes it back reverts a toggle made in another tab
+      // (measured 2026-11-10: the live-preview plugin turned itself off).
+      const { plugins: _stalePlugins, ...owned } = settings as AppSettings & {
+        plugins?: Record<string, boolean> | null;
+      };
       const payload: AppSettings = {
-        ...settings,
+        ...owned,
         panel_layout: {
           previewPanelWidth,
           urlAside: urlAsidePanelSize,

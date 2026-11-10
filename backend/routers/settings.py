@@ -468,19 +468,9 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
             current.features = cur
         except Exception:
             current.features = dict(update.features or {})
-    if update.plugins is not None:
-        # Same unknown-key filter the features branch above uses, keyed by the
-        # plugin registry's settingsKeys. Kept as its own branch so the two
-        # registries stay independent (no feature->plugin conversion here).
-        try:
-            from services.plugin_registry import _BY_KEY as _plugin_keys
-            cur = dict(current.plugins or {})
-            for k, v in (update.plugins or {}).items():
-                if k in _plugin_keys:
-                    cur[k] = bool(v)
-            current.plugins = cur
-        except Exception:
-            current.plugins = dict(update.plugins or {})
+    # The plugin map is NOT writable here: POST /api/plugins is its only
+    # writer (see SettingsUpdate — accepting it let a stale page revert a
+    # toggle the owner had already made).
     # save() is a CAS merge: what landed on disk may carry a key a concurrent
     # writer committed (see services/settings.py). Return that, not the local
     # pre-merge view, so the AppSettings response reports what is actually

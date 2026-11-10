@@ -306,7 +306,13 @@ class SettingsUpdate(BaseModel):
     ai_api_key: Optional[str] = None
     caption_low_latency: Optional[bool] = None
     features: Optional[Dict[str, bool]] = None
-    plugins: Optional[Dict[str, bool]] = None
+    # NO `plugins` here, deliberately. A plugin flag has exactly ONE writer:
+    # POST /api/plugins. GET /api/settings returns the map, so a page that
+    # loads settings and later saves the whole object used to echo a STALE
+    # plugin flag back and silently turn the plugin off (measured
+    # 2026-11-10: plugin_live_preview reverted to false on disk mid-session
+    # with no user action). Accepting the field at all is the defect, so the
+    # field is gone and pydantic drops what a client still sends.
     window_policy: Optional[Dict[str, str]] = None
 class OpenFolderRequest(BaseModel):
     path: str
