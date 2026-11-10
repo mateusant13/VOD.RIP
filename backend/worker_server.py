@@ -294,6 +294,121 @@ def _pump(stream, logf) -> None:
     stream.close()
 
 
+# --- this tree's own io, so a stutter DM gets an answer from our log ---------
+#
+# Measured 2026-11-10 (control, this box): psutil.io_counters is
+# GetProcessIoCounters, and it does NOT count socket bytes — an 8 MB loopback
+# socketpair transfer moved the counter by 0 ops. So an "io 62.1 MB/s at
+# 14 938 ops/s" DM is FILE/device io at 4 157 B/op, i.e. page-granular: on this
+# stack that is SQLite WAL frames (4 KB page), not the audio pulls' network.
+# The class had no number of its own anywhere in this log — the supervisor
+# logged spawns and watchdogs but never what the child cost — so a DM naming
+# this tree could not be answered by this tree. Two lines per spawn fix that.
+IO_CEILING_MBPS = 4.0
+
+
+class ChildIoMeter(threading.Thread):
+    """Sample a child tree's io counters WHILE it lives; totals at stop.
+
+    A counter read after the child exits is worthless — psutil cannot reach a
+    dead pid, and the first version of this instrument proved it: a child that
+    read 96 MB reported `io 0.0 MB` because the sample was taken post-mortem.
+    io_counters are cumulative per process, so the LAST reading taken before a
+    pid disappears IS its lifetime total; ffmpeg grandchildren are summed the
+    same way, one remembered total per pid.
+    """
+
+    SAMPLE_S = 2.0
+
+    def __init__(self, pid: int, stop: threading.Event) -> None:
+        super().__init__(daemon=True, name=f"child-io-meter-{pid}")
+        self._root = pid
+        # NOT `_stop`: that name is Thread._stop() and shadowing it made
+        # join() raise TypeError('Event' object is not callable).
+        self._stop_evt = stop
+        self._seen: dict[int, float] = {}
+
+    def _sample(self) -> None:
+        try:
+            import psutil  # noqa: PLC0415 - optional at runtime
+        except Exception:  # noqa: BLE001
+            return
+        pids = [self._root]
+        try:
+            pids += [c.pid for c in psutil.Process(self._root).children(recursive=True)]
+        except Exception:  # noqa: BLE001 - the tree may be gone mid-walk
+            pass
+        for pid in pids:
+            try:
+                i = psutil.Process(pid).io_counters()
+            except Exception:  # noqa: BLE001
+                continue
+            # Cumulative: keep the largest reading, never a delta.
+            self._seen[pid] = max(
+                self._seen.get(pid, 0.0), float(i.read_bytes + i.write_bytes)
+            )
+
+    def run(self) -> None:
+        while not self._stop_evt.wait(self.SAMPLE_S):
+            self._sample()
+
+    def total(self) -> float | None:
+        self._sample()
+        if not self._seen:
+            return None
+        return sum(self._seen.values())
+
+
+def _tree_io_bytes() -> float | None:
+    """(read+write) bytes for THIS process only; None if unmeasurable.
+
+    Scoped to the supervisor on purpose: a child's bytes are attributed by
+    `ChildIoMeter` (which samples while the child lives, because a counter read
+    after exit is a dead pid), and double-counting both halves would inflate
+    the number the DM is answered with.
+    """
+    try:
+        import psutil  # noqa: PLC0415 - optional at runtime
+
+        i = psutil.Process().io_counters()
+        return float(i.read_bytes + i.write_bytes)
+    except Exception:  # noqa: BLE001 - a counter never breaks the daemon
+        return None
+
+
+def _child_cost(logf, self_before: float | None, meter: "ChildIoMeter", started: float, rc: int) -> None:
+    """One line: what this child moved and what the supervisor itself moved.
+
+    The rate is stated even when it is small — a quiet child proves the tree was
+    NOT the pulse, which is the other half of the same DM.
+    """
+    elapsed = max(1e-6, time.monotonic() - started)
+    child_bytes = meter.total()
+    self_after = _tree_io_bytes()
+    self_bytes = (
+        None
+        if self_before is None or self_after is None
+        else max(0.0, self_after - self_before)
+    )
+    parts: list[str] = []
+    if child_bytes is None:
+        parts.append("child CANNOT-MEASURE")
+    else:
+        parts.append(f"child io {child_bytes / 1e6:.1f} MB")
+    if self_bytes is None:
+        parts.append("self CANNOT-MEASURE")
+    else:
+        parts.append(f"self io {self_bytes / 1e6:.1f} MB")
+    total = (child_bytes or 0.0) + (self_bytes or 0.0)
+    rate = total / 1e6 / elapsed
+    verdict = ">" if rate > IO_CEILING_MBPS else "<="
+    _log(
+        logf,
+        f"child cost: {' + '.join(parts)} over {elapsed:.1f}s = {rate:.2f} MB/s "
+        f"({verdict} ceiling {IO_CEILING_MBPS:.1f} MB/s), rc={rc}",
+    )
+
+
 def _singleton_mutex_held() -> bool:
     """True when another worker_server holds the machine-session mutex.
 
@@ -1598,6 +1713,8 @@ def main() -> int:
                 _log(logf, "queue empty — no open rows; not booting a child")
                 return 0
             done_before = _finished_job_count()
+            io_before = _tree_io_bytes()
+            started_at = time.monotonic()
             _log(logf, f"spawn: {' '.join(cmd)}")
             proc = hidden_spawn.Popen(
                 cmd,
@@ -1622,6 +1739,10 @@ def main() -> int:
             # Resource watchdog: monitor child RSS and kill if over cap
             # for 3 consecutive 60s checks.
             watchdog_stop = threading.Event()
+            # io attribution rides the same stop event: it must sample while
+            # the child is ALIVE (a post-mortem counter read is a dead pid).
+            io_meter = ChildIoMeter(proc.pid, watchdog_stop)
+            io_meter.start()
             watchdog = threading.Thread(
                 target=_resource_watchdog,
                 args=(logf, proc, watchdog_stop),
@@ -1680,6 +1801,7 @@ def main() -> int:
 
             watchdog_stop.set()
             current["proc"] = None
+            _child_cost(logf, io_before, io_meter, started_at, rc)
             # The child's own `finally` cannot run after a hard kill, and a
             # killed transcription leaks a whole VOD's decode (~745 MB measured
             # 2026-11-07: 5 152.9 MB of orphans on G:). The dirs carry the

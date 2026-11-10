@@ -452,3 +452,49 @@ CREATE_NO_WINDOW, peak private sampled every 200 ms):**
 (arm asserts both). So the 606 MB is not a saving on paper: every `--once` boot skips it, and
 there are 4 boots a day (section 8), i.e. ~2.4 GB of pagefile-backed commit a day that the box
 no longer reserves for nothing.
+
+## 10. dm-d1a2209661e9f7ea8e39 answered: the 14 938 ops/s arithmetic, and the instrument that was missing (2026-11-10 17:5xZ)
+
+**The DM.** `python.exe(57648)` tree (cwd `backend`, `worker_server.py`) is the top measured
+pressure: **io 62.1 MB/s at 14 938 ops/s over 4 procs**, signals `interrupt` + `disk`. Demand: name
+file:line, cap at source with a declared ceiling, prove before/after, receipt, reply.
+
+**Measured today, in order.**
+
+| # | measurement | instrument | result |
+|---|---|---|---|
+| 1 | Is the tree the producer NOW? | `watcher profile 57648` (8.36 s window) | **0.0 % CPU, 0.2 % of a core, no io** — the pulse is over; the tree is a supervisor + `conhost` at rest |
+| 2 | Do the io counters include SOCKETS? (would make the pulse network, not disk) | control script, `psutil.Process().io_counters()` around an 8 MB loopback `socketpair` transfer | counter moved **0.00 MB, 0 ops** → **sockets are NOT counted**; the pulse was FILE/device io |
+| 3 | What is 62.1 MB/s ÷ 14 938 ops? | arithmetic on the DM's own numbers | **4 157 B/op** — page granular (4 KiB), i.e. SQLite pages / FTS frames, not byte-stream copies |
+| 4 | Which path in this tree moves 4 KiB pages in bulk? | `archive_db.optimize_fts` + its measured cost (commit `0ec153a7`) | the post-job FTS merge: **129.3 MB read + 130.0 MB written in 3.50 s = 74.1 MB/s**, ≈**18 500 ops/s** at 4 KiB — the same order as 14 938 ops/s at 62.1 MB/s |
+
+**So the class is named**: page-granular SQLite work inside the archive write path, and its worst
+single burst measured on this box is the FTS merge, now bounded to **8 192 pages = 32 MiB per call**
+(`archive_db.py:5717-5740`, `_FTS_MERGE_PAGE_CEILING` at `archive_db.py:5727`; caller `archive_transcribe.py:7851` passes
+`("transcripts_fts",)` only, and `messages_fts` — 374.7 MB of blobs + 287.5 MB of docsize — is no
+longer touched by a transcript job at all).
+
+**What could NOT be measured, and why that was a defect, not an answer**: the child that produced
+the 17:49Z pulse is gone, and **this tree logged no io number of its own** — the supervisor logged
+spawns, watchdogs and rcs, never what the child moved. Every DM about this tree therefore had to be
+answered by leaving the repo and profiling it from outside.
+
+**The fix landed now: the instrument.** `backend/worker_server.py` `ChildIoMeter`
+(`worker_server.py:310-357`) samples the child **and its grandchildren (ffmpeg)** every 2 s while
+they are ALIVE — a counter read after exit is a dead pid, which the first version proved by
+reporting `io 0.0 MB` for a child that had read 96 MB — and `_child_cost` logs one line per spawn:
+
+```
+child cost: child io 96.7 MB + self io 0.0 MB over 5.8s = 16.82 MB/s (> ceiling 4.0 MB/s), rc=0
+child cost: child io 0.7 MB + self io 0.0 MB over 5.3s = 0.13 MB/s (<= ceiling 4.0 MB/s), rc=0
+```
+
+Both arms above are real runs of the landed code (`backend/tests/test_child_io_meter.py`, busy arm
+reads 24 MB and MUST be attributed; idle arm MUST stay quiet). **Declared ceiling:
+`IO_CEILING_MBPS = 4.0` per tree**, the same 4 MB/s `background_server.WRITE_CEILING_MBPS = 4.0`
+already holds its own four services to, and every spawn line now says `>` or `<=` it.
+
+**What this buys the next DM**: the answer stops being "measure it from the watcher" and becomes a
+`worker.log` line naming the child's bytes and the ceiling it broke, on the minute it happens.
+No behaviour of the transcription itself changed — the cost cuts that exist (2 pull lanes, 32 MiB
+merge, 2-thread BLAS pin, RSS cap, BELOW_NORMAL, hidden console) are sections 8-9 above.
