@@ -5497,20 +5497,46 @@ def _fetch_into_parts(
         # progress; 0.9 is the ceiling because the last tenth is the ASR pass,
         # which reports its own 0..1. Duration unknown keeps the old
         # liveness-only touch (progress=None) rather than inventing a number.
+        #
+        # BUT ONLY WHEN A BYTE MOVED. A `update_job(job_id, progress=<same
+        # value>)` call still advances work_heartbeat (archive_db.update_job
+        # stamps it whenever progress is passed), so the previous version
+        # certified a WEDGED pull as working every 300 s: the transcribe cap
+        # then counted it for the full 45 minutes and the plan watcher's
+        # liveness bound read "progress moved" off a number that had not
+        # changed. MEASURED 2026-11-09 21:12Z: the only 'running' transcribe row
+        # had 0 KB/s of scratch growth and 0 %cpu for 130 s. So the work mark is
+        # spent on GROWTH; a stale pull gets the liveness touch only, which
+        # keeps the coarse reclaim window off a live executor without pretending
+        # it is delivering.
+        last_written = -1
         while not watchdog_stop.wait(_FETCH_HEARTBEAT_INTERVAL_S):
             if not job_id:
                 continue
-            progress = None
-            if expected_bytes > 0:
-                written = 0
-                for p in outdir.glob(_FETCH_PART_GLOB):
-                    try:
-                        written += p.stat().st_size
-                    except OSError:
-                        continue      # finalized/removed under us: not an error
-                progress = min(0.9, written / expected_bytes)
+            written = 0
+            for p in outdir.glob(_FETCH_PART_GLOB):
+                try:
+                    written += p.stat().st_size
+                except OSError:
+                    continue      # finalized/removed under us: not an error
             try:
-                archive_db.update_job(job_id, progress=progress)
+                if written == last_written:
+                    # Nothing arrived: a liveness touch, NOT a work mark.
+                    archive_db.update_job(job_id)
+                    continue
+                last_written = written
+                if expected_bytes > 0:
+                    archive_db.update_job(job_id, progress=min(0.9, written / expected_bytes))
+                else:
+                    # Duration unknown: keep the row's own number and let the
+                    # stamp (not the value) be the work mark.
+                    current = archive_db.query(
+                        "SELECT progress FROM archive_jobs WHERE id=?", (job_id,)
+                    )
+                    archive_db.update_job(
+                        job_id,
+                        progress=float(current[0]["progress"] or 0.0) if current else 0.0,
+                    )
             except Exception:
                 logger.debug("fetch heartbeat failed for %s", job_id, exc_info=True)
 
@@ -6138,6 +6164,28 @@ def _transcribe_audio_source(
 # both, so the boundary-instant race (fetch exactly at the window edge)
 # cannot hand a live job to a second lane.
 _STALE_JOB_TIMEDELTA = timedelta(minutes=45)
+# The window a TRANSCRIBE row's WORK mark must move inside to hold the cap.
+#
+# MEASURED 2026-11-09 21:12-21:15Z, live archive: `transcribe-kick-72e564c1`
+# sat `status='running'` with `worker_pid=43960` — a pid that was ALREADY GONE
+# (psutil.pid_exists -> False) — a frozen heartbeat, 0 ffmpeg children, 0 KB/s
+# of network and 0 % of CPU for the whole 130 s sample, while 645 rows sat
+# due. The cap (1) counted it (its heartbeat was 174 s old, far inside the
+# 45-minute window) and `claim_gate_reason()` reported that as "one VOD at a
+# time is the configured policy, not a stall" — a sentence that sends the next
+# reader hunting a stall that does not exist. The lane was simply empty.
+#
+# So a row holds a lane only while it can PROVE work inside this window: the
+# work mark (`work_heartbeat`, advanced by progress/status writes ONLY) is
+# newer than the window, and its recorded owner pid is alive. 1 500 s is
+# `worker_server.JOB_LIVENESS_BOUND_S` (1 350 s) plus one 150 s poll: the
+# worker already condemns a row that has not stamped progress in 1 350 s as
+# lifeless, so a row past that bound must not be the reason the queue stands
+# still. The same window is the stale-reclaim cutoff below, so a row the cap
+# stops counting is ALSO the row the claim reclaims in that same pass — the
+# escape cannot lag the gate by the old 45 minutes.
+_TRANSCRIBE_WORK_WINDOW_S = 1500.0
+_TRANSCRIBE_WORK_WINDOW = timedelta(seconds=_TRANSCRIBE_WORK_WINDOW_S)
 # Chat-history backfills run one yt-dlp/GQL pass per video; a 13.5h VOD's
 # live-chat replay can legitimately exceed the transcribe reclaim window,
 # so 'chat' jobs get a 2h grace before a dead executor is assumed.
@@ -6256,6 +6304,46 @@ _transcribe_cap: list[int] = [0]
 _live_placeholder_swept = False
 
 
+def _live_transcribe_lanes() -> tuple[int, list]:
+    """(lanes actually held, the rows that were REJECTED and why).
+
+    One predicate for both the cap and the diagnostic, so the sentence a
+    reader sees and the gate the queue obeys can never disagree (they did:
+    `claim_gate_reason` called a dead-owner ghost "the configured policy").
+
+    A 'running' transcribe row holds a lane only when
+      * its work mark moved inside `_TRANSCRIBE_WORK_WINDOW_S`, and
+      * its recorded owner pid is alive (an unrecorded pid is legacy: the work
+        mark alone decides).
+
+    MEASURED BEFORE THE FIX (2026-11-09 21:12:09Z, live): the single running
+    row had a dead pid and a frozen heartbeat and still shut all 645 rows.
+    """
+    cutoff = (datetime.now(timezone.utc) - _TRANSCRIBE_WORK_WINDOW).isoformat(
+        timespec="seconds"
+    )
+    try:
+        rows = archive_db.query(
+            "SELECT id, worker_pid, COALESCE(work_heartbeat, heartbeat, updated_at)"
+            " AS work FROM archive_jobs WHERE kind='transcribe' AND status='running'"
+        )
+    except Exception:
+        return 0, []
+    held = 0
+    rejected = []
+    for row in rows:
+        work = str(row["work"] or "")
+        pid = row["worker_pid"]
+        if work and work < cutoff:
+            rejected.append((row["id"], "no work mark since " + work))
+            continue
+        if pid and not _pid_alive(int(pid)):
+            rejected.append((row["id"], "owning pid %s is gone" % pid))
+            continue
+        held += 1
+    return held, rejected
+
+
 def claim_gate_reason() -> str:
     """WHICH gate left a queued row unclaimable — the sentence the log never said.
 
@@ -6273,20 +6361,26 @@ def claim_gate_reason() -> str:
         from services.queue_policy import transcribe_job_concurrency
 
         cap = transcribe_job_concurrency()
+        rejected: list = []
         if cap > 0:
-            now = datetime.now(timezone.utc)
-            cutoff = (now - _STALE_JOB_TIMEDELTA).isoformat(timespec="seconds")
-            running = archive_db.query(
-                "SELECT id, COALESCE(heartbeat, updated_at) AS hb FROM archive_jobs "
-                "WHERE kind='transcribe' AND status='running' "
-                "AND COALESCE(heartbeat, updated_at) >= ? ORDER BY hb DESC",
-                (cutoff,),
-            )
-            if len(running) >= cap:
+            lanes, rejected = _live_transcribe_lanes()
+            if lanes >= cap:
+                now = datetime.now(timezone.utc)
+                cutoff = (now - _TRANSCRIBE_WORK_WINDOW).isoformat(
+                    timespec="seconds"
+                )
+                running = archive_db.query(
+                    "SELECT id, COALESCE(work_heartbeat, heartbeat, updated_at) AS hb "
+                    "FROM archive_jobs WHERE kind='transcribe' AND status='running' "
+                    "AND COALESCE(work_heartbeat, heartbeat, updated_at) >= ? "
+                    "ORDER BY hb DESC",
+                    (cutoff,),
+                )
                 held = running[0]
                 return (
-                    f"cap={cap} held by {held['id']} (heartbeat {held['hb']}) — "
-                    f"one VOD at a time is the configured policy, not a stall"
+                    f"cap={cap} held by {held['id']} (work mark {held['hb']}, "
+                    f"inside {_TRANSCRIBE_WORK_WINDOW_S:.0f}s) — a lane with "
+                    f"proven work is the configured policy, not a stall"
                 )
         focus = queue_policy.active_focus()
         if focus is not None:
@@ -6307,12 +6401,17 @@ def claim_gate_reason() -> str:
         return (
             f"{int(ready[0]['n'] or 0)} row(s) are due but none was claimed — that is "
             f"a CLAIM DEFECT, not a gate (pid {_os.getpid()})"
+            + (
+                "; ignoring 'running' row(s) that hold no lane: "
+                + "; ".join("%s (%s)" % (jid, why) for jid, why in rejected)
+                if rejected else ""
+            )
         )
     except Exception as exc:  # noqa: BLE001 - a diagnostic must never raise
         return f"claim gate could not be read ({type(exc).__name__})"
 
 
-def _claim_next_job() -> Optional[dict]:
+def _claim_next_job(exclude_ids: Optional[Iterable[str]] = None) -> Optional[dict]:
     """Atomically claim the newest queued transcribe/events/chat job (crash-stale too).
 
     A 'running' job is reclaimed only if untouched past its kind's stale
@@ -6393,26 +6492,16 @@ def _claim_next_job() -> Optional[dict]:
             logger.debug("live-placeholder sweep failed", exc_info=True)
     if cap > 0:
         try:
-            # Only rows whose heartbeat is INSIDE the stale window count toward
-            # the cap. A 'running' row past _STALE_JOB_TIMEDELTA has no live
-            # executor behind it - the worker that owned it is dead (hard kill,
-            # crash, give-up) - so it occupies no lane and must not hold the
-            # transcribe queue shut. Live evidence: the cap counted a row whose
-            # heartbeat had been frozen for 193.4 h (transcribe-twitch-
-            # 2873292667, 2026-10-05T17:03Z), so all 480 queued transcribe jobs
-            # waited behind a job nobody was running, and the stale-window
-            # reclaim could never fire because the dead row was never even
-            # selected. A live VOD still counts: its heartbeat is refreshed by
-            # progress (2 s) and by the fetch watchdog (5 min), far inside the
-            # 45-minute window, so "one VOD at a time" is unchanged - see
-            # tests/test_stale_transcribe_reclaim_cap_gate.py.
-            running = archive_db.query(
-                "SELECT COUNT(*) AS n FROM archive_jobs "
-                "WHERE kind='transcribe' AND status='running' "
-                "AND COALESCE(heartbeat, updated_at) >= ?",
-                (transcribe_cutoff,),
-            )
-            at_cap = int(running[0]["n"] or 0) >= cap
+            # A lane is HELD only by a row that proves work: a work mark inside
+            # _TRANSCRIBE_WORK_WINDOW_S and a live owner pid. The old count used
+            # the bare heartbeat inside 45 minutes, which a fetch watchdog
+            # stamps every 5 min whether or not a byte moved — MEASURED
+            # 2026-11-09 21:12Z: one 'running' row with a dead pid, 0 KB/s and
+            # 0 %cpu held all 645 queued rows, and the 45-minute window kept
+            # counting it. See _live_transcribe_lanes and
+            # tests/test_transcribe_cap_work_window.py.
+            lanes, _rejected = _live_transcribe_lanes()
+            at_cap = lanes >= cap
         except Exception:
             at_cap = False
     else:
@@ -6462,7 +6551,8 @@ def _claim_next_job() -> Optional[dict]:
             (SELECT duration_sec FROM videos WHERE videos.platform = archive_jobs.platform AND videos.video_id = archive_jobs.video_id),
             99999) ASC, created_at ASC
            LIMIT 8""",
-        (focus_params + [now_iso, twitch_chat_cutoff, yt_chat_cutoff, transcribe_cutoff]),
+        (focus_params + exclude_params
+         + [now_iso, twitch_chat_cutoff, yt_chat_cutoff, work_cutoff]),
     )
     for row in rows:
         # Bot-gate freeze: never claim YouTube jobs while the gate is up.
@@ -6528,11 +6618,11 @@ def _claim_next_job() -> Optional[dict]:
                 "UPDATE archive_jobs SET status = 'failed', updated_at = ?, "
                 "attempts = ?, next_retry_at = NULL, error = ?, worker_pid = NULL "
                 "WHERE id = ? AND status = 'running' AND COALESCE(attempts, 0) = ? "
-                "AND COALESCE(heartbeat, updated_at) < "
+                "AND COALESCE(work_heartbeat, heartbeat, updated_at) < "
                 "CASE WHEN kind = 'chat' AND platform = 'twitch' THEN ? "
                 "WHEN kind = 'chat' THEN ? ELSE ? END",
                 (_now_iso(), plan["attempts"], reason, row["id"], prior_attempts,
-                 twitch_chat_cutoff, yt_chat_cutoff, transcribe_cutoff),
+                 twitch_chat_cutoff, yt_chat_cutoff, work_cutoff),
             )
             if cur.rowcount == 1:
                 logger.warning(

@@ -292,6 +292,69 @@ def test_a_trickling_pull_is_killed_by_the_stall_floor():
     assert watched.stat().st_size > 0, "the partial must survive the kill"
 
 
+def test_a_wedged_pull_does_not_stamp_a_work_mark(monkeypatch, tmp_path):
+    """The fetch watchdog's touch must be a WORK mark only when a byte moved.
+
+    MEASURED DEFECT (2026-11-09 21:12Z, live): `update_job(job_id,
+    progress=<the same number>)` still advances `work_heartbeat`, so a pull
+    that had delivered nothing for 130 s (0 KB/s) certified itself as working
+    every 300 s, and the transcribe cap counted it for the full 45-minute
+    heartbeat window. The only lane on the box was held by it.
+
+    Driven through `_fetch_into_parts` (the real attempt body) with a child that
+    writes NOTHING: the heartbeat column must advance (the coarse reclaim must
+    not fire on a live executor) while the work mark must NOT.
+    """
+    from services import archive_db
+
+    job_id = "proof-wedged-heartbeat"
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    archive_db.execute("DELETE FROM archive_jobs WHERE id=?", (job_id,))
+    archive_db.execute(
+        "INSERT INTO archive_jobs (id, kind, platform, video_id, status, attempts,"
+        " max_attempts, created_at, updated_at, heartbeat, work_heartbeat, worker_pid)"
+        " VALUES (?,?,?,?,'running',0,3,?,?,?,?,?)",
+        (job_id, "transcribe", "twitch", "wedged", now, now, now, now, os.getpid()),
+    )
+    before = dict(archive_db.query("SELECT * FROM archive_jobs WHERE id=?", (job_id,))[0])
+    try:
+        monkeypatch.setattr(at, "_FETCH_HEARTBEAT_INTERVAL_S", 0.2)
+        monkeypatch.setattr(at, "_FETCH_POLL_S", 0.05)
+        monkeypatch.setattr(at, "_FETCH_STALL_WINDOW_S", 60.0)
+        monkeypatch.setattr(at, "_fetch_timeout_s", lambda *_a, **_k: 10.0)
+        monkeypatch.setattr(at, "_video_duration_sec", lambda *_a, **_k: 600.0)
+        monkeypatch.setattr(at, "_resolve_remote_playback",
+                            lambda *_a, **_k: ("http://fake/x.m3u8", {}))
+        monkeypatch.setattr(
+            at, "_fetch_audio_cmd",
+            lambda ffmpeg, url, headers, out_audio, start_s=0.0: [
+                sys.executable, "-c", "import time; time.sleep(1.2)"
+            ],
+        )
+        outdir = tmp_path / "vodrip-transcribe-twitch-wedged"
+        outdir.mkdir(parents=True, exist_ok=True)
+
+        # The child writes NOTHING; the attempt ends however it ends (the pull
+        # produced no audio, so the finalize refuses it). What matters is what
+        # the ROW recorded while the watchdog was ticking.
+        try:
+            at._fetch_into_parts("twitch", "wedged", None, tmp_path / "audio.flac",
+                                 outdir, job_id)
+        except Exception:  # noqa: BLE001 - the assertion is about the row
+            pass
+
+        after = dict(archive_db.query("SELECT * FROM archive_jobs WHERE id=?", (job_id,))[0])
+        assert after["heartbeat"] > before["heartbeat"], (
+            "the watchdog never touched the row: the coarse reclaim would fire "
+            "mid-fetch")
+        assert after["work_heartbeat"] == before["work_heartbeat"], (
+            "a pull that delivered NOTHING advanced the work mark: the cap will "
+            "count a wedged row as a working one (work_heartbeat %r -> %r)"
+            % (before["work_heartbeat"], after["work_heartbeat"]))
+    finally:
+        archive_db.execute("DELETE FROM archive_jobs WHERE id=?", (job_id,))
+
+
 def test_a_stall_aborts_the_attempt_and_the_row_keeps_its_partial(monkeypatch, tmp_path):
     """(c) The STALL WINDOW, asserted on the row: aborted, partial kept,
     attempts+1, next_retry_at set.
@@ -370,13 +433,6 @@ def test_a_stall_aborts_the_attempt_and_the_row_keeps_its_partial(monkeypatch, t
         assert kept > 5.0, f"the kept prefix is not usable audio ({kept:.1f}s)"
     finally:
         archive_db.execute("DELETE FROM archive_jobs WHERE id=?", (job_id,))
-
-
-def _make_flac(path: Path, seconds: float) -> None:
-    ffmpeg = at._resolve_ffmpeg_exe()
-    sp.run([ffmpeg, "-y", "-v", "error", "-f", "lavfi",
-            "-i", f"sine=frequency=440:duration={seconds}", *FLAC_ARGS, str(path)],
-           check=True, capture_output=True)
 
 
 def test_flac_length_is_measured_once_per_file(tmp_path, monkeypatch):
