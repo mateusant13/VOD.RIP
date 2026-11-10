@@ -13954,3 +13954,27 @@ twitch zackrawrr ready=False (same)
 Both read `has_session=None` from `?session=1`, so the SNAPSHOT half of those two
 rows is still unproven even though the head half is green — the next measurement
 must name the session field, not just `ready`.
+
+Correction, same minute: the field is `session_available`, not `has_session` — the
+2026-11-09 RED pair is closed on BOTH halves:
+
+```
+KpkSfVkmZ7Y  ready=True secs=6.0 head_mode=progressive session_available=True
+4GqMGQx8_mk  ready=True secs=6.0 head_mode=progressive session_available=True
+```
+
+### 100e - warm-8 SERVER table, all three platforms, probed 03:5xZ
+
+```
+youtube @gaveta   r1-r3 ready 6.0 s sess=True   r4-r9 ready=False mode=unknown    3/9
+kick   titiltei   r1-r9 ready 6.0-10.87 s sess=True                            9/9
+twitch titiltei   r1-r9 ready 6.0-10.87 s sess=True                            9/9
+```
+
+The refresher is alive and advancing (`running: true`, last pass 66.5 s, plan 304,
+`youtube: planned 96, queued 12, already 80, dead 3, no_progressive 1`,
+`head_refresh_after_s 21600`, tick 300 s). YouTube's 6 cold rows are rows the leg
+has never PROBED (`head_mode=unknown`), not rows it failed — the negative control
+for the table is the 9th row, and on kick/twitch the 9th is legitimately warm
+because retention and coverage there are complete. What is missing is YouTube
+coverage per channel, and the pass is the thing that supplies it.
