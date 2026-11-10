@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from services import archive_db, archive_twitch, queue_policy
 from services.archive_scheduler import TRANSCRIBE_PRIORITY_HIGH, _chat_job_guard
@@ -725,6 +726,65 @@ def archive_transcripts(platform: str, video_id: str, body: Any = Body(...)):
     return {"ok": True, "inserted": count}
 
 
+_SEMANTIC_REASON_TEXT = {
+    "embedder_missing": "the embedder model is not installed",
+    "embedder_unloadable": "the embedder model is installed but failed to load",
+    "embedder_unavailable": "the embedder cannot produce a query vector",
+    "query_embed_failed": "the embedder failed to produce a query vector",
+    "passage_embed_failed": "the embedder failed on the transcript batches",
+    "empty_index": "the archive holds no embedded transcript segments yet",
+    "matrix_unavailable": "the vector matrix could not be loaded",
+    "matrix_scope_mismatch": "the vector matrix raced a concurrent write",
+    "time_budget_exceeded": "the concept pass exceeded its time budget",
+    "no_transcript_source": "semantic mode only covers transcripts (source=chat/video has none)",
+    "search_timeout": "the search timed out before the concept pass finished",
+    "status_unavailable": "the semantic index state could not be read",
+    "semantic_pass_failed": "the concept pass failed",
+    "semantic_unavailable": "the concept pass is unavailable",
+}
+
+
+def _semantic_refusal(state: dict[str, Any], reason: str) -> JSONResponse:
+    """503 body for a semantic request the concept pass cannot serve.
+
+    ``detail`` is the HUMAN sentence and the only string a generic client
+    reads (``formatApiDetail`` stringifies objects, so a nested detail
+    would land in the UI banner as raw JSON); ``semantic`` is the
+    machine-readable block — reason, model and index state — so a caller
+    sees "33.5 % and frozen in 2026-08-17" instead of 30 lexical rows
+    wearing a semantic label.
+    """
+    index = state.get("index") or {}
+    why = _SEMANTIC_REASON_TEXT.get(reason, _SEMANTIC_REASON_TEXT["semantic_unavailable"])
+    text = (
+        f"Semantic search is unavailable: {why} ({state.get('model') or 'unknown model'}). "
+        f"Index: {index.get('indexed', 0)}/{index.get('transcripts', 0)} segments "
+        f"({float(index.get('coverage_fraction') or 0.0) * 100:.1f} %), "
+        f"head id {index.get('head_id', 0)}"
+    )
+    if index.get("as_of"):
+        text += f", vectors frozen {index['as_of']}"
+    backfill = index.get("backfill") or {}
+    if backfill.get("detail"):
+        # WHY coverage is where it is: "disabled by feature transcribe-vod",
+        # "running (cursor N of M)" or "stalled: cursor N, no completed cycle".
+        text += f"; {backfill['detail']}"
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": text + ".",
+            "semantic": {
+                "served": False,
+                "reason": reason,
+                "matches": 0,
+                "model": state.get("model"),
+                "model_available": bool(state.get("available")),
+                "index": index,
+            },
+        },
+    )
+
+
 @router.get("/api/archive/search")
 async def archive_search(
     q: str = Query(""),
@@ -840,6 +900,24 @@ async def archive_search(
     # hint=False (UI dismissed the chip) disables the whole implicit-scope
     # pass — pass no out-param so search() never applies it.
     hint_box: list[str] = []
+    # Semantic mode must not lie: probe the concept path BEFORE the lexical
+    # work, and refuse with a distinct status + the index state when the
+    # embedder cannot produce a query vector. MEASURED 2026-11-10: with the
+    # model absent (and 33.5 % of segments indexed, head id 2 113 135), this
+    # endpoint answered 200 with 30 lexical hits, none flagged `semantic`,
+    # every one score=1.5 — a lexical answer labelled "semantic".
+    _semantic_sink: dict[str, Any] = {}
+    sem_state: dict[str, Any] = {}
+    if semantic:
+        try:
+            sem_state = archive_db.semantic_status()
+        except Exception:  # noqa: BLE001 - the probe is advisory, never fatal
+            logger.debug("semantic_status failed", exc_info=True)
+            sem_state = {"available": False, "reason": "status_unavailable", "index": {}}
+        if not sem_state.get("available"):
+            return _semantic_refusal(
+                sem_state, sem_state.get("reason") or "embedder_unavailable"
+            )
     # Bounded like the remote path below (wait_for, not a bare to_thread): a
     # pathological query — a 1-char token that expands to a huge fuzzy tier,
     # a broad-mode chain of passes over a multi-million-row archive, a DB
@@ -868,13 +946,18 @@ async def archive_search(
                 mode=mode,
                 _channel_hint_out=hint_box if hint else None,
                 username=username or None,
+                _semantic_out=_semantic_sink,
             ),
             timeout=_SEARCH_TIMEOUT_S,
         )
     except asyncio.TimeoutError:
         # Graceful, same style as the remote path: the FE surfaces `error` as
-        # a retryable banner, never a 500.
+        # a retryable banner, never a 500. A semantic request cannot answer
+        # that way — an empty hit list under `mode=semantic` is the same lie
+        # this route refuses below, so it gets the distinct status instead.
         logger.warning("archive search timed out after %ss (q=%r mode=%s)", _SEARCH_TIMEOUT_S, q[:80], mode)
+        if semantic:
+            return _semantic_refusal(sem_state, "search_timeout")
         return {
             "hits": [],
             "enriching": [],
@@ -909,6 +992,29 @@ async def archive_search(
             name="archive-worker-kick",
         ).start()
     resp: dict[str, Any] = {"hits": hits, "enriching": enriching}
+    if semantic:
+        # The pass reports what actually ran. No `served` -> no hit list.
+        if not _semantic_sink.get("served"):
+            return _semantic_refusal(
+                sem_state, _semantic_sink.get("reason") or "semantic_unavailable"
+            )
+        # Every served semantic answer carries the index state: indexed
+        # segments, coverage fraction, head id and the matrix snapshot date,
+        # so "33.5 % and frozen 2026-08-17" is visible instead of implied.
+        # Re-read it: the pass may have embedded the bounded inline backfill
+        # (head moved) since the pre-flight probe.
+        try:
+            sem_state = archive_db.semantic_status()
+        except Exception:  # noqa: BLE001 - the probe is advisory, never fatal
+            logger.debug("semantic_status refresh failed", exc_info=True)
+        resp["semantic"] = {
+            "served": True,
+            "reason": None,
+            "matches": int(_semantic_sink.get("matches") or 0),
+            "model": sem_state.get("model"),
+            "model_available": bool(sem_state.get("available")),
+            "index": sem_state.get("index") or {},
+        }
     if coverage:
         # Same "answer what you can see, and say what you cannot" rule as the
         # coverage field in docs/transcript-pipeline-design.md (C-S5).

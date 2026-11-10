@@ -355,7 +355,36 @@ export function enrichKindCounts(
   return order.map((kind) => ({ kind, count: counts.get(kind) ?? 0 }));
 }
 
-/** GET /api/archive/search response (enriching/channel_hint always present). */
+/** Whether the concept (embedding) pass could answer, and over how much of the
+ *  archive. Present on every `mode=semantic` response: `served:false` arrives
+ *  as a 503 whose `detail` sentence names the reason, and `served:true` rides
+ *  on the 200 so the UI can say how much of the corpus the ranking saw. */
+export interface ArchiveSemanticIndex {
+  /** Transcript segments carrying a vector. */
+  indexed: number;
+  /** Transcript rows in the archive (the denominator). */
+  transcripts: number;
+  /** indexed / transcripts, rounded to 4 decimals by the API. */
+  coverage_fraction: number;
+  missing?: number;
+  head_id?: number;
+  table_max_id?: number;
+  /** mtime of the persisted vector matrix — when the index last moved. */
+  as_of?: string | null;
+  matrix?: 'ready' | 'absent';
+  /** Why coverage is what it is ("backfill disabled by feature …"). */
+  backfill?: { state?: string; detail?: string };
+}
+
+export interface ArchiveSemanticStatus {
+  served: boolean;
+  reason: string | null;
+  matches: number;
+  model?: string | null;
+  model_available?: boolean;
+  index?: ArchiveSemanticIndex;
+}
+
 export interface ArchiveSearchResponse {
   hits: ArchiveSearchHit[];
   enriching: ArchiveEnrichEntry[];
@@ -366,7 +395,10 @@ export interface ArchiveSearchResponse {
    *  results", and the popup renders it as an error banner. Mirrors the
    *  sibling /api/archive/search/remote response. */
   error?: string | null;
+  /** Only on `mode=semantic`: what the concept pass actually did. */
+  semantic?: ArchiveSemanticStatus;
 }
+
 
 /** Seconds → mm:ss (h:mm:ss past an hour). Negative/NaN clamp to 00:00. */
 export function formatArchiveOffset(sec: number): string {

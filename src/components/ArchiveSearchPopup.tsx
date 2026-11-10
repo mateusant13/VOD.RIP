@@ -53,6 +53,7 @@ import {
   type ArchiveOpenTarget,
   type ArchiveSearchHit,
   type ArchiveSearchResponse,
+  type ArchiveSemanticStatus,
   type ArchiveSource,
   type ArchiveVideoRow,
 } from '../archiveSearchUtils';
@@ -248,6 +249,11 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
    *  explicitly. Aligning the two means a pasted/hand-built request and the UI
    *  agree on what "search" means. */
   const [searchMode, setSearchMode] = useState<'exact' | 'broad' | 'semantic'>('broad');
+  /** What the concept pass actually did on the last `mode=semantic` request.
+   *  `served:true` carries the index coverage, so a 33 %-covered corpus is
+   *  labelled instead of implied; a refusal never reaches this state (the
+   *  API answers 503 with the reason in `detail`, which lands in `error`). */
+  const [semanticStatus, setSemanticStatus] = useState<ArchiveSemanticStatus | null>(null);
   const [status, setStatus] = useState<SearchStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [hits, setHits] = useState<ArchiveSearchHit[]>([]);
@@ -633,6 +639,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       setVisibleCount(HITS_RENDER_CHUNK);
       setEnriching([]);
       setError(null);
+      setSemanticStatus(null);
       return;
     }
     // A 1-char query is a keystroke mid-word, not a search: firing it
@@ -646,6 +653,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       setVisibleCount(HITS_RENDER_CHUNK);
       setEnriching([]);
       setError(null);
+      setSemanticStatus(null);
       return;
     }
     const gen = ++searchGenRef.current;
@@ -694,6 +702,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
         if (res.error) {
           setHits([]);
           setEnriching([]);
+          setSemanticStatus(null);
           setError(res.error);
           setStatus('error');
           return;
@@ -703,11 +712,13 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
         if (hitsScrollRef.current) hitsScrollRef.current.scrollTop = 0;
         setEnriching(res.enriching ?? []);
         setChannelHint(res.channel_hint ?? null);
+        setSemanticStatus(res.semantic ?? null);
         setStatus('done');
       })
       .catch((err: unknown) => {
         if (!mountedRef.current || gen !== searchGenRef.current) return;
         setHits([]);
+        setSemanticStatus(null);
         setError(err instanceof Error ? err.message : t('Archive search is unavailable — is the backend running?'));
         setStatus('error');
       });
@@ -1445,6 +1456,27 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
             </button>
           </span>
         </div>
+      )}
+
+      {/* Concept pass honesty: a served semantic answer also says HOW MUCH of
+          the corpus its ranking could see. MEASURED 2026-11-10: 1 961 817 of
+          5 864 926 segments carry a vector (33.5 %), so a full page of CTX
+          rows is still ranked over a third of the archive — the number is
+          printed, never implied. Hidden at (near) full coverage. */}
+      {status === 'done' && semanticStatus?.served
+        && (semanticStatus.index?.coverage_fraction ?? 1) < 0.995 && (
+        <p
+          data-semantic-coverage
+          className="text-[9px] font-mono uppercase tracking-widest text-amber-500/80 shrink-0"
+          title={[
+            `${semanticStatus.index?.indexed ?? 0} / ${semanticStatus.index?.transcripts ?? 0}`,
+            semanticStatus.index?.backfill?.detail,
+          ].filter(Boolean).join(' — ')}
+        >
+          {t('CTX index covers {pct} % of transcript segments', {
+            pct: ((semanticStatus.index?.coverage_fraction ?? 0) * 100).toFixed(1),
+          })}
+        </p>
       )}
 
       {/* Facet row — the SOURCE breakdown of what came back, plus how many

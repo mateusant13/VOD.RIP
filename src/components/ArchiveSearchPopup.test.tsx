@@ -2533,3 +2533,128 @@ describe('ArchiveSearchPopup plugin gate', () => {
     expect(container.querySelector('[role="dialog"]')).toBeTruthy();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Semantic (CTX) honesty.
+//
+// MEASURED 2026-11-10 on the live archive: `mode=semantic` answered 200 with
+// 30 lexical rows, none flagged `semantic`, every one score=1.5 (the flat
+// phrase-tier label) — a lexical answer under a semantic label — and the
+// vector index covered 1 961 817 of 5 864 926 transcript segments (33.5 %).
+// The API now REFUSES with 503 + the reason sentence and reports the coverage
+// it can see; these arms pin what the UI does with both shapes.
+//
+// RED ARM: drop the `data-semantic-coverage` block and the first case fails;
+// let a 503 fall through the generic "backend not running" hint and the third
+// fails.
+// ---------------------------------------------------------------------------
+describe('ArchiveSearchPopup semantic honesty', () => {
+  const CTX_HIT = {
+    kind: 'transcript' as const,
+    platform: 'twitch',
+    video_id: 'v1',
+    offset_sec: 42,
+    text: 'zebra stripes',
+    score: 0.71,
+    channel: 'srdogg',
+    semantic: true,
+  };
+
+  const INDEX = {
+    indexed: 1961817,
+    transcripts: 5864926,
+    coverage_fraction: 0.3345,
+    head_id: 2113135,
+    as_of: '2026-08-17T13:26:31+00:00',
+    backfill: { state: 'disabled_by_feature', detail: 'backfill disabled by feature transcribe-vod' },
+  };
+
+  it('a served CTX answer prints the index coverage instead of implying the whole archive', async () => {
+    mockFetch([CTX_HIT], {
+      semantic: {
+        served: true,
+        reason: null,
+        matches: 1,
+        model: 'e5-small-int8',
+        model_available: true,
+        index: INDEX,
+      },
+    });
+    render(<ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'CONTEXT' }));
+    await typeQuery(screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'), 'zebra');
+
+    const note = await screen.findByText('CTX index covers 33.5 % of transcript segments');
+    expect(note).toHaveAttribute('data-semantic-coverage');
+    // The WHY rides in the tooltip: the 33.5 % is not a mystery number.
+    expect(note.getAttribute('title')).toContain('1961817 / 5864926');
+    expect(note.getAttribute('title')).toContain('transcribe-vod');
+  });
+
+  it('a caught-up index hides the note (nothing to disclaim)', async () => {
+    mockFetch([CTX_HIT], {
+      semantic: {
+        served: true,
+        reason: null,
+        matches: 1,
+        index: { ...INDEX, indexed: 5864926, coverage_fraction: 1 },
+      },
+    });
+    render(<ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'CONTEXT' }));
+    await typeQuery(screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'), 'zebra');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /zebra stripes/i })).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/CTX index covers/)).toBeNull();
+  });
+
+  it('a refused CTX request shows the reason sentence, never the dead-backend hint', async () => {
+    const REFUSAL = {
+      detail:
+        'Semantic search is unavailable: the embedder model is not installed (e5-small-int8). '
+        + 'Index: 1961817/5864926 segments (33.5 %), head id 2113135, vectors frozen 2026-08-17T13:26:31+00:00; '
+        + 'backfill disabled by feature transcribe-vod.',
+      semantic: {
+        served: false,
+        reason: 'embedder_missing',
+        matches: 0,
+        model: 'e5-small-int8',
+        model_available: false,
+        index: INDEX,
+      },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/archive/videos')) {
+          return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/archive/search')) {
+          return new Response(JSON.stringify(REFUSAL), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({}), { status: 404 });
+      }),
+    );
+
+    render(<ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'CONTEXT' }));
+    await typeQuery(screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'), 'zebra');
+
+    expect(
+      await screen.findByText(/Semantic search is unavailable: the embedder model is not installed/),
+    ).toBeInTheDocument();
+    // The historical lie this closes: a 503 used to read as "backend down".
+    expect(screen.queryByText(/Backend not running/)).toBeNull();
+    expect(screen.queryByText(/API not reachable/)).toBeNull();
+    // A refusal carries no hit list, so nothing is dressed as a CTX row.
+    expect(screen.queryByText('CTX')).toBeNull();
+  });
+});

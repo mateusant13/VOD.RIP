@@ -17,6 +17,7 @@ Run from backend/: python -m pytest tests/test_archive_search_robust.py
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import tempfile
@@ -226,3 +227,113 @@ async def test_router_rejects_single_character_query():
         await archive_search(q="a", limit=20)
     assert exc.value.status_code == 400
     assert "at least 2 characters" in exc.value.detail
+
+
+# --- semantic mode must not lie ------------------------------------------
+#
+# MEASURED 2026-11-10 on the live archive: the embedder (e5-small-int8) is
+# not installed, the vector index head is id 2 113 135 (frozen 2026-08-17)
+# while transcripts run to 6 025 031 — 33.5 % coverage — and
+# GET /api/archive/search?q=jogo&mode=semantic answered 200 with 30 lexical
+# hits, 0 carrying the `semantic` flag, every one score=1.5. The caller
+# reads "semantic" and gets a lexical answer. A degraded mode that is not
+# labelled is worse than no mode: these arms pin the refusal and the
+# index-state report that replaces it.
+
+
+def _stub_embedder(monkeypatch):
+    """Deterministic word-hash embedder: no ONNX, no model files."""
+    import hashlib
+
+    import numpy as np
+
+    import services.archive_embed
+
+    dim = 32
+
+    def _vec(texts, prefix):
+        out = np.zeros((len(texts), dim), dtype=np.float32)
+        for i, t in enumerate(texts):
+            for tok in (prefix + t).lower().split():
+                out[i, int(hashlib.md5(tok.encode()).hexdigest()[:4], 16) % dim] += 1.0
+        norms = np.linalg.norm(out, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        return out / norms
+
+    monkeypatch.setattr(services.archive_embed, "model_available", lambda: True)
+    monkeypatch.setattr(services.archive_embed, "embed_fingerprint", lambda: "stub-model")
+    monkeypatch.setattr(services.archive_embed, "embed_query", lambda q: _vec([q], "query: "))
+    monkeypatch.setattr(
+        services.archive_embed, "embed_texts", lambda texts, prefix: _vec(texts, prefix)
+    )
+
+
+async def test_semantic_mode_without_embedder_refuses_fake_hits(scratch, monkeypatch):
+    """No embedder -> no hit list. Lexical rows scored 1.5 must never come
+    back under `mode=semantic`.
+
+    Wire shape: 503 with a STRING `detail` (the sentence a generic client
+    renders) and the machine block under `semantic`. A nested-object detail
+    is what the UI used to stringify into the banner as raw JSON."""
+    import services.archive_embed
+    from routers.archive import archive_search
+
+    monkeypatch.setattr(services.archive_embed, "model_available", lambda: False)
+    monkeypatch.setattr(services.archive_embed, "embed_fingerprint", lambda: None)
+
+    resp = await archive_search(q="estranheza", mode="semantic", limit=10)
+    assert resp.status_code == 503
+    body = json.loads(resp.body)
+    assert body["semantic"]["reason"] == "embedder_missing"
+    assert "hits" not in body, "a refusal carries no hit list"
+    assert isinstance(body["detail"], str), "detail must be the human sentence"
+    assert "not installed" in body["detail"]
+    index = body["semantic"]["index"]
+    # The index state travels with the refusal: a caller can tell "33.5 %
+    # and frozen in August" from "caught up".
+    assert set(("indexed", "transcripts", "coverage_fraction", "head_id", "as_of")) <= set(index)
+    assert index["missing"] == index["transcripts"] - index["indexed"]
+    assert "backfill" in index, "the number alone hides WHY coverage is what it is"
+
+
+async def test_semantic_refusal_names_a_disabled_backfill(scratch, monkeypatch):
+    """MEASURED 2026-11-10: `transcribe-vod` is OFF in the owner's settings,
+    so the embed backfill thread returns at `app.py:1131` before its first
+    batch, `embed_backfill_cycle_max` is never written, and the cursor sits
+    at 2 831 783 while the last written vector is id 2 113 135. A bare
+    percentage hides that; the refusal must name it."""
+    import services.feature_registry as features
+    import services.archive_embed
+
+    from routers.archive import archive_search
+
+    monkeypatch.setattr(services.archive_embed, "model_available", lambda: False)
+    monkeypatch.setattr(services.archive_embed, "embed_fingerprint", lambda: None)
+    monkeypatch.setattr(features, "is_enabled", lambda name: False)
+    scratch._meta_set("embed_backfill_cursor", "2831783")
+
+    resp = await archive_search(q="estranheza", mode="semantic", limit=10)
+    assert resp.status_code == 503
+    body = json.loads(resp.body)
+    backfill = body["semantic"]["index"]["backfill"]
+    assert backfill["state"] == "disabled_by_feature"
+    assert backfill["feature"] == "transcribe-vod"
+    assert "transcribe-vod" in backfill["detail"]
+    assert "transcribe-vod" in body["detail"], body["detail"]
+
+
+async def test_semantic_mode_with_stub_embedder_marks_hits(scratch, monkeypatch):
+    """Control arm: when the embedder CAN produce a query vector the concept
+    pass runs and its rows carry `semantic: true` + the index block."""
+    from routers.archive import archive_search
+
+    _stub_embedder(monkeypatch)
+    # 'banana' matches nothing lexically in the scratch corpus, so the only
+    # hit is the concept row (an exact lexical hit would win the merge).
+    resp = await archive_search(q="banana", mode="semantic", limit=10)
+    assert resp["semantic"]["served"] is True
+    assert resp["semantic"]["reason"] is None
+    index = resp["semantic"]["index"]
+    assert index["head_id"] > 0
+    assert index["coverage_fraction"] == 1.0
+    assert any(h.get("semantic") for h in resp["hits"]), resp["hits"]

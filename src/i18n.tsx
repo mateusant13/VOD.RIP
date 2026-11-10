@@ -384,6 +384,8 @@ const ptBR: Record<string, string> = {
   'result': 'resultado',
   'results': 'resultados',
   'closest matches': 'correspondências aproximadas',
+  'CTX index covers {pct} % of transcript segments':
+    'Índice CTX cobre {pct} % dos trechos de transcrição',
   '{n} videos': '{n} vídeos',
   'Open in player': 'Abrir no player',
   'both': 'ambos',
@@ -1308,6 +1310,8 @@ const es: Record<string, string> = {
   'result': 'resultado',
   'results': 'resultados',
   'closest matches': 'coincidencias más cercanas',
+  'CTX index covers {pct} % of transcript segments':
+    'El índice CTX cubre {pct} % de los fragmentos de transcripción',
   '{n} videos': '{n} vídeos',
   'Open in player': 'Abrir en el reproductor',
   'both': 'ambos',
