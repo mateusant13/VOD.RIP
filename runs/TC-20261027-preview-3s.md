@@ -14011,3 +14011,32 @@ The control rows were warm on all three platforms for `ch_mrafykd6`, so on this 
 the control proves only that the FRAME budget can fail - not that a cold row is slow.
 The channel that still shows a real coverage failure on the SERVER half is `@gaveta`
 (youtube 3/9, rows 4-9 `mode=unknown`), §100e and the state record.
+
+### 100g - the drain is 74.5 days because the PULL RESTARTS, not because ASR is slow
+
+Lane `TranscribeDrainRate-2` (receipt `runs/TC-20261110-transcribe-drain-attribution.md`, 23 825 B,
+`self-audit-lint.sh` exit 0). Numbers measured, not projected from the ticket:
+
+| quantity | measured |
+|---|---|
+| 4 lane pulls | `Δ28.05 MB / 30.00 s = 912.9 KB/s = 51.5x media` (18 153 B per media-second, `ffprobe`) |
+| `-readrate 12` | present on all four ffmpeg command lines (so 12x is a cap, and the CDN delivers 51.5x) |
+| floor per VOD at the cap | `duration/12`: p50 1 983 s (33.1 min), max 4.0 h |
+| 644 queued rows | 5 440.3 media-h |
+| today | 0.36 rows/h over a 13.88 h window = **74.5 days** (0.20 rows/h over a full 24 h — worse) |
+| pull never restarts | **104.9 h = 4.4 days** |
+| ASR serialised at median `speed_x` 10.48, 28 % speech | **144.3 h = 6.0 days** — ASR becomes the binding constraint |
+
+**The 68 days are returned by one class of event:** `worker_server._sweep_child_scratch` deletes every
+pull prefix whose `.owner` names a killed child (11 events -> 31 dirs). Measured instance
+`2912990723`: 21 633.9 s ≈ 393 MB destroyed at 22:39:33 and the restart resumed at media second 0 —
+which is the "offset went backwards" that §100c reported; the resume code was not the cause, a DIR
+SWEEP was. `disk_hygiene` compounds it: its 24 h + 6 h cadence deletes exactly the resumable prefixes.
+
+State of the fix: landed on disk (`_fetch_scratch_dir` no longer marks; `_FetchPrefixUnmeasurable` +
+`.offset`) but **DARK** — the four live dirs still carry `.owner`=46064 from the 00:10:51 spawn. The
+next spawn enables it; a kill before that wipes the 1 189.6 MB those four hold, and there is no safe
+way to force the spawn without dropping them, so it is left to the natural one.
+
+Scratch census at that minute: 124 dirs / 1 984.7 MB, 4 live (1 189.6 MB), 120 stale (881.1 MB), of
+which **25 belong to rows still `queued` = 340.8 MB = 5.21 h of audio already pulled**.
