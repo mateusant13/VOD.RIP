@@ -1373,16 +1373,20 @@ def _governor_download_release() -> None:
 # ASR instead of only while one specific look-ahead is in flight.
 #
 # CEILING: concurrent pulls <= _PULL_LANES + 1 (the running job's own pull).
-# 3 is declared from that measurement, not from taste: the link saturates at
-# ~24x, so two lanes at the 12x readrate cap already fill it, and the third
-# lane is what keeps the link filled while ONE lane is aborting and restarting
-# (the 120 s stall window, then the resume offset). Three lanes share ~24x as
-# ~8x each — 8x above the 1x stall floor (`_FETCH_STALL_FLOOR_BPS`), so a lane
-# that is only SHARING the link is never judged stalled. Every lane is paced
-# by `-readrate 12` and still takes the download governor's AIMD semaphore, and
-# archive children run BELOW_NORMAL (hidden_spawn.background_flags), so the
-# drain yields to the API and to interactive work.
-_PULL_LANES = 3
+# Two lanes, and the IO ceiling is the reason the third one is gone: measured
+# 2026-11-10 05:5xZ, the owner's stutter episode (watcher dm-07f45de084a715ea6f5a)
+# attributed 154.2 MB/s to THIS tree with three pulls writing at once into
+# `G:\Temp` — the same volume the archive DB and the Chrome profile live on.
+# Two lanes at the 12x readrate cap already fill the link (it saturates at
+# ~24x), each sharing ~12x — 12x above the 1x stall floor
+# (`_FETCH_STALL_FLOOR_BPS`), so a lane that is only SHARING is never judged
+# stalled, and the third lane only ever helped while one lane was aborting.
+# Peak device io a full queue may ask for is now ~2/3 of the measured episode.
+# Every lane is paced by `-readrate 12` and still takes the download governor's
+# AIMD semaphore, and archive children run BELOW_NORMAL
+# (hidden_spawn.background_flags), so the drain yields to the API and to
+# interactive work.
+_PULL_LANES = 2
 # How many times a LANE re-runs the same row after the stall watchdog (or the
 # ceiling) aborts the pull, before the row is handed back to the claim
 # machinery's own 15-minute stall backoff. Retrying here is what "aborts and
@@ -8363,6 +8367,75 @@ def _reap_stale_shard_dirs(max_age_s: float = 24 * 3600.0) -> None:
         logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
 
+def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
+    """Delete orphaned PULL scratch dirs (`vodrip-transcribe-*`), dead owner first.
+
+    `_reap_stale_shard_dirs` above only knows `vodrip-shards-*`, so the dirs the
+    audio pulls write into were never collected — MEASURED 2026-11-10 05:5xZ on
+    this box: 5.7 GB across 100+ `vodrip-transcribe-*` dirs under `G:\Temp`,
+    including four abandoned partial pulls of 718 / 560 / 512 / 489 MB, on a
+    volume with 45 GB free that also holds the archive DB and the Chrome
+    profile. Each of those is a pull that will be REDONE from byte zero.
+
+    Disposal needs no guessing: `_mark_scratch_owner` wrote the creating pid into
+    `.owner`, so a live pid means a live pull and a dead pid means an orphan.
+    A dir with no marker is only reclaimed past `max_age_s`, because it may be a
+    dir an older build created (measured 2026-11-07: 5 152.9 MB of these).
+    """
+    import shutil
+    import tempfile
+    import time
+
+    tdir = Path(tempfile.gettempdir())
+    try:
+        import psutil
+    except Exception:  # noqa: BLE001 - no psutil means only the age rule can run
+        psutil = None
+    cutoff = time.time() - max_age_s
+    dead = 0
+    freed = 0
+    try:
+        for d in tdir.glob("vodrip-transcribe-*"):
+            if not d.is_dir():
+                continue
+            pid = None
+            try:
+                pid = int((d / ".owner").read_text(encoding="ascii").strip())
+            except (OSError, ValueError):
+                pid = None
+            live = False
+            if pid is not None:
+                if psutil is None:
+                    continue  # cannot prove the owner is gone
+                try:
+                    live = psutil.pid_exists(pid)
+                except Exception:  # noqa: BLE001
+                    live = True  # unknown -> never delete another job's audio
+            else:
+                try:
+                    live = d.stat().st_mtime >= cutoff
+                except OSError:
+                    continue
+            if live:
+                continue
+            try:
+                size = sum(
+                    f.stat().st_size for f in d.rglob("*") if f.is_file()
+                )
+                shutil.rmtree(d, ignore_errors=True)
+                dead += 1
+                freed += size
+                logger.info("reaped orphan pull scratch %s (%.1f MB)", d.name, size / 1e6)
+            except OSError:
+                continue
+    except OSError:
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+    if dead:
+        logger.info(
+            "reaped %d orphan pull scratch dir(s), %.1f MB", dead, freed / 1e6
+        )
+
+
 _WORKER_MUTEX_NAME = r"Local\VODRIP.archive-transcribe"
 _CPU_CAP_JOB_HANDLE = None
 
@@ -8583,6 +8656,7 @@ def _run_worker(
     global _last_reap_at
     global _pool_thread_seq
     _reap_stale_shard_dirs()  # one cleanup pass per boot; orphaned shards only
+    _reap_stale_transcribe_dirs()  # the pull scratch dirs those shards came from
     # R1b (owner, 2026-10-22): `--once` on an EMPTY queue must exit in
     # seconds, not pay a full model/CUDA start first. Measured on this box:
     # `--once --poll-interval 0.2` against a scratch DB with no rows took
