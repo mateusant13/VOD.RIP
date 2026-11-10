@@ -258,7 +258,7 @@ def test_run_worker_swaps_pool_when_gpu_frees():
     mp.setattr(at, "_pool_plan", _fake_plan)
     mp.setattr(at, "ThreadPoolExecutor", RecordingTPE)
     mp.setattr(at, "_PLAN_RECHECK_S", 0.05)
-    mp.setattr(at, "_claim_next_job", lambda: None)
+    mp.setattr(at, "_claim_next_job", lambda *a, **k: None)
     mp.setattr(at, "_maybe_close_idle_model", lambda: None)
     mp.setattr(at, "close_model", lambda: None)
     mp.setattr(at, "_parakeet_cuda_available", lambda: False)

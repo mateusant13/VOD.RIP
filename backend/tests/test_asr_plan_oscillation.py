@@ -148,7 +148,10 @@ class Harness:
         mp.setattr(at, "_PLAN_RECHECK_S", _TICK_S)
         # worker-loop plumbing that must not touch disk or the shared DB
         mp.setattr(at, "_reap_stale_shard_dirs", lambda *a, **k: None)
-        mp.setattr(at, "_claim_next_job", lambda: None)
+        # `run_worker` calls this with `exclude_ids=` (the `--once` seen set);
+        # a zero-arg lambda dies with TypeError inside the thread, so every
+        # arm in this file timed out for a reason unrelated to its subject.
+        mp.setattr(at, "_claim_next_job", lambda *a, **k: None)
         mp.setattr(at, "_maybe_close_idle_model", lambda: None)
         mp.setattr(at, "close_model", lambda: None)
         mp.setattr(at, "_rss_cap_bytes", lambda: 0)
@@ -415,3 +418,37 @@ def test_production_timing_constants_are_pinned():
     assert (at._CPU_LOAD_HIGH, at._CPU_LOAD_HIGH_EXIT) == (0.70, 0.60)
     assert at._CPU_LOAD_TTL_S == 15.0
     assert at._CPU_LOAD_HIGH_EXIT < at._CPU_LOAD_HIGH, "the band must have width"
+
+
+# --- 5. a plan change keeps the recognizers when the DEVICE set is the same --
+
+def test_same_device_plan_change_reuses_the_recognizers(harness):
+    """Measured 2026-11-10 (`backend/logs/worker.log`): `Parakeet recognizer
+    loaded in 0.8-9.6s (provider=cuda ...)` twice within one second, then
+    `Unloading shared parakeet recognizer (cuda)` three minutes later — the
+    plan-watch swap was dropping a ~1.2 GiB recognizer for a worker-count
+    tweak. Each drop is followed by a reload: a multi-second stall plus a
+    400-522 MB/s read burst named as this tree's pressure by the watcher.
+
+    Recognizers are keyed by DEVICE, not by thread, so only the per-thread
+    VADs have to go when the device set is unchanged."""
+    calls = {"close": 0, "threads": 0}
+    probe = harness.arm("cuda")
+    probe.hold("cuda")  # a stable device: only the WORKER COUNT moves below
+    harness.mp.setattr(
+        at, "close_model", lambda: calls.__setitem__("close", calls["close"] + 1)
+    )
+    harness.mp.setattr(
+        at,
+        "_drop_thread_models",
+        lambda: calls.__setitem__("threads", calls["threads"] + 1),
+    )
+    harness.start()
+    harness.wait_for(lambda: len(harness.pools) >= 1, 6.0, "the first pool")
+    harness.mp.setenv(at.WORKERS_ENV, "3")  # same devices, one more CPU slot
+    harness.wait_for(lambda: len(harness.pools) > 1, 8.0, "a same-device plan change")
+
+    first, second = harness.pools[0], harness.pools[1]
+    assert {dev for dev, _ in first} == {dev for dev, _ in second}, (first, second)
+    assert first != second, "the swap must really change the plan"
+    assert calls == {"close": 0, "threads": 1}, calls

@@ -1885,16 +1885,50 @@ def close_model() -> None:
         gc.collect()
 
 
+def _drop_thread_models() -> None:
+    """Drop the per-thread VAD slots, KEEP every recognizer.
+
+    A pool rebuild reuses thread ids, so the VADs those ids owned must go —
+    but recognizers are keyed by DEVICE (`_shared_models`), not by thread, so
+    throwing them away buys nothing and costs a full reload. Measured
+    2026-11-10 from `backend/logs/worker.log`: `Parakeet recognizer loaded in
+    0.8-9.6s (provider=cuda ...)` twice within one second, then `Unloading
+    shared parakeet recognizer (cuda)` three minutes later — the plan-watch
+    oscillation, each cycle a multi-second stall plus a 400-522 MB/s read
+    burst (the watcher's own `history.jsonl`, this child as the accused tree:
+    RSS 1 270 -> 2 082 MB, cpu 4 %)."""
+    with _model_lock:
+        for slot in _thread_slots.values():
+            vad, slot.vad = slot.vad, None
+            if vad is not None:
+                logger.info("Unloading VAD thread model")
+                del vad
+        _thread_slots.clear()
+
+
 def _maybe_close_idle_model() -> None:
     """Close shared + process-global parakeet recognizers after
-    VODRIP_WHISPER_IDLE_CLOSE seconds without use. VAD stays per-thread."""
+    VODRIP_WHISPER_IDLE_CLOSE seconds without use. VAD stays per-thread.
+
+    NEVER unloads while a queued/running row still exists: the next claim
+    would pay the whole parakeet reload again (measured 2026-11-10, the
+    watcher's own history.jsonl, this child as the accused tree: RSS
+    1 270 -> 2 082 MB and read 400-522 MB/s in single ticks at 03:52-03:53Z,
+    cpu 4 % — a ~1.2 GiB weights read per reload). `close_model` also
+    shuts the download pool, so an "idle" tick in the middle of a long pull
+    both drops the weights and kills the pulls' executors. The `--once`
+    exit already uses the same superset predicate (`_has_any_job_row`), so
+    an idle child on an empty queue still frees RAM exactly as before."""
     if _parakeet_resident:
         return
     idle_sec = _idle_close_seconds()
     has_models = _parakeet_global is not None or bool(_shared_models)
-    if has_models and time.monotonic() - _parakeet_last_used > idle_sec:
-        logger.info("Parakeet recognizer idle for %.0fs — unloading", idle_sec)
-        close_model()
+    if not has_models or time.monotonic() - _parakeet_last_used <= idle_sec:
+        return
+    if _has_any_job_row():
+        return  # work is waiting: the reload would cost more than the RAM
+    logger.info("Parakeet recognizer idle for %.0fs — unloading", idle_sec)
+    close_model()
 
 
 def keep_parakeet_resident(active: bool) -> None:
@@ -8676,8 +8710,14 @@ def _run_worker(
                                 logger.exception("worker future crashed while draining")
                     old_pool.shutdown(wait=True)
                     # Thread IDs can be reused by the replacement pool;
-                    # drop their recognizers before resetting the slot seq.
-                    close_model()
+                    # drop their VADs before resetting the slot seq. A plan
+                    # that keeps the same DEVICE set keeps its recognizers —
+                    # dropping them costs a ~1.2 GiB reload (0.8-9.6 s, a
+                    # 400-522 MB/s read burst) for a worker-count tweak.
+                    if {dev for dev, _ in new_plan} == {dev for dev, _ in plan}:
+                        _drop_thread_models()
+                    else:
+                        close_model()
                     plan, budget, multi = new_plan, len(new_plan), len(new_plan) > 1
                     # The watch publishes once and clears its own streak, but
                     # the swap consumed a DIFFERENT new_plan — a stale
