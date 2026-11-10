@@ -36,7 +36,7 @@ def test_the_idle_path_reaps_orphans_but_not_once_per_poll(monkeypatch):
     # makes every later test believe a live consumer exists (measured: the
     # supervisor suite then spawns nothing).
     monkeypatch.setattr(at.archive_db, "worker_heartbeat", lambda *a, **kw: None)
-    monkeypatch.setattr(at, "_claim_next_job", lambda: None)
+    monkeypatch.setattr(at, "_claim_next_job", lambda exclude_ids=None: None)
     monkeypatch.setattr(at.time, "sleep", lambda s: None)
 
     clock = [1000.0]
@@ -117,7 +117,7 @@ def test_the_transcribe_heartbeat_carries_its_pid(monkeypatch):
     )
     monkeypatch.setattr(at.archive_db, "reap_orphaned_running_jobs", lambda **kw: 0)
     monkeypatch.setattr(at, "_last_reap_at", 0.0)
-    monkeypatch.setattr(at, "_claim_next_job", lambda: None)
+    monkeypatch.setattr(at, "_claim_next_job", lambda exclude_ids=None: None)
     monkeypatch.setattr(at.time, "monotonic", lambda: 1e9)
 
     state = {"n": 0}

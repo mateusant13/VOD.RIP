@@ -80,7 +80,7 @@ def _run_pass(monkeypatch, grace_s: float, *, any_row: bool = True) -> dict:
     # poll below), then job-b, then nothing. A drained queue never offers b.
     script = [job_a, None, None, None, job_b] if any_row else [job_a]
 
-    def fake_claim():
+    def fake_claim(exclude_ids=None):
         return script.pop(0) if script else None
 
     monkeypatch.setattr(at, "_claim_next_job", fake_claim)
