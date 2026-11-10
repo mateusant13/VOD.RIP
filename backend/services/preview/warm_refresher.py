@@ -677,6 +677,7 @@ def refresh_channel_lists(
         "no_slug": 0,
         "wrote_channels": 0,
         "unchanged_channels": 0,
+        "deferred": [],
         "persisted": False,
     }
 
@@ -705,14 +706,29 @@ def refresh_channel_lists(
     # A YouTube list costs TWO extracts (videos + streams, see `_fetch_vod_list`)
     # and the platform's list limiter is global, so the platform gets its own
     # per-call ceiling here rather than the channel bound above.
+    #
+    # OLDEST FIRST, AND *THEN* SPEND THE CEILING. The budget used to be spent in
+    # SETTINGS order (the scan above walks `saved` as the file holds it) and the
+    # pending list was sorted afterwards, so the four slots went to whichever
+    # channels sat first in the file while the channels actually starving were
+    # never fetched — and never named. `seeelbr`'s list was 2 days old with an
+    # attempt stamp 6 min old: the stamp says "checked", the list says otherwise.
+    # With the sort first, a channel the ceiling defers keeps its OLD stamp (a
+    # deferral is not an attempt, so nothing is stamped for it), which is exactly
+    # what puts it at the front of the next tick.
+    pending.sort(key=lambda item: item[0])
     youtube_left = YOUTUBE_LIST_REFRESH_MAX_PER_PASS
+    deferred: List[str] = []
     groomed: List[Tuple[float, str, Dict[str, Any], List[Tuple[str, str]]]] = []
     for item in pending:
         stale = []
         for plat, slug in item[3]:
             if plat == "YouTube":
                 if youtube_left <= 0:
+                    # NAMED, not merely counted: the pass reports which channel
+                    # platforms the ceiling pushed to the next tick.
                     summary["skipped_bound"] += 1
+                    deferred.append(f"{item[1]}|{plat}")
                     continue
                 youtube_left -= 1
             stale.append((plat, slug))
@@ -720,12 +736,15 @@ def refresh_channel_lists(
             groomed.append((item[0], item[1], item[2], stale))
     pending = groomed
 
-    pending.sort(key=lambda item: item[0])
     bound = max(0, int(max_channels))
     # ADDITIVE: the YouTube ceiling above may already have deferred platforms,
     # and an assignment here would erase that count (measured: the budget arm
     # read skipped_bound=0 while 6 channels had been deferred).
     summary["skipped_bound"] += max(0, len(pending) - bound)
+    deferred.extend(
+        f"{cid}|{plat}" for _o, cid, _c, stale in pending[bound:] for plat, _s in stale
+    )
+    summary["deferred"] = deferred
     pending = pending[:bound]
 
     patched: Dict[str, dict] = {}
@@ -820,6 +839,222 @@ def refresh_channel_lists(
             logger.info("vod warm refresh: list persist failed", exc_info=True)
 
     _save_state({"lists": attempts, "updated": now})
+    return summary
+
+
+# --- the YouTube plan's INPUT: the page the grid serves (local; zero network) -
+#
+# WHY THIS EXISTS. `plan_youtube_rows` ranks `saved_channels[*].vodVideos` by
+# `_list_order`, the rank the lister wrote the last time THAT channel's list was
+# fetched. The grid, the click and the Warm-8 contract read
+# `GET /api/channel/videos`, whose page is drawn from a DIFFERENT universe: the
+# channel's rows in the ARCHIVE INDEX, filtered to the route's 14-day window and
+# ranked by date. Measured 2026-11-10 side by side (`runs/TC-20261110-
+# warm-plan-freshness.md` §17.3): the plan overlapped the route's page-1 by 3 of
+# 8 rows on BOTH `seeelbr` (saved list 2 days old; its YouTube tab answering
+# HTTP 404, so the list refresh had written nothing) and `gaveta` (saved list
+# 2 h old, 261 rows, every undated row ranked below 8 dated ones the 14-day
+# window had already excluded). Those unplanned rows are the rows a viewer
+# clicks, so they were never warmed: 6 of the 7 REAL MISSES the fleet gate named
+# were exactly those.
+#
+# THE SPLIT IS THE POINT: reading the index and writing settings is I/O and lives
+# here; `plan_youtube_rows` stays the pure decision. This block also spends NO
+# YouTube list budget — the index is local — so the 4-extract ceiling (which is
+# correct: a forced pass over 45 channels burned the shared limiter and the
+# overlap FELL from 38 to 12 of 103) is untouched.
+#
+# The page's two steps are the ROUTE'S OWN, imported rather than re-implemented:
+# `utils.filter_videos_recent_or_all_by_platform` and
+# `services.youtube_service.rank_youtube_rows` (whose key copies the route's
+# `_sort_key`). Applying them to the index reproduced the route's page-1 exactly,
+# 8 of 8 on both measured channels.
+
+def _index_youtube_row(row: Dict[str, Any], channel: str) -> Dict[str, Any]:
+    """An archive-index row in the `vodVideos` shape the plan reads."""
+    vid = str((row or {}).get("video_id") or "")
+    return {
+        "id": vid,
+        "platform": "YouTube",
+        "title": (row or {}).get("original_title") or (row or {}).get("title") or "Untitled",
+        "duration": (row or {}).get("duration_sec"),
+        "duration_string": (row or {}).get("duration_string"),
+        "created_at": (row or {}).get("started_at"),
+        "views": (row or {}).get("views"),
+        "thumbnail_url": (row or {}).get("thumbnail_url"),
+        "url": f"https://www.youtube.com/watch?v={vid}",
+        "channel": (row or {}).get("channel") or channel,
+        "content_kind": (row or {}).get("kind") or "vod",
+    }
+
+
+def youtube_plan_input(
+    index_rows: Sequence[dict],
+    saved_rows: Sequence[dict] = (),
+    *,
+    days: int = 0,
+    limit: int = 0,
+) -> List[dict]:
+    """PURE: the rows the grid's page is drawn from, ranked the way it ranks them.
+
+    Union by url of the index rows (the route's store) and the rows already
+    saved for this channel (the leg's own fetch, and whatever the client wrote):
+    the answer ADDS — a partial answer must never delete a row the other source
+    holds. Per url the DATED row wins, because a date is what the rank needs and
+    a client row can lose it (measured 2026-11-10: 7 of 8 live rows undated on
+    `NecrosOW` while the index held their date).
+
+    `days` defaults to the route's page window (`deps.CHANNEL_DAYS_DEFAULT`);
+    `limit` defaults to `LIST_REFRESH_FETCH_LIMIT` (the page plus headroom).
+    """
+    if days <= 0:
+        from deps import CHANNEL_DAYS_DEFAULT
+
+        days = CHANNEL_DAYS_DEFAULT
+    if limit <= 0:
+        limit = LIST_REFRESH_FETCH_LIMIT
+    from services.youtube_service import rank_youtube_rows
+    from utils import filter_videos_recent_or_all_by_platform
+
+    merged: Dict[str, dict] = {}
+    for row in saved_rows or []:
+        if _list_platform((row or {}).get("platform")) != "YouTube":
+            continue
+        url = str((row or {}).get("url") or "")
+        if url:
+            merged[url] = dict(row)
+    for row in index_rows or []:
+        norm = _index_youtube_row(row, str((row or {}).get("channel") or ""))
+        have = merged.get(norm["url"])
+        if have is None or not str(have.get("created_at") or "").strip():
+            merged[norm["url"]] = norm
+    kept, _effective = filter_videos_recent_or_all_by_platform(
+        list(merged.values()), int(days)
+    )
+    return [
+        {**row, "_list_order": order}
+        for order, row in enumerate(rank_youtube_rows(kept)[: max(0, int(limit))], start=1)
+    ]
+
+
+def _youtube_index_groups() -> Dict[str, List[dict]]:
+    """Every YouTube row in the archive index, grouped by its STORED channel key.
+
+    ONE read per pass, not one per channel: the table carries no
+    `(platform, channel)` index, and a cold per-channel scan measured 18.6 s on
+    this box (waiting behind the serving API's writes) where the whole
+    platform's rows read in 2.0 s. Keys are compared lowercased because the same
+    channel is stored under several — `NecrosOW` (1049 rows) and `necrosow`
+    (254), `Mandiocaa` (677) and `mandiocaa` (55) — from calls that passed
+    different slug fields to the route.
+    """
+    from services.archive_db import list_videos
+
+    groups: Dict[str, List[dict]] = {}
+    for row in list_videos(platform="youtube"):
+        key = str((row or {}).get("channel") or "").strip().lower()
+        if key:
+            groups.setdefault(key, []).append(row)
+    return groups
+
+
+def _channel_index_keys(chan: Dict[str, Any]) -> List[str]:
+    """The stored channel keys this saved channel's YouTube rows live under.
+
+    The route persists rows under `channel = kick_ch or twitch_ch or youtube_ch`
+    (routers/channels.py::channel_videos), where the Kick/Twitch slugs are
+    lowercased and the YouTube handle is not — so one channel owns rows under all
+    three. Case variants are collapsed to lowercase, matching the groups above.
+    """
+    keys: List[str] = []
+    for field in ("youtubeSlug", "kickSlug", "twitchSlug"):
+        key = str(chan.get(field) or "").strip().lower()
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def refresh_youtube_plan_inputs(
+    saved_channels: Optional[Sequence[dict]] = None,
+    *,
+    index_rows: Optional[Callable[[Dict[str, Any]], Sequence[dict]]] = None,
+    persist: Optional[Callable[[List[dict]], None]] = None,
+    days: int = 0,
+    limit: int = 0,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Rewrite each YouTube channel's plan input from the route's own universe.
+
+    Local only (no platform request), so it runs EVERY pass over EVERY saved
+    channel that carries a YouTube slug — the bounded network refresh above keeps
+    growing the source, this makes the plan read it. Never raises.
+
+    `saved_channels` injected => the caller owns persistence (tests); production
+    calls with no arguments and writes settings through `_persist_saved_channels`.
+    `index_rows` is the injected reader (tests), defaulting to the archive index.
+    """
+    if saved_channels is None:
+        saved: List[dict] = _settings_saved_channels()
+        write_back: Optional[Callable[[List[dict]], None]] = (
+            persist if persist is not None else _persist_saved_channels
+        )
+    else:
+        saved = [ch for ch in saved_channels if isinstance(ch, dict)]
+        write_back = persist
+    groups: Dict[str, List[dict]] = {}
+
+    def _rows_for(chan: Dict[str, Any]) -> List[dict]:
+        if index_rows is not None:
+            return list(index_rows(chan) or ())
+        if not groups:
+            groups.update(_youtube_index_groups())
+        out: Dict[str, dict] = {}
+        for key in _channel_index_keys(chan):
+            for row in groups.get(key) or ():
+                out.setdefault(str((row or {}).get("video_id") or ""), row)
+        return list(out.values())
+
+    summary: Dict[str, Any] = {
+        "channels": 0,
+        "written": [],
+        "unchanged": 0,
+        "rows": 0,
+        "persisted": False,
+    }
+    out: List[dict] = []
+    for chan in saved:
+        slug = _platform_slug(chan, "YouTube")
+        if not slug:
+            out.append(chan)
+            continue
+        summary["channels"] += 1
+        saved_rows = list(chan.get("vodVideos") or [])
+        block = youtube_plan_input(_rows_for(chan), saved_rows, days=days, limit=limit)
+        if not block:
+            # The index and the saved rows both answered nothing: leave the
+            # channel exactly as it is rather than delete a list into emptiness.
+            out.append(chan)
+            continue
+        merged = [
+            row for row in saved_rows
+            if _list_platform((row or {}).get("platform")) != "YouTube"
+        ] + block
+        cid = str(chan.get("id") or chan.get("displayName") or "").strip()
+        if _list_signature(merged) == _list_signature(saved_rows):
+            summary["unchanged"] += 1
+            out.append(chan)
+            continue
+        new_chan = dict(chan)
+        new_chan["vodVideos"] = merged
+        out.append(new_chan)
+        summary["written"].append(cid)
+        summary["rows"] += len(block)
+    if summary["written"] and write_back is not None:
+        try:
+            write_back(out)
+            summary["persisted"] = True
+        except Exception:  # noqa: BLE001 - a settings write must not fail the pass
+            logger.info("vod warm refresh: youtube plan-input persist failed", exc_info=True)
     return summary
 
 
@@ -1473,8 +1708,17 @@ def run_pass(
         from services.user_activity import wait_until_idle
 
         list_refresh: Dict[str, Any] = {}
+        youtube_input: Dict[str, Any] = {}
         if refresh_lists and saved_channels is None:
             list_refresh = refresh_channel_lists(stop=stop, force=force_lists)
+            # LOCAL and network-free: rewrite each YouTube channel's plan input
+            # from the archive index (the universe the grid's page is drawn
+            # from). Runs AFTER the list refresh so the rows that fetch just
+            # wrote are part of the union, and for EVERY channel — the bounded
+            # refresh above only reaches `YOUTUBE_LIST_REFRESH_MAX_PER_PASS` of
+            # them per tick, and a channel it could not reach (seeelbr's tab
+            # answers 404) still has a page the viewer can click.
+            youtube_input = refresh_youtube_plan_inputs()
         now = time.time()
         state = load_state()
         # Still-recording rows learned by an earlier pass: excluded from the plan
@@ -1498,7 +1742,20 @@ def run_pass(
                 "wrote_channels": list_refresh.get("wrote_channels", 0),
                 "failed": len(list_refresh.get("failed") or []),
                 "skipped_bound": list_refresh.get("skipped_bound", 0),
+                # NAMED, not just counted: which channel platforms the
+                # 4-extract YouTube ceiling pushed to the next tick.
+                "deferred": list(list_refresh.get("deferred") or []),
                 "persisted": bool(list_refresh.get("persisted")),
+            },
+            # The plan's YouTube INPUT, rewritten from the archive index this
+            # pass (local, no platform request): `written` names the channels
+            # whose `vodVideos` now hold the page the grid serves.
+            "youtube_input": {
+                "channels": youtube_input.get("channels", 0),
+                "written": len(youtube_input.get("written") or []),
+                "unchanged": youtube_input.get("unchanged", 0),
+                "rows": youtube_input.get("rows", 0),
+                "persisted": bool(youtube_input.get("persisted")),
             },
             "plan_expired": plan["stats"].get("expired", 0),
             "plan_in_progress": plan["stats"].get("in_progress", 0),

@@ -689,3 +689,198 @@ warm` for that class and counted it in the `warmable` denominator. Now:
 `--self-check` gained the arm that builds exactly that row and asserts the denominator is
 `[0, 0]`, that `real_misses` is empty and that the printed reason names the class:
 **self-check OK**, exit 0 (capped slice).
+
+## 19. THE PLAN'S INPUT IS NOW THE PAGE THE GRID SERVES (2026-11-10, §18.1's fix)
+
+§18.1 named the defect and this is its fix; the section number continues the
+receipt (§18 was already written by the lane that measured the three ways a
+YouTube row stays cold). Target: `warm_refresher.py` — `plan_youtube_rows`'s
+INPUT, the list refresh that writes it, and the leg's call site in `run_pass`.
+
+### 19.1 The real cause, in one line
+
+**The plan's SOURCE is wrong, not its ranking and not its cap**: it read
+`saved_channels[*].vodVideos` — the leg's own truncated snapshot, ranked by
+`_list_order` — while the contract, the grid and the click read
+`GET /api/channel/videos`, whose page is `archive index ∪ fetch` filtered to the
+route's 14-day window (`deps.CHANNEL_DAYS_DEFAULT = 14`) and ranked by DATE.
+Two different universes, two different keys.
+
+Evidence, per channel, measured before the fix with
+`py -3 tmp/measure-yt-plan.py --only seeelbr,gaveta` (pure
+`plan_youtube_rows(settings.saved_channels, max_rows=youtube_leg_row_cap(saved))`
+on one side, the live route on the other):
+
+| channel | saved rows | saved-list refresh stamp | max `_list_order` | plan vs live page-1 |
+|---|---|---|---|---|
+| `seeelbr` | 34 | 236 s (and 2 days for the ROWS) | 13 | **3 / 8** |
+| `gaveta` | 261 | 230 s | 261 | **6 / 8** |
+
+and the two mechanisms, measured directly:
+
+1. **`seeelbr`: the platform answers 404 and the attempt is stamped anyway.**
+   `_fetch_vod_list("YouTube", "seeelbr", 16)` (the leg's own lister, real
+   network) answers:
+   ```
+   yt-dlp: [youtube:tab] @seeelbr/videos: Unable to download webpage: HTTP Error 404
+   yt-dlp: [youtube:tab] @seeelbr/streams: Unable to download webpage: HTTP Error 404
+   fetch rows=0        (None: a FAILED fetch)
+   ```
+   `refresh_channel_lists` stamps `lists["<cid>|YouTube"] = now` for EVERY
+   attempt, failure included, so the channel is skipped as FRESH for the whole
+   `LIST_REFRESH_AFTER_SEC = 1800 s` — attempt 6 min old, list 2 days old — while
+   the route serves 8 rows for it out of the archive index (212 rows).
+2. **`gaveta`: the rank is a rank over a window the route does not have.**
+   A fresh leg fetch answered 32 rows and ranked them by DATE: `Y7ynYkMYrYw`,
+   `KpkSfVkmZ7Y`, `FeaCnAMSQs4`, `Agebrwv_5FE` (10-23), `4GqMGQx8_mk` (10-19),
+   `yBLFDXjRtVI` (10-15), `ovmyuJhjsRo` (10-10), `G7n-8q6PuwE` (10-08). The
+   route's page for the same channel: the same first three, then the five
+   UNDATED rows `019XnNTDFBM`, `QxnRCmfAGY4`, `ZYAHgF_25N8`, `FN8OKT8yglY`,
+   `WRnmnvEY6wQ` — because the route's window had already dropped the five dated
+   rows older than 14 days. `fetch ∩ live = 3 / 8`.
+
+Control that the decisive step is the route's OWN two functions over the
+archive index: `filter_videos_recent_or_all_by_platform(rows, 14)` then
+`rank_youtube_rows(rows)` (`services/youtube_service.py`, whose key copies the
+route's `_sort_key`) reproduces the route's page-1 exactly — `seeelbr` 8/8,
+`gaveta` 8/8 (`py -3 tmp/probe-yt-index-rank.py seeelbr gaveta`).
+
+The rank-major cap was NOT the cause: `youtube_leg_row_cap(saved)` = 120 on this
+file and the plan held 104 rows, so nothing was dropped for want of a slot.
+
+### 19.2 What landed (smallest correct shape, and the split is the point)
+
+| file | change |
+|---|---|
+| `warm_refresher.py` `youtube_plan_input(index_rows, saved_rows, *, days, limit)` | **PURE.** Union by url of the archive index (normalized to the `vodVideos` shape) and the rows already saved — a dated row wins, because a date is what the rank needs — then the route's own `filter_videos_recent_or_all_by_platform` + `rank_youtube_rows`, `_list_order` stamped 1..N, top `LIST_REFRESH_FETCH_LIMIT` (16 = the page plus headroom). |
+| `warm_refresher.py` `refresh_youtube_plan_inputs(...)` | **I/O, no network.** Rewrites each YouTube channel's `vodVideos` block from the index for EVERY saved channel, every pass; one settings write, guarded by the existing `_list_signature` (idempotent: three consecutive runs wrote nothing). `only` the YouTube block changes; Twitch/Kick rows are byte-identical. |
+| `warm_refresher.py` `run_pass` | calls it right after `refresh_channel_lists` (so the rows that fetch just wrote are in the union) and reports `youtube_input` + the NAMED `list_refresh.deferred`. |
+| `warm_refresher.py` `refresh_channel_lists` | the YouTube ceiling is now spent **oldest-first** (the sort moved above the grooming), and every platform it defers is NAMED in `summary["deferred"]`. |
+| `backend/tests/test_warm_plan_input_law.py` (new) | 4 mirror arms, offline: the three injected seams are `index_rows`, `fetch`, `persist`. |
+| `bend_core/LAWS.bend` family 11 + `PROOF.bend` + `NEGATIVE_INPUT.bend` | 3 laws, 3 proofs, 1 control; `tools/bend_verify.sh` pins them. |
+
+Why this shape and not "raise the refresh bound": **the bound is right and was
+not touched** (`YOUTUBE_LIST_REFRESH_MAX_PER_PASS = 4`). The index read is LOCAL,
+so the repair costs 0 platform extracts and covers all 15 YouTube channels per
+pass; the 4-extract ceiling keeps governing the only thing that spends the shared
+limiter — the network fetch. A channel the ceiling defers keeps its OLD stamp (a
+deferral is not an attempt), so the oldest-first sort takes it first next tick,
+and `summary["deferred"]` names it instead of counting it.
+
+Deleted rather than kept: `none` — the pre-fix path was `plan_youtube_rows` reading
+`vodVideos` as-is, and that is exactly what now receives the repaired block. No
+flag, no fallback, no second ranking implementation.
+
+### 19.3 Plan vs the live page-1, after
+
+Same instrument, same two named channels (`py -3 tmp/measure-yt-plan.py --only
+seeelbr,gaveta`):
+
+```
+cap=120 channels=2 plan_rows=103
+channel          live saved8 plan8      age  orders missing
+gaveta              8      8     8      150    16.0
+seeelbr             8      8     8      144    16.0
+TOTAL plan-vs-live overlap 16/16
+```
+
+Full population, all 15 YouTube saved channels (`py -3 tmp/measure-yt-plan.py`):
+
+```
+TOTAL plan-vs-live overlap 94/103
+  8/8 x12   (seeelbr, gaveta, titiltei, lubumr, caedrel, srdoglol, nicklink,
+             whindersson, jynxzi, surtepi 3/3, adolfz 3/3, astrallixs 1/1)
+  7/8  NecrosOW     5/8  Mandiocaa     3/8  JBSniperPRIME
+```
+
+The three residuals are NOT rows the plan cannot see: every id the route served
+for them is in the index (`bsXgO5hQpzM` etc. under `jbsniperprime`,
+`hpyzcgb5N8g` under `mandiocaa`, `cDZ3gf5ekx4` under `necrosow`). They are the
+channels whose route PAGE came from a fresh FETCH whose rows are undated: the
+route orders those by the tab's own position, and the archive index has **no
+order column**, so no index-only reader can reproduce that tie order. Measured
+consequence: `NecrosOW`'s plan is *newer* than the cached page the route served
+(it holds `FiSLExYsHpo`, 2026-11-10T21:07, which the page does not), and the two
+undated tie-broken pages (`Mandiocaa`, `JBSniperPRIME`) lose 3 and 5 slots to
+other undated index rows. Before the fix those three channels read **0/8**. The
+next step, if the owner wants the last 9 rows: persist the fetch's tab position
+into the index (a column), which is a schema change and its own item.
+
+### 19.4 The pass still fits its budget (one real pass)
+
+`py -3 tmp/run-one-pass.py` — `run_pass()` with production defaults, caged at
+20 % CPU (`PYTHONPATH=I:/!watcher py -3 -m watcher run --cpu 20 --single
+one-real-pass -- py -3 tmp/run-one-pass.py`):
+
+```
+plan 314   pass_complete true   budget_stopped 0   cursor 314   ms 53046
+list_refresh {channels 19, fetch_calls 37, wrote_channels 7, failed 6,
+              skipped_bound 0, deferred [], persisted true}
+youtube_input {channels 15, written 9, unchanged 6, rows 116, persisted true}
+youtube      {planned 103, examined 103, already 68, no_progressive 10,
+              queued 25, deferred 0}
+wall=53.0s budget_s=420.0
+```
+
+`ms = 53 046` against `PASS_BUDGET_SEC = 420 000`: **53.0 s < 420 s**. The
+YouTube list fetches it spent stay inside the 4-channel ceiling (19 channels
+refreshed, 37 platform calls, of which at most 4 were YouTube; nothing was
+deferred this pass). The repair added one local index read (~2 s warm) and one
+settings write to a pass that already spent 119 s on lists.
+
+The SERVING API (dev-all reloaded it at the first edit) carries the same change —
+its own `last_pass`, read from `GET /api/preview/warm/refresh`, is
+`ms 71531`, `pass_complete true`, `youtube_input {channels 15, written 3,
+unchanged 12, rows 48}`, `list_refresh {channels 0, fetch_calls 0}`, so the repair
+is **LIVE in the process the owner clicks**, not dark.
+
+### 19.5 Laws, proofs, control, mirror
+
+Three laws in `LAWS.bend` family 11 (model: which rows the plan's input holds,
+and whether a channel is pending), discharged in `PROOF.bend`, falsified by
+`bend_core/NEGATIVE_INPUT.bend`:
+
+- `the_page_window_keeps_a_dated_row_exactly_inside_it` — `window_keeps` IS
+  `not dated OR in_window`. Rejects the window that hides an undated row (a whole
+  `seeelbr` page) and its mirror (the dated 40-90 day rows that held `gaveta`'s
+  slots).
+- `the_plan_input_holds_a_row_exactly_when_a_source_holds_it_and_the_window_keeps_it`
+  — the union law; rejects the measured defect (a plan that reads one source).
+  The control fails on it at `in_index = True, in_saved = False`.
+- `a_channel_is_pending_until_its_attempt_is_fresh` — a deferral is not an
+  attempt, so a deferred channel is still pending and first next pass.
+
+```
+bash tools/bend_verify.sh
+ALL PROOFS CHECK
+PASS: negative control NEGATIVE_INPUT.bend fails on the_plan_input_holds_a_row_exactly_when_a_source_holds_it_and_the_window_keeps_it, as it must.
+PASS: law inventory matches the pinned 35 laws.
+PASS: every pinned law is named by a mirror test (47 files scanned).
+== gate green ==   (exit 0)
+```
+
+Mirror watched RED before the fix, then green:
+
+```
+py -3 -m pytest backend/tests/test_warm_list_refresh.py -q -k "the_plan_input_is_the_page or a_row_the_index_holds or an_index_row_with_a_date or a_channel_the_budget_deferred"
+  RED:  3 failed, 1 passed  (AttributeError: no attribute 'refresh_youtube_plan_inputs' / 'youtube_plan_input')
+py -3 -m pytest backend/tests/test_warm_plan_input_law.py -q
+  GREEN: 4 passed
+py -3 -m pytest backend/tests/test_warm_list_refresh.py -q
+  GREEN: 25 passed
+```
+
+### 19.6 sha256 of every file touched
+
+```
+ec4fd2d008a51f6b656cc7dae3fd27f84fb7d2b68a36e8b534aa89c27f1bb40c  backend/services/preview/warm_refresher.py
+0a74c930473d2579de9f278e306468f9378a4c3e7a3cb8ee70868b573d5cc022  backend/tests/test_warm_plan_input_law.py
+d731a15c60807867bb033a50399b94dbacae152231f173e95186fbc6cc305922  bend_core/LAWS.bend
+93158eb8367eba5c63886be0edd88ef24b8dd63b6de0b7b650991c4816bac114  bend_core/PROOF.bend
+3a7dbc140d9f8052cb63f8a4e827476edddaa984da0f5c53e0e8ba701e40f665  bend_core/NEGATIVE_INPUT.bend
+e26d4baecf42d9795e068c193b7cfe1a29aba7789b4ca705a462e20116c63110  tools/bend_verify.sh
+```
+
+`warm_refresher.py`'s hash is of the working-tree file, which ALSO carries the
+pre-existing uncommitted `_fetch_vod_list` hunk of §15.3 (not mine); this
+commit stages only the hunks of 19.2.

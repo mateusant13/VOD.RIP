@@ -868,3 +868,151 @@ law the_recorded_slug_is_the_declared_or_the_discovered:
   for declared: Bool
   for discovered: Bool
   {SlugChoice.records(slug_choice(declared, discovered)) == Bool.or(declared, discovered) : Bool}
+
+
+# ===========================================================================
+# LAW FAMILY 11 -- THE PLAN'S INPUT IS THE PAGE THE GRID SERVES
+# ===========================================================================
+# THE DECISION. `plan_youtube_rows` ranks `saved_channels[*].vodVideos` by
+# `_list_order`, the rank written the last time THAT channel's list was fetched.
+# The grid, the click and the Warm-8 contract read `GET /api/channel/videos`,
+# whose page is drawn from a DIFFERENT universe: the channel's rows in the
+# ARCHIVE INDEX, filtered to the route's 14-day page window and ranked by DATE.
+#
+# MEASURED 2026-11-10 (`runs/TC-20261110-warm-plan-freshness.md` §17.3, §18.1),
+# plan vs the route's page-1, per channel: `seeelbr` 3 of 8 (its saved list 2
+# days old, its YouTube tab answering HTTP 404 so the refresh wrote nothing),
+# `gaveta` 3 of 8 (261 saved rows, 2 h old, every undated row ranked below eight
+# dated rows the page window had already excluded). Those unplanned rows are the
+# rows a viewer clicks: 6 of the 7 REAL MISSES the fleet gate named were them.
+# Applying the route's own two steps to the index reproduced its page-1 exactly,
+# 8 of 8 on both.
+#
+# The flags production decides are pure:
+#   in_index   -- the archive index holds the row (the route's store)
+#   in_saved   -- the saved snapshot holds it (the leg's own fetch, the client)
+#   dated      -- the row carries an upload date
+#   in_window  -- the date is inside the route's page window
+# `plan_youtube_rows` must then take the first N of the route's rank, so "the
+# plan's input holds exactly the rows a source holds and the window keeps" is
+# the property the leg's I/O has to hand it.
+
+# Does the route's page window keep the row? A dated row only inside the
+# window; an UNDATED row always -- the flat tab returns no upload date at all
+# (measured 2026-11-10: 7 of 8 live rows undated on `NecrosOW`), so dropping
+# undated rows drops a channel's entire page.
+def window_keeps(dated: Bool, in_window: Bool) -> Bool:
+  match dated:
+    case True{}:
+      in_window
+    case False{}:
+      True{}
+
+# Is the row in the plan's input? Either source can hold it, and the window has
+# the last word on a dated row.
+def row_kept(in_index: Bool, in_saved: Bool, dated: Bool, in_window: Bool) -> Bool:
+  match in_index:
+    case True{}:
+      window_keeps(dated, in_window)
+    case False{}:
+      match in_saved:
+        case True{}:
+          window_keeps(dated, in_window)
+        case False{}:
+          False{}
+
+# THE WINDOW'S OWN TRUTH TABLE. Extensional pin (F-6b): `window_keeps` IS
+# `not dated OR in_window`, for every row.
+#
+# REJECTS: the window that hides an undated row (a whole `seeelbr` page), and
+# its mirror, the window that keeps a dated row the page no longer offers (the
+# eight 40-90 day rows that held the plan's slots on `gaveta`).
+law the_page_window_keeps_a_dated_row_exactly_inside_it:
+  for dated: Bool
+  for in_window: Bool
+  {window_keeps(dated, in_window) == Bool.or(Bool.not(dated), in_window) : Bool}
+
+# THE PLAN'S INPUT IS THE UNION OF ITS TWO SOURCES, WINDOWED. Extensional pin.
+#
+# REJECTS: THE MEASURED DEFECT -- a plan that reads only the saved snapshot, so
+# a row the index holds (and the grid serves) is never planned, never warmed,
+# and reads cold on every click.
+law the_plan_input_holds_a_row_exactly_when_a_source_holds_it_and_the_window_keeps_it:
+  for in_index: Bool
+  for in_saved: Bool
+  for dated: Bool
+  for in_window: Bool
+  {row_kept(in_index, in_saved, dated, in_window) == Bool.and(Bool.or(in_index, in_saved), window_keeps(dated, in_window)) : Bool}
+
+# A CHANNEL IS PENDING UNTIL ITS ATTEMPT IS FRESH -- so a channel the 4-extract
+# YouTube ceiling DEFERRED (nothing fetched, nothing stamped) is still pending,
+# and the oldest-first sort puts it first on the next tick. `forced` is an
+# operator's `?force=1`.
+#
+# REJECTS: a deferral that stamps the channel as checked, which makes it wait a
+# whole TTL while its list sits still -- the shape that left `seeelbr` two days
+# behind with an attempt 6 minutes old.
+def channel_pending(forced: Bool, fresh: Bool) -> Bool:
+  match forced:
+    case True{}:
+      True{}
+    case False{}:
+      Bool.not(fresh)
+
+law a_channel_is_pending_until_its_attempt_is_fresh:
+  for forced: Bool
+  for fresh: Bool
+  {channel_pending(forced, fresh) == Bool.or(forced, Bool.not(fresh)) : Bool}
+
+
+# ===========================================================================
+# LAW FAMILY 11 -- A QUANTISED SNAPSHOT IS SCORED ONLY WITH BOTH ITS HALVES
+# ===========================================================================
+# WHY THIS ONE EXISTS: the semantic-search matrix is no longer float32. It is
+# int8 BYTES plus a per-row float32 SCALE, and a byte alone is not a vector.
+# MEASURED 2026-11-10 (`runs/TC-20261110-semantic-coverage.md` §7) on the live
+# archive, 1 965 225 x 384: 3 018 585 728 B float32 -> 754 646 528 B int8
+# (4.0x less page-in), with every top-1 of the five receipt queries keeping the
+# maximum float32 score and 49/50 top-10 ids agreeing. The reader recovers
+# `q * scale_row`; a reader that skips the scale ranks the corpus on the raw
+# integer dots instead, which is not a slower answer -- it is a DIFFERENT
+# answer, silently and faster.
+#
+# REJECTS: a scan of `.mat.npy` when `.scale.npy` is absent or short (a crash
+# between two os.replace()s, a stale triple left by an aborted migration), and
+# its mirror, a count taken from a snapshot the reader cannot score.
+#
+# The three files are ONE snapshot and `_save_embed_matrix` writes them in a
+# fixed order -- matrix, then scales, then the ids as the COMMIT MARKER -- so an
+# interrupted save leaves a store a reader must REFUSE rather than one it can
+# score halfway. That invariant is what this law states.
+type QuantStore is Data:
+  QuantStore{ids: Bool, matrix: Bool, scales: Bool}
+
+# Can a query be scored against this snapshot? Both halves of the payload and
+# the row set it names. Precedence is `scales` first so a missing scale is
+# decidable without opening the halves (`Bool.and` reduces on its FIRST
+# argument, which is why a literal has to lead).
+def QuantStore.scannable(s: QuantStore) -> Bool:
+  match s:
+    case QuantStore{ids, matrix, scales}:
+      Bool.and(scales, Bool.and(ids, matrix))
+
+# The store the writer builds: three files, one stamp. `_save_embed_matrix`
+# writes them matrix -> scales -> ids, and the ids file is the COMMIT MARKER,
+# so a crash between two `os.replace()`s leaves a store the reader must refuse
+# rather than one it can score on half a payload.
+def quant_store(ids: Bool, matrix: Bool, scales: Bool) -> QuantStore:
+  QuantStore{ids, matrix, scales}
+
+# NO PART OF A QUANTISED SNAPSHOT IS OPTIONAL.
+#
+# The reader is scannable exactly when the row set AND both payload halves are
+# present -- drop any one of the three and the store must not be scored. That
+# is what makes an interrupted save safe: the reader sees the missing part and
+# refuses, instead of ranking the corpus on raw integer dots.
+law no_part_of_a_quantised_snapshot_is_optional:
+  for ids: Bool
+  for matrix: Bool
+  for scales: Bool
+  {QuantStore.scannable(quant_store(ids, matrix, scales)) == Bool.and(scales, Bool.and(ids, matrix)) : Bool}

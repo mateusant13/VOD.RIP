@@ -383,3 +383,28 @@ def Laws.the_recorded_slug_is_the_declared_or_the_discovered(declared, discovere
       {==}
     case False{}:
       {==}
+
+# ===========================================================================
+# LAW FAMILY 11 -- A QUANTISED SNAPSHOT IS SCORED ONLY WITH BOTH ITS HALVES
+# ===========================================================================
+
+# Bare unfolding: both sides are `and(scales, and(ids, matrix))`, so with a
+# missing scale each reduces to `False{}` and with a present one each reduces to
+# the same term over `ids`/`matrix`. Binders are matched in DECLARATION order --
+# `matrix` before `scales` -- because bend refuses a match on a binder that is
+# earlier than one already matched ("'matrix' can't be matched in this position",
+# measured on 2.0.39).
+def Laws.no_part_of_a_quantised_snapshot_is_optional(ids, matrix, scales):
+  match matrix:
+    case True{}:
+      match scales:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match scales:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
