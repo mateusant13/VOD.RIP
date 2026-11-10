@@ -109,6 +109,72 @@ def _try_remove(path: str) -> None:
         return
 
 
+def keep_partial_output(output_file: str) -> "str | None":
+    """Rename the largest leftover partial to ``<output>.partial`` and return it.
+
+    WHY THIS EXISTS (lane DM dm-58aef7039a2a94859395, 2026-11-10): 28 audio-only
+    pulls failed in the finalise step and every one of them left the output
+    directory at 0 bytes, because the failure handler deletes the partial. The
+    lane could not tell an ffmpeg argument rejection from a truncated stream, and
+    a 30-row failure report was the cost. A FAILURE keeps its evidence now; a
+    cancel and a timeout still delete, because a live resume must not inherit a
+    truncated file.
+    """
+    if not output_file:
+        return None
+    # Scope the candidates to THIS output's own names. The directory-wide
+    # `_partial_output_candidates` glob also matches a sibling pull of the same
+    # VOD (same stem, different extension) and any `*Frag*.part*` another
+    # download is writing — renaming one of those would log a foreign file as
+    # this failure's evidence and pull it out from under a live worker.
+    path_out = os.path.abspath(output_file)
+    stem, ext = os.path.splitext(path_out)
+    own = [
+        path_out + ".part",
+        path_out + ".ytdl",
+        path_out + ".partial",
+        path_out + ".partial.mp4",
+        path_out + ".temp" + ext,
+        stem + ".part",
+        stem + ".ytdl",
+        stem + ".temp" + ext,
+        stem + ".f" + ext.lstrip(".") + ".part",
+    ]
+    candidates = [path for path in own if os.path.isfile(path)]
+    candidates.sort(key=lambda p: os.path.getsize(p) if os.path.exists(p) else -1, reverse=True)
+    kept = path_out + ".partial"
+    for path in candidates:
+        try:
+            if os.path.getsize(path) <= 1024:
+                continue
+            if os.path.abspath(path) == kept:
+                return kept  # a previous failure already kept this evidence
+            os.replace(path, kept)
+            return kept
+        except OSError:
+            continue
+    return None
+
+
+def drop_kept_partials(output_file: str) -> None:
+    """Remove the ``<output>.partial*`` evidence left by an earlier failure.
+
+    A successful download must not leave the previous attempt's bytes beside
+    the working file, and a repeat failure must not "keep" the old evidence as
+    if it were new (both measured in review of 2026-11-10).
+    """
+    if not output_file:
+        return
+    path_out = os.path.abspath(output_file)
+    for suffix in (".partial", ".partial.mp4"):
+        try:
+            os.unlink(path_out + suffix)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            continue
+
+
 def delete_partial_output(
     output_file: str,
     output_existed: bool,

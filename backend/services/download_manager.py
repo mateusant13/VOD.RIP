@@ -20,6 +20,7 @@ from services import ytdlp_service
 from services.download_cleanup import (
     delete_download_output,
     delete_partial_output,
+    keep_partial_output,
     remove_temp_dirs,
 )
 from services.download_persistence import DownloadPersistence
@@ -471,11 +472,25 @@ class DownloadManager:
                 self._notify_sse(download_id, "progress", state.progress)
                 self._notify_sse(download_id, "status", state.status)
 
-        def _cleanup_output():
+        def _cleanup_output(keep_evidence: bool = False):
             expected_duration = None
             with self._lock:
                 info = self._cleanup_info.get(download_id) or {}
                 expected_duration = info.get("expected_duration")
+            if keep_evidence and not output_existed:
+                # A FAILURE keeps its partial as `<output>.partial` so the next
+                # diagnosis has bytes to look at; cancel/timeout still delete
+                # (a live resume must not inherit a truncated file).
+                kept = keep_partial_output(output_file)
+                if kept:
+                    logger.warning(
+                        "Download %s failed - partial kept at %s", download_id, kept
+                    )
+                    delete_partial_output(
+                        output_file, output_existed,
+                        expected_duration=expected_duration,
+                    )
+                    return
             delete_partial_output(
                 output_file, output_existed, expected_duration=expected_duration,
             )
@@ -754,6 +769,9 @@ class DownloadManager:
                     with self._lock:
                         state.status = "Completed"
                         state.progress = 100
+                    # A previous attempt's kept evidence must not sit beside the
+                    # finished file; the success is the only proof it is stale.
+                    drop_kept_partials(output_file)
                     self._notify_sse(download_id, "complete", 100)
                 else:
                     raise RuntimeError("Download finished but output file is missing")
@@ -847,7 +865,7 @@ class DownloadManager:
                     state.status = "Failed"
                     state.error = sanitize_download_error(e)
                 self._notify_sse(download_id, "error", state.error)
-                _cleanup_output()
+                _cleanup_output(keep_evidence=True)
             finally:
                 stall_stop.set()
                 with self._lock:

@@ -2904,6 +2904,7 @@ def download_hls_media_clip(
     platform: Optional[str] = None,
     origin: str = "auto",
     max_rate_bps: Optional[float] = None,
+    force_copy: bool = False,
 ) -> None:
     """Download an HLS media playlist clip by segment (Kick m3u8 URL or Twitch variant).
 
@@ -2938,9 +2939,15 @@ def download_hls_media_clip(
         )
     selected, first_offset = _select_segments(segments, start_sec, end_sec)
     is_fmp4 = bool(stream_info.get("init_url"))
+    # `force_copy` is the audio-only caller: the video track is thrown away one
+    # step later (`_extract_hls_audio` -> `-vn`), so re-encoding it is waste —
+    # measured 2026-11-10, the download manager logged "transcode detected
+    # (h264_nvenc) - 600s wall-clock cap" for a row whose output was a 20 s .m4a.
+    # It must bypass resolve_concat_encoder, which deliberately discards an
+    # explicit "copy" (see ytdlp_ffmpeg.resolve_concat_encoder).
     playlist_encoder = (
         "copy"
-        if is_fmp4
+        if is_fmp4 or force_copy
         else resolve_concat_encoder(stream_info, None, video_encoder)
     )
     if progress_hook and playlist_encoder != "copy":
@@ -3022,7 +3029,7 @@ def download_hls_media_clip(
             probe_info = {}
         hls_encoder = (
             "copy"
-            if is_fmp4
+            if is_fmp4 or force_copy
             else resolve_concat_encoder(stream_info, probe_info, video_encoder)
         )
         logger.info(
@@ -3099,7 +3106,15 @@ def download_hls_media_clip(
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def _audio_encode_args(audio_codec: Optional[str]) -> list[str]:
+#: Extensions that use an MP4-family container. The container cannot carry
+#: MPEG-1 Layer III, which is why "mp3" and ".m4a" are not a pair.
+_MP4_FAMILY_EXTS = (".m4a", ".mp4", ".m4v", ".mov")
+
+
+def _audio_encode_args(
+    audio_codec: Optional[str],
+    output_path: Optional[str] = None,
+) -> list[str]:
     """ffmpeg args that turn a muxed clip into the requested audio-only file.
 
     "copy" is the reason this exists: the clip we muxed already carries the
@@ -3107,11 +3122,35 @@ def _audio_encode_args(audio_codec: Optional[str]) -> list[str]:
     Every other codec re-encodes, which is what the old code did
     unconditionally (libmp3lame 192k) and what a source-separation corpus
     cannot undo.
+
+    *output_path* makes the encoder follow the CONTAINER when no codec is
+    named, and refuses an impossible pair before ffmpeg is spawned. Measured
+    2026-11-10: `-acodec libmp3lame` into `x.m4a` exits EINVAL (-22) with
+    "[ipod @ ...] Could not find tag for codec mp3 in stream #0, codec not
+    currently supported in container", which the lane's arm read as 28/30
+    audio-only pulls dying at 99 %. An m4a output with no codec named means
+    AAC passthrough (the container's own codec); a `.mp3` output keeps the
+    historical libmp3lame 192k.
     """
-    codec = (audio_codec or "mp3").strip().lower()
+    codec = (audio_codec or "").strip().lower()
+    ext = os.path.splitext(output_path or "")[1].lower()
+    if codec == "copy" and ext and ext not in _MP4_FAMILY_EXTS + (".mkv", ".ts"):
+        raise ValueError(
+            f"audio_codec=copy cannot be written to {ext}; use .m4a/.mp4 "
+            f"(AAC passthrough), .mkv/.ts, or name a real codec"
+        )
     if codec == "copy":
         return ["-vn", "-c:a", "copy"]
     if codec == "flac":
+        return ["-vn", "-c:a", "flac"]
+    if codec == "mp3" and ext in _MP4_FAMILY_EXTS:
+        raise ValueError(
+            f"audio_codec=mp3 cannot be written to an MP4-family container "
+            f"({ext}); ask for 'copy' (AAC passthrough) or write a .mp3"
+        )
+    if not codec and ext in _MP4_FAMILY_EXTS:
+        return ["-vn", "-c:a", "copy"]
+    if not codec and ext == ".flac":
         return ["-vn", "-c:a", "flac"]
     return ["-vn", "-acodec", "libmp3lame", "-b:a", "192k"]
 
@@ -3125,7 +3164,7 @@ def _extract_hls_audio(
     """Strip the video track from an HLS clip mux into the requested codec."""
     resolved = ffmpeg_exe or _resolve_ffmpeg_exe()
     _run_ffmpeg(
-        [resolved, "-y", "-i", video_path, *_audio_encode_args(audio_codec), output_path],
+        [resolved, "-y", "-i", video_path, *_audio_encode_args(audio_codec, output_path), output_path],
         cancel_event=None,
         pause_event=None,
         register_abort=None,
@@ -3185,7 +3224,7 @@ def _download_progressive_clip(
         cmd += _ffmpeg_input_headers(headers or {})
     cmd += ["-ss", str(ss), "-i", media_input, "-t", str(duration)]
     if audio_only:
-        cmd += [*_audio_encode_args(audio_codec), output_path]
+        cmd += [*_audio_encode_args(audio_codec, output_path), output_path]
     elif force_copy:
         # Muxed progressive MP4 (e.g. YouTube itag 18) is already H.264/AAC;
         # stream-copy avoids a 3× re-encode size penalty.
@@ -4874,6 +4913,7 @@ def _download_hls_clip(
     if audio_only:
         temp_video = tempfile.mktemp(suffix=".mp4", prefix="hls_audio_")
         clip_target = temp_video
+    failed = True
 
     try:
         download_hls_media_clip(
@@ -4889,7 +4929,13 @@ def _download_hls_clip(
             register_abort=register_abort,
             register_temp_dir=register_temp_dir,
             prefer_height=prefer_height,
-            video_encoder=video_encoder,
+            # An audio-only request throws the video away one step later
+            # (`_extract_hls_audio` -> `-vn`), so the intermediate mux must not
+            # re-encode it: measured 2026-11-10, the download manager logged
+            # "transcode detected (h264_nvenc) - 600s wall-clock cap" for a row
+            # whose output was a 20 s .m4a. `copy` leaves the pixels untouched
+            # and nobody downstream reads them.
+            force_copy=bool(audio_only),
             mp4_faststart=mp4_faststart,
             # Counter bucket for every segment fetch below. An explicit
             # platform wins; otherwise a YouTube id means YouTube and
@@ -4900,9 +4946,36 @@ def _download_hls_clip(
         )
         if audio_only and temp_video:
             _extract_hls_audio(temp_video, output_path, ffmpeg_exe, audio_codec)
+        failed = False
     finally:
         if temp_video and os.path.isfile(temp_video):
-            os.unlink(temp_video)
+            # A failed finalise used to delete the muxed clip, so all 28 pulls
+            # in the lane's arm left NOTHING behind to diagnose (DM
+            # dm-58aef7039a2a94859395). Keep it beside the output as
+            # `<output>.partial.mp4` instead - named, bounded, and the exact
+            # evidence the next failure needs. A cancel or a pause still
+            # deletes: that mux is not evidence and a paused row must not
+            # leave a whole VOD next to its output.
+            live_error = sys.exc_info()[1]
+            keep = failed and not isinstance(live_error, (CancelledError, PausedError))
+            try:
+                if keep:
+                    kept = f"{output_path}.partial.mp4"
+                    os.replace(temp_video, kept)
+                    logger.warning("audio finalise failed - muxed clip kept at %s", kept)
+                else:
+                    os.unlink(temp_video)
+            except OSError:
+                # Never let cleanup replace the error in flight: the ffmpeg
+                # message is the whole point of this path (review, 2026-11-10).
+                logger.debug("ytdlp_hls: could not move/remove the mux %s", temp_video, exc_info=True)
+        if not failed:
+            # A success leaves no stale evidence from the previous attempt.
+            for suffix in (".partial", ".partial.mp4"):
+                try:
+                    os.unlink(f"{output_path}{suffix}")
+                except OSError:
+                    pass
 
 
 def ytdlp_section_mux_to_ts(

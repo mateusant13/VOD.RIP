@@ -408,6 +408,29 @@ def _phase_id(label: str) -> str:
         return "merging"
     return "encoding"
 
+# ffmpeg writes its build banner to stderr BEFORE whatever went wrong:
+# "ffmpeg version ...", "  built with ...", "  configuration: ...", the
+# "  libavutil  60. 26.101" block, and (when the configuration line is
+# wrapped) the "--enable-*" continuation lines. Measured 2026-11-10 on a
+# Twitch audio-only extract: the failure text was cut at 500 chars from the
+# FRONT, so the message the user saw was pure banner and the one line that
+# named the error ("Error opening output file" / "Invalid argument") was
+# beyond the cut. Drop the banner, keep the tail.
+_FFMPEG_BANNER_LINE = re.compile(
+    r"^\s*(ffmpeg version |built with |configuration: |Copyright \(c\) |lib[a-z]+ +\d)"
+    r"|^\s*--(enable|disable|prefix|extra|optflags|target-os|arch)-"
+)
+
+
+def _ffmpeg_error_text(stderr: bytes, limit: int = 700) -> str:
+    """The readable part of ffmpeg's stderr: banner stripped, tail kept."""
+    text = (stderr or b"").decode("utf-8", "replace")
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    body = [ln for ln in lines if not _FFMPEG_BANNER_LINE.match(ln)]
+    joined = "\n".join(body or lines)
+    return joined[-limit:] if len(joined) > limit else joined
+
+
 def _run_ffmpeg(
     cmd: list,
     cancel_event: Optional[threading.Event] = None,
@@ -598,10 +621,16 @@ def _run_ffmpeg(
                     })
         _stop_stderr.set()
         stderr_thread.join(timeout=2)
-        stderr = b"".join(stderr_chunks)[-2000:]
+        stderr = b"".join(stderr_chunks)[-4000:]
         if proc.returncode != 0:
+            # Windows hands back the raw DWORD; -22 (EINVAL) reads as
+            # 4294967274 and leaves nobody any the wiser.
+            code = proc.returncode
+            signed = code - 0x100000000 if code > 0x7FFFFFFF else code
             raise RuntimeError(
-                f"FFmpeg failed (exit {proc.returncode}): {stderr.decode(errors='ignore')[:500]}"
+                f"FFmpeg failed (exit {code}"
+                + (f" = {signed}" if signed != code else "")
+                + f"): {_ffmpeg_error_text(stderr)}"
             )
     finally:
         _stop_stderr.set()
