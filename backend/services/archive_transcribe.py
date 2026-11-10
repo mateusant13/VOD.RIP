@@ -7591,6 +7591,21 @@ def _process_chat_job(job_id: str, platform: str, video_id: str) -> dict:
     raise ValueError(f"no retro chat API for platform {platform!r}")
 
 
+#: Seconds a "has a higher-priority twin been transcribed yet" answer stays
+#: valid. MEASURED 2026-11-10 (watcher stutter dm-3e3a9e05, py-spy on the
+#: transcribe child): this guard ran `_canonical_key_for` + `_group_members`
+#: for EVERY transcript chunk, and `_group_members`'s
+#: `WHERE COALESCE(a.canonical_key, v.canonical_key) = ?` cannot use
+#: idx_videos_canonical, so each call was a full scan of `videos` fused with a
+#: LEFT JOIN - 36 MB/s of 4 KB SQLite page reads (8 500 ops/s, 4 263 B/op) from
+#: one child, for hours, on the same (platform, video_id) pair. The twin's
+#: transcript is finished at chunk scale, so a few seconds of staleness only
+#: delays the abort; it never writes a duplicate set.
+_TWIN_GUARD_TTL_S = 5.0
+_twin_guard_cache: dict[tuple[str, str], tuple[float, bool]] = {}
+_twin_guard_lock = threading.Lock()
+
+
 def _twin_transcribed_while_running(platform: str, video_id: str) -> bool:
     """True when a higher-priority twin finished transcribing mid-run.
 
@@ -7598,10 +7613,25 @@ def _twin_transcribed_while_running(platform: str, video_id: str) -> bool:
     time; this re-evaluates it right before each chunk INSERT so a twitch/
     kick job that started while the youtube twin was still running aborts
     instead of duplicating work. youtube itself is never blocked (it is the
-    highest priority), so the check short-circuits for it."""
+    highest priority), so the check short-circuits for it.
+
+    Cached for `_TWIN_GUARD_TTL_S` per (platform, video_id): the answer depends
+    on ANOTHER row finishing, never on this job's own chunks, so the query cost
+    does not belong on the per-chunk path (see the constant's measurement)."""
     if platform == "youtube" or platform not in archive_db._PLATFORM_TRANSCRIBE_PRIORITY:
         return False
-    return archive_db.transcribed_on_higher_priority_platform(platform, video_id)
+    key = (platform, video_id)
+    now = time.monotonic()
+    with _twin_guard_lock:
+        hit = _twin_guard_cache.get(key)
+        if hit is not None and now - hit[0] <= _TWIN_GUARD_TTL_S:
+            return hit[1]
+    verdict = archive_db.transcribed_on_higher_priority_platform(platform, video_id)
+    with _twin_guard_lock:
+        if len(_twin_guard_cache) > 512:
+            _twin_guard_cache.clear()
+        _twin_guard_cache[key] = (now, verdict)
+    return verdict
 
 
 class _YoutubeGateRequeue(Exception):

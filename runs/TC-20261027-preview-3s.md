@@ -14314,3 +14314,45 @@ re-run and the fix's own measurement was taken that way.
 The other half of the DM's measurement is NOT mine to fix and is named so it is not read as mine: the top CREATOR at
 compose time was `msedge.exe(11176)` (`--headless=new`, profile `H:\!gravador\...`) at 12.7 creations/s, and
 `node.exe(10532)` (`H:\!gravador\src\supervisor.mjs`) was second. Neither is a vodrip process.
+
+### §178.1 — the SUSTAINED pressure was not the load: a full scan of `videos` ran PER TRANSCRIPT CHUNK
+
+**Correction to §178's scope, stated rather than left implied.** §178 measured the load MOMENT (two models, 4 KB
+page faults) and fixed both halves — but the child kept reading 18 359 MB an hour after the loads. The load was an
+episode; this is the steady state. Both are now closed.
+
+**What the child was actually doing, measured.** `psutil.io_counters` on 41324 over 6 s:
+**217 MB read at 36.2 MB/s, 51 023 ops, 4 263 bytes/op** — 4 KB page reads, no writes, `open_files` naming
+`H:\VOD.RIP-data\archive.db` (+ `-shm`/`-wal`). py-spy on the same pid put the reading thread here:
+
+```
+Thread 68708 "chunk-hybrid_0"
+  query (services\archive_db.py:2222)
+  _group_members (services\archive_db.py:3816)
+  transcribed_on_higher_priority_platform (services\archive_db.py:3842)
+  _commit_chunk_rows (services\archive_transcribe.py:4511)
+```
+
+**Two defects on the same surface.**
+
+1. **`_group_members` could not use any index.** Its predicate was
+   `WHERE COALESCE(a.canonical_key, v.canonical_key) = ?`, so SQLite `SCAN v` + LEFT JOIN on every call, and
+   `idx_videos_canonical` was unusable. Rewritten as the two index-served halves with the SAME precedence (an alias
+   overrides the video's own key; `NOT EXISTS` keeps that), plus `idx_video_aliases_canonical` for the alias half.
+   Measured on a 21 000-row fixture with both indexes: **3.360 ms → 0.155 ms per call (21.7×)**, and the plan moves
+   from `SCAN v` to `SEARCH videos USING INDEX idx_videos_canonical` /
+   `SEARCH a USING INDEX idx_video_aliases_canonical`.
+2. **It ran on the per-chunk path.** `_twin_transcribed_while_running` is called from `_commit_chunk_rows` for EVERY
+   chunk of EVERY job, with the same `(platform, video_id)` whose twin answer cannot change at chunk scale — 4 192
+   chunks × ~4 MB of page reads ≈ the 18 GB observed. It is now answered from a cache bounded by
+   `_TWIN_GUARD_TTL_S = 5.0 s` and 512 entries, so a twin that finishes mid-run still aborts the job within 5 s,
+   while one job pays ONE query instead of one per chunk.
+
+Arms: `backend/tests/test_background_remediation.py` **13 passed**, including the two new ones — the rewrite keeps
+the alias-overrides-video semantics (the first draft did NOT: it returned the video's own key group too, and the arm
+caught it before commit), and 50 chunk commits produce exactly ONE guard query, with a different video and an
+expired TTL each producing their own. Neighbours `test_same_vod_hybrid` / `test_photon_asr_sidecar` /
+`test_archive_transcribe_download` / `test_asr_one_model`: **49 passed** under `watcher run --cpu 20`.
+
+**Not claimed:** the serving child still executes the old code, so the on-box before/after waits for its next spawn
+(`--once`). The per-call and per-job numbers above are measured on this box, on the shipped functions.

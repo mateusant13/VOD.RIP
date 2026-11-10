@@ -262,3 +262,57 @@ def test_journal_emit_writes_and_dedupes(tmp_path):
     assert len(rows) == 2
     assert rows[-1]["kind"] == "cadence"
     assert rows[-1]["platform"] == "youtube"
+
+
+# --- (f) the twin guard: alias precedence and the per-chunk cache -------------
+# MEASURED 2026-11-10 (watcher stutter dm-3e3a9e05, py-spy on the transcribe
+# child): the guard ran `_group_members` for EVERY transcript chunk, and its
+# `COALESCE(a.canonical_key, v.canonical_key) = ?` predicate made SQLite SCAN
+# `videos` (3.36 ms/call, ~4 MB of 4 KB page reads). Two arms: the rewrite must
+# keep the exact alias-overrides-video semantics, and the per-chunk call must
+# stop re-querying.
+
+def test_group_members_alias_overrides_the_videos_own_key():
+    """A row whose ALIAS key differs is grouped by the alias, not the video key."""
+    from services import archive_db as db
+
+    db.upsert_video({"platform": "twitch", "video_id": "al1", "channel": "c",
+                     "title": "T", "canonical_key": "own-key"})
+    db.upsert_video({"platform": "kick", "video_id": "al2", "channel": "c",
+                     "title": "K", "canonical_key": "own-key"})
+    with db.get_conn() as conn:  # the alias redirects al2 to the twitch mirror
+        conn.execute("INSERT OR REPLACE INTO video_aliases (platform, video_id, canonical_key, note)"
+                     " VALUES ('kick','al2','shared-key','')")
+        conn.commit()
+    assert [v["video_id"] for v in db._group_members("shared-key")] == ["al2"]
+    assert [v["video_id"] for v in db._group_members("own-key")] == ["al1"]
+
+
+def test_twin_guard_answers_from_its_ttl_cache(monkeypatch):
+    """Per chunk the guard must not re-run the group query inside the TTL."""
+    from services import archive_transcribe as at
+
+    calls = []
+
+    def _answer(platform, video_id):
+        calls.append((platform, video_id))
+        return False
+
+    monkeypatch.setattr(at.archive_db, "transcribed_on_higher_priority_platform", _answer)
+    at._twin_guard_cache.clear()
+    monkeypatch.setattr(at, "_TWIN_GUARD_TTL_S", 60.0)
+    for _ in range(50):  # 50 chunks of one job
+        assert at._twin_transcribed_while_running("kick", "ki9") is False
+    assert len(calls) == 1, f"the guard queried {len(calls)} times for one job"
+
+    # A DIFFERENT video is its own key (no cross-talk) ...
+    at._twin_transcribed_while_running("kick", "ki10")
+    assert len(calls) == 2
+    # ... and past the TTL the twin's progress is seen again (a negative TTL
+    # makes every entry stale without depending on clock granularity).
+    monkeypatch.setattr(at, "_TWIN_GUARD_TTL_S", -1.0)
+    at._twin_transcribed_while_running("kick", "ki9")
+    assert len(calls) == 3
+    # youtube is the highest priority: never blocked, never queried.
+    at._twin_transcribed_while_running("youtube", "yt1")
+    assert len(calls) == 3

@@ -123,9 +123,6 @@ CREATE TABLE IF NOT EXISTS videos (
 );
 CREATE INDEX IF NOT EXISTS idx_videos_channel  ON videos(channel);
 CREATE INDEX IF NOT EXISTS idx_videos_canonical ON videos(canonical_key);
--- The alias half of the group query (see _group_members): without it the
--- `OR a.canonical_key = ?` branch is a scan of video_aliases.
-CREATE INDEX IF NOT EXISTS idx_video_aliases_canonical ON video_aliases(canonical_key);
 -- Case-insensitive channel lookup (see _VIDEO_INDEX_SQL): every channel-language
 -- read compares lower(videos.channel), which the plain channel index cannot serve.
 CREATE INDEX IF NOT EXISTS idx_videos_channel_lower ON videos(platform, lower(channel));
@@ -265,6 +262,11 @@ CREATE TABLE IF NOT EXISTS video_aliases (
   note          TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (platform, video_id)
 );
+-- The alias half of the group query (see _group_members): without it that
+-- branch is a scan of video_aliases. Declared AFTER the table, never beside
+-- idx_videos_canonical (a CREATE INDEX before its table fails the whole
+-- SCHEMA script - measured: "no such table: main.video_aliases").
+CREATE INDEX IF NOT EXISTS idx_video_aliases_canonical ON video_aliases(canonical_key);
 
 CREATE TABLE IF NOT EXISTS archive_jobs (
   id         TEXT PRIMARY KEY,
@@ -3816,25 +3818,38 @@ def _group_members(canonical_key: str) -> list[dict]:
     """All video rows sharing a canonical key, alias overrides included
     ({platform, video_id, channel, title, key}); [] when none.
 
-    The predicate is `COALESCE(a.canonical_key, v.canonical_key) = ?` written
-    as its two index-friendly halves. MEASURED 2026-11-10 (watcher stutter
-    dm-3e3a9e05, py-spy on the transcribe child): with COALESCE in the WHERE
-    clause SQLite cannot use idx_videos_canonical, so every call scanned
-    `videos` fused with a LEFT JOIN - and the caller ran that per transcript
-    chunk, 8 500 ops/s of 4 KB page reads. Both branches now have an index
+    Two INDEXED lookups instead of one `COALESCE(a.canonical_key,
+    v.canonical_key) = ?` predicate. MEASURED 2026-11-10 (watcher stutter
+    dm-3e3a9e05, py-spy on the transcribe child): `COALESCE` in the WHERE
+    clause made SQLite SCAN `videos` fused with a LEFT JOIN on every call, and
+    the caller ran it PER TRANSCRIPT CHUNK - 3.36 ms and ~4 MB of 4 KB page
+    reads per call on a 21 000-row `videos` (8 500 ops/s, 36 MB/s, 18 GB in one
+    job). Same rows, same alias-overrides-video precedence, 0.155 ms on the
+    same fixture (21.7x) with both branches served by an index
     (idx_videos_canonical, idx_video_aliases_canonical)."""
-    return [
-        dict(r)
-        for r in query(
-            """SELECT v.platform, v.video_id, v.channel, v.title,
-                      COALESCE(a.canonical_key, v.canonical_key) AS key
-               FROM videos v
-               LEFT JOIN video_aliases a USING (platform, video_id)
-               WHERE (a.canonical_key IS NULL AND v.canonical_key = ?)
-                  OR a.canonical_key = ?""",
-            (canonical_key, canonical_key),
-        )
-    ]
+    members: dict[tuple[str, str], dict] = {}
+    for r in query(
+        """SELECT v.platform, v.video_id, v.channel, v.title, a.canonical_key AS key
+           FROM video_aliases a
+           JOIN videos v USING (platform, video_id)
+           WHERE a.canonical_key = ?""",
+        (canonical_key,),
+    ):
+        members[(r["platform"], r["video_id"])] = dict(r)
+    for r in query(
+        """SELECT v.platform, v.video_id, v.channel, v.title, v.canonical_key AS key
+           FROM videos v
+           WHERE v.canonical_key = ?
+             AND NOT EXISTS (
+                 SELECT 1 FROM video_aliases a
+                  WHERE a.platform = v.platform AND a.video_id = v.video_id)
+        """,
+        (canonical_key,),
+    ):
+        # NOT EXISTS keeps COALESCE's precedence: any alias overrides the
+        # video's own key, so this row belongs to the alias's group only.
+        members[(r["platform"], r["video_id"])] = dict(r)
+    return list(members.values())
 
 
 def transcribed_on_higher_priority_platform(platform: str, video_id: str) -> bool:
