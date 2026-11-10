@@ -623,7 +623,11 @@ function livePlaybackHolds(page) {
  * failure -- a silent recreate after a network blip is a legitimate recovery,
  * it is the one that never comes back that is the defect.
  */
-async function livePlaybackSoak(page, windowMs) {
+async function livePlaybackSoak(page, windowMs, rootSel = '[data-live-popup]') {
+  // `rootSel` exists because a VOD preview plays in the MAIN player, not in
+  // [data-live-popup] (see `playingAny` below), so the same freeze predicate had
+  // no way to watch one. Passing 'video' roots the walk at the first video in the
+  // document; the element itself is accepted as a root so both shapes work.
   const FREEZE_MS = 5000;
   const t0 = Date.now();
   let lastCt = null;
@@ -637,10 +641,10 @@ async function livePlaybackSoak(page, windowMs) {
   let lastNetState = -1;
   let maxReqs = -1;
   while (Date.now() - t0 < windowMs) {
-    const s = await page.evaluate(() => {
-      const popup = document.querySelector('[data-live-popup]');
-      const v = popup ? popup.querySelector('video') : null;
-      const err = popup ? popup.querySelector('[data-preview-error]') : null;
+    const s = await page.evaluate((rootSel) => {
+      const root = document.querySelector(rootSel);
+      const v = root ? (root.tagName === 'VIDEO' ? root : root.querySelector('video')) : null;
+      const err = document.querySelector('[data-preview-error]');
       // buffered/net/requests are the forensic half of a freeze: three runs of one
       // build read "clock still for 7-13 s" and nothing said whether the player was
       // starved (no segments arriving) or stuck with data in hand (player bug).
@@ -670,7 +674,7 @@ async function livePlaybackSoak(page, windowMs) {
         netState,
         reqs,
       };
-    });
+    }, rootSel);
     // LAST sample decides STARVED (a buffer that reached 8 s and then drained is
     // starved NOW); the running maximum is printed beside it so the two cannot be
     // confused.
@@ -689,17 +693,17 @@ async function livePlaybackSoak(page, windowMs) {
     if (s.err && overlayAt === null) overlayAt = at;
     await page.waitForTimeout(400);
   }
-  const end = await page.evaluate(() => {
-    const popup = document.querySelector('[data-live-popup]');
-    const v = popup ? popup.querySelector('video') : null;
-    const err = popup ? popup.querySelector('[data-preview-error]') : null;
+  const end = await page.evaluate((rootSel) => {
+    const root = document.querySelector(rootSel);
+    const v = root ? (root.tagName === 'VIDEO' ? root : root.querySelector('video')) : null;
+    const err = document.querySelector('[data-preview-error]');
     return {
       rs: v ? v.readyState : -1,
       paused: v ? v.paused : null,
       audio: v ? Number(v.webkitAudioDecodedByteCount || 0) : 0,
       err: err ? (err.textContent || '').trim().slice(0, 60) : '',
     };
-  });
+  }, rootSel);
   const stalledFor = Date.now() - lastAdvanceAt;
   // A RECREATE THAT IS STILL RUNNING WHEN THE WINDOW CLOSES IS NOT A BLACK SCREEN.
   //
@@ -1729,6 +1733,29 @@ try {
           if (vodMs !== null) {
             pushResult({ arm: 'vod', attempted: true, ok: vodMs < LIMIT_MS, value: vodMs, note: vodLabel });
             line('vod', `${vodMs} ms to playing  ${vodLabel}`);
+            // A VOD PREVIEW THAT PAINTS AND DIES AT +7 s IS NOT A PREVIEW.
+            //
+            // The warm snapshot only covers the first 6 s (YouTube) / 10 s (Kick,
+            // Twitch) of media; past that edge the proxy fetches from the origin,
+            // and the owner's requirement is precisely that the handover is
+            // invisible ("warm for 5 or 8 seconds until the video is truly loaded
+            // cold past that"). The main player is the surface, so the live
+            // popup soak cannot see it - this watches the same window with the
+            // same freeze predicate, rooted at the first <video> in the document.
+            const vodHoldMs = Number(process.env.VODRIP_HOLD_MS || 20000);
+            const vodSoak = await livePlaybackSoak(page, vodHoldMs, 'video');
+            pushResult({
+              arm: 'vod:hold',
+              attempted: true,
+              ok: vodSoak.ok,
+              value: vodHoldMs,
+              note: vodSoak.ok
+                ? `${vodLabel} held ${vodHoldMs} ms${vodSoak.notes.length ? ` (${vodSoak.notes.join(', ')})` : ''}`
+                : `${vodLabel} - ${vodSoak.why}`,
+            });
+            line('vod:hold', vodSoak.ok
+              ? `${vodHoldMs} ms window  ${vodLabel}  PLAYED THROUGH (warm body handed over to cold)${vodSoak.notes.length ? ` (${vodSoak.notes.join('; ')})` : ''}`
+              : `${vodHoldMs} ms window  ${vodLabel}  BROKEN: ${vodSoak.why}${vodSoak.notes.length ? ` [${vodSoak.notes.join('; ')}]` : ''}`);
           } else if (vodFailFast !== null) {
             // A fast, explicit failure is the right answer for a platform the app cannot
             // serve - but it is NOT a preview, so the arm stays red and says which it was.

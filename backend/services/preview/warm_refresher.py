@@ -842,8 +842,23 @@ def plan_youtube_rows(
 
     Pure: reads the list it is given (or settings) and sorts. It never decides
     whether a row CAN be warmed — that is the gate's answer and the caller's.
+
+    ORDER IS RANK-MAJOR, AND THAT IS A DEFECT FIX, NOT A NICETY
+    -----------------------------------------------------------
+    Measured 2026-11-09 on this box: 14 saved channels carried YouTube rows and
+    14 x 8 = 112 exceeded this leg's cap of 96, so the cap had to starve
+    something. The walk used to be channel-major and the cap filled with the
+    FIRST thirteen channels — `adolfz` was never planned at all, which is not
+    "not warm yet", it is "never warm for as long as the saved-channel order
+    sits still". Walking rank-major (every channel's newest row, then every
+    channel's second row, ...) makes the cap cost each channel its LOWEST ranks
+    instead, and it needs no persisted cursor: the same input always yields the
+    same plan, and the row a viewer is most likely to click is the one the cap
+    can never drop.
     """
-    out: List[Dict[str, Any]] = []
+    cap = max(0, int(max_rows))
+    per_limit = max(0, int(limit_per_channel))
+    per_channel: List[List[Dict[str, Any]]] = []
     for channel in saved_channels or []:
         chan = channel or {}
         name = str(chan.get("displayName") or chan.get("id") or "").strip()
@@ -853,17 +868,30 @@ def plan_youtube_rows(
             and str((row or {}).get("url") or "").startswith("http")
         ]
         yt.sort(key=_started_ts, reverse=True)
-        for row in yt[: max(0, int(limit_per_channel))]:
-            out.append({
+        per_channel.append([
+            {
                 "platform": "YouTube",
                 "vid": _yt_id(row.get("url")),
                 "url": row.get("url"),
                 "channel": name,
                 "title": row.get("title"),
-            })
-        if len(out) >= max_rows:
+            }
+            for row in yt[:per_limit]
+        ])
+    out: List[Dict[str, Any]] = []
+    rank = 0
+    while len(out) < cap:
+        added = False
+        for rows in per_channel:
+            if rank < len(rows):
+                out.append(rows[rank])
+                added = True
+                if len(out) >= cap:
+                    break
+        if not added:
             break
-    return out[: max(0, int(max_rows))]
+        rank += 1
+    return out
 
 
 def warm_youtube_rows(

@@ -313,3 +313,58 @@ def test_the_same_row_is_queued_when_the_tier_verdict_is_absent(monkeypatch):
 
     counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
     assert counts["queued"] == 3 and counts["no_progressive"] == 0, counts
+
+
+def _many_channels(n_channels: int, n_rows: int = 8):
+    """One channel per name, each with `n_rows` YouTube rows, newest first."""
+    return [
+        {
+            "displayName": f"chan{i:02d}",
+            "vodVideos": [
+                {
+                    "platform": "YouTube",
+                    # distinct video ids so the plan cannot be read as duplicates
+                    "url": f"https://www.youtube.com/watch?v=vid{i:02d}n{n:02d}aa",
+                    "title": f"ch{i} row {n}",
+                    "created_at": f"2026-11-{1 + (n % 7):02d}T00:00:00Z",
+                }
+                for n in range(n_rows)
+            ],
+        }
+        for i in range(n_channels)
+    ]
+
+
+def test_a_capped_youtube_plan_never_starves_a_whole_channel():
+    """The cap must cost every channel its LOWEST ranks, never one channel all of them.
+
+    Measured 2026-11-09 on this box: 14 saved channels carried YouTube rows and
+    14 x 8 = 112 exceeded YOUTUBE_LEG_MAX_PER_PASS (96). The planner walked
+    channel-major, so the cap filled with the first thirteen channels and
+    `adolfz` was never planned at all -- not "not warm yet", never planned, for
+    as long as the saved-channel order stayed put. The invariant this pins is
+    the one a viewer relies on: with the cap below full coverage, the NEWEST
+    row of every channel still gets a warm.
+    """
+    from services.preview import warm_refresher
+
+    channels = _many_channels(14)
+    cap = warm_refresher.YOUTUBE_LEG_MAX_PER_PASS
+    rows = warm_refresher.plan_youtube_rows(
+        channels, limit_per_channel=8, max_rows=cap
+    )
+
+    assert len(rows) == cap, f"the plan must fill the cap, got {len(rows)}"
+    planned_channels = {r["channel"] for r in rows}
+    missing = {c["displayName"] for c in channels} - planned_channels
+    assert not missing, (
+        f"{len(missing)} channel(s) got no warm at all inside the {cap}-row cap: "
+        f"{sorted(missing)}"
+    )
+    # Rank-major: the first pass over the list covers every channel exactly once,
+    # so the tail of the cap is the SECOND rank of some channels, never the
+    # absence of others.
+    head = [r["channel"] for r in rows[: len(channels)]]
+    assert len(set(head)) == len(channels), (
+        f"the first {len(channels)} planned rows must be one per channel, got {head}"
+    )
