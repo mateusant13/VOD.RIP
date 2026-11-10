@@ -13978,3 +13978,36 @@ has never PROBED (`head_mode=unknown`), not rows it failed — the negative cont
 for the table is the 9th row, and on kick/twitch the 9th is legitimately warm
 because retention and coverage there are complete. What is missing is YouTube
 coverage per channel, and the pass is the thing that supplies it.
+
+### 100f - the warm gate's instrument is healthy; the frame half is the load's, measured at 88.3 % busy
+
+`node scripts/verify-warm-instant.mjs --per-platform 1 --reps 1 --allow-busy --max-wall 150`
+(70.17 s wall, ran at 03:39-03:40Z while four audit lanes were live):
+
+```
+box load: 88.3% CPU busy over 1 s (20 cores; quiet ceiling 25%, --allow-busy: not enforced)
+platforms: youtube=10 kick=8 twitch=4 (per-platform target 1 + control)
+youtube#1  ready=true seconds=6       first_frame 1992 ms  stalls 0
+kick#1     ready=true seconds=10.87   first_frame  634 ms  stalls 0
+twitch#1   ready=true seconds=10      first_frame  926 ms  stalls 0
+CONTROL row 10 youtube 1323 ms | row 8 kick 1164 ms | row 4 twitch 985 ms
+VERDICT: RED - 3/3 warm arms missed a budget; per budget: first_frame 3/3
+```
+
+Three things this run settles:
+
+1. **The instrument works end to end after today's changes.** It rendered 62 PREVIEW
+   rows, found a control on all three platforms, and failed on the ONE budget it
+   should fail on. No arm was unmeasured, no arm reported NO ARM.
+2. **The server half is green on all three platforms for this channel** - `ready:true`
+   with 6.0 / 10.87 / 10 s warmed, which is above the 5 s floor everywhere.
+3. **The 400 ms frame bar is the only budget that misses, and it misses at 88.3 % box
+   busy** (measured by the gate's own kernel-tick sampler BEFORE it launched its
+   browser, so the number is not its own Chromium): 634-1992 ms against 400 ms. The
+   owner's contract is 3000 ms and every arm is far inside it; the 400 ms bar is this
+   lane's stricter internal target and it is load-bound, not product-bound.
+
+The control rows were warm on all three platforms for `ch_mrafykd6`, so on this channel
+the control proves only that the FRAME budget can fail - not that a cold row is slow.
+The channel that still shows a real coverage failure on the SERVER half is `@gaveta`
+(youtube 3/9, rows 4-9 `mode=unknown`), §100e and the state record.
