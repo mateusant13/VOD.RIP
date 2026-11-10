@@ -642,6 +642,16 @@ def _open_conn(path: Path) -> sqlite3.Connection:
     # set; it is bounded (one shared write connection) and it does not touch the
     # thread-local READ connections, whose count grows with the thread count.
     conn.execute("PRAGMA cache_size=-131072")
+    # BOUND THE WAL (measured 2026-11-10, watcher dm-7de6682d9ef91cc91b80): the
+    # WAL was found at 15.7 GB during a bulk ingest with `journal_size_limit=-1`,
+    # i.e. nothing capped it but wal_autocheckpoint's 1000-page trigger and the
+    # TRUNCATE that follows. A commit window that big is a correctness risk as
+    # well as a volume one: a checkpoint that cannot finish leaves readers on a
+    # 15.7 GB WAL (10.9 s TRUNCATE measured). 512 MB is 25x the WAL that was
+    # resident when this landed (20 MB), so ordinary traffic never pays a
+    # checkpoint; a bulk ingest checkpoints at a bound instead of at the
+    # pagefile's mercy.
+    conn.execute("PRAGMA journal_size_limit=536870912")
     # Name the opener BEFORE the registry append, so a reader that finds the
     # connection can always name the thread that made it (see _last_opener).
     # DEBUG: one line per connection, and connections are rare by design.
@@ -1424,7 +1434,10 @@ def _migrate_transcript_data(conn: sqlite3.Connection) -> None:
                 f"IN ({','.join('?' * len(chunk))})",
                 chunk,
             )
-            _reopen_embed_queue()
+            # The floor is the lowest id in this chunk: everything below it was
+            # scanned and still carries a vector, so the queue re-walks this
+            # chunk instead of the whole corpus (see _reopen_embed_queue).
+            _reopen_embed_queue(min(chunk))
         # This migration rewrites transcript TEXT and lang on the raw
         # connection, so it never reaches execute()'s SQL match — retire the
         # search cache by hand. Unconditional: a boot migration runs once, so
@@ -3656,12 +3669,18 @@ def set_transcript_lang(platform: str, video_id: str, lang: Optional[str]) -> in
         (lang, platform, video_id),
     )
     if cur.rowcount:
+        # Read the window's floor BEFORE the delete: the queue then revisits
+        # this video's ids instead of the corpus (see _reopen_embed_queue).
+        lowest = query(
+            "SELECT MIN(id) AS lo FROM transcripts WHERE platform = ? AND video_id = ?",
+            (platform, video_id),
+        )
         execute(
             "DELETE FROM transcript_embeddings WHERE transcript_id IN "
             "(SELECT id FROM transcripts WHERE platform = ? AND video_id = ?)",
             (platform, video_id),
         )
-        _reopen_embed_queue()
+        _reopen_embed_queue(int((lowest[0]["lo"] if lowest else 0) or 0))
         # The re-stamp IS a tally change: this video's segments move from the
         # old language to the new one, and the cached distribution would show
         # the correction nowhere for TALLY_TTL_SEC.
@@ -7482,6 +7501,10 @@ def set_transcript_embeddings(pairs: list[tuple[int, bytes]]) -> None:
 _EMBED_CURSOR_KEY = "embed_backfill_cursor"
 _EMBED_CYCLE_MAX_KEY = "embed_backfill_cycle_max"
 _EMBED_CYCLE_FP_KEY = "embed_backfill_cycle_fp"
+# Lowest id whose vector was dropped IN PLACE (0 = none pending). A drop
+# below the cursor has already been scanned in this cycle, so the re-walk is
+# bounded to (this id, cursor] instead of restarting at 1.
+_EMBED_REWALK_KEY = "embed_backfill_rewalk_from"
 
 
 def _meta_get(key: str) -> Optional[str]:
@@ -7502,30 +7525,81 @@ def _meta_set(key: str, value: str) -> None:
             )
 
 
-def _reopen_embed_queue() -> None:
-    """Re-open the backfill cycle after vectors are dropped IN PLACE.
+def advance_embed_cursor(transcript_id: int) -> None:
+    """Move the backfill frontier past ids that now CARRY a vector.
+
+    The frontier is the resume point of the forward walk, and it may only
+    move FORWARD: it is the highest id such that every transcript at or
+    below it has been scanned in this cycle. Only a writer that just upserted
+    a vector knows an id is covered, so the backfill calls this after each
+    upserted batch; a stale batch can never drag the frontier back over ids
+    another thread already handled.
+    """
+    try:
+        step = int(transcript_id)
+        if step > int(_meta_get(_EMBED_CURSOR_KEY) or 0):
+            _meta_set(_EMBED_CURSOR_KEY, str(step))
+    except (sqlite3.Error, TypeError, ValueError):
+        logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
+
+
+def _reopen_embed_queue(lowest_dropped_id: int = 0) -> None:
+    """Re-open the backfill queue after vectors are dropped IN PLACE.
 
     ``missing_embedding_segments`` stops walking once a full cycle found
     nothing and no new ids arrived (that is what keeps a healthy archive
     free). A bulk ``DELETE FROM transcript_embeddings`` breaks that
     assumption on rows whose ids already existed - re-transcribed videos and
     the lang-migration rewrite both drop vectors that way - so every such
-    site must reset the cycle or those segments are never re-embedded and
+    site must re-open the queue or those segments are never re-embedded and
     semantic search quietly serves stale gaps.
+
+    ``lowest_dropped_id`` BOUNDS the re-walk: every id below it was already
+    scanned and still carries a vector, so only (lowest_dropped_id, frontier]
+    has to be revisited. Without it the walk restarts at 1, and on a corpus
+    whose vectors sit as a 1.96M-id prefix that is 1 961 817 NOT EXISTS probes
+    (17.7 s measured 2026-11-10) to find one re-transcribed video's rows.
+    Callers that know which ids they dropped must pass it; 0 keeps the old
+    full re-walk for a caller that does not.
     """
     try:
+        floor = int(lowest_dropped_id or 0)
+        if floor > 0:
+            pending = int(_meta_get(_EMBED_REWALK_KEY) or 0)
+            _meta_set(_EMBED_REWALK_KEY, str(min(pending, floor) if pending else floor))
+            return
         _meta_set(_EMBED_CYCLE_MAX_KEY, "0")
         _meta_set(_EMBED_CURSOR_KEY, "0")
+        _meta_set(_EMBED_REWALK_KEY, "0")
     except Exception:  # noqa: BLE001 - reopening must never fail a write path
         logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
 
 
 def missing_embedding_segments(limit: int = 0) -> list[sqlite3.Row]:
-    """Transcript rows without a stored vector, read FORWARD from a cursor.
+    """Transcript rows without a stored vector, read FORWARD from a frontier.
 
     Returns [] the moment a full cycle is complete and nothing new has been
     ingested, so a healthy archive costs one MAX(id) lookup per pass instead
     of a full scan.
+
+    THE COST IS THE WALK, NOT THE ROWS RETURNED, so where the walk starts is
+    the whole design. ``cursor`` is a monotonic coverage frontier: everything
+    at or below it has been scanned in this cycle, so the only useful resume
+    point is the frontier itself. MEASURED 2026-11-10 on the real archive
+    (H:/VOD.RIP-data/archive.db, 1 961 817 vectors as a contiguous prefix over
+    ids 1..2 115 612, 5.9M transcript rows): the plan is
+    ``SEARCH t USING INTEGER PRIMARY KEY (rowid>?)`` + a correlated
+    ``SEARCH e USING INTEGER PRIMARY KEY (rowid=?)`` per row, so a walk that
+    starts at 0 pays 1 961 945 row visits with 1 961 817 random b-tree probes
+    - 17.7 s for limit=128, 37.5 s for limit=20000, i.e. the whole 12 s
+    semantic budget and the whole 20 s backfill pass budget. The same call
+    from the frontier is 0 ms / 34 ms.
+
+    That is why the frontier is NEVER reset to 0 when a cycle completes (the
+    next ingest then costs the new ids instead of the corpus), and why a
+    dropped vector only re-opens the window that actually lost a vector
+    (_reopen_embed_queue(lowest_dropped_id)). The only full re-walk left is a
+    model swap, where every stored vector really is stale.
     """
     try:
         top_row = query("SELECT MAX(id) AS mx FROM transcripts")
@@ -7542,33 +7616,57 @@ def missing_embedding_segments(limit: int = 0) -> list[sqlite3.Row]:
     cycle_fp = _meta_get(_EMBED_CYCLE_FP_KEY) or ""
     if fingerprint and cycle_fp and fingerprint != cycle_fp:
         # The model changed: every stored vector is stale, so the whole corpus
-        # is the queue again. Cheap (two writes) and happens once per swap.
+        # is the queue again. Cheap (three writes) and happens once per swap.
+        # The dropped-vector window is superseded by the full walk.
         _meta_set(_EMBED_CURSOR_KEY, "0")
         _meta_set(_EMBED_CYCLE_MAX_KEY, "0")
+        _meta_set(_EMBED_REWALK_KEY, "0")
         _meta_set(_EMBED_CYCLE_FP_KEY, fingerprint)
         cycle_fp = fingerprint
 
     cycle_max = int(_meta_get(_EMBED_CYCLE_MAX_KEY) or 0)
     cursor = int(_meta_get(_EMBED_CURSOR_KEY) or 0)
-    if cursor <= 0 and top <= cycle_max:
+    rewalk = int(_meta_get(_EMBED_REWALK_KEY) or 0)
+    if not rewalk and cursor >= cycle_max and top <= cycle_max:
         return []  # a full walk found nothing and nothing new was ingested
-    start = cursor
+    if rewalk:
+        # A dropped vector was scanned before, so its id is BELOW the frontier:
+        # revisit only (rewalk, cursor] and never the tail past the frontier.
+        start, end = rewalk - 1, cursor
+        if end <= start:
+            end = top
+    else:
+        start, end = cursor, top
 
     sql = (
         "SELECT t.id AS transcript_id, t.text AS text FROM transcripts t "
-        "WHERE t.id > ? AND NOT EXISTS ("
+        "WHERE t.id > ? AND t.id <= ? AND NOT EXISTS ("
         "  SELECT 1 FROM transcript_embeddings e WHERE e.transcript_id = t.id) "
         "ORDER BY t.id"
     )
     sql += f" LIMIT {int(limit)}" if limit else ""
-    rows = query(sql, (start,))
+    rows = query(sql, (start, end))
     if rows:
-        _meta_set(_EMBED_CURSOR_KEY, str(int(rows[-1]["transcript_id"])))
+        if not rewalk:
+            # rows[0] is the FIRST row above the frontier without a vector, so
+            # every id before it IS covered. The rows themselves stay missing
+            # until the caller upserts them, which is what advance_embed_cursor
+            # is for - the frontier never runs ahead of a stored vector.
+            advance_embed_cursor(int(rows[0]["transcript_id"]) - 1)
         if not cycle_fp and fingerprint:
             _meta_set(_EMBED_CYCLE_FP_KEY, fingerprint)
         return rows
-    # End of the range: the cycle is complete as of this MAX(id).
-    _meta_set(_EMBED_CURSOR_KEY, "0")
+    if rewalk:
+        # The dropped-vector window is clean again. One extra read, not a
+        # recursion: the marker is gone, so the next call takes the forward
+        # branch, and a caller that stops on an empty pass still gets the
+        # backlog it was waiting for.
+        _meta_set(_EMBED_REWALK_KEY, "0")
+        return missing_embedding_segments(limit)
+    # End of the range: this walk covers everything up to MAX(id). The frontier
+    # STAYS there - resetting it to 0 would make the next ingest re-walk the
+    # whole corpus (the 17.7 s above).
+    advance_embed_cursor(top)
     _meta_set(_EMBED_CYCLE_MAX_KEY, str(top))
     if fingerprint:
         _meta_set(_EMBED_CYCLE_FP_KEY, fingerprint)
@@ -7741,14 +7839,20 @@ def _backfill_state(
     meta: dict[str, str] = {}
     try:
         for row in query(
-            "SELECT key, value FROM semantic_meta WHERE key IN (?, ?, ?)",
-            (_EMBED_CURSOR_KEY, _EMBED_CYCLE_MAX_KEY, _EMBED_CYCLE_FP_KEY),
+            "SELECT key, value FROM semantic_meta WHERE key IN (?, ?, ?, ?)",
+            (
+                _EMBED_CURSOR_KEY,
+                _EMBED_CYCLE_MAX_KEY,
+                _EMBED_CYCLE_FP_KEY,
+                _EMBED_REWALK_KEY,
+            ),
         ):
             meta[str(row["key"])] = str(row["value"])
     except sqlite3.Error:
         pass
     cursor = _as_int(meta.get(_EMBED_CURSOR_KEY))
     cycle_max = _as_int(meta.get(_EMBED_CYCLE_MAX_KEY))
+    rewalk_from = _as_int(meta.get(_EMBED_REWALK_KEY)) or None
     try:
         from services.feature_registry import is_enabled
 
@@ -7784,6 +7888,8 @@ def _backfill_state(
     ahead = bool(cursor and head_id and cursor > head_id)
     if ahead:
         detail += f" (cursor {cursor} is ahead of the last written id {head_id})"
+    if rewalk_from:
+        detail += f" (re-walking dropped vectors from id {rewalk_from})"
     return {
         "state": state,
         "detail": detail,
@@ -7791,6 +7897,7 @@ def _backfill_state(
         "feature_enabled": feature_enabled,
         "cursor": cursor,
         "cycle_max": cycle_max,
+        "rewalk_from": rewalk_from,
         "cycle_fingerprint": meta.get(_EMBED_CYCLE_FP_KEY),
         "lock": "held" if running else "absent",
         "cursor_ahead_of_head": ahead,
@@ -8280,6 +8387,7 @@ def _semantic_search(
                 return _stop(SEMANTIC_PASSAGE_EMBED_FAILED)
             for r, v in zip(missing, vecs):
                 set_transcript_embedding(r["transcript_id"], v.astype("<f4").tobytes())
+            advance_embed_cursor(int(missing[-1]["transcript_id"]))
 
     if _over_budget():
         return _stop(SEMANTIC_TIME_BUDGET)

@@ -84,3 +84,23 @@ def test_the_watcher_thread_starts_exactly_once(monkeypatch):
     archive_db._ensure_wal_hygiene()
     archive_db._ensure_wal_hygiene()
     assert started == ["wal-hygiene"], f"one watcher per process, got {started}"
+
+
+def test_a_new_connection_caps_the_wal_it_grows(tmp_path):
+    """`journal_size_limit` must be a BOUND, not -1.
+
+    Measured 2026-11-10 (watcher dm-7de6682d9ef91cc91b80): `PRAGMA
+    journal_size_limit` on the live DB answered -1, and a bulk ingest had grown
+    the WAL to 15.7 GB with a 10.9 s TRUNCATE behind it. Nothing capped the file
+    but wal_autocheckpoint's page trigger, so the peak was the pagefile's
+    problem and a checkpoint that could not finish left readers on a 15.7 GB
+    WAL. Every connection this module opens now carries the cap, so this arm
+    reads it back off the connection the module itself builds.
+    """
+    db = _make_db(tmp_path, rows=4)
+    con = archive_db._open_conn(db)
+    try:
+        assert con.execute("PRAGMA journal_size_limit").fetchone()[0] == 512 * 1024 * 1024
+        assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    finally:
+        con.close()
