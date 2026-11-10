@@ -3339,6 +3339,9 @@ def _ensure_youtube_preview_mux(session: PreviewSession, *, fast: bool = True) -
             return out
         start = max(0.0, float(session.crop_start))
         end = max(start + 0.5, float(session.crop_end))
+        seeded = _seed_from_youtube_dash_head(session, out, start)
+        if seeded is not None:
+            return seeded
         video_url = _variant_url_for_height(session, height) or session.entry_url
         # THE BYTE-RANGE PATH NEEDS THE FORMAT. `_googlevideo_byte_range` turns
         # [start, end] into a byte span only when it can learn the stream's
@@ -3373,6 +3376,51 @@ def _ensure_youtube_preview_mux(session: PreviewSession, *, fast: bool = True) -
     if not out.is_file() or out.stat().st_size < MIN_VALID_OUTPUT_BYTES:
         raise RuntimeError("YouTube preview mux produced no output")
     return out
+
+
+def _seed_from_youtube_dash_head(session: PreviewSession, out: Path, start: float) -> Optional[Path]:
+    """Copy a DASH head the warm pass already muxed, instead of re-running ffmpeg.
+
+    MEASURED (SS179 / SS18.2): `yt-dlp -F` shows some YouTube videos with EVERY
+    video format `video only` at every height, so no progressive tier exists and
+    the click's own two-stream ffmpeg is the only producer - while the warm leg
+    has ALREADY run that same ffmpeg and stored a complete `_DASH_HEAD_SEC` file
+    (`services/preview/prog_head.py:dash_head_path`; 127 457 B, 7.03 s measured
+    on VfJedNCmmIU). Copying it removes both upstream fetches and the mux from
+    the click.
+
+    Constraints, each one measured or structural:
+    * the head covers `[0, _DASH_HEAD_SEC]`, so it is used ONLY when the request's
+      window starts at the media start (`start <= 0.5`) - otherwise the window
+      would be silently short;
+    * it is never spliced into an upstream (`_try_prog_head_proxy` refuses a
+      `dash_mux` head for that reason);
+    * a head under `_DASH_HEAD_MIN_BYTES` is not a complete file.
+    """
+    if start > 0.5:
+        return None
+    try:
+        from services.preview import prog_head
+        from services.youtube_innertube import extract_video_id
+
+        vid = extract_video_id(session.vod_url or "")
+        if not vid:
+            return None
+        head = prog_head.dash_head_path(vid)
+        if head is None or not head.is_file():
+            return None
+        size = head.stat().st_size
+        if size < prog_head._DASH_HEAD_MIN_BYTES:
+            return None
+        shutil.copyfile(head, out)
+        logger.info(
+            "preview mux seeded from the DASH head %s (%.0f KB) for %s",
+            head.name, size / 1000, vid,
+        )
+        return out
+    except Exception:
+        logger.debug("session: dash head seed swallowed", exc_info=True)
+        return None
 
 
 def _merge_youtube_session_cookies(headers: dict, vod_url: str) -> dict:

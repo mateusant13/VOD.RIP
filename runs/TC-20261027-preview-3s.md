@@ -14356,3 +14356,37 @@ expired TTL each producing their own. Neighbours `test_same_vod_hybrid` / `test_
 
 **Not claimed:** the serving child still executes the old code, so the on-box before/after waits for its next spawn
 (`--once`). The per-call and per-job numbers above are measured on this box, on the shipped functions.
+
+### §179 — the click copies a DASH head instead of re-running its ffmpeg — and `VfJedNCmmIU` is NOT DASH-only today
+
+**What landed.** `services/preview/session.py:_seed_from_youtube_dash_head`, called from
+`_ensure_youtube_preview_mux` before the two-stream ffmpeg: when a COMPLETE DASH head is already on disk for the
+video and the request's window starts at the media start (`start <= 0.5`), the head is copied to the mux output and
+returned. No upstream fetch, no ffmpeg. Refusals, each one measured or structural: a window starting later is never
+served by a 7 s file (a silently short preview), a head under `_DASH_HEAD_MIN_BYTES` (32 KiB) is not a complete
+file, and `dash_head_path` is disk-only so a progressive head (a PREFIX, not a file) can never be copied.
+
+Arms: `backend/tests/test_preview_dash_head_seed.py` **4 passed** (copy byte-for-byte; a 60 s-offset window refused;
+a 1 KiB head refused; no head → no copy, no raise) plus the lane's `test_prog_head_dash_head` /
+`test_prog_head_no_progressive`: **19 passed** under `watcher run --cpu 20`.
+
+**What the acceptance run REFUTED, recorded because it changes the sub-card.** The premise of the DASH head is
+"this row has no muxed tier at all". Measured now on the very video the class was named after
+(`services.preview.session.kickoff_youtube_prog_head_warm`, real network, shipped code):
+
+```
+youtube resolve pick: muxed_prog=1 dash_sep=False formats=1
+extract ok video=VfJedNCmmIU source=innertube_race ... formats=8 ... muxed=1 hls=0 dash_https=8
+prog head warm: VfJedNCmmIU h=360 bytes=10123077 seconds=6.00 (leading moov ends at 9725476)
+```
+
+`muxed=1` at 8 heights: the app's InnerTube answer today has muxed rows for this video, so the progressive head path
+CAN warm it and `dash_head_path` correctly answered `None` (that function is DASH-only by contract). The earlier
+`yt-dlp -F` evidence ("every video format is `video only` at every height") is the yt-dlp player answer, not the
+app's resolve — the two disagree on this video, and the app's is the one the click uses. Cost of the progressive
+head: **10 123 077 B, ~40 s** (one `kickoff_youtube_prog_head_warm`, capped at 30 % CPU).
+
+**So the DASH-head path is correct but its BENEFIT is UNPROVEN on a real row:** I could not produce a DASH head,
+because the only video I had classified as DASH-only resolves with a muxed tier today. The wiring is inert when no
+DASH head exists (one `dash_head_path` call that returns `None`), so it cannot regress the progressive path. The
+sub-card is corrected to: re-classify the `*.noprog.json` vids against the APP's resolve, not yt-dlp's `-F`.
