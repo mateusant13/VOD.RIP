@@ -1567,7 +1567,7 @@ def run_pass(
             "in_progress=%d/%d fresh_skipped=%d captured=%d failed=%d yielded=%d "
             "backoff_skipped=%d budget_stopped=%d gate_closed=%d dead_skipped=%d "
             "network_calls=%d resolve_calls=%d resolve_refreshed=%d wrote=%.1f MB cursor=%d/%d "
-            "resumed=%d id=%s",
+            "resumed=%d id=%s yt=%s",
             stats["ms"] / 1000.0, stats["plan"],
             plan["stats"]["candidates"]["Twitch"], plan["stats"]["candidates"]["Kick"],
             HEAD_REFRESH_AFTER_SEC,
@@ -1582,6 +1582,7 @@ def run_pass(
             stats["resolve_calls"], stats["resolve_refreshed"],
             stats["bytes"] / 1e6, cursor, len(rows),
             stats["resumed_from"], stats["plan_id"],
+            stats.get("youtube") or {},
         )
         _last_pass.clear()
         _last_pass.update(stats)
