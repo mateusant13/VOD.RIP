@@ -598,6 +598,7 @@ With `platforms: {}` the authenticated InnerTube race still answers, but with **
 - Application/server error log: `%APPDATA%\VOD.RIP\logs\errors.jsonl` (override the data root with `VODRIP_APP_DATA`).
 - The error log retains the latest 500 sanitized error records; the running API exposes them at `GET /api/errors/latest?limit=500`.
 - Dev supervisor stdout/stderr logs: `tmp\vodrip-devall-api.log` and `tmp\vodrip-devall-web.log`.
+- **Which file is live, measured 2026-11-10:** `tmp\vodrip-devall-api.log` is the API's own output when the stack runs under `scripts/dev-all.mjs` (last line within seconds of now); `tmp\vodrip-devall-supervisor.log` is the supervisor; `backend\logs\worker.log` is the transcribe worker; `backend\logs\background.log` is the archive tick loop. **`backend\logs\server-<port>.log` is written ONLY when the API is started by `backend\dev_server.py`, which this stack is not** — on 2026-11-10 that directory held six such files spanning 2026-08-07..11-05 while :7897 was serving, so `server-7897.log` answered nothing about a live defect and an Aug 7 line could be read as today's. `dev_server.py` now deletes a dead port's file past 7 days at start (`_prune_dead_port_logs`); before citing any log line, check its own timestamp against now.
 
 ## The live archive.db lives on H: (learned 2026-10-04)
 
