@@ -178,13 +178,13 @@ def test_vram_estimate_fixed_parakeet():
 
 
 def _fake_tasklist(stdout, mine="12345"):
-    """Stub sp.run so _gpu_held_by_other parses a fake tasklist payload."""
+    """Stub hidden_spawn.run so _gpu_held_by_other parses a fake tasklist payload."""
     import pytest
 
     mp = pytest.MonkeyPatch()
     mp.setattr(at.os, "getpid", lambda: int(mine))
     mp.setattr(
-        at.sp, "run",
+        at.hidden_spawn, "run",
         lambda *a, **k: type("FakeOut", (), {
             "returncode": 0, "stdout": stdout, "stderr": "",
         })(),

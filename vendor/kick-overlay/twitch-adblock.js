@@ -596,7 +596,24 @@
     /* document may be unavailable very early */
   }
 
+  // The notice panel is a FUNCTION of state, never a flag. Owner report
+  // 2026-11-09: "sem anuncio carregando a live" stayed on the normal stream the
+  // whole session out of fullscreen (fullscreen only masked it). Three exits
+  // cleared overlay.coldCover without ever un-painting the element, and the
+  // early return below (video smaller than 40px, or a player that went away)
+  // left it painted forever. Enforced on the 500 ms tick, so no exit path can
+  // leave it on screen.
+  function syncCover() {
+    const c = overlay.cover;
+    if (!c || c.isConnected === false) return; // a detached node cannot paint
+    const show = !!(overlay.coldCover && !overlay.revealed && overlay.adActive);
+    const shown = c.style.display !== 'none';
+    if (show === shown) return;
+    c.style.display = show ? 'flex' : 'none';
+  }
+
   function positionOverlay() {
+    syncCover();
     if (!overlay.frame) return;
     const v = overlay.video && overlay.video.isConnected ? overlay.video : mainVideo();
     if (!v) return;
@@ -1210,7 +1227,7 @@
     overlay.coldTimer = 0;
       // The clean picture is up: drop the notice panel in the same tick as the
       // frame raise, so the user never sees the panel over a playing stream.
-      try { if (overlay.cover) overlay.cover.style.display = 'none'; } catch { /* ignore */ }
+      syncCover();
       try {
         overlay.frame.style.opacity = '1';
         overlay.frame.style.pointerEvents = 'auto';
@@ -1478,6 +1495,18 @@
 
     // Small, non-interactive indicator so the reduced-quality player is not
     // mistaken for a broken Twitch player. Positioned in positionOverlay().
+    // A rebuild creates this element again. Overwriting the reference while the
+    // old node stayed in the DOM is how a painted panel outlived every owner
+    // (owner report 2026-11-09: the notice stayed on the normal stream until the
+    // page was reloaded, and only fullscreen hid it). One node per id, always.
+    for (const staleId of ['ko-adfix-badge', 'ko-adfix-cover']) {
+      try {
+        const old = document.getElementById(staleId);
+        if (old && old !== overlay.badge && old !== overlay.cover) old.remove();
+      } catch { /* ignore */ }
+    }
+    if (overlay.badge) { try { overlay.badge.remove(); } catch { /* ignore */ } overlay.badge = null; }
+    if (overlay.cover) { try { overlay.cover.remove(); } catch { /* ignore */ } overlay.cover = null; }
     const badge = document.createElement('div');
     badge.id = 'ko-adfix-badge';
     badge.textContent = switchSource ? 'sem anúncio · trocando fonte limpa…' : 'sem anúncio · conectando fonte limpa…';

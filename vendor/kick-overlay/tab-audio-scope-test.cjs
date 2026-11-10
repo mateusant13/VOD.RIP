@@ -40,7 +40,8 @@ const check = (name, fn) => {
 };
 
 // One browser tab: its own window, its own sessionStorage, its own arbiter.
-const makeTab = (seedSource) => {
+const makeTab = (seedSource, opts) => {
+  const active = !(opts && opts.active === false);
   const store = new Map(seedSource ? seedSource : []);
   const sessionStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -53,7 +54,9 @@ const makeTab = (seedSource) => {
     documentElement: { setAttribute() {} },
     querySelectorAll: () => [],
   };
-  const win = { sessionStorage };
+  // `navigator.userActivation` is what separates Chrome's autoplay mute from a
+  // human: the browser mutes before the tab has seen any activation.
+  const win = { sessionStorage, navigator: { userActivation: { hasBeenActive: active } } };
   // eslint-disable-next-line no-new-func
   new Function('window', 'document', 'console', `${AUDIO}\n//# sourceURL=ko-audio-tab`)(win, document, console);
   if (!win.KOAudio) throw new Error('ko-audio.js did not expose KOAudio');
@@ -65,6 +68,9 @@ const makeTab = (seedSource) => {
       el.muted = !el.muted;
       (listeners.volumechange || []).forEach((f) => f({ target: el }));
     },
+    // Fire the reader without flipping the value: how a browser-initiated
+    // (autoplay) mute arrives.
+    fire: (el) => (listeners.volumechange || []).forEach((f) => f({ target: el })),
   };
 };
 
@@ -116,7 +122,7 @@ check('a reload of tab A restores tab A own choice', () => {
   assert.strictEqual(reloaded.audio.intent('twitch').volume, 0.35, 'and its volume');
   const fresh = makeTab();
   assert.strictEqual(fresh.audio.intent('twitch').muted, false, 'a different tab starts at the default');
-  assert.strictEqual(fresh.audio.intent('kick').muted, true, 'the no-audio-leak default is per tab, not inherited');
+  assert.strictEqual(fresh.audio.intent('kick').muted, false, 'every surface starts audible (no default mute); "one at a time" is the visibility rule');
 });
 
 // ---- 3. positive control: the instrument CAN see coupling ------------------
@@ -170,6 +176,94 @@ check('mirrorAudio copies the arbiter intent into the UI mirror', () => {
   new Function('KO', 'window', 'updateKickVolUI', `${mirrorSource}; mirrorAudio();`)(KO, { KOAudio: audio }, () => {});
   assert.strictEqual(KO.pageMuted, true, 'the page surface mirrors its own row on a youtube host');
   assert.strictEqual(KO.pageVol, 0.2);
+});
+
+// ---- 3c. a swap carries the user's sound (owner rule 2026-11-09) ----------
+// "se antes tava desmutado > vai pra desmutado no player. e vice versa."
+const swapWorld = () => {
+  const tab = makeTab();
+  const els = { twitch: videoEl(), kick: videoEl(), yt: videoEl() };
+  const written = [];
+  tab.audio.registerNative('twitch', { elements: () => [els.twitch], main: () => els.twitch });
+  tab.audio.register('kick', { write: (s2) => written.push(['kick', s2.muted, +s2.volume.toFixed(2)]) });
+  tab.audio.register('yt', { write: (s2) => written.push(['yt', s2.muted, +s2.volume.toFixed(2)]) });
+  tab.audio.setVisible('twitch');
+  tab.audio.apply();
+  return { tab, els, written };
+};
+
+check('swap to the kick player keeps an UNMUTED live unmuted', () => {
+  const { tab, written } = swapWorld();
+  tab.audio.setIntent('twitch', { muted: false, volume: 0.6 });
+  tab.audio.setVisible('kick');
+  assert.strictEqual(tab.audio.intent('kick').muted, false, 'the incoming player is not muted by the swap');
+  assert.strictEqual(tab.audio.intent('kick').volume, 0.6, 'and it takes the same volume');
+  assert.deepStrictEqual(written.filter((w) => w[0] === 'kick').pop(), ['kick', false, 0.6], 'the frame was commanded audible');
+  tab.audio.setVisible('yt');
+  assert.strictEqual(tab.audio.intent('yt').muted, false, 'a second hop in the same direction is still audible');
+});
+
+check('swap carries a MUTED live as muted, and back again', () => {
+  const { tab } = swapWorld();
+  tab.audio.setIntent('twitch', { muted: true, volume: 0.2 });
+  tab.audio.setVisible('kick');
+  assert.strictEqual(tab.audio.intent('kick').muted, true, 'a muted live stays muted on the new player');
+  assert.strictEqual(tab.audio.intent('kick').volume, 0.2);
+  tab.audio.setVisible('twitch');
+  assert.strictEqual(tab.audio.intent('twitch').muted, true, 'coming back stays muted');
+});
+
+check('swap does not invent sound for a surface the user muted itself', () => {
+  const { tab } = swapWorld();
+  tab.audio.setIntent('twitch', { muted: true, volume: 0.5 });
+  tab.audio.setVisible('kick');
+  assert.strictEqual(tab.audio.intent('kick').muted, true, 'kick inherited the mute');
+  tab.audio.setIntent('kick', { muted: false, volume: 0.5 }); // the user unmutes the overlay
+  tab.audio.setVisible('twitch');
+  assert.strictEqual(tab.audio.intent('twitch').muted, false, 'and the return trip carries the unmute');
+});
+
+// ---- 3d. Chrome's autoplay mute is policy, never a user choice ------------
+check('a volumechange with NO user activation is policy, not intent', () => {
+  const tab = makeTab(null, { active: false });
+  const v = videoEl();
+  tab.audio.registerNative('twitch', { elements: () => [v], main: () => v });
+  tab.audio.setVisible('twitch');
+  v.muted = true; // Chrome silencing an autoplay
+  tab.fire(v);
+  assert.strictEqual(tab.audio.intent('twitch').muted, false, 'the user never asked for a mute');
+  assert.strictEqual(tab.audio.wanted('twitch').muted, false, 'the surface is not silenced by a machine mute');
+  assert.strictEqual(v.muted, false, 'and the intent is re-asserted on the element (sound comes back)');
+  assert.ok(!tab.store.has(TAB_KEY) || JSON.parse(tab.store.get(TAB_KEY)).twitch.m === false, 'nothing muted was persisted');
+  // The first real gesture clears the policy and becomes the intent.
+  const t2 = makeTab(null, { active: true });
+  const v2 = videoEl();
+  t2.audio.registerNative('twitch', { elements: () => [v2], main: () => v2 });
+  t2.audio.setVisible('twitch');
+  v2.muted = true;
+  t2.fire(v2);
+  assert.strictEqual(t2.audio.intent('twitch').muted, true, 'an active tab still records the user mute');
+});
+
+check('mutation: dropping the activation gate re-introduces the self-mute', () => {
+  const mutated = AUDIO.replace('      if (!userActive()) {', '      if (false) {');
+  assert.notStrictEqual(mutated, AUDIO, 'the gate was found');
+  const store = new Map();
+  const listeners = [];
+  const document = {
+    addEventListener: (t, f) => { if (t === 'volumechange') listeners.push(f); },
+    documentElement: { setAttribute() {} },
+    querySelectorAll: () => [],
+  };
+  const win = { sessionStorage: { getItem: () => null, setItem: (k, val) => store.set(k, val) }, navigator: { userActivation: { hasBeenActive: false } } };
+  // eslint-disable-next-line no-new-func
+  new Function('window', 'document', 'console', `${mutated}\n//# sourceURL=ko-audio-mutant`)(win, document, console);
+  const v = videoEl();
+  win.KOAudio.registerNative('twitch', { elements: () => [v], main: () => v });
+  win.KOAudio.setVisible('twitch');
+  v.muted = true;
+  listeners.forEach((f) => f({ target: v }));
+  assert.strictEqual(win.KOAudio.intent('twitch').muted, true, 'the mutant DOES mute itself: the arm is live');
 });
 
 // ---- 4. source fence ------------------------------------------------------

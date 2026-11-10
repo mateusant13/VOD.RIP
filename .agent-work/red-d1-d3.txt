@@ -1,0 +1,5 @@
+suite-gate: ceiling 12% of the machine, 3 target(s): backend/tests/test_transcribe_fetch_resume.py::test_a_part_frozen_while_another_grows_is_not_a_stall backend/tests/test_worker_sup_clean_exit.py::test_a_terminated_child_is_not_a_crash backend/tests/test_worker_sup_clean_exit.py::test_the_termination_branch_runs_before_the_crash_counter
+suite-gate: exit 1 — passed=0 failed=3 errors=0 skipped=0 in 12.008s
+  RED tests.test_transcribe_fetch_resume::test_a_part_frozen_while_another_grows_is_not_a_stall — services.archive_transcribe._FetchStalled: Command '['C:\\Program Files\\Python311\\python.exe', '-c', "import sys,time\np='G:\\\\watcher-st
+  RED tests.test_worker_sup_clean_exit::test_a_terminated_child_is_not_a_crash — ImportError: cannot import name '_child_exit_was_a_termination' from 'worker_server' (C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VO
+  RED tests.test_worker_sup_clean_exit::test_the_termination_branch_runs_before_the_crash_counter — ValueError: substring not found

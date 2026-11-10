@@ -40,9 +40,14 @@
   const TTL = 700;            // a write this young is OURS, not the user's
   const VOL_EPS = 0.02;       // volume granularity below which nothing changes
 
+  // Every surface starts AUDIBLE. A default `muted: true` is a decision the
+  // user never made, and it becomes the state of whatever player a swap brings
+  // in (owner report 2026-11-09: "acabou de trocar o player e MUTAR a live do
+  // player novo sozinho"). "Only one surface is heard" is the job of
+  // `visibleNow() !== surface` below, not of a mute default.
   const intents = {
     twitch: { muted: false, volume: 1 },
-    kick: { muted: true, volume: 1 },
+    kick: { muted: false, volume: 1 },
     yt: { muted: false, volume: 1 },
   };
   const writers = Object.create(null);   // surface -> { kind, ... }
@@ -216,11 +221,27 @@
     return KOAudio;
   }
 
+  // The swap carries the user's sound. Owner rule 2026-11-09, verbatim:
+  // "se antes tava desmutado > vai pra desmutado no player. e vice versa."
+  // The incoming surface inherits the outgoing one's decision, so replacing the
+  // player never invents a mute (and never invents sound either).
+  function inheritState(from, to) {
+    if (!from || !to || surfaceOf(from) === surfaceOf(to)) return;
+    const src = intentOf(from);
+    const dst = intentOf(to);
+    if (dst.muted === !!src.muted && Math.abs(dst.volume - clamp(src.volume)) <= VOL_EPS) return;
+    dst.muted = !!src.muted;
+    dst.volume = clamp(src.volume);
+    persistTab();
+  }
+
   // The surface the extension's own layers show. Overridden by a claim.
   function setVisible(surface) {
     const next = surface || null;
     if (next === requested) return KOAudio;
+    const prev = requested;
     requested = next;
+    inheritState(prev, next);
     apply();
     notify();
     return KOAudio;
@@ -269,6 +290,19 @@
   // decision. Read it from the surface's main element only: Twitch fires the
   // same event from preview/PBP videos and from its own ad element, and none of
   // those are the user talking.
+  // Has this tab ever seen a real user activation? Chrome's own autoplay mute
+  // fires a volumechange without one; Twitch's volume button cannot.
+  function userActive() {
+    try {
+      const nav = (typeof window !== 'undefined' && window.navigator) || (typeof navigator !== 'undefined' ? navigator : null);
+      const ua = nav && nav.userActivation;
+      if (ua && typeof ua.hasBeenActive === 'boolean') return ua.hasBeenActive;
+    } catch {
+      /* older engine: no signal */
+    }
+    return true; // no signal must not silence the feature: assume the user
+  }
+
   function installGestureReader() {
     if (listening || typeof document === 'undefined') return;
     listening = true;
@@ -292,6 +326,22 @@
         }
       }
       if (!owner) return; // not a surface's main element: not a user decision
+      // A volumechange before the tab has seen ANY user activation cannot be a
+      // human: it is Chrome silencing an autoplay. Chrome muted this way was
+      // read as the user's own choice and persisted, so the next player to be
+      // swapped in came up muted with nobody having asked (owner report
+      // 2026-11-09). Record it as policy instead: the intent stays audible and
+      // the first real gesture clears it.
+      if (!userActive()) {
+        // Machine-driven: a player that muted itself, or Chrome's autoplay
+        // policy. Neither is the user's choice, so it must not become one; and
+        // it must not silence the surface either, because the intent says the
+        // user wants sound. Re-assert the derived state instead: the surface
+        // goes back to what the user left it at.
+        apply();
+        return;
+      }
+      policy.delete(owner);
       const patch = { muted: !!el.muted, volume: Number(el.volume) };
       setIntent(owner, patch, { silent: true });
       const now = visibleNow();

@@ -1,0 +1,9 @@
+You are the OpenCode Go3 DeepSeek V4.1 Flash worker for VOD.RIP corrective lane `vodrip-corrective-r3`.
+
+Read the attached required `subagent-worklist` skill and attached `todo.md` first. Verify the route, exact skill digest, TODO r0 digest, target manifest, and frozen r2 receipt before touching targets. Follow the TODO append-only log and strict closure grammar. Then read the complete target files and the attached project `bug-hunt` skill. Treat the attached r2 acceptance receipt as independent evidence; derive the fix yourself.
+
+Mission and acceptance are in attached `brief.md`. The confirmed defects are surviving descendants after the direct child exits, a timeout overrun when a descendant holds stdout, same-output concurrent writer collisions, and inaccurate report claims after publication failure. Build the smallest robust mechanisms and tests that make those cases observable. Process cleanup must be bounded by the real process tree, not the direct child; publication on one output directory must be single-writer or refuse deterministically. Preserve existing verified pairs and all unrelated dirty work.
+
+Run only the bounded controls named in the brief. Keep all scratch within `.agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r3/scratch/`; never write to `G:\Temp`. Check child-process cleanup before closure. Do not run full suites, builds, indexes, benchmarks, live VOD, or app UI. No commit or push.
+
+Write `.agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r3/receipt-r3.md`, update the attached TODO append-only, compute the final receipt hash after all edits, and run the official strict `worklist-replay.py` against the frozen r0 and final TODO. Return the exact receipt path, commands/rcs, final target hashes, mutation verdicts, child-process cleanup evidence, unknowns, and strict replay result.

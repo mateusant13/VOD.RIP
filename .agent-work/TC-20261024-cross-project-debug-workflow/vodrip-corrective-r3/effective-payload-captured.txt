@@ -1,0 +1,1042 @@
+"Perform the assigned VOD.RIP corrective r3 task using the attached frozen brief, required skill and TODO. Read and verify all dispatch-bound hashes before touching target files. Continue through focused implementation, proof, receipt and strict TODO replay; do not stop after planning."
+
+<file name="effective-payload.md">
+You are the OpenCode Go3 DeepSeek V4.1 Flash worker for VOD.RIP corrective lane `vodrip-corrective-r3`.
+
+Read the attached required `subagent-worklist` skill and attached `todo.md` first. Verify the route, exact skill digest, TODO r0 digest, target manifest, and frozen r2 receipt before touching targets. Follow the TODO append-only log and strict closure grammar. Then read the complete target files and the attached project `bug-hunt` skill. Treat the attached r2 acceptance receipt as independent evidence; derive the fix yourself.
+
+Mission and acceptance are in attached `brief.md`. The confirmed defects are surviving descendants after the direct child exits, a timeout overrun when a descendant holds stdout, same-output concurrent writer collisions, and inaccurate report claims after publication failure. Build the smallest robust mechanisms and tests that make those cases observable. Process cleanup must be bounded by the real process tree, not the direct child; publication on one output directory must be single-writer or refuse deterministically. Preserve existing verified pairs and all unrelated dirty work.
+
+Run only the bounded controls named in the brief. Keep all scratch within `.agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r3/scratch/`; never write to `G:\Temp`. Check child-process cleanup before closure. Do not run full suites, builds, indexes, benchmarks, live VOD, or app UI. No commit or push.
+
+Write `.agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r3/receipt-r3.md`, update the attached TODO append-only, compute the final receipt hash after all edits, and run the official strict `worklist-replay.py` against the frozen r0 and final TODO. Return the exact receipt path, commands/rcs, final target hashes, mutation verdicts, child-process cleanup evidence, unknowns, and strict replay result.
+
+</file>
+
+<file name="SKILL.md">
+---
+name: subagent-worklist
+description: Use when dispatching a worker, scout, or reviewer subagent, when a lane needs the required skill plus an editable task TODO, or when checking that a returned TODO still matches its dispatch snapshot. Covers skill-delivery proof, task-specific TODO generation, append-only edits, and closure.
+license: Proprietary
+version: 1.1.3
+author: manager-house
+---
+
+# Subagent worklist — skill pointer + task TODO
+
+> Two artifacts, produced and delivered by the orchestrator for every dispatch. The full orchestration contract is
+> `playbooks/orchestrator-operating-model.md`; this file is the dispatch-time procedure and the TODO grammar.
+
+This Markdown body is the canonical skill content. A harness adapter maps its metadata and delivery into that harness's
+native skill mechanism while preserving the exact bytes and digest recorded for the lane.
+
+## 1. What this is, and what it is not
+
+- **Is**: a dispatch contract. The orchestrator hands the worker a skill it must load and quote, and a TODO it
+  must work through and may edit with a written trail.
+- **Is not**: proof of delivery by itself. The dispatch record must capture the effective payload at the lane
+  boundary, and the receipt must identify the skill version and TODO revision/digest. Without delivery evidence,
+  `C-05` remains blocked and the lane cannot close under this contract. No harness is asserted to inject either artifact.
+- **Is not** a second tracker. Tickets stay with their single writer; the TODO is a per-dispatch worklist, not a
+  ledger of record.
+
+## 2. The two artifacts
+
+| Artifact | Path | Why it is separate |
+|---|---|---|
+| Portable skill | `skills/subagent-worklist/SKILL.md` (this file) | the *rules* of working a TODO, identical for every task |
+| Task TODO | one file per dispatch, from `TODO-template.md` | the *contents*: this task's core ids, role ids, acceptance, items, budgets and paths. The template includes worker, reviewer and scout examples in §9. |
+
+Deliver the skill through the harness's strongest applicable skill mechanism; if none exists, attach its text or
+provide a verified readable artifact. Check the assembled prompt before launch and capture the effective payload at
+the lane boundary as evidence of what was delivered. A path or assembled prompt alone does not prove delivery. If the
+harness cannot expose delivery evidence, `C-05` remains blocked and this dispatch cannot close under the contract.
+Write the TODO at a real path before dispatch, record its exact initial bytes, revision, digest and initial required-id
+snapshot in the existing task record, and reference those values in the prompt. Freeze exact skill bytes and SHA-256
+there too; a content edit requires a new skill version and digest.
+
+## 3. How the orchestrator produces the task-specific TODO at dispatch
+
+1. **Copy** `skills/subagent-worklist/TODO-template.md` to the task's work directory, e.g.
+   `state/work/<TC-id>/todo.md`. The copy's header is filled first; nothing else changes yet.
+2. **Fill the header**: task/ticket and mission ids, lane id, role/lens, target access, output-write permission, exact model/provider/route,
+   target and immutable target revision, canonical workspace-root identity, TODO path, owned paths and branch refs, exact deliverable paths,
+   read/forbidden paths, existing context, review sequence/inputs/withheld inputs,
+   relevant skills (0-5; explain an empty list), acceptance,
+   falsifier, positive/negative controls, step/completion/first-output/cancellation budgets, required-skill delivery method, immutable
+   dispatch-snapshot reference, receipt path.
+3. **Materialize the worklist.** The instantiated TODO has a `## Worklist` table with columns `order | id | title |
+   status | receipt | conditional | note`, and one row per `C-01..C-15`, every item in exactly one assigned role
+   block (`W-*` worker, `R-*` reviewer, `N-*` integrator, `S-*` scout), every derived required `T-*`, and optional `O-*` rows.
+   Every row begins with `status: open` and `receipt: none`; `conditional` is copied from its item definition and cannot
+   be changed by the lane. Follow it immediately with `## Change log`, initialized as `changes: []`; the log never
+   becomes part of the replayed worklist.
+4. **Keep every core id.** `C-01` … `C-15` are copied verbatim, plus exactly one block for the lane's role (`W-*` worker,
+   `R-*` reviewer, `N-*` integrator, `S-*` scout) from `TODO-template.md` §3. A scout keeps all fifteen core ids and adds
+   `S-01..S-04`; two role blocks in one lane is a malformed TODO. Together they encode the non-negotiables: mission and
+   leaf read, readiness basis, delivery evidence plus the loaded skill path/version/digest receipt, confinement to owned paths, deliverable at the exact
+   path, acceptance executed, falsifier attempted, honest state, return receipt, done/blocked discipline, closure
+   self-check, SELF-AUDIT.
+5. **Derive task items** — one line per concrete step, each with its own id (`T-01` …), each ending in an artifact, a
+   command, or a decision. Derive them from the target, the acceptance and the falsifier; do not invent steps the
+   brief does not support.
+6. **Add optional items** as `O-*` when they help — useful, skippable without acceptance. Do not pad: an item with no
+   observable end state is noise in the closure check.
+7. **State the required set**: all `C-01..C-15`, exactly one role block (`W-*`, `R-*`, `N-*` or `S-*`), and every required `T-*` in the final replay.
+   The snapshot's `required_ids` records the initial set; each logged `T-*` addition is required immediately. `O-*` is
+   optional. Core and role ids cannot be waived. A `T-*` waiver needs orchestrator approval recorded in the task record.
+8. **Write it, then reference it.** The prompt carries the skill delivery method, TODO path, initial revision and
+   digest, required id list, acceptance and falsifier. Verify the assembled prompt, then capture the effective payload
+   at the lane boundary; pre-launch assembly alone is not proof of receipt.
+9. **Re-check before dispatch**: the harness can capture effective delivered payload; otherwise return `ADAPTER-MISSING` before spawn. Every path in the TODO exists (or is explicitly created by the lane), the owned
+   file paths and branch refs are disjoint from every other ready lane, and the TODO, receipt, deliverable and scratch paths are inside
+   `owned_paths`. Every branch/ref mutation is in `owned_branch_refs`. `target_access` describes permission to read/write the target; it does not grant or deny writes to
+   the lane's separate owned outputs. Every dispatched lane must have `output_write: permitted` for its TODO and receipt.
+
+### 3a. The `C-15` SELF-AUDIT block, written verbatim
+
+`C-15` ends every receipt with `## SELF-AUDIT` (uppercase, as written). Item 7 is a **field name**, not a
+prose heading, and `scripts/self-audit-lint.sh` is its only adjudicator. Write these four lines exactly:
+
+```
+7. gate-doubt:
+   - verde-de-verdade: <why this green is green>
+   - falta-no-gate: <a scenario a future change crosses>
+   - gate-melhor: <a mechanical improvement>
+```
+
+The field name has two accepted spellings, both from `GATE_RE` (`scripts/self-audit-lint.sh:173`): a line
+containing `gate-doubt:` (so `**gate-doubt:**` also passes), or `**gate-doubt**` with the closing `**`
+IMMEDIATELY after the word, spaces allowed. Any other character between the word and the closing pair is
+refused `GATE-DOUBT-MISSING` even when every sub-question is answered below it — the measured trap is
+`7. **Gate-doubt.**`, a terminal period INSIDE the bold, which matches neither spelling. `verde-de-verdade:`
+and `falta-no-gate:` are both required by the linter (one alone reads `GATE-DOUBT-SHALLOW`);
+`gate-melhor:` is required by the house SELF-AUDIT map although the linter does not test it. Do not
+paraphrase or reformat these lines.
+
+## 4. Prompt block (compact)
+
+```
+role: worker | reviewer (<lens>) | integrator | scout
+lane_id: <orchestrator-assigned>   mission/ticket: <ids>
+target_access: read-only | write-capable   output_write: permitted   route/model/provider: <assigned>
+target: <exact path / entry point>   target_revision: <immutable base/integrated revision>
+workspace_root_id: <canonical root + mount identity>
+todo_path: <path>   owned_paths: <path>, <path>   owned_branch_refs: <ref>, <ref>
+deliverable_paths: <exact paths>   not_owned: <path>, <path>
+read_paths: <path>, <path>   context: <existing artifact paths>   review_sequence: <event id or n/a>
+review_inputs: <artifact refs + digests>   withheld_inputs: <refs intentionally withheld>
+required skill: skills/subagent-worklist/SKILL.md v<version>  sha256: <exact-byte digest>  (delivered via <mechanism>)
+task todo: <path/to/todo.md>   revision: r0   digest: <sha256>   required ids: C-01..C-15, <role ids>, <initial T-ids>
+relevant skills: <0-5 names with reasons, not the catalogue; explain []>
+acceptance: <command / check that must pass>   falsifier: <check that must fail if wrong>
+controls: <positive> / <negative>   budget: <steps/completion>   first output <ceiling>   cancel ack <ceiling>
+receipt: <path>   state to claim: spawned -> returned only
+```
+
+For the blind reviewer, `read_paths`/`review_inputs` are limited to: task/mission ids, requested outcome and scope,
+frozen acceptance and falsifier, success measure where relevant, controls, exact target path and revision, reviewer
+scope, and reviewer budget/skills. Exclude the worker's TODO/status, author narrative, implementation receipt, branch
+summary, and all other reviews. The orchestrator creates this sanitized brief; `C-02` for this lane checks only those
+enumerated fields. The refuter and red-team receive only the additional prior-review artifacts listed in their own
+`review_inputs`.
+
+## 5. Delivery and proof of load
+
+A worker that did not receive the skill and initial TODO snapshot is not following the dispatch contract. The
+dispatcher records the assembled payload before launch, then the effective delivered payload at the lane boundary as
+evidence; it also records immutable r0 TODO bytes, revision/digest, exact skill bytes/digest and the initial required-id
+snapshot in the existing task record. The receipt names the skill path/version/digest and TODO path/revision/digest it
+read. The orchestrator independently
+compares the returned final TODO and its append-only change log with the dispatch snapshot.
+
+- Missing effective-payload evidence, digest mismatch, or missing receipt reference -> **`UNKNOWN`**. Record a
+  dispatch-contract miss; `C-05` stays blocked and the lane cannot close under this contract. Re-dispatch; do not score
+  the work as failed or passed.
+- A lane's claim that it read an artifact is not independent proof; the orchestrator checks the saved dispatch record.
+
+## 6. Editing the TODO
+
+After dispatch, header fields are locked. The agent may **add, split, rename, reorder, refine, update status**, and
+request a task-item waiver; it may not quietly delete one. Propose a header change to the orchestrator, which must issue
+a new snapshot if accepted.
+
+Every item change appends one row to the instantiated TODO's `## Change log` section and keeps prior rows. The row shape is the template's §5. Use a
+monotonic revision sequence; do not record wall-clock timestamps:
+
+```yaml
+- {revision: r1, item_id: <ID>, action: add|split|rename|reorder|refine|status|waiver-request|applicability-request|drop-optional,
+   before: <exact prior serialized item record, all fields|none>, after: <exact new serialized item record, all fields|none>,
+   before_order: <integer|none>, after_order: <integer|none>, child_ids: [<split children or []>],
+   reason: <what changes and why>, actor: <lane id>, approval_ref: <task-record event ref|none>, evidence: <path|none>}
+```
+
+- **Core and role ids are immutable and non-waivable.** A `waiver-request` row records a `T-*` proposal with identical
+  before/after item values; it does not change the item or required set. The orchestrator records the request and its
+  later approval/decline as ordered task-record events outside the lane's write set and receipt. Only after approval
+  may the lane append a `status` row that marks the old `T-*` as `waived` with an approval reference binding the exact
+  request event, later approval event, lane revision and item id. A replacement is a separate `add` under a new id.
+  Never recycle an id; an approver name is not an approval record. `drop-optional` applies only to optional `O-*`.
+- An `applicability-request` is the same two-step sequence for `conditional: true`; it asks to set `not-applicable` and
+  changes no status until the orchestrator approves it in a later task-record event.
+- A **split** may apply only to `T-*`. The log records `child_ids`; every child has `parent_id` set to the parent.
+  Keep the parent id required; mark it done only with a receipt covering all settled children. Never split, replace or
+  renumber a core or role id.
+- A `status` row records exact changes to status, receipt or note. `conditional` and `parent_id` are immutable.
+  `done` requires a receipt; `not-applicable` requires `conditional: true`, evidence and the approved applicability
+  event; `waived` requires the approved
+  two-step request. A **rename or reorder** is free, but logged — the log is what makes the final list auditable against the dispatched
+  list.
+- A completed item cites its receipt (`receipt: <path>#<anchor>@sha256:<64 lowercase hex>`, §6a). An unfinished item stays `blocked` (with the
+  blocker named) or `open` — never blank, never deleted.
+
+### 6a. Receipt refs — a real heading anchor and the exact bytes
+
+A `done` receipt ref has one of three shapes:
+
+```
+<path>
+<path>#<anchor>
+<path>[#<anchor>]@sha256:<64 lowercase hex>
+```
+
+- **The anchor must name a real ATX heading in the report.** `## C-06` yields `c-06`: lowercase, punctuation dropped,
+  whitespace runs collapsed to `-`, trailing closing hashes ignored, heading level irrelevant. Matching is exact against
+  that anchor set — never a substring of the body, never a prefix of a longer heading. Two headings producing the same
+  anchor are ambiguous and refused. A setext heading, a percent-encoded fragment and a renderer-prefixed fragment are
+  unsupported forms: the replay stops without a verdict instead of calling them missing.
+- **The digest binds the bytes you cited.** `@sha256:` plus exactly 64 lowercase hex characters, last in the ref; the
+  value is the SHA-256 of the receipt file's exact bytes. A changed byte is a mismatch, not evidence. The house form is
+  lowercase; the parser also accepts uppercase, never a short or malformed token.
+- **Write the digest last.** Finish the report body, then compute the digest of its final bytes, then write the `done`
+  rows that cite it, then run the strict replay. Editing the report afterwards invalidates every digest in it: recompute
+  and update every citing row in the same pass.
+- **Strict closure is a declared switch.** Under `--require-receipt-digests` an unbound `done` receipt is refused as
+  `RECEIPT_DIGEST_MISSING`; without that flag an older returned TODO still replays. The lane states which mode produced
+  its evidence.
+
+### 6b. Serializing change-log values
+
+A change-log row is one YAML flow map. A value containing `,`, `:`, `#`, `{`, `}`, `[` or `]` — or starting/ending with a
+space — must be single-quoted, with an inner `'` written as `''`. `before`/`after` item records are quoted JSON strings or
+inline flow maps, never bare prose.
+
+```yaml
+reason: 'split acceptance into rc and token, see T-04'
+```
+
+The unquoted counterpart is not "close enough": `reason: split acceptance into rc and token, see T-04` splits into an
+entry with no key, so the row no longer parses as the twelve declared fields and replay stops without a verdict. The
+comma is the delimiter measured to break this parser today; the other delimiters are tolerated unquoted here, which is
+exactly why they are quoted — the log must not depend on that tolerance, and a stricter YAML reader treats `#` as a
+comment and can read `{`/`[` as a nested collection. `none`, booleans and integers stay unquoted; a plain word or a
+hyphenated path needs no quotes.
+
+## 7. Status vocabulary
+
+Use the exact item-status schema in `TODO-template.md` §6. A `done` status needs a receipt; `blocked` is terminal for
+this dispatch, not a claim that the task is resolved. `not-applicable` requires the row's `conditional: true` and an
+orchestrator decision in the task record. Only `T-*` can become `waived`, through the logged two-step request in §6.
+There is no `attempted`, `in-progress`, `partial` or `mostly` status.
+
+## 8. Closure check
+
+Closure is a read, not a memory: load the **dispatch snapshot** from the existing task record and the final TODO.
+Required = all `C-01..C-15` + exactly one assigned role block + every required `T-*` in the final replay. Initial
+`required_ids` in r0 is a baseline, not a ceiling: logged additions are required; `O-*` is optional. Replay exact
+before/after item changes from immutable r0 bytes and compare the complete result with the final TODO, including status,
+receipt, note, immutable conditional flag, parent link and order. Refuse if an id
+is missing, duplicated, `UNKNOWN`, `open`, `doing` or `blocked`; a `waived` task id counts as settled only when its
+approval reference resolves to its matching request and a later approval event for that lane revision/item id. A
+conditional `not-applicable` counts as settled only for a row marked `conditional: true` and with evidence plus the
+matching later task-record approval. Every `done` receipt
+must exist and identify the evidence relevant to that item; in strict mode it must also resolve its `#anchor` against one
+ATX heading and bind the report's exact bytes with `@sha256:<64 lowercase hex>` (§6a). A change-log scalar carrying an
+unquoted comma does not parse (§6b), so the run stops with no verdict — never a quiet reinterpretation of the row. The
+replay starts from worklist rows; appending rows to the
+change log is not recursively replayed.
+Count rows by status and ID class; assert unique IDs and that the summed counts equal the parsed Worklist row count.
+
+### 8a. The replay checker — dispatch mode, strict closure, and its limit
+
+The house checker is live at `tools/worklist-replay.py`. Its `--help` is the contract; these are the two
+supported invocations.
+
+**Before dispatch** — judge the header and path declarations of the TODO you just wrote:
+
+```
+python tools/worklist-replay.py --validate-header --todo <path/to/todo.md> --repo-root <workspace-root>
+```
+
+**Before closure** — replay immutable r0 bytes to the returned TODO, binding every `done` receipt to the
+exact bytes it cites:
+
+```
+python tools/worklist-replay.py --r0 <path/to/todo.r0.md> --final <path/to/todo.md> \
+  --require-receipt-digests --repo-root <workspace-root>
+```
+
+Exit codes carry the verdict, never a cause: `0` PASS, `1` RED (a verdict about the TODO), `2` NO-VERDICT
+(an input or instrument could not speak — not green, never reported as a pass), `3` USAGE. A `1` names its
+`code=` (for example `REVISION_SEQUENCE`, `RECEIPT_DIGEST_MISSING`, `R0_NOT_PRISTINE`); a `2` names the
+input it could not read. Quote the line and the rc in the closure receipt.
+
+`python tools/worklist-close.py <card> --r0 <r0.md> --final <todo.md> [--events <events.json>] --repo <repo>`
+is the full card-admission wrapper: it runs the same replay, then the conditional RSI gates and the advisory
+preflight, then exactly one admission call. Use the wrapper when the unit of closure is a task card.
+
+**Limit.** The replay proves only the recorded worklist transitions and their receipt bindings: that every
+required id is present and settled, that each change-log row applies in order to the prior record, and that
+each `done` receipt matches the bytes it names. It proves nothing about functional behaviour, and it is not
+card admission — a PASS is compatible with code that does not work. Write "replay PASS" in the receipt,
+never "the work is correct".
+
+## 9. Failure modes this exists for
+
+| Symptom | What actually happened | Fix |
+|---|---|---|
+| "Lane reported progress, no artifact" | nobody checked the deliverable path | `W-01` + `C-06` (artifact path) + `C-08` (acceptance), plus the seat check |
+| "TODO shrank between dispatch and closure" | items removed without a log row | §6 append-only log; closure compares required ids |
+| "Everything green, then it broke" | author's own check counted as verification | `integrated` vs `independently verified`; reviewer never approves own edits |
+| "It was attempted" | attempt recorded as resolution | status vocabulary §7 — `attempted` does not exist |
+| "The repair made the target worse" | a rejected spelling was written straight to the file | `CHK-L3`: lint a scratch candidate first, and write the target only after it reads `rc=0` |
+| "It loaded the skill" | no dispatch payload evidence or snapshot replay | §5: absent proof is `UNKNOWN` |
+| "The receipt was bound, then fixed a typo" | the digest was written before the report was final | §6a: final bytes, then digest, then the rows that cite it, then strict replay |
+| "Scout returned a story, no citations" | no `path:line` evidence, so no implementer can start | `S-02` + `S-04`: the receipt names the search root, the evidence and the unresolved question |
+
+## 10. Non-goals
+
+This skill does not decompose work (that is the fan-out shape test in `scripts/orchestrator-protocol.md`), does not
+write briefs (brief/path/seat rules in `orchestrator-protocol.md`), does not review, and does not close cards
+(the project's closure control does). It produces and audits the two artifacts that make a dispatch checkable.
+
+</file>
+
+<file name="todo.md">
+# Lane TODO — vodrip-corrective-r3
+
+task: TC-20261024-cross-project-debug-workflow
+lane_id: vodrip-corrective-r3
+mission: Fix VOD.RIP delta reducer process-tree leaks, timeout overrun and concurrent publication after independent post-fix review found surviving descendants and same-output races.
+role: worker
+target_access: write-capable
+output_write: permitted
+route_model_provider: opencode-go-3/deepseek-v4.1-flash
+review_sequence: after dispatch-vodrip-review-r2 strict PASS
+review_inputs: [C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VOD.RIP\.agent-work\TC-20261024-cross-project-debug-workflow\vodrip-corrective-r3-target-manifest.json sha256=98b9f744a705800d44ebdee340d3de548283b27fa201a89e5d9e50ab0e0e05bf, .agent-work/TC-20261024-cross-project-debug-workflow/vodrip-review-r2/receipt.md sha256=42684e16a7386540236dfc186e3471527d32d72e319230ac88b8f28c12133325]
+withheld_inputs: [unrelated user data, credentials, other project roots]
+target: tools/delta_minimize.py and tests/test_delta_minimize.py; update only VOD.RIP AGENTS and local bug-hunt/postmortem wording affected by the corrected mechanism
+target_revision: content_manifest_sha256=98b9f744a705800d44ebdee340d3de548283b27fa201a89e5d9e50ab0e0e05bf
+workspace_root_id: C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VOD.RIP on volume C
+owned_paths: [tools/delta_minimize.py, tests/test_delta_minimize.py, AGENTS.md, .agents/skills/bug-hunt/SKILL.md, .agents/skills/postmortem/SKILL.md, .agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r3]
+owned_branch_refs: []
+deliverable_paths: [tools/delta_minimize.py, tests/test_delta_minimize.py, AGENTS.md, .agents/skills/bug-hunt/SKILL.md, .agents/skills/postmortem/SKILL.md, .agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r3/todo.md, .agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r3/receipt-r3.md]
+todo_path: C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VOD.RIP\.agent-work\TC-20261024-cross-project-debug-workflow\vodrip-corrective-r3\todo.md
+not_owned: [all other VOD.RIP paths, other project roots, G:\Temp and any path outside VOD.RIP, live VOD data and owner UI, git index, branches, commits, pushes, credentials]
+read_paths: [AGENTS.md, .agents/skills/bug-hunt/SKILL.md, .agents/skills/postmortem/SKILL.md, tools/delta_minimize.py, tests/test_delta_minimize.py, .agent-work/TC-20261024-cross-project-debug-workflow/vodrip-review-r2/receipt.md, I:\!manager\.agents\skills\subagent-worklist\SKILL.md, I:\!manager\.agents\skills\complete-understanding\SKILL.md, I:\!manager\.agents\skills\writing-for-agents\SKILL.md]
+context: [C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VOD.RIP\.agent-work\TC-20261024-cross-project-debug-workflow\vodrip-corrective-r3-target-manifest.json, .agent-work/TC-20261024-cross-project-debug-workflow/vodrip-review-r2/receipt.md, I:\!manager\state\cards\TC-20261024-cross-project-debug-workflow.md]
+relevant_skills: [subagent-worklist: required editable TODO exact skill delivery and strict replay, complete-understanding: identify process invoker and falsifiers before changing tree-kill semantics, diagnosing-bugs: active process-leak and timeout defect, writing-for-agents: update only affected agent instructions]
+acceptance: Add regression controls for root-exits-first descendants, stdout-held descendants, and concurrent writers to the same output directory; prove guards with focused mutations; run only tests/test_delta_minimize.py and --selftest plus bounded synthetic probes; update docs to state only measured guarantees; preserve prior verified pairs and unrelated dirty paths.
+falsifier: Remove or bypass process-tree termination or output-directory exclusion in an isolated copy; the corresponding regression must go RED and a delayed descendant marker must never appear after a pristine run returns.
+budget: 40 steps; completion <= 25 minutes; first output <= 90 seconds; cancellation acknowledgement <= 60 seconds; one OpenCode worker/reviewer at a time; no full suite, build, index, benchmark, or live VOD.
+receipt: C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VOD.RIP\.agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r3/receipt-r3.md
+controls: positive=each reproduced process-tree/concurrency shape is bounded and leaves one truthful report; negative=focused mutation disabling each guard makes its owner test RED; owner authorized these bounded checks in this conversation despite unrelated global continuation gates.
+required_skill: skills/subagent-worklist/SKILL.md v1.1.3
+required_skill_sha256: c22ba76fb9e6339ba50578cf58c3167ad19e49475b6abee7e6e264195f79a4cd
+dispatch_snapshot_ref: state/cards/TC-20261024-cross-project-debug-workflow.md#dispatch-vodrip-corrective-r3
+required_ids: [C-01..C-15, W-01..W-04, T-01, T-02, T-03, T-04, T-05, T-06, T-07]
+
+## Worklist
+| order | id | title | status | receipt | parent_id | conditional | note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | C-01 | Mission field set confirmed | open | none | none | false |  |
+| 2 | C-02 | Task read from its own artifacts | open | none | none | false |  |
+| 3 | C-03 | Readiness basis recorded | open | none | none | false |  |
+| 4 | C-04 | Context paths verified to exist | open | none | none | false |  |
+| 5 | C-05 | Skill and TODO delivery verified | open | none | none | false |  |
+| 6 | C-06 | Deliverable written at the exact declared path | open | none | none | false |  |
+| 7 | C-07 | Write-path discipline | open | none | none | false |  |
+| 8 | C-08 | Acceptance executed | open | none | none | false |  |
+| 9 | C-09 | Falsifier attempted | open | none | none | false |  |
+| 10 | C-10 | Controls run where the claim is mechanical | open | none | none | true |  |
+| 11 | C-11 | Lane state reconciled | open | none | none | false |  |
+| 12 | C-12 | Change log appended for every worklist edit | open | none | none | false |  |
+| 13 | C-13 | Done/blocked discipline | open | none | none | false |  |
+| 14 | C-14 | Closure checked against dispatch snapshot | open | none | none | false |  |
+| 15 | C-15 | Hand-back receipt written | open | none | none | false |  |
+| 16 | W-01 | Smallest change that satisfies acceptance | open | none | none | false |  |
+| 17 | W-02 | Tests or checks written or updated per project rule | open | none | none | false |  |
+| 18 | W-03 | Mutation or revert path exercised where the ticket requires it | open | none | none | true |  |
+| 19 | W-04 | No second source of truth introduced | open | none | none | false |  |
+| 20 | T-01 | Read the frozen VOD target, bug-hunt contract and r2 independent acceptance findings before editing | open | none | none | false |  |
+| 21 | T-02 | Bound and terminate descendants when the direct child exits or retains stdout | open | none | none | false |  |
+| 22 | T-03 | Prevent concurrent writers from colliding on one output directory and run id | open | none | none | false |  |
+| 23 | T-04 | Keep report fields truthful when publication fails and preserve earlier verified artifacts | open | none | none | false |  |
+| 24 | T-05 | Add focused regression tests and mutations that go RED when process-tree or output guards are removed | open | none | none | false |  |
+| 25 | T-06 | Update only VOD agent instructions that claim a mechanism or bound changed by this fix | open | none | none | false |  |
+| 26 | T-07 | Run bounded focused controls, check for surviving child processes, and write a hash-bound receipt with unknowns | open | none | none | false |  |
+
+## Change log
+changes: []
+
+</file>
+
+<file name="TODO-template.md">
+# TODO template — instantiated per lane
+
+> Starter checklist for **one** dispatch. The orchestrator copies it, fills the header, and derives the
+> task-specific items **before** the lane starts. Grammar and rules: `skills/subagent-worklist/SKILL.md`.
+> Canonical orchestration policy: `playbooks/orchestrator-operating-model.md`.
+>
+> Portable: names no required runtime or harness. Counts below describe the stable checklist IDs; task size is set per dispatch.
+> Core set: `C-01 … C-15`, present in every lane. Role block: one of `W-*` (worker), `R-*` (reviewer),
+> `N-*` (integrator), `S-*` (scout). Task items: `T-*`. Optional items: `O-*`.
+> Every instantiated TODO has a populated `## Worklist` with a status/receipt row for every core id, assigned role id,
+> derived task id and optional item, followed by an append-only `## Change log` initialized as `changes: []`.
+
+## 1. Header — filled by the orchestrator at dispatch
+
+```yaml
+task:               <card or ticket id>
+lane_id:            <immutable id assigned by the orchestrator>
+mission:            <mission/epic id and desired outcome>
+role:               worker | reviewer (<lens>) | integrator | scout
+target_access:      read-only | write-capable
+output_write:       permitted  # required for this lane's TODO, receipt, deliverable and scratch artifacts
+route_model_provider: <exact route, model and provider as assigned>
+review_sequence:    <task-record event sequence or n/a; no timestamp>
+review_inputs:      [<artifact path + digest actually delivered>]
+withheld_inputs:    [<artifact deliberately withheld, or []>]
+target:             <exact path or entry point this lane produces or checks>
+target_revision:    <immutable base/content revision; reviewer uses the integrated revision>
+workspace_root_id:  <canonical project root + filesystem/mount identity>
+owned_paths:        [<canonical file/directory write set; includes TODO, receipt, deliverables and scratch paths>]
+owned_branch_refs:  [<mutable branch/ref write set; [] if none>]
+deliverable_paths:  [<exact artifacts this lane must produce>]
+todo_path:          <this lane's editable TODO; must also be inside owned_paths>
+not_owned:          [<paths this lane must not touch>]
+read_paths:         [<paths this lane must inspect>]
+context:            [<paths that must exist before dispatch>]
+relevant_skills:    [<0-5 named skills, each with a reason; explain [] — never the catalogue>]
+acceptance:         <command or check, and the result that must be observed>
+falsifier:          <the check that must fail if the work is wrong>
+budget:             <steps>, completion ceiling, first output ceiling, cancellation-ack ceiling
+receipt:            <path the lane writes its hand-back to; must also be inside owned_paths>
+controls:           <positive + negative control, or why neither applies>
+# delivery method and the exact-byte digest live in the task record, never in the value
+required_skill:     skills/subagent-worklist/SKILL.md v<version>
+required_skill_sha256: <digest of exact skill bytes delivered>
+dispatch_snapshot_ref: <task record anchor + immutable r0 bytes, SHA-256 and required IDs>
+required_ids:       [C-01..C-15, <role ids>, <initial T-ids>]
+```
+
+The orchestrator materializes a `## Worklist` table with columns `order | id | title | status | receipt | parent_id |
+conditional | note`: each `C-*` and assigned role item is a separate row with `status: open`, `receipt: none`,
+`parent_id: none`, and its definition's immutable conditional flag; it adds every derived `T-*` and any optional `O-*`
+the same way. The exact
+initial TODO bytes are immutable r0 in the existing task record, with digest and initial required-id set. The exact
+required skill bytes and SHA-256 are frozen there too; editing skill content requires a new version and digest. A path or
+agent self-report alone is not proof. At return, replay the final TODO from r0. Missing snapshot evidence or a digest
+mismatch is `UNKNOWN`, publishable but satisfying no gate.
+
+## 2. Core ids `C-01 … C-15` — copy verbatim, never renumber
+
+Required in every lane. They are immutable and non-waivable. Closure required set = all `C-01..C-15` + exactly one
+assigned role block + every required `T-*` in the final replay. Initial `required_ids` records the r0 set; logged `T-*`
+additions are required immediately and `O-*` stays optional. A conditionally applicable definition is marked
+`(conditional)` in its table and materialized with `conditional: true`; all other rows use `conditional: false`.
+Use `not-applicable(reason,evidence,approval_ref)` only for a `conditional: true` item that does not apply and when the
+task record contains the orchestrator's approval. Missing evidence is never an implied waiver.
+
+| ID | Item | `done` means |
+|---|---|---|
+| C-01 | Mission field set confirmed | outcome, boundary, owner, success measure (number + population + window), stop condition, rollback all present — or the lane reports `NOT-DISPATCHABLE` |
+| C-02 | Task read from its own artifacts | acceptance, falsifier, owned paths, blockers and budget confirmed against approved card/ticket fields; a blind reviewer receives only the enumerated sanitized spec fields, never the author's narrative |
+| C-03 | Readiness basis recorded | every hard blocker is `independently verified`; soft inputs are marked `integrated`; no ownership conflict with a live lane; authority and capacity present |
+| C-04 | Context paths verified to exist | each named context path opened or stat-ed before work; a missing one is a blocker, not an item to repair silently |
+| C-05 | Skill and TODO delivery verified | task record contains exact skill bytes + SHA-256, effective payload captured at the lane boundary, and initial TODO bytes + SHA-256; receipt names skill version/digest and TODO revision/digest read. Assembled prompt or path alone is not delivery evidence. If the harness cannot expose delivered bytes, this item stays blocked and the lane cannot close |
+| C-06 | Deliverable written at the exact declared path | every `deliverable_paths` entry exists at exactly that path, and the receipt names it |
+| C-07 | Write-path discipline | `todo_path`, receipt, deliverables and scratch are in `owned_paths`; every branch/ref mutation is in `owned_branch_refs`; no write outside either declared set or inside `not_owned`; foreign uncommitted work untouched; no new tracker, ledger or backlog |
+| C-08 | Acceptance executed | the declared check ran; command, exit code and relevant output captured — a described result is not a result |
+| C-09 | Falsifier attempted | the check that would prove the work wrong was run; the result recorded even when it did not trigger |
+| C-10 | Controls run where the claim is mechanical (conditional) | the positive control fires and the negative control refuses; if no mechanical claim applies, the receipt names why and the orchestrator records that applicability decision |
+| C-11 | Lane state reconciled | report only `spawned` or `returned` for this lane; state the evidence and the next ladder state requested. Integration, independent verification and closure are assigned by the orchestrator/other seat, never by this lane. `UNKNOWN` is never green; `attempted` is not a state |
+| C-12 | Change log appended for every worklist edit | monotonic revision id per change (§5), prior rows preserved, no rewrite or timestamps; appending log entries is the audit mechanism and is not recursively logged |
+| C-13 | Done/blocked discipline | every `done` cites a receipt; `blocked` has `note` fields `blocked_by` and `resume_when`; unfinished work is `blocked` or `open`, never blank, never deleted |
+| C-14 | Closure checked against dispatch snapshot | every core and assigned role id appears exactly once; every required final `T-*` appears and is settled; every parent/child link and change matches the log; any task waiver/replacement has an orchestrator approval record |
+| C-15 | Hand-back receipt written | artifacts (paths), commands with rc, what was **not** done, blockers and claimed state; ends with `## SELF-AUDIT` covering missing protocols, extra verification, named mechanical new checkboxes, review by another subagent, confidence and what changes it, what was not verified, and item 7 written exactly `7. gate-doubt:` with subfields `verde-de-verdade:`, `falta-no-gate:`, `gate-melhor:`. The rejected `7. **Gate-doubt.**` spelling (period inside the bold) is refused `GATE-DOUBT-MISSING`, so it is never a valid shape; see skill §3a |
+
+## 3. Role block — exactly one per lane, required in addition to the core
+
+### Worker — `W-01 … W-04`
+
+| ID | Item | `done` means |
+|---|---|---|
+| W-01 | Smallest change that satisfies acceptance | diff read before publishing; no drive-by edits |
+| W-02 | Tests or checks written or updated per project rule | a check that cannot go RED is not evidence |
+| W-03 | Mutation or revert path exercised where the ticket requires it (conditional) | the revert runs, or an orchestrator-approved `not-applicable` decision records why it does not apply |
+| W-04 | No second source of truth introduced | existing project records used; the graph is a derived view |
+
+### Reviewer — `R-01 … R-07`
+
+| ID | Item | `done` means |
+|---|---|---|
+| R-01 | Lens declared | blind-first, sequential refuter, or red-team — exactly one lens per lane |
+| R-02 | Reviewer is not the author | orchestrator's dispatch record assigns distinct author and reviewer seats; a different lane-id string typed in a receipt is insufficient |
+| R-03 | Independent ordering respected | task record proves review sequence and effective prompts: blind reviewer received criteria/target but no author account or verdict; refuter received the first verdict **and** its evidence; red-team receives both |
+| R-04 | No self-approval | the lane's own edits are not part of what it approves |
+| R-05 | Independent control executed or result stays `UNKNOWN` | run acceptance/falsifier or positive/negative controls in a separate process using an isolated copy/worktree of exactly `target_revision` (the integrated commit SHA or content-manifest digest); record that revision and integration identity. Put all scratch/build outputs in `owned_paths`; keep shared target files read-only. If the exact revision or isolation is unavailable, verdict is `UNKNOWN`. For judgment-only work use a rubric frozen before worker start, blind separate-seat adjudication and owner acceptance; without either path verdict is `UNKNOWN` |
+| R-06 | Correlated-error risk stated | route and model recorded when available; multiple sessions using one model are marked as **not** model diversity and cannot replace a mechanical control |
+| R-07 | Verdict line present | `VERDICT: PASS | FAIL | UNKNOWN` with findings at `file:line`; "found nothing" lists what was checked and what was attempted to break it |
+
+### Integrator — `N-01 … N-04`
+
+| ID | Item | `done` means |
+|---|---|---|
+| N-01 | Integration order follows the graph | prerequisites landed before dependents |
+| N-02 | Entry point re-run after each landing | command and rc recorded |
+| N-03 | Ticket state advanced by the single writer only | no parallel ticket edits |
+| N-04 | Remainder carried, not implied done | undispatched or failed nodes return to the queue with a reason |
+
+### Scout — `S-01 … S-04`
+
+| ID | Item | `done` means |
+|---|---|---|
+| S-01 | Scout question and boundary declared | the question, the search roots and the paths in play are named; the target is read-only for this lane |
+| S-02 | Findings carry their evidence | every claim cites `path:line`, or the command and its observed output; an absence claim states the glob/grep, the root and when it ran |
+| S-03 | No writes to the target | only the receipt and scratch paths in `owned_paths` are written; no target edit, branch or tracker |
+| S-04 | Handoff is dispatchable | each recommended change names the exact target path, the acceptance check and the falsifier; every unresolved question is `UNKNOWN` with the instrument that would settle it |
+
+The orchestrator selects one role block from the lane's role — `W-*`, `R-*`, `N-*` or `S-*` — and never composes two.
+A scout lane keeps `C-01..C-15` and adds `S-01..S-04` plus its `T-*`; it is the read-only search lane of the mission.
+
+## 4. Task items `T-*` — derived by the orchestrator
+
+The core is generic; the lever is here. Derive one `T-*` line per:
+
+1. observable acceptance criterion;
+2. falsifier that must be attempted;
+3. positive and negative control, where the claim is mechanical;
+4. owned path that must be produced, or explicitly left untouched;
+5. integration obligation toward a dependent node (the handoff, not the file);
+6. named risk from the ticket that a check can catch;
+7. artifact that must exist at the end for the next node to start.
+8. if this is an RSI candidate, its preregistered hypothesis/falsifier, evaluator+holdout contract, frozen metrics and
+   floors, candidate digest, promotion/revert decision, and evidence chain in the task record.
+
+Rules: IDs are unique and limited to `C-*`, the assigned role prefix, `T-*` and `O-*`; the orchestrator alone issues
+new `C-*` or role IDs. One line = one artifact, command or decision; an item with no check is not an item; inherit the ticket's
+acceptance wording instead of paraphrasing it weaker; if the derivation yields nothing the brief is
+under-specified — send it back rather than padding the list.
+
+`O-01 …` holds useful-but-unrequired work. Optional items never enter the required set. An added required `T-*` becomes
+part of closure immediately and is recorded in the final revision; optional additions stay `O-*`. The initial
+`required_ids` snapshot is a baseline, not a limit on additions.
+
+## 5. Editing the todo — append-only change log
+
+The agent may **add, split, rename, reorder or refine** items, change status, and propose a task-item waiver. It may not quietly delete
+anything. The header is locked after dispatch; propose a header change to the orchestrator for a new TODO revision and
+snapshot. Each instantiated TODO has a `## Change log` section immediately after `## Worklist`, initialized as
+`changes: []`. Every item change appends one row there with the next monotonic revision id; never record a wall-clock
+timestamp. Replay applies change rows to the worklist only; appending a row to the change log is not recursively logged.
+
+```yaml
+- {revision: r1, item_id: <ID>, action: add|split|rename|reorder|refine|status|waiver-request|applicability-request|drop-optional,
+   before: <exact prior serialized item record, all fields|none>, after: <exact new serialized item record, all fields|none>,
+   before_order: <integer|none>, after_order: <integer|none>,
+   child_ids: [<children for split, otherwise []>], reason: <what changes and why>, actor: <lane id>,
+   approval_ref: <task-record request+approval reference|none>, evidence: <path|none>}
+```
+
+| Action | Effect | Constraint |
+|---|---|---|
+| `add` | new `T-*` / `O-*` item | new id; never recycle an id |
+| `split` | one `T-*` item becomes a parent plus children | `child_ids` lists new children and each child's `parent_id` equals the parent; parent remains required and closes only with a receipt covering every resolved child. Core, role and optional IDs cannot split |
+| `rename` | label changes | obligation unchanged; a changed obligation is a `refine` or a `waive` |
+| `reorder` | item rows change order | log both order values for every shifted row; this changes display order only; scheduler priority is defined by the orchestrator's graph |
+| `refine` | acceptance sharpened | record exact before/after and compare with ticket acceptance/falsifier; any weakened obligation is invalid unless the orchestrator accepts a `T-*` waiver/replacement in the task record |
+| `status` | status, receipt or note changes | exact before/after values; `conditional` and `parent_id` are immutable; `done` needs receipt; `not-applicable` needs `conditional: true` plus evidence and approval; `waived` needs an approved request |
+| `waiver-request` | asks to remove or replace a required `T-*` | appends a request row with identical before/after item; no status or required-set change. Orchestrator records request and approval/decline as ordered task-record events. If approved, lane appends a later `status -> waived` row with approval ref; replacement uses a new `add` row |
+| `applicability-request` | asks to mark a conditional item not applicable | `conditional: true` only; append identical before/after item. Orchestrator records request and approval/decline as ordered task-record events. If approved, lane appends a later `status -> not-applicable` row with approval ref |
+| `drop-optional` | optional-item disposition | `O-*` only; may be removed with a logged before/after disposition; required `T-*` must use `waiver-request` |
+
+For every log row, order values are explicit: content/status actions, `split`, and requests repeat the current position
+in both fields; `add` uses `before_order: none` and a unique positive position; `drop-optional` uses the current position
+then `after_order: none`; `reorder` uses both integer positions. `none` is otherwise invalid. After each log row, every
+remaining row must have a unique positive integer order. This makes replay deterministic at every revision.
+
+Quote every flow scalar that carries a delimiter. A value containing `,`, `:`, `#`, `{`, `}`, `[` or `]`, or starting or
+ending with a space, is single-quoted and an inner `'` is doubled:
+
+```yaml
+    reason: 'split acceptance into rc and token, see T-04'
+    actor: worker-a1
+```
+
+Unquoted, that reason splits into an entry with no key: the row stops parsing as the twelve declared fields and replay
+stops without a verdict. The comma is the delimiter measured to break this parser; the other delimiters are tolerated
+unquoted here and are still quoted, so the log never depends on that tolerance. `before`/`after` records are quoted JSON
+strings or inline flow maps, never bare prose; `none`, booleans and integers stay unquoted.
+
+Core and role ids are immutable, required, and cannot be waived. An unapproved task-id change is invalid and the item
+stays `open`. The task record retains immutable r0 bytes as the audit baseline; closure replays exact before/after
+item values, including status, receipt, note, immutable conditional flag, parent link and order, and compares every final row to that replay.
+A required `approval_ref` must identify the matching request event and a later approving task-record event; the approval
+payload must match the lane id, TODO revision and exact item id. Closure verifies increasing task-record event sequence
+ids and an approved decision. The approval record lives outside the lane's `owned_paths` and receipt path. The row order is display order only; dispatch priority belongs to the
+orchestrator's graph.
+
+## 6. Item schema and status vocabulary
+
+```yaml
+- id: T-02
+  title: <short imperative>
+  status: open | doing | done | blocked | not-applicable | waived
+  receipt: <path>#<anchor>@sha256:<64 lowercase hex> | none
+  parent_id: <T-id> | none
+  conditional: true | false
+  note: <what the evidence shows>
+```
+
+`done` without a receipt is not `done`. The `#anchor` must name a real ATX heading in the report — `## C-06` yields
+`c-06` (lowercase, punctuation dropped, whitespace runs to `-`, heading level irrelevant), matched exactly, and two
+headings producing one anchor are ambiguous and refused. The `@sha256:` token is exactly 64 lowercase hex characters,
+last in the ref, and equals the SHA-256 of the receipt file's exact bytes. Finish the report first, then compute the
+digest, then write the `done` rows that cite it, then run the strict replay: a later edit to the report invalidates every
+digest in it. Under `--require-receipt-digests` an unbound `done` receipt is `RECEIPT_DIGEST_MISSING`; without the flag
+an older returned TODO still replays, so the receipt states which mode produced its evidence.
+`not-applicable` is valid only when `conditional: true`, and must cite the
+evidence and orchestrator approval in the task record; it is not a waiver. A waived row must cite an approved `T-*`
+waiver in the task record. `blocked` is a terminal state for this dispatch, not a resolved task. There is no `attempted`, `in-progress`, `partial` or
+`mostly` status; use `doing`, `blocked` or `open` with a reason.
+These are TODO-item statuses; they do not advance the orchestration node state in §5 of the operating model.
+
+## 7. Closure check — run before saying done
+
+```
+load    immutable r0 bytes, initial required-id snapshot, final revision and full change log (from the task record + TODO)
+required = all C-01..C-15 + exactly one assigned role block + every required T-* in the final replay
+refuse  if any required id is missing or duplicated, any unlogged change exists, or any required item is open, doing or blocked
+refuse  if any waiver/applicability approval fails to bind its matching request event, later sequence id, lane revision and exact item id
+refuse  if not-applicable is used without conditional: true or lacks evidence and task-record approval
+refuse  if any done row lacks an existing receipt relevant to that item
+refuse  if a done receipt's #anchor names no ATX heading, or (strict mode) its @sha256:<64 lowercase hex> is absent or does not match the file's exact bytes
+refuse  if a change-log scalar carrying a comma is unquoted, so the row does not parse as the twelve declared fields
+refuse  if a split has no child_ids, a child parent_id disagrees, or a parent is done before all children are settled
+replay  each logged before/after item and order value from r0 and compare the complete final TODO with the replay
+replay  change rows against Worklist only; do not recursively replay appended Change log rows
+compare final T-* obligations with the frozen ticket acceptance and falsifier
+count   unique IDs by class and rows by status; assert their sum equals the parsed Worklist row count
+claim   the state the evidence supports, and no higher
+```
+
+Closure is a read, not a memory. Name the failing ids; do not average them away, and do not report `UNKNOWN` as
+clean. No checker script is wired for this today — the orchestrator performs the check by reading the file and
+says so in the closure receipt instead of implying a gate ran.
+
+## 8. Not-dispatchable — return before work starts
+
+Return the lane when: the mission field set is incomplete; the ticket has no acceptance or no falsifier; no adapter can
+capture the effective skill/TODO payload at the lane boundary (`ADAPTER-MISSING`); the existing task record cannot
+retain the immutable r0 bytes and dispatch metadata; a context path does not exist; a hard blocker
+is not `independently verified`; the target-access permission or owned-output write capability is missing; the TODO,
+receipt or deliverable path is outside `owned_paths`; owned paths overlap a live lane; the
+required skill could not be attached; or the budget cannot cover the smallest checkable unit. Each is a report
+to the orchestrator, not a licence to improvise.
+
+## 9. Populated baseline — one worker, one reviewer, one scout
+
+Examples, not defaults: replace every value at dispatch. The ids, the append-only log and the closure check stay.
+The fragments below focus on task-specific `T-*` rows; a real instantiated TODO also materializes every `C-*` and
+assigned role row as `open` with `receipt: none` in `## Worklist`, then initializes `## Change log` to `changes: []`.
+
+### 9a. Worker
+
+```yaml
+lane_id:            worker-a1
+role:               worker
+task:               ticket-example  (<existing task record path>)
+mission:            EP-example  (playbooks/<mission>.md)
+target_access:      write-capable
+output_write:       permitted
+route_model_provider: <assigned route/model/provider>
+review_sequence:    n/a
+review_inputs:      []
+withheld_inputs:    []
+target:             <repo>/<module>/<entry-point>
+target_revision:    <base commit SHA or content-manifest digest>
+workspace_root_id:  <repo root + filesystem/mount identity>
+todo_path:          <repo>/state/work/<ticket>/<lane-id>/todo.md
+owned_paths:        [<repo>/<module>/**, <repo>/state/work/<ticket>/<lane-id>/todo.md, <repo>/runs/<ticket>/<lane-id>.md]
+owned_branch_refs:  [refs/heads/<mission>/<lane-id>]
+deliverable_paths:  [<repo>/<module>]
+read_paths:         [<repo>/<module>/<caller>, <repo>/scripts/<gate>]
+not_owned:          [<task-record>, <repo>/AGENTS.md, <repo>/<other-lane>/**]
+context:            [<repo>/<module>/<caller>, <repo>/scripts/<gate>]
+relevant_skills:    [<task-relevant skill path + reason>]
+acceptance:         `<command>` exits 0 and prints EXPECTED-TOKEN
+falsifier:          revert the new branch, re-run; EXPECTED-TOKEN must disappear
+budget:             40 steps · completion <= 25 min · first output <= 90 s · cancellation ack <= 60 s
+receipt:            <repo>/runs/<ticket>/<lane-id>.md
+controls:           positive `<command>` -> token ; negative `<old path>` -> no token
+# delivery method and the exact-byte digest live in the task record, never in the value
+required_skill:     skills/subagent-worklist/SKILL.md v<version>
+required_skill_sha256: <digest of exact skill bytes delivered>
+dispatch_snapshot_ref: <task record anchor + immutable r0 bytes, SHA-256 and required IDs>
+required_ids:       [C-01..C-15, W-01..W-04, T-01..T-03]  # immutable r0 set; additions become required through log
+```
+
+Core `C-01..C-15` plus `W-01..W-04` are materialized as separate open rows. For compactness, this worked replay prints
+the complete task-item projection; all core and role rows are unchanged. The header records the immutable initial r0
+set. Each item uses canonical fields `id,title,status,receipt,parent_id,conditional,note`; order is a separate integer column.
+Initial task-item projection at r0:
+
+```yaml
+worklist:
+  - {id: T-01, title: "add the branch at <module>:<line> only", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 1}
+  - {id: T-02, title: "run acceptance, capture rc + output", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 2}
+  - {id: T-03, title: "run the revert check and record the observation", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 3}
+  - {id: O-01, title: "(optional) note the perf delta if it is free to measure", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 4}
+```
+
+After five logged changes, the final task-item projection must be:
+
+```yaml
+worklist:
+  - {id: T-01, title: "add the branch at <module>:<line> only", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 1}
+  - {id: T-02, title: "acceptance parent; see T-04/T-05", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 2}
+  - {id: T-03, title: "run the revert check and record the observation", status: blocked, receipt: none, parent_id: none, conditional: false, note: "blocked_by: revert script absent; resume_when: script lands", order: 3}
+  - {id: T-04, title: "capture the acceptance exit code", status: open, receipt: none, parent_id: T-02, conditional: false, note: "", order: 4}
+  - {id: T-05, title: "capture whether EXPECTED-TOKEN appeared", status: open, receipt: none, parent_id: T-02, conditional: false, note: "", order: 5}
+  - {id: O-01, title: "(optional) note the perf delta if it is free to measure", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 6}
+```
+
+Five ordered change-log rows, because T-02 has two observables, the optional row moves, and T-03 changes to blocked:
+
+```yaml
+changes:
+  - revision: r1
+    item_id: T-02
+    action: split
+    before: '{"id":"T-02","title":"run acceptance, capture rc + output","status":"open","receipt":"none","parent_id":"none","conditional":false,"note":""}'
+    after: '{"id":"T-02","title":"acceptance parent; see T-04/T-05","status":"open","receipt":"none","parent_id":"none","conditional":false,"note":""}'
+    before_order: 2
+    after_order: 2
+    child_ids: [T-04, T-05]
+    reason: "acceptance has exit code and token as separate observables"
+    actor: worker-a1
+    approval_ref: none
+    evidence: none
+  - revision: r2
+    item_id: O-01
+    action: reorder
+    before: '{"id":"O-01","title":"(optional) note the perf delta if it is free to measure","status":"open","receipt":"none","parent_id":"none","conditional":false,"note":""}'
+    after: '{"id":"O-01","title":"(optional) note the perf delta if it is free to measure","status":"open","receipt":"none","parent_id":"none","conditional":false,"note":""}'
+    before_order: 4
+    after_order: 6
+    child_ids: []
+    reason: "leave room for the two new acceptance-observation rows"
+    actor: worker-a1
+    approval_ref: none
+    evidence: none
+  - revision: r3
+    item_id: T-04
+    action: add
+    before: none
+    after: '{"id":"T-04","title":"capture the acceptance exit code","status":"open","receipt":"none","parent_id":"T-02","conditional":false,"note":""}'
+    before_order: none
+    after_order: 4
+    child_ids: []
+    reason: "child of split T-02"
+    actor: worker-a1
+    approval_ref: none
+    evidence: none
+  - revision: r4
+    item_id: T-05
+    action: add
+    before: none
+    after: '{"id":"T-05","title":"capture whether EXPECTED-TOKEN appeared","status":"open","receipt":"none","parent_id":"T-02","conditional":false,"note":""}'
+    before_order: none
+    after_order: 5
+    child_ids: []
+    reason: "child of split T-02"
+    actor: worker-a1
+    approval_ref: none
+    evidence: none
+  - revision: r5
+    item_id: T-03
+    action: status
+    before: '{"id":"T-03","title":"run the revert check and record the observation","status":"open","receipt":"none","parent_id":"none","conditional":false,"note":""}'
+    after: '{"id":"T-03","title":"run the revert check and record the observation","status":"blocked","receipt":"none","parent_id":"none","conditional":false,"note":"blocked_by: revert script absent; resume_when: script lands"}'
+    before_order: 3
+    after_order: 3
+    child_ids: []
+    reason: "the revert check cannot run until the script lands"
+    actor: worker-a1
+    approval_ref: none
+    evidence: none
+```
+
+Every actual TODO has an explicit `## Change log` section after `## Worklist`; its initial body is:
+
+```yaml
+changes: []
+```
+
+Hand-back: `state: returned`; `C-15` SELF-AUDIT appended to the receipt; the `r5` status row puts T-03 in `blocked`
+with `blocked_by` and `resume_when` in its note, rather than deleting it.
+
+### 9b. Reviewer
+
+The rows shown below are only the reviewer’s task-item projection. The actual TODO also contains every `C-*` and
+assigned `R-*` row, plus its `## Change log` section.
+
+```yaml
+lane_id:            reviewer-b2
+role:               reviewer (sequential refuter)
+task:               ticket-example
+mission:            EP-example
+target_access:      read-only
+output_write:       permitted
+route_model_provider: <assigned route/model/provider>
+review_sequence:    <task-record event sequence>
+review_inputs:      [<repo>/state/reviews/<ticket>-blind.md#<sha256>]
+withheld_inputs:    [<author receipt>, <red-team report>]
+target:             <repo>/<module>
+target_revision:    <integrated commit SHA or content-manifest digest>
+workspace_root_id:  <repo root + filesystem/mount identity>
+context:            [<repo>/<module>/**, <repo>/state/reviews/<ticket>-blind.md]
+relevant_skills:    [<review skill path + reason>]
+todo_path:          <repo>/state/work/<ticket>/<lane-id>/todo.md
+owned_paths:        [<repo>/state/work/<ticket>/<lane-id>/todo.md, <repo>/state/reviews/<ticket>/<lane-id>.md, <repo>/state/scratch/<lane-id>/**]
+owned_branch_refs:  []
+deliverable_paths:  [<repo>/state/reviews/<ticket>/<lane-id>.md]
+read_paths:         [<repo>/<module>/** , <repo>/state/reviews/<ticket>-blind.md]
+not_owned:          [<task-record>, <repo>/<module>/**]   # a reviewer never edits the change
+acceptance:         review file carries `VERDICT: <...>` and findings with `file:line`
+falsifier:          name the observation that would flip the verdict, then look for it
+controls:           independent acceptance/falsifier rerun, or frozen rubric + owner adjudication
+budget:             25 steps · completion <= 15 min · first output <= 90 s · cancellation ack <= 60 s
+receipt:            <repo>/state/reviews/<ticket>/<lane-id>.md
+# delivery method and the exact-byte digest live in the task record, never in the value
+required_skill:     skills/subagent-worklist/SKILL.md v<version>
+required_skill_sha256: <digest of exact skill bytes delivered>
+dispatch_snapshot_ref: <task record anchor + immutable r0 bytes, SHA-256 and required IDs>
+required_ids:       [C-01..C-15, R-01..R-07, T-01..T-03]
+```
+
+Core `C-01..C-15`, `R-01..R-07`, and required `T-01..T-03`:
+
+```yaml
+worklist:
+  - {id: T-01, title: "compare the target and acceptance to approved spec fields", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 1}
+  - {id: T-02, title: "rerun acceptance and falsifier at target_revision or mark UNKNOWN", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 2}
+  - {id: T-03, title: "record findings and the counterexample attempted", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 3}
+```
+
+`R-04` is checked by stating the falsifier before opening the blind report. Record route/model per seat; if the model
+is shared, mark model diversity absent. The independent control or rubric adjudication is still required.
+
+### 9c. Scout
+
+The rows below are only the scout’s task-item projection. The actual TODO also contains every `C-*` row, `S-01..S-04`,
+and its `## Change log` section.
+
+```yaml
+lane_id:            scout-c3
+role:               scout
+task:               ticket-example
+mission:            EP-example
+target_access:      read-only
+output_write:       permitted
+route_model_provider: <assigned route/model/provider>
+review_sequence:    n/a
+review_inputs:      []
+withheld_inputs:    []
+target:             <repo>/<module>
+target_revision:    <base commit SHA or content-manifest digest>
+workspace_root_id:  <repo root + filesystem/mount identity>
+todo_path:          <repo>/state/work/<ticket>/<lane-id>/todo.md
+owned_paths:        [<repo>/state/work/<ticket>/<lane-id>/todo.md, <repo>/runs/<ticket>/<lane-id>.md, <repo>/state/work/<ticket>/<lane-id>/scratch/**]
+owned_branch_refs:  []
+deliverable_paths:  [<repo>/runs/<ticket>/<lane-id>.md]
+read_paths:         [<repo>/<module>/**, <repo>/scripts/<gate>]
+not_owned:          [<task-record>, <repo>/<module>/**]   # a scout never edits the target
+context:            [<repo>/scripts/<gate>]
+relevant_skills:    [<task-relevant skill path + reason>]
+acceptance:         receipt cites `path:line` for every finding and names the unresolved questions
+falsifier:          a recommended change with no target path, acceptance check or falsifier
+controls:           none mechanical (read-only findings); the implementer lane checks the handoff
+budget:             30 steps · completion <= 20 min · first output <= 90 s · cancellation ack <= 60 s
+receipt:            <repo>/runs/<ticket>/<lane-id>.md
+# delivery method and the exact-byte digest live in the task record, never in the value
+required_skill:     skills/subagent-worklist/SKILL.md v<version>
+required_skill_sha256: <digest of exact skill bytes delivered>
+dispatch_snapshot_ref: <task record anchor + immutable r0 bytes, SHA-256 and required IDs>
+required_ids:       [C-01..C-15, S-01..S-04, T-01..T-02]
+```
+
+```yaml
+worklist:
+  - {id: T-01, title: "map the caller surface and read the entry point whole", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 1}
+  - {id: T-02, title: "name each candidate change with target path, acceptance and falsifier", status: open, receipt: none, parent_id: none, conditional: false, note: "", order: 2}
+```
+
+A scout that cannot cite `path:line` has not produced a handoff; it reports the unresolved question as `UNKNOWN` rather
+than filling the gap with a plausible story.
+
+</file>
+
+<file name="SKILL.md">
+---
+name: bug-hunt
+description: Active-defect lane for VOD.RIP. Use when something here is broken, failing, slow, or silently wrong and the cause is not known yet. Adapter over the shared canonical skill; adds this repo's entry points, evidence paths, reducer and gate. Postmortem only after containment.
+license: Proprietary
+version: 1.0.0
+---
+
+# BUG-HUNT (VOD.RIP adapter)
+
+**Canonical skill, read it in full:**
+`I:\!manager\.agents\skills\bug-hunt\SKILL.md` (v1.0.0). This file does not restate
+it. It carries the eight gates — reproduce at the real invoker, falsifiable
+hypotheses, one variable per probe, Delta Debugging, differential replay, a focused
+mutation that turns the guard RED, containment before closure, and the report
+shape. Only the VOD.RIP specifics are added below.
+
+## The one rule
+
+A cause you cannot kill with an observation is a story. Every claim is **predicate
++ command + observed output**; everything you did not observe is `UNKNOWN`.
+`UNVERIFIED` is publishable, a guess dressed as a result is not.
+
+## Where a hunt lives here
+
+| artifact | path | what it is |
+|---|---|---|
+| measured diagnosis | `runs/DIAG-*.md` | what was observed, with instruments and dates |
+| task record | `runs/TC-*.md` | scope, entry point, controls, rollback, evidence |
+| protocols | `docs/instrumentation-protocol.md`, `docs/unified-procedure.md` (E2/E4/E7) | the repo's own vocabulary |
+| red-arm machinery | `docs/laws.md`, `scripts/laws/` | a repeatable guard as a *law*, not only a test |
+
+`runs/` is gitignored: the receipt is for the next agent. **One card, one evidence
+chain.** Do not create a second tracker, a competing backlog or a parallel defect
+ledger; `scripts/closure-admission.sh` stays the only door to `done`.
+
+## Entry points and probes that already exist
+
+Name the production entry point before proposing a cause: the HTTP route, the
+scheduled job, the CLI subcommand, the UI action. A helper test that calls an
+internal function is a probe, never a reproduction.
+
+Instruments already in the tree (measure whether they are still there before you
+cite them — `tmp/` is scratch and may be absent):
+
+- `tmp/watch-api-restarts.ps1` — identity + latency per probe
+- `tmp/probe-live-post.mjs` — preview POST, user path
+- `tmp/probe-boot-net.mjs` — page network timeline
+- `tmp/scan-onloop-blocking.py` — static, AST
+
+Latency and freshness claims are driven the way the owner drives them (browser →
+Vite proxy → backend). A backend-only number is labelled backend-only in the same
+sentence. The traps that have already produced wrong conclusions — the orphan
+`archive.db`, lowercase `videos.platform`, `VODRIP_NO_DAEMONS=1`,
+`installed: true` with `platforms: {}` — are in `AGENTS.md`; read them there.
+
+## Minimize with the bounded reducer
+
+```powershell
+py -3 tools/delta_minimize.py --input case.txt --out-dir <lane-scratch> `
+  --cmd '["py","-3","tmp\repro.py","{case}"]' --timeout 20 --max-trials 200
+```
+
+- The oracle is the reproduction itself: `FAIL` needs `--fail-rc` (default `1`,
+  must be > 0) and, when given, `--fail-match`. Anything else is `UNKNOWN`.
+- Exit codes are verdicts: `0` MINIMIZED, `1` UNKNOWN, `2` NO-REPRO, `3` USAGE.
+- Bounded by form — at most `--max-trials` executions, and each is wall-clock
+  bounded as a process **tree**, not just the direct child. On Windows the tree is
+  killed at `--timeout` with `taskkill /T`; silence before
+  `min(--timeout, --first-output-timeout)` is killed as `first-output-timeout`.
+  Kill/drain cleanup adds a fixed margin, so the ceiling is
+  `max_trials * (--timeout + margin)`. A hang or a tool error fails closed; it
+  never reads as "not reproducing".
+- The finding is the **pair**: `minimal.txt` plus the passing `neighbor.txt`, valid
+  only for a `report.json` whose verdict is `MINIMIZED`. The report is atomically
+  replaced every run (`INCOMPLETE` at start); the pair is replaced only on success
+  and archived under `runs/<run_id>/`, so a failed rerun does not delete an earlier
+  verified pair or present it as current. Symlink/hardlink output paths are refused.
+- Stop at 1-minimal, state the population (elements in → out) and the oracle, and
+  keep the original failing capture — the minimal case is a second artifact.
+- Prove the reducer itself still answers: `py -3 tools/delta_minimize.py --selftest`
+  must print `DELTA-MINIMIZE-SELFTEST PASS`.
+
+Determinism is a precondition: a flaky oracle invalidates the reduction. If the
+failure is intermittent, hunt the flake first (bisect the axis), do not average.
+
+## Gate
+
+The fleet gate in `AGENTS.md` is binding. When it is **AMBER or RED**, a hunt uses
+source inspection, code/doc edits, static review and the reducer against a captured
+fixture — not a full suite, build, index, benchmark or mutation campaign. A fragile
+`CACHED GREEN` is not evidence: re-run the cited command.
+
+## Hand off, do not merge lanes
+
+Containment is not a cause, and a hunt that starts writing a postmortem has stopped
+hunting. Once the user-visible failure has stopped on the real path — or a
+meaningful near miss is understood — close the hunt and move to
+`.agents/skills/postmortem/SKILL.md`. That skill's actions land on the existing card
+and `runs/`; it does not open a backlog either.
+
+## Report shape
+
+```
+DEFECT:       <one sentence, owner-visible>
+ENTRY POINT:  <path:line>   REPRO: <fixture> -> <output>, rc=<n>
+HYPOTHESES:   H1..Hn, each with the observation that would kill it
+KILLED:       <refutations are results>
+MINIMAL:      <out-dir>/minimal.txt (<n> in -> <m> out) + neighbor.txt (passes)
+DIFFERENTIAL: <the one axis that differs, and the two captures that bracket it>
+GUARD:        <gate> RED with mutation (rc=<n>) -> GREEN restored (rc=0)
+CAUSE:        <mechanism> | UNKNOWN + the instrument that would settle it
+CONTAINED:    <yes/no + evidence>    STATE: <spawned|returned>
+```
+
+</file>
+
+<file name="brief.md">
+# VOD.RIP corrective r3 — frozen brief
+
+Task: `TC-20261024-cross-project-debug-workflow`; lane `vodrip-corrective-r3`; role `worker`.
+
+## Outcome and boundary
+
+Repair the process cleanup and output publication in `tools/delta_minimize.py` after the independent post-fix review found descendants surviving the reducer, a wall-time overrun, and concurrent writers corrupting one output directory. Add focused regression tests and update only documentation whose measured claim changes. Own only the five frozen target files plus this lane's `.agent-work/.../vodrip-corrective-r3/` artifacts. Do not touch other VOD files, other repositories, OMP, the Git index, branches, commits or pushes. Keep scratch under this lane directory; no `G:\Temp` output.
+
+## Independent evidence to address
+
+The r2 acceptance receipt at `.agent-work/TC-20261024-cross-project-debug-workflow/vodrip-review-r2/receipt.md` is strict-replay closed and records:
+
+- F-01 remains open: with `--timeout 1`, a root process exited while a descendant held stdout and the reducer returned `UNKNOWN` only after 8.19 s; a descendant marker was already written. A descendant that closed stdio returned in 0.38 s, then wrote its marker six seconds later. The current `taskkill /T` path targets the dead root and can leave the descendant alive.
+- R-2: a publication error report retained claims (`retained`, `removed`, `elements_out`) even though the output pair was not published.
+- R-3: concurrent invocations on one `out_dir` reused the same run id and raced report/archive publication; observed `rc=0/1`, then a later control produced `rc=1/1` and one archive.
+- The tree-kill test's previous RED was incidental (`pipe.close()` stall), not a marker-based proof. Add a delayed-marker control and show that its owner test goes RED when the real termination guard is removed.
+
+The receipt hash is `42684e16a7386540236dfc186e3471527d32d72e319230ac88b8f28c12133325`. Re-read the target source and tests yourself; these findings are inputs, not implementation instructions.
+
+## Required evidence and bounds
+
+- Reproduce the relevant process topology with synthetic children only; no live VOD or owner UI.
+- Preserve the original and minimized failure evidence. A timeout or child that survives is `UNKNOWN`, never `NO-REPRO`.
+- Add tests for root-exits-first/stdout-held descendants, descendant-marker absence after return, same-output concurrent writers, and truthful publish-error reports.
+- Mutate the process-tree guard and output-directory guard separately in an isolated copy; the owning regression must go RED. Restore pristine bytes and confirm GREEN.
+- Run only `py -3 tests/test_delta_minimize.py` and `py -3 tools/delta_minimize.py --selftest` plus narrowly bounded synthetic probes, at most one run at a time. The owner explicitly authorized those focused checks despite continuation gates; that does not authorize a full suite, build, indexing, benchmark or live VOD. After each control, inspect for surviving child processes before proceeding.
+- Update AGENTS/skills only where their claims about tree-kill, bounds, or report publication change. Keep language honest for unmeasured POSIX and cancellation paths.
+- Do not commit or push. Finish `receipt-r3.md`, then bind its final SHA-256 in the TODO change log and run strict official replay.
+
+## Falsifier
+
+In an isolated copy, disable the descendant termination guard and require the delayed marker test to fail; disable the same-output exclusion and require concurrent output integrity to fail. If either mutant remains green, the associated guard is not proven.
+
+</file>

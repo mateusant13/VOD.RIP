@@ -1,0 +1,2 @@
+suite-gate: ceiling 12% of the machine, 4 target(s): backend/tests/test_transcribe_stall_law.py backend/tests/test_transcribe_fetch_resume.py backend/tests/test_transcribe_cap_work_window.py backend/tests/test_worker_sup_clean_exit.py
+suite-gate: exit 0 — passed=34 failed=0 errors=0 skipped=0 in 89.299s

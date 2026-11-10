@@ -87,7 +87,7 @@ def test_sherpa_skips_stamp_and_pip_when_worker_live(monkeypatch, tmp_path):
     monkeypatch.setattr(at.archive_db, "worker_live", lambda age_s=45: True)
     ran = []
     monkeypatch.setattr(
-        at.sp, "run",
+        at.hidden_spawn, "run",
         lambda *a, **k: ran.append(1) or types.SimpleNamespace(returncode=0, stderr=""),
     )
     at.maybe_ensure_gpu_sherpa()
@@ -103,14 +103,14 @@ def test_sherpa_stamps_only_on_successful_install(monkeypatch, tmp_path):
     monkeypatch.setattr(at.archive_db, "worker_live", lambda age_s=45: False)
 
     monkeypatch.setattr(
-        at.sp, "run",
+        at.hidden_spawn, "run",
         lambda *a, **k: types.SimpleNamespace(returncode=1, stderr="pip boom"),
     )
     at.maybe_ensure_gpu_sherpa()
     assert not stamp.exists(), "failed install must not stamp a 24h lockout"
 
     monkeypatch.setattr(
-        at.sp, "run",
+        at.hidden_spawn, "run",
         lambda *a, **k: types.SimpleNamespace(returncode=0, stderr=""),
     )
     at.maybe_ensure_gpu_sherpa()
@@ -124,7 +124,7 @@ def test_sherpa_stamps_when_install_not_needed(monkeypatch, tmp_path):
     monkeypatch.setattr(at, "_gpu_autoinstall_stamp_path", lambda: stamp)
     monkeypatch.setattr(at.archive_db, "worker_live", lambda age_s=45: False)
     ran = []
-    monkeypatch.setattr(at.sp, "run", lambda *a, **k: ran.append(1))
+    monkeypatch.setattr(at.hidden_spawn, "run", lambda *a, **k: ran.append(1))
     at.maybe_ensure_gpu_sherpa()
     assert stamp.exists()
     assert ran == []

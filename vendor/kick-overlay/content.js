@@ -243,7 +243,7 @@ const NOT_CHANNEL = new Set([
 
 // Build marker for the diag stream — lets us tell which code a tab runs
 // (content scripts of pre-reload tabs survive extension reloads).
-const KO_VER = '0.8.53';
+const KO_VER = '0.8.55';
 // ONE canonical yt state object: every reset site (boot, teardown, the
 // frame-death watchdog) must agree, or a drained/live flag survives a rebuild.
 function freshYtState() {
@@ -337,7 +337,7 @@ function mirrorAudio() {
   KO.kickVol = k.volume;
   KO.ytMuted = y.muted;
   KO.ytVol = y.volume;
-  if (typeof updateKickVolUI === 'function') updateKickVolUI();
+  updateKickVolUI();
 }
 
 function loadState() {
@@ -351,7 +351,9 @@ function loadState() {
       // Fresh profile (nothing stored yet): never emit audio until the user
       // chooses. The tab's own persisted choice is restored by ko-audio.js, so
       // nothing here may clobber it.
-      if (!o || !o[KEY]) KO.kickMuted = true;
+      // (A fresh profile used to seed KO.kickMuted = true here. That is a mute the
+  // user never chose, and the arbiter owns the intent now, so the seed is gone:
+  // every surface starts audible and a swap inherits.)
       KO.playerPreference = KO.player;
       KO.mappings = s.mappings && typeof s.mappings === 'object' ? s.mappings : {};
       res();
@@ -1570,6 +1572,11 @@ function mount() {
   bar.id = 'ko-bar';
   bar.innerHTML =
     '<div id="ko-g1" class="ko-g">' +
+    // Play/pause is the FIRST control on the KICK bar, then volume (owner order
+    // 2026-11-09: "bota o botao de pause a esquerda de tudo do player da kick.
+    // agora ta o botao de volume"). The volume-on-the-left order he asked for
+    // earlier belongs to the player that swaps in on an ad (Twitch's own bar),
+    // not to this one; moving it here was a misplacement.
     '<button id="ko-play" class="ko-icn" title="Play/Pause"></button>' +
     '<div id="ko-volwrap" class="ko-volwrap">' +
     '<button id="ko-mute" class="ko-icn" title="Mute"></button>' +
@@ -2865,8 +2872,10 @@ function injectStyles() {
     '#ko-g1 .ko-t{padding:0 6px;}' +
     '.ko-sep{opacity:.6;}' +
     '#ko-volwrap{position:relative;display:flex;align-items:center;height:40px;}' +
-    '#ko-vols{display:none;position:absolute;left:100%;top:0;height:100%;align-items:center;' +
-    'width:100px;padding:0 4px;cursor:pointer;}' +
+    // The slider opens ABOVE the mute icon at the bar's left edge: it used to
+    // open rightwards over the play button and the time readout.
+    '#ko-vols{display:none;position:absolute;left:0;bottom:100%;height:22px;align-items:center;' +
+    'width:100px;padding:4px 8px;cursor:pointer;border-radius:6px;background:rgba(0,0,0,.72);}' +
     '#ko-volwrap:hover #ko-vols{display:flex;}' +
     '#ko-voltrack{position:relative;width:100%;height:3px;border-radius:999px;background:#24272c;}' +
     '#ko-volfill{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:#fff;}' +

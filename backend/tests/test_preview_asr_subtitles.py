@@ -73,7 +73,11 @@ def test_slice_bounds_the_hls_read_with_t_before_i(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(archive_transcribe, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
-    monkeypatch.setattr(archive_transcribe.sp, "run", fake_run)
+    # The fetcher launches ffmpeg through services.hidden_spawn (CREATE_NO_WINDOW),
+    # not through `sp.run` — patching subprocess here silently stopped intercepting
+    # and the test began hitting the real network (measured 2026-11-10: ffmpeg
+    # answering "Failed to resolve hostname cdn.example").
+    monkeypatch.setattr(archive_transcribe.hidden_spawn, "run", fake_run)
     monkeypatch.setattr(
         archive_transcribe, "_resolve_remote_playback",
         lambda p, v, c: ("https://cdn.example/master.m3u8", {}),
@@ -99,7 +103,11 @@ def test_slice_raises_on_empty_output(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(archive_transcribe, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
-    monkeypatch.setattr(archive_transcribe.sp, "run", fake_run)
+    # The fetcher launches ffmpeg through services.hidden_spawn (CREATE_NO_WINDOW),
+    # not through `sp.run` — patching subprocess here silently stopped intercepting
+    # and the test began hitting the real network (measured 2026-11-10: ffmpeg
+    # answering "Failed to resolve hostname cdn.example").
+    monkeypatch.setattr(archive_transcribe.hidden_spawn, "run", fake_run)
     monkeypatch.setattr(
         archive_transcribe, "_resolve_remote_playback",
         lambda p, v, c: ("https://cdn.example/master.m3u8", {}),
@@ -115,7 +123,11 @@ def test_slice_raises_on_ffmpeg_failure(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(cmd, 1, b"", b"403 forbidden")
 
     monkeypatch.setattr(archive_transcribe, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
-    monkeypatch.setattr(archive_transcribe.sp, "run", fake_run)
+    # The fetcher launches ffmpeg through services.hidden_spawn (CREATE_NO_WINDOW),
+    # not through `sp.run` — patching subprocess here silently stopped intercepting
+    # and the test began hitting the real network (measured 2026-11-10: ffmpeg
+    # answering "Failed to resolve hostname cdn.example").
+    monkeypatch.setattr(archive_transcribe.hidden_spawn, "run", fake_run)
     monkeypatch.setattr(
         archive_transcribe, "_resolve_remote_playback",
         lambda p, v, c: ("https://cdn.example/master.m3u8", {}),
@@ -130,13 +142,18 @@ def test_whole_vod_fetch_still_works_through_the_shared_resolver(monkeypatch, tm
     The whole-VOD path must keep working — and must NOT gain a -t."""
     seen = {}
 
-    def fake_run(cmd, *a, **kw):
+    def fake_child(cmd, *a, **kw):
         seen["cmd"] = list(cmd)
         _write_wav_like(cmd)
-        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        return 0, b""
 
     monkeypatch.setattr(archive_transcribe, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
-    monkeypatch.setattr(archive_transcribe.sp, "run", fake_run)
+    # The whole-VOD fetch spawns ffmpeg through `_run_fetch_child` (which uses
+    # hidden_spawn.Popen for the stall watchdog), NOT `sp.run` — patching
+    # subprocess here silently stopped intercepting and the test began hitting
+    # the real network (measured 2026-11-10: ffmpeg answering "Failed to
+    # resolve hostname cdn.example").
+    monkeypatch.setattr(archive_transcribe, "_run_fetch_child", fake_child)
     monkeypatch.setattr(
         archive_transcribe, "_resolve_remote_playback",
         lambda p, v, c: ("https://cdn.example/master.m3u8", {"referer": "x"}),

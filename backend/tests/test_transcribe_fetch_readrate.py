@@ -99,13 +99,13 @@ def test_the_support_probe_answers_for_the_real_binary(monkeypatch):
     # Cached: a second call must NOT spawn the probe again (it is one `-h full`
     # per fetch otherwise, on a path that runs for every job).
     calls = []
-    real_run = at.sp.run
+    real_run = at.hidden_spawn.run
 
     def counting_run(*a, **kw):
         calls.append(a)
         return real_run(*a, **kw)
 
-    monkeypatch.setattr(at.sp, "run", counting_run)
+    monkeypatch.setattr(at.hidden_spawn, "run", counting_run)
     assert at._ffmpeg_supports_readrate(ff) is True
     assert calls == [], "the probe was re-run instead of using its cache"
 
