@@ -13938,3 +13938,19 @@ startup 2413, live#1 1619, live#2 1775, live:hover 974, vod 1223, both 20 s hold
 through. Measurement class `passed-in-stalled-window`: the budget HELD, the product
 latency at that load is unproven, and the gate says exactly that instead of claiming
 a quiet-box number it did not earn.
+
+### 100d - the two YouTube rows that were RED on 2026-11-09 are warm (probed 03:4xZ)
+
+§14d left `KpkSfVkmZ7Y` and `4GqMGQx8_mk` RED with `upstream HTTP 403` on both
+attempts. Probed against the running API after the restarts:
+
+```
+KpkSfVkmZ7Y   ready=True  seconds=6.0
+4GqMGQx8_mk   ready=True  seconds=6.0
+kick  nicklink  ready=False (live rows are served by the live path, not the warm table)
+twitch zackrawrr ready=False (same)
+```
+
+Both read `has_session=None` from `?session=1`, so the SNAPSHOT half of those two
+rows is still unproven even though the head half is green — the next measurement
+must name the session field, not just `ready`.
