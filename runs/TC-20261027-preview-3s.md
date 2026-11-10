@@ -14208,3 +14208,34 @@ regression `youtube_innertube.py` documents; and reclassifying yt-dlp's localise
 the classifier locale-dependent.
 
 DARK in the serving API until the next dev-all spawn, like §101.
+
+## §103 — the "phantom" channel id is a Twitch VOD that expired upstream (2026-11-10 20:4xZ)
+
+w1A:p1 reported `/api/channel/videos` listing `2883275549` as a phantom because *yt-dlp says it does
+not exist*. Measured on the archive and on the provider that owns the row:
+
+| what was asked | answer |
+|---|---|
+| `GET /api/channel/videos?url=youtube.com/@srdogg` | 200, 31 rows, `has_more=false`, `2883275549` **present** |
+| `videos` row | `platform='twitch'`, channel `srdogg`, `mono katarina soloq — …`, `started_at 2026-09-25T01:51:56Z`, `status='known'`, `archive_path NULL`, created 2026-10-05 |
+| `get_vod_playback_sync('2883275549')` | `TwitchVodUnavailable: … no playable source (removed, expired, or sub-only)` |
+| transcripts / jobs for the id | 0 / 0 |
+
+The id is a **Twitch** VOD; the yt-dlp check was pointed at YouTube, which is why it answered "does not
+exist". Twitch keeps VODs ~60 days, so a 2026-09-25 VOD is out of retention: the row is an ingest-time
+discovery record that has since expired upstream, not a fabrication.
+
+**Volume, because it decides whether this is a bug or a page of them:** `videos` holds 20 613 rows and
+`status` is a constant — `[('known', 20613)]`. 5 795 Twitch rows have no `archive_path`, and 4 243 of
+those started before 2026-09-11 (older than the retention window). Each of them renders as a clickable
+row whose click pays a full resolve (measured 9.0 s in the resolve, 24.8 s including the capped
+process boot) to be told the video is gone.
+
+**Not changed here, on purpose:** marking availability needs a persisted signal (`videos.status` is the
+obvious carrier and nothing reads it today) plus a listing/UI contract, and that is a product decision
+over 4 243 rows, not a silent schema change. Recorded as a card with these numbers.
+
+**Already landed, tested, and the other half of the same DM:** `keep_partial_output`
+(`services/download_cleanup.py:112`) renames the largest leftover partial to `<output>.partial` on a
+finalise failure, `drop_kept_partials` removes the evidence on success, both wired in
+`download_manager.py:485` / `:775`, with 3 arms in `test_youtube_audio_download.py`.
