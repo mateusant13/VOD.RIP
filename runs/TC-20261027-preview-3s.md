@@ -14245,3 +14245,72 @@ reports this seat as `wX:p2`/vodrip and `project-map.json` carries no vodrip pan
 says pane `w1A:p1` now belongs to `deteccaoaudiodoppler`. The reply landed in that lane
 (`dm-09f7c459ef8f20880d50`) and a one-line correction (`dm-…`) tells it to ignore the record; the
 answer of record is this section, not the mailbox.
+
+## §178 — STUTTER dm-3e3a9e05 / dm-e6b5bdd5: one job loaded the ASR model TWICE, and every load paged in at 4 KB/op
+
+**The DM named the tree of `python.exe(57648)` (`backend/worker_server.py`) as the top io producer: 26.1 MB/s at
+6 202 ops/s, 4 243-6 473 ops/s across episodes. Re-measured, the parent was idle and its CHILD was the producer.**
+
+**Re-measurement (the DM asks for it before a refutation, and before believing it).** `python -m watcher profile 57648`
+over 8.55 s: **0.0 % of one core**, 10 threads. `python -m watcher profile 41324` over 8.67 s: **16.2 % of one core**,
+62 threads, 1.38 s attributed — 41324 is `services.archive_transcribe --once --poll-interval 2`, a child of 57648. A
+10 s `psutil.io_counters` window on the tree: parent 57648 **0.09 MB/s**, child 41324 **8.84 MB/s at 2 152 ops/s,
+4 139 bytes/op**. Page-granular (4 KB) reads, almost no writes: that is a memory-mapped file being paged in, not
+network. `open_files` on 41324 named the model cache `C:\VOD.RIP-models\parakeet-models`.
+
+**Defect 1 — TWO models for ONE device, in one job.** `backend/logs/worker.log`:
+
+```
+[2026-11-10 18:58:54] Parakeet recognizer loaded in 49.1s (provider=cuda threads=2, cache=C:\VOD.RIP-models\...)
+[2026-11-10 18:58:55] Resume: 1589/4192 chunks already transcribed — skipping
+[2026-11-10 18:59:00] Parakeet recognizer loaded in 5.0s  (provider=cuda threads=2, cache=C:\VOD.RIP-models\...)
+```
+
+Ten such lines for five child boots today (12:34:28+31, 13:28:54+55, 16:04:57+59, 17:26:22+40, 18:58:54+59) — every
+boot pays it. Cause, `backend/services/archive_transcribe.py:_parakeet_model`: the **single-model** path
+(`_parakeet_global`, main thread — the resume scan) and the **per-device** path (`_shared_models[device]`, pool
+threads) each load their own recognizer, and neither ever adopted the other. Same device, same provider, two loads,
+two resident copies of the weights.
+
+Fix: `_parakeet_global_provider` records which provider the global holds; the pool **adopts** the global when the
+provider matches, and the global adopts a pool recognizer likewise; a DIFFERENT provider still loads its own (that
+is the negative control). Both adoptions log their line, so the next stutter DM can see which half happened.
+
+**Defect 2 — the load enters the box as page faults, 4 KiB at a time.** `_load_parakeet` handed the three ONNX files
+to sherpa-onnx, which mmaps them; the first inference then faults page by page — measured above at 4 139 bytes/op,
+i.e. ~100 600 operations for the 416 MB the redux model weighs (encoder 343 842 409 B + decoder 47 249 584 +
+joiner 25 285 351 + tokens 93 939). Every one of those operations pays the volume's queue while the owner's
+interactive work waits.
+
+Fix: `_prefault_model_files` reads the same four files sequentially in 4 MiB pieces **before** `from_transducer`, so
+the bytes arrive as large operations and the load then reads from the OS cache. Declared ceiling: 4 MiB buffer,
+sequential, one file at a time, no parallelism; it logs its own `Model pre-read <MB> MB in <s>s`.
+
+**Proof, same box.**
+
+| | before | after |
+|---|---|---|
+| model load, live child | 4 139 B/op, 2 152 ops/s | — |
+| pre-read alone (416 MB, `_prefault_model_files` on the real cache) | ~100 600 ops implied | **1.19 s, 108 ops, 3 861 000 B/op, 351 MB/s** |
+| whole load path under `watcher run --cpu 40` (cold) | — | **871 MB, 3 284 ops, 265 186 B/op, 56 MB/s, 15.62 s wall** |
+| second call for the same device (multi-mode after single-mode) | second full load (5.0 s + a resident copy) | **`SAME OBJECT: True`, 0 extra disk ops** |
+
+Arms: `backend/tests/test_asr_one_model.py` **4 passed** — single→multi (one load), multi→single (one load),
+different-provider (two loads, the negative control for the adoption predicate), pre-read (4 large reads of a
+3×4 MiB+1234 B file, logs its numbers). Files: `backend/services/archive_transcribe.py` (`_parakeet_model`,
+`_prefault_model_files`, `_load_parakeet`).
+
+**What is NOT claimed.** The running child 41324 still executes the OLD code — the on-box "after" in `watcher perf`
+waits for the next child spawn (a `--once` pass ends and respawns it). Killing it mid-transcription would destroy the
+owner's work, so it was left to finish, per the "kill only the excess" rule. The 15.62 s wall above is under a 40 %
+CPU cap on a box whose other tenants held 14-15 of 20 cores; the uncapped pre-read measured 351 MB/s.
+
+**My own contribution to this stutter window, stated rather than hidden.** Two `pytest` runs for the new arms ran
+UNCAPPED (59 s and 66 s). `watcher perf` attributes tick stalls in the same window to `python.exe(53732/58580/59272)`
+— my test runs. From here every heavy check goes through `python -m watcher run --cpu 40 -- ...`; the arms above were
+re-run and the fix's own measurement was taken that way.
+
+**Dispatch decision (the DM asks which half).** Done here, not delegated: one file plus one test, no class hunt.
+The other half of the DM's measurement is NOT mine to fix and is named so it is not read as mine: the top CREATOR at
+compose time was `msedge.exe(11176)` (`--headless=new`, profile `H:\!gravador\...`) at 12.7 creations/s, and
+`node.exe(10532)` (`H:\!gravador\src\supervisor.mjs`) was second. Neither is a vodrip process.

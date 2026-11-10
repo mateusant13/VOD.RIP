@@ -2214,6 +2214,14 @@ _PARAAKEET_MAX_THREADS = 8
 
 _parakeet_ok: Optional[bool] = None  # sherpa-onnx import probe (None = unprobed)
 _parakeet_global: Any = None  # process-global recognizer (single-model mode)
+# WHICH provider `_parakeet_global` holds, so the per-device cache can ADOPT it
+# instead of loading a second model for the same device. MEASURED 2026-11-10
+# (watcher stutter dm-e6b5bdd59a83cd42d20a, `Parakeet recognizer loaded` twice in
+# one job 6 s apart, both provider=cuda): a resume scan takes the single-model
+# path on the main thread and the pool then takes the multi-copy path for the
+# SAME device, so one job paid two loads — the second is a 5 s page-in and a
+# second resident copy.
+_parakeet_global_provider: Optional[str] = None
 _parakeet_resident = False  # live captions pin: skip idle close + unload
 _parakeet_last_used = 0.0
 
@@ -2802,6 +2810,46 @@ def _parakeet_provider() -> str:
     return "cpu"
 
 
+#: Sequential read size for the model pre-read. 4 MiB turns ~250 000
+#: page-fault reads (4 KiB each) into ~300 large reads for a 1 GiB model.
+_PREFAULT_CHUNK = 4 << 20
+
+
+def _prefault_model_files(paths) -> float:
+    """Read the model files sequentially ONCE, so the load is big ops, not page faults.
+
+    MEASURED 2026-11-10 (watcher stutter dm-e6b5bdd5 / dm-3e3a9e05, this child as
+    the accused tree): a recognizer load entered the box as **4 KB reads at
+    ~2 152 ops/s (8.8 MB/s), 4 139 bytes per op** - one fault per page, every one
+    of them paying the volume's queue while the owner's interactive work waited.
+    The bytes are the same either way (the mmap must be paged in); the OPERATIONS
+    are 256x fewer, and the sequential read is what the disk actually wants.
+
+    Declared ceiling: 4 MiB buffer, sequential, the three model files plus the
+    tokens file, no parallelism. Returns the seconds spent (0.0 if nothing read).
+    """
+    t0 = time.monotonic()
+    total = 0
+    buf = bytearray(_PREFAULT_CHUNK)
+    for path in paths:
+        try:
+            with open(path, "rb", buffering=0) as fh:
+                while True:
+                    n = fh.readinto(buf)
+                    if not n:
+                        break
+                    total += n
+        except OSError as exc:  # a missing file is the loader's error to raise
+            logger.debug("model pre-read skipped (%s): %s", path, exc)
+    secs = time.monotonic() - t0
+    if total:
+        logger.info(
+            "Model pre-read %.0f MB in %.2fs (%.0f MB/s, %d MiB chunks)",
+            total / 1e6, secs, total / 1e6 / max(secs, 1e-6), _PREFAULT_CHUNK >> 20,
+        )
+    return secs
+
+
 def _load_parakeet(provider: str = "cpu") -> Any:
     """Build one sherpa-onnx OfflineRecognizer (nemo_transducer).
 
@@ -2828,6 +2876,8 @@ def _load_parakeet(provider: str = "cpu") -> Any:
     if provider != "cpu":
         _ensure_cuda_libs()  # onnxruntime_providers_cuda.dll needs the cu12 DLLs on PATH
         kwargs["provider"] = provider
+    # Big sequential reads instead of page faults (see _prefault_model_files).
+    _prefault_model_files([kwargs["encoder"], kwargs["decoder"], kwargs["joiner"], kwargs["tokens"]])
     try:
         with transcription_cpu_limiter(threads):
             rec = sherpa_onnx.OfflineRecognizer.from_transducer(**kwargs)
@@ -2859,7 +2909,7 @@ def _parakeet_model() -> Any:
     ONE model per device (cuda/cpu) in _shared_models; threads share it via
     concurrent create_stream().  Falls back to _parakeet_global when not in
     multi-copy mode (tests, single-model callers)."""
-    global _parakeet_global, _parakeet_last_used
+    global _parakeet_global, _parakeet_global_provider, _parakeet_last_used
     _parakeet_last_used = time.monotonic()
     if _in_multi_mode():
         pin = _thread_pin()
@@ -2869,14 +2919,39 @@ def _parakeet_model() -> Any:
         if device not in _shared_models:
             with _model_lock:
                 if device not in _shared_models:
-                    _shared_models[device] = _load_parakeet(
-                        provider=device if device != "cpu" else "cpu"
-                    )
+                    wanted = device if device != "cpu" else "cpu"
+                    # ONE MODEL PER DEVICE: adopt the single-model cache when it
+                    # already holds this provider instead of loading a second copy.
+                    # MEASURED 2026-11-10 (stutter dm-e6b5bdd59a83cd42d20a): a
+                    # resume scan took the single-model path on the main thread and
+                    # the pool then took this one for the SAME cuda device, so one job
+                    # logged `Parakeet recognizer loaded` twice 6 s apart (49.1 s then
+                    # 5.0 s) with two resident copies of the weights.
+                    if _parakeet_global is not None and _parakeet_global_provider == wanted:
+                        logger.info(
+                            "Adopted the loaded parakeet recognizer (%s) for the pool — "
+                            "one model, not two", wanted,
+                        )
+                        _shared_models[device] = _parakeet_global
+                    else:
+                        _shared_models[device] = _load_parakeet(provider=wanted)
         with _shared_models_lock:
             return _shared_models[device]
     with _model_lock:
         if _parakeet_global is None:
-            _parakeet_global = _load_parakeet(provider=_parakeet_provider())
+            provider = _parakeet_provider()
+            # The mirror case: the pool already holds this provider.
+            for dev, rec in _shared_models.items():
+                if rec is not None and (dev if dev != "cpu" else "cpu") == provider:
+                    logger.info(
+                        "Adopted the pool's parakeet recognizer (%s) — one model, not two",
+                        provider,
+                    )
+                    _parakeet_global = rec
+                    _parakeet_global_provider = provider
+                    return _parakeet_global
+            _parakeet_global = _load_parakeet(provider=provider)
+            _parakeet_global_provider = provider
         return _parakeet_global
 
 
