@@ -63,6 +63,7 @@ def _clean(monkeypatch):
     at._detect_device.cache_clear()
     monkeypatch.setattr(at, "youtube_gate_active", lambda: False)
     monkeypatch.setattr(at.queue_policy, "active_focus", lambda: None)
+    at._RAM_PAUSE_SEEN[0] = 0.0
     archive_db.execute("DELETE FROM archive_jobs")
     archive_db.execute("DELETE FROM worker_heartbeats")
     yield
@@ -143,3 +144,38 @@ def test_the_user_focus_is_named_when_the_cap_is_open(monkeypatch):
     why = at.claim_gate_reason()
 
     assert "user focus on youtube abc123" in why, why
+
+
+def test_a_governor_ram_pause_is_named_instead_of_the_word_defect(monkeypatch):
+    """The pause that actually starved this queue (measured 2026-11-10).
+
+    `ram_pause()` is a machine-wide predicate (physical RAM >= 80 %) that stays
+    up for hours on this box because of other projects' processes, and the refill
+    used to `break` on it before the first claim: 732 rows due, every pass empty,
+    and this function could only say CLAIM DEFECT. When the pause was up and the
+    claim returned nothing, the sentence must name it.
+    """
+    import time as _time
+
+    monkeypatch.setattr(at.queue_policy, "transcribe_job_concurrency", lambda: 1)
+    at._transcribe_cap[0] = 1
+    _queued("transcribe-twitch-starved", "starved")
+    at._RAM_PAUSE_SEEN[0] = _time.monotonic()
+
+    why = at.claim_gate_reason()
+
+    assert "RAM pause" in why, why
+    assert "CLAIM DEFECT" not in why, why
+    assert "1 row(s) are due" in why, why
+
+
+def test_a_stale_ram_pause_note_does_not_mask_a_real_claim_defect(monkeypatch):
+    """The note expires: a pause seen minutes ago must not exonerate a defect now."""
+    monkeypatch.setattr(at.queue_policy, "transcribe_job_concurrency", lambda: 1)
+    at._transcribe_cap[0] = 1
+    _queued("transcribe-twitch-late", "late")
+    at._RAM_PAUSE_SEEN[0] = 1.0  # monotonic 1.0 s: ancient
+
+    why = at.claim_gate_reason()
+
+    assert "CLAIM DEFECT" in why, why

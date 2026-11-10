@@ -6946,6 +6946,38 @@ def _live_transcribe_lanes() -> tuple[int, list]:
     return held, rejected
 
 
+def _note_ram_pause() -> None:
+    """Record the governor's RAM pause clamping this worker, and say so once a minute.
+
+    WHY (measured 2026-11-10): the refill's governor branch used to `break` on
+    `ram_pause()` BEFORE the first claim, and `ram_pause` is a machine-wide
+    predicate (physical RAM >= 80 %, resource_governor._GOVERNOR_TARGET) that
+    stays up for hours on this box because of other projects' processes. Every
+    `--once` pass then exited rc 0 with nothing claimed while 732 rows were due,
+    and `claim_gate_reason()` could only say "CLAIM DEFECT" because no gate it
+    knew about had fired. The refill now clamps to one lane instead of idling;
+    this note is what makes the pause visible in the log and in that sentence.
+    """
+    now = time.monotonic()
+    if now - _RAM_PAUSE_SEEN[0] < 60.0:
+        return
+    _RAM_PAUSE_SEEN[0] = now
+    try:
+        import psutil as _psutil
+
+        used = _psutil.virtual_memory().percent
+    except Exception:  # noqa: BLE001 - a note must never break the pass
+        used = -1.0
+    logger.warning(
+        "archive transcribe: governor RAM pause is UP (physical %.1f%% >= 80%%) — "
+        "clamping to ONE lane instead of idling the queue",
+        used,
+    )
+
+
+_RAM_PAUSE_SEEN: list = [0.0]  # monotonic of the last RAM-pause note
+
+
 def claim_gate_reason() -> str:
     """WHICH gate left a queued row unclaimable — the sentence the log never said.
 
@@ -6999,6 +7031,15 @@ def claim_gate_reason() -> str:
             return (
                 "no queued row is due: every open row is inside its retry backoff "
                 "or paused (next_retry_at in the future)"
+            )
+        if _RAM_PAUSE_SEEN[0] and (time.monotonic() - _RAM_PAUSE_SEEN[0]) < 120.0:
+            # The refill clamps (never idles) on this now, so a None claim with the
+            # pause recently up means the pause is still worth naming before the
+            # word DEFECT: it is a machine-wide capacity guard, not a queue bug.
+            return (
+                f"{int(ready[0]['n'] or 0)} row(s) are due and the claim returned "
+                f"nothing while the governor's RAM pause was up (physical RAM >= 80 %) "
+                f"— the refill clamps to one lane; pid {_os.getpid()}"
             )
         return (
             f"{int(ready[0]['n'] or 0)} row(s) are due but none was claimed — that is "
@@ -8821,8 +8862,26 @@ def _run_worker(
                     if '_GOVERNOR_AVAILABLE' in globals() and _GOVERNOR_AVAILABLE:
                         g = get_governor()
                         if g.ram_pause():
-                            time.sleep(1.0)
-                            break
+                            # A RAM pause is a CAPACITY guard on a machine-wide
+                            # number (physical RAM >= 80 %, resource_governor.py
+                            # _GOVERNOR_TARGET), and on this box that number sits
+                            # above the line for hours because of OTHER projects'
+                            # processes. This branch used to `break` before the
+                            # first claim, so every `--once` pass exited rc 0 with
+                            # nothing claimed while hundreds of rows were due and
+                            # claim_gate_reason() called it a CLAIM DEFECT.
+                            # MEASURED 2026-11-10: worker.log 10:49:36 / 10:55:51
+                            # / 11:28:28 "732 row(s) are due but none was claimed",
+                            # RAM at 80.0-95.6 %, and the claim's own SELECT
+                            # returning 8 eligible rows at the same instant
+                            # (runs/TC-20261110-transcribe-claim-defect.md).
+                            # It now clamps to ONE lane, exactly like the CPU
+                            # clamp below: a resident child decoding one VOD is
+                            # the work, and the RSS cap guard further down still
+                            # refuses to grow it.
+                            _note_ram_pause()
+                            if len(pending) >= 1:
+                                break
                         if g.state.cpu_raw >= 0.65 or g.state.cpu_raw >= 0.80:
                             # clamp refill to 1 lane equivalent — defer additional claims
                             if len(pending) >= 1:
