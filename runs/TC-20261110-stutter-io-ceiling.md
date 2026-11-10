@@ -79,3 +79,27 @@ reclaim, not a re-measured 3-lane-vs-2-lane io peak, because no pull was in
 flight when the change landed. The next pull batch is the measurement that
 closes it: `python -m watcher perf` names the tree, and two ffmpeg children
 instead of three is the pass/fail.
+
+## 6. The retro it asked for: the tool now refuses to run uncaged (`H:\!gravador` 89a3a8c)
+
+The AGENTS.md rule ("cage the job at LAUNCH") already existed; the defect was
+that nothing enforced it at the tool. `quadros.py:main()` now asks
+`watcher.herdr_notify.ceiling_for_pid(os.getpid())` and exits 1 unless the
+ancestry carries the positive verdict `watcher run --cpu <N> by <who>`.
+
+**The first version of that guard was itself broken, and the arm caught it.**
+The negative answer ("NONE PROVED IN ARGV … none carries `-m watcher run --cpu
+N`") SPELLS OUT the phrase it is denying, so a substring test passed a bare
+launch — measured here: the uncaged arm ran all 26 files (314 s, the exact cost
+this receipt is about). The fix matches the positive shape
+(`r"watcher run --cpu \d+ by "`), and both arms are now proven:
+
+| arm | command | result |
+|---|---|---|
+| bare | `py -3 tools/nsfw/quadros.py --limite 1 …` | rc=1, prints the exact caged command |
+| caged | `py -3 -m watcher run --cpu 40 -- py -3 tools/nsfw/quadros.py --limite 1 …` | runs, child exit 0 |
+
+Lesson (the level it generalises at): **a guard whose pass condition is a
+substring of prose will pass on the prose that denies it.** Every self-cage
+check must match the POSITIVE verdict shape, and the refusing arm must be
+watched failing before it is trusted.
