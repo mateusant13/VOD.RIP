@@ -405,3 +405,47 @@ def test_cancel_still_deletes_the_partial_file(tmp_path):
         assert dl not in {e.get("download_id") for e in mgr._db.queue}
     finally:
         gate.set()
+
+
+def _completing_download(out_path):
+    """Worker that writes its output and returns: the SUCCESS branch.
+
+    2 MiB on purpose: the manager rejects an output under its own size floor
+    ("Output file too small (4096 bytes); download incomplete"), which is a real
+    guard and not what this arm is about."""
+    def _run(**kwargs):
+        out_path.write_bytes(b"x" * (2 * 1024 * 1024))
+        return str(out_path)
+    return _run
+
+
+def test_completed_download_drops_the_previous_attempts_kept_partial(tmp_path):
+    """A success clears the stale `.partial`, and the branch cannot NameError.
+
+    Measured 2026-11-10: `drop_kept_partials` was called on the success path but
+    never imported, so every completed download raised NameError inside the
+    worker (`download_manager.py:774`) - a defect no behavioural arm could see
+    because nothing drove a download to Completed. This one does, with the
+    previous FAILURE's evidence sitting beside the output.
+    """
+    mgr = DownloadManager(max_workers=1)
+    out = tmp_path / "done.m4a"
+    kept = tmp_path / "done.m4a.partial"
+    kept.write_bytes(b"y" * 4096)
+    dl = mgr.start_download(
+        url=_VALID_TWITCH_VOD,
+        output_file=str(out),
+        download_func=_completing_download(out),
+    )
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        state = mgr.get(dl)
+        if state is not None and state.status in (
+            "Completed", "Failed", "Error", "Cancelled", "Interrupted",
+        ):
+            break
+        time.sleep(0.05)
+
+    assert state is not None and state.status == "Completed", (getattr(state, "status", None), getattr(state, "error", None))
+    assert out.exists()
+    assert not kept.exists(), "a finished download must not keep the old attempt's bytes"
