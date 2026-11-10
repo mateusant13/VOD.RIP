@@ -10,6 +10,7 @@ import {
   shouldWaitForPreviewMux,
   snapHeightToTier,
   startEarlyPreviewSession,
+  prefetchWarmSessionBody,
   startPreviewPlayback,
   takeEarlyPreviewSession,
   waitForPreviewMuxReady,
@@ -473,6 +474,36 @@ describe('startEarlyPreviewSession / takeEarlyPreviewSession', () => {
   let realFetch: typeof global.fetch;
   beforeEach(() => { realFetch = global.fetch; });
   afterEach(() => { global.fetch = realFetch; });
+
+  it('a hover-prefetched body makes the click cost ZERO requests', async () => {
+    // MEASURED 2026-11-10 (`--phase`): the probe GET was 219-256 ms on 3 of 6
+    // warm arms even though the row answered `ready` — the request was the cost.
+    // The hover now fetches the body, so the click must issue nothing at all.
+    const calls: string[] = [];
+    global.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/preview/session')) {
+        calls.push('/api/preview/session');
+        return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      calls.push(url.split('?')[0]);
+      return new Response(JSON.stringify({ ready: true, session: SESSION_BODY }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof global.fetch;
+
+    const url = 'https://www.twitch.tv/videos/earlyhover1';
+    const prefetched = await prefetchWarmSessionBody(url, 480);
+    expect(prefetched?.session_id).toBe('early1');
+    const afterHover = calls.length;
+    expect(afterHover).toBe(1); // the hover's own GET
+
+    startEarlyPreviewSession({ url, durationSec: 120, preferHeight: 480 });
+    const claimed = takeEarlyPreviewSession(url);
+    expect(claimed).not.toBeNull();
+    expect((await claimed!)?.session_id).toBe('early1');
+    expect(calls.length).toBe(afterHover); // the click asked for NOTHING
+  });
 
   it('a warm row answers from the disk route: no POST, and the popup claims that body', async () => {
     const calls: string[] = [];

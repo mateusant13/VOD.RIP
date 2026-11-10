@@ -208,6 +208,31 @@ async function fetchWarmPreviewSession(
   }
 }
 
+/**
+ * Fetch and cache a warm row's session body in the background (hover).
+ *
+ * Never throws and never deletes on failure: a miss leaves the click on its
+ * existing probe/post lane. The cached session IS a live server session, so an
+ * unclaimed one is deleted after `EARLY_PREVIEW_SESSION_ORPHAN_MS`, the same
+ * window the pointerdown lane holds one for.
+ */
+export async function prefetchWarmSessionBody(url: string, preferHeight = 0): Promise<PreviewSessionResponse | null> {
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  const fresh = cachedWarmPreviewSession(trimmed);
+  if (fresh) return fresh;
+  const body = await fetchWarmPreviewSession(trimmed, preferHeight);
+  if (!body) return null;
+  _warmSessionBody.set(trimmed, { at: Date.now(), body });
+  window.setTimeout(() => {
+    const still = _warmSessionBody.get(trimmed);
+    if (!still || still.body !== body) return; // claimed (or replaced) — not ours to free
+    _warmSessionBody.delete(trimmed);
+    if (body.session_id) void apiDelete(`/api/preview/session/${body.session_id}`).catch(() => {});
+  }, 20_000);
+  return body;
+}
+
 /** How long a pointer that never became a click may leave its session open. */
 const EARLY_PREVIEW_SESSION_ORPHAN_MS = 20_000;
 const _earlySessions = new Map<string, Promise<PreviewSessionResponse>>();
@@ -244,6 +269,17 @@ export function startEarlyPreviewSession(opts: {
 }): void {
   const url = opts.url.trim();
   if (!url || _earlySessions.has(url)) return;
+  // THE CLICK'S CHEAPEST LANE: the hover already fetched the body. MEASURED
+  // 2026-11-10: the probe GET cost 219-256 ms on 3 of 6 warm arms even though
+  // the row answered `ready` — the request itself was the cost.
+  const cachedBody = takeCachedWarmPreviewSession(url);
+  if (cachedBody) {
+    try { performance.mark('preview-early-session'); } catch { /* diagnostics */ }
+    const hit = Promise.resolve(cachedBody);
+    _recordEarlySessionGap(url, 'cache');
+    _earlySessions.set(url, hit);
+    return;
+  }
   const known = opts.sessionAvailable ?? _warmSessionAvailable.get(url);
   // WHICH LANE, AND WHY `unknown` PROBES.
   //
@@ -293,7 +329,7 @@ export function startEarlyPreviewSession(opts: {
 /** The pointerdown→first-request stamp a probe reads off the page. */
 export type EarlySessionTiming = {
   url: string;
-  lane: 'probe' | 'post';
+  lane: 'cache' | 'probe' | 'post';
   mark: number;
   firstRequest: number;
   gap: number;
@@ -314,7 +350,7 @@ declare global {
  * before Playwright's own click dispatch (scroll, actionability, hit test, mouse
  * move), so its `@Nms` is not the app's chain.
  */
-function _recordEarlySessionGap(url: string, lane: 'probe' | 'post'): void {
+function _recordEarlySessionGap(url: string, lane: 'cache' | 'probe' | 'post'): void {
   const read = () => {
     try {
       const marks = performance.getEntriesByName('preview-early-session');
@@ -393,6 +429,43 @@ export function warmSessionAvailable(url: string): boolean | undefined {
   return _warmSessionAvailable.get(url.trim());
 }
 
+/**
+ * The warm row's WHOLE session body, fetched at HOVER so the click needs no
+ * request at all.
+ *
+ * MEASURED 2026-11-10 (`verify-warm-instant.mjs --phase`, box at 26 %): the
+ * click's first network event was `GET /api/preview/warm/status?session=1`
+ * starting 24 ms after the click and answering 219-256 ms later
+ * (`ATTRIB: session-get(223ms)-despite-ready` on 3 of 6 arms) — the row was
+ * already warm, and the click still paid a round-trip to ask. The hover warm
+ * already proves the row can serve from disk (`session_available`), so that
+ * same hover asks for the body while the pointer is still moving and the click
+ * finds it here. The body is a real server session, so an unclaimed one is
+ * DELETED after the early-session orphan window, exactly like the pointerdown
+ * lane's.
+ */
+const _warmSessionBody = new Map<string, { at: number; body: PreviewSessionResponse }>();
+/** A body older than this is re-asked; the session TTL and the warm window are both shorter. */
+const WARM_SESSION_BODY_TTL_MS = 20_000;
+
+/** The cached warm body for `url`, or null when there is none fresh. */
+export function cachedWarmPreviewSession(url: string): PreviewSessionResponse | null {
+  const hit = _warmSessionBody.get(url.trim());
+  if (!hit) return null;
+  if (Date.now() - hit.at > WARM_SESSION_BODY_TTL_MS) {
+    _warmSessionBody.delete(url.trim());
+    return null;
+  }
+  return hit.body;
+}
+
+/** Drop a cached body without deleting it (the popup claimed it). */
+export function takeCachedWarmPreviewSession(url: string): PreviewSessionResponse | null {
+  const hit = cachedWarmPreviewSession(url);
+  if (hit) _warmSessionBody.delete(url.trim());
+  return hit;
+}
+
 /** YouTube watch URL → 11-char video id. */
 export function youtubeVideoIdFromUrl(url: string): string | null {
   const m = url.trim().match(/(?:[?&]v=|youtu\.be\/|\/shorts\/|\/live\/|\/embed\/)([a-zA-Z0-9_-]{11})/);
@@ -419,6 +492,9 @@ export function warmYoutubePreview(url: string, delayMs = 0): void {
         if (typeof res?.session_available === 'boolean') {
           _warmSessionAvailable.set(trimmed, res.session_available);
         }
+        // The body too, while the pointer is still on the row: one GET now is
+        // what removes the GET from the click (see _warmSessionBody).
+        if (res?.session_available === true) void prefetchWarmSessionBody(trimmed);
       })
       .catch(() => {})
       .finally(() => { _warmInflight.delete(trimmed); });
@@ -484,6 +560,10 @@ export function warmTwitchVodPreview(url: string, delayMs = 90): void {
           if (_warmVodDone.size >= 500) _warmVodDone.clear();
         }
         _warmVodDone.set(trimmed, Date.now());
+        // The disk lane serves TWITCH/KICK warm heads too (one predicate in
+        // `services.preview.session`), so the same hover that warmed the resolve
+        // also caches the session body the click would otherwise ask for.
+        void prefetchWarmSessionBody(trimmed);
       })
       .catch(() => {})
       .finally(() => { _warmVodInflight.delete(trimmed); });
