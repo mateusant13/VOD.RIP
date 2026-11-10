@@ -5,7 +5,7 @@ Settings routes — GET/POST /api/settings, /api/pick-folder, /api/open-folder.
 import asyncio
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from models.schemas import AppSettings, OpenFolderRequest, SettingsUpdate
 
@@ -539,9 +539,17 @@ async def get_plugins():
 
 
 @router.post("/api/plugins")
-async def post_plugin(body: dict):
+async def post_plugin(body: dict, request: Request):
     """{id, enabled} -> persist one toggle. Core plugins refuse to turn off
-    (services.plugin_registry.set_plugin raises ValueError -> 400)."""
+    (services.plugin_registry.set_plugin raises ValueError -> 400).
+
+    Every write is LOGGED with the caller and the resulting value. Measured
+    2026-11-10: `plugin_live_preview` was found `false` on disk twice with no
+    user action anyone could name, and the ONLY evidence left was four POSTs in
+    one second from two client ports — a write nobody could attribute to a tab,
+    a wizard preset or a script. One line per write makes the next flip name its
+    author instead of leaving the lane to guess between three candidates.
+    """
     from services.plugin_registry import set_plugin
 
     pid = body.get("id") if isinstance(body, dict) else None
@@ -550,6 +558,13 @@ async def post_plugin(body: dict):
         raise HTTPException(status_code=400, detail="id (plugin id string) required")
     if not isinstance(enabled, bool):
         raise HTTPException(status_code=400, detail="enabled (boolean) required")
+    logger.info(
+        "plugin write: id=%s enabled=%s from=%s ua=%s",
+        pid.strip(),
+        enabled,
+        getattr(getattr(request, "client", None), "port", None),
+        (request.headers.get("user-agent") or "")[:60],
+    )
     # set_plugin() is settings_mgr.get() + save() — blocking IO.
     try:
         await asyncio.to_thread(set_plugin, pid.strip(), enabled)
