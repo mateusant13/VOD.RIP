@@ -500,3 +500,58 @@ def test_flac_length_is_measured_once_per_file(tmp_path, monkeypatch):
     third = at._flac_seconds(part)
     assert calls["n"] == 2, "a changed file must be re-measured"
     assert third < first, f"a truncated part still measured {third:.2f}s"
+
+
+def test_a_part_frozen_while_another_grows_is_not_a_stall():
+    """(c') The watchdog judges the PART SET the heartbeat stamps from.
+
+    MEASURED DEFECT (live archive, 2026-11-09): ``transcribe-kick-b188ee68``
+    kept ``part-0001.flac`` frozen at 365 953 024 B from 22:11 while
+    ``part-0002.flac`` grew beside it. The heartbeat summed `part-*.flac`, so
+    ``progress`` advanced 0.7642 -> 0.7938 at 22:14:25; the watchdog read ONE
+    file and saw 0 B, and at 22:15:53 it returned 82.6 % of the row's audio
+    (19 435 s, still on disk) to the queue, charged an attempt and a 15 min
+    backoff. A frozen part beside a growing one is progress — nothing in the
+    SET grew is what a stall means.
+
+    Real files, a real child, the real `_run_fetch_child`: `part-0001.flac` is
+    never written and `part-0002.flac` is written at 64 KB/s against a 1.5 s
+    window and the 16 928 B/s floor, so only the aggregate can keep the pull
+    alive. RED before the fix: the single-file probe killed it at ~1.9 s.
+    """
+    tmp = Path(tempfile.mkdtemp(prefix="vodrip-fetch-two-parts-"))
+    frozen = tmp / "part-0001.flac"
+    frozen.write_bytes(b"x" * 4096)          # the prefix this attempt resumes beside
+    growing = tmp / "part-0002.flac"
+    growing.write_bytes(b"")
+    writer = [
+        sys.executable, "-c",
+        "import sys,time\n"
+        f"p={str(growing)!r}\n"
+        "f=open(p,'ab')\n"
+        "for _ in range(20):\n"
+        "    f.write(b'x'*16384); f.flush(); time.sleep(0.25)\n",
+    ]
+    started = time.monotonic()
+    rc, _err = at._run_fetch_child(writer, 120.0, watch_path=frozen, stall_s=1.5)
+    elapsed = time.monotonic() - started
+    assert rc == 0, "a pull writing part-0002 was killed because part-0001 was frozen"
+    assert elapsed > 3.0, (
+        f"the pull ended in {elapsed:.1f}s — it never outlived the 1.5 s window, "
+        "so nothing about the aggregate was proven"
+    )
+    assert frozen.stat().st_size == 4096, "the frozen part was written by the pull"
+    assert growing.stat().st_size >= 64 * 1024, "the writer delivered nothing"
+
+    # The other half of the law: the SAME aggregate that grew nothing IS dead.
+    silent = Path(tempfile.mkdtemp(prefix="vodrip-fetch-dead-set-"))
+    dead_a = silent / "part-0001.flac"
+    dead_a.write_bytes(b"x" * 4096)
+    (silent / "part-0002.flac").write_bytes(b"x" * 4096)
+    started = time.monotonic()
+    with pytest.raises(at._FetchStalled):
+        at._run_fetch_child(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            600.0, watch_path=dead_a, stall_s=0.6,
+        )
+    assert time.monotonic() - started < 15.0, "a dead part set lived past its window"

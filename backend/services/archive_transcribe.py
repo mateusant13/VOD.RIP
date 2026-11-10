@@ -5211,6 +5211,28 @@ def _fetch_resume_offset(outdir: Path) -> tuple[float, int]:
     return offset, len(parts) + 1
 
 
+def _scratch_bytes(outdir: Path) -> int:
+    """Total bytes across the resumable part set of *outdir*.
+
+    THE ONE AGGREGATE. The fetch heartbeat certifies work from this sum and the
+    stall watchdog judges the pull from it too — MEASURED 2026-11-09 22:11-22:16
+    as the defect that closed this: the watchdog read ONE file's size while the
+    heartbeat summed `part-*.flac`, so a `part-0001` frozen since 22:11 sat
+    beside a growing `part-0002`, `progress` advanced 0.7642 -> 0.7938 at
+    22:14:25, and at 22:15:53 the watchdog declared the row stalled at 82.6 %
+    of its audio, charged an attempt and parked it 15 min. Two instruments
+    reading two different predicates inside one pull is the bug; one function
+    is the answer.
+    """
+    total = 0
+    for p in Path(outdir).glob(_FETCH_PART_GLOB):
+        try:
+            total += p.stat().st_size
+        except OSError:
+            continue      # finalized/removed under us: not an error
+    return total
+
+
 def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0) -> None:
     """Join the parts into ONE valid FLAC at *out_audio* and drop the parts.
 
@@ -5298,8 +5320,8 @@ def _run_fetch_child(
 
     TWO BOUNDS, and only one of them is a clock:
 
-    * *stall_s* (default `_FETCH_STALL_WINDOW_S`) — the pull is dead when
-      *watch_path* delivered less than `_FETCH_STALL_FLOOR_BPS` across that
+    * *stall_s* (default `_FETCH_STALL_WINDOW_S`) — the pull is dead when the
+      WATCHED SET delivered less than `_FETCH_STALL_FLOOR_BPS` across that
       window. The FLOOR is load-bearing: "did not grow at all" misses the CDN
       that answers every request with a trickle, which grows the part file by
       a few bytes forever and used to own the fetch slot until its ceiling
@@ -5308,6 +5330,13 @@ def _run_fetch_child(
       (duration/12 + 300) and the pull delivers 5.53x against a declared 12x,
       so every row above 3 080 s was killed while it was still making
       progress.
+
+      THE WATCHED SET IS THE PART AGGREGATE, not one file. When *watch_path*
+      is a scratch part (`part-NNNN.flac`), every part beside it is measured,
+      through the SAME `_scratch_bytes()` the fetch heartbeat writes from — a
+      part frozen while another grows is progress, and only a set that grew
+      nothing inside the window is a stall (measured 2026-11-09: judging one
+      file cost a row 82.6 % of its audio, one attempt and 15 min of backoff).
     * *timeout_s* — the hard ceiling (`_fetch_timeout_s`), so a pull that
       dribbles one byte every 100 s cannot run forever.
 
@@ -5347,9 +5376,16 @@ def _run_fetch_child(
         except Exception:  # noqa: BLE001 - the child is gone; nothing to drain
             drained["io"] = (b"", b"")
 
+    watched = Path(watch_path)
+
     def _size() -> int:
+        # The part AGGREGATE, exactly what the heartbeat stamps progress from
+        # (see _scratch_bytes). A non-part watch path keeps the single-file
+        # reading the self-check probes use.
+        if watched.match(_FETCH_PART_GLOB):
+            return _scratch_bytes(watched.parent)
         try:
-            return Path(watch_path).stat().st_size
+            return watched.stat().st_size
         except OSError:
             return 0
 
@@ -5516,20 +5552,11 @@ def _fetch_into_parts(
         # (measured 2026-11-09, the arm stayed RED after the first fix). The
         # bytes a resumed attempt finds are not this attempt's growth; only a
         # sample that is LARGER than the previous one is.
-        def _scratch_bytes() -> int:
-            total = 0
-            for p in outdir.glob(_FETCH_PART_GLOB):
-                try:
-                    total += p.stat().st_size
-                except OSError:
-                    continue      # finalized/removed under us: not an error
-            return total
-
-        last_written = _scratch_bytes()
+        last_written = _scratch_bytes(outdir)
         while not watchdog_stop.wait(_FETCH_HEARTBEAT_INTERVAL_S):
             if not job_id:
                 continue
-            written = _scratch_bytes()
+            written = _scratch_bytes(outdir)
             try:
                 if written <= last_written:
                     # Nothing arrived: a liveness touch, NOT a work mark.

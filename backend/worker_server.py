@@ -563,6 +563,14 @@ _STALL_CPU_FLOOR_S = 0.25
 _STILL_ACTIVE = 259  # Windows: GetExitCodeProcess value for a live process
 _STALL_BOUND_ENV = "VODRIP_ASR_STALL_BOUND_S"
 
+# Exit codes that name a TERMINATION, not a fault: 15 / -15 is SIGTERM's number
+# as a terminated process reports it, and 0x40010004 is DBG_TERMINATE_PROCESS
+# (what Windows writes when a process is ended from outside/debugger). Counted
+# as crashes these spend the three strikes that gate the queue on a worker that
+# never failed — MEASURED 2026-11-09, `rc=15` at 19:43:21 (`crash #1/3`) and
+# `rc=1073807364` at 16:25:14 (`crash #3/3`).
+_CHILD_TERMINATION_RCS = frozenset({15, -15, 0x40010004, 0x40010004 - 2**32})
+
 # Set by the stall watchdog once it has killed a wedged child AND returned
 # its job to the retry path. main() reads it so a stall we diagnosed and
 # recovered from does not count toward MAX_CONSECUTIVE_CRASHES: the child
@@ -841,6 +849,19 @@ def _finished_job_count() -> Optional[int]:
         return int(dict(rows[0]).get("n") or 0)
     except (TypeError, ValueError):
         return None
+
+
+def _child_exit_was_a_termination(rc: int) -> bool:
+    """True when the child was ENDED, not when its pass failed.
+
+    A terminated process is not a crash: it is somebody killing it (the debugger,
+    Task Manager, a job-object close, a stop button). Counting it spends one of
+    three strikes against a worker that never faulted. MEASURED 2026-11-09: the
+    supervisor counted `rc=15` (19:43:21, `crash #1/3`) and `rc=1073807364`
+    (`0x40010004`, `DBG_TERMINATE_PROCESS`, 16:25:14, `crash #3/3`) — the same
+    class the lock branch already closed for `database is locked`.
+    """
+    return rc in _CHILD_TERMINATION_RCS
 
 
 def _child_exit_was_a_transient_lock(log_path: Path) -> bool:
@@ -1695,6 +1716,21 @@ def main() -> int:
                     logf,
                     f"worker exited rc={rc} after a SQLite lock — not counted as a "
                     f"crash ({crashes}/{MAX_CONSECUTIVE_CRASHES} so far); retrying",
+                )
+                time.sleep(BACKOFF_SECONDS[0])
+                continue
+
+            if _child_exit_was_a_termination(rc):
+                # Somebody ENDED the child (debugger, Task Manager, a job
+                # object, a stop button). That is not this worker failing, and
+                # charging it to the crash counter is what parked the queue:
+                # measured 2026-11-09, `rc=15` and `0x40010004` spent strikes
+                # #1/3 and #3/3 on passes that had done nothing wrong.
+                _log(
+                    logf,
+                    f"worker exited rc={rc} (0x{rc & 0xFFFFFFFF:08X}) — the process "
+                    f"was terminated, not a crash; not counting it "
+                    f"({crashes}/{MAX_CONSECUTIVE_CRASHES} so far); retrying",
                 )
                 time.sleep(BACKOFF_SECONDS[0])
                 continue

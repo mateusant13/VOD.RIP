@@ -51,3 +51,42 @@ def test_the_predicate_asks_for_queued_AND_running(monkeypatch):
     # A stale 'running' transcribe row is the thing that holds the cap and the
     # thing a live child reclaims - it must keep the supervisor alive.
     assert "kind IN ('transcribe','events','chat')" in sql, sql
+
+
+def test_a_terminated_child_is_not_a_crash():
+    """rc=15 / 0x40010004 is somebody ENDING the process, not a fault.
+
+    MEASURED 2026-11-09 in `backend/logs/worker.log`: `rc=15` at 19:43:21 was
+    logged as `crash #1/3` and `rc=1073807364` (`0x40010004`,
+    DBG_TERMINATE_PROCESS) at 16:25:14 as `crash #3/3`. Three of those give up
+    the only queue consumer for 15 min on a worker that never failed — the same
+    class the `database is locked` branch closed. Exit code 1 (a real fault)
+    must still count.
+    """
+    from worker_server import _child_exit_was_a_termination
+
+    for rc in (15, -15, 0x40010004, 1073807364):
+        assert _child_exit_was_a_termination(rc) is True, rc
+    for rc in (0, 1, 2, 3221225477):        # 0xC0000005: access violation
+        assert _child_exit_was_a_termination(rc) is False, rc
+
+
+def test_the_termination_branch_runs_before_the_crash_counter():
+    """Wiring, not intent: the branch must `continue` BEFORE `crashes += 1`.
+
+    The counter is a local in `main()`, so its movement is only observable in
+    the source order: a predicate called AFTER the increment would leave the
+    strike spent and the log sentence false.
+    """
+    import inspect
+
+    from worker_server import main
+
+    src = inspect.getsource(main)
+    branch_at = src.index("_child_exit_was_a_termination(rc)")
+    increment_at = src.index("crashes += 1")
+    assert branch_at < increment_at, "the termination branch sits after the crash counter"
+    assert "continue" in src[branch_at:increment_at], (
+        "the termination branch falls through into the crash counter"
+    )
+    assert src.count("crashes += 1") == 1, "a second crash counter site appeared"
