@@ -1351,26 +1351,90 @@ def _governor_download_release() -> None:
         logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
 
-# --- fetch look-ahead (depth 1) --------------------------------------------
+# --- pull drain (declared, bounded, refilled) ------------------------------
 # The job cap (queue_policy.transcribe_job_concurrency, live 1) bounds DECODE,
-# not the network. With one row running, the worker's only fetch is that row's,
-# so 1 285 rows queue behind one trickling CDN stream while the decode lane
-# idles (MEASURED 2026-11-09: running 1 / queued 1 285 / 0 done per hour; the
-# live ffmpeg wrote 0.16 MB/s and owned the slot). This look-ahead downloads
-# the NEXT claimable CDN row's audio into its stable per-video scratch dir while
-# the current row is in its fetch/ASR phase; the claim then finds `audio.flac`
-# on disk (or joins the in-flight future) and decodes immediately.
+# not the NETWORK, and decode is not where a row's wall goes: ASR plus the
+# write is 1.2 %-2.5 % of a row's wall (MEASURED 2026-11-10 from worker.log:
+# 714 s of ASR+write for 28 661 s of pull+wait on kick-91ff6f38, 332 s for
+# 14 838 s on kick-5b83a497, 45 s for 3 664 s on twitch-2912188092). So the
+# queue's rate IS the pull's rate, and the pull is the only thing worth making
+# concurrent.
 #
-# CEILING: concurrent fetches <= _PREFETCH_DEPTH + 1 (the running job's own
-# pull), i.e. 2. Each pull is paced by `-readrate 12` (~235 KB/s declared,
-# ~160 KB/s measured) and the download governor's AIMD semaphore (2..8) still
-# gates the pool, so the look-ahead costs one more BOUNDED stream, never an
-# unpaced one. The box measured 36 % busy, and archive children run
-# BELOW_NORMAL (hidden_spawn.background_flags), so the second stream yields to
-# the API and to interactive work.
-_PREFETCH_DEPTH = 1
+# The old depth-1 look-ahead kept at most two pulls in flight (the claimed
+# row's own plus one look-ahead) and only started the look-ahead at CLAIM time.
+# Everything else idled the link: every 15-minute stall backoff, every requeue,
+# every ASR pass, and every gap between jobs. MEASURED 2026-11-10 02:00Z with
+# the old code live: two ffmpeg pulls at 12.01x and 11.70x media (23.7x
+# aggregate, 446 KB/s) while the queue delivered 0.41 done rows/hour — the
+# link was moving 23.7 media-seconds per wall-second and the queue consumed
+# about 0.5. The drain keeps the DECLARED number of pulls in flight for queued
+# rows and refills a lane the moment it finishes (_pull_lane ->
+# _prefetch_next_row), so the link stays filled across stalls, requeues and
+# ASR instead of only while one specific look-ahead is in flight.
+#
+# CEILING: concurrent pulls <= _PULL_LANES + 1 (the running job's own pull).
+# 3 is declared from that measurement, not from taste: the link saturates at
+# ~24x, so two lanes at the 12x readrate cap already fill it, and the third
+# lane is what keeps the link filled while ONE lane is aborting and restarting
+# (the 120 s stall window, then the resume offset). Three lanes share ~24x as
+# ~8x each — 8x above the 1x stall floor (`_FETCH_STALL_FLOOR_BPS`), so a lane
+# that is only SHARING the link is never judged stalled. Every lane is paced
+# by `-readrate 12` and still takes the download governor's AIMD semaphore, and
+# archive children run BELOW_NORMAL (hidden_spawn.background_flags), so the
+# drain yields to the API and to interactive work.
+_PULL_LANES = 3
+# How many times a LANE re-runs the same row after the stall watchdog (or the
+# ceiling) aborts the pull, before the row is handed back to the claim
+# machinery's own 15-minute stall backoff. Retrying here is what "aborts and
+# retries rather than waiting hours" means in this file: the retry re-reads the
+# part set on disk (`_fetch_resume_offset`), so it costs the REST of the pull,
+# never the whole VOD again, and it does NOT charge the row an attempt (a lane
+# holds no claim). Without it one CDN hiccup cost a lane 15 minutes AND an
+# attempt — MEASURED 2026-11-09/10: 14 stall declarations in one day and 4 done
+# rows in total, one row at 45 500 s of wall for a 23 521 s VOD (0.52x).
+_PULL_STALL_RETRIES = 2
+# After a lane gives up on a row, the drain leaves that row alone for this long.
+# Without it the fill re-picked the SAME row on the very next refill (it is
+# still the head of the claim order), so a row whose CDN delivers below the
+# stall floor — MEASURED 2026-11-10 02:05Z on kick/e49628fa: 6 990 B/s = 0.37x
+# over 300 s, while the three other pulls on the box held 12-14x — bought the
+# drain a 360 s abort/retry cycle forever and held a lane hostage. 900 s is the
+# queue's OWN stall backoff (`_STALL_BACKOFF_S`), so a lane and a claim charge
+# the same price for the same row.
+_PULL_GIVE_UP_S = 900.0   # == _STALL_BACKOFF_S, which is declared further down
+# Safety-net cadence for topping the lanes up from the worker loop (the normal
+# refill is the lane's own completion callback). Only reached when the governor
+# refused a lane or a lane died without settling: one indexed SELECT per 15 s.
+_PULL_REFILL_S = 15.0
 _prefetch_lock = threading.Lock()
+# ONE fill at a time: every lane's completion callback calls the refill, and two
+# concurrent fills could both see a free lane and both submit the SAME candidate
+# (two ffmpeg for one row — the per-video lock turns the loser into a failed
+# lane, but paying for it is avoidable). Non-blocking: a caller that finds a
+# fill in progress returns at once, because that fill is already doing its work.
+_prefetch_fill_lock = threading.Lock()
 _prefetch_inflight: dict[tuple[str, str], Future] = {}
+_prefetch_refill_at = [0.0]
+# key -> monotonic deadline the drain must skip that row until (see
+# _PULL_GIVE_UP_S). Small and pruned on write: only rows whose lane gave up.
+_pull_give_up_until: dict[tuple[str, str], float] = {}
+
+
+def _pull_give_up(platform: str, video_id: str) -> None:
+    """Keep the drain off a row whose lane just gave up on it."""
+    key = _prefetch_key(platform, video_id)
+    now = time.monotonic()
+    with _prefetch_lock:
+        for stale in [k for k, until in _pull_give_up_until.items() if until <= now]:
+            _pull_give_up_until.pop(stale, None)
+        _pull_give_up_until[key] = now + _PULL_GIVE_UP_S
+
+
+def _pull_drain_cooling(platform: str, video_id: str) -> bool:
+    """True while the drain must skip this row (its last lane failed)."""
+    with _prefetch_lock:
+        until = _pull_give_up_until.get(_prefetch_key(platform, video_id))
+    return until is not None and until > time.monotonic()
 
 
 def _prefetch_key(platform: str, video_id: str) -> tuple[str, str]:
@@ -1388,73 +1452,170 @@ def _prefetch_take(platform: str, video_id: str) -> Optional[Future]:
         return _prefetch_inflight.pop(_prefetch_key(platform, video_id), None)
 
 
-def _prefetch_start(platform: str, video_id: str) -> Optional[Future]:
-    """Submit one look-ahead pull for a row nobody has claimed yet.
+def _pull_lane(
+    platform: str, video_id: str, job_id: Optional[str] = None,
+    *, pull: Optional[Callable[[], Path]] = None,
+) -> dict:
+    """ONE drain lane: pull a row's audio, retrying an ABORTED pull in place.
 
-    Returns the future, or None when the depth is full, the row is already
-    being fetched, or the download governor refuses a second stream. The
+    Returns the stash (``{"wav", "dir"}``) the joining claim adopts. A pull the
+    stall watchdog declared dead (`_FetchStalled`, surfaced as
+    `_YtDownloadTimedOut` with ``stalled`` set — see `_fetch_into_parts`) is
+    retried up to `_PULL_STALL_RETRIES` times, from the part set already on
+    disk, so a CDN hiccup costs the REST of the pull instead of a 15-minute
+    queue backoff and a spent attempt. A pull that fails for any OTHER reason —
+    a permanent verdict (deleted/sub-only/geo), a truncated stream ffmpeg
+    rejected — is raised at once: retrying a verdict is what turns one dead
+    video into a lane that never moves.
+
+    *pull* is the unit the retry wraps; the default is the real
+    `_prefetch_twitch_kick_audio`. It is a parameter so the RETRY POLICY can be
+    exercised against real exceptions without a network (see
+    backend/tests/test_transcribe_pull_drain.py).
+    """
+    stash: dict = {}
+
+    def _default_pull() -> Path:
+        return _prefetch_twitch_kick_audio(platform, video_id, stash, job_id=job_id)
+
+    do_pull = pull or _default_pull
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            audio = Path(do_pull())
+        except Exception as exc:
+            stalled = bool(getattr(exc, "stalled", False))
+            if not stalled or attempt > _PULL_STALL_RETRIES:
+                raise
+            logger.warning(
+                "%s %s pull lane %d/%d: %s — retrying from the part on disk "
+                "instead of waiting for the stall backoff",
+                platform, video_id, attempt, _PULL_STALL_RETRIES,
+                str(exc)[:200],
+            )
+            continue
+        stash["wav"] = audio
+        stash["dir"] = audio.parent
+        return stash
+
+
+def _prefetch_lanes_free() -> int:
+    """How many declared lanes are still free (never negative)."""
+    with _prefetch_lock:
+        return max(0, _PULL_LANES - len(_prefetch_inflight))
+
+
+def _prefetch_start(
+    platform: str, video_id: str, job_id: Optional[str] = None,
+) -> Optional[Future]:
+    """Submit one drain lane for a row nobody has claimed yet.
+
+    Returns the future, or None when every declared lane is busy, the row is
+    already being fetched, or the download governor refuses another stream. The
     future's result is the scratch stash ({"wav", "dir"}) a joining claim
     adopts; its exception is re-raised to that claim and logged otherwise, so
-    an unclaimed look-ahead can never raise into the worker loop."""
+    an unclaimed lane can never raise into the worker loop."""
     key = _prefetch_key(platform, video_id)
     with _prefetch_lock:
         if key in _prefetch_inflight:
             return _prefetch_inflight[key]
-        if len(_prefetch_inflight) >= _PREFETCH_DEPTH:
+        if len(_prefetch_inflight) >= _PULL_LANES:
             return None
     if not _governor_download_acquire(timeout=5.0):
         return None
-    stash: dict = {}
 
     def _pull() -> dict:
         try:
-            _prefetch_twitch_kick_audio(platform, video_id, stash)
-            return stash
+            return _pull_lane(platform, video_id, job_id)
         finally:
             with _prefetch_lock:
                 _prefetch_inflight.pop(key, None)
             _governor_download_release()
 
     with _prefetch_lock:
-        if len(_prefetch_inflight) >= _PREFETCH_DEPTH:
+        if len(_prefetch_inflight) >= _PULL_LANES:
             _governor_download_release()   # lost the race to another submit
             return None
         future = _get_download_pool().submit(_pull)
         _prefetch_inflight[key] = future
 
     def _settle(fut: Future) -> None:
-        # A cancelled look-ahead never entered _pull, so its finally cannot
-        # release the governor this submission acquired — do it here.
+        # ONE place that frees the lane, so a cancelled submission and a
+        # finished one cannot disagree (a cancelled future never entered
+        # _pull, so its finally never popped the key or released the governor).
         if fut.cancelled():
+            with _prefetch_lock:
+                _prefetch_inflight.pop(key, None)
             _governor_download_release()
-            return
-        # Retrieve the exception NOW: a look-ahead nobody claims would
-        # otherwise log "Future exception was never retrieved" at GC. The
-        # verdict itself is logged once, at debug — the claimed job is the
-        # place a failure becomes a row outcome.
+        else:
+            # Retrieve the exception NOW: a look-ahead nobody claims would
+            # otherwise log "Future exception was never retrieved" at GC. The
+            # verdict itself is logged once, at debug — the claimed job is the
+            # place a failure becomes a row outcome.
+            try:
+                failed = fut.exception()
+            except Exception:  # noqa: BLE001 - cancelled or already retrieved
+                failed = None
+            if failed is not None:
+                # The lane gave up on this row: skip it for _PULL_GIVE_UP_S so
+                # the very next fill does not hand it the same lane again (the
+                # claim order has not moved). See _PULL_GIVE_UP_S.
+                logger.debug(
+                    "pull lane gave up on %s/%s until it cools: %s",
+                    platform, video_id, str(failed)[:200],
+                )
+                _pull_give_up(platform, video_id)
+        # REFILL FROM THE LANE, not from a clock: the freed lane goes to the
+        # next claimable row at once, which is the whole point of the drain
+        # (the link must not idle between one pull ending and the next
+        # beginning). Runs after the lock and the governor are released, so it
+        # can never deadlock on itself.
         try:
-            fut.exception()
-        except Exception:  # noqa: BLE001 - cancelled or already retrieved
-            return
+            _prefetch_next_row()
+        except Exception:
+            logger.debug("pull lane refill failed", exc_info=True)
 
     future.add_done_callback(_settle)
     return future
 
 
-def _prefetch_next_row(platform: str, video_id: str) -> None:
-    """Start the depth-1 look-ahead for the next claimable CDN row.
+def _prefetch_next_row(
+    platform: Optional[str] = None, video_id: Optional[str] = None,
+) -> int:
+    """Fill the declared pull lanes with the rows the CLAIM will take next.
 
     Same ordering as `_claim_next_job` (priority DESC, shortest-first,
-    created_at ASC) and the same claim-time gates (user focus), but READ-ONLY:
+    created_at ASC) and the same claim-time gate (user focus), but READ-ONLY:
     the row is not claimed, so the job cap is untouched and the row keeps its
-    queue position. Only Twitch/Kick rows that will actually fetch are
-    candidates — a local archive needs no pull, and the YouTube lane's fetch is
-    yt-dlp with a different resume/credentials contract, so it stays serial.
+    queue position. Pulling in the CLAIM's order is deliberate — the row the
+    drain is pulling is the row the claim takes next, so the claim JOINS an
+    in-flight lane (or finds `audio.flac` on disk) instead of waiting on a cold
+    pull. Only Twitch/Kick rows that will actually fetch are candidates: a
+    local archive needs no pull, a row whose `audio.flac` is already complete
+    needs no pull either (the claim takes it instantly — spending a lane on it
+    would starve a row that does), and the YouTube lane's fetch is yt-dlp with
+    a different resume/credentials contract, so it stays serial.
+
+    Returns how many lanes this call STARTED (0 when every lane is busy, when
+    nothing is claimable, or when the governor refuses).
     """
+    free = _prefetch_lanes_free()
+    if free <= 0:
+        return 0
+    if not _prefetch_fill_lock.acquire(blocking=False):
+        return 0
+    try:
+        return _fill_pull_lanes(platform, video_id)
+    finally:
+        _prefetch_fill_lock.release()
+
+
+def _fill_pull_lanes(platform: Optional[str], video_id: Optional[str]) -> int:
     try:
         focus = queue_policy.active_focus()
         rows = archive_db.query(
-            """SELECT platform, video_id FROM archive_jobs
+            """SELECT id, platform, video_id FROM archive_jobs
                WHERE kind='transcribe' AND status='queued'
                  AND platform IN ('twitch','kick')
                  AND (next_retry_at IS NULL OR next_retry_at <= ?)
@@ -1464,20 +1625,33 @@ def _prefetch_next_row(platform: str, video_id: str) -> None:
                     WHERE videos.platform = archive_jobs.platform
                       AND videos.video_id = archive_jobs.video_id),
                  99999) ASC, created_at ASC
-               LIMIT 8""",
-            (_now_iso(), platform, video_id),
+               LIMIT 16""",
+            (_now_iso(), platform or "", video_id or ""),
         )
     except Exception:
-        logger.debug("prefetch look-ahead query failed", exc_info=True)
-        return
+        logger.debug("pull drain query failed", exc_info=True)
+        return 0
+    started = 0
     for row in rows:
+        if _prefetch_lanes_free() <= 0:
+            break
         p, v = str(row["platform"]), str(row["video_id"])
         if focus is not None and (p, v) != (str(focus[0]), str(focus[1])):
             continue
         if _has_local_archive(p, v):
             continue
-        if _prefetch_start(p, v) is not None:
-            return
+        if _audio_on_disk(p, v):
+            continue
+        if _pull_drain_cooling(p, v):
+            continue
+        if _prefetch_start(p, v, row["id"]) is not None:
+            started += 1
+    if started:
+        logger.info(
+            "pull drain: started %d lane(s) — %d/%d declared lanes in flight",
+            started, len(_prefetch_inflight), _PULL_LANES,
+        )
+    return started
 
 
 def _prefetch_youtube_audio(
@@ -5025,6 +5199,30 @@ def _fetch_audio_cmd(
     return cmd
 
 
+def _fetch_scratch_path(platform: str, video_id: str) -> Path:
+    """The stable per-video scratch path, WITHOUT creating it.
+
+    Split out of `_fetch_scratch_dir` because the pull drain probes it for
+    every candidate row: `mkdir` + `_mark_scratch_owner` for sixteen candidates
+    would manufacture sixteen owner-marked directories nobody pulled into.
+    """
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{platform}-{video_id}")
+    return Path(tempfile.gettempdir()) / f"vodrip-transcribe-{safe}"
+
+
+def _audio_on_disk(platform: str, video_id: str) -> bool:
+    """True when this row's FINISHED audio is already on disk.
+
+    `audio.flac` is written only by `_finalize_fetch_parts`, after the pull
+    measured the full duration, so its existence means the row needs no network
+    and the claim can go straight to ASR. Deliberately a bare `is_file()`: the
+    drain runs this for every candidate on every refill, and `_flac_seconds`
+    (a full decode, ~5 s for a 6.5 h VOD) is what the claim path already pays
+    when it adopts the file.
+    """
+    return (_fetch_scratch_path(platform, video_id) / _FETCH_FINAL_NAME).is_file()
+
+
 def _fetch_scratch_dir(platform: str, video_id: str) -> Path:
     """The STABLE per-video scratch dir the pull resumes into.
 
@@ -5042,8 +5240,7 @@ def _fetch_scratch_dir(platform: str, video_id: str) -> Path:
     because it reaches a path: a Kick id is a UUID, but nothing in the archive
     schema guarantees the charset.
     """
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{platform}-{video_id}")
-    outdir = Path(tempfile.gettempdir()) / f"vodrip-transcribe-{safe}"
+    outdir = _fetch_scratch_path(platform, video_id)
     outdir.mkdir(parents=True, exist_ok=True)
     _mark_scratch_owner(outdir)
     return outdir
@@ -8215,6 +8412,13 @@ def _run_worker(
             # can sit at 0.0 progress) and shortens it to 10 min only when
             # the owner is provably gone.
             archive_db.worker_heartbeat("transcribe", pid=os.getpid())
+            # Drain pulse: the lanes normally refill themselves when a pull
+            # ends, so this only covers the cases where no lane ever started
+            # (the governor refused one) or a lane died without settling. One
+            # indexed SELECT per _PULL_REFILL_S, never a sleep.
+            if time.monotonic() - _prefetch_refill_at[0] >= _PULL_REFILL_S:
+                _prefetch_refill_at[0] = time.monotonic()
+                _prefetch_next_row()
             with _proposal_lock:
                 proposed = tuple(plan_proposal)
                 if proposed:

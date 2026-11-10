@@ -179,16 +179,19 @@ def test_the_next_rows_fetch_runs_while_the_running_rows_pull_stalls(monkeypatch
     MEASURED DEFECT (2026-11-09): `VODRIP_TRANSCRIBE_WORKERS` bounds DECODE, but
     with the job cap at 1 the worker's only fetch was the running row's, so
     1 285 rows queued behind one trickling CDN pull while the decode lane
-    idled. The fix is a depth-1 look-ahead: while row N is in its fetch/ASR
-    phase, row N+1's audio downloads into its own stable scratch dir.
+    idled. The fix is a look-ahead pull: while row N is in its fetch/ASR phase,
+    other claimable rows' audio downloads into their own stable scratch dirs.
 
     RED before the fix: row B's fetch never started until A's finished — the
     assertion below timed out with `started == ['lookahead-a']`.
 
     Driven through `_process_job` (the scheduler's job body) with a
     `_run_fetch_child` that blocks for A, so "B started while A is still
-    blocked" is the observable. The CEILING is asserted too: depth 1 means two
-    concurrent fetches, never three.
+    blocked" is the observable. The CEILING is asserted too, against the
+    DECLARED lane count: the drain fills `_PULL_LANES` lanes (2026-11-10: it
+    was depth 1, one look-ahead, and the link sat idle through every stall
+    backoff, requeue and ASR pass — measured 0.41 done rows/hour while two
+    pulls held 23.7x aggregate), and the running job's own pull is the +1.
     """
     import threading
     import time
@@ -257,7 +260,7 @@ def test_the_next_rows_fetch_runs_while_the_running_rows_pull_stalls(monkeypatch
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             with started_lock:
-                if "lookahead-b" in started:
+                if "lookahead-b" in started and "lookahead-c" in started:
                     break
             time.sleep(0.05)
         with started_lock:
@@ -265,10 +268,19 @@ def test_the_next_rows_fetch_runs_while_the_running_rows_pull_stalls(monkeypatch
                 "row B's fetch did not start while row A's pull was still "
                 f"blocked — the next row waits behind one stream (started={started})"
             )
-            # CEILING: depth 1 -> the running job's pull + ONE look-ahead.
+            # CEILING: the drain fills its DECLARED lanes; with A excluded (it is
+            # the running job, whose own pull is the +1) that is exactly the two
+            # remaining claimable rows, and never more than `_PULL_LANES`.
+            assert "lookahead-c" in started, (
+                "the drain did not fill its declared lanes while the running "
+                f"row's pull was blocked (started={started})"
+            )
             time.sleep(1.0)
-            assert "lookahead-c" not in started, (
-                f"the look-ahead ran deeper than 1 (started={started})"
+            with at._prefetch_lock:
+                inflight = len(at._prefetch_inflight)
+            assert inflight <= at._PULL_LANES, (
+                f"{inflight} lanes in flight, declared cap {at._PULL_LANES} "
+                f"(started={started})"
             )
 
         with at._prefetch_lock:
