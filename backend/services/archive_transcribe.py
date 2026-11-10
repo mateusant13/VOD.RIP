@@ -1387,6 +1387,33 @@ def _governor_download_release() -> None:
 # (hidden_spawn.background_flags), so the drain yields to the API and to
 # interactive work.
 _PULL_LANES = 2
+
+
+def _pull_lane_cap() -> int:
+    """Lanes the drain may run RIGHT NOW: one is held back for the owner.
+
+    The archive's pulls share the owner's egress with the downloads he started
+    himself (`services/download_manager.py`, in the API process). Measured
+    2026-11-10 (dm-938fd552aa4cc5b2bb93, lane w1A:p1): 30 audio pulls in six
+    minutes gave 13 completions and 14 `downloaded stalled (0 B/s)` failures —
+    two archive pulls and four user workers were splitting one link, and the
+    stall watchdog could not tell starvation from a dead source.
+
+    The watchdog half is fixed (stall_budget_sec scales with our own
+    concurrency). This is the admission half: while the owner has a download
+    live, the drain runs ONE lane instead of `_PULL_LANES`. It never reaches
+    zero — the queue keeps moving, which is the owner's rule: optimize, never
+    stop. A missing/stale signal answers "no user download" and the drain keeps
+    its full width.
+    """
+    try:
+        from services.download_manager import user_downloads_active
+
+        if user_downloads_active() > 0 and _PULL_LANES > 1:
+            return 1
+    except Exception:
+        logger.debug("archive_transcribe: user-activity probe skipped", exc_info=True)
+    return _PULL_LANES
 # How many times a LANE re-runs the same row after the stall watchdog (or the
 # ceiling) aborts the pull, before the row is handed back to the claim
 # machinery's own 15-minute stall backoff. Retrying here is what "aborts and
@@ -1507,7 +1534,7 @@ def _pull_lane(
 def _prefetch_lanes_free() -> int:
     """How many declared lanes are still free (never negative)."""
     with _prefetch_lock:
-        return max(0, _PULL_LANES - len(_prefetch_inflight))
+        return max(0, _pull_lane_cap() - len(_prefetch_inflight))
 
 
 def _prefetch_start(
@@ -1524,7 +1551,7 @@ def _prefetch_start(
     with _prefetch_lock:
         if key in _prefetch_inflight:
             return _prefetch_inflight[key]
-        if len(_prefetch_inflight) >= _PULL_LANES:
+        if len(_prefetch_inflight) >= _pull_lane_cap():
             return None
     if not _governor_download_acquire(timeout=5.0):
         return None
@@ -1538,7 +1565,7 @@ def _prefetch_start(
             _governor_download_release()
 
     with _prefetch_lock:
-        if len(_prefetch_inflight) >= _PULL_LANES:
+        if len(_prefetch_inflight) >= _pull_lane_cap():
             _governor_download_release()   # lost the race to another submit
             return None
         future = _get_download_pool().submit(_pull)
@@ -1653,7 +1680,7 @@ def _fill_pull_lanes(platform: Optional[str], video_id: Optional[str]) -> int:
     if started:
         logger.info(
             "pull drain: started %d lane(s) — %d/%d declared lanes in flight",
-            started, len(_prefetch_inflight), _PULL_LANES,
+            started, len(_prefetch_inflight), _pull_lane_cap(),
         )
     return started
 

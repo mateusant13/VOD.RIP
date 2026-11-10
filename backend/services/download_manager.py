@@ -4,6 +4,7 @@ Persists finished downloads to ``history.json`` and resumable queue entries
 to ``queue.json`` via the ``DownloadPersistence`` helper class.
 """
 
+import json
 import logging
 import os
 import threading
@@ -11,6 +12,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable, Dict, List, Optional, TYPE_CHECKING
 
 from models.schemas import DownloadState
@@ -56,6 +58,57 @@ STALL_WATCHDOG_SEC = 90.0
 STALL_CHECK_INTERVAL_SEC = 10.0
 # How far the budget may stretch when several of OUR pulls share the pipe.
 STALL_BUDGET_MAX_SEC = STALL_WATCHDOG_SEC * 4
+
+# Fair share with the archive's backfill pulls (dm-938fd552aa4cc5b2bb93).
+# The archive drain (`services/archive_transcribe.py`) runs up to `_PULL_LANES`
+# concurrent pulls in ANOTHER process, so the only signal the two can share is
+# a file: this manager publishes how many of the OWNER's downloads are live,
+# and the drain holds one lane back while that number is non-zero (it never
+# goes to zero — the queue keeps moving, per the owner's no-stop rule).
+# Staleness is part of the contract: a manager that dies mid-download must not
+# throttle the queue forever, so a snapshot older than
+# USER_ACTIVITY_TTL_SEC reads as "no user download".
+USER_ACTIVITY_FILENAME = "user-downloads-active.json"
+USER_ACTIVITY_TTL_SEC = 120.0
+_ACTIVITY_TICK_SEC = 15.0
+
+
+def user_activity_path() -> Path:
+    from services.settings import app_data_dir
+
+    return app_data_dir() / USER_ACTIVITY_FILENAME
+
+
+def note_user_activity(active: int) -> None:
+    """Publish ``active`` live user downloads for the archive drain to see."""
+    path = user_activity_path()
+    tmp = path.with_suffix(".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(
+            json.dumps({"active": int(active), "ts": time.time()}), encoding="utf-8"
+        )
+        os.replace(tmp, path)
+    except Exception:
+        logger.debug("download_manager: activity publish failed", exc_info=True)
+
+
+def user_downloads_active(now: Optional[float] = None) -> int:
+    """How many of the owner's downloads are live, from the published file.
+
+    Read by the archive drain (a different process). Any doubt — missing file,
+    unparsable body, stale timestamp — answers 0, i.e. the drain keeps its full
+    declared width: the failure mode is "the queue runs as before", never "the
+    queue is throttled by a ghost".
+    """
+    try:
+        raw = user_activity_path().read_text(encoding="utf-8")
+        snap = json.loads(raw)
+        if (now if now is not None else time.time()) - float(snap.get("ts", 0)) > USER_ACTIVITY_TTL_SEC:
+            return 0
+        return max(0, int(snap.get("active", 0)))
+    except Exception:
+        return 0
 
 
 def stall_budget_sec(active_pulls: int) -> float:
@@ -148,6 +201,33 @@ class DownloadManager:
         # Persistent history + queue — loaded on construction so the queue
         # tab is populated immediately on startup.
         self._db = DownloadPersistence()
+        # Publish the live user-download count so the archive drain can leave a
+        # lane for the owner's own downloads (see USER_ACTIVITY_FILENAME). One
+        # daemon per manager, one file write per tick: the count is read off
+        # the state map, so no per-download plumbing can drift out of sync.
+        threading.Thread(
+            target=self._activity_heartbeat, daemon=True, name="download-activity-heartbeat",
+        ).start()
+
+    def _active_count(self) -> int:
+        with self._lock:
+            return sum(
+                1
+                for row in self._downloads.values()
+                if row.status not in _DONE_STATUSES and row.status != "Paused"
+            )
+
+    def _activity_heartbeat(self) -> None:
+        last = -1
+        while True:
+            try:
+                active = self._active_count()
+                if active != last:
+                    note_user_activity(active)
+                    last = active
+            except Exception:
+                logger.debug("download_manager: activity heartbeat skipped a tick", exc_info=True)
+            time.sleep(_ACTIVITY_TICK_SEC)
 
     def start_download(
         self,
@@ -256,6 +336,9 @@ class DownloadManager:
             detail=f"type={download_type} quality={quality or 'default'} {trim}".strip(),
         )
         self._spawn_worker(download_id)
+        # Publish NOW rather than at the next tick: the owner's click is the
+        # moment the archive drain must make room.
+        note_user_activity(self._active_count())
         return download_id
 
     def _spawn_worker(self, download_id: str) -> None:
