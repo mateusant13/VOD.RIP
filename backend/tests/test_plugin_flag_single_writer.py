@@ -66,3 +66,33 @@ def test_a_stale_plugin_map_in_a_settings_save_cannot_flip_the_flag(isolated) ->
     # The rest of the save still lands — this is a field exclusion, not a
     # refusal of the request.
     assert _on_disk(isolated)["download_threads"] == 6
+
+
+def test_the_update_model_does_not_accept_a_features_map() -> None:
+    """The legacy features map has one writer too: PUT /api/settings/features.
+
+    Measured 2026-11-10 on the owner's disk: `plugins["plugin_live_preview"]`
+    was true while the legacy `features["live-preview"]` was false. The read
+    path already prefers the plugin key (`feature_registry.get_enabled_map`),
+    but the whole-object save still WROTE the legacy map raw — dead state that
+    made two stored maps disagree. pydantic now drops the field.
+    """
+    assert "features" not in SettingsUpdate.model_fields
+    update = SettingsUpdate.model_validate(
+        {"features": {"live-preview": False}, "download_threads": 6}
+    )
+    assert not hasattr(update, "features")
+    assert update.download_threads == 6
+
+
+def test_a_stale_features_map_in_a_settings_save_is_ignored(isolated) -> None:
+    """End to end through the real handler: the stored maps are untouched."""
+    before = _on_disk(isolated)
+    update = SettingsUpdate.model_validate(
+        {"features": {"live-preview": False, "transcribe-vod": False}, "download_threads": 5}
+    )
+    settings_router._apply_settings_update(update)
+    after = _on_disk(isolated)
+    assert after.get("features") == before.get("features")
+    assert after["plugins"]["plugin_live_preview"] is True
+    assert after["download_threads"] == 5

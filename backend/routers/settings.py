@@ -458,16 +458,12 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
             logger.debug("settings: swallowed in a best-effort path", exc_info=True)
     if update.caption_low_latency is not None:
         current.caption_low_latency = bool(update.caption_low_latency)
-    if update.features is not None:
-        try:
-            from services.feature_registry import _ALL_IDS as _feat_ids
-            cur = dict(current.features or {})
-            for k, v in (update.features or {}).items():
-                if k in _feat_ids:
-                    cur[k] = bool(v)
-            current.features = cur
-        except Exception:
-            current.features = dict(update.features or {})
+    # The features map is NOT writable here: PUT /api/settings/features is its
+    # writer, and feature_registry._feature_keys() routes a plugin-owned id to
+    # `plugins` so the two maps cannot disagree on disk. Accepting the map on
+    # the whole-object save wrote the legacy key raw (measured 2026-11-10:
+    # features["live-preview"] false while plugins["plugin_live_preview"] was
+    # true). See SettingsUpdate — pydantic drops what a client still sends.
     # The plugin map is NOT writable here: POST /api/plugins is its only
     # writer (see SettingsUpdate — accepting it let a stale page revert a
     # toggle the owner had already made).

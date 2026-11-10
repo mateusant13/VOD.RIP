@@ -305,7 +305,13 @@ class SettingsUpdate(BaseModel):
     experimental_ai_enabled: Optional[bool] = None
     ai_api_key: Optional[str] = None
     caption_low_latency: Optional[bool] = None
-    features: Optional[Dict[str, bool]] = None
+    # NO `features` here either, same shape and same reason one level down:
+    # PUT /api/settings/features is the writer, and it routes a plugin-owned
+    # id to `plugins` through feature_registry._feature_keys(). Accepting the
+    # map on the whole-object save let it write the legacy key directly
+    # (measured 2026-11-10: features["live-preview"] false on disk while
+    # plugins["plugin_live_preview"] was true — dead state that cost a
+    # diagnosis because two maps disagreed).
     # NO `plugins` here, deliberately. A plugin flag has exactly ONE writer:
     # POST /api/plugins. GET /api/settings returns the map, so a page that
     # loads settings and later saves the whole object used to echo a STALE
