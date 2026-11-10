@@ -370,3 +370,55 @@ H: 5.8 GB**, and the data dir is **22.02 GB** (`archive.db` 12.2 GB + the 2.88 G
 matrix). G: would receive 22 GB into 28.4 GB free, leaving 6 GB for a DB whose WAL has
 already been measured at 15.7 GB. It stays where it is until a volume with real headroom
 exists, and H: being at 99 % is itself the next item: the WAL needs room it does not have.
+
+## 8. The python.exe(57648) tree, measured from the exact pids (2026-11-10 17:0xZ, dm-1f3111cf / dm-dee87c58 and the seven siblings)
+
+**The DM's claim:** a `python.exe(57648)` tree at up to **273.5 MB/s**, 21 episodes in 60 min,
+"4 procs io 22.8 MB/s (disk, creation) **on the owner's screen**", demand = measure, name the
+file:line, cage at launch, prove before/after.
+
+**The tree, resolved from the root's own ancestry (`psutil` over the whole process table):**
+
+| pid | image | ppid | started | role |
+|---|---|---|---|---|
+| 57648 | `python.exe` | 21904 | 11-10 03:48:28 | `backend\worker_server.py` — the supervisor |
+| 48548 | `python.exe` | 57648 | 11-10 16:58:32 | `-m services.archive_transcribe --once --poll-interval 2` |
+| 33484, 64764 | `ffmpeg.exe` | 48548 | — | the two audio pulls |
+| 31756, 42384, 55168, 57516 | `conhost.exe` | the above | — | consoles of each console image |
+
+**Steady state, 60 s window, every pid sampled before and after (the DM's own shape):**
+
+| pid | read | write | rops/s | wops/s | cores |
+|---|---|---|---|---|---|
+| 57648 supervisor | 0.04 MB/s | 0.00 | 9 | 0 | 0.00 |
+| 48548 transcribe | 1.62 MB/s | 0.00 | 3 | 1 | 0.58 |
+| 33484 ffmpeg | 0.00 | 0.20 MB/s | 0 | 1 | 0.08 |
+| 64764 ffmpeg | 0.00 | 0.09 MB/s | 0 | 0 | 0.02 |
+| 4 × conhost.exe | 0.00 | 0.00 | 0 | 0 | 0.00 |
+| **tree total** | **1.66 MB/s** | **0.29 MB/s** | — | — | **0.68** |
+
+So the 273.5 MB/s was an EPISODE, and the tree's episodes are its child boots: `worker.log`
+carries exactly **20** `spawn: ... services.archive_transcribe` lines in the whole file, **4
+today** (11:38:32, 12:43:44, 15:52:25, 16:58:32) — a boot pays the 1.65 GB first-inference
+page-in, which is the burst, and nothing in the supervisor respawns faster than that.
+
+**"On the owner's screen" is REFUTED, with an instrument.** `EnumWindows` over the eight exact
+pids, class + title + `IsWindowVisible`: **0 windows, 0 visible** on all eight. The four
+`conhost.exe` are the consoles of console images started with `CREATE_NO_WINDOW`
+(`worker_server.py:1503-1513`), i.e. allocated but never painted — which is exactly the shape
+the 2026-11-08 owner rule keeps: a hidden console, not a popup.
+
+**Cage at launch, file:line (already the state of the code, verified not assumed):**
+
+| clause | where |
+|---|---|
+| BLAS/OpenMP arena pinned to **2 threads** for the child | `worker_server.py:206-247` (`_BLAS_THREADS = "2"`, five env vars via `_child_env`) |
+| `CREATE_NO_WINDOW` **and** `CREATE_NEW_PROCESS_GROUP` on the child | `worker_server.py:1503-1513` |
+| BELOW_NORMAL priority (the whole subtree, ffmpeg included) | `hidden_spawn.background_flags` at the `Popen`, `worker_server.py:1605-1616` |
+| pull concurrency **2 lanes**, not 3 | `archive_transcribe.py:1385` (`_PULL_LANES = 2`, this lane's earlier fix) |
+| no child boot unless rows are open | `worker_server.py:1577` (`_queue_has_open_rows`) |
+
+**Verdict.** The tree is not an uncaged launcher and not a window: it is one supervisor + one
+`--once` child + two ffmpeg pulls, at 1.66 MB/s steady, with a 1.65 GB page-in per boot four
+times a day, and its launches already carry the declared 2-thread arena and a hidden console.
+The remaining io is the pull writing audio and the ASR reading it — the work itself.
