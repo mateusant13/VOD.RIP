@@ -1186,3 +1186,39 @@ An edit under `backend/services/archive_transcribe.py`, `asr_runtime.py`, `photo
 re-checks with `py -3 scripts/suite-gate.py --slice transcribe` (or `--slice warm`), never with a list
 reconstructed from memory. Before/after of the change that added this line: the same slice, 45 passed
 after, and the previously invisible 7 red arms are green.
+
+## This machine is 10x weaker than it looks (owner order 2026-11-11)
+
+Verbatim: *"ASSUME THIS MACHINE IS 10x WEAKER THAN IT IS AND WRITE THE CODE THAT WAY: one heavy job at a
+time, a declared ceiling in threads/MB/s/GiB measured BEFORE the job starts (not after it hurts), cache
+and resume so nothing is redone, and no unbounded loop, fan-out or in-memory accumulation. THROTTLING IS
+THE WORST OF THE APPROACHES."*
+
+Every rule below exists because a lane in this repo paid for it, and the measured numbers are in
+`runs/TC-20261027-preview-3s.md` §80:
+
+- **One heavy job at a time, with the ceiling named in the command.** A full coverage run, a suite slice
+  and a `vite build` never overlap in this lane. The cap is declared BEFORE launch
+  (`PYTHONPATH=I:/!watcher python -m watcher run --cpu 20 -- <cmd>`), and a cap on the PRODUCT'S work
+  (download threads, playlist read-rate, thread pools) is FORBIDDEN - the cap bounds MY job, never what
+  the app can do for the owner.
+- **Optimize first, cap last.** Do less work, do it once, batch it, reuse it, make it incremental, drop
+  the duplicate. Measured example: the dev stack's `/api/exit` reload respawns `archive_transcribe
+  --once`, which re-reads 1.65 GB of torch+panns+parakeet before its first inference (44 reloads in one
+  session = ~72 GB). Anything that adds a reload has to say what it buys.
+- **Cache and resume so nothing is redone.** A measurement is keyed by the CONTENT of its inputs plus the
+  parameters that can change the answer, and it reports `MISS` or `CACHE HIT` per run. A sweep runs only
+  the NEW combinations. An expensive fixture is session-scoped, never rebuilt per test.
+- **No unbounded loop, fan-out, queue or in-memory accumulation.** Every loop carries a deadline or a
+  stop event; every batch is sized; every list a job grows is bounded or streamed. Measured cost of
+  getting this wrong: a background sweep inside a `--cpu 40` Job Object still put 20.5 MB/s of IO on a
+  saturated volume - a CPU cap is not an IO cap, so an IO job gets its own duty cycle at the source.
+- **A latency number measured under this load is the QUEUE, not the product.** Before trusting a failing
+  arm, read `py -3 -m watcher perf` and the gate's own `host at measurement` line; above 50 % machine CPU
+  no browser arm runs, and the governor's `mood=emergency`/`crit` window makes the run CLASS-INVALID.
+  Measured twice today: `vod` reported 3 856 ms in a crit window and 1 676 ms on the same code once the
+  UI was rebuilt and the host class improved.
+- **The build the gate measures must be the build you changed.** `ui=built ... STALE by Ns` in a gate
+  report means every number in it describes the PREVIOUS build: `npm run build-copy` first (and note that
+  `npm run` cannot be launched through the `watcher run` wrapper here - `CreateProcessW failed err=2`;
+  call `node node_modules/vite/bin/vite.js build` and the copy step directly).

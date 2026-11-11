@@ -1,37 +1,40 @@
 modelRoles:
-  default: commandcode-3/deepseek/deepseek-v4.1-flash
-  task: commandcode-3/deepseek/deepseek-v4.1-flash:low
-  designer: commandcode-3/deepseek/deepseek-v4.1-flash:low
-  librarian: commandcode-3/deepseek/deepseek-v4.1-flash:low
-  reviewer: commandcode-3/deepseek/deepseek-v4.1-flash:low
-  scout: commandcode-3/deepseek/deepseek-v4.1-flash:low
-  security-reviewer: commandcode-3/deepseek/deepseek-v4.1-flash:low
-  sonic: commandcode-3/deepseek/deepseek-v4.1-flash:low
+  # ROUTE CHANGE 2026-11-11 (owner order): the previous route's QUOTA IS
+  # EXHAUSTED (`opencode-go-5` answered 429 on every dispatch, retry-after ~4.5
+  # days). Every role and every task.agentModelOverrides entry in this project
+  # is pinned to `opencode-go-1/deepseek-v4.1-flash`, the same selector the
+  # pane's own session runs on, so a subagent inherits it. This PROJECT file
+  # beat the two global surfaces (H:\pi-agent\config.yml and
+  # ~/.omp/agent/config.yml) which had already been repointed - that is why two
+  # dispatches still failed on `-5` after the pane was switched.
+  default: opencode-go-1/deepseek-v4.1-flash
+  task: opencode-go-1/deepseek-v4.1-flash
+  designer: opencode-go-1/deepseek-v4.1-flash
+  librarian: opencode-go-1/deepseek-v4.1-flash
+  reviewer: opencode-go-1/deepseek-v4.1-flash
+  scout: opencode-go-1/deepseek-v4.1-flash
+  security-reviewer: opencode-go-1/deepseek-v4.1-flash
+  sonic: opencode-go-1/deepseek-v4.1-flash
 task:
-  # Owner order 2026-11-08: the provider moved to commandcode; a call may pin
-  # its model explicitly instead of inheriting an override from a dead pool.
-  perCallModel: "on"
-  perCallModelAllow:
-    - commandcode-3/deepseek/deepseek-v4.1-flash
-    - commandcode-3/deepseek/deepseek-v4.1-flash:low
+  perCallModel: "off"
   agentModelOverrides:
-    worker_default: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    worker_reasoning: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    scout: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    beam-explorer: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    deepseek-worker: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    director: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    Explore: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    general-purpose: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    lead: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    Plan: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    planner: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    retro: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    reviewer: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    subdirector: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    worker: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    designer: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    librarian: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    security-reviewer: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    sonic: commandcode-3/deepseek/deepseek-v4.1-flash:low
-    task: commandcode-3/deepseek/deepseek-v4.1-flash:low
+    worker_default: opencode-go-1/deepseek-v4.1-flash
+    worker_reasoning: opencode-go-1/deepseek-v4.1-flash
+    scout: opencode-go-1/deepseek-v4.1-flash
+    beam-explorer: opencode-go-1/deepseek-v4.1-flash
+    deepseek-worker: opencode-go-1/deepseek-v4.1-flash
+    director: opencode-go-1/deepseek-v4.1-flash
+    Explore: opencode-go-1/deepseek-v4.1-flash
+    general-purpose: opencode-go-1/deepseek-v4.1-flash
+    lead: opencode-go-1/deepseek-v4.1-flash
+    Plan: opencode-go-1/deepseek-v4.1-flash
+    planner: opencode-go-1/deepseek-v4.1-flash
+    retro: opencode-go-1/deepseek-v4.1-flash
+    reviewer: opencode-go-1/deepseek-v4.1-flash
+    subdirector: opencode-go-1/deepseek-v4.1-flash
+    worker: opencode-go-1/deepseek-v4.1-flash
+    designer: opencode-go-1/deepseek-v4.1-flash
+    librarian: opencode-go-1/deepseek-v4.1-flash
+    security-reviewer: opencode-go-1/deepseek-v4.1-flash
+    sonic: opencode-go-1/deepseek-v4.1-flash
+    task: opencode-go-1/deepseek-v4.1-flash
