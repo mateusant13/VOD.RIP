@@ -1437,6 +1437,27 @@ def _governor_download_release() -> None:
 # (hidden_spawn.background_flags), so the drain yields to the API and to
 # interactive work.
 _PULL_LANES = 2
+# A ROW LONGER THAN THIS NEVER SHARES THE DRAIN WITH ANOTHER LONG ROW.
+#
+# MEASURED 2026-11-11 (watcher stutter dm-ccc0c9c31d3188fef289, this tree named
+# as the top pressure at io 25.5 MB/s / 790 ops/s over 4 processes): the child
+# was draining TWO Twitch rows of **32 592 s and 33 470 s** at once
+# (`worker.log`: two `audio fetch attempt` lanes, 2/2 declared lanes in flight,
+# each stalling and re-resolving every ~28 min). Two multi-hour pulls are not
+# two prefetches, they are two sustained decode+write streams for HOURS, and the
+# box feels every minute of it while the queue gains nothing the shortest-first
+# claim order would not already give it. One long row at a time is the declared
+# ceiling; a short row may still share the other lane because it ends in
+# minutes. Below this threshold nothing changes.
+_LONG_ROW_SEC = 3 * 3600
+# Keys of the in-flight lanes that are pulling a long row. Guarded by
+# _prefetch_lock (the same lock that owns _prefetch_inflight).
+_long_lane_keys: set = set()
+
+
+def _long_row_holder() -> bool:
+    with _prefetch_lock:
+        return bool(_long_lane_keys)
 
 
 def _pull_lane_cap() -> int:
@@ -1588,7 +1609,7 @@ def _prefetch_lanes_free() -> int:
 
 
 def _prefetch_start(
-    platform: str, video_id: str, job_id: Optional[str] = None,
+    platform: str, video_id: str, job_id: Optional[str] = None, long_row: bool = False,
 ) -> Optional[Future]:
     """Submit one drain lane for a row nobody has claimed yet.
 
@@ -1608,10 +1629,14 @@ def _prefetch_start(
 
     def _pull() -> dict:
         try:
+            if long_row:
+                with _prefetch_lock:
+                    _long_lane_keys.add(key)
             return _pull_lane(platform, video_id, job_id)
         finally:
             with _prefetch_lock:
                 _prefetch_inflight.pop(key, None)
+                _long_lane_keys.discard(key)
             _governor_download_release()
 
     with _prefetch_lock:
@@ -1696,7 +1721,10 @@ def _fill_pull_lanes(platform: Optional[str], video_id: Optional[str]) -> int:
     try:
         focus = queue_policy.active_focus()
         rows = archive_db.query(
-            """SELECT id, platform, video_id FROM archive_jobs
+            """SELECT id, platform, video_id, (SELECT duration_sec FROM videos
+                    WHERE videos.platform = archive_jobs.platform
+                      AND videos.video_id = archive_jobs.video_id) AS duration_sec
+               FROM archive_jobs
                WHERE kind='transcribe' AND status='queued'
                  AND platform IN ('twitch','kick')
                  AND (next_retry_at IS NULL OR next_retry_at <= ?)
@@ -1725,7 +1753,24 @@ def _fill_pull_lanes(platform: Optional[str], video_id: Optional[str]) -> int:
             continue
         if _pull_drain_cooling(p, v):
             continue
-        if _prefetch_start(p, v, row["id"]) is not None:
+        try:
+            raw_dur = row["duration_sec"]
+            dur = float(raw_dur) if raw_dur is not None else 0.0
+        except (KeyError, IndexError, TypeError, ValueError):
+            # A caller-supplied row (tests, a future column change) carries no
+            # duration: treat it as short, i.e. the pre-existing behaviour.
+            dur = 0.0
+        long_row = dur > _LONG_ROW_SEC
+        if long_row and _long_row_holder():
+            # The ceiling: a long row never runs beside another long row. Say so
+            # once per fill so the log names the register the drain is in.
+            logger.info(
+                "pull drain: %s/%s is %.1f h long and a long pull is already "
+                "in flight - holding this lane until it ends",
+                p, v, dur / 3600.0,
+            )
+            break
+        if _prefetch_start(p, v, row["id"], long_row=long_row) is not None:
             started += 1
     if started:
         logger.info(

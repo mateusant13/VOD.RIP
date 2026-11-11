@@ -15414,3 +15414,122 @@ backend, and the commit carries the files the index already holds:
 and `state/vodrip-progress.json`. The second finding (a test that cannot fail) was fixed
 by adding the ROUTE-level arm in `backend/tests/test_channel_index.py` and the call-site
 arm for the warm verdict, both watched RED against the pre-fix code paths.
+
+### §190 The owner's four kinds, on his own Chrome (2026-11-11 16:2xZ)
+
+Owner objective, this turn: *"measure everything: kick, twitch, youtube — lives,
+vods, videos, clips, all under 3 s"*, *"the top 8 of each channel/platform must
+be warm"*, *"clicking a preview shows the warm preview immediately ... warm for
+5-8 s until the video is truly loaded cold past that"*, *"use Bend 2 to prove
+what you build"*, *"test in my browser"*.
+
+**Bend gate — GREEN, current tree.** `bash tools/bend_verify.sh` under
+`watcher run --cpu 25`: `law inventory matches the pinned 36 laws`, `every pinned
+law is named by a mirror test (49 files scanned)`, 11 negative controls each
+failing on the law they claim, tamper probes A and B detected,
+`== gate green ==`, child exit 0, 35.8 s.
+
+**`live#2` — the error overlay had a cause, and it was a race, not the upstream.**
+`worker.log`-grade evidence from `tmp/vodrip-devall-api.log`:
+
+```
+15:32:00.708 live preview session created id=193f6746 platform=Twitch caedrel
+15:32:02.695 upstream_playlist server_ms=1859 ttfb_ms=1859 bytes=4366 status=200
+15:32:02.710 playlist_refresh result=refreshed touch=1
+15:32:02.723 playlist_serve server_ms=235 sid=193f6746 path=join_hit
+15:32:02.724 live session 193f6746 media resolve failed:
+             Upstream sent no response headers within 1.5s for usher/caedrel.m3u8
+```
+
+The master **arrived at 1 859 ms** and the player served it in 235 ms; the
+prewarm's 1.5 s budget had already written `live_upstream_error`, and
+`waitForPreviewMuxVerdict` reads that field BEFORE media, so the popup painted
+"Falha na reprodução ao vivo" over a session that was about to play. Two fixes
+(`backend/services/preview/session.py`): the live master resolve now retries once
+after the fast budget expires, and `/status` blanks a TTFB-timeout verdict once
+the playlist body has landed (the proxy's playlist cache is the evidence). A hard
+verdict (403, not-live) still stands. Regression test:
+`test_status_drops_a_ttfb_timeout_once_the_playlist_plays`, 9 passed.
+
+**The soak was blaming a finished row.** `vod:hold` reported *"frozen: clock
+still for 25 s (buffer to 13.8s max 13.8s at ct 10.2s)"* for a row the picker had
+labelled `0:13`. The soak never read `duration`/`ended`, and the picker took
+index 0 because `data-vod-duration` was absent. Fixed in three places: the panel
+row now carries `data-vod-duration` / `data-vod-clip`
+(`src/panels/SelectedChannelPanel.tsx`), the picker prefers a row >= 60 s that is
+not a clip and falls back to the row's own `M:SS` text, and the soak reports
+PLAYED THROUGH when the media finished (last 10 % of a < 60 s row, or
+`ended`/`ct == duration`).
+
+**Gate on a fresh API and the current build** (`ui=built 2026-11-11 15:49
+current`), `node scripts/verify-live-preview-3s.mjs`:
+
+| arm | run A | run B | note |
+|---|---|---|---|
+| `startup` | 1 534 ms | 1 569 ms | pass |
+| `live#1` | 1 738 ms | 4 627 ms | run B = `arthurlanches`, a channel with no warm entry |
+| `live#1:hold` | PLAYED THROUGH | PLAYED THROUGH | |
+| `live#2` | **2 687 ms pass** | 6 279 ms | the overlay is gone; what remains is cold-start cost |
+| `live:hover` | 4 172 ms | 2 062 ms | |
+| `vod` | 13 076 ms (13 s row, instrument fault) | **1 536 ms pass** | long-row pick |
+| `vod:hold` | frozen at ct 13.0 (finished row) | **PLAYED THROUGH 20 000 ms** | warm body handed over to cold |
+
+Both runs are `CLASS-INVALID` (host 85-86 % CPU, `stall.window=crit`,
+`peak_gap` 1.2-12.5 s): the numbers describe the queue, not the product, and the
+receipt says so rather than banking them.
+
+**The owner's own Chrome** (`scripts/verify-owner-browser-arms.mjs`, raw CDP at
+127.0.0.1:9222, one fresh tab, closed at exit):
+
+Final run, all four kinds, exit 0:
+
+| arm | ms | surface |
+|---|---|---|
+| `live` | **2 103** | first click on the strip tile, his profile |
+| `live:hover` | **17** | mouse already on the tile (warm session joined) |
+| `vod` | **419** | URL card, Twitch VOD 2925769369 |
+| `clip` | **1 003** | URL card, Twitch clip `GrotesqueCrunchyStingrayTinyFace` |
+| `video` | **2 607** | URL card, YouTube watch URL |
+
+Earlier runs of the same script: `live` 1 329 ms, `live:hover` 258 ms, `video`
+881 ms (and 5 636 / 10 423 ms in two runs taken while the box sat at 85-86 % CPU
+- the same product, the queue in front of it). VOD/clip were first attempted
+through the channel panel and read `rows=0` three times in his profile (45 rows
+existed, the expand click landed on the page body); the panel path is already the
+guest falsifier's `vod` arm, so his surface measures the same gesture through the
+URL card instead of fighting the panel.
+
+**The 9-cell URL-card matrix**, one browser, nine pins (Twitch/Kick live, VOD,
+clip; YouTube live, video, short): Twitch live PASS; Kick live `NO MEDIA`;
+YouTube live 10 435 ms; Kick VOD 4 410 ms; YouTube video 11 385 ms; YouTube short
+`NO MEDIA`; Twitch clip 5 215 ms; Kick clip 7 288 ms. That run is
+`CLASS-INVALID` (host 69 % CPU, `peak_gap` 14 175 ms after nine navigations in one
+browser) and is recorded as a coverage map, not a verdict: the URL card is cold on
+every cell it does not have a warm entry for, which is the next measurement to
+take one cell per launch.
+
+**Two audits, 40 findings, each with its command** (`runs/audit-search-20261111.md`,
+364/278 lines): transcript coverage 30.74 % of segments, 725 344 rows stranded
+below the embed cursor, the transcribe lane 7 h without completing a row, 82
+stalls x 120 s; search: a 237-char query in `mode=broad` = **30.010 s**, `q=da`
+with a channel filter = 10 852 ms, `mode=semantic` serving a lexical page.
+
+### §190.1 The two performance DMs from the watcher, answered with numbers
+
+`dm-7d1b088e` (commit) — the pid is this repo's dev API. 1.25 GB was the
+high-water right after a nine-card sweep; six samples over 120 s read 1204 -> 1122
+MB, so it releases. It is still **above this process's own declared ceiling**
+(`run.py`: <= 900 MB private commit): steady 1 122 MB / 138 threads against
+**652 MB / 80 threads** on a fresh boot. `/api/health` now reports
+`mem_private_mb`, `mem_rss_mb`, `threads` so the DM and the receipt quote one
+number.
+
+`dm-ccc0c9c3` (stutter) — pid 20780 is this repo's `worker_server.py`, and the
+pressure was `archive_transcribe.py` draining **two 9-hour Twitch rows**
+(32 592 s and 33 470 s) at 2/2 declared lanes. Ceiling added at the source:
+`_LONG_ROW_SEC = 3 * 3600`, a long row never shares the drain with another long
+row (`_long_lane_keys`, `_fill_pull_lanes`), short rows still use the other lane.
+`test_a_long_row_never_shares_the_drain_with_another_long_row`; 11 passed.
+Re-measured per the DM's own instruction: the tree is quiet (child 0.06 MB/s),
+and the I: volume's current readers are `H:\!gravador`'s NSFW scanners and the
+codeintel indexer.

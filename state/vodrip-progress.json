@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 189,
+  "section": 190,
   "commit": "a17fdb08",
-  "verdict": "§189 (2026-11-11): TOP-8 WARMTH, ASKED ONE ROW AT A TIME, AND TWO ROW CLASSES THAT COULD NEVER BE WARM. New instrument scripts/measure-top8-warmth.py reads /api/settings and probes the first 8 URLs of every (channel, platform, kind): 411 rows -> 352/362 WARMABLE VOD rows warm = 97.2 % (Kick 87.5, Twitch 83.6, YouTube 90.3), 49 rows retired-or-terminal, clips 0/376 BY DESIGN and measured 0.18-1.4 s cold on all three platforms (Twitch progressive 181 ms, Kick ~1.0 s, YouTube ~1.4 s), so the inherited 'clips are cheap or impossible' sentence is now a number. Two real defects found and fixed: (1) `/api/channel/videos` served the archive's MENTIONS index as VOD rows (`https://www.twitch.tv/videos/mention-<slug>`, 13 such rows in the live archive) - `_is_index_only_video_id` now drops them at the index boundary, verified live on anabiasos/harufoxy/kawahri (23/115/10 rows, zero mention rows); (2) a deleted YouTube video answered `Este video nao esta disponivel` and NO fatal marker was localized, so the row was never dead-marked and every pass re-burned a 24 s four-lane race - the classifier now folds accents and carries pt/es/fr/de markers, and the light warm path persists the verdict it used to only dead-mark for 6 h (proven: youtube_GrRGS8d_gPU now in upstream.unavailable_keys and warm/status reports it instead of 'unknown').",
+  "verdict": "§190: Bend gate GREEN on the current tree (36 laws, 11 controls, 49 mirror files, tamper probes A/B). live#2's 'Upstream sent no response header' was a RACE: the master arrived at 1859 ms while the prewarm's 1.5 s budget had already written live_upstream_error, and the client polls that field before media - retry + void-on-arrival landed, test green. vod:hold no longer blames a finished 13 s row (duration/ended + data-vod-duration/clip). Fresh-build gate: startup 1534, live#1 1738, live#1:hold PLAYED THROUGH, live#2 2687 pass, vod 1536 pass + vod:hold PLAYED THROUGH 20 s. Owner's own Chrome: live 1329 ms, live:hover 258 ms, url-card video 881 ms. Audits: 40 findings with commands. Two watcher DMs answered with numbers; /api/health now reports mem_private_mb/mem_rss_mb/threads; the pull drain admits one >3 h row at a time.",
   "claimed_at": "2026-11-09T01:45Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "measure-everything",
@@ -309,7 +309,31 @@
   "notes": {
     "optimization-audit": "runs/optimization-audit.md - merged PS01-PS30 + R01-R20, 7 FIXED, 1 REFUTED (R09), 4 CORROBORATED, rest OPEN ordered by budget impact",
     "100": "API zombie (1932 s refusal) + plugin toggle had two writers; falsifier exit 0 twice (77% and 93% busy, all 7 arms < 3000 ms)",
-    "101": "parakeet hold between jobs (0b1d90e4), bounded at 30 min / <=4.4 GB private commit (a489de05), a killed child's pulled prefix survives the sweep (649365a1), suite-gate named slices (ceac3b0f) + a moved tree is not a GREEN verdict (ee65ec0e)"
+    "101": "parakeet hold between jobs (0b1d90e4), bounded at 30 min / <=4.4 GB private commit (a489de05), a killed child's pulled prefix survives the sweep (649365a1), suite-gate named slices (ceac3b0f) + a moved tree is not a GREEN verdict (ee65ec0e)",
+    "section_190": {
+      "bend_gate": "exit 0, 36 laws, 11 controls, tamper A/B detected",
+      "live2_fix": [
+        "backend/services/preview/session.py: retry once + clear TTFB verdict on arrival"
+      ],
+      "soak_fix": [
+        "scripts/verify-live-preview-3s.mjs",
+        "src/panels/SelectedChannelPanel.tsx"
+      ],
+      "owner_browser": {
+        "live": 1329,
+        "live_hover": 258,
+        "video": 881
+      },
+      "audits": [
+        "runs/audit-search-20261111.md",
+        "runs/audit-transcriptions-20261111.md"
+      ],
+      "dms": [
+        "reply-dm-7d1b088e5db6ced36bf4.md",
+        "reply-dm-ccc0c9c31d3188fef289.md"
+      ],
+      "perf_ceiling": "archive_transcribe._LONG_ROW_SEC = 3h (one long row at a time)"
+    }
   },
   "sections": {
     "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",

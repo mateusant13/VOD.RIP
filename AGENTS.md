@@ -1237,6 +1237,15 @@ Every rule below exists because a lane in this repo paid for it, and the measure
   no browser arm runs, and the governor's `mood=emergency`/`crit` window makes the run CLASS-INVALID.
   Measured twice today: `vod` reported 3 856 ms in a crit window and 1 676 ms on the same code once the
   UI was rebuilt and the host class improved.
+- **A cap on the WORK's shape beats a cap on its speed, and it belongs where the work is admitted**
+  (`archive_transcribe._LONG_ROW_SEC`, measured 2026-11-11: the drain held two 9-hour Twitch rows at
+  once - 25.5 MB/s at 790 ops/s, dm-ccc0c9c31d3188fef289 - and now admits one long row at a time while a
+  short row still shares the other lane). Same day, the other half of the same lesson: the dev API
+  (`run.py`) declares **<= 900 MB private commit** and `/api/health` now reports `mem_private_mb`,
+  `mem_rss_mb` and `threads` so a watcher DM and this repo quote ONE number: boot 652 MB / 80 threads,
+  long session 1 122 MB / 138 threads (dm-7d1b088e5db6ced36bf4). A limit nobody can read back is not a
+  limit.
+
 - **The build the gate measures must be the build you changed.** `ui=built ... STALE by Ns` in a gate
   report means every number in it describes the PREVIOUS build: `npm run build-copy` first (and note that
   `npm run` cannot be launched through the `watcher run` wrapper here - `CreateProcessW failed err=2`;
