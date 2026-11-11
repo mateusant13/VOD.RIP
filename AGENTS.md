@@ -42,6 +42,14 @@ BLAS thread env, and re-emits the child's output — measured 2026-11-09, `--cpu
 exit code with `OMP_NUM_THREADS=1`. `scripts/hidden-node.py` is the node twin; a probe that bypasses either one
 is the rule being broken, not a shortcut.
 
+**`watcher run -- py -3 …` IS NOT THE WRAPPER, and this lane got it wrong 20 times in one session
+(retro 2026-11-11).** The watcher's Job Object bounds CPU and NOTHING ELSE: a `python -c` probe launched through it
+inherits the parent's whole environment, so OpenBLAS sizes its arena for every logical core. Measured that day:
+one such probe's child reserved 10.10 GB of private commit with 0.15 GB resident, and it was still parked when the
+watcher filed a commit-pressure DM naming it. The wrapper that pins the BLAS env is
+`scripts/hidden-py.py --cpu N <script.py>` (or `--cpu N -m pytest <target>`); `watcher run` is only the CPU cage
+AROUND it. Write the probes this session spawns with the wrapper, not with a bare `python`.
+
 **A LAUNCH PATH THAT SKIPS THE LAUNCHER IS A 10 GB RESERVATION (measured 2026-11-11).** Every heavy child in
 this tree must cap ITSELF at import, because the parent's env protects only the parent's own spawns. Measured
 on this box: `python -m services.archive_transcribe --once` started without `worker_server._child_env()` (a
