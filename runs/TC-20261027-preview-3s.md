@@ -15561,3 +15561,42 @@ it is a client-attach budget, not an upstream one.
 Kick VOD and Kick clip URLs were NOT measured: no verified Kick VOD/clip URL is in
 the tree (the guest matrix used two pins that now 404 or are not live), so the
 matrix reports them as unmeasured rather than inventing a pass.
+
+### §190.3 Where the slow arms actually spend their time (stage trace)
+
+`playingSince` now records the first time each stage is true — `video` (a
+`<video>` exists), `src` (its source is set), `meta` (`readyState >= 1`), `data`
+(`>= 2`), `playing` — so a failing arm attributes itself instead of being excused
+by the host class.
+
+| arm | video | src | meta | data | playing |
+|---|---|---|---|---|---|
+| `live:kick` | 52 | 142 | **2 713** | 2 713 | 2 713 |
+| `vod` (Twitch) | 173 | 173 | 260 | 346 | 430 |
+| `clip` (Twitch) | 165 | — | 541 | 541 | 735 |
+| `video` (YouTube) | 162 | 162 | **7 244** | 7 335 | 7 421 |
+
+The popup is NOT the cost: the element exists in ~50-170 ms and its source is set
+by 142-173 ms. Everything after that is the media source delivering its first
+bytes through the proxy — which is why the numbers swing with host load instead of
+with the UI.
+
+**Mechanism, measured on the Kick live session `sid=c3615424`:** all **20 of 20**
+`segment_serve` events read `path=upstream` — zero `prefetch_hit`/`cache_hit`/
+`vod_head`/`join_hit`. Each of those fetches took 235-265 ms server-side
+(`ttfb_ms` 94-218), so four of them plus the rung playlist is ~1 s of the 2.7 s
+`meta` and the rest is hls.js sequencing. `_prewarm_live_edge` warms the tail at
+CREATE time, while a live window advances on every `playlist_refresh` (14 of them
+in that session, one per 45 s keepwarm) and Kick republishes per-segment URLs with
+a rotating edge host — the exact invalidation the comment at
+`session.py:280` documents. So the warmed URLs are stale by the time the click
+lands, and the click pays the CDN.
+
+Two candidate fixes, neither shipped here because neither has a before/after under
+a quiet host: (a) re-warm the tail on each `playlist_refresh` (one 73 KB fetch per
+45 s per live session — cheap, but it puts a background GET in front of the click,
+which this file has paid for before: the 7 444 ms five-fragment episode), or
+(b) key the live fragment cache by a host-agnostic identity (segment ordinal in
+the window) and rewrite the host at serve time — no extra fetch, but it touches
+the cache key every measured arm depends on. The decision needs one quiet-window
+run of each, and the box has not been quiet today.

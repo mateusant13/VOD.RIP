@@ -340,7 +340,8 @@
       "unmeasured": [
         "YouTube live tile absent",
         "Kick VOD/clip URLs"
-      ]
+      ],
+      "kick_live_mechanism": "20/20 segment_serve path=upstream on sid=c3615424; tail warm is stale because the live window advances and Kick rotates the edge host"
     }
   },
   "sections": {
