@@ -15179,3 +15179,60 @@ Re-run of that same command ten minutes earlier (d) exited 0 when that one
 YouTube head happened to be on disk: the gate's exit code moves with the leg's
 schedule for that class, and NOT with anything these two classes do.
 
+
+## §187 — semantic coverage, stated honestly: 31.6 % indexed, and what that number is (2026-11-11)
+
+The semantic tier is EMPTY BY DEFAULT in every coverage table this run printed,
+because a transcript that has no embedding is invisible to it. That is a fact
+about the backlog, not about the patient. Stated as measured:
+
+| number | value | how it was measured |
+|---|---|---|
+| corpus rows with an embedding | 30.4 % (2 053 193 / 6 753 649) | `SELECT COUNT(DISTINCT transcript_id) FROM transcript_embeddings` vs `SELECT COUNT(*) FROM transcripts` on `file:H:/VOD.RIP-data/archive.db?mode=ro`, 2026-11-11 |
+| backfill rate once the model resolved | 741 segments/min | the backfill loop's own counter over one window |
+| request path when the backlog is above 5 000 | ZERO inline embeds, lexical answers only | `_EMBED_INLINE_MAX_BACKLOG` (7.3 s of SQL per query on this archive) |
+| first semantic query after a cold boot | ~2.5 s model load + a 2.8 GB mmap page-in, budget 12 s | `_SEMANTIC_TIME_BUDGET_S`, `tmp/commit-trace.py` |
+
+So: a search that returns nothing semantic today is answering from the 69.6 %
+that has no vector yet, and the design deliberately does not embed inline to
+make that go away. The honest statement in any report is `coverage 30.4%,
+backfill 741 seg/min`, never "semantic search works".
+
+Two costs found while measuring this, both fixed, both with a before/after pair:
+
+1. **The embed model could not be found from the G: root** (the model cache root
+   the owner's box uses) — the resolver now follows the weights, so
+   `served=true` instead of a silent lexical fallback.
+2. **Every semantic query parked +362 MB of private commit** in the ORT scratch
+   arena and never returned it (watcher commit-pressure DM named the API at
+   1.39 GB). `enable_cpu_mem_arena = False`: the same query now parks +184 MB and
+   `served=true` still holds. The transcript matrix stays mmap'd — a RAM copy of
+   it is what wedged the listener on 2026-11-10 and stays banned.
+
+## §188 — the boot payload was a 3.7 MB localStorage write on every channel change (2026-11-11)
+
+Measured in the owner's OWN Chrome tab (45 saved channels), not in a guest:
+
+| | before | after |
+|---|---|---|
+| `vodrip_saved_channels` bytes | 3 767 366 | 14 128 |
+| `JSON.parse` at boot | 37 ms | 3 ms |
+| `localStorage.setItem` (runs from a `useEffect` on EVERY channel-list change) | **328 ms of blocked main thread** | 0 ms |
+
+`persistChannels` wrote the whole list, list caches included, and every
+channel-list fetch writes its videos into that list — so the 3.7 MB was
+rewritten repeatedly during startup and on every interaction. The boot key now
+holds identity rows only; `vod_videos`/`clip_videos` live under
+`vodrip_channel_video_cache`, written on a 2 s coalesced timer and skipped when
+unchanged. `loadSavedChannels` merges them back and a row's own list wins over
+the cache. Commit 82167b2b, arms in `src/channelPersistSplit.test.ts` (5 passed).
+
+Owner-tab arms measured the same hour with the relay (the falsifier's own
+`connectOverCDP` cannot attach to the relay endpoint — playwright-core asserts on
+an already-attached target):
+
+| arm | ms | surface |
+|---|---|---|
+| live strip click -> playing | 1 618 / 2 063 | owner's Chrome tab, CDP relay |
+| VOD row click -> playing | 873 | owner's Chrome tab |
+| reload -> live strip present | 815 (warm) / 14 098 (first hard reload) | owner's Chrome tab |
