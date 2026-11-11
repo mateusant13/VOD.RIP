@@ -9,13 +9,26 @@ construction, and therefore NOT part of the denominator.
 The denominator is the warmable population: newest `--per-platform` rows per
 platform per channel, minus rows older than PLATFORM_VOD_RETENTION_DAYS. The
 numerator is `GET /api/preview/warm/status` answering `ready` with
-`seconds >= --min-seconds`. YouTube carries `head_mode` (`unknown` = the leg
-never probed it), Twitch/Kick do not — that difference is the diagnosis.
+`seconds >= --min-seconds`. Every platform now carries `head_mode` (`unknown` =
+the leg never probed it), and the value is the row CLASS the leg persisted.
 
 A row whose only muxed rows are HLS playback playlists answers
 `head_mode=hls_only` and prints as its own class, NOT as a cold miss: the media
 exists behind a playlist, and the playlist half (`prog_head._hls_head_warm`) is
 what warms it. It stays in the denominator until that warm lands.
+
+Three more classes, added 2026-11-11 (`runs/TC-20261027-preview-3s.md` §186):
+
+* `head_mode=hls_master` - Twitch/Kick rows whose muxed media arrives as ONE
+  master playlist (`vod_head.note_hls_master_tier`). A SHAPE, not an absence: it
+  STAYS in the denominator, so a cold master row is a real miss.
+* `head_mode=upstream_unavailable` - a PERSISTED terminal verdict
+  (`services.preview.upstream`): members-only YouTube, subscriber-only Twitch,
+  private/removed VOD. Nothing can warm it; it leaves the denominator and never
+  counts as a defect of the leg.
+* `duplicate` - the app's OWN warm plan collapses a cross-platform simulcast
+  (`sameWarmVod` / `same_warm_stream`, YouTube > Twitch > Kick), so the dropped
+  copy is outside this gate's contract. Proved by the planned twin, never guessed.
 
     py -3 -m watcher run --cpu 20 -- py -3 scripts/measure-warm-coverage.py
     py -3 -m watcher run --cpu 20 -- py -3 scripts/measure-warm-coverage.py --json --out tmp/cov1.json
@@ -107,6 +120,10 @@ def status(url):
         "seconds": float(body.get("seconds") or 0.0),
         "session": bool(body.get("session_available")),
         "head_mode": body.get("head_mode"),
+        # The persisted terminal verdict's own words (head_mode
+        # "upstream_unavailable"): printed beside the class so the row says WHY
+        # instead of only that it is gone.
+        "unavailable_reason": body.get("unavailable_reason"),
         "url": url,
     }
 
@@ -125,6 +142,7 @@ def measure(rows, min_seconds, workers):
                 "seconds": body.get("seconds", 0.0),
                 "session": body.get("session", False),
                 "head_mode": body.get("head_mode"),
+                "unavailable_reason": body.get("unavailable_reason"),
                 "error": body.get("error"),
                 "warm": bool(
                     body.get("ready")
@@ -156,11 +174,41 @@ _MISS_PROBE_SCRIPT = (
     "        hls = [f for f in muxed\n"
     "               if (f.get('protocol') or '').lower() in\n"
     "               ('m3u8', 'm3u8_native', 'm3u8_ffmpeg')]\n"
+    "        source = str(info[4] or '') if isinstance(info, tuple) and len(info) > 4 else ''\n"
+    "        # A MASTER ROW: the resolver hands ONE playlist and NO format list\n"
+    "        # (measured on Kick, 2026-11-11: `info[5] is None`, source 'hls').\n"
+    "        # Followed ONCE through the production fetch (byte cap\n"
+    "        # `_VOD_HEAD_MAX_PLAYLIST_BYTES`) and counted only when a rung names\n"
+    "        # BOTH codecs, so the class is measured, not inferred from a shape.\n"
+    "        master = 0\n"
+    "        if source == 'hls' and not d.get('formats') and str(info[0] or ''):\n"
+    "            try:\n"
+    "                from services.preview import vod_head as V\n"
+    "                text = V._fetch_text(str(info[0]), info[1] or {}) or ''\n"
+    "                for rest in text.split('#EXT-X-STREAM-INF')[1:]:\n"
+    "                    attrs = rest.split(chr(10), 1)[0]\n"
+    "                    if 'mp4a' in attrs and ('avc1' in attrs or 'hvc1' in attrs):\n"
+    "                        master += 1\n"
+    "            except BaseException:\n"
+    "                master = 0\n"
     "        verdict = {'live_status': d.get('live_status'), 'muxed': len(muxed),\n"
     "                   'progressive': len(prog), 'is_live': d.get('is_live'),\n"
-    "                   'hls': len(hls)}\n"
+    "                   'hls': len(hls), 'source': source, 'master': master}\n"
     "    except BaseException as exc:\n"
-    "        verdict = {'error': type(exc).__name__ + ': ' + str(exc)[:240]}\n"
+    "        # THE PRODUCTION TAXONOMY, in the child where the exception lives:\n"
+    "        # `upstream.terminal_reason` is the warm leg's own predicate and\n"
+    "        # `_youtube_soft_neg_error` is the bot-gate one, so the gate cannot\n"
+    "        # grow a second opinion about what a failure means.\n"
+    "        terminal, soft = '', False\n"
+    "        try:\n"
+    "            from services.preview import upstream as U\n"
+    "            from services.ytdlp_hls import _youtube_soft_neg_error\n"
+    "            terminal = U.terminal_reason(exc)\n"
+    "            soft = bool(_youtube_soft_neg_error(exc))\n"
+    "        except BaseException:\n"
+    "            pass\n"
+    "        verdict = {'error': type(exc).__name__ + ': ' + str(exc)[:240],\n"
+    "                   'terminal': terminal, 'soft_neg': soft}\n"
     "    verdict['url'] = url\n"
     "    print(json.dumps(verdict), flush=True)\n"
 )
@@ -176,12 +224,37 @@ def _why_from_verdict(body):
     found no PROGRESSIVE tier (its muxed entries are HLS), so the row was
     reported as a defect when it is a class. An instrument that disagrees with
     production about the predicate prices the leg for work it cannot do.
+
+    THE FAILURE CLASSES ARE THE PRODUCTION ONES TOO (measured 2026-11-11,
+    `tmp/cov-20261111-c.json`, 369 rows): the child answers `terminal` and
+    `soft_neg` from `upstream.terminal_reason` / `_youtube_soft_neg_error` instead
+    of this function keyword-matching the message. The old heuristic put six
+    "Join this channel ... members-only" rows and three "removed by the uploader"
+    rows in `resolver failed` (a REAL MISS, i.e. the leg was priced for a row
+    nobody can warm) while it let a bot-gate row through under the word
+    "unavailable" - the two directions disagree with the leg about the same text.
+
+    A MASTER ROW IS A CLASS, NOT AN ABSENCE (`master` from the probe): Kick's
+    resolver returns `(master.m3u8, headers, "Kick", [], "hls", None)` - an EMPTY
+    format list BY CONSTRUCTION - so "no muxed tier at any height" is a statement
+    about the instrument, not about the row. MEASURED 2026-11-11 on a cold Kick
+    row: 5 rungs at 160-1080, every one `CODECS="avc1…,mp4a.40.2"`, the 160p media
+    playlist ENDLIST with 1 407 segments, and the production warm landed
+    `ready=true bytes=365 472 seconds=10.0 playlist_cached=true head_mode=hls_master`
+    in 4.22 s. The class stays IN the denominator: it is warmable, so a cold row of
+    it is a real miss.
     """
     err = str(body.get("error") or "")
     if err:
-        low = err.lower()
-        if "unavailable" in low or "subscriber" in low or "private" in low or "not found" in low:
-            return f"unavailable upstream? {err}"
+        if str(body.get("terminal") or ""):
+            return f"upstream_unavailable: {err}"
+        if body.get("soft_neg"):
+            # NOT terminal and NOT a warm failure: the platform is gating the
+            # whole lane ("Sign in to confirm you're not a bot" / "preview
+            # unavailable for this video"), which lifts on its own. Treated as
+            # terminal it re-armed the 2 h global pause 14 times in one 12 h
+            # window (`upstream.py`'s header records the measurement).
+            return f"platform gate (retryable): {err}"
         return f"resolver failed: {err}"
     if body.get("live_status") in ("is_live", "is_upcoming") or body.get("is_live"):
         return "live now: no muxed tier, warmed by the live leg, not the head leg"
@@ -208,6 +281,13 @@ def _why_from_verdict(body):
             "real miss: muxed formats exist but none is a PROGRESSIVE variant the head "
             "leg can prefix (HLS/DASH only) - the DASH head path must serve it or this "
             "row stays cold"
+        )
+    if body.get("master"):
+        return (
+            f"hls_master: the resolver hands ONE master playlist and NO format list "
+            f"({int(body['master'])} rung(s) carry both codecs) - the muxed media lives "
+            f"inside the master, so the playlist half + first segments are what warm "
+            f"this class; cold here means the leg has not reached the row"
         )
     return (
         "no muxed tier at any height (the resolver's own format list): no format carries "
@@ -309,6 +389,19 @@ def classify_misses(urls):
     return reasons
 
 
+#: The reason prefixes that are a CLASS about the row, never a defect of the leg.
+#: ONE list, read by `real_misses` and by `render`'s structural accounting, so the
+#: exit code cannot drift from the table that explains it.
+_STRUCTURAL_PREFIXES = (
+    "live now",
+    "no muxed tier",
+    "hls_only",
+    "upstream_unavailable",
+    "platform gate",
+    "duplicate",
+)
+
+
 def real_misses(misses):
     """The misses that FAIL the gate: everything not excluded by construction.
 
@@ -318,13 +411,22 @@ def real_misses(misses):
     """
     return [
         r for r in misses
-        if not str(r.get("why", "")).startswith(
-            ("live now", "no muxed tier", "hls_only", "unavailable upstream?")
-        )
+        if not str(r.get("why", "")).startswith(_STRUCTURAL_PREFIXES)
     ]
 
 
-def render(table):
+def render(table, duplicates=None):
+    """The table + the class columns + every cold row's reason.
+
+    `duplicates` maps a URL to the planned TWIN's URL: the app's own warm plan
+    collapses a cross-platform simulcast (`sameWarmVod` in the client,
+    `same_warm_stream` in the leg - YouTube > Twitch > Kick), so the copy it
+    dropped is outside the contract this gate measures. Measured 2026-11-11: all
+    6 cold Kick rows were the Kick half of a jb_sniper simulcast whose Twitch twin
+    was planned and warm, and the pre-fix table priced them as
+    "no muxed tier at any height" - a class about the instrument, not the row.
+    """
+    duplicates = duplicates or {}
     lines = []
     agg = defaultdict(lambda: [0, 0])
     # A ROW WITH NO MUXED TIER IS NOT WARMABLE, so it is not in the denominator.
@@ -345,10 +447,24 @@ def render(table):
     # named, so a class stops counting as a real miss (the pre-fix table priced
     # `b4X7Szb8fH0` as a cold click for exactly this reason).
     hls_only = [row for row in table if row.get("head_mode") == "hls_only"]
+    # THE THIRD AND FOURTH CLASSES (2026-11-11).
+    #   * `hls_master` - Twitch/Kick rows whose muxed media arrives as ONE master
+    #     playlist (`vod_head.note_hls_master_tier`). A SHAPE, not an absence: this
+    #     row is warmable and STAYS in the denominator, so a cold one is a real
+    #     miss. Measured on a cold Kick row: 5 all-codec rungs, ENDLIST media
+    #     playlist, production warm `ready=true bytes=365 472 seconds=10.0` in 4.22 s.
+    #   * `upstream_unavailable` - a PERSISTED terminal verdict
+    #     (`services.preview.upstream`): members-only YouTube, subscriber-only
+    #     Twitch, private/removed VOD. Nothing can warm it, so it leaves the
+    #     denominator; it must not be priced as a defect of the leg.
+    master_rows = [row for row in table if row.get("head_mode") == "hls_master"]
+    terminal = [row for row in table if row.get("head_mode") == "upstream_unavailable"]
+    dupe_rows = [row for row in table if row["url"] in duplicates]
     warmable = [
         row
         for row in table
-        if row.get("head_mode") not in ("no_progressive", "hls_only")
+        if row.get("head_mode") not in ("no_progressive", "hls_only", "upstream_unavailable")
+        and row["url"] not in duplicates
     ]
     for row in warmable:
         agg[row["platform"]][0] += 1
@@ -371,13 +487,40 @@ def render(table):
             f"hls_only by class={len(hls_only)} (head_mode=hls_only: the muxed rows are "
             f"HLS PLAYBACK PLAYLISTS - the playlist half warms them, no byte prefix exists)"
         )
+    if master_rows:
+        lines.append(
+            f"hls_master by class={len(master_rows)} "
+            f"(head_mode=hls_master: warm={sum(1 for r in master_rows if r['warm'])}, "
+            f"cold={sum(1 for r in master_rows if not r['warm'])} - Twitch/Kick rows whose "
+            f"muxed media arrives as ONE master playlist; the playlist half + first "
+            f"segments warm them, so this class STAYS in the denominator)"
+        )
+    if terminal:
+        lines.append(
+            f"upstream_unavailable by class={len(terminal)} "
+            f"(head_mode=upstream_unavailable: a PERSISTED terminal verdict - members-only "
+            f"YouTube, subscriber-only Twitch, private/removed VOD; nothing can warm it and "
+            f"it is not a defect of the leg)"
+        )
+    if dupe_rows:
+        lines.append(
+            f"duplicate by class={len(dupe_rows)} (the app's OWN warm plan collapses a "
+            f"cross-platform simulcast - sameWarmVod / same_warm_stream, YouTube > Twitch > "
+            f"Kick - so the dropped copy is outside this gate's contract; warm="
+            f"{sum(1 for r in dupe_rows if r['warm'])})"
+        )
     misses = [row for row in table if not row["warm"]]
     lines.append(f"misses={len(misses)}")
     # ONE child for every row that needs the resolver (MEASURED 2026-11-10: one child
     # per row was the stutter DM's culprit - 118 893 io ops/s at 0.9 MB/s). Rows whose
-    # class is already on disk never reach the resolver at all.
+    # class is already on disk never reach the resolver at all, and neither does a
+    # row the app's planner excluded: the resolver costs a request per row.
     whys = classify_misses(
-        [row["url"] for row in misses if row.get("head_mode") in (None, "unknown")]
+        [
+            row["url"]
+            for row in misses
+            if row.get("head_mode") in (None, "unknown") and row["url"] not in duplicates
+        ]
     )
     for row in misses:
         # EVERY miss carries a reason, not only the unknown-head ones: a row that
@@ -386,7 +529,22 @@ def render(table):
         # the script returned 0 whenever `total[0]` (the row COUNT) was non-zero,
         # i.e. it could not fail at all - the gate card asked for an exit 0 and the
         # exit code meant nothing.
-        if row["head_mode"] == "no_progressive":
+        if row["url"] in duplicates:
+            row["why"] = (
+                f"duplicate: the same broadcast as the planned {duplicates[row['url']]} "
+                f"(cross-platform simulcast, collapsed by the app's own warm plan) - "
+                f"outside this gate's contract"
+            )
+        elif row["head_mode"] == "upstream_unavailable":
+            # A CLASS, not a miss: the platform answered "gone / private /
+            # subscriber-only" and the warm leg persisted that verdict
+            # (`services.preview.upstream`). Re-warming is a no-op for 7 days and
+            # nothing on this box can change the answer inside that window.
+            row["why"] = (
+                "upstream_unavailable: "
+                + str(row.get("unavailable_reason") or "persisted terminal verdict")
+            )
+        elif row["head_mode"] == "no_progressive":
             # A CLASS, not a miss: the head leg recorded no muxed progressive variant
             # for this row. MEASURED 2026-11-10: that record is NOT proof - itag 18 is
             # muxed for VfJedNCmmIU and its `_360.bin` head exists, while a later
@@ -408,6 +566,14 @@ def render(table):
                 "hls_only: the muxed rows are HLS PLAYBACK PLAYLISTS - the playlist "
                 "half is what warms this class, no byte prefix exists"
             )
+        elif row["head_mode"] == "hls_master":
+            # A REAL MISS: this class IS warmable (playlist half + first segments),
+            # so a cold row of it is the leg not having reached the row - named, not
+            # excused.
+            row["why"] = (
+                "real miss: head_mode=hls_master (a master row: the playlist half + "
+                "first segments warm it) but no head is on disk"
+            )
         elif row["head_mode"] in (None, "unknown"):
             row["why"] = whys.get(row["url"]) or "unclassified (no verdict returned)"
         else:
@@ -415,18 +581,19 @@ def render(table):
         lines.append(f"  cold: {row['channel']} / {row['platform']} {row['url']}")
         lines.append(f"        why: {row['why']}")
     structural = [
-        r
-        for r in misses
-        if str(r.get("why", "")).startswith(("live now", "no muxed tier", "hls_only"))
+        r for r in misses if str(r.get("why", "")).startswith(_STRUCTURAL_PREFIXES)
     ]
-    upstream = [r for r in misses if str(r.get("why", "")).startswith("unavailable upstream?")]
-    real = [r for r in misses if r not in structural and r not in upstream]
+    upstream = [r for r in misses if str(r.get("why", "")).startswith("upstream_unavailable")]
+    gate_lane = [r for r in misses if str(r.get("why", "")).startswith("platform gate")]
+    real = [r for r in misses if r not in structural]
     lines.append(
-        f"accounted structurally: {len(structural)} (live now / no muxed tier / hls_only) "
-        f"UNAVAILABLE UPSTREAM: {len(upstream)} (nothing to warm; the LISTING should not offer "
-        f"these - owner decision) REAL MISSES: {len(real)}"
+        f"accounted structurally: {len(structural)} (live now / no muxed tier / hls_only / "
+        f"duplicate) UPSTREAM_UNAVAILABLE: {len(upstream)} (nothing to warm; persisted "
+        f"terminal verdict) PLATFORM GATE (retryable): {len(gate_lane)} REAL MISSES: {len(real)}"
     )
-    modes = Counter((row["platform"], row["head_mode"]) for row in misses if row["head_mode"])
+    modes = Counter(
+        (row["platform"], row.get("head_mode")) for row in misses if row.get("head_mode")
+    )
     for (platform, mode), count in sorted(modes.items(), key=lambda item: -item[1]):
         lines.append(f"  {count:3d}  miss with head_mode={mode} ({platform})")
     by_channel = Counter((row["channel"], row["platform"]) for row in misses)
@@ -448,6 +615,52 @@ def diff(before_path, misses):
         print(f"  gained {key[0]} / {key[1]} {key[2]}")
     for key in lost[:15]:
         print(f"  LOST   {key[0]} / {key[1]} {key[2]}")
+
+
+def duplicates(settings, urls):
+    """Cold URLs the app's OWN warm plan collapses as cross-platform simulcasts.
+
+    `{dropped_url: twin_url}` for the rows in *urls*. The leg's plan is
+    `warm_refresher.build_plan` (newest `PLAN_PER_PLATFORM` per platform per
+    channel, then `same_warm_stream` in platform order) and the CLIENT builds the
+    same plan with the same rule (`src/previewPlayerUtils.ts`,
+    `planChannelWarmUrls`): one broadcast published on Twitch AND Kick is warmed
+    ONCE. A row the plan dropped is therefore outside the contract this gate
+    measures, and pricing it is the `hls_only` mistake again - an instrument
+    disagreeing with production about what is warmable.
+
+    MEASURED 2026-11-11 (`tmp/cov-20261111-c.json`): all 6 cold Kick rows were the
+    Kick half of a jb_sniper simulcast whose Twitch twin was planned, and the
+    pre-fix table attributed them to "no muxed tier at any height".
+
+    Only the COLD rows are looked up (the walk is per channel, the comparison is
+    rows x planned), so a clean table costs nothing.
+    """
+    wanted = {str(u) for u in urls if u}
+    if not wanted:
+        return {}
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
+    from services.preview.warm_refresher import build_plan, same_warm_stream  # noqa: PLC0415
+
+    out = {}
+    for chan in settings.get("saved_channels") or []:
+        chan = chan or {}
+        rows = [
+            r for r in (chan.get("vodVideos") or [])
+            if str((r or {}).get("url") or "") in wanted
+        ]
+        if not rows:
+            continue
+        planned = {r["url"] for r in build_plan([chan])["rows"]}
+        kept = [r for r in (chan.get("vodVideos") or []) if str((r or {}).get("url") or "") in planned]
+        for row in rows:
+            url = str(row.get("url") or "")
+            if url in planned or url in out:
+                continue
+            twin = next((k for k in kept if same_warm_stream(k, row)), None)
+            if twin is not None:
+                out[url] = str(twin.get("url") or "")
+    return out
 
 
 def plan_overlap(settings):
@@ -556,7 +769,7 @@ def main(argv):
         good = [{"why": "live now: no muxed tier, warmed by the live leg, not the head leg"}]
         bad = [{"why": "real miss: head_mode=progressive but not warm"}]
         unknown = [{}]
-        gone = [{"why": "unavailable upstream? services.twitch_gql_service.TwitchVodUnavailable: subscriber-only"}]
+        gone = [{"why": "upstream_unavailable: TwitchVodUnavailable: subscriber-only"}]
         # A no-progressive row: cold, a head_mode on it, and STILL not a failure. This
         # arm exists because render() used to label it `real miss: head_mode=...`, i.e.
         # the gate priced the leg for a class it cannot serve (receipt SS18.2).
@@ -605,9 +818,85 @@ def main(argv):
         assert real_misses([{"why": "unclassified (batch child produced no verdict: boom)"}]), (
             "a dead batch child must FAIL the gate, not read as an upstream defect"
         )
+        # THE FOURTH CLASS (2026-11-11): a persisted TERMINAL verdict. Members-only
+        # YouTube / subscriber-only Twitch / removed VOD is a verdict about the ROW,
+        # so it leaves the denominator, prints its own column and never fails the
+        # gate. The pre-fix gate priced 9 of these as `resolver failed` REAL MISSES
+        # while letting a bot-gate row through under the word "unavailable".
+        terminal_row = [{"channel": "Mandiocaa", "platform": "YouTube", "url": "u",
+                         "warm": False, "head_mode": "upstream_unavailable",
+                         "unavailable_reason": "RuntimeError: Join this channel ..."}]
+        term_text, term_total, term_misses = render(terminal_row)
+        assert term_total == [0, 0], (
+            f"a terminal row must leave the denominator, got {term_total}"
+        )
+        assert real_misses(term_misses) == [], (
+            "a terminal upstream verdict is a class, not a gate failure"
+        )
+        assert "upstream_unavailable by class=1" in term_text, (
+            "the terminal class must print its own column"
+        )
+        assert "why: upstream_unavailable" in term_text, (
+            "the cold row's reason must name the class and carry the recorded reason"
+        )
+        assert "Join this channel" in term_text, "the recorded reason must be printed"
+        assert not real_misses([{"why": _why_from_verdict(
+            {"error": "RuntimeError: Join this channel to get access", "terminal": "RuntimeError: Join this channel to get access"}
+        )}]), "a probe verdict the production predicate calls terminal is a class"
+        assert not real_misses([{"why": _why_from_verdict(
+            {"error": "RuntimeError: YouTube preview unavailable for this video", "soft_neg": True}
+        )}]), "a bot-gate verdict is retryable, not a miss of the leg"
+        assert real_misses([{"why": _why_from_verdict(
+            {"error": "KeyError: 'formats'"}
+        )}]), "an UNEXPLAINED resolver failure is still a real miss"
+        # THE KICK CLASS (2026-11-11): a resolver that hands ONE master playlist and
+        # NO format list. `master` counts rungs inside the master that carry both
+        # codecs, so the class is measured, not inferred. It STAYS in the
+        # denominator (the playlist half + first segments warm it) - a cold row of
+        # it is a real miss, which is the opposite of the pre-fix "no muxed tier".
+        kick_why = _why_from_verdict({"source": "hls", "muxed": 0, "master": 5})
+        assert kick_why.startswith("hls_master:"), (
+            f"a master row must name its class, got {kick_why!r}"
+        )
+        assert real_misses([{"why": kick_why}]), (
+            "a master row is WARMABLE - a cold one is a real miss, never an absence"
+        )
+        assert not real_misses([{"why": _why_from_verdict({"muxed": 0})}]), (
+            "a genuinely empty format list (no master) is still the absence class"
+        )
+        master_row = [{"channel": "xqc", "platform": "Kick", "url": "k", "warm": True,
+                       "head_mode": "hls_master"}]
+        master_text, master_total, _ = render(master_row)
+        assert master_total == [1, 1], (
+            f"a master row is warmable and warm, got {master_total}"
+        )
+        assert "hls_master by class=1" in master_text, (
+            "the master class must print its own column"
+        )
+        # THE DUPLICATE CLASS: the row the app's own planner collapsed into a
+        # cross-platform twin. Proof is the twin, so it is passed in; the SAME row
+        # with no twin is a plain real miss (the exclusion requires the proof).
+        dupe_row = [{"channel": "jb_sniper", "platform": "Kick", "url": "d", "warm": False,
+                     "head_mode": "hls_master"}]
+        dupe_text, dupe_total, dupe_misses = render(
+            dupe_row, {"d": "https://www.twitch.tv/videos/1"}
+        )
+        assert dupe_total == [0, 0], (
+            f"a duplicate row is outside the contract, got {dupe_total}"
+        )
+        assert real_misses(dupe_misses) == [], "a duplicate is a class, not a gate failure"
+        assert "duplicate by class=1" in dupe_text, "the class must print its own column"
+        lone_text, lone_total, lone_misses = render(dupe_row)
+        assert lone_total == [1, 0], (
+            f"without a twin the row is still in the contract, got {lone_total}"
+        )
+        assert len(real_misses(lone_misses)) == 1, (
+            "a master row with no planned twin and no head is a real miss"
+        )
         print("self-check OK: live/structure and upstream-refused excluded; real miss and "
               "unexplained miss fail; muxed-only-HLS and a dead batch child fail too; the "
-              "hls_only class is excluded and prints its own column")
+              "hls_only, upstream_unavailable and duplicate classes are excluded and each "
+              "prints its own column; hls_master stays in the denominator and cold masters FAIL")
         return 0
 
     settings = json.load(open(_settings_path(), encoding="utf-8"))
@@ -621,6 +910,10 @@ def main(argv):
     )
     started = time.monotonic()
     table = measure(rows, args.min_seconds, args.workers)
+    # The app's own planner collapses a cross-platform simulcast into one warm:
+    # a cold row it dropped is outside this gate's contract (proved by the twin,
+    # never by heuristic). Computed for the COLD rows only.
+    dupes = duplicates(settings, [row["url"] for row in table if not row["warm"]])
     if args.negative:
         # The contract row is the first `per_platform` of each (channel, platform)
         # in listing order; population() emits them newest-first, so the tail row
@@ -631,7 +924,7 @@ def main(argv):
             order[key] += 1
             row["in_contract"] = order[key] <= args.per_platform
         outside = [r for r in table if not r["in_contract"]]
-        text, total, misses = render([r for r in table if r["in_contract"]])
+        text, total, misses = render([r for r in table if r["in_contract"]], dupes)
         text += f"\nnegative control (outside the contract): {len(outside)} row(s)"
         for row in outside:
             text += (
@@ -640,7 +933,7 @@ def main(argv):
                 f"seconds={row['seconds']:.1f} head_mode={row['head_mode']}"
             )
     else:
-        text, total, misses = render(table)
+        text, total, misses = render(table, dupes)
     if args.diff:
         diff(args.diff, misses)
     if args.json:
@@ -654,14 +947,11 @@ def main(argv):
         json.dump(table, open(target, "w", encoding="utf-8"), ensure_ascii=False)
         print(f"wrote {target}")
     # The gate's contract: every contract row is either warm or excluded BY
-    # CONSTRUCTION (live now, no muxed tier at any height). A real miss is the
-    # only thing an exit 1 may mean.
-    real = [
-        r for r in misses
-        if not str(r.get("why", "")).startswith(
-            ("live now", "no muxed tier", "hls_only", "unavailable upstream?")
-        )
-    ]
+    # CONSTRUCTION (live now, no muxed tier, hls_only, a duplicate of a planned
+    # twin, a persisted terminal verdict, the platform's own bot gate). A real
+    # miss is the only thing an exit 1 may mean - read from `real_misses`, the
+    # ONE vocabulary, so the exit code cannot drift from the table.
+    real = real_misses(misses)
     for row in real:
         print(f"REAL MISS {row['channel']} / {row['platform']} {row['url']} ({row.get('why')})")
     return 0 if not real else 1

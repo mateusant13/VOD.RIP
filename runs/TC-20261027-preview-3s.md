@@ -14917,3 +14917,265 @@ first `vod` failure recorded with the leg-first and hls_only changes in the tree
 but the run is CLASS-INVALID, so it is named here and NOT attributed: the next
 run must be taken at a quiet window with a fresh `build-copy` before anything is
 fixed on the strength of it.
+
+### §80.5 The owner's own Chrome, over raw CDP (2026-11-11 04:3xZ)
+
+Playwright's `connectOverCDP` cannot drive this browser (60 s timeout on the WS
+handshake) while a raw WebSocket to the same `webSocketDebuggerUrl` answers
+`Target.getTargets` in **7 ms**. So the arm is driven over raw CDP
+(`Page.navigate` + `Runtime.evaluate` + `Input.dispatchMouseEvent`), a tab
+created with `PUT /json/new`.
+
+**What the owner's tab does show, measured page-side:**
+
+| step | result |
+|---|---|
+| fresh load -> `[data-testid="live-now-strip"]` in the DOM | **973 ms** (2 live buttons) |
+| click a live card -> `/api/preview/live` 200 | yes, every attempt |
+| -> `POST /api/preview/session/<sid>` 200 | yes |
+| -> `GET .../hls/<sid>/master.m3u8` 200, two `resource?id=...` 200 | yes |
+| -> `[data-live-popup]` in the DOM | **40 956 ms** in one run, **never** (>=18 s) in the next |
+| -> `<video>` readyState | **0** with `src=blob:...`, no `[data-preview-error]` |
+| one `resource?id=rep...` request | **404** |
+
+So on this surface the strip is inside budget and the click path is not: the
+popup itself mounts tens of seconds late or not at all, and the media element
+never reaches data. Host at measurement: **82-96 % of 20 cores**, and the
+consumers are NOT this lane - `ffmpeg` encodes from `I:\!gravador` (291 % + 40 %),
+`watcher serve` (79 %), `chatterino` (62 %), another project's
+`console-spawn-audit.py` (62 %), Chrome GPU (55 %), a headless Edge (46 % + 48 %).
+
+Recorded, **not** attributed: a 40.9 s popup under that load is the queue until a
+quiet-window run reproduces it. The **404 on `resource?id=rep...`** is not a
+queue effect and is the next thing to chase.
+
+Also recorded: the shipped bundle logs a FAILING self-check on this path -
+`assert: panel row index NaN time` (`src/previewPlayerUtils.ts:3659`,
+`activePanelRowIndex(offs, NaN) === -1` is false). A self-check that fails in the
+delivered bundle either should not ship or should be fixed.
+
+## §186 — the `hls_master` and `upstream_unavailable` classes: two cold classes that were statements about the instrument (2026-11-11)
+
+`tmp/cov-20261111-b.json` (404 rows, exit 1) named four cold classes. Two of them
+were not the leg's fault and the gate said otherwise:
+
+| what the gate printed | rows in b.json | what it really was |
+|---|---|---|
+| `no muxed tier at any height (the resolver's own format list)` | 12 Kick | the resolver's format list is EMPTY BY CONSTRUCTION for Kick; the muxed rungs are named inside ONE master playlist |
+| `unavailable upstream? …` (Join this channel / subscriber-only / VOD removed) | 7 YouTube members-only + 4 YouTube `preview unavailable` + 16 Twitch `TwitchVodUnavailable` + 2 Kick `KickVideoUnavailable` | a verdict about the ROW: no warm can ever land, and every pass paid the resolve again |
+| `real miss: a progressive muxed tier exists and the head is cold` | 2 YouTube | left alone (another lane owns the leg schedule) |
+
+### 1. Kick: measured first, then classed
+
+`tmp/redwatch/probe_kick_master.py <url>` — the PRODUCTION resolver
+(`services.preview.session.resolve_stream_info`) plus the PRODUCTION fetch
+(`vod_head._fetch_text`), on the cold row `kick.com/cellbit/videos/fd077061-e535-40f5-a5ed-cbfa6f581a00`:
+
+```
+resolve_s 0.02   source "hls"   info_is_none true   formats 0   progressive 0   kick_variants 0
+master_fetch_s 0.31   master_bytes 1331   master_rungs 5
+  RESOLUTION=1920x1080  CODECS="avc1.42C028,mp4a.40.2"
+  RESOLUTION=1280x720   CODECS="avc1.4D401F,mp4a.40.2"
+  RESOLUTION=852x480    CODECS="avc1.4D401F,mp4a.40.2"
+  RESOLUTION=640x360    CODECS="avc1.4D401F,mp4a.40.2"
+  RESOLUTION=284x160    CODECS="avc1.4D401F,mp4a.40.2"
+media_url …/160p30/playlist.m3u8   media_bytes 61808   media_segments 820   media_endlist true
+warm_vod_head_blocking → ok in 1.8 s
+status after: ready=true bytes=356448 seconds=10.01 playlist_cached=true head_mode=hls_master height=160
+```
+
+Second row, `kick.com/jb_sniper/videos/c3ff5778-…`: master 1 341 B in 0.74 s, 5
+rungs, media playlist 1 407 segments, warm 4.22 s →
+`ready=true bytes=365472 seconds=10.0 playlist_cached=true head_mode=hls_master`.
+
+Conclusion from the evidence, not from the shape: the row is **muxed and
+warmable**; `_warm_hls` already followed the master and stored the picked rung's
+media playlist + first segments. What was missing was the NAME of the class, so
+`vod_head._warm_hls` now records the source shape (`note_hls_master_tier` →
+`kick|twitch_<vid>.hls_master.json`) and `vod_head_status` answers
+`head_mode="hls_master"`, which the gate prints in its own column. The class is
+NOT an exclusion: a cold `hls_master` row stays a REAL MISS.
+
+Cost of the class, declared: **one** master fetch per cold Kick row (the same
+fetch the warm already made), capped at `_VOD_HEAD_MAX_PLAYLIST_BYTES`
+(4 MiB, `_fetch_text`); head = `_HEAD_TARGET_SEC` 6 s or
+`_VOD_HEAD_MAX_SEGMENTS` 8 segments, `_VOD_HEAD_MAX_SEC` 30 s ceiling;
+class TTL **6 h on read** (`_HLS_MASTER_TTL_SEC`), playlist TTL
+`_VOD_HEAD_PLAYLIST_TTL_SEC` = 24 h, head TTL `_VOD_HEAD_TTL_SEC` = 24 h.
+The class file is rewritten only by a warm that reached a media playlist, so an
+hourly pass pays zero extra requests for a row whose class is on disk.
+
+### 2. Upstream-unavailable: a terminal verdict, persisted (`backend/services/preview/upstream.py`, new)
+
+- **ONE predicate for "gone"**: `upstream.terminal_reason(exc)` maps the
+  production errors — `TwitchVodUnavailable`, `KickVideoUnavailable`, and the
+  YouTube case gated by `ytdlp_hls._youtube_fatal_extract_error` — to a reason
+  string. A bot gate, timeout or transport failure maps to `""` and stays on the
+  retryable path (`platform gate (retryable)`), so a gate can never be persisted
+  as a week-long death sentence.
+- **`warm_refresher._capture` reports `terminal`**; the pass persists it
+  (`upstream.note_unavailable`, key `platform_vid`, TTL
+  `UNAVAILABLE_TTL_SEC` = **7 d**, TTL-on-read in `_load`) INSTEAD of the 1 h
+  `dead` mark. The row leaves the plan, and because it is dropped before the
+  per-platform quota it stops spending one of the 8 slots — the 9th row takes it.
+- **The YouTube leg** counts `upstream_unavailable` without calling the kickoff,
+  in the same reconciled vocabulary as every other outcome.
+- **`GET /api/preview/warm/status`** names it — `head_mode="upstream_unavailable"`,
+  `unavailable_reason="<recorded reason>"` — from DISK, no resolve, which is the
+  fact the gate reads. Live proof after the reload below:
+
+```
+$ curl -s 'http://127.0.0.1:7897/api/preview/warm/status?url=…watch%3Fv%3DsVfLiVU8YD0'
+{"ready":false,"bytes":0,"seconds":0.0,"platform":"YouTube","playlist_cached":false,
+ "head_mode":"upstream_unavailable","unavailable_reason":"RuntimeError: Join this channel from your
+ computer or mobile app to get access to members-only content like this video.","session_available":false}
+$ curl -s 'http://127.0.0.1:7897/api/preview/warm/status?url=…twitch.tv/videos/2925219635'
+{"ready":false,…, "head_mode":"upstream_unavailable","unavailable_reason":"TwitchVodUnavailable:
+ subscriber-only Twitch VOD: no rendition is playable without a channel-subscription cookie",…}
+```
+and the file the reloaded process wrote (`H:\VOD.RIP-data\kd_preview\upstream_unavailable.json`,
+6 YouTube members-only rows + 1 Twitch subscriber-only row at the time of reading).
+
+- **A warm that lands drops the verdict** (`forget`), so a lapsed membership is
+  not hidden for a week; one re-capture a week is the ceiling, not one an hour
+  (measured in an earlier lane: 84 attempts on one dead Kick row in 2.5 days).
+- Cost of the verdict, declared: **zero** upstream fetches — it is a JSON read
+  and a JSON write under a lock; TTL 7 d, refreshed only by a warm that again
+  proves the row gone.
+
+### 3. The gate
+
+`scripts/measure-warm-coverage.py` gained the three classes the way `hls_only`
+was added (receipt §181):
+
+- `hls_master` — a reason in `_why_from_verdict` from the resolver's own answer
+  (`source="hls"`, `muxed=0`, and the master's rung count), a `head_mode` column,
+  and a REAL MISS when the row is cold;
+- `upstream_unavailable` — `_why_from_verdict` names it from the production
+  predicate when the probe carries a terminal verdict, `head_mode=upstream_unavailable`
+  when it is already persisted, excluded from `real_misses` and counted in its
+  own column **with the reason**;
+- `duplicate` — a cold row the app's own planner collapses into a cross-platform
+  twin (`sameWarmVod` / `same_warm_stream`, YouTube > Twitch > Kick) is outside
+  the contract; the proof is the twin, so a row with no twin stays a real miss;
+- the exit code is now computed from `real_misses()`, the ONE vocabulary, so the
+  table and the code cannot drift, and `--self-check` covers every class:
+
+```
+$ py -3 scripts/measure-warm-coverage.py --self-check
+self-check OK: live/structure and upstream-refused excluded; real miss and unexplained
+miss fail; muxed-only-HLS and a dead batch child fail too; the hls_only,
+upstream_unavailable and duplicate classes are excluded and each prints its own column;
+hls_master stays in the denominator and cold masters FAIL
+EXIT=0
+```
+
+### 4. Arms, green and RED
+
+`backend/tests/test_unwarmable_classes.py` — 15 arms:
+
+```
+$ PYTHONPATH=I:/!watcher python -m watcher run --cpu 20 --single -- \
+      py -3 -m pytest backend/tests/test_unwarmable_classes.py -q
+14 passed, 1 warning in 198.04s          ← exit 0 (first run, 14 arms)
+ 7 passed, 8 deselected in 18.24s        ← exit 0 (the run_pass wiring arm added after)
+```
+
+RED against the PRE-CHANGE code — `git show HEAD:<path>` into
+`tmp/redwatch/*.prefix.py`, loaded over the modules by
+`tmp/redwatch/unwarmable_prefix_plugin.py`, and the gate swapped by
+`VODRIP_GATE_UNDER_TEST=tmp/redwatch/gate.prefix.py`:
+
+```
+$ VODRIP_GATE_UNDER_TEST=tmp/redwatch/gate.prefix.py PYTHONPATH="I:/!watcher;tmp/redwatch" \
+  python -m watcher run --cpu 20 --single -- py -3 -m pytest \
+      backend/tests/test_unwarmable_classes.py -q -p unwarmable_prefix_plugin
+11 failed, 4 passed in 2.70s             ← exit 1
+FAILED test_a_master_row_is_its_own_class_and_stays_priced  AssertionError: no muxed tier at any height …
+FAILED test_the_master_class_is_what_the_status_route_reports  AttributeError: … no attribute 'note_hls_master_tier'
+FAILED test_a_stale_master_class_is_absent_on_read_and_unlinked  AttributeError: … no attribute '_hls_master_path'
+FAILED test_an_unrelated_kick_row_is_unchanged              AttributeError: … no attribute 'note_hls_master_tier'
+FAILED test_a_terminal_capture_is_persisted_and_a_retryable_one_is_not  AttributeError: … no attribute '_record_terminal'
+FAILED test_the_pass_persists_the_verdict_and_never_retries_the_row     KeyError: 'terminal'
+FAILED test_the_youtube_leg_never_queues_a_terminal_row                 KeyError: 'upstream_unavailable'
+FAILED test_the_status_route_names_a_persisted_terminal_verdict         KeyError: 'head_mode'
+FAILED test_the_gate_counts_a_terminal_row_in_its_own_column            AssertionError: [2, 1] != [1, 1]
+FAILED test_the_gate_classifies_a_probe_failure_with_the_production_predicate  AssertionError: resolver failed: …
+FAILED test_a_row_the_apps_own_planner_collapsed_is_a_duplicate         TypeError: render() takes 1 positional argument but 2 were given
+```
+
+The 4 that pass on BOTH sides are the two negative controls (an empty format
+list with no master behind it is still `no muxed tier`; the slot math holds when
+the key is passed by hand) and the two `upstream` units — `upstream.py` is a NEW
+file, so its own unit arms cannot be red against a tree that never had it;
+what CAN be red is every consumer of it, and all of those are above.
+
+### 5. Live run, after the reload
+
+`backend/**` changed, so the API was reloaded: `POST /api/exit` (exit_code 000 —
+the process dies before it answers), `GET /api/health` 200 again after **~8 s**
+(dev-all respawned it), and the new process is the one that persisted the
+verdicts quoted above.
+
+```
+$ PYTHONPATH=I:/!watcher python -m watcher run --cpu 20 -- \
+      py -3 scripts/measure-warm-coverage.py --json --out tmp/cov-20261111-d.json
+… wall 106.1s rows=365      ← exit 0
+```
+
+That first post-reload run exited **0**: no `REAL MISS` line at all. The class
+counts in `tmp/cov-20261111-d.json`: 14 + 8 rows `upstream_unavailable:
+TwitchVodUnavailable`, 5 `upstream_unavailable: … Join this channel`, 5
+`duplicate:` (cross-platform simulcast), 3 `platform gate (retryable)`, 1
+`hls_only` — and **zero** `no muxed tier at any height`.
+
+The table run (`tmp/gate-f.log`, `--out tmp/cov-20261111-f.json`), same surface,
+wall clock **96.4 s / 360 rows / 99 s process, exit 1**:
+
+```
+Kick     warmable=  35 warm=  35 100%
+Twitch   warmable= 206 warm= 199  97%
+YouTube  warmable=  97 warm=  93  96%
+ALL      warmable= 338 warm= 327  97%
+hls_only by class=1 (head_mode=hls_only: …)
+hls_master by class=35 (head_mode=hls_master: warm=35, cold=0 - Twitch/Kick rows whose
+  muxed media arrives as ONE master playlist; the playlist half + first segments warm
+  them, so this class STAYS in the denominator)
+upstream_unavailable by class=16 (head_mode=upstream_unavailable: a PERSISTED terminal
+  verdict - members-only YouTube, subscriber-only Twitch, private/removed VOD; nothing
+  can warm it and it is not a defect of the leg)
+duplicate by class=5 (the app's OWN warm plan collapses a cross-platform simulcast …)
+misses=30
+  … 30 cold rows, EVERY one named by a class: hls_only 1, upstream_unavailable 13
+  (head_mode) + 7 (classified by the child's production predicate), duplicate 5,
+  platform gate (retryable) 3, real miss 1
+accounted structurally: 29 (live now / no muxed tier / hls_only / duplicate)
+UPSTREAM_UNAVAILABLE: 20 (nothing to warm; persisted terminal verdict)
+PLATFORM GATE (retryable): 3   REAL MISSES: 1
+    8  miss with head_mode=upstream_unavailable (Twitch)
+    5  miss with head_mode=upstream_unavailable (YouTube)
+    4  miss with head_mode=unknown (YouTube)
+    1  miss with head_mode=hls_only (YouTube)
+wall 96.4s rows=360
+REAL MISS whindersson / YouTube https://www.youtube.com/watch?v=jPcPg7QwOys
+  (real miss: a progressive muxed tier exists and the head is cold)
+```
+
+**The Kick class and the upstream class are gone from the real-miss list**: Kick
+is 35/35 warm with 35 rows in its own `hls_master` column, zero cold, and no row
+prints `no muxed tier at any height`; the 20 upstream rows print their recorded
+reason and are counted in `UPSTREAM_UNAVAILABLE`, not in `REAL MISSES`.
+
+The single remaining real miss is the class the brief puts out of scope — a
+YouTube row with a PROGRESSIVE muxed tier whose head is cold (the leg schedule,
+another lane). It is the ONLY reason the exit code is 1: the gate's exit contract
+(`real_misses()` = the one vocabulary) leaves it visible instead of hiding it
+behind my classes. Twitch reads 97 % rather than 100 % for the same reason the
+column exists: its denominator still counts the rows nobody can warm (8 persisted
+subscriber-only + 7 listed-but-unplayable), which the `upstream_unavailable`
+column names.
+
+Re-run of that same command ten minutes earlier (d) exited 0 when that one
+YouTube head happened to be on disk: the gate's exit code moves with the leg's
+schedule for that class, and NOT with anything these two classes do.
+

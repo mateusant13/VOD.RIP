@@ -1363,11 +1363,50 @@ def _capture(row: Dict[str, Any]) -> Dict[str, Any]:
             "ms": int((time.monotonic() - started) * 1000),
         }
     except Exception as exc:  # noqa: BLE001 - a warm must never raise
+        from services.preview import upstream as _upstream
+
         return {
             "ok": False,
             "error": type(exc).__name__,
+            # A VERDICT ABOUT THE ROW, not about this attempt: the platform
+            # answered "gone / private / subscriber-only" (see `upstream`), so
+            # the pass must persist it instead of re-paying the resolve every
+            # hour. Empty for a gate/rate/transport failure, which stays the
+            # existing cooldown path.
+            "terminal": _upstream.terminal_reason(exc),
             "ms": int((time.monotonic() - started) * 1000),
         }
+
+
+def _record_terminal(row: Dict[str, Any], result: Dict[str, Any]) -> bool:
+    """Persist a capture's TERMINAL verdict about the row. True when it was one.
+
+    WHY (measured 2026-11-11, ledger `kd_preview/vod-warm-refresh.jsonl`, 4 085
+    captures): `bc9d7a60-…` was re-captured 84 times in 2.5 days and every attempt
+    got the same `KickVideoUnavailable: private upstream`. `run_pass` remembers a
+    failure as `dead` for `FAILED_COOLDOWN_SEC` (1 h) and then FORGETS it, so a
+    row that can never be warmed paid one resolve per hour forever. A terminal
+    verdict is the LONG-lived fact (`upstream.UNAVAILABLE_TTL_SEC`, 7 d) and it
+    is what `build_plan`'s `skip_keys` reads, so the row stops being planned AND
+    stops consuming one of the `PLAN_PER_PLATFORM` slots a warmable VOD wants.
+
+    Called from the ONE place a capture's answer is read, so the leg and the gate
+    never grow a second opinion about what "gone" means (`upstream.terminal_reason`
+    is the production predicate: `TwitchVodUnavailable` / `KickVideoUnavailable` /
+    `ytdlp_hls._youtube_fatal_extract_error`).
+    """
+    reason = str((result or {}).get("terminal") or "")
+    if not reason:
+        return False
+    from services.preview import upstream
+
+    upstream.note_unavailable(row.get("platform") or "", row.get("vid") or "", reason)
+    logger.info(
+        "vod warm refresh: %s %s (%s) is terminal — not retried for %.0f h: %s",
+        row.get("platform"), row.get("vid"), row.get("channel"),
+        upstream.UNAVAILABLE_TTL_SEC / 3600.0, reason,
+    )
+    return True
 
 
 def _refresh_resolve(row: Dict[str, Any]) -> bool:
@@ -1455,6 +1494,7 @@ def youtube_leg_row_cap(channels: Optional[Sequence[dict]]) -> int:
 _LEG_OUTCOME_KEYS: Tuple[str, ...] = (
     "already",
     "dead",
+    "upstream_unavailable",
     "no_progressive",
     "gate_frozen",
     "queued",
@@ -1637,6 +1677,22 @@ def warm_youtube_rows(
             logger.info(
                 "youtube warm leg: dead check failed for %s", url[:60], exc_info=True
             )
+        # A PERSISTED TERMINAL VERDICT OUTLIVES THE 6 h DEAD MARK. MEASURED
+        # 2026-11-11 (`tmp/cov-20261111-c.json`): 6 members-only rows and 3
+        # removed-by-uploader rows were re-resolved on every pass — the dead mark
+        # expires and is forgotten, so the row paid a resolve forever. The verdict
+        # is 7 d and it is the same production predicate (`upstream.terminal_reason`),
+        # so a row that is gone is skipped without touching the platform.
+        try:
+            from services.preview import upstream as _upstream
+
+            if _upstream.unavailable_reason("YouTube", row.get("vid") or ""):
+                counts["upstream_unavailable"] += 1
+                continue
+        except Exception:  # noqa: BLE001 - a status read must never break the leg
+            logger.info(
+                "youtube warm leg: terminal check failed for %s", url[:60], exc_info=True
+            )
         # A VIDEO WITH NO PROGRESSIVE TIER AND NO DASH PAIR cannot be head-warmed,
         # and the warm says so on disk (see `note_no_progressive_tier`, TTL 6 h).
         # Counting it as `queued` made the leg resolve the same unwarmable row
@@ -1711,11 +1767,12 @@ def warm_youtube_rows(
         )
     logger.info(
         "youtube warm leg: planned=%d examined=%d deferred=%d already=%d queued=%d "
-        "dead=%d noprog=%d frozen=%d failed=%d paused=%d rate=%d inflight=%d "
+        "dead=%d upstream=%d noprog=%d frozen=%d failed=%d paused=%d rate=%d inflight=%d "
         "fastonly=%d",
         counts["planned"], counts["examined"], counts["deferred"],
         counts["already"], counts["queued"], counts["dead"],
-        counts["no_progressive"], counts["gate_frozen"], counts["failed"],
+        counts["upstream_unavailable"], counts["no_progressive"],
+        counts["gate_frozen"], counts["failed"],
         counts["skipped_paused"], counts["skipped_rate_limited"],
         counts["skipped_inflight"], counts["skipped_fast_only"],
     )
@@ -1747,6 +1804,7 @@ def run_pass(
     started = time.monotonic()
     try:
         from services import rate_budget
+        from services.preview import upstream as upstream_verdicts
         from services.preview.vod_head import vod_head_status
         from services.user_activity import wait_until_idle
 
@@ -1768,7 +1826,19 @@ def run_pass(
         # AND from the per-platform 8, so a live channel's completed VODs fill
         # the slots (see IN_PROGRESS_COOLDOWN_SEC).
         in_progress = _prune_in_progress(state.get("in_progress") or {}, now)
-        plan = build_plan(saved_channels, now=now, skip_keys=set(in_progress))
+        # Rows nobody can warm (members-only YouTube, subscriber-only Twitch,
+        # private/removed VOD) are OFF the plan, exactly like a still-recording
+        # row: `skip_keys` drops them AND they do not spend one of the
+        # `PLAN_PER_PLATFORM` slots, so the next warmable VOD fills it instead.
+        # MEASURED 2026-11-11 (`tmp/cov-20261111-c.json`, 369 rows): 9 YouTube
+        # members-only/removed rows and 17 Twitch subscriber-only rows were being
+        # re-resolved every pass and priced as REAL MISSES by the coverage gate.
+        terminal_keys = set(upstream_verdicts.unavailable_keys())
+        plan = build_plan(
+            saved_channels,
+            now=now,
+            skip_keys=set(in_progress) | terminal_keys,
+        )
         rows = plan["rows"]
         done = set(state.get("done") or [])
         dead = _prune_dead(state.get("dead") or {}, now)
@@ -1810,6 +1880,7 @@ def run_pass(
             "gate_closed_skipped": 0,
             "captured": 0,
             "failed": 0,
+            "terminal": 0,
             "yielded": 0,
             "backoff_skipped": 0,
             "budget_stopped": 0,
@@ -1939,6 +2010,13 @@ def run_pass(
                 stats["captured"] += 1
                 stats["by_platform"][row["platform"]] += 1
                 done.add(key)
+                if key in terminal_keys:
+                    # The warm just REFUTED the verdict (membership lapsed, the
+                    # re-upload landed): drop it now instead of trusting it for
+                    # the rest of the week. Only read when the pass started with
+                    # that key terminal, so a warm path pays no extra disk read.
+                    upstream_verdicts.forget(row["platform"], row["vid"])
+                    terminal_keys.discard(key)
                 status = vod_head_status(row["url"], row["platform"])
                 stats["bytes"] += int(status.get("bytes") or 0)
                 _ledger({
@@ -1953,6 +2031,29 @@ def run_pass(
                     result["ms"], int(status.get("bytes") or 0),
                 )
             else:
+                # A VERDICT ABOUT THE ROW IS NOT A FAILED ATTEMPT. The platform
+                # answered "gone / private / subscriber-only", so the row is
+                # persisted as terminal (7 d) instead of `dead` (1 h, then
+                # forgotten and re-paid): it leaves the plan AND stops spending a
+                # platform slot. Nothing is retried before the TTL expires.
+                if _record_terminal(row, result):
+                    stats["terminal"] += 1
+                    _ledger({
+                        "event": "capture", "platform": row["platform"],
+                        "vid": row["vid"], "channel": row["channel"], "ok": False,
+                        "ms": result.get("ms"), "error": result.get("error"),
+                        "terminal": result.get("terminal"),
+                        "wait_s": round(wait_s, 1),
+                    })
+                    _save_state({
+                        "done": sorted(done),
+                        "dead": dead,
+                        "in_progress": in_progress,
+                        "plan_id": plan["plan_id"],
+                        "pass_started": state.get("pass_started") or now,
+                        "updated": time.time(),
+                    })
+                    continue
                 # A BUDGET refusal is the tier's answer, not the row's: the disk
                 # has no room (or the free-space deficit shrank the budget), so
                 # the pass STOPS instead of spending another token and instead of
@@ -2076,7 +2177,7 @@ def run_pass(
         logger.info(
             "vod warm refresh: %.1fs plan=%d (tw=%d kick=%d) floor=%.0fs "
             "lists=%d/%d wrote=%d list_failed=%d list_bound=%d expired=%d "
-            "in_progress=%d/%d fresh_skipped=%d captured=%d failed=%d yielded=%d "
+            "in_progress=%d/%d fresh_skipped=%d captured=%d failed=%d terminal=%d yielded=%d "
             "backoff_skipped=%d budget_stopped=%d gate_closed=%d dead_skipped=%d "
             "network_calls=%d resolve_calls=%d resolve_refreshed=%d wrote=%.1f MB cursor=%d/%d "
             "resumed=%d id=%s yt=%s",
@@ -2088,6 +2189,7 @@ def run_pass(
             stats["list_refresh"]["skipped_bound"], stats["plan_expired"],
             stats["plan_in_progress"], stats["in_progress"],
             stats["fresh_skipped"], stats["captured"], stats["failed"],
+            stats["terminal"],
             stats["yielded"], stats["backoff_skipped"], stats["budget_stopped"],
             stats["gate_closed_skipped"], stats["dead_skipped"],
             stats["network_calls"],
