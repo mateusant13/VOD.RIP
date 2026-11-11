@@ -15,6 +15,9 @@ owns that cache end to end:
 * the warm itself (`kickoff_youtube_prog_head_warm` / `_youtube_prog_head_warm`);
 * the DASH head for videos that have NO muxed progressive tier, where the head
   is muxed locally (`needs_dash_head` / `dash_pair` / `_dash_head_warm`);
+* the `hls_only` class for videos whose ONLY muxed rows are HLS PLAYBACK
+  PLAYLISTS: there is no file to prefix, so the warm stores the media playlist
+  in the store the CLICK reads (`_head_tier` -> `kind="hls"` -> `_hls_head_warm`);
 * the response that splices the cached head into the live upstream
   (`_try_prog_head_proxy`).
 
@@ -396,12 +399,124 @@ def no_progressive_tier(video_id: str, height: int) -> bool:
         return False
 
 
+# --- the `hls_only` class: muxed media that only lives behind an M3U8 -------
+#
+# WHY (brief `local://brief-hls-only.md`): a YouTube VOD can answer MUXED rows that
+# are all `m3u8` PLAYBACK PLAYLISTS. `progressive_variants` is then empty BY
+# CONSTRUCTION (a manifest is not a file to range-read) and `dash_pair` is None (no
+# video-only + audio-only HTTPS pair), so the row was written off as
+# `no_progressive` although muxed media EXISTS.
+#
+# That verdict is TRUE - "no progressive FILE at this height" - and still WRONG
+# AS A CLASS: it is the file `warm_youtube_rows` reads to skip the row for six
+# hours, and it makes a row that CAN be warmed read as unwarmable.
+#
+# MEASURED 2026-11-11 (this box, live resolve at h=360, `tmp/redwatch/
+# measure_hls_class.py`): `wdMArdE7vtA` - a FINISHED 34 742 s VOD (`is_live:false`,
+# the row §180 measured while it was still live) - answers 7 formats, SIX muxed
+# HLS rows at 144-1080 and no HTTPS pair. Pre-fix `_head_tier` answered None and
+# wrote `noprog` at 360 and 720; post-fix it answers `hls`, and the warm stored
+# `prefetch/youtube/wdMArdE7vtA/pl_13dc2f4dfd47cfc6.m3u8` (3 474 522 B, ENDLIST)
+# in 468 ms, with the second warm a 0.0 ms cache hit. `b4X7Szb8fH0` (the row §180
+# measured) resolves a MUXED PROGRESSIVE row today, so it no longer lands here.
+#
+# The class is its own file, read on the same TTL-on-read discipline as the
+# verdict below.
+_HLS_ONLY_TTL_SEC = _NO_PROGRESSIVE_TTL_SEC
+
+
+def _hls_class_path(video_id: str, height: int) -> Path:
+    """Class file for (video, height). A FALSEY HEIGHT MEANS 360, not `_0`.
+
+    Same defect `head_mode`'s docstring records for the verdict files: the
+    status route forwards its own `prefer_height` (default 0), so writing `_0`
+    while the reader asks `_360` makes the class invisible on the default path.
+    """
+    return _prog_head_dir() / f"{video_id}_{int(height or 0) or 360}.hls.json"
+
+
+def note_hls_only_tier(video_id: str, height: int, variant: str = "") -> None:
+    """Record that this row's muxed rows are HLS PLAYBACK PLAYLISTS, not files."""
+    try:
+        path = _hls_class_path(video_id, height)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".part")
+        tmp.write_text(
+            json.dumps(
+                {"ts": time.time(), "reason": "hls_only", "variant": str(variant or "")}
+            ),
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+        invalidate_prog_head_index()
+        # The no-progressive verdict the same resolve would otherwise leave is
+        # TRUE and is the wrong class: a row carrying both reads as a class the
+        # plan gives up on. Cleared at EVERY height of the video, not just the
+        # one this warm was keyed by: MEASURED 2026-11-11 on `wdMArdE7vtA`, the
+        # pre-fix classifier left `noprog` at BOTH 360 and 720, and clearing only
+        # the asked height left `head_mode(url, 720)` answering `no_progressive`
+        # for a video whose playlist was already warm on disk.
+        try:
+            for name in _prog_head_matching(f"{video_id}_", ".noprog.json"):
+                (path.parent / name).unlink(missing_ok=True)
+        except OSError:
+            logger.debug(
+                "prog head: could not clear no-progressive verdict", exc_info=True
+            )
+    except OSError:
+        logger.debug("prog head: could not record hls-only class", exc_info=True)
+
+
+def hls_only_tier(video_id: str, height: int) -> Optional[dict]:
+    """The fresh `hls_only` class body for (video, height), else None.
+
+    TTL ON READ, exactly like `no_progressive_tier`: a class older than
+    `_HLS_ONLY_TTL_SEC` is deleted here and answers None, so a re-encoded or
+    re-uploaded answer is noticed without a second expiry clock.
+
+    ANY HEIGHT OF THE VIDEO ANSWERS. The class is a fact about the ROW (its muxed
+    rows are playlists), not about one rung, and the two readers ask for different
+    heights: the leg asks 360 (`warm_refresher.warm_youtube_rows`) while the status
+    route forwards the CLIENT's `prefer_height`. MEASURED 2026-11-11 on
+    `wdMArdE7vtA`: the class was written at 360 and `head_mode(url, 720)` answered
+    `unknown` because only the exact file was read.
+    """
+    try:
+        fresh: Optional[dict] = None
+        now = time.time()
+        paths = [_hls_class_path(video_id, height)]
+        paths += [
+            _prog_head_dir() / name
+            for name in _prog_head_matching(f"{video_id}_", ".hls.json")
+        ]
+        seen: set = set()
+        for path in paths:
+            if path in seen or not path.is_file():
+                continue
+            seen.add(path)
+            body = json.loads(path.read_text(encoding="utf-8"))
+            if now - float(body.get("ts") or 0) >= _HLS_ONLY_TTL_SEC:
+                path.unlink(missing_ok=True)
+                invalidate_prog_head_index()
+                continue
+            if fresh is None or float(body.get("ts") or 0) > float(
+                fresh.get("ts") or 0
+            ):
+                fresh = body
+        return fresh
+    except Exception:  # noqa: BLE001 - a predicate must never raise
+        return None
+
+
 def head_mode(url: str, height: int = 360) -> str:
-    """`progressive` | `no_progressive` | `unknown` for the warm-status route.
+    """`progressive` | `hls_only` | `no_progressive` | `unknown` for the warm-status route.
 
     A row class, not a warm state: `no_progressive` says the first frame cannot come
     from a progressive head at all (the video has none), which is a different fact
     from "this row is not warm yet" and must not be reported as the same miss.
+    `hls_only` is the third class: the video's muxed rows are HLS PLAYBACK
+    PLAYLISTS, so there is no file to prefix - the warm stores the media playlist
+    instead (`_hls_head_warm`) and the row must not be read as unwarmable.
 
     A FALSEY HEIGHT MEANS THE DEFAULT, and that is not cosmetic: the status route
     forwards its own `prefer_height`, whose default is 0, so every caller that did
@@ -430,6 +545,21 @@ def head_mode(url: str, height: int = 360) -> str:
                     "prog head: could not clear no-progressive verdict", exc_info=True
                 )
         return "progressive"
+    # AN HLS-ONLY ROW IS ITS OWN CLASS, and it outranks a verdict the same
+    # resolve would write beside it. MEASURED 2026-11-10 (`b4X7Szb8fH0`, 6 muxed
+    # HLS rows at 144-1080): the row answers `no_progressive` today, which the
+    # plan reads as "give up for six hours" although the warm can store its
+    # media playlist (`_hls_head_warm`). The verdict is true and is not the
+    # class, so it is deleted here for the same reason a head on disk deletes it.
+    if hls_only_tier(vid, height) is not None:
+        if no_progressive_tier(vid, height):
+            try:
+                _no_prog_path(vid, height).unlink(missing_ok=True)
+            except OSError:
+                logger.debug(
+                    "prog head: could not clear no-progressive verdict", exc_info=True
+                )
+        return "hls_only"
     if no_progressive_tier(vid, height):
         return "no_progressive"
     return "unknown"
@@ -1233,6 +1363,51 @@ def kickoff_youtube_prog_head_warm(
     GESTURE_WARM_EXECUTOR.submit(_run)
 
 
+#: Protocols that are a PLAYBACK PLAYLIST to be fetched, not a file to range-read.
+_HLS_PLAYBACK_PROTOCOLS = frozenset({"m3u8", "m3u8_native", "m3u8_ffmpeg"})
+
+
+def _muxed_hls_variants(formats) -> List[dict]:
+    """MUXED rows served as HLS playback playlists, one per height, tallest first.
+
+    A MUXED HLS row carries both codecs, so the resolver's own answer says the
+    media is playable; the reason it is not a head is its PROTOCOL, and this is
+    the only place that distinction is made. ``height > 0`` is load-bearing: an
+    ``hls-master`` row (height 0) names a MASTER, and the warm would answer a
+    rung the player never requests - plus it would cost a second fetch to learn
+    which rung the master's own body points at. Excluding it keeps the warm at
+    ONE upstream fetch per row.
+
+    NOT `session._deduped_hls_variants` (session.py:4257): that one keeps every
+    `m3u8` row, audio-only and `hls-master` included, because its caller only asks
+    "does an HLS row exist". This caller asks "can this row be PLAYED" — a warm
+    that stored an audio-only playlist would store a body no video click reads —
+    and `prog_head` cannot import `session` (session.py imports this module).
+    """
+    rows = sorted(
+        (
+            f
+            for f in formats or []
+            if (f.get("protocol") or "").lower() in _HLS_PLAYBACK_PROTOCOLS
+            and (f.get("url") or "")
+            and int(f.get("height") or 0) > 0
+            and _fmt_codec(f, "vcodec")
+            and _fmt_codec(f, "acodec")
+        ),
+        key=lambda f: (int(f.get("height") or 0), float(f.get("tbr") or 0.0)),
+        reverse=True,
+    )
+    seen: set = set()
+    out: List[dict] = []
+    for fmt in rows:
+        height = int(fmt.get("height") or 0)
+        if height in seen:
+            continue
+        seen.add(height)
+        out.append(fmt)
+    return out
+
+
 @dataclass(frozen=True)
 class HeadTier:
     """What a row's head is: one file to prefix, or two streams to mux.
@@ -1240,6 +1415,9 @@ class HeadTier:
     ``kind="progressive"`` — ``url``/``fmt`` name the muxed MP4 the head is a
     prefix of. ``kind="dash"`` — ``url``/``fmt`` name the VIDEO-only stream and
     ``audio`` the audio-only one; both are muxed locally (`_dash_head_warm`).
+    ``kind="hls"`` — ``url``/``fmt`` name a muxed HLS row's MEDIA PLAYLIST: there
+    is no file to prefix, so the "head" is that playlist stored where the click
+    reads it (`_hls_head_warm`).
     """
 
     kind: str
@@ -1258,8 +1436,9 @@ def _head_tier(
 
     ``progressive`` when a muxed file exists (the old path, unchanged);
     ``dash`` when NO format carries both codecs and a video-only + audio-only
-    pair can be muxed; ``None`` when neither is possible (e.g. HLS-only), and
-    then the no-progressive class is recorded exactly as before.
+    pair can be muxed; ``hls`` when the ONLY muxed rows are HLS playback
+    playlists (a class of its own - the warm stores the playlist); ``None`` when
+    none of those exist, and then the no-progressive class is recorded as before.
 
     ONE resolve, not two: the DASH verdict is made from the SAME format list the
     progressive decision reads, so a DASH-only row does not pay a second
@@ -1306,12 +1485,6 @@ def _head_tier(
         # there is nothing to capture.
         muxed = deps.progressive_variants({"formats": raw_formats})
     if not muxed:
-        # ON DISK, so the next pass and the status route can SEE it. A row with no
-        # progressive tier is not a warm miss: it is a class, and the leg stops
-        # re-queuing it instead of paying a resolve per pass forever. (It is NOT
-        # the final word: `_register_dash_head` clears it the moment a DASH head
-        # exists, and `head_mode` reads the head first.)
-        note_no_progressive_tier(vid, prefer_height)
         # A DASH-only video has no muxed file to prefix, but its first seconds
         # are still muxable ahead of the click. `yt_info["_preview_audio_format"]`
         # is the resolve's own PROVEN-serving audio URL; it beats any guess,
@@ -1320,28 +1493,68 @@ def _head_tier(
 
         audio = _resolve_youtube_audio_format(yt_info or {})
         pair = dash_pair(raw_formats, prefer_height, audio=audio)
-        if not pair or not needs_dash_head(raw_formats, audio):
+        if pair and needs_dash_head(raw_formats, audio):
+            # ON DISK, so a DASH mux that FAILS is not re-resolved on every pass.
+            # A row with no progressive tier is not a warm miss: it is a class.
+            # (Not the final word: `_register_dash_head` clears it the moment the
+            # mux succeeds, and `head_mode` reads the head first.)
+            note_no_progressive_tier(vid, prefer_height)
+            video_fmt, audio_fmt, dash_height = pair
             logger.info(
-                "prog head warm: %s no muxed tier and no DASH pair "
-                "(info=%s formats=%d)",
-                vid, "yes" if yt_info else "no", len(raw_formats),
+                "prog head warm: %s DASH-only — muxing h=%d %s + %s",
+                vid, dash_height, (video_fmt.get("format_id") or "?"),
+                (audio_fmt.get("format_id") or "?"),
             )
-            return None
-        video_fmt, audio_fmt, dash_height = pair
+            return HeadTier(
+                kind="dash",
+                url=video_fmt.get("url") or "",
+                fmt=video_fmt,
+                height=dash_height,
+                duration=info_duration,
+                headers=headers,
+                audio=audio_fmt,
+            )
+        # AFTER THE DASH PAIR DECLINES, ask the raw list for MUXED HLS rows.
+        # MEASURED 2026-11-10 (`b4X7Szb8fH0`, 28 570 s): 6 muxed rows at 144-1080,
+        # all `m3u8`, `dash_https = 0`, so both file mechanisms declined and the
+        # row got a 6 h no-progressive verdict although muxed media exists. The
+        # class is recorded INSTEAD of the verdict (writing both would leave the
+        # plan reading the one it vetoes on).
+        hls_variants = _muxed_hls_variants(raw_formats)
+        if hls_variants:
+            hls_url = deps.pick_variant_by_height(
+                [(int(f.get("height") or 0), f.get("url") or "") for f in hls_variants],
+                prefer_height,
+            )
+            picked_fmt = next(
+                (f for f in hls_variants if (f.get("url") or "") == hls_url), {}
+            )
+            if hls_url:
+                picked_height = int(picked_fmt.get("height") or 0) or prefer_height
+                note_hls_only_tier(
+                    vid, prefer_height, str(picked_fmt.get("format_id") or "")
+                )
+                logger.info(
+                    "prog head warm: %s HLS-ONLY — muxed PLAYLIST h=%d %s, no file "
+                    "to prefix (formats=%d)",
+                    vid, picked_height, (picked_fmt.get("format_id") or "?"),
+                    len(raw_formats),
+                )
+                return HeadTier(
+                    kind="hls",
+                    url=hls_url,
+                    fmt=picked_fmt,
+                    height=picked_height,
+                    duration=info_duration,
+                    headers=headers,
+                )
+        note_no_progressive_tier(vid, prefer_height)
         logger.info(
-            "prog head warm: %s DASH-only — muxing h=%d %s + %s",
-            vid, dash_height, (video_fmt.get("format_id") or "?"),
-            (audio_fmt.get("format_id") or "?"),
+            "prog head warm: %s no muxed tier and no DASH pair "
+            "(info=%s formats=%d)",
+            vid, "yes" if yt_info else "no", len(raw_formats),
         )
-        return HeadTier(
-            kind="dash",
-            url=video_fmt.get("url") or "",
-            fmt=video_fmt,
-            height=dash_height,
-            duration=info_duration,
-            headers=headers,
-            audio=audio_fmt,
-        )
+        return None
     prog_url = deps.pick_variant_by_height(
         [(int(f.get("height") or 0), f.get("url") or "") for f in muxed],
         prefer_height,
@@ -1422,6 +1635,178 @@ def _vid_of(url: str) -> str:
 _STALE_SIGNATURE_STATUS = frozenset({401, 403, 410})
 
 
+#: Wall-clock ceiling for ONE row's playlist fetch. MEASURED 2026-11-10 on this
+#: box: a Twitch/Kick media playlist cost 250-437 ms upstream, and the largest
+#: YouTube body this store may hold is `_MAX_PLAYLIST_CACHE_BYTES` (6 MB, the
+#: tree's own playlist cap) - at the 1.9 MB/s this box measures through its own
+#: proxy that is ~3 s. 30 s is 10x the worst of those, so only a link that has
+#: stopped moving hits it, and then the row is dropped instead of pinning one of
+#: the GESTURE_WARM_EXECUTOR workers (same shape as `_PROG_HEAD_STALL_S`).
+_HLS_PLAYLIST_DEADLINE_S = 30.0
+#: How long a stored playlist body is trusted WITHOUT re-fetching. The click's
+#: reader (`prefetch_cache.lookup_prefetched_playlist`) has no expiry of its own,
+#: and a googlevideo URL is only stable inside the resolver's window - the store
+#: that already ships this constant (`prefetch_cache.PREFETCH_FRESH_SEC`, 1 h)
+#: re-fetches on exactly this clock. Same number, one convention.
+_HLS_PLAYLIST_TTL_SEC = 3600.0
+#: Playlist BODIES kept per video. The store key is the exact signed URL and a
+#: googlevideo signature changes with the resolve, so a fresh resolve writes a NEW
+#: body rather than replacing the old one: MEASURED 2026-11-11 on `wdMArdE7vtA`,
+#: three separate resolves left three playlists (3 448 602 / 3 474 522 / 3 460 122
+#: B) in one video dir. TWO covers the rungs one resolve window can serve (the
+#: exact-height and the closest-height reuse in `create_session`), and bodies past
+#: that are unreachable: `lookup_prefetched_playlist` matches the URL exactly.
+_HLS_PLAYLIST_KEEP = 2
+
+
+def _prune_hls_playlists(directory: Path, keep: int = _HLS_PLAYLIST_KEEP) -> None:
+    """Keep the newest *keep* playlist bodies of ONE video; delete the rest."""
+    try:
+        bodies = sorted(
+            (p for p in directory.glob("pl_*.m3u8") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return
+    for stale in bodies[max(1, int(keep)):]:
+        try:
+            stale.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("hls head warm: could not prune %s", stale, exc_info=True)
+
+
+def _fetch_hls_playlist(url: str, headers: dict) -> Optional[str]:  # pragma: no cover
+    """ONE playback playlist body, bounded by the tree's own playlist cap.
+
+    A module-level seam on purpose: the warm's arms are measured without a
+    network by replacing this callable (`backend/tests/test_prog_head_hls_only.py`),
+    exactly like `deps.open_upstream` for the progressive head.
+    """
+    from services.preview.session import _MAX_PLAYLIST_CACHE_BYTES
+
+    try:
+        from curl_cffi import requests as cffi_requests
+
+        resp = cffi_requests.get(
+            url, headers=dict(headers or {}), impersonate="chrome", stream=True,
+            timeout=(10, 30),
+        )
+    except Exception:
+        logger.info("hls head warm: playlist request failed for %s", url[:60],
+                    exc_info=True)
+        return None
+    deadline = time.monotonic() + _HLS_PLAYLIST_DEADLINE_S
+    chunks: List[bytes] = []
+    size = 0
+    try:
+        if resp.status_code not in (200, 206):
+            logger.info(
+                "hls head warm: playlist HTTP %s (attempt only) %s",
+                resp.status_code, _upstream_shape(url),
+            )
+            return None
+        for chunk in resp.iter_content(chunk_size=65536):
+            if not chunk:
+                break
+            if time.monotonic() > deadline:
+                logger.info(
+                    "hls head warm: playlist stalled >%.0fs at %d bytes",
+                    _HLS_PLAYLIST_DEADLINE_S, size,
+                )
+                return None
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > _MAX_PLAYLIST_CACHE_BYTES:
+                logger.info(
+                    "hls head warm: playlist over the %d B cap - refused",
+                    _MAX_PLAYLIST_CACHE_BYTES,
+                )
+                return None
+    finally:
+        try:
+            resp.close()
+        except OSError:
+            logger.debug("session: swallowed in a best-effort path", exc_info=True)
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
+def _hls_head_warm(
+    url: str, vid: str, tier: HeadTier, prefer_height: int, deps: ProgHeadDeps
+) -> bool:
+    """Store this row's MEDIA PLAYLIST where the CLICK path reads it.
+
+    THE STORE IS NOT THIS MODULE'S. The click's playlist route is
+    `hls._proxy_playlist_fetch` (backend/services/preview/hls.py:2077-2085), which
+    asks `prefetch_cache.lookup_prefetched_playlist` (hls.py:2079) after the
+    Twitch/Kick-only `vod_head.lookup_playlist`. That lookup keys by
+    `_platform_video_id(session)` -> `data_dir()/prefetch/youtube/<vid>/` and the
+    exact upstream URL (`prefetch_cache.py:136-138`), so a body written by
+    `prefetch_cache._write_playlist` under the SAME URL is what the player's own
+    request answers from disk. Writing to `vod_head` instead would be a warm
+    nothing reads: `vod_identity` (vod_head.py:183-198) only matches Twitch/Kick.
+
+    A SECOND WARM IS A CACHE HIT: a body younger than `_HLS_PLAYLIST_TTL_SEC` is
+    never re-fetched, and the log says `CACHE HIT` with its age.
+
+    CEILINGS: ONE upstream fetch per row, playlist body only (a segment cache is
+    the prefetch leg's job, not a second one built here), 6 MB by the tree's
+    playlist cap, `_HLS_PLAYLIST_DEADLINE_S` wall clock, `_HLS_PLAYLIST_KEEP`
+    bodies per video, one row at a time inside the existing
+    `GESTURE_WARM_EXECUTOR` worker.
+    """
+    from services.prefetch_cache import _playlist_path, _write_playlist
+
+    playlist_url = tier.url or ""
+    if not playlist_url:
+        return False
+    height = int(tier.height or prefer_height or 0)
+    cache_path = _playlist_path("youtube", vid, playlist_url)
+    try:
+        age: Optional[float] = time.time() - cache_path.stat().st_mtime
+    except OSError:
+        age = None
+    if age is not None and age < _HLS_PLAYLIST_TTL_SEC:
+        logger.info(
+            "hls head warm: %s h=%d playlist CACHE HIT age=%.0fs (%d B) - not "
+            "re-fetched",
+            vid, height, age, cache_path.stat().st_size,
+        )
+        return True
+    started = time.monotonic()
+    text = _fetch_hls_playlist(
+        playlist_url, deps.merge_cookies(tier.headers or {}, url)
+    )
+    if not text or not text.lstrip().startswith("#EXTM3U"):
+        logger.info(
+            "hls head warm: %s h=%d playlist body missing/not HLS - nothing stored",
+            vid, height,
+        )
+        return False
+    if "#EXT-X-ENDLIST" not in text:
+        # The click's reader refuses a body without ENDLIST (`lookup_prefetched_
+        # playlist`, prefetch_cache.py:353-356), so storing one would be a warm
+        # no click can read - and a growing window's body is stale by the time
+        # the player asks for it.
+        logger.info(
+            "hls head warm: %s h=%d playlist is not a COMPLETED VOD - not stored",
+            vid, height,
+        )
+        return False
+    _write_playlist("youtube", vid, playlist_url, text)
+    stored = cache_path.is_file()
+    if stored:
+        _prune_hls_playlists(cache_path.parent)
+        logger.info(
+            "hls head warm: %s h=%d playlist stored bytes=%d store=%s ms=%.0f",
+            vid, height, cache_path.stat().st_size, cache_path,
+            (time.monotonic() - started) * 1000.0,
+        )
+    else:
+        logger.info("hls head warm: %s h=%d playlist write failed", vid, height)
+    return stored
+
+
 def _youtube_prog_head_warm(
     url: str, vid: str, prefer_height: int, deps: ProgHeadDeps
 ) -> bool:
@@ -1470,6 +1855,11 @@ def _youtube_prog_head_warm(
                 float(tier.duration or 0),
                 deps.merge_cookies(tier.headers or {}, url),
             )
+        if tier.kind == "hls":
+            # NO BYTE PREFIX TO CAPTURE: the player fetches a PLAYLIST, so the
+            # warm is that playlist stored where the click reads it and the fetch
+            # is SKIPPED when a fresh body is already on disk (`_hls_head_warm`).
+            return _hls_head_warm(url, vid, tier, prefer_height, deps)
         prog_url = tier.url
         picked_fmt = tier.fmt or {}
         picked_height = tier.height

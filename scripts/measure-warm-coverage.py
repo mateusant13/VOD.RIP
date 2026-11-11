@@ -12,6 +12,11 @@ numerator is `GET /api/preview/warm/status` answering `ready` with
 `seconds >= --min-seconds`. YouTube carries `head_mode` (`unknown` = the leg
 never probed it), Twitch/Kick do not — that difference is the diagnosis.
 
+A row whose only muxed rows are HLS playback playlists answers
+`head_mode=hls_only` and prints as its own class, NOT as a cold miss: the media
+exists behind a playlist, and the playlist half (`prog_head._hls_head_warm`) is
+what warms it. It stays in the denominator until that warm lands.
+
     py -3 -m watcher run --cpu 20 -- py -3 scripts/measure-warm-coverage.py
     py -3 -m watcher run --cpu 20 -- py -3 scripts/measure-warm-coverage.py --json --out tmp/cov1.json
     py -3 -m watcher run --cpu 20 -- py -3 scripts/measure-warm-coverage.py --diff tmp/cov1.json
@@ -148,8 +153,12 @@ _MISS_PROBE_SCRIPT = (
     "                 if f.get('vcodec') not in (None, 'none')\n"
     "                 and f.get('acodec') not in (None, 'none')]\n"
     "        prog = S._deduped_progressive_variants(d)\n"
+    "        hls = [f for f in muxed\n"
+    "               if (f.get('protocol') or '').lower() in\n"
+    "               ('m3u8', 'm3u8_native', 'm3u8_ffmpeg')]\n"
     "        verdict = {'live_status': d.get('live_status'), 'muxed': len(muxed),\n"
-    "                   'progressive': len(prog), 'is_live': d.get('is_live')}\n"
+    "                   'progressive': len(prog), 'is_live': d.get('is_live'),\n"
+    "                   'hls': len(hls)}\n"
     "    except BaseException as exc:\n"
     "        verdict = {'error': type(exc).__name__ + ': ' + str(exc)[:240]}\n"
     "    verdict['url'] = url\n"
@@ -178,6 +187,17 @@ def _why_from_verdict(body):
         return "live now: no muxed tier, warmed by the live leg, not the head leg"
     if body.get("progressive"):
         return "real miss: a progressive muxed tier exists and the head is cold"
+    if body.get("hls"):
+        # ITS OWN CLASS (brief `local://brief-hls-only.md`, measured 2026-11-10 on
+        # `b4X7Szb8fH0`): every muxed row is an `m3u8` PLAYBACK PLAYLIST, so there
+        # is no file to prefix and no DASH pair to mux. The head leg stores the
+        # media playlist instead (`prog_head._hls_head_warm`) and the row is no
+        # longer priced as a cold click. The vocabulary `real_misses()` excludes
+        # starts with the class name, like `no muxed tier` does.
+        return (
+            "hls_only: the muxed rows are HLS PLAYBACK PLAYLISTS (a playlist, not a "
+            "file to prefix) - the playlist half is what warms this class"
+        )
     if body.get("muxed"):
         # NOT excluded from the gate. A row whose muxed formats are all HLS/DASH is
         # NOT proven unwarmable - the leg can mux a DASH pair, and the row would be
@@ -298,7 +318,9 @@ def real_misses(misses):
     """
     return [
         r for r in misses
-        if not str(r.get("why", "")).startswith(("live now", "no muxed tier", "unavailable upstream?"))
+        if not str(r.get("why", "")).startswith(
+            ("live now", "no muxed tier", "hls_only", "unavailable upstream?")
+        )
     ]
 
 
@@ -315,7 +337,19 @@ def render(table):
     # class means "the leg recorded no muxed variant at this height", not "proven
     # unwarmable": 13 such notes exist and at least this one is wrong.
     unwarmable = [row for row in table if row.get("head_mode") == "no_progressive"]
-    warmable = [row for row in table if row.get("head_mode") != "no_progressive"]
+    # THE SECOND CLASS (brief `local://brief-hls-only.md`): muxed media that only
+    # lives behind an M3U8. `prog_head._head_tier` answers `kind="hls"` and
+    # `_hls_head_warm` stores the media playlist in the store the CLICK reads, so
+    # the row is warmed by the PLAYLIST half - there is no byte prefix to hold and
+    # `ready` cannot come from `prog_head_status`. It leaves the denominator and is
+    # named, so a class stops counting as a real miss (the pre-fix table priced
+    # `b4X7Szb8fH0` as a cold click for exactly this reason).
+    hls_only = [row for row in table if row.get("head_mode") == "hls_only"]
+    warmable = [
+        row
+        for row in table
+        if row.get("head_mode") not in ("no_progressive", "hls_only")
+    ]
     for row in warmable:
         agg[row["platform"]][0] += 1
         agg[row["platform"]][1] += 1 if row["warm"] else 0
@@ -331,6 +365,11 @@ def render(table):
             f"unwarmable by class={len(unwarmable)} (head_mode=no_progressive: the leg recorded "
             f"no muxed progressive variant at this height - RECORDED, not proven: at least one "
             f"recorded note is refuted by its own captured head + a muxed itag 18)"
+        )
+    if hls_only:
+        lines.append(
+            f"hls_only by class={len(hls_only)} (head_mode=hls_only: the muxed rows are "
+            f"HLS PLAYBACK PLAYLISTS - the playlist half warms them, no byte prefix exists)"
         )
     misses = [row for row in table if not row["warm"]]
     lines.append(f"misses={len(misses)}")
@@ -360,17 +399,30 @@ def render(table):
                 "VfJedNCmmIU refutes its own recorded note (muxed itag 18 + a captured "
                 "360 head)"
             )
+        elif row["head_mode"] == "hls_only":
+            # A CLASS, not a miss: the warm stores the media PLAYLIST for this row
+            # (`prog_head._hls_head_warm`), and `prog_head_status` can never answer
+            # `ready` for it because there is no byte prefix on disk. The reason
+            # starts with the class name, the vocabulary `real_misses()` excludes.
+            row["why"] = (
+                "hls_only: the muxed rows are HLS PLAYBACK PLAYLISTS - the playlist "
+                "half is what warms this class, no byte prefix exists"
+            )
         elif row["head_mode"] in (None, "unknown"):
             row["why"] = whys.get(row["url"]) or "unclassified (no verdict returned)"
         else:
             row["why"] = f"real miss: head_mode={row['head_mode']} but not warm"
         lines.append(f"  cold: {row['channel']} / {row['platform']} {row['url']}")
         lines.append(f"        why: {row['why']}")
-    structural = [r for r in misses if str(r.get("why", "")).startswith(("live now", "no muxed tier"))]
+    structural = [
+        r
+        for r in misses
+        if str(r.get("why", "")).startswith(("live now", "no muxed tier", "hls_only"))
+    ]
     upstream = [r for r in misses if str(r.get("why", "")).startswith("unavailable upstream?")]
     real = [r for r in misses if r not in structural and r not in upstream]
     lines.append(
-        f"accounted structurally: {len(structural)} (live now / no muxed tier) "
+        f"accounted structurally: {len(structural)} (live now / no muxed tier / hls_only) "
         f"UNAVAILABLE UPSTREAM: {len(upstream)} (nothing to warm; the LISTING should not offer "
         f"these - owner decision) REAL MISSES: {len(real)}"
     )
@@ -497,6 +549,10 @@ def main(argv):
         ensure_caged(cpu=20)
 
     if args.self_check:
+        # The miss probe is a STRING this script hands to a child. A typo in it only
+        # fails on a live population (one batch of 24 rows, minutes later), so the
+        # self-check compiles it here - the `hls` count was added to that string.
+        compile(_MISS_PROBE_SCRIPT, "<miss-probe>", "exec")
         good = [{"why": "live now: no muxed tier, warmed by the live leg, not the head leg"}]
         bad = [{"why": "real miss: head_mode=progressive but not warm"}]
         unknown = [{}]
@@ -522,17 +578,36 @@ def main(argv):
         # EXCLUDED, i.e. the gate returned 0 on a row it had not proved warmable and
         # on a row whose verdict a crashed child never produced.
         assert real_misses([{"why": _why_from_verdict({"muxed": 3})}]), (
-            "muxed-but-not-progressive is NOT proven unwarmable - the DASH head path can "
-            "serve it, so it must fail the gate"
+            "a muxed row with NO muxed HLS variant is not proven unwarmable - the DASH "
+            "head path can serve it, so it must fail the gate"
         )
         assert not real_misses([{"why": _why_from_verdict({})}]), (
             "a row with no muxed format at all is the class the leg records, not a failure"
+        )
+        # THE THIRD CLASS (brief `local://brief-hls-only.md`, measured 2026-11-10 on
+        # `b4X7Szb8fH0`): muxed rows that are all HLS PLAYBACK PLAYLISTS. It leaves
+        # the denominator and the real-miss list, and prints its own name.
+        hlsonly = [{"channel": "x", "platform": "YouTube", "url": "u", "warm": False,
+                    "head_mode": "hls_only"}]
+        hls_text, hls_total, hls_misses = render(hlsonly)
+        assert hls_total == [0, 0], (
+            f"an hls_only row must leave the denominator, got {hls_total}"
+        )
+        assert real_misses(hls_misses) == [], "an hls_only row is a class, not a gate failure"
+        assert "hls_only by class=1" in hls_text, "the class must print its own column"
+        assert "why: hls_only" in hls_text, "the cold row's reason must name the class"
+        assert not real_misses([{"why": _why_from_verdict({"muxed": 6, "hls": 6})}]), (
+            "an hls_only probe verdict is a class, not a cold click"
+        )
+        assert real_misses([{"why": _why_from_verdict({"muxed": 1, "hls": 0})}]), (
+            "a DASH-class row (video-only + audio-only, no muxed HLS) is still a real miss"
         )
         assert real_misses([{"why": "unclassified (batch child produced no verdict: boom)"}]), (
             "a dead batch child must FAIL the gate, not read as an upstream defect"
         )
         print("self-check OK: live/structure and upstream-refused excluded; real miss and "
-              "unexplained miss fail; muxed-only-HLS and a dead batch child fail too")
+              "unexplained miss fail; muxed-only-HLS and a dead batch child fail too; the "
+              "hls_only class is excluded and prints its own column")
         return 0
 
     settings = json.load(open(_settings_path(), encoding="utf-8"))
@@ -583,7 +658,9 @@ def main(argv):
     # only thing an exit 1 may mean.
     real = [
         r for r in misses
-        if not str(r.get("why", "")).startswith(("live now", "no muxed tier", "unavailable upstream?"))
+        if not str(r.get("why", "")).startswith(
+            ("live now", "no muxed tier", "hls_only", "unavailable upstream?")
+        )
     ]
     for row in real:
         print(f"REAL MISS {row['channel']} / {row['platform']} {row['url']} ({row.get('why')})")
