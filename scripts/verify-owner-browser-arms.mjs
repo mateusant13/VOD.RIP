@@ -294,6 +294,38 @@ const centreOf = (sel) =>
   })()`);
 
 /** A REAL user click: move, press, release — same event class as his mouse. */
+
+/**
+ * Press the first live tile the way a hand does, and report what the press hit.
+ *
+ * The proven shape (template probe, 5/5 rounds): ONE evaluate returns the label
+ * AND the centre AND what `elementFromPoint` says is there, then move/press/
+ * release. The generic `clickOn` measured the rect in one round trip and pressed
+ * in another, with the strip re-sorting between them - measured 2026-11-11, the
+ * arms read `videos: 0` on presses that a raw-rect probe turned into 919 ms.
+ */
+const pressFirstTile = () =>
+  evaluate(`(() => {
+    const b = document.querySelector('[data-testid="live-now-strip"] button');
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    const x = Math.round(r.x + r.width / 2);
+    const y = Math.round(r.y + r.height / 2);
+    const e = document.elementFromPoint(x, y);
+    const tile = e && e.closest('[data-testid="live-now-strip"] button');
+    return {
+      x, y,
+      label: (b.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 26),
+      hit: tile ? 'tile' : (e ? e.tagName : 'none'),
+    };
+  })()`).then(async (at) => {
+    if (!at) return null;
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y, button: 'none' });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+    return at;
+  });
+
 const clickOn = async (sel) => {
   let at = await centreOf(sel);
   if (!at) return false;

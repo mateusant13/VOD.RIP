@@ -2,7 +2,7 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": "191.17",
+  "section": 76,
   "commit": "a17fdb08",
   "verdict": "§191.9-191.17 this pass, all measured: (1) the live preview SURFACE WAS OFF on the owner's install (`plugin_live_preview: false` hid the strip and gated the popup -> every click showed EnablePluginPrompt); live-preview now ships defaultOn in both registries and the essentials preset derives from the manifest, this install switched on through POST /api/plugins, 32+38 tests green. (2) archive_transcribe reads the CLAIM GATE before the 1.65 GB model load (3 tests green) so a closed gate costs seconds, not a model. (3) Four owner-browser arms measured on his own Chrome: Twitch VOD 425/590 ms, Twitch clip 841 ms, YouTube 549/844/1550 ms, Kick live tile 1544/1822/2118/2374 ms - and 3.1-5.8 s at 65-73% box load, which is why the gate now measures the box first and prints VERDICT: VOID-BUSY (exit 5). (4) The harness had five instruments that lied (onboarding after boot, a popup selector that matches nothing, a closer for a button that does not exist, Enter-as-submit for a card that needs its button, a click whose rect was measured before its own scroll settled); each is fixed and names what it now measures. (5) Warm coverage over the whole plan: 296/314 rows warm, 18/18 cold are platform-closed -> 100% of playable rows warm.",
   "claimed_at": "2026-11-09T01:45Z",
@@ -288,7 +288,7 @@
   },
   "green_runs": 20,
   "worst_arm_ms": 2156,
-  "note": "SS102: the 3 'all_fallbacks_exhausted' YouTube rows attributed by measurement — GrRGS8d_gPU and A2A6kK5hrR0 are oEmbed 404 + anonymous yt-dlp 'This video is unavailable' (genuinely removed, already dead-skipped 6h), BHYIttnIm04 is playlist_ready:true in 2 s through the running API. Real defect = the failure lines carried no per-lane cause; yt-dlp answers in the box locale ('Este video nao esta disponivel') so a definitive answer was swallowed as transient. Landed diagnosis, not reclassification: reasons out-list through preview race / parallel fast / quiet extract / both retry wrappers, detail 'lanes=...' with :pending vs :no-info, 4 new arms (20 passed).",
+  "note": "§76 seek parity + truthful seek marks + server prefetch + explore-popup long-VOD window; owner-Chrome 8h VOD seek 562 ms",
   "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
   "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render",
   "open": "warm INSTANT (frame) is 371-1006 ms on kick/twitch and 1.0-3.0 s on youtube window-mux rows; the 3 s budget itself is green in the falsifier.",
@@ -372,7 +372,7 @@
     "103": "a recusa de um VOD que o resolver ja provou morto custa 21 ms em vez de 9 s: as duas colunas, o escritor _resolve_pending_session (vale tambem para o resolve adiado, que nunca chega a rota), o leitor na rota antes da maquina warm/pending, so' veredicto TERMINAL (503/429/timeout/rede nao gravam), prova viva 0.304 s -> 404 0.021 s com a mensagem guardada e o controle negativo de uma linha saudavel a 200; 9 armas pytest verdes; commit a17fdb08",
     "178": "dois defeitos no MESMO caminho de carga do ASR, os dois cortados na fonte: (1) _parakeet_model tinha DOIS cache (global da thread principal = resume scan, e por-dispositivo das threads do pool) e nenhum adotava o outro, entao UM trabalho pagava DUAS cargas do mesmo modelo no mesmo provider -- medido no worker.log 2026-11-10 (10 linhas 'Parakeet recognizer loaded' em 5 boots, 18:58:54 em 49.1 s e 18:59:00 em 5.0 s para o mesmo job, com o 'Resume: 1589/4192' entre elas); agora _parakeet_global_provider permite a adocao nos dois sentidos e so' provider DIFERENTE carrega segundo modelo (controle negativo nas armas); prova no caminho real: single-mode -> multi-mode devolveu SAME OBJECT: True com 0 ops extras. (2) a carga entrava como page fault de 4 KiB: o filho 41324 media 8.84 MB/s a 2152 ops/s e 4139 bytes/op; _prefault_model_files le os 4 arquivos em blocos de 4 MiB antes do from_transducer -- 416 MB em 1.19 s com 108 ops (3.86 MB/op, 351 MB/s), e o caminho inteiro sob watcher run --cpu 40 (frio) mede 871 MB, 3284 ops, 265186 B/op, 56 MB/s, 15.62 s; 4 139 -> 265 186 B/op = 64x menos operacoes pelos mesmos bytes. 4 armas em backend/tests/test_asr_one_model.py, 61 passed na fatia ASR sob teto de 40% de CPU."
   },
-  "updated_at": "2026-11-11T18:3xZ",
+  "updated_at": "2026-11-11T20:10:00Z",
   "test_suite": "3218 base + 5 search + 6 revive + 14 warm-list + 3 growing-probe tests, all green in isolation; full suite 4 RED that pass alone (order/load dependent, §12)",
   "transcribe_audit": {
     "coverage": {

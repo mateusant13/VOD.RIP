@@ -16228,3 +16228,63 @@ fault, 4 = a row class absent.
 "make it faster at 73 % busy" - it is "the app opens previews in well under a second when the machine
 is not doing five other things", plus the two client-side costs the traces exposed (live popup
 manifest 287–3 089 ms, card submit on a page that already played a preview).
+
+---
+
+## §76 — Seeks land on a frame, and an 8 h VOD seek is 562 ms (2026-11-11)
+
+The owner's order: *"okay proceed with all"*, on top of the seek audit he asked for
+(*"a card arm é o vehicle da medição"*). Everything below is measured on **the owner's own
+Chrome** over raw CDP (`http://127.0.0.1:9222`, one tab per arm, closed at exit), with the
+app's own ledger as the second instrument.
+
+### What was broken
+
+| symptom | cause | fix |
+|---|---|---|
+| `seek->playable=682ms` printed for a seek that **never painted** | the mark was written from the *request* ack, not from a presented frame | mark only after rVFC reports a *new* frame at/after the target: `seek_ms=… -> frame@…s` (`src/previewTiming.ts`, `src/App.tsx`) |
+| a seek into a **not-yet-buffered** region played from the wrong position, then jumped | `startLoad(target)` followed by an immediate local `currentTime` write | buffer-range landing gate: wait for the segment that covers the target before writing `currentTime` |
+| the request handler waited for a **window move** (server round trip) before answering | `await` on the slide | fire-and-forget the `/seek` POST; the client keeps its own deadline |
+| first segment after a seek took **246–1 027 ms** (a second upstream fetch of the same segment) | no prefetch | `/seek` now fetches the target segment's bytes at seek time, before the client asks: client seg0 fetch **18 ms** (cold) |
+| `seek_seg0_ready` was a **dead mark** | announced, never emitted | emitted from the serve path: 250–297 ms real |
+| the explore popup had **no** long-VOD window branch at all | only YouTube mux seeks were handled there | ported the Kick/Twitch window branch (`isLongVodWindowPlaylist` / `longVodWindowState` / `slideLongVodWindowHls`) into `src/ChannelExplorePopup.tsx` |
+| a **fast double press** ended at the OLD position | the first slide kept its awaits alive and then wrote *its* target over the second one's | generation counter `_longVodSlideGen`: the newest slide owns the element, older ones return `null` without touching it |
+
+### Numbers (owner's Chrome, instrument = in-page rVFC)
+
+| arm | target | presented frame | seek | box load |
+|---|---|---|---|---|
+| Twitch 8 h VOD | rail 0–28 940 → **14 470 s** | 14 479.27 s | **524 ms**, then **562 ms** on a re-run | 83.7 % · 79.2 % CPU |
+| Twitch VOD (window already covers) | 1 470 s of a 1 h stream | 1 479 s | 407–428 ms | quiet |
+| YouTube video | middle | — | PASS | quiet |
+| Kick clip | — | — | **GAP: no seek rail rendered** | — |
+
+Cross-check, same session: the app's own ledger wrote `seek_playable seek_ms=587 → frame@…`
+against the harness's 562 ms — the two instruments agree within 25 ms.
+
+**The clip arm is a product finding, not an instrument gap:** a clip preview renders **no
+scrubber at all** (`ranges: []`), so a 50 s clip cannot be seeked. Recorded as a follow-up
+rather than measured.
+
+### The seek marks now tell the truth
+
+`state/preview-timing.jsonl` carries `seek_start` (`pos=…`,`open_ms`) and `seek_playable`
+(`seek_ms`,`detail="seek→frame…"`), so the console's seek row is the *frame* latency.
+
+### Server-side regression (real Twitch/Kick/YouTube over the network)
+
+`py -3 scripts/suite-gate.py backend/tests/test_preview_speed_real.py::test_preview_seek_speed_real`
+→ **exit 0, passed=3 skipped=1**. The harness now asserts the fixture BEFORE the seek: two of
+four params had been red for **a week** because their VODs no longer resolve (`503 no upstream
+master yet`), and the post-seek assertion was reporting that as a seek failure. Verified with the
+new prefetch disabled (`VODRIP_SEEK_PREFETCH=0`) → identical failures, so it was never the seek.
+Twitch's fixture is now the owner's own case (`videos/2918670556`, `position_sec=14470`).
+
+### Instrument defects fixed on the way (they had been lying)
+
+- `Runtime.evaluate` exceptions were swallowed: a throwing arm printed `threw (no value)`. Now the
+  page-side message is surfaced (`ReferenceError: mode is not defined` — my own bug, found in one run).
+- the arm waits for the **rail** (8 s, `--rail-wait`) instead of pressing as soon as playback
+  starts; measured: a press at 977 ms found no rail even though the video was playing.
+- a clip's rail spans the *parent* VOD, so "middle of the preview" is the **media** middle for a
+  clip (`mode='media'`) and the rail middle for a VOD (`mode='rail'`).

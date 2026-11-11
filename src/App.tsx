@@ -1665,10 +1665,23 @@ export default function App() {
               if (seekId !== previewSeekInflightRef.current) return;
               finishSeek();
               releaseLock();
+              // The mark carries the position the window was moved FOR: a seek
+              // whose frame never arrives now says so instead of scoring the
+              // first `readyState >= 3` tick (measured 2026-11-11: a 682 ms
+              // "seek_playable" for a seek to 14 479 s that painted nothing).
+              // `target`, not `videoTime`: this branch runs BEFORE `videoTime`
+              // is declared (it is a `const` further down), so reading it inside
+              // this closure threw `ReferenceError: Cannot access 'ns' before
+              // initialization` on every window slide - measured 2026-11-11, the
+              // ledger's `long_vod_window_failed` carried that exact text and no
+              // seek ever wrote a terminal mark. A windowed long VOD is placed on
+              // the recording's own timeline, so the element's seconds ARE `target`.
               waitVideoPlayable(
                 video,
                 previewTimingRef.current
                   ?? new PreviewTiming(detectUrlPlatform(pageUrl) ?? 'unknown', 'main'),
+                30_000,
+                target,
               );
               if (resumePlay) void video.play().then(() => setPreviewPlaying(true)).catch(() => {});
             })
@@ -1748,6 +1761,8 @@ export default function App() {
           waitVideoPlayable(
             video,
             previewTimingRef.current ?? new PreviewTiming("youtube", "main"),
+            30_000,
+            videoTime,
           );
           if (resumePlay)
             void video.play().then(() => setPreviewPlaying(true)).catch(() => {});
@@ -1793,7 +1808,12 @@ export default function App() {
           previewSeekLockedRef.current = false;
           finishSeek();
           previewBufferingClearRef.current?.();
-          waitVideoPlayable(video, previewTimingRef.current ?? new PreviewTiming('youtube', 'main'));
+          waitVideoPlayable(
+            video,
+            previewTimingRef.current ?? new PreviewTiming('youtube', 'main'),
+            30_000,
+            videoTime,
+          );
           if (resumePlay) void video.play().then(() => setPreviewPlaying(true)).catch(() => {});
         } catch (err: unknown) {
           if (seekId === previewSeekInflightRef.current) {
@@ -1849,6 +1869,8 @@ export default function App() {
           waitVideoPlayable(
             video,
             previewTimingRef.current ?? new PreviewTiming(youtube ? 'youtube' : 'unknown', 'main'),
+            30_000,
+            videoTime,
           );
           finishSeek();
         })
@@ -1856,6 +1878,8 @@ export default function App() {
           waitVideoPlayable(
             video,
             previewTimingRef.current ?? new PreviewTiming(youtube ? 'youtube' : 'unknown', 'main'),
+            30_000,
+            videoTime,
           );
           finishSeek();
         })
@@ -1868,6 +1892,8 @@ export default function App() {
     waitVideoPlayable(
       video,
       previewTimingRef.current ?? new PreviewTiming(plat, 'main'),
+      30_000,
+      videoTime,
     );
     finishSeek();
   }, [previewYoutubeEmbedUrl, previewVideoReady, syncPreviewTimeUi, url, applyPreviewSessionRefresh, postYoutubePreviewCommand]);
