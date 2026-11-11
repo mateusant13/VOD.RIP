@@ -15533,3 +15533,31 @@ row (`_long_lane_keys`, `_fill_pull_lanes`), short rows still use the other lane
 Re-measured per the DM's own instruction: the tree is quiet (child 0.06 MB/s),
 and the I: volume's current readers are `H:\!gravador`'s NSFW scanners and the
 codeintel indexer.
+
+### §190.2 Per-platform lives on his Chrome, and the one red
+
+`--live-pins KICK,YOUTUBE` clicks the strip tile whose label carries that
+platform (the default `live` arm always takes the first tile, whatever it is):
+
+| arm | ms | tile |
+|---|---|---|
+| `live` | **2 220** | ARTHURLANCHES TWITCH 119 |
+| `live:hover` | **25** | same tile, warm |
+| `live:kick` | **3 499** | NICKLINK KICK 268 — **over budget** |
+| `live:youtube` | coverage gap | no YouTube tile in the strip at that moment |
+| `vod` (Twitch URL card) | **433** | |
+| `clip` (Twitch URL card) | **860** | |
+| `video` (YouTube URL card) | **1 150** | |
+
+**Kick live cold is the red**: 3 499 ms (and 9 584 ms on an earlier run, 7 288 ms
+on the batched matrix). The server path is not the cost — for sid=c3615424 the
+log reads `upstream_playlist ttfb_ms=297`, then three `segment_serve` at 235-265 ms
+each, `live_keepwarm age_ms=44445` on the master. So the remaining ~2.5 s sits
+between the master and the first painted frame on the client: Kick's geometry
+gives the player nothing until a segment boundary, and the popup's attach happens
+only after `/status` reports `playlist_ready`. That is the next thing to move, and
+it is a client-attach budget, not an upstream one.
+
+Kick VOD and Kick clip URLs were NOT measured: no verified Kick VOD/clip URL is in
+the tree (the guest matrix used two pins that now 404 or are not live), so the
+matrix reports them as unmeasured rather than inventing a pass.

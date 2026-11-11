@@ -320,9 +320,12 @@
         "src/panels/SelectedChannelPanel.tsx"
       ],
       "owner_browser": {
-        "live": 1329,
-        "live_hover": 258,
-        "video": 881
+        "live_twitch": 2220,
+        "live_hover": 25,
+        "live_kick": 3499,
+        "vod_twitch_url": 433,
+        "clip_twitch_url": 860,
+        "video_youtube_url": 1150
       },
       "audits": [
         "runs/audit-search-20261111.md",
@@ -332,7 +335,12 @@
         "reply-dm-7d1b088e5db6ced36bf4.md",
         "reply-dm-ccc0c9c31d3188fef289.md"
       ],
-      "perf_ceiling": "archive_transcribe._LONG_ROW_SEC = 3h (one long row at a time)"
+      "perf_ceiling": "archive_transcribe._LONG_ROW_SEC = 3h (one long row at a time)",
+      "red": "Kick live cold 3499 ms: client attach after playlist_ready, not the upstream (ttfb 297 ms, segments 235-265 ms)",
+      "unmeasured": [
+        "YouTube live tile absent",
+        "Kick VOD/clip URLs"
+      ]
     }
   },
   "sections": {
