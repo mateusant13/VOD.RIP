@@ -58,3 +58,44 @@ The pull itself: a 3.3 h row is legitimate archive work, admitted one at a time
 by the ceiling above. Cutting its threads would be capping the product's work,
 which the owner forbids; the cheaper lever is the drain's cadence, and the only
 inflation I measured was the log line, now cooled.
+
+## Second and third DMs for the same tree (`dm-191ed767`, `dm-05006a8b`)
+
+Two more episodes ranked the same pid. Both were read with the same pair of
+commands and the same conclusion, plus one more source cut and the receipt of a
+real kernel-level failure:
+
+- **`dm-191ed767` (10.9 %, 4 procs, `creation=32.8/s`)** named its own top
+  creator as `python.exe(24244) x3 -m services.archive_transcribe --once`.
+  `backend/logs/worker.log` 13:47:49 shows why the drain churns processes: four
+  `pull drain: started 1 lane(s)` lines in **350 ms**, each for a different row.
+  A row that fails fast hands its lane straight back and the settle callback asks
+  for the next candidate at once. Cut at the source:
+  `archive_transcribe._prefetch_start(after_settle=True)` keeps
+  `_PREFETCH_MIN_START_GAP_S = 1.0` between SETTLE-driven lane starts; a tick
+  fill still starts the declared lanes together, so nothing is starved
+  (`test_settle_driven_refills_are_spaced_so_a_fast_failing_row_cannot_churn`).
+
+- **The kernel error behind `interrupt`**: at 13:53:51 a lane died with
+  `RuntimeError: Twitch GQL request failed: <urlopen error [WinError 10055] ...
+  o sistema não tinha espaço suficiente no buffer>`. That is non-paged-pool /
+  socket-buffer exhaustion, and `backend/services/ytdlp_download.py:920` gave
+  EVERY download `concurrent_fragment_downloads: 8`. Now
+  `_fragment_concurrency()`: 8 normally, **2** for 10 min after any observed
+  socket-exhaustion marker and while physical RAM >= 80 % (the same signal the
+  archive governor clamps lanes on). On a saturated link the extra sockets buy no
+  throughput — the stall guard already measures bytes/s.
+  `tests/test_ytdlp_fragment_concurrency.py` (3 tests) + 13 in
+  `test_transcribe_pull_drain.py` = **16 passed**.
+
+- **`dm-05006a8b` (15.2 %, `creation=49.7/s`)**: its creator list is
+  `bun.exe(31192) x6` (the pi agent), `chrome.exe(15340) x3`
+  (`C:\ChromeDebugProfile`, the debug browser the owner's own runs open) and
+  `bash.exe(20632) x2 G:/_cure_gate_trace/gate.sh --step slow-stub` (another
+  project's gate). None of the three is vodrip's spawn; the only number scoped to
+  this tree is the 15.2 %, and the tree at that moment was the archive pull the
+  previous DM already bounded.
+
+Ceiling for every command in this lane today: `watcher run --cpu 25` (declared
+before launch, inherited by children; tests above read 0.5-0.9 s of wrapper CPU
+and never overlapped a second heavy job).

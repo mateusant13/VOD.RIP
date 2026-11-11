@@ -15645,3 +15645,45 @@ for by any server line, so the next instrument is a CLIENT timeline
 first frame) in `LivePlayerPopup.tsx`, which is what turns "1.7 s unaccounted" into
 a named stage. The card stays open with that instrument as its next step, because
 a fix chosen off the current evidence would be a guess dressed as a measurement.
+
+### §190.6 Two source cuts against the stutter DMs, and the popup's own timeline
+
+`dm-191ed767` (10.9 %, creators naming
+`python.exe(24244) -m services.archive_transcribe --once`) and `dm-05006a8b`
+(15.2 %, creators `bun.exe(31192) x6`, `chrome.exe(15340) x3` =
+`C:\ChromeDebugProfile`, `bash.exe(20632) G:/_cure_gate_trace/gate.sh`) rank the
+same tree. `worker.log` 13:47:49 named the churn: **four `pull drain: started 1
+lane(s)` lines in 350 ms**, each for a different row, and 13:53:51 named the
+kernel error:
+
+```
+RuntimeError: Twitch GQL request failed: <urlopen error [WinError 10055]
+Uma operação em um soquete não pôde ser executada porque o sistema não tinha
+espaço suficiente no buffer ou porque uma fila estava cheia>
+```
+
+Cuts, both at the source:
+
+1. `archive_transcribe._prefetch_start(after_settle=True)` — a SETTLE-driven
+   refill keeps `_PREFETCH_MIN_START_GAP_S = 1.0` between lane starts (a tick
+   fill still starts the declared lanes together, so nothing starves).
+2. `ytdlp_download._fragment_concurrency()` — `concurrent_fragment_downloads`
+   was a flat **8 per download**, times every lane; it is now 8 normally and **2**
+   for 10 min after any socket-exhaustion marker (`10055`/`10048`/`10024`) and
+   while physical RAM >= 80 % (the same signal the archive governor clamps lanes
+   on). On a saturated link the extra sockets buy no throughput; the stall guard
+   already measures bytes/s.
+
+Proof: `tests/test_transcribe_pull_drain.py` (13) +
+`tests/test_ytdlp_fragment_concurrency.py` (3) = **16 passed**; both files run
+under `watcher run --cpu 25`.
+
+**Client timeline landed and BUILT**: `LivePlayerPopup.tsx` marks
+`vodrip:preview:mount|manifest|frag|frame`, the harness prints them per arm, and
+`backend/static/assets/index-D8U5SDAN.js` carries them. The first reading did not
+land: the marked run returned `NO MEDIA` on all five arms with
+`bodyLen=300` right after boot - the live strip was empty in that window (the
+`/api/channels/live-status` body itself was healthy, 3.8 ms, with a Kick live in
+it), so the run measured nothing about the player. That is an instrument-window
+problem, and the next attempt must first assert the strip has tiles before it
+clicks.
