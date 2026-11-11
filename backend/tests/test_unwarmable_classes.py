@@ -404,3 +404,122 @@ def test_a_row_the_apps_own_planner_collapsed_is_a_duplicate(store):
     assert len(gate.real_misses(lone_misses)) == 1, (
         "without a planned twin the same row is a real miss"
     )
+
+
+# --- class 3: the archive's MENTIONS index surfacing as a VOD row ------------
+#
+# MEASURED 2026-11-11: the live archive holds 13 rows whose `video_id` is
+# `mention-<channel>` (`kind='vod'`, `canonical_key=NULL`, title "Mentions in
+# #<channel>"). `/api/channel/videos` turned them into
+# `https://www.twitch.tv/videos/mention-<slug>` payload items - a row a human can
+# click with no video behind it - on exactly the channels whose platform list
+# answered nothing (anabiasos, harufoxy, kawahri). The planner already rejects
+# them (`vod_identity` wants a numeric Twitch id); the INDEX is where they leaked.
+#
+# The gate is the production route's own predicate, next to the watchdog one.
+
+
+def test_a_mentions_index_row_is_index_only_and_a_real_vod_is_not():
+    from routers.channels import _is_index_only_video_id, _is_synthetic_video_id
+
+    assert _is_index_only_video_id("mention-anabiasos") is True
+    assert _is_index_only_video_id("2852632431") is False
+    assert _is_index_only_video_id("twitch-live-anabiasos-1762870000000") is False, (
+        "the watchdog class has its own predicate; the two must not collapse"
+    )
+    assert _is_synthetic_video_id("mention-anabiasos") is False
+
+
+def test_the_planner_never_spends_a_slot_on_an_index_only_row():
+    """Belt and braces: even if the index filter is bypassed, the plan is clean."""
+    from services.preview import warm_refresher
+
+    rows = [
+        {
+            "platform": "Twitch",
+            "url": "https://www.twitch.tv/videos/mention-anabiasos",
+            "created_at": "2026-11-11T23:00:00Z",
+            "title": "Mentions in #anabiasos",
+            "duration": 0,
+        }
+    ]
+    rows += [
+        {
+            "platform": "Twitch",
+            "url": f"https://www.twitch.tv/videos/285263243{i}",
+            "created_at": f"2026-11-{10 - i:02d}T00:00:00Z",
+            "title": f"stream {i}",
+            "duration": 3600 + i,
+        }
+        for i in range(8)
+    ]
+    plan = warm_refresher.build_plan(
+        [{"displayName": "anabiasos", "twitchSlug": "anabiasos", "vodVideos": rows}],
+        now=time.time(),
+    )
+    urls = [r["url"] for r in plan["rows"]]
+    assert all("mention-" not in u for u in urls), urls
+    assert len(urls) == 8, f"the index row must not hold a slot, planned {len(urls)}"
+
+
+# --- class 4: a deleted video whose error message is LOCALIZED ----------------
+#
+# MEASURED 2026-11-11 in `tmp/vodrip-devall-api.log`:
+#   ytdlp:ERROR: [youtube] GrRGS8d_gPU: Este vídeo não está disponível
+# after a 24.0 s four-lane race. Every fatal marker was English, so the row was
+# never dead-marked: it answered `head_mode: unknown` in the warm status forever
+# and every pass and every click re-burned the chain. The classifier now folds
+# accents before matching, and the marker list carries the localized variants.
+
+
+def test_a_deleted_video_is_fatal_in_every_locale_this_box_prints():
+    from services.ytdlp_hls import _youtube_fatal_extract_error
+
+    real = (
+        'ERROR: [youtube] GrRGS8d_gPU: Este vídeo não está disponível. '
+        'O proprietário pode ter removido o vídeo.'
+    )
+    assert _youtube_fatal_extract_error(RuntimeError(real)) is True
+    assert _youtube_fatal_extract_error(Exception("Este video nao esta disponivel")) is True
+    assert _youtube_fatal_extract_error(Exception("El vídeo no está disponible")) is True
+    assert _youtube_fatal_extract_error(Exception("This video is not available")) is True
+    assert _youtube_fatal_extract_error(Exception("Vidéo supprimée par l'utilisateur")) is False
+
+
+def test_a_transient_error_is_never_fatal():
+    from services.ytdlp_hls import _youtube_fatal_extract_error
+
+    assert _youtube_fatal_extract_error(
+        Exception("Read timed out after 15 s (network egress)")
+    ) is False
+    assert _youtube_fatal_extract_error(
+        Exception("HTTP Error 429: rate limit budget exhausted")
+    ) is False
+
+
+def test_the_light_warm_path_persists_a_fatal_verdict(monkeypatch, tmp_path):
+    """The call site, not the predicate: a fatal resolve must leave a verdict.
+
+    MEASURED 2026-11-11: only the FULL-chain path called
+    `upstream.note_unavailable`; the light/gesture path merely dead-marked for
+    6 h, so a deleted row returned as "cold with no reason" on every pass and
+    `/api/preview/warm/status` kept answering `head_mode: unknown`.
+    """
+    from services.preview import upstream, warm
+
+    monkeypatch.setenv("VODRIP_PREVIEW_STATE_DIR", str(tmp_path))
+    exc = RuntimeError(
+        "ERROR: [youtube] TestVid1234: Este vídeo não está disponível"
+    )
+
+    def boom(*_a, **_kw):
+        raise exc
+
+    monkeypatch.setattr("services.preview.session.resolve_stream_info", boom)
+    monkeypatch.setattr(warm, "_mark_vid_warm_dead", lambda *_a, **_kw: None)
+
+    assert warm.warm_youtube_preview_resolve(
+        "https://www.youtube.com/watch?v=TestVid1234"
+    ) is False
+    keys = upstream.unavailable_keys()
+    assert any("TestVid1234" in k for k in keys), keys

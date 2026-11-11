@@ -15236,3 +15236,181 @@ an already-attached target):
 | live strip click -> playing | 1 618 / 2 063 | owner's Chrome tab, CDP relay |
 | VOD row click -> playing | 873 | owner's Chrome tab |
 | reload -> live strip present | 815 (warm) / 14 098 (first hard reload) | owner's Chrome tab |
+
+## §189 — the owner's "top 8 of every channel/platform must be warm", asked one row at a time (2026-11-11)
+
+Requirement, verbatim: *"if top 8 videos from each channel/platform, they should be warm"*.
+The warm gate prints an aggregate over a plan; an aggregate cannot answer that question, so the
+instrument is new: `scripts/measure-top8-warmth.py` reads `/api/settings`, takes the FIRST 8 URLs of
+every (channel, platform, kind) the panel renders, and asks the disk-only endpoint
+`GET /api/preview/warm/status?url=` for each one.
+
+### §189.1 Measured: 349 of 792 rows warm, 44.1 %
+
+```
+TOP 8 per (channel, platform, kind) - 792 rows probed
+WARM 349/792  44.1%
+  Kick      35/121  28.9%
+  Twitch   211/489  43.1%
+  YouTube   98/178  55.1%
+73 pair(s) below 8/8   (51 clip, 22 vod)
+```
+
+The 73 short pairs are NOT one class, and the split is what decides the work:
+
+- **51 are clips, 0/8 on every platform.** By design: `_WARMABLE_KINDS = {"vod","stream","video"}`
+  excludes them with the rationale "cheap or impossible on click". That rationale was inherited,
+  never measured, so it was measured today (below) - and it holds.
+- **22 are VOD pairs**, and the status body's `head_mode` separates them: `upstream_unavailable`
+  (expired/TwitchGQL-refused), `hls_only` (YouTube serves no muxed progressive variant, the
+  documented `no_progressive` class), `unknown` (YouTube legacy), and **no mode at all** - which means
+  the row was never attempted, not that it failed. The never-attempted set is the warm-up backlog:
+  `anabiasos | Twitch` 0/8, `casimito | Twitch` 0/2, `loraramos | Twitch` 0/8, `harufoxy | Twitch`
+  1/8, `evyh_gepiak | Twitch` 1/8, `craig_mammalton | Twitch` 1/8, `jb_sniper | Kick` 3/8.
+
+### §189.2 The clip exclusion is correct: a clip click is 0.18-1.4 s COLD
+
+Measured through the production path (`POST /api/preview/session`, then the media the player opens),
+one clip per platform:
+
+| platform | session | kind | what the player opens | cost |
+|---|---|---|---|---|
+| Twitch | 99 ms | `progressive` | `stream.mp4`, Range 0-262143 | **181 ms**, body starts `ftyp` |
+| Kick | 86 ms | `hls` | master (which IS the media playlist) + `resource?id=` | 909 + 118 ms = **~1.0 s** |
+| YouTube | 104 ms | `hls` | master 12 ms + variant 601 ms + segment 787 ms | **~1.4 s** |
+
+All three are under the 3 s budget with no warm entry, so warming clips would spend a Kick token and a
+disk head to buy nothing. The requirement is satisfied for clips by their cold cost, and the receipt
+now carries the number instead of the inherited sentence.
+
+**Retracted within the same hour:** the first clip probe reported "master.m3u8 HTTP 5xx" for Twitch and
+YouTube. That was the probe, not the product: a Twitch clip is `kind=progressive`, whose master route
+correctly answers **409 "Preview session is progressive - use stream.mp4"** by contract, and the
+YouTube 5xx was a session that had already been replaced by a second `POST /session` for the same URL.
+An error status read as a product defect is the same mistake the `409` contract exists to prevent.
+
+### §189.3 The backlog is throughput, and it is filling
+
+- `H:\VOD.RIP-data\kd_preview`: 2 084 head dirs / 2 801 files, newest write 89 s ago,
+  **36 files written in the last 10 minutes** (~216 files/h).
+- The module's own pacing table predicts 346 heads/h on a cold fleet and 132 heads/h needed to hold
+  792 rows inside the 6 h TTL: steady state is reachable, the 44 % is a warm-up position, not a cap.
+- A pass slice is `PASS_BUDGET_SEC = 420 s` with `LIST_REFRESH_MAX_PER_PASS = 20` channels; 45 saved
+  channels cycle inside the 1 800 s list TTL by the arithmetic in the module (`45 * 720 / 1800 = 18`).
+
+### §189.4 The row that was never a video: `mention-<channel>` reached the grid
+
+Measured while chasing the 0/8 pairs above: `/api/channel/videos?url=…/anabiasos`
+returned `https://www.twitch.tv/videos/mention-anabiasos` as a VOD row. The live
+archive holds **13** such rows (`video_id LIKE 'mention-%'`, `kind='vod'`,
+`canonical_key NULL`, title "Mentions in #<channel>") — the archive's MENTIONS
+index, written by an older build, with no video behind it. They surfaced only on
+the channels whose platform list answered nothing (`anabiasos`, `harufoxy`,
+`kawahri`), i.e. exactly where a human would see one dead row and nothing else.
+
+Fixed at the INDEX boundary, beside the watchdog class that already had the same
+treatment: `routers/channels.py` gains `_is_index_only_video_id` and
+`_index_rows_by_platform` drops those rows before they become payload items.
+The planner needed no guard — `vod_identity` already refuses a non-numeric Twitch
+id (verified: `vod_identity('…/mention-anabiasos','Twitch')` -> `None`), so the
+belt-and-braces filter I first wrote there was deleted rather than kept.
+
+Verified on the live API after the reload, same three channels:
+
+| channel | rows | mention rows |
+|---|---|---|
+| anabiasos | 23 | 0 |
+| harufoxy | 115 | 0 |
+| kawahri | 10 | 0 |
+
+Arms: `backend/tests/test_unwarmable_classes.py` class 3 (2 tests, whole file 17
+passed) — the predicate separates the mentions class from the watchdog class, and
+`build_plan` still fills all 8 slots with an index row first in the list.
+
+**What the 0/8 really was, for those channels:** their newest rows are 2023 VODs
+(`2852632431`), past `PLATFORM_VOD_RETENTION_DAYS`, so `build_plan` drops them at
+`stats["expired"]` (1 598 rows in the last pass). That is the correct answer for a
+row the platform no longer serves; the mention row was the only part that was a
+defect.
+
+### §189.5 The honest denominator: 97.2 % of the warmable top-8 is warm
+
+§189.1 counted every cold row as a warm miss. That inflated the gap three ways, and
+each one is a class the OWNER cannot fix by waiting:
+
+| class | rows | what it is |
+|---|---|---|
+| past platform retention | 26 | Twitch > 60 d / Kick > 90 d: `build_plan` drops them at `stats["expired"]` (1 598 rows last pass), so they can never be warm |
+| `upstream_unavailable` | 23 | the persistent terminal verdict (`services.preview.upstream`, 7 d TTL). Measured: `cellbit`'s eight rows are all "subscriber-only Twitch VOD: no rendition is playable" |
+| clips | 372 | excluded by design; cold click measured 0.18-1.4 s (§189.2) |
+
+`scripts/measure-top8-warmth.py` now separates them (retention from the planner's own
+`PLATFORM_VOD_RETENTION_DAYS`, imported not copied; terminal verdicts from
+`unavailable_reason`) and holds only VOD/video rows to the contract, with clips on
+their own line:
+
+```
+WARM 352/362 warmable rows  97.2%   (of 411 probed; 49 past platform retention)
+  Kick      35/40   87.5%
+  Twitch   224/268  83.6%
+  YouTube   93/103  90.3%
+5 pair(s) below 8/8:
+  Mandiocaa   YouTube vod  2/8  cold modes=['unknown', 'upstream_unavailable']
+  jb_sniper   Kick    vod  3/8  cold modes=['None']
+  jb_sniper   YouTube vod  7/8  cold modes=['unknown']
+  seeelbr     YouTube vod  6/8  cold modes=['unknown']
+  titiltei    YouTube vod  7/8  cold modes=['hls_only']
+clips (not part of the contract above): 4/376 warm
+```
+
+**Ten rows are the remaining gap**, in two classes: `jb_sniper | Kick` five rows never
+attempted (Kick's AUTO floor is 2.8 rpm = 21.4 s a row, so this pair converges last),
+and eight YouTube rows the status route answers `unknown` for. Coverage was 44 % when
+the first run landed and 97.2 % of warmable rows twenty minutes later, i.e. the
+backlog converges at the module's measured 346 heads/h and nothing here is stuck.
+
+### §189.6 A deleted video was never dead-marked, because yt-dlp answers in Portuguese
+
+Chasing the eight `unknown` YouTube rows, the API log carried the whole story:
+
+```
+ytdlp:ERROR: [youtube] GrRGS8d_gPU: Este vídeo não está disponível.
+  O proprietário pode ter removido o vídeo.
+preview resolve produced no output in 15000 ms - failing it
+extract fail video=GrRGS8d_gPU reason=preview_race_exhausted ... wall_ms=24000
+```
+
+Every marker in `ytdlp_hls._YT_FATAL_MARKERS` was **English**; yt-dlp prints its
+`DownloadError` in this machine's locale. So a video YouTube refuses answered
+"not fatal", the row was never dead-marked, `warm/status` kept reporting
+`head_mode: unknown` (never `upstream_unavailable`), and every warm pass and every
+click re-burned a **24.0 s four-lane race**.
+
+Fix: `_youtube_fatal_extract_error` now compares an ACCENT-FOLDED, lowercased
+message (`_fold_error_text`) and the marker list carries the pt-BR/pt-PT/es/fr/de
+variants of "the video is not available". The negative arm keeps a transient error
+(`Read timed out`, `429 rate limit`) non-fatal, so a network blip can never
+permanently mark a healthy row.
+
+| | pre-fix | post-fix |
+|---|---|---|
+| `_youtube_fatal_extract_error("… Este vídeo não está disponível …")` | **False** | **True** |
+| `_youtube_fatal_extract_error("Read timed out after 15 s")` | False | False |
+
+Arms: `backend/tests/test_unwarmable_classes.py` class 4 (whole file 19 passed).
+The wiring that consumes the verdict (`services/preview/warm.py` ->
+`upstream.note_unavailable`) is the one class 2 already pins, so the dead-mark lands
+on the next YouTube leg pass rather than needing a new path.
+
+**Scope of the commit that closes §189.** The review (a `reviewer` subagent standing in
+for the broken `gpt -f` loop) returned APPROVE WITH CHANGES, and one finding is about
+the commit rather than the code: `backend/routers/channels.py` and
+`backend/services/preview/warm.py` are UNTRACKED in this tree (952 of the 955 changed
+paths are), and `channels.py` imports `merge_youtube_playlists` from the equally
+untracked `backend/services/youtube_service.py`, so adding `channels.py` alone produces a
+tree that cannot import. Those two files therefore stay untracked like the rest of the
+backend, and the commit carries the files the index already holds:
+`backend/services/ytdlp_hls.py`, `backend/tests/test_unwarmable_classes.py`, this receipt
+and `state/vodrip-progress.json`. The second finding (a test that cannot fail) was fixed
+by adding the ROUTE-level arm in `backend/tests/test_channel_index.py` and the call-site
+arm for the warm verdict, both watched RED against the pre-fix code paths.

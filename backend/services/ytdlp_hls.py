@@ -294,7 +294,38 @@ _YT_FATAL_MARKERS = (
     "this video is unavailable",
     "video is unavailable",  # InnerTube playability: deleted/private/geo/members-converted
     "video unavailable",  # WEB client's terse variant of the above
+    # LOCALIZED variants. yt-dlp prints its DownloadError in the LOCALE OF THIS
+    # MACHINE, and every marker above is English. MEASURED 2026-11-11 on this
+    # box: a genuinely deleted video answered
+    # `ytdlp:ERROR: [youtube] GrRGS8d_gPU: Este vídeo não está disponível`
+    # (24.0 s, four lanes), which matched NO marker - so the row was never
+    # dead-marked, stayed `head_mode: unknown` in the warm status forever, and
+    # every warm pass and every click re-burned the whole 15-24 s chain.
+    # Compared ACCENT-FOLDED (`_fold_error_text`), so "vídeo"/"video" and
+    # "disponível"/"disponivel" are one string.
+    "este video nao esta disponivel",  # pt-BR / pt-PT
+    "este video nao se encontra disponivel",
+    "este video no esta disponible",  # es
+    "el video no esta disponible",
+    "video no disponible",
+    "cette video n'est pas disponible",  # fr
+    "dieses video ist nicht verfugbar",  # de
 )
+
+
+def _fold_error_text(text: str) -> str:
+    """Lowercase + strip accents, so a localized marker matches once."""
+    folded = (text or "").lower()
+    try:
+        import unicodedata
+
+        folded = "".join(
+            ch for ch in unicodedata.normalize("NFKD", folded)
+            if not unicodedata.combining(ch)
+        )
+    except Exception:  # noqa: BLE001 - a classifier must never raise
+        pass
+    return folded
 # Negative cache for fatal extracts — a members-only row in a channel list gets
 # warmed, clicked, and re-clicked; don't re-run the whole chain every time.
 _EXTRACT_FATAL_CACHE: dict[str, tuple[float, str]] = {}
@@ -384,8 +415,10 @@ def _neg_cache_ttl(key: str) -> float:
 
 
 def _youtube_fatal_extract_error(exc: BaseException) -> bool:
-    msg = (str(exc) or "").lower()
+    msg = _fold_error_text(str(exc) or "")
     return any(m in msg for m in _YT_FATAL_MARKERS)
+
+
 _PREVIEW_MUX_FAST_SEC = (
     10.0  # unused teaser cap ÔÇö mux uses session trim window
 )
