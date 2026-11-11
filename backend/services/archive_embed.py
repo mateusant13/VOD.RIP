@@ -352,6 +352,24 @@ def warmup_if_indexed() -> None:
     threading.Thread(target=_warm, name="embed-warmup", daemon=True).start()
 
 
+def backfill_allowed() -> bool:
+    """May the background embedder run right now?
+
+    Read PER PASS, not once at boot. MEASURED 2026-11-11: the flag was checked
+    once when the thread was spawned, so turning `plugin_transcribe` ON in
+    Settings did nothing until the next restart — the owner enabled it, the
+    backfill stayed at 0 segments, and the semantic index stayed frozen at 31.6 %
+    coverage with no line anywhere saying why. A setting that gates a job is
+    read where the job runs.
+    """
+    try:
+        from services.feature_registry import is_enabled
+
+        return bool(is_enabled("transcribe-vod"))
+    except Exception:
+        return False
+
+
 def backfill_missing(
     interrupt: Optional[threading.Event] = None,
     min_missing: int = 0,

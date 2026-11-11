@@ -1126,19 +1126,19 @@ async def _app_lifespan(_app: FastAPI):
         if os.environ.get("VODRIP_EMBED_BACKFILL", "1").strip() not in ("0", "false", "no"):
 
             def _embed_backfill_guarded() -> None:
-                try:
-                    from services.feature_registry import is_enabled as _fe_emb
-                    if not _fe_emb("transcribe-vod"):
-                        return
-                except Exception:
-                    return
+                # The plugin flag is read PER PASS (archive_embed.backfill_allowed)
+                # instead of once here: measured 2026-11-11, turning
+                # `plugin_transcribe` ON in Settings did nothing until the next
+                # restart and the index stayed frozen with no line saying why.
                 try:
                     if _warm_shutdown.wait(_EMBED_BACKFILL_FIRST_PASS_DELAY_SEC):
                         return
-                    from services.archive_embed import backfill_missing
+                    from services.archive_embed import backfill_allowed, backfill_missing
                     from services.user_activity import wait_until_idle
 
                     total = 0
+                    if not backfill_allowed():
+                        return
                     while not _warm_shutdown.is_set():
                         # The owner outranks the archive: read the next queue
                         # slice only when nothing is being clicked. Bounded, so
@@ -1156,6 +1156,8 @@ async def _app_lifespan(_app: FastAPI):
                         if not done:
                             break
                         total += done
+                        if not backfill_allowed():
+                            break
                     if total:
                         logger.info(
                             "semantic embed backfill: %d segments embedded", total
@@ -1166,6 +1168,47 @@ async def _app_lifespan(_app: FastAPI):
             threading.Thread(target=_embed_backfill_guarded, daemon=True, name="embed-backfill").start()
     except Exception:
         logger.debug("semantic embed backfill spawn skipped", exc_info=True)
+
+    # SEMANTIC SEARCH'S FIRST QUERY COSTS 48 s ON A COLD PROCESS, AND NOBODY
+    # IS SEARCHING AT BOOT. MEASURED 2026-11-10 on this archive (12.78 GB,
+    # 1.96M vectors): the first `mode=semantic` hit answered 48 750 ms (second
+    # 5 781, warm steady state 719-875 ms). The 48 s is not the matrix — a
+    # sequential read of the 3.02 GB `.mat.npy` measures 3 118 MB/s here — it
+    # is SQLite reading pages all over a cold 12.78 GB file for the id scope,
+    # the head and the hit texts. So pay it HERE, once, idle-gated, instead of
+    # on the first person who types. Same contract as every other boot warm:
+    # wait for idle, bounded wait, stop-aware, and a failure is never fatal.
+    try:
+        if os.environ.get("VODRIP_SEMANTIC_BOOT_WARM", "1").strip() not in ("0", "false", "no"):
+
+            def _semantic_first_query_guarded() -> None:
+                try:
+                    if _warm_shutdown.wait(20.0):
+                        return
+                    from services.user_activity import wait_until_idle
+                    if not wait_until_idle(max_wait_s=600.0, stop=_warm_shutdown):
+                        return
+                    import time as _t
+                    from services import archive_db as _adb
+                    t0 = _t.monotonic()
+                    _adb._semantic_search(
+                        "aquecimento", 1,
+                        platforms=[], video_id=None, channel=None, kinds=[],
+                        date_from=None, date_to=None, lang=None,
+                    )
+                    logger.info(
+                        "semantic boot warm: first query answered in %.1f s",
+                        _t.monotonic() - t0,
+                    )
+                except Exception:
+                    logger.debug("semantic boot warm skipped", exc_info=True)
+
+            threading.Thread(
+                target=_semantic_first_query_guarded, daemon=True,
+                name="semantic-boot-warm",
+            ).start()
+    except Exception:
+        logger.debug("semantic boot warm spawn skipped", exc_info=True)
 
     # Mark startup ready immediately. The YouTube warm continues in the
     # daemon thread; first clicks in the first ~15s may pay the resolve
