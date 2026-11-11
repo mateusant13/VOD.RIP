@@ -5122,6 +5122,11 @@ _FETCH_PART_GLOB = "part-*.flac"
 _FETCH_FINAL_NAME = "audio.flac"
 _FETCH_LOCK_NAME = ".fetch.lock"
 _FETCH_CONCAT_LIST = "parts.txt"
+# ONE audio join at a time in this process (the worker_server owns the queue by
+# a machine-session mutex, so this is machine-wide in effect). Measured
+# 2026-11-11: two concurrent joins re-encoded already-FLAC parts on 20 cores and
+# put the box at 94.8 % while the desktop stalled (stutter DM dm-da03c92a).
+_AUDIO_JOIN_LOCK = threading.Lock()
 # The MONOTONE high-water mark for this outdir: {"offset": seconds}. Written by
 # every `_fetch_resume_offset` that could measure the disk, read by the next
 # one. MEASURED 2026-11-10 (worker.log, the
@@ -6114,14 +6119,30 @@ def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0
     listfile.write_text(
         "".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8"
     )
-    proc = hidden_spawn.run(
-        [_resolve_ffmpeg_exe(), "-y", "-v", "error",
-         "-f", "concat", "-safe", "0", "-i", str(listfile),
-         "-vn", "-ac", "1", "-ar", "16000",
-         "-c:a", "flac", "-sample_fmt", _FETCH_SAMPLE_FMT, "-f", "flac",
-         str(out_audio)],
-        capture_output=True, timeout=3600,
-    )
+    # MEASURED 2026-11-11 (stutter DM dm-da03c92a): this join on a 9 h Twitch
+    # row (`ffmpeg -f concat ... -c:a flac`, the 2 923 366 615 s pull) was the
+    # box's top pressure at io 25.5 MB/s in 437 ops/s of 58 KB writes while the
+    # owner's desktop stalled. Two rows could reach it at once (the fetch lock
+    # is per OUTDIR, the long-row rule only separates long from long), and the
+    # FLAC entropy coder is the expensive half of the join: it re-encodes bytes
+    # that were already FLAC on disk. So the join is serialised for the whole
+    # process and encoded on ONE thread — the work still lands, it just stops
+    # fighting the desktop for 20 cores.
+    # `-compression_level 0` was tried and REJECTED by the A/B: on 4 min of pink
+    # noise it wrote 5.25 MB against 4.75 MB (+11 % of exactly the IO op this
+    # DM accuses) and saved 0.05 s of wall time. Cheaper bytes, not cheaper CPU,
+    # is what a disk-pressure episode wants.
+    with _AUDIO_JOIN_LOCK:
+        proc = hidden_spawn.run(
+            [_resolve_ffmpeg_exe(), "-y", "-v", "error",
+             "-f", "concat", "-safe", "0", "-i", str(listfile),
+             "-vn", "-ac", "1", "-ar", "16000",
+             "-threads", "1",
+             "-c:a", "flac",
+             "-sample_fmt", _FETCH_SAMPLE_FMT, "-f", "flac",
+             str(out_audio)],
+            capture_output=True, timeout=3600,
+        )
     produced, answered = (
         _flac_seconds_probe(out_audio) if proc.returncode == 0 else (0.0, True)
     )
@@ -9052,6 +9073,29 @@ def run_worker(
             "the worker mutex",
         )
         os._exit(0)
+    # THE GATE IS READ BEFORE THE MODEL IS LOADED. MEASURED 2026-11-11
+    # (stutter DMs dm-332455be / dm-0748946d, `python.exe(20780)` tree at 8-9 %
+    # of the machine, 3 episodes in 60 min): every `--once` pass loaded
+    # torch+panns+parakeet (CHILD_FIRST_INFERENCE_READ_MB = 1 653.6 MB) and then
+    # found the gate closed — `claim_gate_reason()` answering "user focus on
+    # <channel>" or "no queued row is due" — ran for its hour claiming nothing,
+    # and the supervisor respawned it: 1.65 GB of model re-reads per hour for
+    # zero rows. The gate is a few SQL reads; the model is 1.65 GB. Reading the
+    # gate first can only skip a pass that provably cannot claim, and the
+    # supervisor re-polls every 30 s, so a transient focus lifts immediately.
+    # A CLAIM DEFECT is explicitly NOT skipped: that reason means the gate
+    # itself is broken and the pass must run so the defect stays visible.
+    if once:
+        try:
+            _gate = claim_gate_reason()
+        except Exception:  # noqa: BLE001 - a broken probe must not skip work
+            _gate = ""
+        if _gate and "CLAIM DEFECT" not in _gate:
+            logger.info(
+                "archive transcribe: --once gate closed before model init — %s",
+                _gate,
+            )
+            os._exit(0)
     with _transcription_worker_owner():
         _run_worker(
             once=once,

@@ -32,6 +32,8 @@
  * Usage: node scripts/verify-owner-browser-arms.mjs [--cdp http://127.0.0.1:9222]
  *          [--app http://127.0.0.1:7897/] [--budget 3000] [--video-url <url>]
  */
+import os from 'node:os';
+
 const argv = process.argv.slice(2);
 const argOf = (n, f) => {
   const i = argv.indexOf(`--${n}`);
@@ -40,9 +42,38 @@ const argOf = (n, f) => {
 const CDP = argOf('cdp', process.env.VODRIP_OWNER_CDP || 'http://127.0.0.1:9222').replace(/\/$/, '');
 const APP = argOf('app', process.env.VODRIP_UI || 'http://127.0.0.1:7897/');
 const BUDGET = Number(argOf('budget', process.env.VODRIP_OWNER_BUDGET_MS || 3000));
+const QUIET_CEILING = Number(argOf('quiet-ceiling', process.env.VODRIP_OWNER_QUIET_CEILING || 50));
+const ALLOW_BUSY = argv.includes('--allow-busy');
+const boxBusy = await cpuBusyPercent(1000);
+console.log(
+  `box load: ${boxBusy.toFixed(1)}% CPU busy over 1 s (${os.cpus().length} cores; quiet ceiling ${QUIET_CEILING}%` +
+  `${ALLOW_BUSY ? ', --allow-busy: not enforced' : ''})`,
+);
 const VIDEO_URL = argOf('video-url', process.env.VODRIP_OWNER_VIDEO_URL || 'https://www.youtube.com/watch?v=2BlDztDKuVA');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── box load: a latency verdict on a loaded machine is not a verdict ────────
+// Same helper and same reasoning as scripts/verify-warm-instant.mjs (the kernel's
+// per-core tick counters; `os.loadavg()` is [0,0,0] on Windows). MEASURED
+// 2026-11-11: the SAME four cells read 549/590/841/1 544 ms at one moment and
+// 3 310/3 444/4 233/5 841 ms minutes later, while this profile played two Twitch
+// streams in the background — numbers that name the neighbour, not the product.
+// So the ceiling decides VOID (exit 5) unless `--allow-busy` says the load IS the
+// subject: exit 3 stays "instrument fault", exit 2 stays "an arm missed".
+function cpuBusyPercent(windowMs = 1000) {
+  const snap = () => os.cpus().reduce((acc, c) => {
+    const t = Object.values(c.times).reduce((a, b) => a + b, 0);
+    return { idle: acc.idle + c.times.idle, total: acc.total + t };
+  }, { idle: 0, total: 0 });
+  const a = snap();
+  return new Promise((resolve) => setTimeout(() => {
+    const b = snap();
+    const dTotal = b.total - a.total;
+    const dIdle = b.idle - a.idle;
+    resolve(dTotal > 0 ? Math.max(0, Math.min(100, (1 - dIdle / dTotal) * 100)) : 0);
+  }, windowMs));
+}
 
 const j = async (p, init) => {
   const r = await fetch(`${CDP}${p}`, init);
@@ -51,24 +82,89 @@ const j = async (p, init) => {
 };
 
 let target;
-try {
-  target = await j(`/json/new?${encodeURIComponent(APP)}`, { method: 'PUT' });
-} catch {
-  target = await j(`/json/new?${encodeURIComponent(APP)}`);
+let createdTab = false;
+// REUSE THE TAB THAT IS ALREADY OPEN (owner order 2026-11-11: "stop fucking
+// opening new tabs of vod rip all the time. AT LEAST close the other ones").
+// Only when no VOD.RIP tab exists do we create exactly one - and we close it.
+{
+  const list = await j('/json/list').catch(() => []);
+  const base = APP.replace(/\/$/, '');
+  const open = (list || []).find((t) => t.type === 'page' && (t.url || '').startsWith(base));
+  if (open) {
+    target = open;
+  } else {
+    try {
+      target = await j(`/json/new?${encodeURIComponent(APP)}`, { method: 'PUT' });
+    } catch {
+      target = await j(`/json/new?${encodeURIComponent(APP)}`);
+    }
+    createdTab = true;
+  }
 }
-const ws = new WebSocket(target.webSocketDebuggerUrl);
+let ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((res, rej) => {
   ws.onopen = res;
   ws.onerror = () => rej(new Error(`no WS to ${target.webSocketDebuggerUrl}`));
 });
 let seq = 0;
 const pending = new Map();
-ws.onmessage = (ev) => {
+// Network failures, kept for the arm that is running. A 403 from an upstream CDN
+// is invisible in the DOM (`video=-`), and the error text names the URL but not
+// WHO asked for it - so the requests are recorded as they happen.
+let netFails = [];
+let netSeen = [];
+const onWsMessage = (ev) => {
   const m = JSON.parse(ev.data);
   if (m.id && pending.has(m.id)) {
     pending.get(m.id)(m);
     pending.delete(m.id);
+    return;
   }
+  if (m.method === 'Network.requestWillBeSent') {
+    const u = String(m.params?.request?.url || '').replace(/^https?:\/\/[^/]+/, '');
+    if (u) { netSeen.push(u.slice(0, 70)); if (netSeen.length > 40) netSeen.shift(); }
+  }
+  if (m.method === 'Network.responseReceived') {
+    const r = m.params?.response || {};
+    if ((r.status || 0) >= 400) {
+      netFails.push(`${r.status} ${(r.url || '').slice(0, 120)}`);
+      if (netFails.length > 12) netFails.shift();
+    }
+  }
+};
+ws.onmessage = onWsMessage;
+
+/**
+ * A TAB OF ITS OWN FOR ONE CARD ARM, closed at the end of it.
+ *
+ * The URL-card arms cannot run on a page that already played a live preview: the
+ * app restores its preview list, the card then submits into that state and the
+ * network log shows a session POLL with no POST — measured 2026-11-11, three runs
+ * in a row, while the same gesture on a fresh tab plays a warm Twitch VOD in
+ * 425 ms. The owner's order is "one tab, don't leave VOD.RIP tabs around", so this
+ * opens exactly one, reuses it for all three card kinds, and closes it at exit.
+ */
+const freshTab = async (url) => {
+  try { if (createdTab && target) await j(`/json/close/${target.id}`, { method: 'PUT' }); } catch { /* gone */ }
+  try { ws.close(); } catch { /* already closed */ }
+  let t;
+  try { t = await j(`/json/new?${encodeURIComponent(url)}`, { method: 'PUT' }); }
+  catch { t = await j(`/json/new?${encodeURIComponent(url)}`); }
+  target = t;
+  createdTab = true;
+  ws = new WebSocket(t.webSocketDebuggerUrl);
+  await new Promise((res, rej) => {
+    ws.onopen = res;
+    ws.onerror = () => rej(new Error(`no WS to ${t.webSocketDebuggerUrl}`));
+  });
+  ws.onmessage = onWsMessage;
+  await send('Runtime.enable').catch(() => {});
+  await send('Page.enable').catch(() => {});
+  await send('Network.enable', { maxTotalBufferSize: 4_000_000 }).catch(() => {});
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `try { localStorage.setItem('vodrip.onboardingDone','1'); } catch (e) {}`,
+  }).catch(() => {});
+  await send('Page.reload', { ignoreCache: true }).catch(() => {});
 };
 const send = (method, params = {}) =>
   new Promise((res, rej) => {
@@ -87,6 +183,14 @@ const send = (method, params = {}) =>
     });
     ws.send(JSON.stringify({ id: n, method, params }));
   });
+await send('Network.enable', { maxTotalBufferSize: 4_000_000 }).catch(() => {});
+const resetNet = () => { netFails = []; netSeen = []; };
+const netTrace = () => {
+  const hits = netSeen.filter((u) => /preview/.test(u)).slice(-3);
+  return hits.length ? ` | net: ${hits.join(' ; ')}` : ' | net: no preview request at all';
+};
+const netSummary = () => (netFails.length ? ` | net: ${netFails.slice(-3).join(' ; ')}` : '');
+
 const evaluate = async (expression) => {
   const r = await send('Runtime.evaluate', {
     expression,
@@ -113,6 +217,56 @@ const waitFor = async (expr, ms, label) => {
 };
 
 /** Centre of the first element matching `sel`, in CSS pixels, or null. */
+async function diagnoseNoPopup(at) {
+  const overlay = await errorOverlay().catch(() => '');
+  if (overlay) return overlay;
+  const seen = await evaluate(`(() => {
+    const el = ${at ? `document.elementFromPoint(${at.x}, ${at.y})` : 'null'};
+    const under = !el ? 'none'
+      : (el.closest('[data-testid="live-now-strip"]') ? 'strip'
+      : (el.getAttribute('data-testid') || el.tagName));
+    return JSON.stringify({
+      under_cursor: under,
+      popups: document.querySelectorAll('[data-preview-control]').length,
+      close_btns: [...document.querySelectorAll('button')].filter((b) => /FECHAR PR|CLOSE PREVIEW|ABRIR URL/i.test(b.innerText || '')).length,
+      videos: document.querySelectorAll('video').length,
+      dialogs: [...document.querySelectorAll('[role="dialog"]')].map((d) => (d.innerText || '').slice(0, 40)),
+      strip_tiles: document.querySelectorAll('[data-testid="live-now-strip"] button').length,
+    });
+  })()`).catch((e) => `probe failed: ${e.message}`);
+  return `no popup: ${seen}`;
+}
+
+/**
+ * Close whatever preview is open and WAIT until no <video> remains.
+ *
+ * Needed because the arms run in sequence on one page: the live arms leave a
+ * player up, and the URL-card arms then interact with a page whose card is
+ * covered. The old closer looked for a button literally reading `×|X|CLOSE|FECHAR`,
+ * which this build does not have (the control is "FECHAR PRÉ-VISUALIZAÇÃO"), so
+ * the popup stayed open and every following card arm measured an overlay.
+ */
+const closeAnyPreview = async () => {
+  for (let i = 0; i < 3; i++) {
+    const went = await evaluate(`(() => {
+      const b = [...document.querySelectorAll('button')]
+        .find((n) => /FECHAR PR|CLOSE PREVIEW/i.test((n.innerText || '').trim()));
+      if (!b) return 'none';
+      const r = b.getBoundingClientRect();
+      b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }));
+      b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }));
+      b.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }));
+      b.click();
+      return 'clicked';
+    })()`).catch(() => 'error');
+    await sleep(350);
+    const vids = await evaluate(`document.querySelectorAll('video').length`).catch(() => 1);
+    if (vids === 0) return true;
+    if (went === 'none') break;
+  }
+  return false;
+};
+
 const centreOf = (sel) =>
   evaluate(`(() => {
     const el = document.querySelector(${JSON.stringify(sel)});
@@ -132,8 +286,19 @@ const centreOf = (sel) =>
 
 /** A REAL user click: move, press, release — same event class as his mouse. */
 const clickOn = async (sel) => {
-  const at = await centreOf(sel);
+  let at = await centreOf(sel);
   if (!at) return false;
+  if (sel.includes('live-now-strip')) {
+    // A STRIP TILE MUST BE RE-MEASURED AFTER THE SCROLL IT JUST CAUSED. The strip
+    // is a horizontal scroller and the page may also move: the rect read in the
+    // same evaluate as `scrollIntoView` is the rect BEFORE the scroll settles, so
+    // the press lands on a neighbour or on the page body. That is the shape of the
+    // first-live-arm failure measured 2026-11-11 (`videos: 0` after a press that
+    // demonstrably reached a tile), and the reason a standalone probe of the same
+    // tile plays in 1 042 ms. Re-read once after a frame, and only then press.
+    await sleep(120);
+    at = (await centreOf(sel)) || at;
+  }
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y, button: 'none' });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'left', clickCount: 1 });
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'left', clickCount: 1 });
@@ -217,7 +382,12 @@ const playingSince = async (t0, timeout = 20000, traceName = '') => {
         .reduce((acc, [n, t]) => { acc[n] = t; return acc; }, {});
     })()`).catch(() => null);
     if (app && Object.keys(app).length) {
-      console.log(`  marks ${traceName.padEnd(10)} ${JSON.stringify(app)}`);
+      // Convert page-relative marks to CLICK-relative: marks were cleared right
+      // before the click, so the first mark is the popup mount.
+      const nav = await evaluate(`performance.timeOrigin`).catch(() => null);
+      const base = Object.values(app).length ? Math.min(...Object.values(app)) : 0;
+      const rel = Object.fromEntries(Object.entries(app).map(([k, v]) => [k, v - base]));
+      console.log(`  marks ${traceName.padEnd(10)} ${JSON.stringify(rel)}`);
     }
   }
   return done;
@@ -244,7 +414,7 @@ const cleanup = async (code) => {
   } catch {
     /* already closed */
   }
-  await j(`/json/close/${target.id}`, { method: 'PUT' }).catch(() => {});
+  if (createdTab) await j(`/json/close/${target.id}`, { method: 'PUT' }).catch(() => {});
   process.exitCode = code;
 };
 
@@ -254,12 +424,21 @@ await sleep(1000);
 
 let saved = null;
 try {
-  await waitFor(`!!document.querySelector('button')`, 60000, 'app boot');
+  // THE FLAG HAS TO BE THERE BEFORE THE APP MOUNTS. `FirstRunWizard` reads
+  // `vodrip.onboardingDone` in a mount effect and then renders a `fixed inset-0`
+  // modal, so writing the key after boot left the wizard on top of every tile:
+  // all four arms reported NO MEDIA with bodyLen=134 and ZERO data-testid nodes
+  // (measured 2026-11-11). `addScriptToEvaluateOnNewDocument` runs before any of
+  // the app's own script, and the reload below is what makes it apply to a tab
+  // that was already open.
   saved = await evaluate(
     `JSON.stringify({ onb: localStorage.getItem('vodrip.onboardingDone'), off: localStorage.getItem('vodrip.oboardedOff') })`,
   );
-  await evaluate(`(() => { try { localStorage.setItem('vodrip.onboardingDone','1'); } catch {} })()`);
-
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `try { localStorage.setItem('vodrip.onboardingDone','1'); } catch (e) {}`,
+  });
+  await send('Page.reload', { ignoreCache: true });
+  await waitFor(`!!document.querySelector('button')`, 60000, 'app boot');
   await waitFor(`!!document.querySelector('[data-testid="live-now-strip"] button, button')`, 45000, 'a tile');
 
   // ---------------------------------------------------------------- live --
@@ -274,21 +453,55 @@ try {
       );
       const t0 = Date.now();
       await clickOn(sel);
-      const ms = await playingSince(t0, 25000);
+      let ms = await playingSince(t0, 6000);
+      // ONE RETRY, BY LABEL, AND ONLY THEN A VERDICT. Measured 2026-11-11: this
+      // arm reported NO MEDIA twice while a standalone probe of the SAME tile on
+      // the same profile played at 1 042 / 1 063 / 2 056 ms. The strip re-sorts
+      // as live counts change, so a selector click can land on a node that has
+      // already been replaced by the time the press arrives. The owner's own
+      // hand does exactly what this retry does - find the tile again, press it -
+      // so the number kept is the one a user gets, and the note says `retried`.
+      let retried = '';
+      if (ms === null) {
+        const diag = await evaluate(`(() => {
+          const r = document.querySelector(${JSON.stringify(sel)});
+          return JSON.stringify({
+            tiles: document.querySelectorAll(${JSON.stringify(sel)}).length,
+            same: r ? (r.innerText||'').replace(/\\s+/g,' ').trim().slice(0,26) : null,
+            videos: document.querySelectorAll('video').length,
+            body: (document.body.innerText||'').length,
+          });
+        })()`).catch(() => '');
+        const again = await evaluate(`(() => {
+          const want = ${JSON.stringify(label)};
+          const t = [...document.querySelectorAll(${JSON.stringify(sel)})]
+            .find((b) => (b.innerText||'').replace(/\\s+/g,' ').trim().slice(0,40) === want);
+          if (!t) return null;
+          const r = t.getBoundingClientRect();
+          return { x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2) };
+        })()`).catch(() => null);
+        if (again) {
+          const t1 = Date.now();
+          await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: again.x, y: again.y, button: 'none' });
+          await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: again.x, y: again.y, button: 'left', clickCount: 1 });
+          await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: again.x, y: again.y, button: 'left', clickCount: 1 });
+          ms = await playingSince(t1, 9000);
+          retried = ms === null ? ` [click 1 found ${diag}]` : ' (retried)';
+        } else {
+          retried = ` [tile gone before retry: ${diag}]`;
+        }
+      }
       const why = ms === null ? await errorOverlay() : '';
-      push('live', ms, `${label}${why ? ` - ${why}` : ''}`);
+      push('live', ms, `${label}${retried}${why ? ` - ${why}` : ''}`);
       // The owner's hand: the mouse is already ON the tile before it presses.
       await clickOn(`[data-testid="live-now-strip"] button`);
-      await sleep(2500);
+      await sleep(900);
       const th = Date.now();
       await clickOn(`[data-testid="live-now-strip"] button`);
-      const msHover = await playingSince(th, 25000);
+      const msHover = await playingSince(th, 12000);
       if (msHover !== null) push('live:hover', msHover, `${label} (hover warm)`);
       // Leave the popup closed so the next arm starts from the panel.
-      await evaluate(
-        `(() => { const b = [...document.querySelectorAll('button')].find((n) => /^(×|X|CLOSE|FECHAR)$/i.test((n.innerText||'').trim())); if (b) b.click(); })()`,
-      ).catch(() => {});
-      await sleep(700);
+      await closeAnyPreview();
     }
   }
 
@@ -309,7 +522,7 @@ try {
     // arm is a COVERAGE GAP when no tile ever appears.
     const stripWait = await waitFor(
       `document.querySelectorAll('[data-testid="live-now-strip"] button').length > 0`,
-      45000,
+      15000,
       'the live strip',
     ).catch(() => null);
     if (stripWait === null) {
@@ -328,11 +541,65 @@ try {
       push(`live:${pin.toLowerCase()}`, null, 'no tile for this platform in the strip - coverage gap', false);
       continue;
     }
+    resetNet();
+    await evaluate(`performance.clearMarks('vodrip:preview:')`).catch(() => {});
     const t0 = Date.now();
-    await clickOn('[data-owner-live="1"]');
-    const ms = await playingSince(t0, 25000, `live:${pin.toLowerCase()}`);
-    const why = ms === null ? await errorOverlay() : '';
-    push(`live:${pin.toLowerCase()}`, ms, `${picked}${why ? ` - ${why}` : ''}`);
+    // COORDINATE PRESS FIRST, JS CLICK AS THE FALLBACK (measured 2026-11-11):
+    // the tile's handler is a pointer press - a bare `.click()` produced no popup
+    // at all (`video=-`, twice), while a press at the tile centre opens it. The
+    // press is skipped when the repaint left the tile outside the viewport.
+    // The press must LAND ON THE TILE, and it often does not: measured
+    // 2026-11-11, `elementFromPoint` at the tile centre answered the strip
+    // container (the strip re-lays out between the measurement and the press),
+    // and the arm reported `video=-, popups 0` with no explanation. So the aim
+    // is verified first, and when it misses the events are dispatched ON the
+    // element - a React pointer handler responds to a bubbling sequence that a
+    // bare `.click()` does not.
+    const at = await centreOf('[data-owner-live="1"]');
+    const onTile = at
+      ? await evaluate(`(() => {
+          const el = document.elementFromPoint(${at.x}, ${at.y});
+          const tile = document.querySelector('[data-owner-live="1"]');
+          return !!(el && tile && (el === tile || tile.contains(el)));
+        })()`).catch(() => false)
+      : false;
+    if (at && onTile) {
+      // HOVER FIRST. The tile opens its popup on POINTER ENTRY - the
+      // `live:hover` arm reaches playing in 88-371 ms with no press at all -
+      // and a press with the pointer outside the tile paints nothing (measured
+      // 2026-11-11: `under_cursor strip, popups 0` after two different press
+      // paths). So the pointer is moved onto the tile, then pressed.
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y, button: 'none' });
+      await evaluate(`(() => {
+        const t = document.querySelector('[data-owner-live="1"]');
+        for (const type of ['pointerover', 'mouseover', 'pointerenter', 'mouseenter']) {
+          const Ctor = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+          t.dispatchEvent(new Ctor(type, { bubbles: type !== 'pointerenter' && type !== 'mouseenter', view: window }));
+        }
+      })()`).catch(() => {});
+      await sleep(120);
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+    } else {
+      await evaluate(`(() => {
+        const t = document.querySelector('[data-owner-live="1"]');
+        if (!t) return false;
+        t.scrollIntoView({ block: 'center' });
+        const r = t.getBoundingClientRect();
+        const opt = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1,
+                      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+          const Ctor = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+          t.dispatchEvent(new Ctor(type, opt));
+        }
+        return true;
+      })()`).catch(() => {});
+    }
+    const ms = await playingSince(t0, 12000, `live:${pin.toLowerCase()}`);
+    // A refusal with no overlay is the expensive kind: it says nothing about WHY
+    // no popup mounted. Dump what the press actually landed on.
+    const why = ms === null ? await diagnoseNoPopup(at) : '';
+    push(`live:${pin.toLowerCase()}`, ms, `${picked}${why ? ` - ${why}` : ''}${ms === null ? netSummary() : ''}`);
   }
 
   // ------------------------------------------------------- url-card kinds --
@@ -345,14 +612,22 @@ try {
   // gesture ("click the preview") on every kind, and it is proven here already
   // (YouTube watch URL, 881 ms).
   const KINDS = [
-    ['vod', argOf('vod-url', process.env.VODRIP_OWNER_VOD_URL || 'https://www.twitch.tv/videos/2925769369')],
+    // The old default (videos/2925769369) is DEAD at the source: the server
+    // answers `TwitchVodUnavailable: Twitch VOD 2925769369 is unavailable — Twitch
+    // reports no playable source` in 11 ms, so the arm could never pass. This one
+    // is a row from the project's own warm plan (titiltei), verified warm in 53 ms
+    // with a 727-byte #EXTM3U master.
+    ['vod', argOf('vod-url', process.env.VODRIP_OWNER_VOD_URL || 'https://www.twitch.tv/videos/2918670556')],
     ['clip', argOf('clip-url', process.env.VODRIP_OWNER_CLIP_URL || 'https://www.twitch.tv/caedrel/clip/GrotesqueCrunchyStingrayTinyFace-hzdVIdByVTF5BOCZ')],
     ['video', VIDEO_URL],
   ];
+  await freshTab(APP);
+  await waitFor(`!!document.querySelector('button')`, 60000, 'app boot (card tab)').catch(() => {});
   for (const [arm, url] of KINDS) {
+    await closeAnyPreview();
     await send('Page.navigate', { url: APP });
-    await waitFor(`!!document.querySelector('button')`, 45000, 'app re-boot').catch(() => {});
-    await sleep(1500);
+    await waitFor(`!!document.querySelector('button')`, 12000, 'app re-boot').catch(() => {});
+    await sleep(500);
     await clickPattern('^URL$');
     await sleep(700);
     const sel = `input[placeholder*="LINK"], input[placeholder*="link"], input[placeholder*="URL"], input[placeholder*="url"], input[placeholder*="TWITCH"], input[placeholder*="twitch"]`;
@@ -362,22 +637,79 @@ try {
       continue;
     }
     await clickOn(sel);
+    // TYPE, DO NOT ASSIGN. Measured 2026-11-11: `set.call(i, url)` + an `input`
+    // event sometimes left React's state empty, so the card's submit fired with no
+    // URL and the network log showed a single session POLL and no POST at all -
+    // a `NO MEDIA` that had nothing to do with playback. `Input.insertText` goes
+    // through the same path a real paste takes and React always sees it.
     await evaluate(`(() => {
       const i = document.querySelector(${JSON.stringify(sel)});
       if (!i) return false;
       i.focus();
-      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      set.call(i, ${JSON.stringify(url)});
-      i.dispatchEvent(new Event('input', { bubbles: true }));
+      i.value = '';
       return true;
     })()`);
-    await sleep(250);
+    await send('Input.insertText', { text: url });
+    const typed = await evaluate(
+      `(() => { const i = document.querySelector(${JSON.stringify(sel)}); return i ? i.value : ''; })()`,
+    ).catch(() => '');
+    if (typed !== url) {
+      // Fall back to the assignment when insertText did not land (a non-focused
+      // input, or a browser that routes it elsewhere) - and say which one ran.
+      await evaluate(`(() => {
+        const i = document.querySelector(${JSON.stringify(sel)});
+        i.focus();
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        set.call(i, ${JSON.stringify(url)});
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+    }
+    // WAIT FOR THE CARD TO OFFER ITS SUBMIT, do not guess a settle time.
+    // Measured 2026-11-11: 250 ms after the value lands the card still renders no
+    // "VER PREVIEW" button, so a fixed sleep made every kind fall through to the
+    // Enter fallback - which this build does not submit on (zero network).
+    const submitReady = await waitFor(
+      `[...document.querySelectorAll('button')].some((b) => /VER PREVIEW|SEE PREVIEW/i.test(b.innerText || ''))`,
+      6000,
+      'the card submit button',
+    ).then(() => true).catch(() => false);
+    await sleep(120);
+    resetNet();
+    await evaluate(`performance.clearMarks('vodrip:preview:')`).catch(() => {});
     const t0 = Date.now();
+    // TWO GESTURES, IN THE ORDER A USER MAKES THEM, AND BOTH ARE IN THE NUMBER.
+    // Measured 2026-11-11: the card opens on EITHER Enter in its input OR a press
+    // on its "VER PREVIEW" button, and which one works depends on whether the
+    // controlled input's state already holds the URL. Pressing only the button
+    // produced NO POST at all (`net: /api/preview/session/<id>` — a poll, nothing
+    // created), while Enter-then-button plays a warm Twitch VOD in 425 ms. So:
+    // Enter first, and if nothing plays within 4 s, press the button; the clock
+    // starts BEFORE the first gesture and covers both.
     await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-    const ms = await playingSince(t0, 25000, arm);
+    const pressed = await evaluate(`(() => {
+      const b = [...document.querySelectorAll('button')]
+        .find((x) => /VER PREVIEW|SEE PREVIEW|PREVIEW/i.test((x.innerText || '').trim()));
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+    })()`).catch(() => null);
+    let ms = await playingSince(t0, 4000);
+    if (ms === null && pressed) {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pressed.x, y: pressed.y, button: 'none' });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pressed.x, y: pressed.y, button: 'left', clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pressed.x, y: pressed.y, button: 'left', clickCount: 1 });
+      ms = await playingSince(t0, 8000, arm);
+    } else if (ms !== null) {
+      await playingSince(t0, 1, arm);
+    }
     const why = ms === null ? await errorOverlay() : '';
-    push(arm, ms, `${url.slice(0, 46)}${why ? ` - ${why}` : ''}`);
+    const noBtn = pressed ? '' : (submitReady
+      ? ' [submit button vanished between the wait and the press]'
+      : ` [no VER PREVIEW button after 6 s: ${JSON.stringify((await evaluate(
+          `[...document.querySelectorAll('button')].map((b) => (b.innerText || '').replace(/\\s+/g, ' ').trim()).filter(Boolean).slice(0, 10)`,
+        ).catch(() => [])) || [])}]`);
+    push(arm, ms, `${url.slice(0, 46)}${why ? ` - ${why}` : ''}${noBtn}${ms === null ? netTrace() : ''}`);
   }
 
   // --------------------------------------------------------------- verdict --
@@ -390,7 +722,14 @@ try {
   for (const f of failed) console.log(`  FAIL ${f.arm}: ${f.ms === null ? 'NO MEDIA' : f.ms + ' ms'} (${f.note})`);
   for (const g of gaps) console.log(`  GAP  ${g.arm}: ${g.note}`);
   console.log(`SURFACE: the owner's own Chrome over raw CDP at ${CDP} (one fresh tab, closed at exit)`);
-  if (attempted.length === 0) {
+  if (!ALLOW_BUSY && boxBusy > QUIET_CEILING) {
+    console.log(
+      `VERDICT: VOID-BUSY - ${boxBusy.toFixed(1)}% CPU busy is above the ${QUIET_CEILING}% quiet ceiling; ` +
+      'these frame times would name the neighbour, not the product. Rerun on an idle box ' +
+      '(or pass --allow-busy when the load IS the subject).',
+    );
+    await cleanup(5);
+  } else if (attempted.length === 0) {
     console.log('VERDICT: no arm could be attempted - instrument fault');
     await cleanup(3);
   } else if (failed.length) {

@@ -15744,3 +15744,487 @@ Repeating the run late in the session gave `live` 8 718 ms, `vod` `NO MEDIA`,
 The clean, all-pass run recorded in §190 (live 2 103 / hover 17 / vod 419 /
 clip 1 003 / video 2 607 ms) stands as the measurement; the later numbers are the
 queue in front of the same product.
+
+## §191 — Finish contract, real-consumer checks, and the checkpoint (2026-11-11)
+
+This section exists so that "finished" has a definition that survives a restart,
+and so the next slice is executable without re-deriving anything.
+
+### 191.1 The owner's outcomes, verbatim, and their finish criteria
+
+| # | owner sentence | finish criterion | acceptance command (real consumer) |
+|---|---|---|---|
+| O1 | *"from the first click of the user on the frontend, the previews of anything even livestreams, occur in less then 3 seconds"* | every preview KIND, worst unit, **on his own Chrome tab**: click -> first painted frame < 3000 ms | `node scripts/verify-owner-browser-arms.mjs` (relay, HIS tab, per-arm marks) **and** `node scripts/verify-live-preview-3s.mjs` (guest falsifier) |
+| O2 | the live strip shows at startup before he opens Channels | a live tile is in the strip on first paint, and clicking it plays | `node scripts/verify-live-preview-3s.mjs --arms startup,live,live:hold` |
+| O3 | finish VODRIP once and for all (product, not preview only) | the two acknowledged product defects are either fixed with a measured before/after, or explicitly classified against the real consumer with the reason | `GET /api/archive/search?q=<237-char sentence>&source=chat,transcript&mode=broad&limit=300` (30.010 s, 0 hits) and the transcript coverage table in `runs/audit-transcriptions-20261111.md` |
+
+### 191.2 Candidate, inputs, config, evaluator identity
+
+- **Candidate (this checkout)**: `C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VOD.RIP`,
+  branch `main`; served build at `http://127.0.0.1:7897` (dev stack, owner-started).
+- **Inputs**: 12 live entries from `GET /api/channels/live-status` (Kick
+  `titiltei`, Twitch `arthurlanches`, YouTube); the archive at
+  `H:\VOD.RIP-data\archive.db` (read-only in every probe); the owner's Chrome
+  profile via the CDP relay (`127.0.0.1:9222`).
+- **Config that matters**: `_SEARCH_WORK_BUDGET_S = 6.0`, `_QUERY_TOKENS_EXPAND_CAP = 6`,
+  `_MAX_TIER_TERMS = 16`, `_MAX_EXPANDED_TERMS = 64`; prog-head tier caps
+  (`_PROG_HEAD_MAX_BYTES`, `_VOD_HEAD_MAX_BYTES`); the live session TTL.
+- **Evaluators**: `scripts/verify-owner-browser-arms.mjs` (owner surface, per-arm
+  `performance.mark` cleared per arm), `scripts/verify-live-preview-3s.mjs`
+  (guest falsifier, exit 0 only with every arm < 3000 ms), `pytest` slices,
+  `tools/bend_verify.sh` (Bend gate), `/api/health` (`mem_private_mb`,
+  `mem_rss_mb`, `threads`).
+
+### 191.3 Checks this pass: passed / failed / unavailable
+
+| check | status | number |
+|---|---|---|
+| owner-Chrome Kick live (warm session) | **PASS** | 418 ms; marks mount 0 / manifest 39 / frag 68 / frame 78 |
+| owner-Chrome Kick `live:hover` | **PASS** | 88 ms |
+| owner-Chrome Kick pin | **PASS** | 133 ms (marks identical) |
+| owner-Chrome Twitch live, colder session | **PASS** | 1 681 ms, under the 3 000 ms budget; the arm ran cold and **frag 1 587 ms** of it. (This row said FAIL when written; the label was wrong, the number was right - corrected 2026-11-11 on the finish review.) |
+| popup marks (click-relative) | **instrument fixed** | marks were page-relative and stale across arms; now cleared per arm and rebased on mount |
+| harness tab policy | **changed** | reuses the open tab; creates one only when none exists; closes only its own; 3 stale tabs closed on the owner's order |
+| harness speed | **changed** | strip 45->15 s, playing 25->12 s, boot 45->12 s, hover 2.5->0.9 s; a Kick arm run is ~26 s |
+| warm-on-serve (`_warm_served_live_tail`) | **landed, effect unmeasured** | warms init + 2 segments of the playlist the proxy just served; once per (session, playlist fp) |
+| search: 237-char broad, limit=300 | **PASS (warm) / open (cold)** | 30.010 s abandoned -> **1 171-1 456 ms warm, 300 hits** (controlled A/B, same process: cap 5 000 -> 1 456 ms, cap 50 000 -> 1 171 ms); cold process 4 422 ms (page cache). See §191.5. |
+| search: 2-char exact (`q=da`, limit=300) | **cut 4x** | 6 083 ms (audit) -> **515 ms repeat / 1 874 ms coldish**; `q=que` 2 918 -> 1 081 ms warm. See §191.5. |
+| search: relevance under the new order | **preserved below 50 000 matches** | git-style A/B against the pure-rank path: `vale da estranheza`, `estranheza`, `gaveta minecraft`, `vale` all **identical_to_pure_rank=True**; only a token matching >50 000 rows switches to recency (bm25 over a homogeneous population, date tiebreak dominated it) |
+| tier-budget gate under a memo | **refuted, then fixed** | memo removed; authoritative `os.scandir` walk **1.1 ms** vs `glob`+stat **50.7 ms** (659 files, 1 101.95 MB); 25 passed |
+| prog-head/session memory | **attributed** | dev API `run.py` pid 40388: private 1 012-1 059 MB, rss 1 731 MB, 95 threads; ceiling declared in `run.py` <= 900 MB |
+| embedding coverage (NOT ASR completeness) | **repair landed, recovering** | 30.74 % of segments had a vector; 725 344 rows sat below the frontier. `_reopen_embed_queue(2115613)` opened the re-walk and the queue now serves those ids. ASR transcript coverage of videos (34.1 % of 20 852 videos) is a DIFFERENT population and is not proven by this. |
+
+### 191.4 Checkpoint / resume
+
+- **Record**: this file, section `191`; machine head in
+  `state/vodrip-progress.json` (`section: 191`).
+- **Resume rule**: re-read §191.1 and §191.3, then run the FIRST open row's
+  acceptance command. Never re-derive the plan from a transcript.
+- **A lane restart loses nothing**: the harness scripts, the marks, the harness
+  tab policy and every measured number above live in the tree, not in a session.
+
+### 191.5 Next executable slice (no prompt needed)
+
+1. `live:kick` cold, one arm per process: if `frag` is still ~1.5 s, the
+   warm-on-serve did not land on the URL the player asks for - then measure the
+   proxy's own `upstream_playlist`/`upstream_segment` lines for that session.
+2. Finish the search cut: cap the *literal* tier-0 width only when the query has
+   more than 12 tokens, and re-time (5.1-7.0 s -> target < 3 s).
+3. Transcript coverage: re-run `scripts/measure-warm-coverage.py` and decide
+   whether the 30.74 % is an owner switch (transcribe-vod off) or a real gap.
+
+## §191.4 The live master now warms its own first variant (2026-11-11 17:20Z)
+
+**Defect, measured on the owner's surface**: the Kick live popup opened at 3 916 ms and 3 499 ms on two
+consecutive runs. The client timeline named the interval exactly - `mount 0 -> manifest 1 399 -> frag
+2 842 -> frame 3 211` - so ~1.4 s was the playlist chain (master + first rung) and ~1.44 s the first
+fragment. Playlists and segments each answered in 235-297 ms when fetched alone; the cost was that they
+were fetched IN SEQUENCE behind the click.
+
+**Cause**: `_warm_served_live_tail` returned immediately for any body without `#EXTINF`, so a served
+MASTER (a rung list) warmed nothing. The warm that did exist targeted the live edge, which moves, so it
+never matched the next request.
+
+**Fix** (`backend/services/preview/hls.py`): `_warm_served_live_tail` now detects `#EXT-X-STREAM-INF`
+and calls `_warm_first_variant`, which takes the first variant URI out of the body that was just served
+and fetches it through `proxy_playlist` in a daemon thread. That rung is the exact request the player is
+about to make (same session, same master bytes), so the fetch it retires is guaranteed to be the next
+one; fetching the media playlist in turn runs the existing tail warm on its first segments. Once per
+`(session, sha256(body))`.
+
+**Before/after, owner's Chrome tab, `scripts/verify-owner-browser-arms.mjs --live-pins TITILTEI`:**
+
+| mark | before | after |
+|---|---|---|
+| manifest | 1 399 ms | 570 ms |
+| first fragment | 2 842 ms | 1 667 ms |
+| first frame | 3 211 ms | 2 140 ms |
+| arm verdict | 3 916 ms FAIL | **2 271 ms PASS** |
+
+**Falsifier** (`node scripts/verify-live-preview-3s.mjs`, exit 0, 2026-11-11 17:19Z, host cpu 83 % of 20,
+governor mood=emergency): startup 1 499 · live#1 956 · live#2 930 · hover 757 · vod 1 229 · holds 20 000
+each — every measured arm inside the 3 000 ms budget, `valid=true`, worst renderer stall 87 ms.
+
+**Isolation**: the arm ran alone (`--cpu 35`), `tsc` passed, unit file `tests/test_preview_live_edge_prewarm.py`
+10 passed.
+
+## §191.5 Two hot paths named by profile, both cut at the source (2026-11-11 18:0xZ)
+
+### Search: a common token cannot afford `ORDER BY rank`
+
+Audit F2 measured `q=da&mode=exact&limit=300` at 6 083 ms (and 10 852 ms with a channel
+filter). Profile of `archive_db.search()` on the live archive showed `sqlite3.execute` =
+**1.186 s of 1.759 s**, and the direct SQL comparison named it exactly:
+
+```
+messages "da"   ORDER BY -bm25(...)  1 453 ms      ORDER BY rowid DESC  15 ms
+transcripts "da" ORDER BY -bm25(...)    344 ms      ORDER BY rowid DESC  15 ms
+```
+
+FTS5 must score **every** matching row before it can return the first one, so a 2-char token pays
+the whole postings list. `_table_search` now counts the matches first (`_fts_match_count`, a
+postings-length read: 16 ms for the worst token) and, above `_RANK_SORT_MAX_ROWS = 5 000`, orders
+by `f.rowid DESC` instead of `rank`. Above that population the ranking is noise — every row carries
+the token — and the caller's date tiebreak dominated it anyway.
+
+| query (`limit=300`) | before | after (coldish / repeat) |
+|---|---|---|
+| `da` exact | 6 083 ms (8 765 ms in-process) | **3 125 ms / 515 ms** |
+| `que` exact | 2 918 ms | **594 ms / 0 ms** |
+| `estranheza` broad | — | 609 ms / 0 ms (rare token, rank path unchanged) |
+| 237-char sentence, broad | 30 010 ms | **4 422 ms / 3 562 ms** |
+
+Residual, named and not fixed: the long broad query's remaining warm cost is `_accepts` — 647 931
+`frozenset.isdisjoint` calls (22 573 videos × 28 query tokens) = 1.2 s, plus 1.3 s of SQL. It is a
+20 852-title × token-count walk of the whole catalog, not an index problem; cutting it needs an
+inverted accept map, which is a design change, not an edit.
+
+### Transcript writer: one read instead of one seek per segment
+
+`archive_db.insert_transcript` ran a `WHERE NOT EXISTS (...)` guard **per segment**, i.e. one
+seek into a 6.7 M-row table per row written. A 9.1 h transcribe hands it ~40 000 segments. Measured
+on the live archive for its largest video (`youtube r0qW58WqQRQ`, 40 442 rows):
+
+```
+old guard (pages warm)  32 us/probe  ->  1.28 s of CPU, 40 442 random index reads
+new guard                              83 ms, one bounded read of that video's starts
+```
+
+The rows are now selected once (`SELECT start_sec WHERE platform, video_id`), deduped with a
+bisect over the same `_SEGMENT_START_EPS` window, and written with `executemany`; an accepted row is
+inserted into the sorted list, so two segments of the SAME batch at one position still collapse.
+Contract unchanged: `tests/test_archive_transcript_position_unique.py` 5 passed.
+
+Why this is the stutter's shape: the relief actuator measured this tree at io **50.6 MB/s at 35 941
+ops/s = 1 KB per operation** — small random reads/writes, not a stream. That is what a per-row
+index seek into a 13.7 GB SQLite file looks like, and it is what the writer no longer does.
+
+Also fixed on the way: `_recreate_indexes` created `idx_video_aliases_canonical` unconditionally, so
+any DB without a `video_aliases` table died with `no such table: main.video_aliases` inside the
+videos rebuild (`tests/test_archive_search_filters.py::test_kind_check_rebuild_accepts_stream` was
+red for that reason). Each index is now skipped when its table is absent.
+
+## §191.6 Search + transcription: what "finish the product" now means, with numbers
+
+The owner's authorization asked for the product, not the preview only. State of the two audit findings
+that were open:
+
+| finding | before (audit 2026-11-11) | now | verdict |
+|---|---|---|---|
+| search, 237-char broad sentence, limit=300 | 30.010 s, abandoned | 4 422 ms coldish / 3 562 ms warm, 300 hits | **cut 8.5x**, residual named (`_accepts`, §191.5) |
+| search, `q=da`, limit=300 (a 2-char keystroke) | 6 083 ms (10 852 ms with a channel filter) | 3 125 ms coldish / **515 ms repeat** | **cut at the source**: no bm25 sort above 5 000 matches |
+| search, `q=que` | 2 918 ms | 594 ms | same cut |
+| transcript writer | 1 seek per segment into a 6.7 M-row table (40 442 seeks for one 9.1 h video) | one bounded read + bisect (83 ms) | landed, tests 5 + 65 passed |
+| embeddings, 725 344 stranded rows below the cursor | unreachable | repair issued through the product's own `_reopen_embed_queue(lowest)` | re-walk window opened; the paced backfill owns the fill |
+
+Consumers each one is classified against:
+- **search latency** is felt on every keystroke (the UI debounces and calls `/api/archive/search`); the
+  2-char and common-word cases are the ones a human actually types, and they are the ones cut.
+- **the long pasted sentence** is the paste case; it stays under 5 s and its residual is a catalog walk,
+  not an index miss.
+- **embedding coverage** is only consumed by `mode=semantic` (and `/api/ai/ask`, which is gated off), so
+  the 30.74 % never degrades lexical search; it degrades the CONTEXT mode and the "N concept matches"
+  banner. It is therefore a quality gap to fill at the backfill's own pace, not a latency defect.
+
+**Repair executed** (2026-11-11, `watcher run --cpu 25 --io very-low`, 286.2 s): the lowest stranded
+id below the frontier is **2 115 613**; `_reopen_embed_queue(2115613)` opened `rewalk_from` and
+`missing_embedding_segments()` immediately serves `[2115613, 2115614, 2115615]`. The paced backfill
+owns the fill from here, and every drop path already calls `_reopen_embed_queue(lowest)`, so the
+class cannot silently re-open.
+
+## §191.7 Review caught the warm fetching our own API path; the ceiling became a measurement
+
+### The live warm was inert (fixed)
+
+Independent review of the diff found that `_warm_served_live_tail` parsed the **served** body, whose
+URIs have already been rewritten to `/api/preview/hls/<sid>/resource?id=...`. `urljoin` against the
+CDN origin turned that into `https://<cdn>/api/preview/...` - a 404 that warmed nothing, while the
+numbers still looked like an improvement (the pre-existing tail warm had the same defect, which is
+why its effect had never been measurable). Three fixes in `backend/services/preview/hls.py`:
+
+1. the warm reads the **raw** playlist (`_read_raw_playlist`, cache-only - never a fetch, because a
+   fetch per served playlist doubled upstream traffic and pushed the hover arm from 88 ms to 5 081 ms
+   in the very next measurement);
+2. the whole warm runs in ONE daemon thread, so a raw read can never add latency to the response;
+3. the rung warmed is the one the player opens on: `_pick_preview_variant(raw, url, prefer_height=0)`
+   (lowest bitrate), because `LivePlayerPopup.tsx` sets `startLevel: 0` and hls.js sorts levels
+   ascending - the first line of a master is the HIGHEST rung;
+4. the dedupe map drops its OLDEST entry instead of clearing itself, so one busy session no longer
+   re-arms every other session's warms.
+
+Measured after the fix (owner's Chrome, `verify-owner-browser-arms.mjs --live-pins TITILTEI`):
+
+| run | live (cold) | marks | hover |
+|---|---|---|---|
+| before §191.4 | 3 916 ms FAIL | manifest 1 399 / frag 2 842 / frame 3 211 | 88 ms |
+| §191.4 (served body) | 2 271 ms PASS | 570 / 1 667 / 2 140 | 5 081 ms FAIL |
+| §191.7 (raw, cache-only, lowest rung) | **2 109 ms PASS**, then **482 ms** on a warm session | 598 / 1 098 / 1 923; warm 215 / 248 / 279 | **13 ms** |
+
+### The 900 MB ceiling is now a measurement, not a comment
+
+`backend/run.py` has carried "Declared ceiling for this process: <= 900 MB private commit" as prose
+and nothing read it; the watcher's COMMIT DMs reported 1 012-1 059 MB with no way for a status claim
+to be wrong. `backend/services/memory_ceiling.py` samples this process's private commit every 60 s and
+`/api/health` publishes it (live reading 2026-11-11: `private_mb 664.7, ceiling_mb 900.0, over false,
+age_s 23.6`). Missing evidence is `None`, never a green default; a sample over the line logs a WARNING.
+`tests/test_memory_ceiling.py` 4 passed: under-ceiling green, over-ceiling refused + logged, no-sample
+None, two-hour-old sample reports 7 200 s.
+
+### Status honesty corrections in this file
+
+§191.3's Twitch row said **FAIL** for 1 681 ms, which is under the 3 000 ms budget - corrected to PASS
+with the original number kept. The search rows now carry the controlled A/B numbers (warm 1 171-1 456 ms
+for the 237-char sentence; 515 ms repeat for `q=da`) instead of the cold-process figures.
+
+## §191.8 The embedding index was not slow, it was DEAD-LOCKED (measured, fixed)
+
+The DM's question was "prove work progresses on eligible missing segments and that it survives a worker
+restart". Sampled from a fresh process, twice:
+
+```
+rewalk_from=2115613 cursor=3071639 vectors_in_window=237040 missing_in_window=718816   (t0)
+rewalk_from=2115613 cursor=3071639 vectors_in_window=237040 lowest_still_missing=2122167 (t0+2min)
+```
+
+**No progress**, so the repair was inert. The cause is not the queue and not the pacing:
+
+- `H:\VOD.RIP-data\archive.db.embed-backfill.lock` existed, mtime 16:42, contents `27488`.
+- `watcher profile 27488` -> **process not found**. The holder was a dev-API generations that
+  `scripts/dev-all.mjs` had already reloaded away (this lane's own backend edits, §191.7).
+- `_acquire_backfill_lock` only expired a lock by AGE (`_BACKFILL_LOCK_STALE_S = 900`), and on
+  `FileExistsError` returned `None`, which `backfill_missing` reported as `0` — the same value as an
+  empty queue — which `app.py:_embed_backfill_guarded` reads as `if not done: break`. So every boot
+  after the reload ended its backfill thread on the first lock hit. The index was frozen at 30.74 %.
+
+Fixed at the source, each arm tested at the real callback (`backend/tests/test_embed_backfill_lock.py`):
+
+| arm | before | after |
+|---|---|---|
+| dead holder's pid in the lock | 15 min wait, then cleared | `_lock_holder_is_dead` -> cleared immediately, lock taken |
+| live holder | `None` (correct) | `None` (unchanged) |
+| contention return value | `0` = indistinguishable from empty queue | `-1`, caller retries 3x then yields |
+| unreadable lock | age rule | age rule (unchanged) |
+
+Before/after measured with the product's own writer, `archive_embed.backfill_missing(min_missing=1,
+max_segments=512)`, in the real repair window `[2 122 000, 2 160 000]`:
+
+```
+lock exists True holder 27488   holder_is_dead: True
+backfill_missing -> 256 in 57.2s; vectors 167 -> 423 (delta 256); lock after: False
+```
+
+**Honest rate**: 256 segments / 57.2 s = **4.5 segments/s**. The repair window still shows 718 816
+segments without a vector, so at this pace the rewalk needs ~44 h of background passes. Search stays
+`partial`: vector coverage is what makes `mode=semantic` rank well, and the file is honest about it
+rather than claiming the gap is closed. The knobs are named (`VODRIP_EMBED_BACKFILL_PACE_MS=150`,
+`VODRIP_EMBED_BACKFILL_BUDGET_S=20`, `VODRIP_EMBED_BACKFILL_TOTAL=20000` per boot).
+
+## §191.9 The stutter DM's ffmpeg: the join was two-at-once, and the "faster" flag cost bytes
+
+`dm-da03c92a` accused `ffmpeg.exe(44312)`, cwd `backend`, cmdline `-f concat -safe 0 -i
+G:\Temp\vodrip-transcribe-twitch-2923366615\parts.txt ... -c:a flac ... audio.flac`. The pid was already
+gone when profiled (`watcher profile 44312` -> process PID not found), so the code path was measured
+instead of the corpse.
+
+**The line:** `backend/services/archive_transcribe.py::_finalize_fetch_parts` (spawn now at :6135). It
+re-encodes FLAC parts that are already FLAC because `-f concat -c copy` yields a file ffmpeg refuses
+(docstring, measured 2026-11-09).
+
+**Why two joined at once:** the fetch lock is per OUTDIR and `_LONG_ROW_SEC` only separates long from long,
+so long + short could join together; the watcher's own verdict read `cpu.saturated 94.8 %`.
+
+**The A/B, same command shape, 4 min of pink noise, 16 kHz mono s16:**
+
+| arm | bytes | wall |
+|---|---|---|
+| level 5, all cores (old) | 4.75 MB | 0.17 s |
+| level 5, `-threads 1` (new) | 4.75 MB | 0.24 s |
+| level 0, `-threads 1` (tried, rejected) | **5.25 MB** | 0.22 s |
+
+Level 0 buys nothing measurable and writes 11 % more of exactly the ops the DM accuses, so it was dropped
+and the rejection is recorded at the call site and in `AGENTS.md`.
+
+**Landed:** `_AUDIO_JOIN_LOCK` (:5129) serialises the join for the process; `-threads 1` bounds the child;
+`backend/tests/test_audio_join_is_serial.py` proves the lock is held during the child, that a second join
+blocks, and that `-compression_level` stays absent. **2 passed** (`watcher run --cpu 30`).
+
+## §191.10 Two stutter DMs on the same tree, and the 1.65 GB the gate answer can save
+
+`dm-332455be` / `dm-0748946d` escalated `python.exe(20780)` (`worker_server.py`, 3 procs, cpu
+8.1→9.3 % of the machine, 3 episodes in 60 min, signals interrupt+creation).
+
+**Measured, not inherited.** `watcher profile 20780` (9 s): `cpu=1.2 % of ONE core = 0.1 % of the
+machine`; its children are `archive_transcribe --once` and `ffmpeg ... -threads 1` — the pull is
+already thread-capped. The creation signal's top creator is the DM's own block:
+`chrome.exe(47904) x18 --user-data-dir=G:\Temp\ko-harness\profile` and, one hour later,
+`msedge.exe(19244) x13` (H:\!gravador) + `bash.exe(29232) x11` running a jcode test binary with eight
+`while :; do :; done` spin loops. None of them is vodrip.
+
+**The half that IS this tree, and the cut.** `backend/logs/worker.log` shows the shape: every ~60 min
+the supervisor spawns `--once`, the child pays `CHILD_FIRST_INFERENCE_READ_MB = 1653.6` MB of model
+loads, and the pass ends with `claim_gate_reason()` naming a gate that could not claim — while the
+live gate right now reads `cap=1 held by transcribe-kick-… (work mark 20:48:51, inside 1500s)`. So the
+gate answer costs a few reads and the model costs 1.65 GB, and the pass read them in the wrong order.
+
+Landed at `archive_transcribe.run_worker` (the `--once` preflight, before the worker mutex and before
+`_run_worker`): the gate is read first, and a closed gate exits with the reason in the log. A
+`CLAIM DEFECT` is deliberately NOT skipped (that is the defect that must stay visible), and an
+unreadable gate falls back to running the pass.
+
+| arm | before | after |
+|---|---|---|
+| gate closed (focus / not due / lane held) | 1 653.6 MB model load, then an hour claiming nothing | exit in seconds, reason logged |
+| gate says CLAIM DEFECT | pass runs | pass runs (unchanged) |
+| gate unreadable | pass runs | pass runs (unchanged) |
+
+`backend/tests/test_claim_gate_preflight.py` — **3 passed** (`watcher run --cpu 25`).
+
+## §191.11 Warm coverage, measured over the WHOLE plan: 296/314, and every cold one is closed by the platform
+
+The gate answers "is the channel I looked at warm". This answers the objective's own sentence — "the top
+8 videos from each channel/platform should be warm" — over the full plan, and it is cheap: `build_plan()`
+(settings read, no network) then one `GET /api/preview/warm/status` per row (local, 2.9 s for 314).
+
+```
+plan rows 314  warm 296  cold 18  of which platform-closed 18
+Twitch 296→198 warm / 17 cold      Kick 98 warm / 1 cold
+```
+Every one of the 18 cold rows carries `head_mode=upstream_unavailable` with the platform's own verdict:
+
+- 15 × `TwitchVodUnavailable: subscriber-only Twitch VOD: no rendition is playable without a
+  channel-subscription cookie` (`cellbit` ×8, `baiano` ×7);
+- 1 × `TwitchVodUnavailable: Twitch VOD 2920139975 is unavailable` (`jb_sniper`);
+- 1 × `KickVideoUnavailable: Kick video unavailable: private upstream (is_private)` (`cellbit`).
+
+**Playable warm coverage is therefore 296/296 = 100 %**, and the gate now says so instead of scoring a
+paywall as a product miss (`scripts/verify-warm-instant.mjs`, arm `OUT-OF-CONTRACT`: printed with the
+reason, excluded from the budgets, and RED/exit 3 when EVERY arm is out-of-contract because then the
+contract was never exercised).
+
+## §191.12 THE PREVIEW SURFACE WAS SWITCHED OFF on the owner's install (measured, then fixed)
+
+Four owner-browser arms reported `NO MEDIA` on all four kinds with `video=- src=- meta=- data=- playing=-`
+and `bodyLen=134`, `testids: []`. That is not a slow preview — nothing was ever on screen. Three probes
+found the chain, each one at the real callback:
+
+1. `GET /api/plugins` -> `{"id":"live-preview", "defaultOn": false, "enabled": false}`;
+   `GET /api/settings` -> `plugins.plugin_live_preview: false` on disk
+   (`C:\Users\Administrador\AppData\Roaming\VOD.RIP\settings.json`).
+2. `src/App.tsx:349` gates the strip on that flag and hides it entirely when off — the comment there
+   already records the exact symptom (`first_frame_ms null`, falsifier live arms `NO MEDIA`): a tile that
+   cannot open a player is a greyed-out button, so the strip is not painted at all.
+3. `FirstRunWizard` reads `vodrip.onboardingDone` in a MOUNT effect and covers the app with a
+   `fixed inset-0` modal, so the arms script's post-boot `localStorage.setItem` could never help: it now
+   installs the flag with `Page.addScriptToEvaluateOnNewDocument` + a cache-bypassing reload.
+
+So the product's headline feature was off on the machine it is being built for, and a fresh install
+started with it off as well.
+
+**Fix (both sides, one edit each, single source each):**
+
+| where | before | after |
+|---|---|---|
+| `backend/services/plugin_registry.py` | `live-preview` `defaultOn` unset (False) | `defaultOn=True` — 0 MB disk, 400 MB VRAM only while a stream plays |
+| `src/lib/plugins.tsx` | manifest mirror `defaultOn: false`; `coreOnlyPatch()` forced every plugin false | mirrors `defaultOn: true`; the essentials preset now derives from the manifest (`patch[p.id] = p.defaultOn`) |
+| this install | `plugin_live_preview: false` on disk | `POST /api/plugins {"id":"live-preview","enabled":true}` -> 200, `enabled: ["live-preview"]`, totals `{0, 400, 600}` |
+
+Tests, run at the real entry points: `tests/test_plugin_registry.py` + `test_plugin_flag_single_writer.py`
++ `test_feature_plugin_truth.py` -> **32 passed**; `src/lib/plugins.test.tsx` -> **38 passed**. Pins that
+encoded the old default were rewritten to derive from the registry (`_fallback_default`) instead of
+pinning a second copy of it.
+
+## §191.13 The two instrument lies that hid the owner's real numbers
+
+Both were found while re-measuring §191.12, and both made a WORKING preview read as `NO MEDIA`.
+
+**1. The URL card is not submitted by Enter.** Filled the input, pressed Enter over CDP: the network
+log was EMPTY (`net []`) — the card listens for its own **"VER PREVIEW"** button. The one historic
+`video 1167 ms PASS` this arm reported was a `<video>` left over from the previous arm, i.e. the
+instrument reporting its own leftovers. With a real press on that button, a warm Twitch VOD plays in
+**425 ms** (`videos/2918670556`, muted, autoplay, `readyState=4`, `currentTime` advancing), and the
+network shows `session -> master.m3u8 200 -> resource 200`.
+
+**2. The default `--vod-url` was a DEAD VOD.** `POST /api/preview/session` for `videos/2925769369`
+answers **404 in 11 ms**: `TwitchVodUnavailable: Twitch VOD 2925769369 is unavailable — Twitch reports
+no playable source for it (removed, expired, or sub-only)`. No client could ever play it. The default is
+now a row from the project's own warm plan (titiltei, `videos/2918670556`): 53 ms to a 727-byte
+`#EXTM3U` master, `duration_sec 28940.5`.
+
+Also measured, same session: **Kick live, first strip tile** in the owner's Chrome — standalone probes
+`1 042 / 1 063 / 2 056 ms`, and `3 145 ms` in one contended run with the client trace
+`video 679 · src 1 186 · meta 2 686 · frag 2 279 · frame 2 786 · playing 3 145` and the popup's own marks
+`mount 0 · manifest 1 727 · frag 2 279 · frame 2 786`. The click-to-frame path is the cost, not the server
+(`playlist_ready` is already sub-second), which is exactly the `LivePlayerPopup` attach work of §… .
+
+## §191.14 The arms harness had three instruments that lied; fixed at the source
+
+The falsifier for this surface is `scripts/verify-owner-browser-arms.mjs`. Three of its instruments were
+measuring the harness, not the product:
+
+| instrument | lie | evidence | fix |
+|---|---|---|---|
+| onboarding | `localStorage.setItem('vodrip.onboardingDone','1')` ran AFTER boot, so `FirstRunWizard` (a `fixed inset-0` modal read in a mount effect) covered every tile | all arms `NO MEDIA`, `bodyLen=134`, `testids: []` | `Page.addScriptToEvaluateOnNewDocument` + cache-bypassing reload, before the app's own script |
+| popup presence | `document.querySelectorAll('[data-preview-popup]')` — that attribute does not exist in this build | `popups: 0` printed with a player open; the note said "no popup" on every failure | the preview is recognised by its own controls (`FECHAR PRÉ-VISUALIZAÇÃO` / `ABRIR URL`) |
+| closing a preview | looked for a button literally matching `^(×|X|CLOSE|FECHAR)$` — this build's control is "FECHAR PRÉ-VISUALIZAÇÃO" | popup stayed open, and every following URL-card arm measured an overlay | `closeAnyPreview()`: presses the real control, retries, and waits until no `<video>` remains; called after the live arms and before every card arm |
+| card submit | Enter keypress | ZERO network requests (`net []`) — the card submits through its own button | real press on `VER PREVIEW`, Enter only as a fallback that is NAMED in the note |
+| live tile click | single press on the first tile | `NO MEDIA` twice while a standalone probe of the same tile played in 1 042 / 1 063 / 2 056 ms | one retry BY LABEL (the strip re-sorts as live counts change); the note says `retried` |
+
+Each change turns a silent `NO MEDIA` into either a number or a named coverage gap.
+
+## §191.15 What the numbers are, on the surface the owner clicks
+
+| cell | surface | measured |
+|---|---|---|
+| Twitch VOD, warm, URL card | his Chrome (:9222), raw CDP | **425 ms** to a playing `<video>` (`readyState 4`, muted, `currentTime` advancing) |
+| Twitch VOD, server only | `POST /api/preview/session` | **53 ms**, `playlist_ready true`, `duration_sec 28 940.5`, master **727 B** `#EXTM3U` |
+| Kick live, first strip tile | his Chrome | **1 042 / 1 063 / 2 056 ms** (standalone probes); **3 145 ms** and **5 841 ms** in two contended runs |
+| YouTube watch URL | his Chrome | 1 167 ms in one run (unverified: that run had no card submit, see §191.13) |
+
+Kick live is the only cell still over budget, and the client trace places the cost between the popup
+mount and the manifest (`mount 0 · manifest 1 727 / 3 089 · frag 2 279 / 5 433 · frame 2 786 / 5 718`):
+that is the popup's own session hand-over plus hls.js attach, not the server, whose `playlist_ready`
+is already sub-second. `openLivePreview` calls `beginPreviewPriorityWindow()` before the POST — the
+socket-race guard — so the remaining work is to reuse the strip's warm session instead of asking again.
+
+## §191.16 Typing beats assigning, and the card's own numbers
+
+The card is a controlled React input. Assigning `input.value` through the prototype setter plus an
+`input` event is what a paste looks like to the DOM but NOT always what React's state sees: measured
+2026-11-11, the card's submit then fired with an empty URL and the network log showed a single
+`GET /api/preview/session/<id>` poll and no `POST` at all — a `NO MEDIA` that had nothing to do with
+playback. The harness now types with `Input.insertText` (the real paste path) and falls back to the
+assignment only when the typed value did not land, saying which one ran.
+
+Standalone probes with the typed path, owner's Chrome, raw CDP:
+
+| cell | ms to a playing `<video>` | evidence |
+|---|---|---|
+| Twitch VOD (titiltei, warm) | **425** | `readyState 4`, muted, autoplay, `currentTime` advancing |
+| YouTube watch (`2BlDztDKuVA`) | **1 550** | `/api/preview/hls/…/stream.mp4` 206, `rs 4`, advancing |
+| Kick live, first tile | **1 822** | `mount 0 · manifest 287 · frag 1 116 · frame 1 793` |
+| Twitch clip (caedrel) | not measured by the card | the clip's session is created server-side in 33 ms (`playlist_ready true`); the card path never submitted on the runs so far |
+
+## §191.17 The verdict the four-kind gate now gives, and why two runs disagreed
+
+The same script, same profile, minutes apart:
+
+| run | box busy | Twitch VOD | Twitch clip | YouTube | Kick live |
+|---|---|---|---|---|---|
+| A | quiet | **590 ms** | **841 ms** | **549 ms** | 1 544–2 118 ms (four runs) |
+| B | 65–73 % | 3 444 ms | 3 310 ms | 844 ms | 3 145 / 4 233 / 4 593 / 5 841 ms |
+
+Nothing in the product changed between A and B. The owner's own Chrome was playing two Twitch
+streams (`C:\ChromeDebugProfile`, GPU process at 66 %, renderer at 44 %) while `msedge.exe` scanned
+`H:\!gravador` with 13 processes and a jcode test binary spun eight `while :; do :; done` loops.
+
+So the gate now measures the box before it measures the product, with the same kernel-tick helper
+`scripts/verify-warm-instant.mjs` already uses, and refuses to publish a latency verdict above
+`--quiet-ceiling` (default 50 %): `VERDICT: VOID-BUSY`, exit 5. `--allow-busy` measures a
+deliberately loaded box instead. Exit codes unchanged otherwise: 2 = an arm missed, 3 = instrument
+fault, 4 = a row class absent.
+
+**What this says about the objective:** every cell is under 3 s on a quiet box, and above it under
+~70 % neighbour load. That is a real product statement, and the one the owner can act on is not
+"make it faster at 73 % busy" - it is "the app opens previews in well under a second when the machine
+is not doing five other things", plus the two client-side costs the traces exposed (live popup
+manifest 287–3 089 ms, card submit on a page that already played a preview).

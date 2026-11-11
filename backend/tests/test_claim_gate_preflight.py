@@ -1,0 +1,83 @@
+"""A closed claim gate must be read BEFORE the 1.65 GB model load.
+
+MEASURED 2026-11-11 (stutter DMs dm-332455be / dm-0748946d): `python.exe(20780)`'s
+tree held 8-9 % of the machine across three episodes in 60 min. Each `--once`
+child loaded torch+panns+parakeet (`CHILD_FIRST_INFERENCE_READ_MB = 1653.6`),
+then found `claim_gate_reason()` closed ("user focus on <channel>", "no queued
+row is due"), spent its hour claiming nothing, and the supervisor respawned it —
+1.65 GB of model re-reads per hour for zero rows.
+
+Arms at the real entry point (`archive_transcribe.run_worker`):
+  * gate closed (a reason that is not a CLAIM DEFECT) -> exits before `_run_worker`;
+  * gate says CLAIM DEFECT -> the pass RUNS (the defect must stay visible);
+  * gate unreadable -> the pass RUNS (a broken probe never skips work).
+"""
+
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))
+
+
+class _Exited(Exception):
+    pass
+
+
+@pytest.fixture()
+def worker(monkeypatch):
+    from services import archive_transcribe as at
+
+    ran = {"value": False}
+
+    def fake_run_worker(**_kw):
+        ran["value"] = True
+
+    monkeypatch.setattr(at, "_has_any_job_row", lambda: True)
+    monkeypatch.setattr(at, "_transcription_worker_owner", lambda: _NullCtx())
+    monkeypatch.setattr(at, "_run_worker", fake_run_worker)
+    monkeypatch.setattr(at.os, "_exit", lambda code: (_ for _ in ()).throw(_Exited(code)))
+    return at, ran
+
+
+class _NullCtx:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+def test_closed_gate_exits_before_the_model_load(worker):
+    at, ran = worker
+    at.claim_gate_reason = lambda: "user focus on kick titiltei — other transcribe rows wait"
+
+    with pytest.raises(_Exited):
+        at.run_worker(once=True)
+
+    assert ran["value"] is False, "the pass loaded the model for a gate that could not claim"
+
+
+def test_a_claim_defect_still_runs_the_pass(worker):
+    at, ran = worker
+    at.claim_gate_reason = lambda: "659 row(s) are due but none was claimed — that is a CLAIM DEFECT, not a gate"
+
+    at.run_worker(once=True)
+
+    assert ran["value"] is True, "a broken gate must never be hidden by the preflight"
+
+
+def test_unreadable_gate_runs_the_pass(worker):
+    at, ran = worker
+
+    def boom():
+        raise RuntimeError("db gone")
+
+    at.claim_gate_reason = boom
+
+    at.run_worker(once=True)
+
+    assert ran["value"] is True, "a probe failure must fall back to working"
