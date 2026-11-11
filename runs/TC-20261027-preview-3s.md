@@ -15712,3 +15712,13 @@ platform for the backoff instead of spending four metadata boots per tick. Not
 shipped here because it changes the scheduler that feeds the instant-preview arms
 this receipt measures, and the box has been at 85-90 % CPU with `stall.window=crit`
 all afternoon - a change there needs a quiet-window before/after, not a guess.
+
+### §190.8 The prefetch breaker, shipped with its arm
+
+`services/prefetch_cache.py` now has a per-platform circuit breaker:
+`PREFETCH_PLATFORM_FAIL_LIMIT = 4` consecutive failures trip it for
+`PREFETCH_FAILED_BACKOFF_SEC` (an hour), `_platform_ok()` clears it on the first
+success, and a tripped platform is skipped WITHOUT spending the pass budget (so
+the other platform still runs). `tests/test_prefetch_platform_breaker.py`:
+`3 passed` (trip at the limit, another platform unaffected, an expired trip also
+clears the streak, and a tripped platform never reaches `_prefetch_video`).
