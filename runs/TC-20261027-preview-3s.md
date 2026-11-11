@@ -15618,3 +15618,30 @@ fill tick - 19 identical lines in five minutes, all afternoon.
 `archive_transcribe._hold_log_due` now logs one line per row per 600 s;
 `test_the_hold_line_is_logged_once_per_window_not_once_per_tick` (5 fills, 1
 line), 12 passed. Reply: `runs/reply-dm-ff57bc23cfaee12f5e15.md`.
+
+### §190.5 The live-edge warm and the click never name the same fragment (measured)
+
+Same session, same scheme, fingerprint-level proof:
+
+```
+live edge prewarm session=c3615424 rung=CpYG7pdX... segments=4/4 wall=1828ms
+                          sync_fp=c98a913d first_fp=c98a913d
+segment_serve sid=c3615424 ... fp=03e65497 / c4d54a15 / bf4e148c / 0efb1395
+                                  / 0c603cc3 / 50cfb333 / befd... / d5a7313b
+```
+
+`c98a913d` appears **exactly once in the whole log** — it is the warm's own line.
+Not one of the eight fingerprints the click caused equals it, and the 14
+`playlist_refresh` events in that session say why: the window moves every 45 s
+keepwarm, so by click time the warmed URLs belong to an older window. `session.py`
+already records the sibling refutation (§31: the rung URL is re-minted per master
+response, fingerprints differ per click), so **re-warming on the keepwarm is the
+same idea that was already measured and refuted** — it does not ship a second time.
+
+What the numbers leave: server-side the click paid 4 upstream fetches at
+235-265 ms (≈1 s), and the trace's `meta` landed at 2 713 ms. ~1.7 s is unaccounted
+for by any server line, so the next instrument is a CLIENT timeline
+(`performance.mark` at popup mount / manifest parsed / first fragment appended /
+first frame) in `LivePlayerPopup.tsx`, which is what turns "1.7 s unaccounted" into
+a named stage. The card stays open with that instrument as its next step, because
+a fix chosen off the current evidence would be a guess dressed as a measurement.
