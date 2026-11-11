@@ -609,3 +609,188 @@ instrumented run printed `CHILD#1 start` then `CHILD#2 start` — **2 children f
 (`tmp/measure_batch_children.py`, throwaway, spies on `subprocess.run` and asserts the count) —
 against **35** on the pre-fix code. The one process the census DID identify as this job is
 `64452 python.exe -c "import json,sys … for url in sys.argv[2 …"`, read by argv.
+
+## 12. The pull decoded the audio it had just written — 476.9 MB read per finished part (2026-11-10, dm-10ccd2aac7789b73a8cd)
+
+**The DM's number, re-measured before believing it.** `dm-10ccd2aac7789b73a8cd` ranked the tree of
+`python.exe(57648)` (`backend/worker_server.py`) first: *io 27.4 MB/s at 473.2 ops/s over 5 procs,
+signals scheduler+disk*. Both instruments the DM demands, run on that pid at once:
+
+```
+python -m watcher perf            (7.99 s, whole box)
+  1794350430  11253ms  tick.stall  dpc=0.79%  disk=0ms  -> System
+  1794350498    316ms  tick.stall  dpc=0.61%  disk=0ms  -> ffmpeg.exe (pid 66748)
+  1794350533   1769ms  tick.stall  dpc=1.00%  disk=0ms  -> ffmpeg.exe (pid 54056)
+  1794350545   4581ms  tick.stall  dpc=0.95%  disk=0ms  -> ffmpeg.exe (pid 54056)
+python -m watcher profile 57648   (8.48 s window)
+  cpu=0.2% of one core   threads_seen=10   attributed=0.02s   (tid=49140 only)
+```
+
+**Verdict: the API is a WAITER, not the producer.** `cpu=0.2%` of one core and 0 io bytes in the
+window void the *process* attribution and re-point it at the tree: the same-window `perf` rows name
+`ffmpeg.exe` children, and the per-process io census over that tree (5 s, psutil `io_counters`)
+found exactly three producers, all of them the transcribe pull:
+
+```
+ 57648 python.exe    0.00 rd  0.00 wr MB/s   (the API)
+ 67320 python.exe    0.00 rd  0.00 wr MB/s   services.archive_transcribe --once --poll-interval 2
+ 64616 ffmpeg.exe    0.00 rd  0.26 wr MB/s   262 144 B/op   life: 205.0 MB written / 18.6 min
+ 50308 ffmpeg.exe    0.00 rd  0.10 wr MB/s   262 144 B/op   life: 110.6 MB written / 18.6 min
+ 63704 ffmpeg.exe    0.00 rd  0.16 wr MB/s   262 144 B/op   life:   6.0 MB written /  1.0 min
+TOTAL tree 0.52 MB/s, 262 144 B/op
+```
+
+Three ffmpeg = the DECLARED ceiling (`_PULL_LANES = 2` + the running job's own pull,
+`archive_transcribe.py:1393,1407`), each `-readrate 12 -threads 1`, below-normal. The 27.4 MB/s in
+the DM was the spike at the episode, not the regime: the tree reads 0.52 MB/s now, and `perf`'s own
+`disk=0ms` says the volume it named was not in service.
+
+**The real defect the instrument exposed, and it is a full-file read nobody needed.** Immediately
+after a CLEAN pull, `_fetch_into_parts` measured the part by DECODING it —
+`_flac_seconds_probe(part)` at `archive_transcribe.py:6283` — because the probe was designed for the
+other case (a killed part, whose header cannot be trusted). Measured on the biggest real part on
+this box (`G:\Temp\...kick-87f48a31.../part-0006.flac`, **476.9 MB**), both commands, same file,
+`watcher run --cpu 20`:
+
+| instrument | wall | bytes read | ops | B/op |
+|---|---|---|---|---|
+| `ffmpeg -i part -f null - -progress pipe:1` (pre-fix path) | **11.45 s** | **475.9 MB** | **14 527** | 32 761 |
+| `ffprobe -show_entries format=duration` (post-fix path) | **0.06 s** | **0 MB** | **0** | – |
+
+So the pull paid a 41.6 MB/s read burst — the same class this receipt's section 7 and
+dm-55255b12d28d264f5849 recorded — for a number the file's own `STREAMINFO` already carries, on
+every attempt that finished cleanly.
+
+**FIXED at the source (`archive_transcribe.py:5633`, `_clean_part_seconds`), not by capping
+anything.** The part ffmpeg exited 0 on is measured from its header; the decode stays the authority
+everywhere else. Two guards, because a header is only trustworthy in one state:
+
+* **placement** — the caller reaches it only after `returncode != 0 -> raise`, and a clean close is
+  the only state in which the FLAC muxer rewrites `total_samples` (it writes 0 at open, seeks back on
+  close);
+* **`max_seconds`** — the row's own duration. A header longer than the VOD cannot describe this part,
+  so it falls to the decode.
+
+The value lands in the probe's own `(size, mtime_ns)` sidecar, so every later probe of that part is a
+hit too. **Fails closed both ways**: a header over-report is refused by `max_seconds`, and if one ever
+slipped through, `_finalize_fetch_parts` refuses the join (`"a part went missing — keeping what is
+left for the next attempt"`) instead of dropping audio.
+
+**Proof on a REAL killed pull** (the shape that must keep decoding). ffmpeg writing a sine to
+`part-0001.flac`, `kill()` at 1 835 008 B: `_probe_duration_sec` = **None** (STREAMINFO stayed 0),
+`_clean_part_seconds` fell through to the decode and answered **313.49 s, True**. That is why the
+header is safe here and useless there.
+
+**ARMS** (`backend/tests/test_transcribe_fetch_resume.py`, 3 new, 14 passed in the file):
+* `test_a_cleanly_closed_part_answers_from_its_header_without_decoding` — monkeypatches
+  `_flac_seconds_probe` to raise; the header path must answer anyway.
+* `test_a_killed_part_has_no_header_and_still_decodes` — builds the killed fixture for real (SIGKILL
+  mid-write) and proves the decode is reached.
+* `test_a_header_longer_than_the_row_cannot_describe_the_part` — the `max_seconds` bound.
+* **RED on pre-fix code**: `git checkout -- backend/services/archive_transcribe.py` → 3 failed
+  (`AttributeError: module 'services.archive_transcribe' has no attribute '_clean_part_seconds'` — the
+  probe was unconditional, so there was no clean-close branch to name), 1 passed; restored, 14 passed.
+
+**Ceiling, declared as a number:** the pull keeps `_PULL_LANES = 2` (+1 for its own running job),
+`-readrate 12`, `-threads 1`, below-normal priority; the probe it no longer pays was 476 MB and
+11.45 s of device read per finished part. Nothing was throttled: the same audio is pulled, the same
+transcript is produced, one full-file decode per part is gone.
+
+## 12b. `VodripAgentKill` painted a console on every fire — the machine did not match its own installer (2026-11-11, dm-8b883b954afe13be1264)
+
+w12:p7's `console-spawn-audit.py --tasks-all` named the action:
+`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ...AGENT-~1.PS1`.
+`powershell.exe` is PE subsystem 3, so Task Scheduler (console-less) allocates a console and Windows
+Terminal paints it, whatever `-WindowStyle Hidden` says.
+
+**The repo already had the fix and the machine did not.** `scripts/install-agent-elevation.ps1:59`
+registers `wscript.exe //B //Nologo scripts/agent-elevated-kill-broker-hidden.vbs` (wscript = PE
+subsystem 2, and the .vbs starts the broker with `WScript.Shell.Run ..., 0`). The live task was
+registered 2026-10-26, eleven days before that launcher existed, and never re-installed.
+
+Fixed by re-running the installer under `CREATE_NO_WINDOW`, then verified by reading the task back:
+
+```
+schtasks /query /tn VodripAgentKill /xml ONE
+  <Command>wscript.exe</Command>
+  <Arguments>//B //Nologo C:\Users\ADMINI~1\Desktop\NOVAPA~3\TESTE\VOD.RIP\scripts\AGENT-~1.VBS</Arguments>
+schtasks /Run  -> "Último resultado: 0"
+console-spawn-audit.py --tasks-all -> "0 in-scope scheduled task action(s) name a CONSOLE program and will paint"
+```
+
+## 13. A DELETING sweep keyed on a bare pid, and the probe that decoded what it had just written (2026-11-11, dm-28f2254a6ed3aa2 + the pull-probe class)
+
+### 13.1 The owned scratch dir: a number is not an identity
+
+Three persisted classes carry their birth and each reader enforces it (measured, read, not inferred):
+`*.noprog.json` = `{"ts", "reason"}` with `age >= _NO_PROGRESSIVE_TTL_SEC (6 h) -> unlink + False` at
+read time (`prog_head.py:341,376,390`); `_budget_refused` = `vid -> time.monotonic()` re-checked on
+every read (`prog_head.py:1173-1189`); the head meta = `ts` + `total` + `lmt` + `dash_mux`, with the
+byte file's mtime gated by `_PROG_HEAD_TTL_SEC` on load and the identity checked against the live
+upstream (`_prog_head_stale_reason`, `prog_head.py:918`).
+
+The gap was elsewhere: `.owner` on a job scratch dir was `str(os.getpid())`, and TWO sweeps DELETE on
+it — `worker_server._sweep_child_scratch` (post-kill) and
+`archive_transcribe._reap_stale_transcribe_dirs` (orphans). Windows reuses pids and this box rebooted
+on 2026-11-11, so after a restart a stale marker's number can name a live process that never touched
+the dir. FIXED: `.owner` is `pid:create_time` (`_scratch_owner_text`) compared through
+`scratch_owner_is` — number AND birth within `_SCRATCH_OWNER_BORN_TOLERANCE_S = 0.05` (float
+formatting, not a heuristic window). The kill path captures the child's birth while it is ALIVE
+(`worker_server._proc_birth` at spawn, carried into the sweep) because a post-mortem read of a dead
+pid cannot answer; a bare-pid marker (older builds, no psutil) keeps the pre-fix rule, so no existing
+dir becomes unreclaimable.
+
+**The leak that measurement found, on this box**: census of `G:/Temp/vodrip-*` = **103 dirs,
+10.75 GB, ZERO markers naming a live pid**, of which **97 dirs were past the 6 h no-marker floor**.
+The project's own reaper run under the app's own TMP root (`TEMP=G:/Temp`), `watcher run --cpu 15`:
+
+```
+tempdir = G:\Temp
+scratch before 10.75 GB  after 7.69 GB  freed 3.06 GB in 3.5s
+```
+
+Two facts that run also proved, and that a probe must not get wrong:
+* with the shell's default `TMP` (`C:\...\Temp`) the same call frees **0.00 GB in 5.9 s** — the sweep is
+  bound to the child's TMP, so any measurement of it must set `TEMP/TMP` to the app's root or it
+  measures an empty directory and reports success;
+* the remaining 7.69 GB is `vodrip-shards-*` aged 0-23 h and `_reap_stale_shard_dirs`'s declared floor
+  is **24 h** (`archive_transcribe.py:8669`) — correct behaviour, a waiting period, not a leak.
+
+### 13.2 The pull decoded the audio it had just written
+
+`_fetch_into_parts` measured its finished part by DECODING it (`_flac_seconds_probe`), 476.9 MB and
+11.45 s of device read per part on this box. A part ffmpeg exited 0 on has been closed, and the FLAC
+muxer rewrites `STREAMINFO total_samples` on close, so the header is the decoded length there:
+`_clean_part_seconds` (archive_transcribe.py:5700) reads the header and falls back to the decode
+everywhere else. Measured on the same real part: header 0.06 s / 0 MB / 0 ops vs decode 11.45 s /
+475.9 MB / 14 527 ops. Killed pull, measured: ffmpeg killed at 1 835 008 B -> header `None` ->
+decode answered 313.49 s, so the header is safe there and useless there, exactly as designed.
+
+The review found three things in that change, all fixed in the same pass:
+1. the docstring advertised `max_seconds` as the guard against a truncated-after-close header — it is
+   not (such a header equals what ffmpeg wrote, which is <= the row by construction); the guard is the
+   CALLER's clean-exit precondition, and the docstring now says so;
+2. a real defect: `_probe_duration_sec` can raise `TimeoutExpired` / `RuntimeError`, which escaped
+   `_clean_part_seconds` and failed the attempt where the pre-patch path decoded the same part fine —
+   now every probe failure falls through to the decode (`except Exception`, DEBUG log), with an arm
+   that raises `TimeoutExpired` and asserts the decode is reached;
+3. `_flac_seconds_probe`'s own docstring still claimed "cost is negligible — 0.14 s for 600 s"; replaced
+   with the measured 11.45 s / 475.9 MB at 41.6 MB/s.
+
+The `.owner` change was reviewed too: the reviewer caught `except OSError` no longer covering the
+`UnicodeDecodeError` its own `read_text` raises (one corrupt marker on a FAT temp volume would have
+ended the whole sweep at that entry) — restored to `except (OSError, ValueError)` — and the missing
+arm for the kill-path wiring, now covered by `test_the_kill_path_sweep_compares_identity_not_the_number`
+(same pid + wrong birth survives, matching birth is reclaimed, a corrupt marker does not abort the
+sweep).
+
+### 13.3 Arms
+
+```
+backend/tests/test_transcribe_scratch_reclaim.py      6 -> 9 passed
+backend/tests/test_worker_sup_no_boot_storm.py + test_scratch_db_teardown.py   32 passed
+backend/tests/test_transcribe_fetch_resume.py         14 -> 15 passed
+```
+Red-watched before the fix: `test_a_recycled_pid_no_longer_keeps_an_orphan_forever` ->
+"a pid recycled by a live process kept a dead job's audio forever"; the three probe arms -> 3 failed
+(`AttributeError: module 'services.archive_transcribe' has no attribute '_clean_part_seconds'`).

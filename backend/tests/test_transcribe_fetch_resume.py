@@ -560,3 +560,123 @@ def test_a_part_frozen_while_another_grows_is_not_a_stall():
             600.0, watch_path=dead_a, stall_s=0.6,
         )
     assert time.monotonic() - started < 15.0, "a dead part set lived past its window"
+
+
+def test_a_cleanly_closed_part_answers_from_its_header_without_decoding(tmp_path, monkeypatch):
+    """The part ffmpeg JUST closed is measured from its header, never decoded.
+
+    MEASURED before (2026-11-10, the biggest part on this box,
+    `part-0006.flac` = 476.9 MB): `_flac_seconds_probe` decoded it — 11.45 s
+    wall, 475.9 MB read, 14 527 ops at 32.8 KB/op = 41.6 MB/s. That is the
+    same burst class the stutter DMs name (`watcher dm-10ccd2aac...`: 27.4 MB/s
+    on this tree), and it was paid on EVERY cleanly finished attempt for bytes
+    the pull itself had just written. After: `ffprobe format=duration` reads
+    STREAMINFO — measured 0.06 s, 0 MB read, 0 ops.
+    """
+    part = _make_flac(tmp_path / "part-0001.flac", 20.0)
+
+    def _no_decode(*_a, **_k):
+        raise AssertionError(
+            "a cleanly closed part was decoded: the header already answers"
+        )
+
+    monkeypatch.setattr(at, "_flac_seconds_probe", _no_decode)
+    seconds, answered = at._clean_part_seconds(part, max_seconds=0.0)
+    assert answered is True
+    assert 19.0 <= seconds <= 21.0, f"header answered {seconds}s for a 20 s part"
+    assert at._flac_seconds_cached(part) is not None, (
+        "the header value must land in the probe's own sidecar, so the next "
+        "read of an unchanged part is free too"
+    )
+
+
+def test_a_killed_part_has_no_header_and_still_decodes(tmp_path, monkeypatch):
+    """The PRODUCTION killed shape: ffmpeg SIGKILLed mid-write leaves no header.
+
+    Measured before writing this arm (2026-11-10, this box): a `part-0001.flac`
+    whose ffmpeg was killed at 1 835 008 B answers `_probe_duration_sec` =
+    None — the FLAC muxer writes `STREAMINFO total_samples=0` at open and seeks
+    back only on a clean close — so the header path cannot be taken and the
+    decode decides (313.49 s, answered True on that file). That is why the
+    header is trustworthy for a part ffmpeg exited 0 on and useless for every
+    other one; the caller places this probe after `returncode != 0 -> raise`.
+
+    A file truncated AFTER a clean close is a different shape and keeps its
+    header, and NO header bound can refuse it: the header equals what ffmpeg
+    wrote, which is <= the row's own length by construction. That shape is
+    refused by the CALLER's precondition (a clean 0 on this very part), not by
+    `max_seconds`; `max_seconds` only rejects a header longer than the whole
+    row (`test_a_header_longer_than_the_row_cannot_describe_the_part`).
+    """
+    out = tmp_path / "part-0001.flac"
+    ffmpeg = at._resolve_ffmpeg_exe()
+    proc = sp.Popen(
+        [ffmpeg, "-y", "-v", "error", "-f", "lavfi",
+         "-i", "sine=frequency=440:sample_rate=16000", "-ac", "1", "-ar", "16000",
+         "-sample_fmt", "s16", "-c:a", "flac", "-f", "flac", str(out)],
+        stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline and (
+            not out.exists() or out.stat().st_size < 400_000
+        ):
+            time.sleep(0.05)
+    finally:
+        proc.kill()
+        proc.wait()
+    assert out.exists() and out.stat().st_size > 0, "the killed pull wrote nothing"
+    assert at._probe_duration_sec(str(out)) in (None, 0.0), (
+        "a killed ffmpeg must leave STREAMINFO at 0/N/A — if it ever closes the "
+        "header on kill, this probe must go back behind a clean-exit check"
+    )
+
+    calls = []
+
+    def _decode(path):
+        calls.append(path)
+        return 7.5, True
+
+    monkeypatch.setattr(at, "_flac_seconds_probe", _decode)
+    seconds, answered = at._clean_part_seconds(out, max_seconds=0.0)
+    assert calls == [out], "a part with no usable header must reach the decode"
+    assert (seconds, answered) == (7.5, True)
+
+
+def test_a_header_longer_than_the_row_cannot_describe_the_part(tmp_path, monkeypatch):
+    """The bound: a header above the VOD's own length falls back to the decode."""
+    part = _make_flac(tmp_path / "part-0001.flac", 20.0)
+    calls = []
+
+    def _decode(path):
+        calls.append(path)
+        return 18.0, True
+
+    monkeypatch.setattr(at, "_flac_seconds_probe", _decode)
+    seconds, answered = at._clean_part_seconds(part, max_seconds=6.0)
+    assert calls == [part], "a 20 s header for a 6 s row must not be trusted"
+    assert (seconds, answered) == (18.0, True)
+
+
+def test_a_header_probe_that_raises_falls_through_to_the_decode(tmp_path, monkeypatch):
+    """An unmeasurable header is a FALLBACK, not a failed fetch.
+
+    `_probe_duration_sec` wraps ffmpeg in `hidden_spawn.run(..., timeout=60)` (a
+    plain `subprocess.run`, so `TimeoutExpired` is not an OSError) and
+    `_resolve_ffmpeg_exe` can raise RuntimeError; neither is caught by the
+    helper. Before this guard the exception escaped `_clean_part_seconds` and
+    failed the whole attempt on a part the pre-patch path decoded fine.
+    """
+    part = tmp_path / "part-0001.flac"
+    part.write_bytes(b"fLaC" + b"\0" * 8192)
+
+    def _boom(_path):
+        raise sp.TimeoutExpired(cmd="ffprobe", timeout=60.0)
+
+    monkeypatch.setattr(at, "_probe_duration_sec", _boom)
+    measured = []
+    monkeypatch.setattr(
+        at, "_flac_seconds_probe", lambda p: (measured.append(p) or (12.5, True))
+    )
+    assert at._clean_part_seconds(part, max_seconds=600.0) == (12.5, True)
+    assert measured == [part], "the decode must be the fallback"

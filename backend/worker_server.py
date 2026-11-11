@@ -1442,7 +1442,22 @@ def _has_resumable_prefix(entry: Path) -> bool:
     return False
 
 
-def _sweep_child_scratch(child_pid: int, logf=None) -> int:
+def _proc_birth(pid: int) -> float:
+    """The process's create time, read while it is ALIVE; 0.0 when unknowable.
+
+    A post-mortem read of a dead pid cannot answer, so the caller captures this
+    right after spawn and carries it into the sweep. (w12:pB's identity rule,
+    2026-11-10: a recycled pid is a DIFFERENT process wearing an old number.)
+    """
+    try:
+        import psutil
+
+        return float(psutil.Process(int(pid)).create_time())
+    except Exception:  # noqa: BLE001 - unknown is a legitimate answer
+        return 0.0
+
+
+def _sweep_child_scratch(child_pid: int, logf=None, child_born: float = 0.0) -> int:
     """Delete the job scratch the killed child (pid) left behind.
 
     Measured 2026-11-07 on G: — `vodrip-shards-*` held 3 104.7 MB in 5 dirs and
@@ -1471,10 +1486,15 @@ def _sweep_child_scratch(child_pid: int, logf=None) -> int:
                     if not entry.is_dir():
                         continue
                     marker = (entry / ".owner").read_text(encoding="ascii").strip()
-                    owner = int(marker)
                 except (OSError, ValueError):
+                    # ValueError covers UnicodeDecodeError: one corrupt marker on a
+                    # FAT temp volume must SKIP its entry, not raise into the
+                    # function-level handler and end the sweep at that entry (the
+                    # whole 5 GB leak this function exists to close).
                     continue
-                if owner != int(child_pid):
+                from services.archive_transcribe import scratch_owner_is
+
+                if not scratch_owner_is(child_pid, marker, child_born):
                     continue
                 if pat == "vodrip-transcribe-*" and _has_resumable_prefix(entry):
                     continue
@@ -1741,6 +1761,10 @@ def main() -> int:
             watchdog_stop = threading.Event()
             # io attribution rides the same stop event: it must sample while
             # the child is ALIVE (a post-mortem counter read is a dead pid).
+            # The birth stamp travels with the pid: `.owner` now carries
+            # `pid:create_time` and the post-kill sweep must compare IDENTITY,
+            # not the number a recycled pid can wear.
+            child_born = _proc_birth(proc.pid)
             io_meter = ChildIoMeter(proc.pid, watchdog_stop)
             io_meter.start()
             watchdog = threading.Thread(
@@ -1808,7 +1832,7 @@ def main() -> int:
             # creating pid in `.owner`, so this reclaims exactly this child's
             # — see _sweep_child_scratch.
             if rc != 0:
-                _sweep_child_scratch(proc.pid, logf)
+                _sweep_child_scratch(proc.pid, logf, child_born)
 
             if pressure_kills["n"] > kills_at_spawn:
                 # Killed by the pressure guard: a recovery, not a crash. The

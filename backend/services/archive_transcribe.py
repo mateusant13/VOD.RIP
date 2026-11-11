@@ -5300,8 +5300,72 @@ def _ffmpeg_supports_readrate(ffmpeg: str) -> bool:
     return supported
 
 
+#: How far apart two readings of ONE process's create time may be, in seconds.
+#: Windows reports it to 1 ms and a process cannot be born twice, so this only
+#: absorbs float formatting — it is not a heuristic window.
+_SCRATCH_OWNER_BORN_TOLERANCE_S = 0.05
+
+
+def _scratch_owner_text(pid: int) -> str:
+    """The `.owner` body: `pid:create_time` when it can be read, else bare `pid`.
+
+    A NUMBER IS NOT AN IDENTITY (asked by w12:pB, 2026-11-10, and measured in
+    their tree on a recycled pid). This marker is read by two DELETING sweeps —
+    `worker_server._sweep_child_scratch` and `_reap_stale_transcribe_dirs` — so
+    the question "is this the same process?" decides whether a whole VOD's
+    pulled audio survives. Windows reuses pids, and this box reboots daily
+    (2026-11-11), so after a restart a stale marker's number can name a live
+    process that has nothing to do with the dir: the sweeper then keeps an
+    orphan forever (harmless) — or, in the kill path, could credit a fresh
+    child with a dead one's dirs. The birth stamp makes the comparison
+    positional instead of numerical, and a bare-pid marker (written by an older
+    build, and still written when psutil is unavailable) keeps the old rule so
+    no existing dir becomes unreclaimable.
+    """
+    try:
+        import psutil
+
+        return f"{int(pid)}:{psutil.Process(int(pid)).create_time():.3f}"
+    except Exception:  # noqa: BLE001 - a marker must never fail a job
+        return str(int(pid))
+
+
+def scratch_owner_is(pid: int, marker: str, born: float = 0.0) -> bool:
+    """True when *marker* names process *pid* — by identity when it carries one.
+
+    *born* is the target process's create time in epoch seconds when the caller
+    read it while the process was alive (the kill path does: a post-mortem
+    read of a dead pid is impossible). Bare-pid markers fall back to the
+    number, exactly as every build before this one behaved.
+    """
+    text = (marker or "").strip()
+    if not text:
+        return False
+    number, _, stamp = text.partition(":")
+    try:
+        if int(number) != int(pid):
+            return False
+    except ValueError:
+        return False
+    if not stamp:
+        return True
+    try:
+        want = float(stamp)
+    except ValueError:
+        return True          # corrupt stamp: do not turn it into a deletion
+    have = float(born or 0.0)
+    if have <= 0.0:
+        try:
+            import psutil
+
+            have = float(psutil.Process(int(pid)).create_time())
+        except Exception:  # noqa: BLE001
+            return True      # cannot check identity -> treat the number as the answer
+    return abs(have - want) <= _SCRATCH_OWNER_BORN_TOLERANCE_S
+
+
 def _mark_scratch_owner(dir_path: Path) -> None:
-    """Write `.owner` (this pid) into a job-scratch dir we just created.
+    """Write `.owner` (this pid + its birth) into a job-scratch dir we just created.
 
     Ownership of a job scratch dir CANNOT be inferred from its mtime: a
     directory's mtime moves only when an entry is created or removed, so a
@@ -5313,7 +5377,9 @@ def _mark_scratch_owner(dir_path: Path) -> None:
     a read-only temp dir must not fail a job.
     """
     try:
-        (Path(dir_path) / ".owner").write_text(str(os.getpid()), encoding="ascii")
+        (Path(dir_path) / ".owner").write_text(
+            _scratch_owner_text(os.getpid()), encoding="ascii"
+        )
     except OSError:
         logger.debug("could not mark scratch owner in %s", dir_path, exc_info=True)
 
@@ -5587,8 +5653,10 @@ def _flac_seconds_probe(path: Path) -> tuple[float, bool]:
 
     So this decodes to the null muxer and reads `out_time_us` from
     `-progress`: exactly the audio that is on disk, whatever state the tail is
-    in. Cost is negligible — measured 0.14 s for 600 s of FLAC (~4 300x
-    realtime, so ~5 s for a 6.5 h VOD), once per attempt.
+    in. The cost is NOT negligible, and that is why `_clean_part_seconds`
+    exists: MEASURED 2026-11-10 (a 476.9 MB part on this box) 11.45 s wall,
+    475.9 MB read at 41.6 MB/s — the same burst class the stutter DMs name,
+    once per part.
     """
     cached = _flac_seconds_cached(path)
     if cached is not None:
@@ -5628,6 +5696,57 @@ def _flac_seconds_probe(path: Path) -> tuple[float, bool]:
         _flac_seconds_store(path, seconds)
         return seconds, True
     return 0.0, False
+
+
+def _clean_part_seconds(path: Path, max_seconds: float = 0.0) -> tuple[float, bool]:
+    """(seconds, answered) for a part ffmpeg closed CLEANLY — header first.
+
+    ONE full decode of the file the pull JUST FINISHED WRITING is work the pull
+    already did: `_flac_seconds_probe` decodes every byte to the null muxer
+    (measured 38-52 MB/s for seconds at a time on this box — the stutter class
+    dm-55255b12d28d264f5849 / dm-387edd8dd4e0c3d74d0f recorded). But a part
+    ffmpeg exits 0 on has been closed properly, and the FLAC muxer rewrites
+    `STREAMINFO total_samples` on close (`_flac_seconds_probe`'s own docstring
+    records the other half: it stays 0 only when the process is KILLED, which
+    is exactly the case this function never sees). So the container's own
+    duration IS the decoded length here, read from the file's head in
+    milliseconds.
+
+    The decode remains the authority everywhere else: this falls through to
+    `_flac_seconds_probe` whenever the header answers nothing. The result is
+    stored in the probe's own sidecar, keyed on (size, mtime_ns), so every
+    later probe of this part is a hit too.
+
+    Fails CLOSED, and the guard that does it is the CALLER'S PRECONDITION.
+    `_fetch_into_parts` raises on `returncode != 0` before it gets here, and a
+    clean 0 is the only state in which the muxer rewrote `STREAMINFO`
+    (`_cut_tail`'s killed shape keeps the CLOSED file's header, so a header read
+    on a part with no clean close over-reports — measured in
+    `test_resume_offset_measures_the_decoded_part_not_its_header`: 20 s of
+    header for 12 s of audio). *max_seconds* is NOT that guard: a part cut after
+    a clean close keeps a header no longer than the row, so it passes. It only
+    refuses a header longer than this row's media length, and it is off entirely
+    when the row's duration is unknown (the caller passes 0).
+    """
+    cached = _flac_seconds_cached(path)
+    if cached is not None:
+        return cached, True
+    if path.is_file():
+        # ANY failure of the header probe falls through to the decode: the probe
+        # wraps ffmpeg in `hidden_spawn.run(..., timeout=60)` (a plain
+        # subprocess.run, so `TimeoutExpired` is not an OSError) and
+        # `_resolve_ffmpeg_exe` can raise RuntimeError, neither of which
+        # `_probe_duration_sec` catches. Letting one escape would fail the whole
+        # fetch attempt where the pre-patch path decoded the same part fine.
+        try:
+            header = _probe_duration_sec(str(path))
+        except Exception:  # noqa: BLE001 - an unmeasurable header is a fallback, not a failure
+            logger.debug("clean-part header probe failed for %s", path, exc_info=True)
+            header = None
+        if header and header > 0 and (max_seconds <= 0 or header <= max_seconds + 1.0):
+            _flac_seconds_store(path, header)
+            return header, True
+    return _flac_seconds_probe(path)
 
 
 def _flac_seconds(path: Path) -> float:
@@ -6246,7 +6365,7 @@ def _fetch_into_parts(
         )
     if not part.is_file() or part.stat().st_size == 0:
         raise RuntimeError(f"ffmpeg produced no audio for {platform}/{video_id}")
-    part_seconds, answered = _flac_seconds_probe(part)
+    part_seconds, answered = _clean_part_seconds(part, max_seconds=total_sec)
     if not answered:
         raise _FetchPrefixUnmeasurable(
             f"could not measure {part.name} after this attempt wrote it; every part "
@@ -8606,8 +8725,10 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
             if not d.is_dir():
                 continue
             pid = None
+            marker = ""
             try:
-                pid = int((d / ".owner").read_text(encoding="ascii").strip())
+                marker = (d / ".owner").read_text(encoding="ascii").strip()
+                pid = int(marker.partition(":")[0])
             except (OSError, ValueError):
                 pid = None
             live = False
@@ -8616,6 +8737,13 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
                     continue  # cannot prove the owner is gone
                 try:
                     live = psutil.pid_exists(pid)
+                    if live and ":" in marker and not scratch_owner_is(pid, marker):
+                        # THE PID WAS RECYCLED (measured class, w12:pB): the
+                        # number is alive but it is NOT this dir's process —
+                        # its birth stamp disagrees. Without the stamp this
+                        # orphan of a dead job would be kept forever, which is
+                        # the leak this reaper exists to close.
+                        live = False
                 except Exception:  # noqa: BLE001
                     live = True  # unknown -> never delete another job's audio
             else:
