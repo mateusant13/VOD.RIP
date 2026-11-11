@@ -948,10 +948,98 @@ export function loadSavedChannels(): SavedChannel[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return dedupeSavedChannels(parsed.map((ch) => normalizeSavedChannel(ch as SavedChannel)));
+    const cache = readChannelVideoCache();
+    return dedupeSavedChannels(
+      parsed.map((ch) => {
+        const row = normalizeSavedChannel(ch as SavedChannel);
+        const cached = cache[row.id];
+        if (!cached) return row;
+        // The list caches live in their OWN key now (see persistChannels):
+        // the boot rows carry identity only, so a session that restarts while
+        // the cache write was still pending simply refetches one channel.
+        return {
+          ...row,
+          vodVideos: row.vodVideos.length ? row.vodVideos : (cached.vodVideos ?? []),
+          clipVideos: row.clipVideos.length ? row.clipVideos : (cached.clipVideos ?? []),
+        };
+      }),
+    );
   } catch {
     return [];
   }
+}
+
+/**
+ * The channel list's LIST CACHES (`vodVideos` / `clipVideos`) live under their
+ * own key and are written on a timer.
+ *
+ * WHY (measured 2026-11-11 in the owner's own Chrome, 45 channels): storing them
+ * in `vodrip_saved_channels` made that key 3 767 366 bytes, and
+ * `localStorage.setItem` of it costs **328 ms of BLOCKED MAIN THREAD** (a
+ * synchronous 3.7 MB write), while boot's JSON.parse of the same payload costs
+ * 37 ms. `persistChannels` runs from a `useEffect` on every change of the
+ * channel list — and every channel-list fetch writes its videos into that list,
+ * so the whole 3.7 MB was rewritten again and again during startup. Identity
+ * rows are ~10 KB: the same write costs ~1 ms.
+ */
+export const CHANNEL_VIDEO_CACHE_KEY = 'vodrip_channel_video_cache';
+
+interface ChannelVideoCache {
+  [channelId: string]: { vodVideos?: ChannelVideo[]; clipVideos?: ChannelVideo[] };
+}
+
+let videoCacheTimer: number | null = null;
+let videoCachePending: SavedChannel[] | null = null;
+let lastVideoCacheRaw = '';
+
+function readChannelVideoCache(): ChannelVideoCache {
+  try {
+    const raw = localStorage.getItem(CHANNEL_VIDEO_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as ChannelVideoCache) : {};
+  } catch {
+    return {};
+  }
+}
+
+function videoCachePayload(channels: SavedChannel[]): string {
+  const out: ChannelVideoCache = {};
+  for (const ch of channels) {
+    const vodVideos = ch.vodVideos?.length ? ch.vodVideos : undefined;
+    const clipVideos = ch.clipVideos?.length ? ch.clipVideos : undefined;
+    if (vodVideos || clipVideos) out[ch.id] = { ...(vodVideos ? { vodVideos } : {}), ...(clipVideos ? { clipVideos } : {}) };
+  }
+  return JSON.stringify(out);
+}
+
+function flushVideoCache() {
+  videoCacheTimer = null;
+  const channels = videoCachePending;
+  videoCachePending = null;
+  if (!channels) return;
+  const raw = videoCachePayload(channels);
+  // Unchanged cache = no write at all: a poll that only touches `updatedAt`
+  // must not re-serialize the lists.
+  if (raw === lastVideoCacheRaw) return;
+  lastVideoCacheRaw = raw;
+  if (raw === '{}') {
+    localStorage.removeItem(CHANNEL_VIDEO_CACHE_KEY);
+    return;
+  }
+  try {
+    localStorage.setItem(CHANNEL_VIDEO_CACHE_KEY, raw);
+  } catch {
+    /* quota: the caches are an accelerator, never data the app needs */
+  }
+}
+
+/** Write the list caches off the interaction path (coalesced: one write per 2 s). */
+export function flushChannelVideoCacheNow() {
+  if (videoCacheTimer !== null) {
+    window.clearTimeout(videoCacheTimer);
+  }
+  flushVideoCache();
 }
 
 /**
@@ -995,8 +1083,13 @@ export function dedupeSavedChannels(channels: SavedChannel[]): SavedChannel[] {
 }
 
 export function persistChannels(channels: SavedChannel[]) {
-  const toStore = channels.map(({ loading: _loading, ...ch }) => ch);
+  const toStore = channels.map(
+    ({ loading: _loading, vodVideos: _v, clipVideos: _c, videos: _x, ...ch }) => ch,
+  );
   localStorage.setItem(CHANNELS_STORAGE_KEY, JSON.stringify(toStore));
+  videoCachePending = channels;
+  if (videoCacheTimer !== null) return;
+  videoCacheTimer = window.setTimeout(flushVideoCache, 2000);
 }
 
 /** Insert-before index (0..rowCount) from pointer Y — stable while the list is not reordered mid-drag. */
