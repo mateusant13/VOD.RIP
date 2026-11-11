@@ -341,7 +341,14 @@
         "YouTube live tile absent",
         "Kick VOD/clip URLs"
       ],
-      "kick_live_mechanism": "20/20 segment_serve path=upstream on sid=c3615424; tail warm is stale because the live window advances and Kick rotates the edge host"
+      "kick_live_mechanism": "20/20 segment_serve path=upstream on sid=c3615424; tail warm is stale because the live window advances and Kick rotates the edge host",
+      "harness_limits": "one arm kind per process: vod reads NO MEDIA after the live arms in the same tab; a per-arm-tab refactor broke send() init and was reverted",
+      "cuts": [
+        "_hold_log_due (one line per row per 600s)",
+        "_prefetch_start(after_settle) 1s lane spacing",
+        "ytdlp _fragment_concurrency 8->2 on socket exhaustion/RAM>=80%",
+        "prefetch per-platform breaker (4 consecutive failures -> 1h skip)"
+      ]
     }
   },
   "sections": {

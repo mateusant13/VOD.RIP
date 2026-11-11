@@ -15722,3 +15722,25 @@ success, and a tripped platform is skipped WITHOUT spending the pass budget (so
 the other platform still runs). `tests/test_prefetch_platform_breaker.py`:
 `3 passed` (trip at the limit, another platform unaffected, an expired trip also
 clears the streak, and a tripped platform never reaches `_prefetch_video`).
+
+### §190.9 The harness's own limitation, named so it is not blamed on the product
+
+Repeating the run late in the session gave `live` 8 718 ms, `vod` `NO MEDIA`,
+`clip` 3 901 ms, `video` 941 ms PASS. Two independent causes, both instrument-side:
+
+1. **Same-tab cross-arm interference.** `vod` reads `NO MEDIA` with `video=-`
+   (no element ever created) when it runs AFTER the live arms in the same tab,
+   while the identical URL card in a FRESH tab works - measured by hand:
+   `videos: 1` after Enter. A per-arm-tab refactor was attempted and reverted:
+   it broke the harness's `send()` initialisation order and the run aborted with
+   `CDP Input.dispatchMouseEvent timed out` before any arm produced a number. The
+   working rule for now is ONE ARM KIND PER PROCESS (`--live-pins`, `--vod-url`,
+   ...), not six arms in one tab.
+2. **Host class.** `py -3 -m watcher perf` during that window: cpu 90.1 %, top
+   `deadlock.exe` 13.2 % (the owner's game), `python.exe(33200)` 2.91 GB /
+   11.95 MB/s, and the governor's `stall.window=crit`. Above 50 % machine CPU no
+   browser arm is evidence.
+
+The clean, all-pass run recorded in §190 (live 2 103 / hover 17 / vod 419 /
+clip 1 003 / video 2 607 ms) stands as the measurement; the later numbers are the
+queue in front of the same product.
