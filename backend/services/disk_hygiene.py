@@ -8,6 +8,7 @@ logged, never fatal.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import shutil
@@ -421,6 +422,59 @@ def _migrated_model_dir(primary: Path, legacy: Optional[Path], what: str) -> Pat
     return primary
 
 
+_MODELS_ROOT_WARNED: set = set()
+_MODELS_ROOT_CACHE_SIZE = 8
+
+
+@functools.lru_cache(maxsize=_MODELS_ROOT_CACHE_SIZE)
+def models_root_with(relative: str) -> str:
+    """The AI-models root that HOLDS *relative* (a model file path), else the
+    resolved one.
+
+    WHY (measured 2026-11-11): this box ended up with SPLIT model homes —
+    `C:\\VOD.RIP-models` holds panns/parakeet/photon/translate and
+    `G:\\VOD.RIP-models` holds the SAME families PLUS `embed-models/e5-small-int8`.
+    `best_model_cache_drive` breaks a speed-tier tie by most free space, so the
+    root it names can move away from the drive the weights were installed on;
+    the embedder then failed to load (no model.onnx under C:) and semantic
+    search silently degraded to lexical. A family's own files outrank the
+    free-space pick for THAT family only — the root is otherwise unchanged.
+
+    Keyed on the relative path (8 = the few model families), so a request pays
+    the drive walk at most once per family.
+    """
+    base = whisper_cache_dir()
+    try:
+        if (base / relative).exists():
+            return str(base)
+    except OSError:
+        pass
+    from services.disk_detect import disk_inventory  # lazy: keeps import light
+
+    best = None
+    for item in disk_inventory():
+        root = Path(item["drive"]) / "VOD.RIP-models"
+        try:
+            if root == base or not (root / relative).exists():
+                continue
+        except OSError:
+            continue
+        key = (item.get("speed_rank", 9), -int(item.get("free_bytes") or 0))
+        if best is None or key < best[0]:
+            best = (key, root)
+    if best is None:
+        return str(base)
+    chosen = best[1]
+    if f"{base}|{chosen}" not in _MODELS_ROOT_WARNED:
+        _MODELS_ROOT_WARNED.add(f"{base}|{chosen}")
+        logger.warning(
+            "model file %s is not under the AI-models folder %s — using %s "
+            "(the weights are installed there; move them to %s to consolidate)",
+            relative, base, chosen, base,
+        )
+    return str(chosen)
+
+
 def whisper_cache_dir() -> Path:
     """Resolve the AI-models folder — the root of every model weight
     (parakeet, ONNX embedders, PANNs, SLID NLLB resolve as siblings under
@@ -433,6 +487,14 @@ def whisper_cache_dir() -> Path:
     branches fall back to the legacy heavy-cache location
     <cache root>/whisper-models while it still holds models (migration, see
     _migrated_model_dir).
+
+    WHICH DRIVE holds the weights outranks free space: `best_model_cache_drive`
+    breaks a speed-tier tie by most free space, so the answer MOVES when free
+    space shifts. MEASURED 2026-11-11 on this box: it answered
+    `C:\\VOD.RIP-models` (empty) while the installed e5-small-int8 embedder sat
+    in `G:\\VOD.RIP-models`, and semantic search had degraded to lexical with the
+    model 1.5 GB away on another drive, saying so only in a boot warning.
+    `_populated_models_root` follows the weights instead.
     """
     env = os.environ.get(CACHE_ENV, "").strip()
     if env:

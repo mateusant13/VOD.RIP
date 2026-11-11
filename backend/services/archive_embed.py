@@ -138,10 +138,17 @@ def _cache_dir() -> Path:
     env = os.environ.get("VODRIP_EMBED_CACHE", "").strip()
     if env:
         return Path(env)
-    from services.disk_hygiene import _migrated_model_dir
+    from services.disk_hygiene import _migrated_model_dir, models_root_with
 
     primary_root, legacy = _resolve_model_roots(*_cache_inputs())
-    return _migrated_model_dir(primary_root / "embed-models", legacy, "embed")
+    # Same families, split homes (measured 2026-11-11): `C:\VOD.RIP-models`
+    # held panns/parakeet/photon/translate and `G:\VOD.RIP-models` held those
+    # PLUS `embed-models/e5-small-int8`, while `whisper_cache_dir()` named C:
+    # — so `_load()` found no model.onnx and the whole feature degraded to
+    # lexical. The embedder's own file decides its root; the free-space pick
+    # only decides where a NOT-yet-installed model would land.
+    root = Path(models_root_with(f"embed-models/{_EMBED_MODEL_DIR}/model.onnx"))
+    return _migrated_model_dir(root / "embed-models", legacy, "embed")
 
 
 def cache_dir_changed() -> None:
@@ -150,6 +157,9 @@ def cache_dir_changed() -> None:
     the key cannot see (e.g. free-space shifts flipping the auto drive
     pick) and for tests that re-arm the probe."""
     _resolve_model_roots.cache_clear()
+    from services.disk_hygiene import models_root_with
+
+    models_root_with.cache_clear()
 
 
 _lock = threading.Lock()
@@ -444,6 +454,10 @@ def _backfill_locked(
                 for r, v in zip(batch, vecs)
             ]
         )
+        # These ids now carry a vector, so the forward walk may resume past
+        # them: the frontier moves only on a real write, never on a read (a
+        # pass that is interrupted must not skip the rows it never embedded).
+        archive_db.advance_embed_cursor(int(batch[-1]["transcript_id"]))
         done += len(batch)
         _backfill_session_done += len(batch)
         if _BACKFILL_SESSION_CAP and _backfill_session_done >= _BACKFILL_SESSION_CAP:
