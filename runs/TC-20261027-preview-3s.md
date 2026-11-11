@@ -15687,3 +15687,28 @@ land: the marked run returned `NO MEDIA` on all five arms with
 it), so the run measured nothing about the player. That is an instrument-window
 problem, and the next attempt must first assert the strip has tiles before it
 clicks.
+
+### §190.7 Two runs that measured nothing, and the next cut they exposed
+
+The marked run and the strip-gated run both came back degraded: `live:hover`
+5 719 ms, then `NO MEDIA` on every URL-card arm with `video=-` (no `<video>` was
+ever created). The API log for the same window names why the app was not in a
+state to be measured:
+
+```
+prefetch pass: fetched=0 fresh=140 failed=4 ... served=1/153 videos
+ytdlp_guard: [twitch:vod] 2925801355: Unable to download JSON metadata: HTTP Error 403
+instant preview ... ERROR: [twitch:vod] 2925219635: You must be logged into an
+  account that has access to this subscriber-only content
+```
+
+`services/prefetch_cache.py` walks a 140-157 row candidate set every pass with
+`PREFETCH_PER_PASS = 4` attempts, and each attempt is a yt-dlp metadata call -
+four processes per tick against Twitch, most 403ing or hitting a subscriber wall,
+all backing off an hour. That is a `creation` source inside this project's API
+process (not the accused 20780), and the obvious next cut is a per-platform
+circuit breaker: after N consecutive failures on a platform in a window, skip that
+platform for the backoff instead of spending four metadata boots per tick. Not
+shipped here because it changes the scheduler that feeds the instant-preview arms
+this receipt measures, and the box has been at 85-90 % CPU with `stall.window=crit`
+all afternoon - a change there needs a quiet-window before/after, not a guess.

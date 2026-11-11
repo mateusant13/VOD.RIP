@@ -303,8 +303,19 @@ try {
     .filter(Boolean);
   for (const pin of LIVE_PINS) {
     await send('Page.navigate', { url: APP });
-    await waitFor(`document.querySelectorAll('[data-testid="live-now-strip"] button').length > 0`, 45000, 'the live strip')
-      .catch(() => {});
+    // THE STRIP IS DATA, NOT MARKUP (measured 2026-11-11): a run whose strip was
+    // still empty 45 s after boot reported NO MEDIA on all five arms with
+    // bodyLen=300 - it measured nothing and said so in the wrong words. Now the
+    // arm is a COVERAGE GAP when no tile ever appears.
+    const stripWait = await waitFor(
+      `document.querySelectorAll('[data-testid="live-now-strip"] button').length > 0`,
+      45000,
+      'the live strip',
+    ).catch(() => null);
+    if (stripWait === null) {
+      push('live', null, 'the live strip never rendered a tile - coverage gap', false);
+      continue;
+    }
     const picked = await evaluate(`(() => {
       const re = new RegExp(${JSON.stringify(pin)}, 'i');
       const tiles = [...document.querySelectorAll('[data-testid="live-now-strip"] button')];
