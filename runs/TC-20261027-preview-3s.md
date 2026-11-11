@@ -14467,3 +14467,420 @@ the pre-fix code and green after - the pre-fix run is quoted in the commit):
 **OPEN (not this section):** the HLS-only VOD class (`b4X7Szb8fH0`) has no head
 mechanism at all; the gate must print that class with its format proof instead of
 `cold`.
+
+## §80 — the tree did not compile: the app was a blank page (2026-11-11 02:2x)
+
+**Symptom, measured.** `curl http://localhost:5173/src/App.tsx` answered Vite's
+500 HTML body: `src\App.tsx: Unexpected token (7486:0)`. The same for
+`src/components/FrameOverlay.tsx`. A `git stash pop` had left three files with
+`<<<<<<< Updated upstream` / `>>>>>>> Stashed changes` markers, and the two
+`UU` entries plus `.steady-watcher.json` (`DU`) made every `git commit` in this
+repo refuse with "you have unmerged files".
+
+**Why this was a product failure, not a git annoyance.** `node
+scripts/verify-live-preview-3s.mjs` measured the whole gate as
+`NO-MEASUREMENT`: `startup NO STRIP within 45 s`, `vod NO MEDIA - no channel row
+rendered`, 5/5 arms failed, `DOM 1481 ms` - the page loaded and rendered
+nothing. A dev server that transforms a module into an error page looks exactly
+like a slow app from the harness's side, and the falsifier correctly refused to
+score it.
+
+**Resolution rule (not a coin flip).** Kept the `Updated upstream` side in all
+three files, because HEAD's own neighbouring code is the witness:
+
+* `src/App.tsx` - the LIVE popup, outside any conflict, already uses the
+  upstream form (`frameSnapRect={frameMode ? frameSnapRects.get(frameWindowKey('live', ...))}`
+  + `onUnsnap={... unsnapFrameWindow(frameWindowKey('live', ...))}`, lines
+  7556-7557), and `frameWindowKey('explore', ...)` is the same key the memo map
+  is filled with (line 824). The stashed side re-derived the rect from
+  `frameCellContents.indexOf`, a second source of truth for the same fact.
+* `src/components/FrameOverlay.tsx` - the cells render with
+  `position: 'absolute'` from `cellRects` and the file's own comment says "no CSS
+  grid, no minHeight, so pixels == snap math by construction"; the stashed side
+  added `display: 'grid', gap: 8, padding: 8`, which contradicts it.
+* `e2e/tests/frame-mode.spec.ts` - the upstream assertions call
+  `expectIdleGuide` (a helper that exists in the spec, 4 call sites) and match
+  `FRAME_IDLE_OVERLAY_OPACITY`; the stashed side expects `opacity: 0`, the
+  behaviour the current overlay no longer has.
+
+The stashed content stays recoverable in `git stash list` (`stash@{0}`), so
+nothing was destroyed by choosing a side.
+
+**Proven.**
+`py -3` script removed the hunks (App.tsx kept 4 / dropped 7; FrameOverlay 3 /
+7; spec 6 / 8), then:
+* `curl /src/App.tsx` and `curl /src/components/FrameOverlay.tsx` both answer
+  JavaScript again (`import { createHotContext ...`);
+* `node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json` -> **exit 0**
+  (20.4 s, capped at 40 %);
+* `git status --short | grep -c '^U'` -> **0** (index consistent again).
+
+**First warm measurement after the resume** (`/api/preview/warm/status`, disk
+only, 8 channels x the newest 9 rows per platform):
+`gaveta YouTube WcccWWcc-` · `surtepi Twitch ccccc` · `surtepi YouTube WWW` ·
+`titilitei YouTube cWccWW` · `titilitei Kick WWW` · `lubu YouTube cWcWWWWWW` ·
+`Mandiocaa YouTube cWccc` · `Mandiocaa Kick WWWW` · `cellbit Twitch cWWWc` ·
+`cellbit Kick ccWc` · `kingsman265_twitch Twitch WWWWWWWWW` =>
+**35/59 newest-8 rows warm**, and two facts the card has to absorb:
+
+1. The warm plan (hover/expand, `warmChannelRowVod` -> ONE url) covers far less
+   than the newest 8, which is the RED arm the gate exists to name.
+2. `kingsman265_twitch` measures `W` on the 9th row too, so "the 9th row must be
+   cold" is **not** a valid control: the plan's window is per-channel, not a
+   fixed 9. The control has to be "a row beyond the plan's own window is cold",
+   read from the plan, not from a constant.
+
+### §80.1 The falsifier after the repair (2026-11-11 02:4x, same tree, same command)
+
+`node scripts/verify-live-preview-3s.mjs` -> **7 attempted, 0 failed, 0 skipped**,
+exit `measurement class: passed-in-stalled-window` (governor `mood=emergency
+stall.window=crit/98stallwindows`, `cpu=88% of 20`, `disk-latency=0.1ms`):
+
+| arm | ms | note |
+|---|---|---|
+| startup | 1 506 | live strip on the default view |
+| live#1 | 742 | first strip entry |
+| live#1:hold | 20 000 | PLAYED THROUGH |
+| live#2 | 486 | second entry |
+| live:hover | 662 | hover 350 ms then click |
+| vod | 944 | row6 (Twitch) to playing |
+| vod:hold | 20 000 | PLAYED THROUGH (warm body handed to cold) |
+
+Before the repair the SAME command on the SAME stack answered
+`NO-MEASUREMENT` with 5/5 arms failed (`NO STRIP within 45 s`). The delta is the
+merge conflict, not the product: nothing in `backend/**` changed between the two
+runs.
+
+**The refresher's own counters at that instant** (`GET /api/preview/warm/refresh`):
+`plan=314`, `plan_expired=235`, `captured=70`, `failed=17`, `done_skipped=199`,
+`network_calls=88`, `bytes=25 790 369`, `ms=425 421`, `pass_complete=False`,
+`cursor=288`, `list_refresh{channels:20, skipped_bound:36, failed:4}`. So the
+8-per-platform plan is real (`PLAN_PER_PLATFORM = 8`,
+`warm_refresher.build_plan`), and what the 35/59 measures is its CONVERGENCE: the
+list refresh is bounded to 20 channels per pass and 235 of the 314 planned rows
+are past retention, which is the RED arm card #16 has to close.
+
+## §181 — the `hls_only` class: muxed media behind a playlist is warmed, not written off (2026-11-11)
+
+Brief: `local://brief-hls-only.md`. Ticket: `HlsOnlyClass2`. All numbers below were
+measured on this box today; the app was NOT running, so no browser surface is claimed.
+
+### 181.1 The class, at the door — `backend/services/preview/prog_head.py`
+
+`_head_tier` now answers THREE tier shapes. After the DASH pair declines it asks the
+RAW format list for MUXED HLS rows (`_muxed_hls_variants`, prog_head.py:1370 — codec
+check via `_fmt_codec`, `height > 0` so an `hls-master` row cannot cost a second
+fetch) and returns `HeadTier(kind="hls", url=<media playlist>, fmt=..., height=...)`
+(prog_head.py:1517-1540).
+
+| what | file:line |
+|---|---|
+| class file path (falsy height → 360) | `prog_head.py:428` `_hls_class_path` |
+| writer: `{"ts","reason":"hls_only","variant"}`, deletes EVERY `<vid>_*.noprog.json` | `prog_head.py:438` `note_hls_only_tier` |
+| reader: TTL on read, stale file unlinked, ANY height of the video answers | `prog_head.py:470` `hls_only_tier` |
+| `head_mode` answers `hls_only` (and drops a verdict beside it) | `prog_head.py:554-565` |
+| no verdict is written for this shape | `prog_head.py:1517` (the HLS branch precedes `note_no_progressive_tier`) |
+
+The DASH branch keeps its old verdict-first behaviour (`note_no_progressive_tier` at
+prog_head.py:1419, before the mux), so a FAILED DASH mux is still not re-resolved every
+pass; the HLS branch never reaches that line.
+
+### 181.2 What "warm" means here — the playlist, in the store the CLICK reads
+
+The YouTube HLS click path is `hls._proxy_playlist_fetch` →
+`prefetch_cache.lookup_prefetched_playlist` (`hls.py:2079`), AFTER the Twitch/Kick-only
+`vod_head.lookup_playlist` (`hls.py:2060`). `vod_identity` matches Twitch/Kick only
+(`vod_head.py:183-198`), so `vod_head`'s store would be a warm NOTHING reads. The
+store that IS read keys by `("youtube", <vid>, <exact upstream url>)` into
+`<data_dir>/prefetch/youtube/<vid>/pl_<sha256[:16]>.m3u8` (`prefetch_cache.py:136-138`,
+writer `prefetch_cache.py:643-649`).
+
+`_hls_head_warm` (prog_head.py:1728) therefore:
+1. stats that path and **returns on a hit younger than `_HLS_PLAYLIST_TTL_SEC`**
+   (3600 s, the same clock `prefetch_cache.PREFETCH_FRESH_SEC` re-fetches on) — logging
+   `playlist CACHE HIT age=...s ... - not re-fetched`;
+2. otherwise does **ONE** `_fetch_hls_playlist` (prog_head.py:1673) and stores the body
+   verbatim only if it starts `#EXTM3U` and carries `#EXT-X-ENDLIST` (the click's reader
+   refuses anything else, `prefetch_cache.py:353-356`);
+3. prunes the video's playlist bodies to `_HLS_PLAYLIST_KEEP = 2` (prog_head.py:1656).
+
+Routing: `prog_head.py:1852` (`if tier.kind == "hls"` inside `_youtube_prog_head_warm`).
+
+**CEILINGS (declared before the run, measured on it)**
+
+| ceiling | declared | measured |
+|---|---|---|
+| upstream fetches per row | 1 | 1 (1.046 s / 0.922 s / 0.468 s across three runs); 2nd warm 0.016 s, no fetch |
+| playlist body | 6 000 000 B (`session._MAX_PLAYLIST_CACHE_BYTES`, the tree's playlist cap) | 3 442 842 B = 57 % |
+| wall clock per row | 30 s (`_HLS_PLAYLIST_DEADLINE_S`, prog_head.py:1639) | 0.922 s worst |
+| playlist bodies per video | 2 (`_HLS_PLAYLIST_KEEP`) | 6 923 444 B after prune (was 10 403 726 B / 3 bodies) |
+| re-fetch window | 3600 s | 2nd warm 0.016 s, `CACHE HIT` |
+| class TTL | 6 h (`_NO_PROGRESSIVE_TTL_SEC`) | stale arm: file unlinked, `head_mode == "unknown"` |
+
+### 181.3 The class table, before → after, over the rows that carried a noprog verdict
+
+On disk at start: ONE verdict — `wdMArdE7vtA_720.noprog.json`. The pre-fix classifier
+(committed `prog_head.py`) was then run over the four §180 survivors; it wrote
+`wdMArdE7vtA_360.noprog.json` too, which is the defect being closed.
+
+| vid | resolve today | PRE-FIX class | POST-FIX class | verdicts / class files after |
+|---|---|---|---|---|
+| `wdMArdE7vtA` | 7 formats, 6 muxed HLS 144-1080, `is_live:false`, dur 34 742 s | `None` + `noprog` at 360 and 720 | **`hls`** | 0 noprog, `wdMArdE7vtA_360.hls.json` |
+| `b4X7Szb8fH0` | 1 format (this resolve) | `progressive` | `progressive` | none (the §180 row healed upstream) |
+| `YqdjrrYR_VQ` | 6 formats | `progressive` | `progressive` | none |
+| `y6ofjcTl5x0` | 17 formats, 8 muxed HLS + a muxed file | `progressive` | `progressive` | none |
+
+`wdMArdE7vtA` is the row §180 measured while it was still LIVE; it is a FINISHED
+34 742 s VOD today, and it is the only row in this class on the live answer.
+After the post-fix classification: `prog_head/*.noprog.json` holds no file for it, and
+`prefetch/youtube/wdMArdE7vtA/` holds 2 bodies (6.9 MB) with
+`pl_cd29e84af8025b92.m3u8` answering `head_mode:"hls_only"`.
+
+### 181.4 The gate — `scripts/measure-warm-coverage.py`
+
+| what | file:line |
+|---|---|
+| probe now counts muxed HLS rows (`hls`) | `measure-warm-coverage.py:150-156` |
+| `_why_from_verdict` answers `hls_only: ...` | `:185-195` |
+| `real_misses()` excludes it | `:317` |
+| `render()` prints `hls_only by class=N`, leaves the denominator | `:342-347, :364-368` |
+| cold rows of the class carry the class as their reason | `:397-405` |
+| structural accounting + exit contract | `:415-423, :653` |
+| self-check arms (denominator, reason, probe verdict, DASH row still fails) | `:578-595` |
+
+BEFORE → AFTER on one probe verdict (`{"muxed": 6, "hls": 6}`), same function, both
+scripts:
+
+```
+before: "real miss: muxed formats exist but none is a PROGRESSIVE variant ..."  fails_gate: true
+after : "hls_only: the muxed rows are HLS PLAYBACK PLAYLISTS ..."               fails_gate: false
+```
+
+The 9th-row negative control and the `no_progressive` class are untouched; the
+`{"muxed": 3}` (no muxed HLS) arm still FAILS the gate, i.e. the DASH class is still
+priced.
+
+### 181.5 ARMS — each watched RED on the pre-fix code
+
+New file `backend/tests/test_prog_head_hls_only.py` (10 arms). RED harness loads
+`git show HEAD:backend/services/preview/prog_head.py` into `sys.modules` from
+`tmp/redwatch/prog_head.prefix.py` (`-p hls_only_prefix_plugin`), so no file in the
+tree is swapped and the dev stack pays no reload.
+
+```
+$ PYTHONPATH="I:/!watcher;tmp/redwatch" python -m watcher run --cpu 20 --single -- \
+    py -3 -m pytest backend/tests/test_prog_head_hls_only.py -q -p hls_only_prefix_plugin
+10 failed, 1 warning in 43.08s          # child exit code 1
+  test_a_muxed_hls_resolve_is_its_own_class                     assert (None is not None)
+  test_a_stale_hls_class_is_absent_on_read_and_unlinked         no attribute '_hls_class_path'
+  test_the_class_answers_at_any_height_and_kills_every_verdict  no attribute 'note_hls_only_tier'
+  test_the_class_outranks_a_verdict_written_beside_it           no attribute 'note_hls_only_tier'
+  test_progressive_and_dash_rows_classify_exactly_as_before     no attribute '_hls_class_path'
+  test_the_warm_lands_the_playlist_in_the_store_the_click_reads no attribute '_fetch_hls_playlist'
+  test_a_second_warm_is_a_cache_hit_and_does_not_re_fetch       no attribute '_fetch_hls_playlist'
+  test_a_body_without_endlist_is_not_stored                     no attribute '_fetch_hls_playlist'
+  test_playlist_bodies_per_video_are_bounded                    no attribute '_prune_hls_playlists'
+  test_a_failed_playlist_fetch_stores_nothing_and_keeps_the_class no attribute '_fetch_hls_playlist'
+
+$ PYTHONPATH=I:/!watcher python -m watcher run --cpu 20 --single -- \
+    py -3 -m pytest backend/tests/test_prog_head_hls_only.py -q
+10 passed, 1 warning in 15.34s          # child exit code 0
+
+$ ... py -3 -m pytest backend/tests/test_prog_head_hls_only.py \
+    backend/tests/test_prog_head_dash_head.py backend/tests/test_no_progressive_verdict_stale.py \
+    backend/tests/test_prog_head_no_progressive.py -q
+27 passed, 1 warning in 15.38s          # child exit code 0
+# with backend/tests/test_warm_batch_law.py added: 33 passed.
+
+$ py -3 scripts/measure-warm-coverage.py --self-check
+self-check OK: live/structure and upstream-refused excluded; real miss and unexplained miss
+fail; muxed-only-HLS and a dead batch child fail too; the hls_only class is excluded and
+prints its own column
+exit 0
+
+# final slice, after the last edit:
+$ PYTHONPATH=I:/!watcher python -m watcher run --cpu 20 --single -- py -3 -m pytest \
+    backend/tests/test_prog_head_hls_only.py backend/tests/test_prog_head_dash_head.py \
+    backend/tests/test_no_progressive_verdict_stale.py backend/tests/test_prog_head_no_progressive.py \
+    backend/tests/test_warm_batch_law.py -q
+43 passed, 1 warning in 60.10s          # child exit code 0
+```
+
+The warm-on-disk arms are the ones the brief asks for: the `CACHE HIT` arm replaces
+`_fetch_hls_playlist` with a raiser after the first warm, so a second fetch is a test
+failure, not a log line.
+
+### 181.6 Live measurement (this box, 2026-11-11)
+
+```
+$ PYTHONPATH=I:/!watcher python -m watcher run --cpu 20 --single -- \
+    py -3 tmp/redwatch/measure_hls_class.py
+{"vid": "wdMArdE7vtA", "resolve_s": 3.44, "formats": 7, "muxed_hls": 6,
+ "heights": [1080, 720, 480, 360, 240, 144], "is_live": false, "duration": 34742.0,
+ "before": null,
+ "before_files": {"hls": ["wdMArdE7vtA_360.hls.json"],
+                  "noprog": ["wdMArdE7vtA_360.noprog.json"]},
+ "after": "hls", "after_files": {"hls": ["wdMArdE7vtA_360.hls.json"], "noprog": []},
+ "warm": {"first_ok": true, "first_s": 0.922, "second_ok": true, "second_s": 0.016,
+          "store": {"path": "H:\\VOD.RIP-data\\prefetch\\youtube\\wdMArdE7vtA\\pl_cd29e84af8025b92.m3u8",
+                    "exists": true, "bytes": 3442842, "endlist": true},
+          "head_mode": "hls_only"}}
+exit 0
+```
+
+The store answers the row: the file is under the exact upstream URL the click asks for,
+byte-verbatim, with `#EXT-X-ENDLIST`, which is precisely what
+`lookup_prefetched_playlist` requires before it rewrites it per session.
+
+### 181.7 OPEN, named rather than implied
+
+1. **One rung per warm, playlist half only.** The declared ceiling is ONE upstream
+   fetch, so only the `prefer_height` rung is stored (warm at 360 —
+   `instant_preview.py:1024` — and the frontend fast-starts YouTube at 360,
+   `PREFETCH_HEIGHT_BY_PLATFORM`). A click whose player box asks another rung pays
+   that rung's playlist upstream. The click path DOES have a segment cache — the
+   `/api/preview/hls/<sid>/resource` route reads `prefetch_cache.lookup_prefetched_segment`
+   at `hls.py:2198-2200`, and `prefetch_cache._prefetch_youtube` is its writer — so the
+   "first segments" half of the brief is reachable with an existing writer; it is not
+   landed here because it costs N extra upstream fetches per row and the ceiling is ONE
+   (`_hls_head_warm` docstring, prog_head.py:1746). Segments past the playlist's own
+   body are unchanged by this lane.
+2. **The store key is the signed URL.** MEASURED today: three resolves of
+   `wdMArdE7vtA` produced three different keys (`pl_13dc2f4d…`, `pl_4f120c58…`,
+   `pl_cd29e84a…`), so a warm serves the click that reuses the same resolve (the 1 h
+   `_RESOLVED_STREAM_CACHE` window). `_HLS_PLAYLIST_KEEP = 2` bounds the growth; these
+   entries carry no manifest, so the prefetch eviction ranks them last-in and drops them
+   first — acceptable for a cache, and not a second eviction scheme.
+3. **`prog_head_status.ready` stays false for this class** by design: there are no head
+   bytes to splice. The class name is what the status route and the gate report; the
+   playlist half is what the click consumes.
+4. **The full coverage table needs the app at `:7897`.** It was not running, so what was
+   measured is the gate's own contract (`--self-check`) and the before/after verdict on
+   the real probe shape — not `/api/preview/warm/status` across the population.
+   `[INFERENCE]` the table's `hls_only` column on a live population.
+
+5. **One red outside this slice, pre-existing.** `backend/tests/test_cache_free_floor.py::test_warm_tier_shrinks_budget_and_refuses_below_floor`
+   fails on the COMMITTED prog_head too (proved with the same prefix plugin:
+   `10 failed`-style harness, that file alone → `1 failed, 3 passed`). Cause: its
+   `_fake_deps().resolve_stream_info` is `lambda url, prefer_height:` while `_head_tier`
+   calls `resolve_stream_info(url, prefer_height=..., force_fresh=...)`, so the fake raises
+   `TypeError`, `_youtube_prog_head_warm` swallows it at `logger.debug` and returns False with
+   no budget warning. One-line fix in that file's fake (`lambda url, prefer_height=360, **_`) —
+   not touched here: the file is outside this lane's ownership
+   (`backend/tests/test_prog_head*` + the gate script only).
+
+### §80.2 Warm-8 coverage measured, and the leg that never ran (2026-11-11 03:0xZ)
+
+`py -3 scripts/measure-warm-coverage.py --negative --json --out tmp/cov-20261111.json`
+(434.6 s, 469 rows, capped at 20 %):
+
+| platform | warm / in-contract | % |
+|---|---|---|
+| Twitch | 212 / 217 | 97.7 % |
+| Kick | 82 / 101 | 81.2 % |
+| YouTube | 68 / 104 | 65.4 % |
+| **all** | **362 / 422** | **85.8 %** |
+
+47 rows were measured as the negative control (outside the newest-8 window).
+
+**The cold rows, ranked by their own reason** (60 in contract):
+
+| n | class | meaning |
+|---|---|---|
+| 25 | YouTube `real miss: a progressive muxed tier exists and the head is cold` | the leg never warmed them - the defect below |
+| 17 | Kick `no muxed tier at any height` | a row CLASS, not a miss: needs its own class like `hls_only` |
+| 4+4+2 | YouTube members-only / Twitch subscriber-only / Kick pruned | unwarmable upstream: must be dead-marked, never counted cold |
+| 3 | YouTube no-muxed / resolver-unavailable | same family |
+
+**The defect.** `warm_refresher.run_pass` ran the YouTube leg as its LAST phase,
+inside the same `PASS_BUDGET_SEC = 420`. MEASURED: 20 minutes after a boot the
+pass read `plan=314, cursor=288/314, youtube=null, pass_complete=false`, and
+gaveta's NEWEST YouTube row (`019XnNTDFBM`) answered `ready:false
+head_mode:unknown` - `unknown` is the instrument saying the leg never even
+probed it. The Twitch/Kick walk (2-6 s a capture over 314 rows) consumed the pass
+every time, so the leg's share was the remainder.
+
+**Fix (same pass):** the leg is now phase 0 - it runs BEFORE the row walk, inside
+its own declared ceiling `YOUTUBE_LEG_BUDGET_SEC = 150 s` (≈ one rank of the
+rank-major plan at the measured 12-20 s a capture), and the walk keeps the other
+270 s. A platform the contract measures must not queue behind another platform's
+queue.
+
+**Arms** (`backend/tests/test_warm_leg_runs_first.py`, both green, `2 passed`):
+* `test_the_youtube_leg_is_planned_before_the_first_vod_capture` - records the
+  ORDER of the two side effects (a stub leg, a stub `_capture`) and fails if the
+  walk runs first. It asserts the leg carries a non-None deadline.
+* `test_the_leg_gets_its_own_ceiling_and_the_walk_keeps_the_rest` - hands the
+  pass a 3600 s budget and fails if the leg's deadline is further out than
+  `YOUTUBE_LEG_BUDGET_SEC`.
+
+### §80.3 The embedder was 1.5 GB away, and the leg now runs first (2026-11-11 03:2xZ)
+
+**Semantic search was degraded to lexical by a PATH, not by a missing model.**
+Probed with the production resolver:
+
+```
+whisper_cache_dir()      -> C:\VOD.RIP-models        (empty of embed-models)
+G:\VOD.RIP-models\embed-models\e5-small-int8\model.onnx   118 308 185 B
+                                        tokenizer.json     17 082 730 B
+archive_embed._cache_dir()-> C:\VOD.RIP-models\embed-models -> _load() = None
+```
+
+`C:\VOD.RIP-models` held panns/parakeet/photon/translate and `G:\VOD.RIP-models`
+held those PLUS `embed-models`, while `best_model_cache_drive()` names a root by
+speed tier and breaks the tie by MOST FREE SPACE - so the root it names can move
+away from the drive the weights were installed on. `_load()` then found no
+`model.onnx`, every semantic search fell back to lexical, and only a boot warning
+said so.
+
+**Fix:** `disk_hygiene.models_root_with(relative)` answers the AI-models root
+that HOLDS a given model file (lru-cached, 8 = the few families; the drive walk
+runs only when the resolved root does not have the file); `archive_embed._cache_dir()`
+resolves through it with `embed-models/e5-small-int8/model.onnx`. The free-space
+pick still decides where a NOT-yet-installed model would land.
+
+Measured after the fix (production code, real model):
+
+```
+_cache_dir()  -> G:\VOD.RIP-models\embed-models
+_load()       -> OK (10.9 s first load)
+backfill_missing(max_segments=30000) -> 512 segments in 41.5 s = 741/min
+GET /api/archive/search?mode=semantic -> semantic.served=true, model_available=true,
+      model=e5-small-int8, matches=4, index.coverage_fraction=0.3159 (1 965 225 indexed)
+```
+
+So the honest state of the search audit: **semantic IS served, on 31.6 % of the
+6.2 M transcripts, draining at 741 segments/min** (~99 h for the current 4.25 M
+gap if it ran continuously; the boot backfill runs only when the box is idle).
+
+Arms: `backend/tests/test_embed_model_follows_the_weights.py` - **4 passed**
+(holds-the-file wins, populated base short-circuits the walk, nobody-has-it
+falls back to the base, and `_cache_dir()` is the dir that contains model.onnx).
+
+**The YouTube leg now runs FIRST, proven by the live pass:** `yt` used to be
+`null` at `cursor=288/314` (the walk ate the pass); the pass running now reports
+`cursor=88/307, youtube={already:91, queued:14, failed:0}` - the leg wrote its
+counters a fifth of the way into the walk, inside its own 150 s ceiling.
+
+**Coverage after hls_only + leg-first** (`measure-warm-coverage.py`, 404 rows):
+
+| platform | before | after |
+|---|---|---|
+| YouTube | 68/104 = 65.4 % | **92/105 = 87.6 %** |
+| Kick | 82/101 = 81.2 % | 63/77 = 81.8 % |
+| Twitch | 212/217 = 97.7 % | 206/222 = 92.8 % |
+
+(Populations differ between runs - the gate walks the newest-8 window of every
+channel - so only YouTube's +22 points is a like-for-like statement; the same
+run's real-miss list fell to **2 rows** (`progressive exists, head cold`) plus
+the classes the unwarmable lane is landing: 12 Kick `no muxed tier`, 11 members-
+only YouTube, 6 subscriber-only Twitch, 4 upstream-unavailable.)
+
+**Owner's own Chrome tab (relay `vodrip-owner-arm`, page-side `performance.now()`):**
+`stripMs = 1 969` for the live-now strip on a foreground tab; `navMs 9 400`
+(domcontentloaded), one **718 ms** React `performWorkUntilDeadline` long task and
+an **806 ms** style/layout task. `[INFERENCE]` the strip number is an upper bound:
+the box was at **96.4 % CPU with another lane's `python -c "while True: pass"`
+spinning**, and a later navigation timed out at 60 s in the same tab. The click
+arm (live card -> `readyState>=2` && `currentTime > 0.2`) could not be measured
+under that load and is NOT claimed here.

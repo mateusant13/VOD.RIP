@@ -119,6 +119,16 @@ RESOLVE_REFRESH_MAX_PER_PASS = 20
 # A pass slice. Long enough to finish a Kick row's 21.4 s wait plus its head,
 # short enough that a resumed pass never holds the box for long.
 PASS_BUDGET_SEC = 420.0
+
+# The YouTube leg's own slice of a pass, taken FIRST (see the phase-0 block in
+# `run_pass`). MEASURED 2026-11-11: with the leg last inside the same 420 s
+# budget, a 314-row Twitch/Kick walk consumed the whole pass and the leg never
+# executed once - 20 minutes after a boot, gaveta's NEWEST YouTube row
+# (`019XnNTDFBM`) answered `ready:false head_mode:unknown` and the pass reported
+# `youtube: null` at `cursor=288/314`. 150 s is ~8 rows at the measured 12-20 s
+# a head capture, which is one rank of the rank-major plan; the walk keeps the
+# other 270 s.
+YOUTUBE_LEG_BUDGET_SEC = 150.0
 TICK_SEC = 300.0
 # Boot grace: the app is resolving its own startup wave for the first minute.
 START_DELAY_SEC = 90.0
@@ -1816,6 +1826,24 @@ def run_pass(
         deadline = started + max(5.0, float(budget_s))
         cursor = 0
 
+        # --- phase 0: the YouTube head FIRST (see YOUTUBE_LEG header) ---
+        # WHY FIRST, MEASURED 2026-11-11: this leg used to run AFTER the whole
+        # Twitch/Kick walk, inside the SAME `budget_s`. With `plan=314` rows at
+        # 2-6 s a capture the walk consumed the pass and the leg got whatever was
+        # left - after a boot, 20 minutes in, gaveta's NEWEST YouTube row
+        # (`019XnNTDFBM`) still answered `ready:false head_mode:unknown` and
+        # `/api/preview/warm/refresh` read `youtube: null` at `cursor=288/314`,
+        # i.e. the leg had not executed once. The newest-8 contract measures
+        # EVERY platform, so a platform must not queue behind another platform's
+        # queue: the leg runs first inside its own declared ceiling and the walk
+        # keeps the rest of the pass.
+        leg_channels = saved_channels if saved_channels is not None else _settings_saved_channels()
+        stats["youtube"] = warm_youtube_rows(
+            plan_youtube_rows(leg_channels, max_rows=youtube_leg_row_cap(leg_channels)),
+            stop=stop,
+            deadline=min(deadline, time.monotonic() + YOUTUBE_LEG_BUDGET_SEC),
+        )
+
         for cursor, row in enumerate(rows, start=1):
             if stop is not None and stop.is_set():
                 break
@@ -2033,15 +2061,10 @@ def run_pass(
                         row["vid"], exc,
                     )
 
-        # --- phase 3: the YouTube head (see YOUTUBE_LEG header) ---
-        leg_channels = saved_channels if saved_channels is not None else _settings_saved_channels()
-        stats["youtube"] = warm_youtube_rows(
-            plan_youtube_rows(
-                leg_channels, max_rows=youtube_leg_row_cap(leg_channels)
-            ),
-            stop=stop,
-            deadline=deadline,
-        )
+        # --- phase 2 used to end with the YouTube leg here ---
+        # It runs FIRST now (phase 0, above): as the LAST phase it never got any
+        # of the pass budget. Nothing else moved; `stats["youtube"]` is set in
+        # phase 0 so the logged `yt=%s` line keeps its meaning.
 
         stats["pass_complete"] = cursor >= len(rows)
         if stats["pass_complete"]:
