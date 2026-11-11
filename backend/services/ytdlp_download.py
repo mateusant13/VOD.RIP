@@ -843,6 +843,56 @@ def _make_stall_guard_hook(holder: dict, hook: Optional[Callable]) -> Callable:
     return wrapped
 
 
+# Fragment sockets are a NON-PAGED-POOL cost, not a free knob. Measured
+# 2026-11-11 (dm-191ed7670f411c6e6fc6): one archive pull lane beside the owner's
+# own work raised
+#   RuntimeError: Twitch GQL request failed: <urlopen error [WinError 10055]
+#   Uma operação em um soquete não pôde ser executada porque o sistema não tinha
+#   espaço suficiente no buffer>
+# and the watcher read `creation`/`interrupt` while this tree was the ranked
+# producer. 8 concurrent fragments per download x every lane is what empties the
+# socket buffers on this box, and on a saturated link those extra sockets buy no
+# throughput (the stall guard already measures bytes/s).
+FRAGMENT_CONCURRENCY = 8
+_FRAGMENT_CONCURRENCY_UNDER_PRESSURE = 2
+# How long one observed socket exhaustion keeps the reduced width.
+_SOCKET_EXHAUSTION_HOLD_S = 600.0
+_socket_exhausted_at = 0.0
+_SOCKET_EXHAUSTION_MARKERS = ("10055", "10048", "10024")
+
+
+def note_socket_exhaustion(text: str) -> bool:
+    """Remember an OS socket-buffer failure so the next pull is narrower.
+
+    Returns True when the text carried one of those markers. Cheap on purpose:
+    it runs on an error path, not per fragment.
+    """
+    global _socket_exhausted_at
+    if not text or not any(m in text for m in _SOCKET_EXHAUSTION_MARKERS):
+        return False
+    _socket_exhausted_at = time.monotonic()
+    return True
+
+
+def _fragment_concurrency() -> int:
+    """8 normally; 2 right after socket exhaustion or under memory pressure.
+
+    Memory pressure is the same signal the archive governor already acts on
+    (physical >= 80 % clamps the lane count), read here so this module does not
+    need the governor. A probe failure keeps the fast path.
+    """
+    if _socket_exhausted_at and time.monotonic() - _socket_exhausted_at < _SOCKET_EXHAUSTION_HOLD_S:
+        return _FRAGMENT_CONCURRENCY_UNDER_PRESSURE
+    try:
+        import psutil
+
+        if psutil.virtual_memory().percent >= 80.0:
+            return _FRAGMENT_CONCURRENCY_UNDER_PRESSURE
+    except Exception:  # noqa: BLE001 - a probe must never fail a download
+        return FRAGMENT_CONCURRENCY
+    return FRAGMENT_CONCURRENCY
+
+
 def _build_ydl_opts(
     url: str,
     output_path: str,
@@ -867,7 +917,7 @@ def _build_ydl_opts(
         "noplaylist": True,
         "no_warnings": True,
         "quiet": True,
-        "concurrent_fragment_downloads": 8,
+        "concurrent_fragment_downloads": _fragment_concurrency(),
         # Hardened transport: bounded retries — the inner per-fragment
         # HttpFD attempt count comes from ``retries`` and the outer
         # fragment attempts from ``fragment_retries``; 10×10 with a 20s
@@ -1141,6 +1191,9 @@ def _ydl_download(
                 register_abort(lambda: getattr(ydl, "cancel_download", lambda: None)())
             try:
                 ydl.download([url])
+            except Exception as exc:  # noqa: BLE001 - classify, then re-raise
+                note_socket_exhaustion(str(exc))
+                raise
             finally:
                 if guard is not None:
                     guard["done"] = True

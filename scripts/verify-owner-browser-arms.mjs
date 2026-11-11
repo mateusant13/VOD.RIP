@@ -206,6 +206,19 @@ const playingSince = async (t0, timeout = 20000, traceName = '') => {
   if (traceName) {
     const line = STAGE_NAMES.map((n) => `${n}=${marks[n] === undefined ? '-' : marks[n]}`).join(' ');
     console.log(`  trace ${traceName.padEnd(10)} ${line}`);
+    // THE POPUP'S OWN MARKS (LivePlayerPopup.tsx): mount / manifest / frag /
+    // frame, relative to the click. Without these the server can account for
+    // ~1 s of a 2.7 s first frame and the rest is unattributed.
+    const app = await evaluate(`(() => {
+      const base = performance.timeOrigin;
+      return performance.getEntriesByType('mark')
+        .filter((m) => m.name.startsWith('vodrip:preview:'))
+        .map((m) => [m.name.replace('vodrip:preview:', ''), Math.round(m.startTime)])
+        .reduce((acc, [n, t]) => { acc[n] = t; return acc; }, {});
+    })()`).catch(() => null);
+    if (app && Object.keys(app).length) {
+      console.log(`  marks ${traceName.padEnd(10)} ${JSON.stringify(app)}`);
+    }
   }
   return done;
 };

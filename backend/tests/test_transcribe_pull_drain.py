@@ -251,7 +251,7 @@ def test_the_fill_skips_a_cooling_row_and_starts_the_next_one(monkeypatch):
     monkeypatch.setattr(at, "_audio_on_disk", lambda *_a: False)
     started: list[str] = []
 
-    def fake_start(platform, video_id, job_id=None, long_row=False):
+    def fake_start(platform, video_id, job_id=None, long_row=False, **_kw):
         started.append(video_id)
         return object()
 
@@ -282,7 +282,7 @@ def test_a_long_row_never_shares_the_drain_with_another_long_row(monkeypatch):
     monkeypatch.setattr(at, "_audio_on_disk", lambda *_a: False)
     started: list[tuple[str, bool]] = []
 
-    def fake_start(platform, video_id, job_id=None, long_row=False):
+    def fake_start(platform, video_id, job_id=None, long_row=False, **_kw):
         started.append((video_id, long_row))
         return object()
 
@@ -303,6 +303,57 @@ def test_a_long_row_never_shares_the_drain_with_another_long_row(monkeypatch):
     finally:
         at._prefetch_inflight.clear()
         at._long_lane_keys.clear()
+
+
+def test_settle_driven_refills_are_spaced_so_a_fast_failing_row_cannot_churn(monkeypatch):
+    """CADENCE (measured 2026-11-11, dm-191ed7670f411c6e6fc6).
+
+    worker.log 13:47:49: four "started 1 lane(s)" lines in 350 ms, each for a
+    different row - every one a pull process, and the watcher read `creation`
+    32.8/s while this tree was the ranked producer. The refill a SETTLED lane
+    triggers keeps a `_PREFETCH_MIN_START_GAP_S` floor; a fill the tick asks for
+    is unaffected (declared lanes still start together), so no row is starved.
+
+    The fake pool DEFERS the lane (neither runs nor settles it): a lane that ran
+    inline while `_prefetch_start` still holds `_prefetch_lock` deadlocks on the
+    lane's own `finally`, which is how this test first failed.
+    """
+    started: list[str] = []
+
+    class _Deferred:
+        cancelled = False
+        def result(self): return None
+        def exception(self): return None
+        def add_done_callback(self, cb):  # never settles: the lane stays in flight
+            return None
+
+    class _DeferredPool:
+        def submit(self, fn):
+            started.append("submitted")
+            return _Deferred()
+
+    monkeypatch.setattr(at, "_governor_download_acquire", lambda timeout=5.0: True)
+    monkeypatch.setattr(at, "_governor_download_release", lambda: None)
+    monkeypatch.setattr(at, "_pull_lane_cap", lambda: 4)
+    monkeypatch.setattr(at, "_get_download_pool", lambda: _DeferredPool())
+    at._prefetch_inflight.clear()
+    at._last_lane_start_at = 0.0
+    try:
+        assert at._prefetch_start("twitch", "a") is not None
+        # Immediately after a start, a SETTLE-driven refill is refused.
+        at._last_lane_start_at = time.monotonic()
+        assert at._prefetch_start("twitch", "b", after_settle=True) is None
+        assert len(started) == 1, started
+        # A tick-driven fill is NOT gated: the declared lanes start together.
+        assert at._prefetch_start("twitch", "b") is not None
+        assert len(started) == 2, started
+        # Past the floor the next settle-driven refill gets its lane.
+        at._last_lane_start_at -= at._PREFETCH_MIN_START_GAP_S + 0.01
+        assert at._prefetch_start("twitch", "c", after_settle=True) is not None
+        assert len(started) == 3, started
+    finally:
+        at._prefetch_inflight.clear()
+        at._last_lane_start_at = 0.0
 
 
 def test_the_hold_line_is_logged_once_per_window_not_once_per_tick(monkeypatch, caplog):

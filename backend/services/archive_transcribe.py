@@ -1532,6 +1532,12 @@ def _pull_give_up(platform: str, video_id: str) -> None:
         _pull_give_up_until[key] = now + _PULL_GIVE_UP_S
 
 
+# Minimum spacing between two lane STARTS (see _prefetch_start). 1.0 s: the
+# fill tick is far slower than this, so the floor only bites the burst a fast
+# failing row produces, and a healthy lane lasts minutes.
+_PREFETCH_MIN_START_GAP_S = 1.0
+_last_lane_start_at = 0.0
+
 # One log line per row per window while a long pull owns the register. The
 # message is information, not events: a tick that keeps saying the same thing
 # every 16 s filled worker.log with 19 identical lines in five minutes
@@ -1632,6 +1638,7 @@ def _prefetch_lanes_free() -> int:
 
 def _prefetch_start(
     platform: str, video_id: str, job_id: Optional[str] = None, long_row: bool = False,
+    *, after_settle: bool = False,
 ) -> Optional[Future]:
     """Submit one drain lane for a row nobody has claimed yet.
 
@@ -1646,6 +1653,21 @@ def _prefetch_start(
             return _prefetch_inflight[key]
         if len(_prefetch_inflight) >= _pull_lane_cap():
             return None
+    # A LANE START IS A PROCESS (measured 2026-11-11, dm-191ed7670f411c6e6fc6:
+    # watcher read `creation=32.8 defences/s` and named
+    # `python -m services.archive_transcribe --once` as a creator). Each lane is
+    # a yt-dlp/ffmpeg pull, and a row that fails FAST returns the lane in a few
+    # hundred ms, so the settle callback asks for the next candidate at once:
+    # worker.log 13:47:49 shows four "started 1 lane(s)" lines in 350 ms, each
+    # for a different row. `_PULL_GIVE_UP_S` cools the failing ROW, not the
+    # churn. The floor below spaces lane STARTS; nothing is lost, because the
+    # fill tick and the next settle both retry.
+    global _last_lane_start_at
+    now = time.monotonic()
+    with _prefetch_lock:
+        if after_settle and now - _last_lane_start_at < _PREFETCH_MIN_START_GAP_S:
+            return None
+        _last_lane_start_at = now
     if not _governor_download_acquire(timeout=5.0):
         return None
 
@@ -1700,7 +1722,11 @@ def _prefetch_start(
         # beginning). Runs after the lock and the governor are released, so it
         # can never deadlock on itself.
         try:
-            _prefetch_next_row()
+            # `after_settle=True`: THIS refill is the burst risk. A row that
+            # fails in 300 ms hands the lane straight back, and without the
+            # floor the next candidate starts at once - four lane starts in
+            # 350 ms, one process each (measured 2026-11-11, dm-191ed767).
+            _prefetch_next_row(after_settle=True)
         except Exception:
             logger.debug("pull lane refill failed", exc_info=True)
 
@@ -1710,6 +1736,7 @@ def _prefetch_start(
 
 def _prefetch_next_row(
     platform: Optional[str] = None, video_id: Optional[str] = None,
+    *, after_settle: bool = False,
 ) -> int:
     """Fill the declared pull lanes with the rows the CLAIM will take next.
 
@@ -1734,12 +1761,14 @@ def _prefetch_next_row(
     if not _prefetch_fill_lock.acquire(blocking=False):
         return 0
     try:
-        return _fill_pull_lanes(platform, video_id)
+        return _fill_pull_lanes(platform, video_id, after_settle=after_settle)
     finally:
         _prefetch_fill_lock.release()
 
 
-def _fill_pull_lanes(platform: Optional[str], video_id: Optional[str]) -> int:
+def _fill_pull_lanes(
+    platform: Optional[str], video_id: Optional[str], *, after_settle: bool = False,
+) -> int:
     try:
         focus = queue_policy.active_focus()
         rows = archive_db.query(
@@ -1798,7 +1827,9 @@ def _fill_pull_lanes(platform: Optional[str], video_id: Optional[str]) -> int:
                     p, v, dur / 3600.0,
                 )
             break
-        if _prefetch_start(p, v, row["id"], long_row=long_row) is not None:
+        if _prefetch_start(
+            p, v, row["id"], long_row=long_row, after_settle=after_settle,
+        ) is not None:
             started += 1
     if started:
         logger.info(
