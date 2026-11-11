@@ -192,6 +192,14 @@ def _session_options(ort) -> "object":
     opts.intra_op_num_threads = _ORT_INTRA_OP_THREADS
     opts.inter_op_num_threads = _ORT_INTER_OP_THREADS
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    # No scratch arena: it is PARKED private commit, and private commit is this
+    # box's hard ceiling (measured 2026-11-11 on the owner's machine by the
+    # watcher's commit-pressure DM: the API sat at 710 MB before a semantic
+    # query and 1 080 MB after ONE, holding the difference with no work in
+    # flight). Without the arena ORT frees the run's scratch buffers when the
+    # run ends; one 128-segment batch per few seconds pays a malloc, the box
+    # stops paying a parked reservation.
+    opts.enable_cpu_mem_arena = False
     return opts
 
 
