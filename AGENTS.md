@@ -42,6 +42,17 @@ BLAS thread env, and re-emits the child's output — measured 2026-11-09, `--cpu
 exit code with `OMP_NUM_THREADS=1`. `scripts/hidden-node.py` is the node twin; a probe that bypasses either one
 is the rule being broken, not a shortcut.
 
+**A LAUNCH PATH THAT SKIPS THE LAUNCHER IS A 10 GB RESERVATION (measured 2026-11-11).** Every heavy child in
+this tree must cap ITSELF at import, because the parent's env protects only the parent's own spawns. Measured
+on this box: `python -m services.archive_transcribe --once` started without `worker_server._child_env()` (a
+manual run, a `watcher run --` probe, a test) parked **10.10 GB of private commit with 0.15 GB resident** —
+OpenBLAS sized a per-thread arena for all 20 logical cores and never touched it (private 67x rss). Same import
+with the caps at 2 threads: 796 MB instead of 1 369 MB. The rule: the BLAS/OpenMP thread ceiling is written
+where the MODULE loads (`archive_transcribe` sets the five vars before its first heavy import; `backend/conftest.py`
+does the same for pytest), not only in the launcher's env; and a child that has nothing queued exits before it
+loads a model at all (`has_pending_jobs_cheap()` — measured `exit 0 in 1.1 s`, against 1 653.6 MB of model
+re-reads for an empty queue).
+
 **3. A measurement that generalises must sample BEYOND the first item.** Verbatim: *"nao beyond 10 seconds,
 caralho. A PORRA DO CANAL TEM UMA LISTA DE VIDEOS. PRA CADA PLATAFORMA DO CANAL, TU VAI ESCOLHER ALEM DO
 DECIMO VIDEO"* (2026-11-08T09:36). Clicking row 1 measures the row the warm wave already resolved. A gate
