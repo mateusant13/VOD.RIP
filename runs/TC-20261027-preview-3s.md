@@ -14884,3 +14884,36 @@ the box was at **96.4 % CPU with another lane's `python -c "while True: pass"`
 spinning**, and a later navigation timed out at 60 s in the same tab. The click
 arm (live card -> `readyState>=2` && `currentTime > 0.2`) could not be measured
 under that load and is NOT claimed here.
+
+### §80.4 Gate run on the guest surface: live GREEN, vod 3 856 ms + a black hold (2026-11-11 03:5xZ)
+
+`node scripts/verify-live-preview-3s.mjs`, guest-headless Chrome at
+`http://localhost:5173/`, limit 3 000 ms:
+
+| arm | ms | |
+|---|---|---|
+| `startup` | 1 485 | pass |
+| `live#1` | 1 320 | pass |
+| `live#2` | 1 838 | pass |
+| `live:hover` | 1 366 | pass |
+| `vod` | **3 856** | **FAIL** (row6, Twitch) |
+| `vod:hold` | 20 000 | **FAIL** - `black at the end: rs=0 for 11 549 ms ... recovering` |
+
+`host at measurement: cpu=75% of 20 (15 busy); governor mood=emergency,
+stall.window=crit/89stallwindows peak_gap=4 847 ms; measurement class:
+CLASS-INVALID (attribute before fixing)`.
+
+Two facts the run itself certifies, independent of the load:
+
+1. **`ui=built 2026-11-10 19:34 STALE by 35 500 s`** - the numbers above describe
+   the PREVIOUS build (newest source `src/components/FrameOverlay.tsx`, another
+   lane's edit). `npm run build-copy` is required before any of these numbers may
+   be claimed as the current tree's.
+2. `INSTRUMENT: browser did not close in 10 s - killing the tree it left behind` -
+   the harness leaked a browser tree in this run.
+
+The vod row reaching 3 856 ms and then going to `readyState 0` for 11.5 s is the
+first `vod` failure recorded with the leg-first and hls_only changes in the tree,
+but the run is CLASS-INVALID, so it is named here and NOT attributed: the next
+run must be taken at a quiet window with a fresh `build-copy` before anything is
+fixed on the strength of it.
