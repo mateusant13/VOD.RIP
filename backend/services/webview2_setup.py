@@ -106,22 +106,48 @@ def _expand_env(value: str) -> str:
         return value
 
 
+def _version_key(name: str) -> Tuple[int, ...]:
+    """Sort key for a versioned folder name; non-numeric segments sort lowest.
+
+    WHY THIS EXISTS (owner order, 2026-11-11): the Application folder holds one
+    subfolder per installed runtime and EdgeUpdate leaves the previous one in
+    place, so a box can carry two. ``iterdir()`` yields them in arbitrary order
+    and this module used to return the FIRST one it met - measured on the
+    owner's box, ``157.0.4341.42`` and ``157.0.4341.46`` are both installed and
+    the scan would have answered ``.42``. A consumer that hands that path to
+    WebView2 as ``BrowserExecutableFolder`` is the one way an app ends up on the
+    old runtime, so the greater version must win the scan itself.
+    """
+    parts: list = []
+    for chunk in name.split("."):
+        try:
+            parts.append(int(chunk))
+        except ValueError:
+            parts.append(-1)
+    return tuple(parts)
+
+
 def _binary_exists(root: Path) -> Optional[Path]:
-    """If *root* contains a versioned subfolder holding msedgewebview2.exe,
-    return the full path. Otherwise None. Safe on any platform (returns
-    None for non-Windows)."""
+    """If *root* holds versioned subfolders with msedgewebview2.exe, return the
+    GREATER version's path (by version tuple, never by directory order).
+    Otherwise None. Safe on any platform (returns None for non-Windows)."""
     if os.name != "nt" or not root.is_dir():
         return None
+    found: Optional[Path] = None
+    found_key: Optional[Tuple[int, ...]] = None
     try:
         for child in root.iterdir():
             if not child.is_dir():
                 continue
             exe = child / _msedgewebview2_exe_name()
-            if exe.is_file():
-                return exe
+            if not exe.is_file():
+                continue
+            key = _version_key(child.name)
+            if found_key is None or key > found_key:
+                found, found_key = exe, key
     except (PermissionError, OSError) as exc:
         logger.debug("webview2 scan %s: %s", root, exc)
-    return None
+    return found
 
 
 def _webview2_on_disk() -> Optional[Path]:
@@ -201,12 +227,18 @@ def _registry_reported_path(hive: int, subkey: str) -> Optional[Path]:
     # with the binary. This handles EdgeUpdate's behaviour of leaving
     # ``location`` pointing at the parent directory.
     if not any(c.is_file() for c in candidates):
+        # No `pv` hit: walk the version subfolders GREATEST-FIRST, for the same
+        # reason `_binary_exists` sorts - two runtimes can be installed at once
+        # and the last one EdgeUpdate installed is the one to run.
+        versioned = []
         for child in root.iterdir():
             if not child.is_dir():
                 continue
             cand = child / _msedgewebview2_exe_name()
             if cand.is_file():
-                candidates.append(cand)
+                versioned.append((_version_key(child.name), cand))
+        versioned.sort(key=lambda item: item[0], reverse=True)
+        candidates.extend(cand for _key, cand in versioned)
     for cand in candidates:
         if cand.is_file():
             return cand

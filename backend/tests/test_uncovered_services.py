@@ -85,6 +85,30 @@ def test_webview2_installed_callable():
     assert isinstance(result, bool)
 
 
+def test_webview2_scan_prefers_the_greater_runtime():
+    """Two runtimes installed: the scan answers the GREATER version.
+
+    Owner order 2026-11-11: this box carries 157.0.4341.42 AND .46 under the
+    same Application folder, and the detector used to return whichever entry
+    `iterdir()` yielded first - measured on the real folder, that was .42. A
+    consumer handing that path to WebView2 as BrowserExecutableFolder is the one
+    way an app ends up on the old runtime, so the comparison is pinned here.
+    """
+    from services import webview2_setup as w
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for version in ("157.0.4341.42", "157.0.4341.46"):
+            (root / version).mkdir()
+            (root / version / w._msedgewebview2_exe_name()).write_bytes(b"")
+        (root / "SetupMetrics").mkdir()
+        found = w._binary_exists(root)
+        assert found is not None
+        assert found.parent.name == "157.0.4341.46", found.parent.name
+        # a folder whose name is not a version must never outrank a versioned one
+        assert w._version_key("SetupMetrics") < w._version_key("157.0.4341.42")
+
+
 def test_youtube_fingerprint_headers():
     """youtube_fingerprint: youtube_http_headers returns a dict with User-Agent."""
     from services.youtube_fingerprint import youtube_http_headers
