@@ -276,6 +276,15 @@ class DownloadManager:
             duration=duration,
             duration_string=duration_string,
         )
+        if audio_only:
+            # The request is not the answer: an omitted codec means the DEFAULT
+            # (`copy`, the platform's own AAC), and the state says so up front so
+            # a caller cannot think it asked for nothing and got a re-encode.
+            from services.audio_format import AUDIO_CODEC_EXT, resolve_audio_codec
+
+            _audio = resolve_audio_codec(audio_codec)
+            state.audio_format = _audio
+            state.audio_container = AUDIO_CODEC_EXT[_audio]
 
         cancel_event = threading.Event()
         pause_event = threading.Event()
@@ -767,6 +776,19 @@ class DownloadManager:
                                 state.thumbnail = local_thumb
                     except Exception:
                         logger.debug("thumbnail sidecar skipped", exc_info=True)
+                    if state.audio_format:
+                        # Replace the declared spec with what the FILE holds: a
+                        # `copy` of a non-AAC source is transcoded by yt-dlp and
+                        # a source below the target bitrate comes out smaller.
+                        from services.audio_format import probe_audio
+
+                        measured = probe_audio(output_file_result)
+                        if measured:
+                            with self._lock:
+                                state.audio_container = measured.get("container") or state.audio_container
+                                state.audio_codec_name = measured.get("codec")
+                                if measured.get("bitrate_kbps"):
+                                    state.audio_bitrate_kbps = int(measured["bitrate_kbps"])
                     with self._lock:
                         state.status = "Completed"
                         state.progress = 100

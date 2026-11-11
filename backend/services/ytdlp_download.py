@@ -1160,6 +1160,7 @@ def _download_twitch_clip_sync(
     pause_event: Optional[threading.Event],
     register_abort: Optional[Callable[[Callable[[], None]], None]],
     audio_only: bool = False,
+    audio_codec: Optional[str] = None,
 ) -> None:
     """Download a Twitch clip (full or trimmed, video or audio-only) via signed
     progressive MP4 + ffmpeg.
@@ -1202,7 +1203,11 @@ def _download_twitch_clip_sync(
         "-t", str(duration),
     ]
     if audio_only:
-        cmd += ["-vn", "-acodec", "libmp3lame", "-b:a", "192k", output_path]
+        # The caller's codec, not a hardcoded mp3: this path is the whole Twitch
+        # clip route, so a fixed encoder here silently overrode the selector.
+        from services.audio_format import audio_ffmpeg_args
+
+        cmd += [*audio_ffmpeg_args(audio_codec, output_path), output_path]
     else:
         cmd += ["-c", "copy", "-movflags", "+faststart", output_path]
     _run_ffmpeg(
@@ -1372,6 +1377,7 @@ def download_video_sync(
                 pause_event=pause_event,
                 register_abort=register_abort,
                 audio_only=audio_only,
+                audio_codec=audio_codec,
             )
             return output_path
 

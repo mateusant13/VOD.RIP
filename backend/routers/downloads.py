@@ -267,6 +267,7 @@ async def download_clip(req: DownloadRequest):
         download_func=download_func,
         download_type="audio" if req.audio_only else "clip",
         audio_only=req.audio_only,
+        audio_codec=req.audio_codec,
         settings_mgr=settings_mgr,
         title=meta.get("title"),
         channel=meta.get("channel"),
@@ -356,6 +357,22 @@ async def download_live(req: LiveDownloadRequest):
         req.url[:100],
     )
     return {"download_id": download_id, "status": "started", "platform": req.platform}
+
+
+@router.get("/api/audio_formats")
+def list_audio_formats():
+    """Every audio-only outcome this API can produce, with its tradeoff.
+
+    WHY A ROUTE AND NOT A DOC (owner request, 2026-11-11): a client that wants
+    a smaller artefact for transport had no supported way to ask, and the only
+    enumerable answer was the source of the backend. `default: true` marks
+    `copy` - the platform's own AAC, stream-copied, zero generations - so a
+    caller can tell the zero-loss route from the re-encodes instead of
+    hardcoding a string and hoping it is lossless.
+    """
+    from services.audio_format import DEFAULT_AUDIO_CODEC, audio_formats_catalog
+
+    return {"default": DEFAULT_AUDIO_CODEC, "formats": audio_formats_catalog()}
 
 
 @router.get("/api/downloads")

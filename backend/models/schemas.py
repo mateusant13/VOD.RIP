@@ -29,8 +29,11 @@ class DownloadRequest(BaseModel):
     crop_start: Optional[float] = None
     crop_end: Optional[float] = None
     audio_only: bool = False
-    # Audio-only encoding: "mp3" (default, 192k re-encode) | "copy" (AAC stream
-    # copy into .m4a, ZERO loss — the option a research corpus wants) | "flac".
+    # Audio-only encoding, resolved by services.audio_format (catalog:
+    # GET /api/audio_formats). Default is `copy` — the platform's own AAC,
+    # stream-copied into .m4a, ZERO generations; every other option is a
+    # re-encode. Omitted means the default, and the download state echoes which
+    # one it resolved to so a caller cannot silently receive a re-encode.
     audio_codec: Optional[str] = None
     # client already fetched info — skip slow re-extract before queue insert
     title: Optional[str] = None
@@ -89,6 +92,12 @@ class DownloadState(BaseModel):
     crop_start: Optional[float] = None
     crop_end: Optional[float] = None
     estimated_size: Optional[str] = None
+    # Audio-only echo, filled from the FILE when it is probed (container, codec
+    # and bitrate actually produced), else the resolved spec at submit time.
+    audio_format: Optional[str] = None
+    audio_container: Optional[str] = None
+    audio_codec_name: Optional[str] = None
+    audio_bitrate_kbps: Optional[int] = None
     extra: Optional[Dict[str, Any]] = None
 
 def _default_download_folder() -> str:

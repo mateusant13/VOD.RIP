@@ -1,3 +1,0 @@
-{"ts": "2026-11-01T06:03:23", "label": "smoke-after-pooling", "procs": [{"pid": 36568, "cpu_pct": 0.0, "threads": 2, "rss_mb": 10.0}], "sys_cpu_pct": 70.5, "mem_used_mb": 22026.7, "commit_mb": 23323.8, "disk_write_ms": 1.73}
-{"ts": "2026-11-01T06:03:33", "label": "auto-pid", "procs": [], "sys_cpu_pct": 76.4, "mem_used_mb": 22548.2, "commit_mb": 23845.3, "disk_write_ms": 1.73}
-{"ts": "2026-11-01T06:04:00", "label": "auto-pid-2", "procs": [{"pid": 51440, "cpu_pct": 3.1, "threads": 109, "rss_mb": 349.3}], "sys_cpu_pct": 100.0, "mem_used_mb": 22988.1, "commit_mb": 24291.7, "disk_write_ms": 1.73}

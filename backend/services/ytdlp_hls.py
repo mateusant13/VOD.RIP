@@ -3215,20 +3215,16 @@ def _audio_encode_args(
             f"audio_codec=copy cannot be written to {ext}; use .m4a/.mp4 "
             f"(AAC passthrough), .mkv/.ts, or name a real codec"
         )
-    if codec == "copy":
-        return ["-vn", "-c:a", "copy"]
-    if codec == "flac":
-        return ["-vn", "-c:a", "flac"]
     if codec == "mp3" and ext in _MP4_FAMILY_EXTS:
         raise ValueError(
             f"audio_codec=mp3 cannot be written to an MP4-family container "
             f"({ext}); ask for 'copy' (AAC passthrough) or write a .mp3"
         )
-    if not codec and ext in _MP4_FAMILY_EXTS:
-        return ["-vn", "-c:a", "copy"]
-    if not codec and ext == ".flac":
-        return ["-vn", "-c:a", "flac"]
-    return ["-vn", "-acodec", "libmp3lame", "-b:a", "192k"]
+    # Every codec's ffmpeg shape lives in services.audio_format - the ONE
+    # table (an omitted codec follows the output container there too).
+    from services.audio_format import audio_ffmpeg_args
+
+    return audio_ffmpeg_args(codec or None, output_path)
 
 
 def _extract_hls_audio(
