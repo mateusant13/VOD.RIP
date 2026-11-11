@@ -269,13 +269,22 @@ const closeAnyPreview = async () => {
 
 const centreOf = (sel) =>
   evaluate(`(() => {
+    const NO_SCROLL = ${sel.includes('live-now-strip')};
     const el = document.querySelector(${JSON.stringify(sel)});
     if (!el) return null;
     // THE ROW MAY BE BELOW THE FOLD. The channel list is a scroll container: a
     // row's rect for an off-screen row is outside the viewport, so the press
     // lands on whatever is painted there (measured 2026-11-11: 45 rows existed,
     // the expand click hit the page body, and the vod/clip arms read rows=0).
-    try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch {}
+    // THE LIVE STRIP IS ALREADY ON SCREEN and it is a HORIZONTAL scroller:
+    // scrollIntoView there moves the page and the strip itself, so the rect read
+    // immediately after is not where the tile will be when the press lands -
+    // measured 2026-11-11, the first tile press produced videos: 0 in every run
+    // while a raw-rect press on the SAME tile played in 1 086 ms. The channel list
+    // is the opposite case (rows below the fold), so the scroll stays for it.
+    if (!NO_SCROLL) {
+      try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch {}
+    }
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return null;
     const x = Math.round(r.x + r.width / 2);
