@@ -1532,6 +1532,28 @@ def _pull_give_up(platform: str, video_id: str) -> None:
         _pull_give_up_until[key] = now + _PULL_GIVE_UP_S
 
 
+# One log line per row per window while a long pull owns the register. The
+# message is information, not events: a tick that keeps saying the same thing
+# every 16 s filled worker.log with 19 identical lines in five minutes
+# (measured 2026-11-11).
+_HOLD_LOG_COOL_S = 600.0
+_hold_log_at: dict[tuple[str, str], float] = {}
+
+
+def _hold_log_due(platform: str, video_id: str) -> bool:
+    """True at most once per _HOLD_LOG_COOL_S for this row."""
+    key = _prefetch_key(platform, video_id)
+    now = time.monotonic()
+    with _prefetch_lock:
+        last = _hold_log_at.get(key)
+        if last is not None and now - last < _HOLD_LOG_COOL_S:
+            return False
+        for stale in [k for k, at in _hold_log_at.items() if now - at >= _HOLD_LOG_COOL_S]:
+            _hold_log_at.pop(stale, None)
+        _hold_log_at[key] = now
+    return True
+
+
 def _pull_drain_cooling(platform: str, video_id: str) -> bool:
     """True while the drain must skip this row (its last lane failed)."""
     with _prefetch_lock:
@@ -1762,13 +1784,19 @@ def _fill_pull_lanes(platform: Optional[str], video_id: Optional[str]) -> int:
             dur = 0.0
         long_row = dur > _LONG_ROW_SEC
         if long_row and _long_row_holder():
-            # The ceiling: a long row never runs beside another long row. Say so
-            # once per fill so the log names the register the drain is in.
-            logger.info(
-                "pull drain: %s/%s is %.1f h long and a long pull is already "
-                "in flight - holding this lane until it ends",
-                p, v, dur / 3600.0,
-            )
+            # The ceiling: a long row never runs beside another long row. The
+            # fill runs on a tick, so "say so once per fill" was a line every
+            # ~16 s for hours (measured 2026-11-11 13:42-13:47 in
+            # backend/logs/worker.log: 19 identical lines in five minutes, and
+            # the same register all afternoon) - it names nothing new after the
+            # first and it grows the log the owner reads. One line per row per
+            # _HOLD_LOG_COOL_S.
+            if _hold_log_due(p, v):
+                logger.info(
+                    "pull drain: %s/%s is %.1f h long and a long pull is already "
+                    "in flight - holding this lane until it ends",
+                    p, v, dur / 3600.0,
+                )
             break
         if _prefetch_start(p, v, row["id"], long_row=long_row) is not None:
             started += 1

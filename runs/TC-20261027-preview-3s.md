@@ -15600,3 +15600,21 @@ which this file has paid for before: the 7 444 ms five-fragment episode), or
 the window) and rewrite the host at serve time — no extra fetch, but it touches
 the cache key every measured arm depends on. The decision needs one quiet-window
 run of each, and the box has not been quiet today.
+
+### §190.4 `dm-ff57bc23` (stutter, pid 20780) — re-measured, one defect found and cut
+
+`python -m watcher profile 20780` -> `cpu=1.4% of one core = 0.1% of the machine`,
+`threads_seen=14`, children `python.exe(31380)` + `ffmpeg.exe(33432)`. The
+episode's 8 % is gone; the work behind it is `twitch/2925769369`, a 3.3 h row,
+one pull in flight (worker.log 13:42-13:47). The box at measurement:
+`cpu=90.1%`, top `deadlock.exe` 13.2 % (the owner's game),
+`python.exe(17704/25956/33200)` (other projects; 33200 holds 2.91 GB and
+11.95 MB/s), disk idle on H: and I:, creation `1.80/s sustained=0.0s`. The DM's
+own creator list names `bun.exe(33680)x5`/`bun.exe(26012)x2` (the pi agent) and
+`msedge.exe(49632)x4` (`H:\!gravador` capture) - not this tree.
+
+**Defect found in my own tree:** the long-row ceiling announced itself once per
+fill tick - 19 identical lines in five minutes, all afternoon.
+`archive_transcribe._hold_log_due` now logs one line per row per 600 s;
+`test_the_hold_line_is_logged_once_per_window_not_once_per_tick` (5 fills, 1
+line), 12 passed. Reply: `runs/reply-dm-ff57bc23cfaee12f5e15.md`.
