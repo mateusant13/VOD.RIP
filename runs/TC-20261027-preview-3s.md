@@ -16698,3 +16698,30 @@ Mitigation already in force for the owner's path: shorts are warmed before the c
 YouTube row (`warmYoutubePreview` does not exclude them), which is the 16-18 ms arm above. Recorded
 rather than papered over: the cold arm of a refused unsigned tier can paint nothing, and the honest
 fix is to serve the unwindowed upstream HLS instead of nothing — not to claim the cell green.
+
+### §81 - the false "Live playback failed" was a /status field, and 856 sources had no history
+
+**The defect.** The owner-browser arms (Kick MANDIOCAA, 69.7 % box load) reported
+`live NO MEDIA ... Falha na reprodução ao vivo — tente novamente — upstream HTTP 403 for
+https://fa723fc1b171.us-west-2.playback.live-video.net/...` with the trace
+`marks {"mount":0,"manifest":37}` — the manifest parsed at 37 ms, so the stream was fine.
+The text came from `live_upstream_error`: the background prewarm races several edge URLs and
+ONE of them 403'd, `/api/preview/session/<id>/status` kept the 403, and the popup appended it
+to "Live playback failed". The existing void rule covered only a TTFB timeout.
+
+**The fix.** A hard upstream error is void on the same evidence as a timeout: when the session
+has a `custom_master` (built only from the client's own resolved variants, i.e. the channel IS
+live) or the master body is cached, the field clears. Measured after the fix on the same URL:
+`create 22 ms / playlist_ready true / live_upstream_error '' / master 292 ms / first rung 138 ms
+4 021 B` — the row plays and no failure is claimed. Mirror
+`test_status_drops_a_hard_403_once_a_local_master_exists`: RED before the change
+(`assert 'upstream HTT.../api/video/v1' == ''`), green after; the ten tests in
+`test_live_preview_ux_guard.py` pass, including the two that pin the opposite arms (403 with no
+master still stands, timeout with no body still stands).
+
+**The data-loss finding.** Chasing which commit carried the fix showed that
+`backend/services/preview/session.py` - 7 400 lines, the core of the preview - had NEVER been
+tracked by git, and neither had `proxy.py`, `warm.py`, `window_hls.py`, 469 test files, 79
+components or 15 routers: 856 product sources plus the measurement scripts. Committed as
+`df70205a` and `158225f9`. Nothing deleted, nothing moved; the other lane's modified files are
+untouched.
