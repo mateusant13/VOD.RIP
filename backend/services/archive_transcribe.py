@@ -1754,9 +1754,6 @@ def _prefetch_start(
 
     def _pull() -> dict:
         try:
-            if long_row:
-                with _prefetch_lock:
-                    _long_lane_keys.add(key)
             return _pull_lane(platform, video_id, job_id)
         finally:
             with _prefetch_lock:
@@ -1768,7 +1765,23 @@ def _prefetch_start(
         if len(_prefetch_inflight) >= _pull_lane_cap():
             _governor_download_release()   # lost the race to another submit
             return None
-        future = _get_download_pool().submit(_pull)
+        # THE CEILING IS CLAIMED HERE, not inside `_pull`. MEASURED 2026-11-12:
+        # registering inside the pool thread left a window between `submit()`
+        # and that thread's first instruction, so a fill pass that submitted a
+        # long row and then refilled before the worker started saw
+        # `_long_row_holder()` False and admitted a SECOND long row — two
+        # 5-8 h pulls ran concurrently for 30 min against a declared "a long
+        # row never runs beside another long row" ceiling. The check in
+        # `_fill_pull_lanes` reads this set, so the set has to be updated by
+        # the submitter, atomically with the in-flight registration, or the
+        # ceiling is advisory.
+        if long_row:
+            _long_lane_keys.add(key)
+        try:
+            future = _get_download_pool().submit(_pull)
+        except Exception:
+            _long_lane_keys.discard(key)
+            raise
         _prefetch_inflight[key] = future
 
     def _settle(fut: Future) -> None:
@@ -1778,6 +1791,12 @@ def _prefetch_start(
         if fut.cancelled():
             with _prefetch_lock:
                 _prefetch_inflight.pop(key, None)
+                # The long-row claim is made by the SUBMITTER (see
+                # _prefetch_start), so a future cancelled before _pull ran
+                # never reaches its own discard and would hold the ceiling
+                # forever — one cancelled long row would block every long row
+                # for the life of the process.
+                _long_lane_keys.discard(key)
             _governor_download_release()
         else:
             # Retrieve the exception NOW: a look-ahead nobody claims would

@@ -18349,3 +18349,45 @@ installs, and — where it actually bit — the module-scoped scratch DBs the su
 is still the right shape (a column a READER depends on must not be created by a WRITER's self-heal), and
 the boot migration was verified against a copy of the real 24 576-byte DB: `cols BEFORE: []` →
 `cols AFTER: ['tag','at','pid']`, zero rows lost, source file byte-count unchanged (24 576).
+
+### §100.16 — The long-row ceiling was advisory: the claim was registered by the pool thread, after submit
+
+Declared contract (constant + comment, `serve_long_row` gate): *a long row never runs beside
+another long row*. Measured on the live lane 2026-11-12 by the alanzoka subagent: two 5-8 h pulls ran
+**concurrently for 30 minutes** — and the queue head is exactly that shape.
+
+Mechanism, from the code: `_fill_pull_lanes` decides with `_long_row_holder()`, which reads
+`_long_lane_keys`; but the key was added by `_pull()`'s **first statement inside the pool thread**:
+
+```python
+def _pull():                                   # runs on a pool thread
+    if long_row:
+        with _prefetch_lock: _long_lane_keys.add(key)
+...
+future = pool.submit(_pull)                    # submitter returns immediately
+```
+
+Between `submit()` and that thread's first instruction the set is EMPTY, so a fill pass that submitted a
+long row and refilled before the worker started admitted a second one. The ceiling was a schedule, not
+a limit.
+
+Fix: the claim moves to the **submitter**, inside the same `_prefetch_lock` hold that registers
+`_prefetch_inflight` — the check and the claim become one atomic act. And because the claim now exists
+before `_pull` runs, the two paths that can end a lane without `_pull`'s `finally` must release it:
+`submit()` raising (discard + re-raise) and `_settle` seeing a **cancelled** future (discard). Without
+the second, one cancelled long row would hold the ceiling for the life of the process — a limit that
+cannot be released is a deadlock.
+
+**Arms (watched red, then green):**
+- `test_the_long_row_ceiling_is_claimed_by_the_submitter_not_the_pool_thread` — a pool that DEFERS every
+  lane (the exact race window). Pre-fix: `AssertionError: the long-row claim was not visible after
+  submit`. Post-fix: green, and `_fill_pull_lanes` refuses the third long row.
+- `test_a_cancelled_long_row_releases_the_ceiling` — pins the release on the settle path.
+- `tests/test_transcribe_pull_drain.py`: **15 passed** (was 13; the existing
+  `test_a_long_row_never_shares_the_drain_with_another_long_row` could not see this, because it
+  monkeypatches `_prefetch_start` itself).
+
+Live effect next claim: the queue head is `transcribe-twitch-2921311569` (alanzoka, 27 116 s = 7.5 h,
+priority 500) behind the running `2914873637` (titiltei, 18 343 s at progress 0.580 and advancing —
+0.253 -> 0.580 in 53 min). With the ceiling honest, the alanzoka row takes the lane ALONE instead of
+splitting it with a second long pull.

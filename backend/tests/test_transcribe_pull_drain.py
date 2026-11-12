@@ -428,3 +428,110 @@ def test_finished_audio_is_not_given_a_lane(tmp_path, monkeypatch):
     outdir.mkdir(parents=True)
     (outdir / at._FETCH_FINAL_NAME).write_bytes(b"FLAC")
     assert at._audio_on_disk(platform, video_id) is True
+
+
+def test_the_long_row_ceiling_is_claimed_by_the_submitter_not_the_pool_thread(
+    monkeypatch,
+):
+    """CEILING RACE (measured 2026-11-12).
+
+    The drain's ceiling reads `_long_row_holder()`, which reads
+    `_long_lane_keys`. That set used to be filled from INSIDE the pool
+    thread (`_pull`'s first statement), so between `pool.submit()` and that
+    thread's first instruction the ceiling saw an EMPTY set. A fill pass that
+    submitted one long row and refilled before the worker started therefore
+    admitted a SECOND long row - measured on the live lane as two 5-8 h pulls
+    running concurrently for 30 min under a declared "a long row never runs
+    beside another long row" ceiling.
+
+    This arm uses a pool that DEFERS every lane (submit returns a future that
+    never runs), which is exactly the window the race lives in. Pre-fix it
+    admits both long rows; post-fix the second is held.
+    """
+    class _Deferred:
+        cancelled = False
+        def result(self): return None
+        def exception(self): return None
+        def add_done_callback(self, cb): return None
+
+    class _DeferredPool:
+        submitted = 0
+        def submit(self, fn):
+            _DeferredPool.submitted += 1
+            return _Deferred()
+
+    pool = _DeferredPool()
+    monkeypatch.setattr(at, "_governor_download_acquire", lambda timeout=5.0: True)
+    monkeypatch.setattr(at, "_governor_download_release", lambda: None)
+    monkeypatch.setattr(at, "_pull_lane_cap", lambda: 2)
+    monkeypatch.setattr(at, "_get_download_pool", lambda: pool)
+    at._prefetch_inflight.clear()
+    at._long_lane_keys.clear()
+    at._last_lane_start_at = 0.0
+    try:
+        # The first long row takes a lane...
+        first = at._prefetch_start("twitch", "long-a", long_row=True)
+        assert first is not None
+        # ...and the ceiling must ALREADY see it, without the pool thread
+        # having run a single instruction.
+        assert at._long_row_holder() is True, (
+            "the long-row claim was not visible after submit - the pool thread "
+            "registers it later, which is the race two concurrent long pulls "
+            "ran through"
+        )
+        assert at._prefetch_start("twitch", "long-b", long_row=True) is not None
+        # The drain's own ceiling check now refuses the third long row.
+        rows = [
+            {"id": "transcribe-twitch-l3", "platform": "twitch",
+             "video_id": "long-c", "duration_sec": 33_000},
+        ]
+        monkeypatch.setattr(at.archive_db, "query", lambda *_a, **_k: rows)
+        monkeypatch.setattr(at.queue_policy, "active_focus", lambda: None)
+        monkeypatch.setattr(at, "_has_local_archive", lambda *_a: False)
+        monkeypatch.setattr(at, "_audio_on_disk", lambda *_a: False)
+        at._prefetch_inflight.clear()      # lanes free, only the CLAIM remains
+        assert at._fill_pull_lanes(None, None) == 0, (
+            "a long row was admitted while another long row's claim was held"
+        )
+    finally:
+        at._prefetch_inflight.clear()
+        at._long_lane_keys.clear()
+        at._last_lane_start_at = 0.0
+
+
+def test_a_cancelled_long_row_releases_the_ceiling(monkeypatch):
+    """A long row cancelled before its thread ran must not hold the ceiling.
+
+    The claim now lives on the SUBMITTER side, so `_pull`'s `finally` never
+    runs for a future cancelled before it starts. Without the settle-path
+    discard, one cancelled long row would block every long row for the life of
+    the process - a ceiling that can never be released is a deadlock, not a
+    limit.
+    """
+    from concurrent.futures import Future
+
+    fut: Future = Future()
+    fut.cancel()
+
+    class _Pool:
+        def submit(self, fn):
+            return fut
+
+    monkeypatch.setattr(at, "_governor_download_acquire", lambda timeout=5.0: True)
+    monkeypatch.setattr(at, "_governor_download_release", lambda: None)
+    monkeypatch.setattr(at, "_pull_lane_cap", lambda: 2)
+    monkeypatch.setattr(at, "_get_download_pool", lambda: _Pool())
+    at._prefetch_inflight.clear()
+    at._long_lane_keys.clear()
+    at._last_lane_start_at = 0.0
+    try:
+        at._prefetch_start("twitch", "long-cancelled", long_row=True)
+        # An already-cancelled Future invokes `add_done_callback` immediately,
+        # so the settle path has ALREADY run by the time this returns.
+        assert at._long_row_holder() is False, (
+            "a cancelled long row left the ceiling claimed forever"
+        )
+    finally:
+        at._prefetch_inflight.clear()
+        at._long_lane_keys.clear()
+        at._last_lane_start_at = 0.0
