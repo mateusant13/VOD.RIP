@@ -16915,3 +16915,29 @@ a `concat`, parent `H:\!gravador\tools\sem-janela.py` - plus `ffmpeg.exe(18912)`
 re-run after the TDZ fix reached `live NO MEDIA ... INSTRUMENT FAULT: CDP
 Input.dispatchMouseEvent timed out after 20000 ms` at 87.9 % load: **still class-invalid**, so no
 preview number is claimed from this window.
+
+### §84.1 — the seek arm now reports the SNAP, not only the landing (2026-11-12)
+
+Owner report, verbatim: *"e o seek ta dando glitch ou voltando insta pro segundo 0"*.
+
+The client fix for the mechanism already exists and is test-covered — `slideLongVodWindowHls`
+(`src/previewPlayerUtils.ts:1804`) is cancellable-with-restore: `loadSource` swaps the MediaSource,
+so a failed slide used to throw with the OLD source destroyed and the caller's catch put the slider
+back at `video.currentTime`, which was 0. `src/previewPlayerUtils.test.ts` -> **59 passed**, including
+`a failed slide restores, never dies at 0`.
+
+What the INSTRUMENT could not do is see it. `scripts/verify-owner-seek.mjs` measured time-to-paint at
+the target and stopped there; a preview that paints at 50 % and then jumps to 0:00 on a retry scores a
+green arm. Added: after the frame is accepted (all four accept paths — `frame`, `seeked`, `clock`,
+`at-target`) the page starts a 2.5 s clock watch that records `snap = {at, after_ms}` the moment the
+element's clock falls back below `max(1, target/2)` and `tail = {lo, hi}` for the range it held. The
+arm prints `| SNAPPED BACK to 2.4s 380 ms after the landing` or `| held 4998.2-5000.4s`.
+
+Two traps paid for while adding it: (1) the block lives INSIDE a `tab.evaluate()` template literal, so a
+backtick in a comment closes the template (`SyntaxError: missing ) after argument list`) — comments there
+are written without backticks; (2) `node --check` is the cheap gate for exactly that class.
+
+State: the arm itself is NOT run yet in this window — the box measured **41.4 busy cores of 20**
+(`codeintel warm`, `pytest`, the ASR drain and a uv python), and the previous attempt at 91-99 % failed
+all three arms with `no playing <video> appeared in 12 s`. Instrument fixed and committed (`35103bcf`);
+the owner-surface number waits for a window under the 50 % rule.

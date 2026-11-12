@@ -152,7 +152,9 @@
   "tier_walk_20261111": "memo refuted by its own test (3 MB on a 1 MB tier); replaced by os.scandir + DirEntry.stat = 1.1 ms vs glob+Path.stat 50.7 ms on 659 files / 1 101.95 MB; budget tests 25 passed",
   "dev_api_memory_20261111": "run.py pid 40388: private 1012-1059 MB, rss 1731 MB, 95 py threads (21 innertube = len(_CLIENT_ORDER)*4 by design); ceiling <=900 MB declared in run.py",
   "harness_20261111": "reuses the open VOD.RIP tab, closes only its own, waits cut (strip 15 s, playing 12 s, boot 12 s, hover 0.9 s); bad prop: a bare JS click opens no popup (video=- twice), a coordinate press does",
-  "bend_gate_family13": "tools/bend_verify.sh rc=0: 45 laws / 13 controls / 51 mirror files / tamper A+B; backend/tests/test_long_vod_window_law.py 7 passed"
+  "bend_gate_family13": "tools/bend_verify.sh rc=0: 45 laws / 13 controls / 51 mirror files / tamper A+B; backend/tests/test_long_vod_window_law.py 7 passed",
+  "seek_snap_instrument": "scripts/verify-owner-seek.mjs now records snap={at,after_ms} and tail={lo,hi} over 2.5 s after the landing (all 4 accept paths); node --check clean; commit 35103bcf. Arm not run: box at 41.4 busy cores of 20 (codeintel warm + pytest + ASR + uv python), previous attempt at 91-99% failed all three arms with 'no playing <video> in 12 s'.",
+  "slide_restore_tests": "src/previewPlayerUtils.test.ts 59 passed, incl. 'a failed slide restores, never dies at 0'"
  },
  "open_non_claims": [
   "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
