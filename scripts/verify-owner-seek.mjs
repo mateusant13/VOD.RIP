@@ -99,11 +99,18 @@ const openBackgroundTab = async (url) => {
 
 /** Open the app in a tab of its own, onboarding already answered. */
 const openTab = async () => {
-  let t = await openBackgroundTab(APP);
+  // RETRY, NEVER FOCUS. `/json/new` activates the tab, and the owner's order is
+  // that nothing of his VOD.RIP runs takes his window (2026-11-12). A refused
+  // `Target.createTarget` is therefore a CANNOT-MEASURE, not a reason to paint
+  // a window: measured 2026-11-12 05:5xZ, a busy box refused it and the gate
+  // fell back to `/json/new`, took focus and then voided the run anyway.
+  let t = null;
+  for (let i = 0; i < 3 && !t; i += 1) {
+    if (i) await new Promise((r) => setTimeout(r, 400));
+    t = await openBackgroundTab(APP);
+  }
   if (!t) {
-    try { t = await j(`/json/new?${encodeURIComponent(APP)}`, { method: 'PUT' }); }
-    catch { t = await j(`/json/new?${encodeURIComponent(APP)}`); }
-    console.log('  note: opened a FOCUSED tab (browser endpoint refused Target.createTarget)');
+    throw new Error('Target.createTarget refused 3x - no focus-free tab available, and /json/new would take the owner\'s focus (his order 2026-11-12)');
   }
   const ws = new WebSocket(t.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error(`no WS: ${t.webSocketDebuggerUrl}`)); });
@@ -540,7 +547,7 @@ for (const [arm, url, minDur] of KINDS) {
     if (arm === 'explore') tab = await openTab();
     for (let attempt = 1; attempt <= 3 && !opened && arm !== 'explore'; attempt += 1) {
       if (tab) await tab.close();
-      tab = await openTab();
+      try { tab = await openTab(); } catch (e) { openError = e.message; break; }
       try { await openViaCard(tab, url); opened = true; } catch (e) { openError = e.message; }
     }
     if (arm === 'explore') {

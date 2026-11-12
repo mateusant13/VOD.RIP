@@ -101,14 +101,10 @@ let createdTab = false;
   } else {
     target = await openBackgroundTab(APP);
     if (!target) {
-      // Fallback only when the browser endpoint refuses: a focused tab is still
-      // better than no measurement, and the note says which one it was.
-      try {
-        target = await j(`/json/new?${encodeURIComponent(APP)}`, { method: 'PUT' });
-      } catch {
-        target = await j(`/json/new?${encodeURIComponent(APP)}`);
-      }
-      console.log('  note: opened a FOCUSED tab (browser endpoint refused Target.createTarget)');
+      // NEVER FALL BACK TO `/json/new`: it ACTIVATES the tab and the owner's order
+      // is that nothing here takes his window (2026-11-12). A browser that refuses
+      // a background target is a CANNOT-MEASURE, not a reason to paint one.
+      throw new Error('Target.createTarget refused - no focus-free tab available (owner order 2026-11-12)');
     }
     createdTab = true;
   }
@@ -165,9 +161,11 @@ ws.onmessage = onWsMessage;
 const freshTab = async (url) => {
   try { if (createdTab && target) await j(`/json/close/${target.id}`, { method: 'PUT' }); } catch { /* gone */ }
   try { ws.close(); } catch { /* already closed */ }
-  let t;
-  try { t = await j(`/json/new?${encodeURIComponent(url)}`, { method: 'PUT' }); }
-  catch { t = await j(`/json/new?${encodeURIComponent(url)}`); }
+  // A FRESH TAB THAT DOES NOT TAKE FOCUS. `/json/new` is a PUT that ACTIVATES
+  // the tab - every gate run stole the owner's window (his order 2026-11-12).
+  // `Target.createTarget {background:true}` does not.
+  const t = await openBackgroundTab(url);
+  if (!t) throw new Error('Target.createTarget refused for the fresh tab - no focus-free window (owner order 2026-11-12)');
   target = t;
   createdTab = true;
   ws = new WebSocket(t.webSocketDebuggerUrl);
@@ -183,7 +181,11 @@ const freshTab = async (url) => {
   // `session_ready` and `canplay` (measured 2026-11-11: the vod arm reported
   // NO MEDIA with the master and the first resource in the network log). The
   // owner's click happens in a focused tab, so the vehicle must match it.
-  await send('Page.bringToFront').catch(() => {});
+  // FOCUS WITHOUT PAINTING: `Page.bringToFront` made autoplay deterministic but
+  // it took the owner's window. `Emulation.setFocusEmulationEnabled` gives the
+  // page the focused state Chrome's autoplay policy checks (`document.hasFocus()`
+  // true, page treated as visible) while the tab stays in the background.
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   await send('Page.enable').catch(() => {});
   await send('Network.enable', { maxTotalBufferSize: 4_000_000 }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', {
