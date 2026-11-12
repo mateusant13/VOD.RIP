@@ -16862,3 +16862,56 @@ Both arms proven: a copy with the adn guard reverted -> `REVERTED ... adn-window
 `--apply` on the same copy -> `PATCHED` exit 0. The pytest arm
 `test_the_harness_shell_spawn_is_patched_and_a_revert_is_named` runs the same pair.
 Installed bundle now `sha256 906ac85a...`, 18 862 829 B, `omp --version` -> `omp/18.18.8`.
+
+## §84 — LAW FAMILY 13 (the long-VOD window) and the gate that could not measure (2026-11-12)
+
+**The law.** `services/preview/long_vod_window.py::window_playlist` decides two things a click can
+break: whether a body may be windowed at all, and where the window starts. Family 13 pins both.
+
+| law | what it rejects |
+|---|---|
+| `a_relative_byterange_playlist_is_never_windowed` | windowing on LENGTH alone - an offset-less `#EXT-X-BYTERANGE` points at the previous sub-range, so dropping its fragment serves bytes the manifest never meant |
+| `the_window_decision_is_the_length_without_a_relative_range` | the extensional pin (F-6b) for the law above |
+| `a_window_never_serves_a_position_it_starts_after` | advancing the start to `position` rounded UP - the one-off that lands the player in a hole |
+| `the_serving_decision_is_the_start_at_or_before_and_the_cover` | the extensional pin for the serving decision |
+
+Model defs are `window_is_built(long_enough, relative_range)` and `window_serves(starts_after, covers)`:
+the arithmetic stays in the claim, the model owns the DECISION (same split as families 1-12).
+
+**Proof.** `bend_core/PROOF.bend` gained one `def Laws.<law>` per law. Bend does not reduce `Bool.and`
+under a FREE binder, so `{==}` alone left the goal `Bool.and(Bool.and(long_enough, False{}), True{})`
+and the kernel refused it; each proof now eliminates BOTH binders (4 cases) and then `{==}`.
+
+**Control.** `bend_core/NEGATIVE_WINDOW.bend` states the mutant (`window_is_built` returns
+`long_enough`). It fails with `Location: a_relative_byterange_playlist_is_never_windowed`. A control
+with no discharge answers `1 TODO found` instead - a TODO is not a counterexample, and the gate is
+right to refuse it.
+
+**Mirror.** `backend/tests/test_long_vod_window_law.py` (7 passed) binds the family to the real
+function over a real 2 100-entry body (a 5.8 h VOD at 10 s): the relative-range body answers `None`,
+the same body with `@offset` ranges windows, a 3-entry body never windows, and across five positions
+the returned `start_sec` is `<= position` with the kept entries covering it.
+
+**Gate.** `bash tools/bend_verify.sh` -> `== gate green ==` (45 laws, 13 controls, 51 mirror files
+scanned, pinned inventory, tamper probes A+B), 47.7 s.
+
+**The measurement that was not taken, and why.** Both owner-surface gates ran at 84 -> 99.8 % box CPU
+and neither could boot the app inside 60 s:
+
+```
+=== SEEK 03:07:04  vod NO SEEK / video NO SEEK / clip timeout 60000 ms waiting for app boot
+   VERDICT: no arm could be attempted - instrument fault   (child exit 3)
+=== ARMS 03:14:02  ReferenceError: Cannot access 'openBackgroundTab' before initialization
+```
+
+Two separate facts. (1) **A real defect of MY instrument**: `openBackgroundTab` was a `const` arrow
+declared 130 lines below the tab-reuse block that calls it, so TDZ threw and the arm never ran; it is
+now a hoisted `async function` (`node --check` clean, and the re-run reached a real arm instead of
+crashing at 2.8 s). (2) **The queue was not this lane**: `psutil` cpu_times deltas over 3 s named
+`ffmpeg.exe(35176)` at **2.82 cores on a 73 000-byte input** - `-t 0` on an infinite `anullsrc` inside
+a `concat`, parent `H:\!gravador\tools\sem-janela.py` - plus `ffmpeg.exe(18912)` at 1.07 cores
+(`tools/nsfw/quadros.py`, unbounded per-item loop). Reported to the owning lane as
+`I:/!watcher/state/herdr-inbox/dm-385eb03eb90a9ccc3479.md` with the pid, argv and input size. The
+re-run after the TDZ fix reached `live NO MEDIA ... INSTRUMENT FAULT: CDP
+Input.dispatchMouseEvent timed out after 20000 ms` at 87.9 % load: **still class-invalid**, so no
+preview number is claimed from this window.

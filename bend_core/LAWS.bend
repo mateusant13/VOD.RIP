@@ -1124,3 +1124,52 @@ law a_vod_playlist_is_stored_exactly_when_the_caller_knows_it_is_a_vod:
 law the_default_path_never_stores_a_live_shaped_playlist:
   for has_endlist: Bool
   {Bool.and(is_playlist_stored(False{}, has_endlist), Bool.not(has_endlist)) == False{} : Bool}
+
+# ---- LAW FAMILY 13: THE LONG-VOD WINDOW -------------------------------------
+#
+# The preview serves a long VOD as a window of the upstream playlist
+# (`services/preview/long_vod_window.py`). Two decisions there can silently
+# break the click: windowing a body whose byte ranges are relative (the window
+# would drop the fragment the range points at, so the bytes are wrong), and
+# starting the window AFTER the second the user asked for (the player lands in a
+# hole). The arithmetic stays in the claim; the model owns the DECISION.
+
+def window_is_built(long_enough: Bool, relative_range: Bool) -> Bool:
+  Bool.and(long_enough, Bool.not(relative_range))
+
+# A RELATIVE-BYTERANGE BODY IS NEVER WINDOWED, however long it is.
+#
+# REJECTS: windowing on length alone -- the shape that drops an offset-less
+# `#EXT-X-BYTERANGE`'s base fragment and serves bytes the manifest did not mean.
+law a_relative_byterange_playlist_is_never_windowed:
+  for long_enough: Bool
+  for relative_range: Bool
+  {Bool.and(window_is_built(long_enough, relative_range), relative_range) == False{} : Bool}
+
+# A FINISHED, RANGE-LESS LONG BODY IS WINDOWED EXACTLY WHEN IT IS LONG ENOUGH.
+# The extensional pin for the law above (F-6b).
+law the_window_decision_is_the_length_without_a_relative_range:
+  for long_enough: Bool
+  for relative_range: Bool
+  {window_is_built(long_enough, relative_range) == Bool.and(long_enough, Bool.not(relative_range)) : Bool}
+
+# Does the window serve the requested second? `starts_after` is start_sec >
+# position (the hole), `covers` is start_sec + kept <= ... i.e. the kept entries
+# span the position. Both are computed by the caller and measured by the mirror.
+def window_serves(starts_after: Bool, covers: Bool) -> Bool:
+  Bool.and(Bool.not(starts_after), covers)
+
+# A WINDOW THAT STARTS AFTER THE POSITION NEVER SERVES IT.
+#
+# REJECTS: advancing the start to `position` rounded UP -- the one-off that puts
+# the first kept segment past the second the slider asked for.
+law a_window_never_serves_a_position_it_starts_after:
+  for starts_after: Bool
+  for covers: Bool
+  {Bool.and(window_serves(starts_after, covers), starts_after) == False{} : Bool}
+
+# THE SERVING DECISION IS EXACTLY "STARTS AT OR BEFORE" AND "COVERS" (F-6b).
+law the_serving_decision_is_the_start_at_or_before_and_the_cover:
+  for starts_after: Bool
+  for covers: Bool
+  {window_serves(starts_after, covers) == Bool.and(Bool.not(starts_after), covers) : Bool}

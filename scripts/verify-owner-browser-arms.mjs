@@ -222,7 +222,10 @@ const resetNet = () => { netFails = []; netSeen = []; };
  * over the browser endpoint, so the tab renders, plays and is measured with the
  * owner's active tab untouched; it is closed at exit like before.
  */
-const openBackgroundTab = async (url) => {
+// A FUNCTION DECLARATION, not a `const` arrow: the reuse block above calls it
+// before this line and a `const` in TDZ threw `Cannot access before
+// initialization` (measured 2026-11-12, the arm never ran).
+async function openBackgroundTab(url) {
   const version = await j('/json/version').catch(() => null);
   const browserWs = version?.webSocketDebuggerUrl;
   if (!browserWs) return null;
@@ -243,7 +246,7 @@ const openBackgroundTab = async (url) => {
   if (!created) return null;
   const list = await j('/json/list').catch(() => []);
   return (list || []).find((t) => t.id === created) || null;
-};
+}
 
 const netTrace = () => {
   const hits = netSeen.filter((u) => /preview/.test(u)).slice(-3);
@@ -796,6 +799,9 @@ try {
   await waitFor(`!!document.querySelector('button')`, 60000, 'app boot (card tab)').catch(() => {});
   for (const [arm, url] of KINDS) {
     if (onlySkip(arm)) continue;
+    // The arm's own load, so a slow cell is attributable to the box or to the product.
+    const armLoad = await cpuBusyPercent(400);
+    console.log(`  ${arm}: box load ${armLoad.toFixed(1)}%`);
     await closeAnyPreview();
     await send('Page.navigate', { url: APP });
     await waitFor(`!!document.querySelector('button')`, 12000, 'app re-boot').catch(() => {});

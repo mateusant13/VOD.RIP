@@ -518,3 +518,72 @@ def Laws.the_default_path_never_stores_a_live_shaped_playlist(has_endlist):
       {==}
     case False{}:
       {==}
+
+# A relative-range body is refused: the conjunction keeps the `not(relative_range)`
+# half, so the left side is `False{}` for every value of both binders. Both
+# binders are eliminated (the kernel does not reduce `and` under a free one).
+def Laws.a_relative_byterange_playlist_is_never_windowed(long_enough, relative_range):
+  match long_enough:
+    case True{}:
+      match relative_range:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match relative_range:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+# `and(long_enough, not(relative_range))` IS the right side; the case split makes
+# both sides the same term for every pair.
+def Laws.the_window_decision_is_the_length_without_a_relative_range(long_enough, relative_range):
+  match long_enough:
+    case True{}:
+      match relative_range:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match relative_range:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+# With `starts_after = True{}` the serving value is `False{}`, and the left side
+# is `False{}` whatever `covers` is.
+def Laws.a_window_never_serves_a_position_it_starts_after(starts_after, covers):
+  match starts_after:
+    case True{}:
+      match covers:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match covers:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+# `serves` IS `and(not(starts_after), covers)`; both binders eliminated, both
+# sides reduce to the same term.
+def Laws.the_serving_decision_is_the_start_at_or_before_and_the_cover(starts_after, covers):
+  match starts_after:
+    case True{}:
+      match covers:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match covers:
+        case True{}:
+          {==}
+        case False{}:
+          {==}

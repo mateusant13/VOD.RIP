@@ -151,7 +151,8 @@
   "search_broad_20261111": "237-char sentence mode=broad: 30.010 s abandoned / 89.6 s in-process -> 5.1-7.0 s, 20 hits; fold DP restricted to equal folded length, raw budget capped at the admission gate, expansion rarity-ranked 64->6 tokens, tier>=1 OR width 16, 6 s engine budget; relevance suite 49 passed",
   "tier_walk_20261111": "memo refuted by its own test (3 MB on a 1 MB tier); replaced by os.scandir + DirEntry.stat = 1.1 ms vs glob+Path.stat 50.7 ms on 659 files / 1 101.95 MB; budget tests 25 passed",
   "dev_api_memory_20261111": "run.py pid 40388: private 1012-1059 MB, rss 1731 MB, 95 py threads (21 innertube = len(_CLIENT_ORDER)*4 by design); ceiling <=900 MB declared in run.py",
-  "harness_20261111": "reuses the open VOD.RIP tab, closes only its own, waits cut (strip 15 s, playing 12 s, boot 12 s, hover 0.9 s); bad prop: a bare JS click opens no popup (video=- twice), a coordinate press does"
+  "harness_20261111": "reuses the open VOD.RIP tab, closes only its own, waits cut (strip 15 s, playing 12 s, boot 12 s, hover 0.9 s); bad prop: a bare JS click opens no popup (video=- twice), a coordinate press does",
+  "bend_gate_family13": "tools/bend_verify.sh rc=0: 45 laws / 13 controls / 51 mirror files / tamper A+B; backend/tests/test_long_vod_window_law.py 7 passed"
  },
  "open_non_claims": [
   "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
@@ -272,19 +273,20 @@
  },
  "updated": "2026-11-11T20:03:35+00:00",
  "bend": {
-  "laws": 25,
-  "controls": 5,
+  "laws": 45,
+  "controls": 13,
   "gate": "green",
   "mirrors": {
    "backend/tests/test_preview_selection_law.py": 5,
    "src/previewRetryLaw.test.ts": 12
   },
   "ledger": "green rc=0 judge=bend 2.0.39",
-  "law_families": 10,
-  "last_gate": "bash tools/bend_verify.sh -> gate green (25 laws, inventory, 2 tamper probes), 40.7s",
+  "law_families": 13,
+  "last_gate": "bash tools/bend_verify.sh -> == gate green == (45 laws, 13 controls, 51 mirror files scanned, inventory pin, tamper probes A+B), 47.7 s",
   "last_ledger": "python tools/bend_proof_ledger.py -> green laws=17",
   "family6": "the warm plan partitions every planned row (deduped/unsupported/kept), bound to planChannelWarmUrls by 3 mirror arms in src/warmScope.test.ts, watched failing (3 red) against a planner with the dedupe branch removed",
-  "family10": "the fleet YouTube warm leg (plan_youtube_rows + warm_youtube_rows in services/preview/warm_refresher.py, phase 3) proves a_frozen_platform_never_starts_a_youtube_warm; mirrored by 3 arms in backend/tests/test_warm_batch_law.py, 6 passed"
+  "family10": "the fleet YouTube warm leg (plan_youtube_rows + warm_youtube_rows in services/preview/warm_refresher.py, phase 3) proves a_frozen_platform_never_starts_a_youtube_warm; mirrored by 3 arms in backend/tests/test_warm_batch_law.py, 6 passed",
+  "family13": "THE LONG-VOD WINDOW (services/preview/long_vod_window.py). Four laws: a_relative_byterange_playlist_is_never_windowed / the_window_decision_is_the_length_without_a_relative_range / a_window_never_serves_a_position_it_starts_after / the_serving_decision_is_the_start_at_or_before_and_the_cover. Mirror backend/tests/test_long_vod_window_law.py (7 passed) binds them to window_playlist over a REAL 2 100-entry body: a relative #EXT-X-BYTERANGE body answers None, an offset-carrying one windows, and the returned start_sec is <= the requested position with the kept entries covering it (5 positions). Control NEGATIVE_WINDOW.bend fails naming the law."
  },
  "green_runs": 20,
  "worst_arm_ms": 2156,
@@ -512,5 +514,6 @@
   "embed_backfill_lock": "dead-holder lock now cleared by pid liveness (was a 15-min age wait + a boot-long break); backfill_missing contention returns -1; test_embed_backfill_lock.py 4 passed",
   "embed_progress": "measured 256 segments / 57.2 s (4.5/s) in the repair window; 718816 segments still missing -> search semantic stays PARTIAL",
   "api_memory": "/api/health publishes private_mb vs the 900 MB declared ceiling (839.9 MB now, over=false, age 57 s)"
- }
+ },
+ "update_reason": ""
 }

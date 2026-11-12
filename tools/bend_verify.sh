@@ -367,6 +367,7 @@ NEGATIVE_SLUG.bend=the_recorded_slug_is_the_declared_or_the_discovered
 NEGATIVE_QUANT.bend=no_part_of_a_quantised_snapshot_is_optional
 NEGATIVE_INPUT.bend=the_plan_input_holds_a_row_exactly_when_a_source_holds_it_and_the_window_keeps_it
 NEGATIVE_FRESH.bend=a_done_row_is_skipped_exactly_when_both_halves_are_on_disk
+NEGATIVE_WINDOW.bend=a_relative_byterange_playlist_is_never_windowed
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -469,6 +470,10 @@ a_done_row_with_a_missing_half_is_never_skipped
 the_done_decision_is_exactly_one_outcome
 a_vod_playlist_is_stored_exactly_when_the_caller_knows_it_is_a_vod
 the_default_path_never_stores_a_live_shaped_playlist
+a_relative_byterange_playlist_is_never_windowed
+the_window_decision_is_the_length_without_a_relative_range
+a_window_never_serves_a_position_it_starts_after
+the_serving_decision_is_the_start_at_or_before_and_the_cover
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \

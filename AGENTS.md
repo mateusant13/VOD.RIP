@@ -1323,6 +1323,17 @@ Every rule below exists because a lane in this repo paid for it, and the measure
   obvious "faster" arm and the A/B REJECTED it: 5.25 MB against 4.75 MB on 4 min of pink noise (+11 % of
   exactly the IO ops the DM accuses) for 0.05 s of wall time. On a disk-pressure episode, count BYTES,
   not just CPU.
+- **A busy box is attributed by the PID, and the tenant is told with numbers** (measured 2026-11-12).
+  Both owner-surface gates ran at 84 → 99.8 % box CPU and neither could boot the app inside 60 s
+  (`vod`, `video`, `clip` all `GAP`; `VERDICT: no arm could be attempted - instrument fault`). The
+  queue was NOT this lane: `psutil` deltas over 3 s named `ffmpeg.exe(35176)` at **2.82 cores on a
+  73 000-byte input** (parent `H:\!gravador\tools\sem-janela.py`, argv `-t 0` on an infinite
+  `anullsrc` inside a `concat` - a loop, not a slow encode) and `ffmpeg.exe(18912)` at 1.07 cores
+  (parent `tools/nsfw/quadros.py`, unbounded per-item loop at default priority). `watcher perf` is
+  not available as a module in this tree; the command that answers "which process" is a
+  `cpu_times` delta loop, and its output goes to the owning lane as a DM with the pid, the argv and
+  the input SIZE - a 73 KB input burning 2.8 cores is self-evidently a loop. Never re-tune this
+  lane's ceilings to compensate for another lane's uncaged job; name the tenant instead.
 - **The build the gate measures must be the build you changed.** `ui=built ... STALE by Ns` in a gate
   report means every number in it describes the PREVIOUS build: `npm run build-copy` first (and note that
   `npm run` cannot be launched through the `watcher run` wrapper here - `CreateProcessW failed err=2`;
