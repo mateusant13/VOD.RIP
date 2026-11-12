@@ -118,3 +118,47 @@ def test_a_plan_row_is_never_warmed_and_skipped_or_deferred():
     assert expired_count == 2, plan["stats"]
     assert plan["stats"]["planned"] == len(warmed)
     assert not ({r["vid"] for r in plan["rows"]} & {"1000000012", "1000000013"})
+
+
+# --- the seam itself -------------------------------------------------------
+# `plan_outcome` is the pure function the table above is stated over; these two
+# arms bind it directly so the law cannot pass while production decides
+# differently in some corner of the three booleans.
+
+def test_plan_outcome_is_total_and_exclusive():
+    import itertools
+
+    assert R.PLAN_OUTCOMES == ("warm", "skip", "defer")
+    table = {
+        (fresh, dead, expired): R.plan_outcome(
+            fresh=fresh, dead=dead, expired=expired
+        )
+        for fresh, dead, expired in itertools.product((False, True), repeat=3)
+    }
+    # exactly one label per input, all three labels reachable
+    assert set(table.values()) == set(R.PLAN_OUTCOMES), table
+    # defer outranks everything: an expired row is never warmed and never skipped
+    for (fresh, dead, expired), label in table.items():
+        if expired:
+            assert label == "defer", (fresh, dead, label)
+
+
+def test_warm_is_exactly_not_fresh_not_dead_not_expired():
+    for fresh in (False, True):
+        for dead in (False, True):
+            for expired in (False, True):
+                label = R.plan_outcome(fresh=fresh, dead=dead, expired=expired)
+                assert (label == "warm") is (not fresh and not dead and not expired)
+
+
+def test_the_deferred_rows_are_named_for_the_next_pass():
+    """A deferred row keeps its key and its reason — not just a count."""
+    now_s = time.time()
+    rows = [
+        _row("1000000021", age_days=_RETENTION_DAYS + 3, now_s=now_s),
+        _row("1000000022", age_days=1, now_s=now_s),
+    ]
+    plan = _plan(rows, now_s)
+    assert [d["key"] for d in plan["deferred"]] == ["twitch_1000000021"]
+    assert plan["deferred"][0]["reason"] == "past_retention"
+    assert plan["deferred"][0]["url"].endswith("/1000000021")

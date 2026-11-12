@@ -69,22 +69,21 @@ active, so a pass stands down instead of racing a click. It also refuses a
 platform whose real limit backoff is armed (`rate_budget.in_backoff`) — warming
 through a 30 min kick_gate freeze is how a slow warm becomes a dead platform.
 
-CROSS-PLATFORM DUPLICATES
--------------------------
-`same_warm_stream` is the client's rule (`WARM_DEDUPE_*` in
-`src/previewPlayerUtils.ts`, `sameWarmVod`): normalized title + |duration delta|
-<= 120 s, a duration equal to within 5 s being a fingerprint on its own,
-otherwise the two rows must overlap (start delta <= longer duration + 1 h).
-It LIVES HERE, server-side, because this pass plans from `vodVideos` with no
-client in the loop; the TS constants cannot be imported and a second, drifting
-copy of the predicate inside the client would be worse than naming the mirror.
-The one deliberate difference is the CLAIMANT ORDER: the client claims YouTube,
-then Twitch, then Kick ("easiest fetch wins"); this pass claims Twitch, then
-Kick, because a Kick capture costs 7.4x the token time of a Twitch one and
-YouTube's head lives in a different cache (`prog_head`) owned by another pass.
-So a stream published on Twitch AND Kick is warmed once, on Twitch; a stream
-published on YouTube AND Twitch is warmed on Twitch, because dropping the Twitch
-row would leave the Twitch row cold — the opposite of the owner's order.
+PER-PLATFORM ROWS ARE NEVER COLLAPSED (2026-11-12)
+-------------------------------------------------
+This pass used to collapse a stream published on Twitch AND Kick into ONE row
+(the client's `sameWarmVod` rule, `WARM_DEDUPE_*` in `src/previewPlayerUtils.ts`),
+claiming Twitch first. A warm is keyed by (platform, id) — `vod_head` stores
+`twitch_2926188923` and `kick_b054e4a9-…` as different files — so the collapsed
+Kick row was a CLICKABLE grid row that no pass ever warmed. MEASURED on the
+owner's own settings: `xqc` had 16 Kick rows and the plan took the 5 NEWEST ones
+away from the Kick rank (740b79a4 / c8b334f5 / 6398d731 / 11140899 / 025962f7)
+in favour of Twitch twins, so `/api/preview/warm/status` answered 3/8 on that
+channel's Kick newest-8 while the Twitch twins were warm; the same shape on
+`jb_sniper` (5/8) and `guiven` (7/8) — exactly the plan's `deduped=13`. The
+owner's contract is the newest eight of EVERY (channel, platform), so a row is
+now only a duplicate when it names the SAME (platform, id): a true copy of one
+video across two saved channels.
 """
 from __future__ import annotations
 
@@ -194,11 +193,6 @@ PLATFORM_VOD_RETENTION_DAYS: Dict[str, float] = {"Twitch": 60.0, "Kick": 90.0}
 IDLE_QUIET_SEC = 5.0
 IDLE_WAIT_SEC = 60.0
 
-# Mirrors of src/previewPlayerUtils.ts — see "CROSS-PLATFORM DUPLICATES".
-WARM_DEDUPE_DURATION_TOL_SEC = 120
-WARM_DEDUPE_DURATION_FINGERPRINT_SEC = 5
-WARM_DEDUPE_START_SLACK_MS = 60 * 60 * 1000
-
 # Claimant order for this pass (NOT the client's): Twitch before Kick.
 _PLATFORM_ORDER: Tuple[str, ...] = ("Twitch", "Kick")
 # THE LIST-REFRESH PLATFORMS: whose VOD LISTS this module keeps fresh. NOT the
@@ -244,25 +238,6 @@ _last_error: str = ""
 
 # --- cross-platform identity (mirror of the client rule) ---------------------
 
-def _title_key(title: Any) -> str:
-    """Accent/case/punctuation-insensitive title, identical to `warmTitleKey`."""
-    text = str(title or "").strip()
-    if not text:
-        return ""
-    try:
-        import unicodedata
-
-        text = "".join(
-            ch for ch in unicodedata.normalize("NFKD", text)
-            if not unicodedata.combining(ch)
-        )
-    except Exception:  # noqa: BLE001 - a title key must never raise
-        pass
-    return " ".join(
-        "".join(c if c.isalnum() else " " for c in text.lower()).split()
-    )
-
-
 def _started_ts(row: Dict[str, Any]) -> float:
     """Row timestamp in ms, or -inf when absent (missing dates sink)."""
     raw = str((row or {}).get("created_at") or "").strip()
@@ -274,53 +249,6 @@ def _started_ts(row: Dict[str, Any]) -> float:
         return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp() * 1000.0
     except Exception:  # noqa: BLE001 - unparseable date sinks, never raises
         return float("-inf")
-
-
-def same_warm_stream(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-    """Do two rows describe the same published stream?
-
-    Title + duration + start, exactly as the client's `sameWarmVod` decides it:
-    a channel can stream "Ranked" every day, so the title alone never dedupes;
-    two broadcasts do not run to the same second, so an equal duration IS a
-    fingerprint; otherwise the two date fields must at least describe
-    overlapping broadcasts (one platform dates an archive by its END — measured
-    on titiltei: the same 6.4 h stream reads 19:21 on YouTube and 12:43 on Kick).
-
-    SAME-PLATFORM PAIRS ARE NEVER THE SAME OBJECT (measured 2026-11-10). A
-    channel that RE-RUNS one broadcast publishes N rows on ONE platform with the
-    same title and a length that matches to the second — measured on `gaules`:
-    2921302210 / 2917403174 / 2915577131 read 172799 / 172798 / 172796 s with the
-    identical title "RERUN: Lobby do Alastro! - !socio - Siga", and the 5 s
-    fingerprint called all three the same broadcast, so two CLICKABLE rows were
-    planned away and read cold forever. Two rows of the same platform always name
-    two different videos (different ids, both in the grid); only a row on a
-    DIFFERENT platform can be the same stream re-published.
-    """
-    if _platform_name((a or {}).get("platform")) == _platform_name(
-        (b or {}).get("platform")
-    ):
-        return False
-    title = _title_key((a or {}).get("title"))
-    if not title or title != _title_key((b or {}).get("title")):
-        return False
-    try:
-        da = float((a or {}).get("duration") or 0)
-        db = float((b or {}).get("duration") or 0)
-    except (TypeError, ValueError):
-        return False
-    if da <= 0 or db <= 0:
-        return False
-    delta = abs(da - db)
-    if delta > WARM_DEDUPE_DURATION_TOL_SEC:
-        return False
-    sa = _started_ts(a)
-    sb = _started_ts(b)
-    if sa == float("-inf") or sb == float("-inf"):
-        return False
-    if delta <= WARM_DEDUPE_DURATION_FINGERPRINT_SEC:
-        return True
-    span_ms = max(da, db) * 1000.0 + WARM_DEDUPE_START_SLACK_MS
-    return abs(sa - sb) <= span_ms
 
 
 def _platform_name(raw: Any) -> Optional[str]:
@@ -1100,19 +1028,62 @@ def _past_retention(row: Dict[str, Any], platform: str, now_s: float) -> bool:
     return (now_s - started_ms / 1000.0) > days * 86400.0
 
 
+# EVERY LABEL A PLAN ROW CAN GET. One row, one label, no row twice.
+PLAN_OUTCOMES: Tuple[str, ...] = ("warm", "skip", "defer")
+
+
+def plan_outcome(*, fresh: bool, dead: bool, expired: bool) -> str:
+    """The ONE decision a warm-plan row gets: ``warm`` | ``skip`` | ``defer``.
+
+    Pure (three booleans in, one label out) so the decision has one name in
+    production AND in a mirror test, instead of being spread over a ladder of
+    `continue`s that a reader has to reconstruct:
+
+    * ``defer`` — the platform no longer serves the row (`_past_retention`): it
+      is NEVER warmed and NEVER skipped silently. It is counted and re-planned
+      on the next pass, so "expired" is an accounted outcome of every pass
+      instead of a row that vanishes from the plan for good. MEASURED
+      2026-11-12: 120 of the 426 candidate rows on this box took that silent
+      `continue`, which is why a pass read `plan_expired=120 captured=0` with no
+      way to tell a deferred row from a row that was never seen.
+    * ``skip`` — there is nothing to do: the head is already inside the
+      freshness bound (`fresh`) or the platform answered "gone" (`dead`).
+    * ``warm`` — bytes are missing or stale: the walk captures it.
+
+    The labels are mutually exclusive by construction, and `defer` outranks
+    `skip` outranks `warm`: an expired row is never warmed even if its head
+    happens to be fresh, and a dead row never costs a capture.
+    """
+    if expired:
+        return "defer"
+    if dead:
+        return "skip"
+    if fresh:
+        return "skip"
+    return "warm"
+
+
 def build_plan(
     saved_channels: Optional[Sequence[dict]] = None,
     *,
     now: Optional[float] = None,
     skip_keys: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Rows to keep warm: newest `PLAN_PER_PLATFORM` per platform, deduped.
+    """Rows to keep warm: newest `PLAN_PER_PLATFORM` per (channel, platform).
 
     Reads `settings.saved_channels[].vodVideos` — the rows the CLIENT fetched,
     refreshed first by `refresh_channel_lists` when they went stale — so
     planning costs one settings read and no request at all. Returns
-    `{rows, stats, plan_id}` where each row is
+    `{rows, deferred, stats, plan_id}` where each row is
     `{platform, vid, url, key, channel, title, duration, created_at}`.
+
+    ORDER IS RANK-MAJOR: every channel's newest row first, then every channel's
+    second, and so on. `run_pass` stops the walk at `PASS_BUDGET_SEC`, and the
+    old channel-major order meant the tail of the plan was never reached on a
+    busy pass (306 rows at 2-21 s a capture is 15+ min of tokens), so the last
+    channels read cold forever. Rank-major spends the pass on the rows the owner
+    clicks first and costs every channel its LOWEST ranks — the same fix
+    `plan_youtube_rows` already carries, for the same measured reason.
 
     `skip_keys` are rows the pass knows it cannot warm (`twitch_2923631744` is
     still recording): they are NOT planned AND do not consume one of the
@@ -1132,8 +1103,10 @@ def build_plan(
             saved_channels = []
 
     rows: List[Dict[str, Any]] = []
+    deferred: List[Dict[str, Any]] = []
     stats = {
         "channels": 0,
+        "rows": 0,
         "candidates": {"Twitch": 0, "Kick": 0},
         "planned": 0,
         "deduped": 0,
@@ -1141,9 +1114,13 @@ def build_plan(
         "expired": 0,
         "in_progress": 0,
         "unsupported": 0,
+        "beyond_rank": 0,
     }
     from services.preview.vod_head import vod_identity
 
+    # (channel name, {platform: [entry, ...] newest first}) in saved order.
+    per_channel: List[Tuple[str, Dict[str, List[Dict[str, Any]]]]] = []
+    seen_keys: set = set()
     for channel in saved_channels or []:
         chan = channel or {}
         name = str(chan.get("displayName") or chan.get("id") or "").strip()
@@ -1152,59 +1129,130 @@ def build_plan(
             plat = _platform_name((row or {}).get("platform"))
             if plat is None:
                 continue  # YouTube: `prog_head`'s pass owns that cache
+            stats["rows"] += 1
             if not _is_warmable_row(row):
                 stats["skipped"] += 1
                 continue
-            if _past_retention(row, plat, now_s):
+            ident = vod_identity(str((row or {}).get("url") or "").strip(), plat)
+            if not ident:
+                stats["unsupported"] += 1
+                continue
+            label = plan_outcome(
+                fresh=False,
+                dead=f"{ident[0].lower()}_{ident[1]}" in skip,
+                expired=_past_retention(row, plat, now_s),
+            )
+            if label == "defer":
+                # NOT warmed, and NOT dropped: the row keeps its own name in
+                # `deferred` so the next pass re-reads the same decision instead
+                # of quietly losing 120 rows out of the plan.
                 stats["expired"] += 1
+                deferred.append(
+                    {
+                        "platform": ident[0],
+                        "vid": ident[1],
+                        "key": f"{ident[0].lower()}_{ident[1]}",
+                        "channel": name,
+                        "url": str((row or {}).get("url") or "").strip(),
+                        "reason": "past_retention",
+                        # The number that produced the decision, so the route
+                        # does not need the row to re-derive it.
+                        "age_days": round(
+                            (now_s - _started_ts(row) / 1000.0) / 86400.0, 1
+                        ),
+                    }
+                )
+                continue
+            if label == "skip":
+                stats["in_progress"] += 1
                 continue
             by_platform.setdefault(plat, []).append(row)
         if not by_platform:
             continue
         stats["channels"] += 1
 
-        accepted: List[Dict[str, Any]] = []
+        ranked: Dict[str, List[Dict[str, Any]]] = {}
         for plat in _PLATFORM_ORDER:
-            newest: List[Dict[str, Any]] = []
+            chosen: List[Dict[str, Any]] = []
             for row in sorted(
                 by_platform.get(plat) or [], key=_started_ts, reverse=True
             ):
-                if len(newest) >= PLAN_PER_PLATFORM:
-                    break
-                if any(same_warm_stream(a, row) for a in accepted):
-                    stats["deduped"] += 1
-                    continue
                 url = str(row.get("url") or "").strip()
                 ident = vod_identity(url, plat)
-                if not ident:
+                if not ident:  # pragma: no cover - filtered above, same predicate
                     stats["unsupported"] += 1
                     continue
                 key = f"{ident[0].lower()}_{ident[1]}"
-                if key in skip:
-                    # Still recording: cannot be warmed, and must not use up a
-                    # slot the next completed VOD would fill.
-                    stats["in_progress"] += 1
+                if key in seen_keys:
+                    # The SAME video twice in the input (one row saved on two
+                    # channels): one head can serve both rows.
+                    stats["deduped"] += 1
                     continue
-                entry = {
-                    "platform": ident[0],
-                    "vid": ident[1],
-                    "url": url,
-                    "key": key,
-                    "channel": name,
-                    "title": row.get("title"),
-                    "duration": row.get("duration"),
-                    "created_at": row.get("created_at"),
-                }
-                accepted.append(entry)
-                rows.append(entry)
-                newest.append(entry)
-            stats["candidates"][plat] += len(newest)
+                if len(chosen) >= PLAN_PER_PLATFORM:
+                    # Rank 9+ of this platform: accounted, never planned, so the
+                    # identity below closes.
+                    stats["beyond_rank"] += 1
+                    continue
+                seen_keys.add(key)
+                chosen.append(
+                    {
+                        "platform": ident[0],
+                        "vid": ident[1],
+                        "url": url,
+                        "key": key,
+                        "channel": name,
+                        "title": row.get("title"),
+                        "duration": row.get("duration"),
+                        "created_at": row.get("created_at"),
+                    }
+                )
+            ranked[plat] = chosen
+            stats["candidates"][plat] += len(chosen)
+        per_channel.append((name, ranked))
+
+    for rank in range(PLAN_PER_PLATFORM):
+        for _name, ranked in per_channel:
+            for plat in _PLATFORM_ORDER:
+                if rank < len(ranked[plat]):
+                    rows.append(ranked[plat][rank])
 
     stats["planned"] = len(rows)
+    # EVERY ROW HAS EXACTLY ONE LABEL, so a pass can never lose one silently:
+    # the count read from the settings must equal the labels it was sorted into.
+    accounted = (
+        stats["planned"]
+        + stats["expired"]
+        + stats["deduped"]
+        + stats["in_progress"]
+        + stats["unsupported"]
+        + stats["skipped"]
+        + stats["beyond_rank"]
+    )
+    if accounted != stats["rows"]:  # pragma: no cover - a planner bug, not a state
+        logger.error(
+            "vod warm plan: %d rows but %d labels — %s",
+            stats["rows"], accounted, stats,
+        )
     plan_id = hashlib.sha1(
         "\n".join(r["key"] for r in rows).encode("utf-8")
     ).hexdigest()[:12]
-    return {"rows": rows, "stats": stats, "plan_id": plan_id}
+    # The deferred rows in the form the route can show without walking 182
+    # dicts: who they are, why, and how far past the platform's own retention.
+    by_platform: Dict[str, int] = {}
+    by_reason: Dict[str, int] = {}
+    for entry in deferred:
+        by_platform[entry["platform"]] = by_platform.get(entry["platform"], 0) + 1
+        by_reason[entry["reason"]] = by_reason.get(entry["reason"], 0) + 1
+    stats["deferred_summary"] = {
+        "count": len(deferred),
+        "by_platform": by_platform,
+        "by_reason": by_reason,
+        "age_days": (
+            sorted(e["age_days"] for e in deferred)[len(deferred) // 2]
+            if deferred else 0.0
+        ),
+    }
+    return {"rows": rows, "deferred": deferred, "stats": stats, "plan_id": plan_id}
 
 
 # --- resumable pass state ----------------------------------------------------
@@ -1451,6 +1499,25 @@ YOUTUBE_LEG_MAX_PER_PASS = 96
 # pathological settings file from turning one pass into an hour.
 YOUTUBE_LEG_HARD_MAX_PER_PASS = 320
 
+# THE REFRESH CLOCK — how old a captured head may be before the leg rebuilds it.
+# NOT the serving TTL (`prog_head._PROG_HEAD_TTL_SEC`, 7 d): a head answers a
+# click for as long as the `clen`/`lmt` it recorded still match the live file
+# (`_prog_head_stale_reason`, checked on every splice), so ageing one out of
+# `ready` was a false negative. This number is the only thing that rotates it.
+YOUTUBE_HEAD_REFRESH_AFTER_SEC = 86400.0
+# THE LEG CAPTURES ON ITS OWN THREAD, under two ceilings, inside
+# `YOUTUBE_LEG_BUDGET_SEC` (150 s). Bytes first, rows second: 64 MB is ~30
+# median heads (2.1 MB measured on this box), and 24 rows is what 150 s of
+# ~3-6 s captures can honestly finish. Everything past either bound is
+# `deferred` and re-planned next tick (300 s), so a pass is never a surprise and
+# never a promise it cannot keep.
+YOUTUBE_LEG_WARM_MAX_ROWS = 24
+YOUTUBE_LEG_WARM_MAX_BYTES = 64 * 1024 * 1024
+# A capture this close to the leg's deadline is not started: the worst case is
+# `_PROG_HEAD_STALL_S` (90 s) against a 150 s leg, and a pass that ends with the
+# walk unrun is worse than a row that waits one tick.
+YOUTUBE_LEG_WARM_MIN_WINDOW_SEC = 10.0
+
 
 def youtube_leg_row_cap(channels: Optional[Sequence[dict]]) -> int:
     """Rows one YouTube leg pass may plan: full coverage, bounded by the ceiling.
@@ -1493,6 +1560,7 @@ def youtube_leg_row_cap(channels: Optional[Sequence[dict]]) -> int:
 #     not define) used to be swallowed at `logger.debug` and counted nowhere.
 _LEG_OUTCOME_KEYS: Tuple[str, ...] = (
     "already",
+    "captured",
     "dead",
     "upstream_unavailable",
     "no_progressive",
@@ -1611,20 +1679,45 @@ def plan_youtube_rows(
     return out
 
 
+def _stale_first(
+    rows: Sequence[Dict[str, Any]], status: Callable[[str], Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Plan order for a capture pass: no head first, then stalest head first.
+
+    `status` is `prog_head_status` (disk only, no network). A row whose status
+    read raises is treated as having NO head — it needs attention more than any
+    row that answered.
+    """
+
+    def age(row: Dict[str, Any]):
+        url = str(row.get("url") or "")
+        if not url:
+            return (0, 0.0)
+        try:
+            head = status(url)
+        except Exception:  # noqa: BLE001 - an unreadable head is a missing head
+            return (0, 0.0)
+        if not head.get("ready"):
+            return (0, 0.0)
+        return (1, -float(head.get("age_sec") or 0.0))
+
+    return sorted(list(rows), key=age)
+
+
 def warm_youtube_rows(
     rows: Sequence[Dict[str, Any]],
     *,
     stop: Optional[threading.Event] = None,
     deadline: Optional[float] = None,
 ) -> Dict[str, int]:
-    """Queue a warm per row and account for EVERY planned row.
+    """CAPTURE a head per row and account for EVERY planned row.
 
-    `planned` is what the pass intended and `examined` what it actually looked
-    at, so `planned == examined + deferred` — a walk cut by the pass budget says
-    how many rows it never reached instead of dropping them from the numbers.
-    Every examined row then lands in exactly one outcome, so
-    `planned == sum(_LEG_OUTCOME_KEYS)` holds for every pass: the log line and
-    the `/api/preview/warm/refresh` body are an accounting, not a hint.
+    `captured` means the disk read back `ready` after the capture — not that a
+    job was submitted. `planned` is what the pass intended and `examined` what it
+    actually looked at, so `planned == examined + deferred`; every examined row
+    then lands in exactly one outcome, so `planned == sum(_LEG_OUTCOME_KEYS)`
+    holds for every pass: the log line and the `/api/preview/warm/refresh` body
+    are an accounting, not a hint.
     """
     counts: Dict[str, int] = {key: 0 for key in _LEG_OUTCOME_KEYS}
     counts["planned"] = len(rows)
@@ -1647,12 +1740,23 @@ def warm_youtube_rows(
         _youtube_warm_inflight_key,
     )
     from services.preview_service import kickoff_youtube_batch_warm
+    from services.preview.prog_head import warm_prog_head_blocking
 
-    for index, row in enumerate(rows):
+    # Bytes this pass has written to the head tier — the ceiling that keeps a
+    # fleet fan-out inside the declared disk budget.
+    bytes_written = 0
+    # STALE FIRST. The plan is rank-major, so rank 8 of the last channel is
+    # always the last row of the walk — and the walk stops on its byte/row
+    # ceiling, which means a fixed suffix of the plan would be captured on no
+    # pass at all. Ordering by HEAD AGE (no head first, then oldest) makes the
+    # ceiling rotate the work instead of starving its tail: whatever the cap
+    # loses this pass is the FRESHEST row, and it is first in line next pass.
+    order = _stale_first(rows, prog_head_status)
+    for index, row in enumerate(order):
         if (stop is not None and stop.is_set()) or (
             deadline is not None and time.monotonic() >= deadline
         ):
-            counts["deferred"] = len(rows) - index
+            counts["deferred"] += len(rows) - index
             break
         counts["examined"] += 1
         url = str(row.get("url") or "")
@@ -1720,24 +1824,100 @@ def warm_youtube_rows(
         # written as two branches, not an `and`, because an `and` reads the same
         # today and silently drifts the day either side gains a term, and because
         # a row the status route calls cold must be impossible to count as warm.
+        head: Dict[str, Any] = {}
         head_ready = False
         session_ready = False
+        stale_head = False
         try:
-            head_ready = bool(prog_head_status(url).get("ready"))
+            head = prog_head_status(url)
+            head_ready = bool(head.get("ready"))
+            age = head.get("age_sec")
+            stale_head = head_ready and age is not None and (
+                float(age) >= YOUTUBE_HEAD_REFRESH_AFTER_SEC
+            )
             if head_ready:
                 session_ready = warm_session_available(url, 360)
         except Exception:  # noqa: BLE001 - a status read must never break the leg
             logger.info(
                 "youtube warm leg: status read failed for %s", url[:60], exc_info=True
             )
-        if head_ready and session_ready:
+        if head_ready and session_ready and not stale_head:
             counts["already"] += 1
             continue
+        if not head_ready or stale_head:
+            # THE LEG CAPTURES THE HEAD ITSELF. MEASURED 2026-11-12: this branch
+            # used to hand the row to `kickoff_youtube_batch_warm` and report
+            # `queued`. Across 40 minutes and eight passes the leg reported
+            # `queued=29..35` on every one while the store gained no file and
+            # `prog_head` logged no `prog head warm:` line at all — and the SAME
+            # row captured 934 217 B in 3.0 s from a fresh process. A queued row
+            # is work nobody owns. The capture now happens here, inside the
+            # leg's own ceiling, and `captured` is only counted when the DISK
+            # reads back ready afterwards.
+            window = (
+                float("inf")
+                if deadline is None
+                else float(deadline) - time.monotonic()
+            )
+            if (
+                counts["captured"] >= YOUTUBE_LEG_WARM_MAX_ROWS
+                or bytes_written >= YOUTUBE_LEG_WARM_MAX_BYTES
+                or window < YOUTUBE_LEG_WARM_MIN_WINDOW_SEC
+            ):
+                counts["deferred"] += 1
+                continue
+            answer = warm_prog_head_blocking(url, 360, force=head_ready)
+            after: Dict[str, Any] = {}
+            try:
+                after = prog_head_status(url)
+            except Exception:  # noqa: BLE001 - a status read must never break the leg
+                logger.info(
+                    "youtube warm leg: post-capture read failed for %s",
+                    url[:60], exc_info=True,
+                )
+            # A HEAD THAT WAS ALREADY THERE IS NOT A CAPTURE. MEASURED
+            # 2026-11-12: six rows counted `captured` while `answer=gate` — the
+            # `ready` in the post-read was the STALE head (age 35-44 h) that
+            # motivated the refresh, so the number was small but it was
+            # counting pre-existing bytes as new work. A capture writes the
+            # file, so its `age_sec` is seconds; require that.
+            after_age = after.get("age_sec")
+            freshly_written = after_age is not None and float(after_age) < 300.0
+            if after.get("ready") and freshly_written:
+                counts["captured"] += 1
+                bytes_written += int(after.get("bytes") or 0)
+                logger.info(
+                    "youtube warm leg: captured %s (%s) head=%s age_before=%s bytes=%d",
+                    row.get("vid") or _yt_id(url), row.get("channel"),
+                    answer, None if head.get("age_sec") is None else round(
+                        float(head["age_sec"]) / 3600.0, 1
+                    ),
+                    int(after.get("bytes") or 0),
+                )
+                # The click ALSO needs the session snapshot; that half stays the
+                # chain's (it is a resolve, not a head) but it is fired only after
+                # a head landed, so no row is both `captured` and `queued`.
+                try:
+                    kickoff_youtube_batch_warm(url, prefer_height=360)
+                except Exception:  # noqa: BLE001 - best effort, head is warmed
+                    logger.debug(
+                        "youtube warm leg: session warm failed for %s", url[:60]
+                    )
+            else:
+                counts["failed"] += 1
+                logger.info(
+                    "youtube warm leg: capture failed %s (%s) answer=%s age_after=%s",
+                    row.get("vid") or _yt_id(url), row.get("channel"), answer,
+                    None if after_age is None else round(float(after_age) / 3600.0, 1),
+                )
+            continue
         # Head on disk but the snapshot expired (they expire on different clocks:
-        # the head lives 24 h, the snapshot's googlevideo signature dies in
-        # hours) — measured 2026-11-09 on youtube LSfGpKm0Fr4: `ready=True,
-        # seconds=6.0` with `session_available -> False`, i.e. `ready` in the
-        # gate's table and a 556-676 ms session POST on every click. Queued.
+        # the head lives 7 d, the snapshot's googlevideo signature dies in hours)
+        # — measured 2026-11-09 on youtube LSfGpKm0Fr4: `ready=True, seconds=6.0`
+        # with `session_available -> False`, i.e. `ready` in the gate's table and
+        # a 556-676 ms session POST on every click. QUEUED, and this is the one
+        # branch where `queued` is honest: the head answer is already on disk and
+        # only the resolve is outstanding.
         try:
             answer = kickoff_youtube_batch_warm(url, prefer_height=360)
         except Exception as exc:  # noqa: BLE001 - best effort
@@ -1766,11 +1946,12 @@ def warm_youtube_rows(
             counts["planned"], accounted, counts,
         )
     logger.info(
-        "youtube warm leg: planned=%d examined=%d deferred=%d already=%d queued=%d "
-        "dead=%d upstream=%d noprog=%d frozen=%d failed=%d paused=%d rate=%d inflight=%d "
-        "fastonly=%d",
+        "youtube warm leg: planned=%d examined=%d deferred=%d already=%d "
+        "captured=%d bytes=%d queued=%d dead=%d upstream=%d noprog=%d frozen=%d "
+        "failed=%d paused=%d rate=%d inflight=%d fastonly=%d",
         counts["planned"], counts["examined"], counts["deferred"],
-        counts["already"], counts["queued"], counts["dead"],
+        counts["already"], counts["captured"], bytes_written,
+        counts["queued"], counts["dead"],
         counts["upstream_unavailable"], counts["no_progressive"],
         counts["gate_frozen"], counts["failed"],
         counts["skipped_paused"], counts["skipped_rate_limited"],
@@ -1871,6 +2052,10 @@ def run_pass(
                 "persisted": bool(youtube_input.get("persisted")),
             },
             "plan_expired": plan["stats"].get("expired", 0),
+            # The SAME 120 rows, named: retention-deferred, never warmed this
+            # pass, re-planned on the next one (`plan_outcome` -> "defer").
+            "plan_deferred": len(plan.get("deferred") or []),
+            "plan_beyond_rank": plan["stats"].get("beyond_rank", 0),
             "plan_in_progress": plan["stats"].get("in_progress", 0),
             "in_progress": 0,
             "in_progress_skipped": 0,
@@ -1879,6 +2064,7 @@ def run_pass(
             "done_stale": 0,
             "dead_skipped": 0,
             "gate_closed_skipped": 0,
+            "deferred": 0,
             "captured": 0,
             "failed": 0,
             "terminal": 0,
@@ -1924,7 +2110,24 @@ def run_pass(
             if max_rows is not None and (cursor - 1) >= max_rows:
                 break
             key = row["key"]
-            if key in done:
+            if row["platform"].lower() in gate_closed:
+                # MEASURED 2026-11-08: a frozen Kick gate answered EIGHT rows in
+                # the same second, each one marked `dead` with a 1 h cooldown and
+                # none of them retried -- Kick warm coverage sat at 2/33 (6 %)
+                # while the heads on disk aged past the 6 h floor. A gate
+                # refusal is the PLATFORM's answer, not the row's, exactly like
+                # the disk-budget refusal below: the rows stay retryable.
+                stats["gate_closed_skipped"] += 1
+                continue
+            if key in in_progress:
+                # Still recording (measured 2026-11-09: 4 of 8 newest Twitch rows
+                # on a live channel). Its head may be on disk but its playlist can
+                # never be stored, so a capture here buys nothing and the row is
+                # NOT dead -- it becomes warmable the moment the stream ends.
+                stats["in_progress_skipped"] += 1
+                continue
+            fresh, _age = head_is_fresh(row["platform"], row["vid"])
+            if key in done and not fresh:
                 # `done` IS A CLAIM FROM AN EARLIER PASS AND IT OUTLIVES THE DISK.
                 # MEASURED 2026-11-12: the refresher's own pass read
                 # `done_skipped: 295, captured: 0, bytes: 0` with `pass_complete:
@@ -1938,37 +2141,25 @@ def run_pass(
                 # summary claims coverage the disk does not have. The SAME
                 # predicate the fresh skip below uses answers this, so a row the
                 # status route calls cold can never be counted as warm.
-                fresh, _done_age = head_is_fresh(row["platform"], row["vid"])
-                if fresh:
-                    stats["done_skipped"] += 1
-                    continue
                 done.discard(key)
                 stats["done_stale"] += 1
-            if row["platform"].lower() in gate_closed:
-                # MEASURED 2026-11-08: a frozen Kick gate answered EIGHT rows in
-                # the same second, each one marked `dead` with a 1 h cooldown and
-                # none of them retried -- Kick warm coverage sat at 2/33 (6 %)
-                # while the heads on disk aged past the 6 h floor. A gate
-                # refusal is the PLATFORM's answer, not the row's, exactly like
-                # the disk-budget refusal below: the rows stay retryable.
-                stats["gate_closed_skipped"] += 1
+            # ONE DECISION PER ROW. `plan_outcome` is the single door every plan
+            # row goes through, so no row can be warmed AND skipped and a
+            # retention-deferred row can never be captured by accident.
+            label = plan_outcome(
+                fresh=fresh, dead=key in dead, expired=bool(row.get("expired"))
+            )
+            if label == "defer":
+                stats["deferred"] += 1
                 continue
-            if key in dead:
-                stats["dead_skipped"] += 1
-                continue
-            if key in in_progress:
-                # Still recording (measured 2026-11-09: 4 of 8 newest Twitch rows
-                # on a live channel). Its head may be on disk but its playlist can
-                # never be stored, so a capture here buys nothing and the row is
-                # NOT dead -- it becomes warmable the moment the stream ends.
-                stats["in_progress_skipped"] += 1
-                continue
-            fresh, _age = head_is_fresh(row["platform"], row["vid"])
-            if fresh:
-                # The whole point of idempotence: a warm row costs a stat and a
-                # JSON read, never a request. Counted so the log can prove it.
-                stats["fresh_skipped"] += 1
-                done.add(key)
+            if label == "skip":
+                if fresh:
+                    # The whole point of idempotence: a warm row costs a stat and
+                    # a JSON read, never a request. Counted so the log can prove it.
+                    stats["done_skipped" if key in done else "fresh_skipped"] += 1
+                    done.add(key)
+                else:
+                    stats["dead_skipped"] += 1
                 continue
 
             platform = row["platform"].lower()
@@ -2149,14 +2340,14 @@ def run_pass(
             "updated": time.time(),
         })
 
-        # --- phase 2: keep the Twitch resolve hot for the newest row ---
+        # --- phase 2: keep the Twitch resolve hot for every planned row ---
         # `resolve_phase` is False in the detached daemon: `_VOD_PLAYBACK_CACHE`
         # is per-process and that process serves no sessions, so a resolve there
         # would be spent on nobody.
         do_resolve = _resolve_phase if resolve_phase is None else bool(resolve_phase)
         if do_resolve and (stop is None or not stop.is_set()) and time.monotonic() < deadline:
-            newest = _newest_twitch_rows(rows)
-            for row in newest[:RESOLVE_REFRESH_MAX_PER_PASS]:
+            pending = _cold_twitch_rows(rows)
+            for row in pending[:RESOLVE_REFRESH_MAX_PER_PASS]:
                 if (stop is not None and stop.is_set()) or time.monotonic() >= deadline:
                     break
                 if rate_budget.in_backoff("twitch"):
@@ -2194,8 +2385,10 @@ def run_pass(
         stats["cursor"] = cursor
         logger.info(
             "vod warm refresh: %.1fs plan=%d (tw=%d kick=%d) floor=%.0fs "
-            "lists=%d/%d wrote=%d list_failed=%d list_bound=%d expired=%d "
-            "in_progress=%d/%d fresh_skipped=%d captured=%d failed=%d terminal=%d yielded=%d "
+            "lists=%d/%d wrote=%d list_failed=%d list_bound=%d expired=%d deferred=%d "
+            "beyond_rank=%d in_progress=%d/%d in_progress_skipped=%d fresh_skipped=%d "
+            "captured=%d failed=%d "
+            "terminal=%d yielded=%d "
             "backoff_skipped=%d budget_stopped=%d gate_closed=%d dead_skipped=%d "
             "done_skipped=%d done_stale=%d "
             "network_calls=%d resolve_calls=%d resolve_refreshed=%d wrote=%.1f MB cursor=%d/%d "
@@ -2206,7 +2399,9 @@ def run_pass(
             stats["list_refresh"]["channels"], stats["list_refresh"]["fetch_calls"],
             stats["list_refresh"]["wrote_channels"], stats["list_refresh"]["failed"],
             stats["list_refresh"]["skipped_bound"], stats["plan_expired"],
+            stats["plan_deferred"], stats["plan_beyond_rank"],
             stats["plan_in_progress"], stats["in_progress"],
+            stats["in_progress_skipped"],
             stats["fresh_skipped"], stats["captured"], stats["failed"],
             stats["terminal"],
             stats["yielded"], stats["backoff_skipped"], stats["budget_stopped"],
@@ -2230,17 +2425,39 @@ def run_pass(
         _pass_lock.release()
 
 
-def _newest_twitch_rows(rows: Sequence[dict]) -> List[dict]:
-    """Newest Twitch row per channel, newest first (phase-2 candidates)."""
-    seen: Dict[str, dict] = {}
+def _cold_twitch_rows(rows: Sequence[dict]) -> List[dict]:
+    """Every Twitch plan row whose click would still have to resolve.
+
+    MEASURED 2026-11-12 on this box: of the 77 contract rows answering
+    `ready && seconds>=5 == false`, 52 were Twitch rows with a warm HEAD and no
+    playback cache. The phase-2 selection (`one row per channel`, then
+    `[:RESOLVE_REFRESH_MAX_PER_PASS]`) kept exactly the 20 rows at the front of
+    the same list every pass: those 20 were cached, so `_refresh_resolve`
+    returned `False` for free, and slot 20 was where the session half of the
+    plan stopped existing — ranks 1..7 of every channel were never resolved by
+    anything but a click.
+
+    The list is ALL Twitch plan rows in rank order with the CACHED ones removed,
+    so a pass spends its `RESOLVE_REFRESH_MAX_PER_PASS` on rows that need a
+    resolve, and the set rotates as they land: nothing is re-served and no rank
+    is starved.
+    """
+    from services.twitch_gql_service import vod_playback_is_cached
+
     order: List[dict] = []
+    seen: set = set()
     for row in sorted(rows, key=_started_ts, reverse=True):
         if row["platform"] != "Twitch":
             continue
-        channel = row["channel"]
-        if channel in seen:
+        url = str(row.get("url") or "")
+        if not url or url in seen:
             continue
-        seen[channel] = row
+        seen.add(url)
+        try:
+            if vod_playback_is_cached(url):
+                continue
+        except Exception:  # noqa: BLE001 - an unreadable cache is a cold cache
+            pass
         order.append(row)
     return order
 
@@ -2365,6 +2582,10 @@ def status() -> Dict[str, Any]:
             "resolve_refresh_max_per_pass": RESOLVE_REFRESH_MAX_PER_PASS,
             "tick_s": TICK_SEC,
             "pass_budget_s": PASS_BUDGET_SEC,
+            "youtube_head_refresh_after_s": YOUTUBE_HEAD_REFRESH_AFTER_SEC,
+            "youtube_leg_warm_max_rows": YOUTUBE_LEG_WARM_MAX_ROWS,
+            "youtube_leg_warm_max_bytes": YOUTUBE_LEG_WARM_MAX_BYTES,
+            "youtube_leg_warm_min_window_s": YOUTUBE_LEG_WARM_MIN_WINDOW_SEC,
             "failed_cooldown_s": FAILED_COOLDOWN_SEC,
             "in_progress_cooldown_s": IN_PROGRESS_COOLDOWN_SEC,
             "list_refresh_after_s": LIST_REFRESH_AFTER_SEC,
@@ -2375,40 +2596,8 @@ def status() -> Dict[str, Any]:
     }
 
 
-# --- import-time self-checks (pure: no disk, no network) --------------------
-# The fixtures are the client's own (src/previewPlayerUtils.ts, warm-scope
-# self-check block): the two implementations must answer these identically.
-def _mk_row(platform: str, title: str, duration: float, created_at: str) -> dict:
-    return {"platform": platform, "title": title, "duration": duration,
-            "created_at": created_at}
-
-
-# Twitch t0 == YouTube y0: 60 s duration skew, 90 s start skew.
-assert same_warm_stream(
-    _mk_row("Twitch", "final boss marathon!", 7260, "2026-11-07T20:01:30Z"),
-    _mk_row("YouTube", "Final Boss Marathon", 7200, "2026-11-07T20:00:00Z"),
-)
-# Kick k0 == YouTube y1: 30 s skew.
-assert same_warm_stream(
-    _mk_row("Kick", "Monday Grind", 5430, "2026-11-06T18:02:00Z"),
-    _mk_row("YouTube", "Monday Grind", 5400, "2026-11-06T18:00:00Z"),
-)
-# Measured real pair: one 6.4 h stream, YouTube dated at its END (19:21),
-# Kick at its start (12:43), durations 3 s apart.
-assert same_warm_stream(
-    _mk_row("YouTube", "Shaco Shaco", 22932, "2026-10-09T19:21:45Z"),
-    _mk_row("Kick", "shaco shaco", 22929, "2026-10-09T12:43:23Z"),
-)
-# Title alone never dedupes; a footprint-sized duration mismatch is a different
-# stream.
-assert not same_warm_stream(
-    _mk_row("YouTube", "Ranked", 7200, "2026-11-07T20:00:00Z"),
-    _mk_row("Twitch", "Ranked", 3600, "2026-11-07T20:00:00Z"),
-)
-# A different title with matching numbers is a different stream.
-assert not same_warm_stream(
-    _mk_row("Twitch", "Day Two", 4000, "2026-11-05T18:00:00Z"),
-    _mk_row("Kick", "Day Three", 4000, "2026-11-05T18:00:00Z"),
-)
-assert _title_key("Café — Day 3!") == "cafe day 3"
-assert _platform_name("twitch") == "Twitch" and _platform_name("YouTube") is None
+# The pure predicates that used to be asserted HERE at import time live in
+# `backend/tests/test_warm_plan_outcome_law.py` now: a module-level assert is a
+# test that dies at import and takes the API with it (measured 2026-11-12, a
+# half-landed edit answered `NameError: same_warm_stream` and uvicorn could not
+# boot for as long as it was on disk).

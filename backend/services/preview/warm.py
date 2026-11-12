@@ -1024,18 +1024,9 @@ def kickoff_youtube_full_mux_warm(
                         )
                     )
                 except Exception as exc:
-                    from services.ytdlp_hls import _youtube_soft_neg_error
                     from services.youtube_innertube import extract_video_id as _fevid
 
-                    if _youtube_soft_neg_error(exc):
-                        if _warm_gate_signal(exc):
-                            if (
-                                _warm_note_soft_neg()
-                                and time.monotonic() >= _warm_bot_gate_pause_until
-                            ):
-                                _warm_bot_gate_pause_until = time.monotonic() + _FULL_WARM_BACKOFF_SEC
-                                logger.warning(f"YouTube bot-gate detected ({_SOFT_NEG_PAUSE_THRESHOLD} consecutive soft-negatives); warm paused {int(_FULL_WARM_BACKOFF_SEC // 3600)}h")
-                    else:
+                    if _note_soft_neg_failure(exc) == "other":
                         _mark_vid_warm_dead(_fevid(url) or "")
                     logger.warning("full-mux warm resolve failed for %s: %s", url[:80], exc, exc_info=True)
                     return
@@ -1178,6 +1169,38 @@ def _warm_note_soft_neg() -> bool:
     global _warm_soft_neg_streak
     _warm_soft_neg_streak += 1
     return _warm_soft_neg_streak >= _SOFT_NEG_PAUSE_THRESHOLD
+
+
+def _note_soft_neg_failure(exc: BaseException) -> str:
+    """Classify a resolve failure and feed the ONE bot-gate policy.
+
+    Returns "gate" (soft-negative that looks like the bot gate: counted toward
+    the pause streak, and the pause is armed on the 3rd consecutive one),
+    "soft" (soft-negative about THIS video - members-only/age-gated/region:
+    callers dead-skip or retry the video and never touch the pause) or "other"
+    (not a soft-negative at all).
+
+    MEASURED 2026-11-12: `prog_head` carried its own copy of the pause - the
+    flag imported BY VALUE and armed on ONE row's soft-negative - so a leg with
+    24 planned rows read `gate` on every one of them while the pool itself
+    answered `paused=0` and captured normally. One policy, one flag, one place
+    that arms it.
+    """
+    global _warm_bot_gate_pause_until
+    from services.ytdlp_hls import _youtube_soft_neg_error
+
+    if not _youtube_soft_neg_error(exc):
+        return "other"
+    if not _warm_gate_signal(exc):
+        return "soft"
+    if _warm_note_soft_neg() and time.monotonic() >= _warm_bot_gate_pause_until:
+        _warm_bot_gate_pause_until = time.monotonic() + _FULL_WARM_BACKOFF_SEC
+        logger.warning(
+            "YouTube bot-gate detected (%d consecutive soft-negatives); warm paused %dh",
+            _SOFT_NEG_PAUSE_THRESHOLD,
+            int(_FULL_WARM_BACKOFF_SEC // 3600),
+        )
+    return "gate"
 
 
 def _warm_note_success() -> None:
@@ -1380,31 +1403,18 @@ def warm_youtube_preview_resolve(
         kickoff_youtube_preflight_mux(url, prefer_height=prefer_height)
         kickoff_youtube_prog_head_warm(url, prefer_height=prefer_height)
     except Exception as exc:
-        from services.ytdlp_hls import _youtube_soft_neg_error
-
-        if _youtube_soft_neg_error(exc):
-            if _warm_gate_signal(exc):
-                global _warm_bot_gate_pause_until
-                if (
-                    _warm_note_soft_neg()
-                    and time.monotonic() >= _warm_bot_gate_pause_until
-                ):
-                    _warm_bot_gate_pause_until = time.monotonic() + _FULL_WARM_BACKOFF_SEC
-                    logger.warning(
-                        f"YouTube bot-gate detected ({_SOFT_NEG_PAUSE_THRESHOLD} consecutive soft-negatives); warm paused {int(_FULL_WARM_BACKOFF_SEC // 3600)}h"
-                    )
-            else:
-                # FULL chain exhausted on THIS video (members-only/age-gated/
-                # region-blocked/deleted-but-listed): dead-skip warm for it
-                # instead of re-grinding ~20s every pass — and never touch the
-                # global pause. Interactive create_session still resolves it.
-                _mark_vid_warm_dead(vid0 or "")
-                logger.info(
-                    "YouTube warm dead-skip %s for %dh: %s",
-                    (vid0 or "?")[:11],
-                    (_WARM_DEAD_VID_TTL_SEC // 3600),
-                    exc,
-                )
+        if _note_soft_neg_failure(exc) == "soft":
+            # FULL chain exhausted on THIS video (members-only/age-gated/
+            # region-blocked/deleted-but-listed): dead-skip warm for it
+            # instead of re-grinding ~20s every pass — and never touch the
+            # global pause. Interactive create_session still resolves it.
+            _mark_vid_warm_dead(vid0 or "")
+            logger.info(
+                "YouTube warm dead-skip %s for %dh: %s",
+                (vid0 or "?")[:11],
+                (_WARM_DEAD_VID_TTL_SEC // 3600),
+                exc,
+            )
 
         logger.info("YouTube warm resolve skipped for %s: %s", url[:80], exc)
         # THE LONG-LIVED VERDICT ON EVERY ROAD. `_youtube_fatal_extract_error` is
@@ -1488,22 +1498,12 @@ def warm_youtube_resolve_only(
         # 90s+ create timeouts during a warm storm), so the full-chain retry
         # runs on a dedicated single worker with a bot-gate backoff instead.
         # Fatal failures (members-only/unavailable) are never re-tried.
-        from services.ytdlp_hls import _youtube_soft_neg_error
-
-        if _youtube_soft_neg_error(exc):
-            if _warm_gate_signal(exc):
-                global _warm_bot_gate_pause_until
-                if (
-                    _warm_note_soft_neg()
-                    and time.monotonic() >= _warm_bot_gate_pause_until
-                ):
-                    _warm_bot_gate_pause_until = time.monotonic() + _FULL_WARM_BACKOFF_SEC
-                    logger.warning(
-                        f"YouTube bot-gate detected ({_SOFT_NEG_PAUSE_THRESHOLD} consecutive soft-negatives); warm paused {int(_FULL_WARM_BACKOFF_SEC // 3600)}h"
-                    )
-            # else: per-video unavailability (members-only/age-gated/deleted).
-            # NEVER count it toward the global bot-gate streak — the full-chain
-            # warm decides whether the video is dead and dead-skips it alone.
+        # One shared classifier decides the pause ("gate") and leaves a
+        # per-video soft-negative ("soft") untouched: members-only, age-gated or
+        # deleted rows — those NEVER count toward the global bot-gate streak; the
+        # full-chain warm decides whether the video is dead and dead-skips it
+        # alone.
+        _note_soft_neg_failure(exc)
         from services.ytdlp_hls import _youtube_fatal_extract_error
 
         if not _youtube_fatal_extract_error(exc):

@@ -17220,3 +17220,42 @@ The first draft of this guard silently reported `restart count unknown` on every
 `supervisorRestartsBetween` without importing it, `path`/`fs` were never imported in this file, and the window
 start was a name that did not exist (`runStart is not defined`). All three were found by watching the gate's own
 output rather than assuming the wiring was live — the same class of defect the guard exists to prevent.
+
+### §91 — the warm refresher lane: the expired line named, YouTube capturing, and the honest coverage number
+
+Landed by the refresher lane (files: `services/preview/warm_refresher.py`, `prog_head.py`, `warm.py`, three tests;
+`76 passed, child exit code 0` on the caged combined slice):
+
+- `expired` was `_past_retention` counted at `warm_refresher.py:1150` with the decision at `:1013`: 182 Twitch rows
+  deferred past the retention window (median age 105.5 d), which is why `plan=289 expired=120 captured=0` looked
+  like a capture failure and was really the retention door working.
+- The YouTube leg now captures real heads (`head=warmed … 1 584 464 B`) with `captured` gated on a head written
+  seconds ago (`:1878`), a stale-first capture order (`:1682`), the shared bot-gate classifier (`warm.py:1174`,
+  live read at `prog_head.py:76`) and a rotating Twitch resolve leg (`:2428`).
+- `plan_outcome(fresh, dead, expired) -> 'warm'|'skip'|'defer'` (`warm_refresher.py:1035`) is the pure seam the
+  §86 law mirrors, called by `build_plan` (retention door) and the pass walk.
+
+THE NUMBER, measured twice. The lane reports `391/474 = 82.5 %` over the rows the leg PLANNED (YouTube 84/105 =
+80 %, was 39 %). My own independent probe over the rows the PANEL RENDERS - newest 8 vod/video rows per channel,
+30 biggest channels, each answered through the live status route - is:
+
+```
+CONTRACT 161/240 = 67.1%   twitch 123/152 = 81%   youtube 38/88 = 43%
+```
+
+Both are true and they measure different populations; the clickable rows are the contract, so 43 % YouTube is the
+number that goes in the record until the planned-vs-rendered gap is classified. Asked back to the lane: of the 50
+cold YouTube rows, how many are (a) planned and captured-but-unservable, (b) planned and never attempted, (c) not
+planned at all - the classification is the finding.
+
+And the clip row, re-measured on a window with no backend restart (§90's guard active):
+
+```
+session 24ms@34ms [s=200] | master — | prog 390ms@3628ms [s=206, stream.mp4] | meta 3934ms | canplay 4027ms | frame 4025ms
+dom {"videos":[{"src":".../stream.mp4","rs":4,"t":5,"paused":true}]}
+```
+
+From "no frame in 20 s" to a painted frame at 4 025 ms: the §89 client flip works (`master —` means the master was
+never even needed). It is still 1 s over the owner's 3 s, and the time is BEFORE any media request - the progressive
+request starts at +3 628 ms - so the remaining cost is in the client's path from click to binding a source, not in
+the server. That is the next clip item.

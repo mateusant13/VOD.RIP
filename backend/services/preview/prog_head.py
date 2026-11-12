@@ -66,12 +66,38 @@ from services.preview._state import (
     _YOUTUBE_WARM_LOCK,
     preview_root,
 )
-from services.preview.warm import _FULL_WARM_BACKOFF_SEC, _warm_bot_gate_pause_until
 
 if TYPE_CHECKING:  # session.py imports this module; never the other way round.
     from services.preview.session import PreviewSession
 
 logger = logging.getLogger(__name__)
+
+
+def _bot_gate_paused() -> bool:
+    """Is the YouTube bot-gate pause armed RIGHT NOW?
+
+    The pause lives in `services.preview.warm` and is a monotonic timestamp that
+    `warm` arms and clears as it learns. Importing it by value froze this module's
+    copy at import time — MEASURED 2026-11-12: every one of 24 planned rows in the
+    leg answered `gate` while `warm`'s own pool answered `paused=0` and captured
+    normally, because `prog_head` was still reading the value it snapshotted hours
+    earlier. One read of the live attribute, or the pause is a coin flip.
+    """
+    from services.preview import warm as _warm
+
+    return time.monotonic() < float(getattr(_warm, "_warm_bot_gate_pause_until", 0.0))
+
+
+def _note_soft_neg(exc: BaseException) -> None:
+    """Feed this row's failure into `warm`'s ONE bot-gate policy.
+
+    Not a local pause: `_note_soft_neg_failure` counts consecutive gate-like
+    soft-negatives and arms the shared flag on the third, exactly as the warm
+    passes do. A single row's soft-negative is not a bot gate.
+    """
+    from services.preview.warm import _note_soft_neg_failure
+
+    _note_soft_neg_failure(exc)
 
 
 @dataclass(frozen=True)
@@ -203,7 +229,20 @@ def _head_min_bytes(meta: dict) -> int:
 # is tighter than that. LRU eviction (`_make_room`) keeps the newest-8 of the
 # channel in view landing when the tier IS full, instead of refusing them.
 _PROG_HEAD_MAX_BYTES = 6 * 1024 * 1024 * 1024
-_PROG_HEAD_TTL_SEC = 86400
+# SERVING validity — NOT a refresh clock. A cached head is the byte prefix of ONE
+# uploaded file, and that file's `clen`/`lmt` are stable for as long as the video
+# exists; `_prog_head_stale_reason` re-checks BOTH against the live entry on every
+# splice and drops the head when they disagree, so an old head that still matches
+# its incarnation plays from disk and an old head that does not is never served.
+# MEASURED 2026-11-12 with this at 86 400 s: 146 of the 337 heads on this box
+# (511.7 MB) had aged out of `_prog_head_lookup` while their own meta still read
+# `head_seconds: 6.0`, so `/api/preview/warm/status` answered `ready=false` for
+# rows whose click serves from disk — YouTube's newest-8 read 31/80 (39 %) by the
+# park's own gate against 64/105 on the plan's universe, and every pass re-queued
+# the same 34 rows. The REFRESH clock is `YOUTUBE_HEAD_REFRESH_AFTER_SEC` in
+# `warm_refresher`; this number only bounds how long an unmatched head may sit in
+# the tier before the LRU eviction owns it.
+_PROG_HEAD_TTL_SEC = 7 * 86400
 _PROG_HEAD_MIN_EVICT_AGE_SEC = 180
 # Floor of the SECOND eviction pass — the one that runs only when the grace
 # window cannot free enough. Measured 2026-11-08 on this box: a tier whose every
@@ -1111,29 +1150,42 @@ def _prog_head_status(video_id: str) -> Optional[dict]:
     Every tier is considered and the one covering the most seconds wins. A
     missing/expired/undersized head reads as a miss, exactly like
     `_prog_head_lookup` (the floor here is the same `_head_min_bytes`).
+    `age_sec` is the head file's own mtime age: `ready` answers "does a click
+    play from disk", `age_sec` answers "should the refresher re-capture it",
+    and the two are deliberately different clocks.
     """
     found = _best_prog_head(video_id)
     if not found:
         return None
     bin_path, _total, meta = found
     try:
-        size = bin_path.stat().st_size
+        stat = bin_path.stat()
     except OSError:
         return None
-    return {"bytes": size, "seconds": float(meta.get("head_seconds") or 0.0)}
+    return {
+        "bytes": stat.st_size,
+        "seconds": float(meta.get("head_seconds") or 0.0),
+        "age_sec": max(0.0, time.time() - stat.st_mtime),
+    }
 
 
 def prog_head_status(url: str) -> dict:
-    """`{ready, bytes, seconds, platform}` for the warm-status route."""
+    """`{ready, bytes, seconds, age_sec, platform}` for the warm-status route."""
     from services.youtube_innertube import extract_video_id
 
-    out = {"ready": False, "bytes": 0, "seconds": 0.0, "platform": "YouTube"}
+    out = {"ready": False, "bytes": 0, "seconds": 0.0, "age_sec": None,
+           "platform": "YouTube"}
     vid = extract_video_id((url or "").strip())
     if not vid:
         return out
     found = _prog_head_status(vid)
     if found:
-        out.update(ready=True, bytes=found["bytes"], seconds=found["seconds"])
+        out.update(
+            ready=True,
+            bytes=found["bytes"],
+            seconds=found["seconds"],
+            age_sec=found["age_sec"],
+        )
     elif _budget_refused(vid):
         out["reason"] = "budget"
     return out
@@ -1336,6 +1388,95 @@ def _budget_refused(vid: str) -> bool:
     return stamp is not None and time.monotonic() - stamp < _BUDGET_REFUSED_TTL_SEC
 
 
+def _claim_prog_head_warm(vid: str, prefer_height: int) -> Optional[tuple]:
+    """`(key, event)` for a RUN that owns this head now, or None when one does.
+
+    CLAIMED AT RUN START, NOT AT SUBMIT (measured 2026-11-12). The claim used to
+    be taken when the job was handed to `GESTURE_WARM_EXECUTOR`, and its only
+    release is the `finally` of a run — so a job the 2-worker pool never STARTED
+    left its key claimed forever, and every later kickoff for that video returned
+    silently. That is how 34 YouTube rows stayed `queued` on every pass for 40
+    minutes with no `prog head warm:` line and no capture in the store, while the
+    same row captured 934 217 B in 3.0 s from a fresh process. A claim that only
+    a RUN can take can only be cleared by one.
+    """
+    key = f"proghead:{vid}:{prefer_height}"
+    with _YOUTUBE_WARM_LOCK:
+        if key in _YOUTUBE_WARM_INFLIGHT:
+            return None
+        done = threading.Event()
+        _YOUTUBE_WARM_INFLIGHT[key] = done
+        return key, done
+
+
+def _release_prog_head_warm(claim: tuple) -> None:
+    key, done = claim
+    with _YOUTUBE_WARM_LOCK:
+        _YOUTUBE_WARM_INFLIGHT.pop(key, None)
+    done.set()
+
+
+def warm_prog_head_blocking(
+    url: str,
+    prefer_height: int = 360,
+    *,
+    force: bool = False,
+) -> str:
+    """Capture ONE head in the CALLER'S THREAD and answer what happened.
+
+    Returns ``"warmed"`` | ``"already"`` | ``"failed"`` | ``"budget"`` |
+    ``"busy"`` | ``"gate"``.
+
+    WHY A BLOCKING ENTRY EXISTS (measured 2026-11-12): the refresher QUEUED the
+    row and never heard back. `GET /api/preview/warm/refresh` read
+    `youtube: {"planned":105, "already":57, "queued":34, "dead":14}` on every
+    pass for 40 minutes while the `prog_head` store gained no file and this
+    module logged no `prog head warm:` line at all — and the SAME row captured
+    934 217 B in 3.0 s when the same call was made from a fresh process. Work
+    handed to a pool is work nobody owns; the leg pays the capture itself, under
+    its own deadline and byte ceiling, and counts the outcome per row.
+
+    ``force`` re-captures even when a complete head is on disk (the refresh
+    clock, not the serving clock).
+    """
+    from services.youtube_innertube import extract_video_id
+
+    vid = extract_video_id((url or "").strip())
+    if not vid:
+        return "failed"
+    if not force and _prog_head_lookup(vid, prefer_height) and (
+        _prog_head_index_complete(vid, prefer_height)
+    ):
+        return "already"
+    if _budget_refused(vid):
+        return "budget"
+    claim = _claim_prog_head_warm(vid, prefer_height)
+    if claim is None:
+        return "busy"
+    try:
+        from deps import WARM_WORK_SEMAPHORE
+
+        if _bot_gate_paused():
+            logger.info("prog head warm: %s skipped, bot-gate pause armed", vid)
+            return "gate"
+        from services.preview.session import _prog_head_deps
+
+        with WARM_WORK_SEMAPHORE:
+            ok = _youtube_prog_head_warm(
+                (url or "").strip(),
+                vid,
+                prefer_height,
+                _prog_head_deps(),
+                force=force,
+            )
+        return "warmed" if ok else "failed"
+    except Exception:  # noqa: BLE001 - a warm must never raise into the pass
+        logger.info("prog head warm (blocking) raised for %s", vid, exc_info=True)
+        return "failed"
+    finally:
+        _release_prog_head_warm(claim)
+
+
 def kickoff_youtube_prog_head_warm(
     url: str,
     prefer_height: int,
@@ -1354,27 +1495,25 @@ def kickoff_youtube_prog_head_warm(
         return
     if _budget_refused(vid):
         return
-    key = f"proghead:{vid}:{prefer_height}"
-    with _YOUTUBE_WARM_LOCK:
-        if key in _YOUTUBE_WARM_INFLIGHT:
-            return
-        done = threading.Event()
-        _YOUTUBE_WARM_INFLIGHT[key] = done
 
     def _run() -> None:
         from deps import WARM_WORK_SEMAPHORE
-        if time.monotonic() < _warm_bot_gate_pause_until:
-            return
+
+        claim = _claim_prog_head_warm(vid, prefer_height)
+        if claim is None:
+            return  # a run owns this head right now
         try:
+            if _bot_gate_paused():
+                logger.info(
+                    "prog head warm: %s skipped, bot-gate pause armed", vid
+                )
+                return
             with WARM_WORK_SEMAPHORE:
                 _youtube_prog_head_warm(
                     url, vid, prefer_height=prefer_height, deps=deps
                 )
         finally:
-            with _YOUTUBE_WARM_LOCK:
-                ev = _YOUTUBE_WARM_INFLIGHT.pop(key, None)
-            if ev is not None:
-                ev.set()
+            _release_prog_head_warm(claim)
 
     from deps import GESTURE_WARM_EXECUTOR
 
@@ -1826,15 +1965,19 @@ def _hls_head_warm(
 
 
 def _youtube_prog_head_warm(
-    url: str, vid: str, prefer_height: int, deps: ProgHeadDeps
+    url: str, vid: str, prefer_height: int, deps: ProgHeadDeps,
+    *, force: bool = False,
 ) -> bool:
     # NOTHING IS REDONE. `kickoff_youtube_prog_head_warm` already skips a
     # complete head, but the refresher calls THIS body directly and used to pay a
     # full resolve (an innertube race, measured 0.6-1.5 s) on every pass for a row
     # that was already warm. A DASH head counts like any other: `index_end` is
     # recorded as 0 because a muxed file has no "index end" to chase.
-    if _prog_head_lookup(vid, prefer_height) and _prog_head_index_complete(
-        vid, prefer_height
+    # `force` is the REFRESH clock: a head that is served fine but older than the
+    # refresher's bound is rebuilt, because the upstream signature inside it is
+    # what dies first.
+    if not force and _prog_head_lookup(vid, prefer_height) and (
+        _prog_head_index_complete(vid, prefer_height)
     ):
         return True
     tier = None
@@ -1848,12 +1991,7 @@ def _youtube_prog_head_warm(
             from services.ytdlp_hls import _youtube_soft_neg_error
 
             if _youtube_soft_neg_error(exc):
-                global _warm_bot_gate_pause_until
-                if time.monotonic() >= _warm_bot_gate_pause_until:
-                    _warm_bot_gate_pause_until = (
-                        time.monotonic() + _FULL_WARM_BACKOFF_SEC
-                    )
-                    logger.warning(f"YouTube bot-gate detected; warm paused {int(_FULL_WARM_BACKOFF_SEC // 3600)}h")
+                _note_soft_neg(exc)
             logger.debug("prog head warm resolve failed %s: %s", vid, exc)
             return False
         if tier is None:
