@@ -17153,3 +17153,39 @@ Instrument notes, so the next reader trusts the number: the gate's `BASE` is `ht
 `localhost` resolves to `::1` first on this box (a second instance on 127.0.0.1 answered `ready=true` for the same
 URL while the gate's own reading was consistent) - the two spellings were checked side by side and both returned
 `{"ready":true,...,"session_available":true}` for `twitch.tv/videos/2926035553`.
+
+### §89 — the clip row's 409 storm: `master.m3u8` retried 10 times over 19.4 s while the MP4 was ready
+
+The gate's `--phase` cell for the clip row, before any fix:
+
+```
+session 64ms@39ms [...s=200...] | master 413ms@7152ms [q=2,ttfb=206,s=409,net] x10(last=19396ms)
+prog — | media — | seg0 — | meta — | canplay — | frame — | poster 96
+row 1 | clip:twitch | twitch.tv/titiltei/clip/HelpfulFrigidTofuNotATK-2afrXl1SPGIBOaMN
+```
+
+Ten `409` on the master, hls.js retrying each one, no frame in 20 s - while the same session's
+`/api/preview/hls/<sid>/stream.mp4` served `200 video/mp4` with a real `ftypisom` box in **157 ms**.
+
+Cause, named at the source: the create body is an EARLY snapshot of the session (`kind=hls`,
+`resolving=true`, `resolve_ms 78`), the resolve then flips the session to progressive, and
+`routers/preview.py:2490` answers 409 on the master for exactly that state. Three client paths already
+flip on that 409 (App.tsx:3096, ChannelExplorePopup:1848); `TwitchClipPopup` was the one player that
+retried forever, and its `adoptSession` probe treated 409 as "stale session" and created a second
+session that answered the same 409.
+
+Landed here:
+- `src/components/TwitchClipPopup.tsx`: `adoptSession` adopts a 409 session as PROGRESSIVE
+  (`/api/preview/hls/<sid>/stream.mp4`) instead of calling it stale; the hls error handler flips the
+  source once per session on a 409 whose failing URL belongs to that session, mirroring App.tsx.
+- `backend/services/preview/session.py:1025`: a snapshot that carried `cached_progressive_path` is now
+  restored with `kind="progressive"`. The resolve path already sets both together
+  (`_try_use_full_mux_cache`); the snapshot restore carried the path WITHOUT the kind, so the body said
+  `hls` while the master route said 409 - the two halves disagreed by construction.
+- `scripts/verify-warm-instant.mjs --console`: the gate now pipes the app's own console into its log.
+  Without it a row that 409s for 19 s reports "no frame in 20 s" and not one word about why.
+
+Re-measurement of the clip arm is PENDING and stated as such: the dev API restarted mid-run twice
+(`ERR_CONNECTION_REFUSED` at 07:51:10) because a concurrent lane is editing `warm_refresher.py`, and a
+row measured across a backend restart is not a measurement of the row. The gate is the same command once
+that lane is quiet.

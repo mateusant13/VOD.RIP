@@ -723,6 +723,17 @@ if (boxTooBusy) {
 
 // ── browser: invisible, our own ────────────────────────────────────────────
 const { browser, page } = await launchAppBrowser({ headed: HEADED, port: PORT });
+// `--console` pipes the APP's own console into this log. Without it a row that
+// answers 409 on its master for 19 s reports "no frame in 20 s" and not one word
+// about why; with it the player's own `hls_fatal` / session lines are the
+// evidence, in the order the app printed them.
+if (flag('console')) {
+  page.on('console', (m) => {
+    const text = m.text().replace(/\s+/g, ' ').slice(0, 220);
+    if (text) log(`CONSOLE[${m.type()}] ${text}`);
+  });
+  page.on('pageerror', (e) => log(`PAGEERROR ${String(e).slice(0, 220)}`));
+}
 let exitCode = 3;
 try {
   // The app auto-POSTs platform toggles to /api/settings 800 ms after a change.

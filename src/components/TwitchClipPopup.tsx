@@ -53,6 +53,7 @@ import {
   resolvePreviewPlayback,
 } from '../previewPlayerUtils';
 import { fracToSec, secToFrac, trimButtonDeltaForEndpoint } from '../trimUtils';
+import { directApiUrl } from '../lib/directApi';
 import { PREVIEW_DEFAULT_VOLUME, panelPosAfterResize, startPanelResizeDrag } from '../layoutUtils';
 import { PanelResizeHandles, type ResizeEdge } from '../explorePopupUtils';
 import type { PanelSize } from '../types';
@@ -254,6 +255,8 @@ function TwitchClipPopupBody({
   const holdPlayheadRef = useRef(false);
   const hlsRef = useRef<Hls | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  /** The ONE 409 -> stream.mp4 switch this popup allows per session. */
+  const flippedRef = useRef<string | null>(null);
   /** Load start of this clip preview — any user unpause at/after this
    *  timestamp suppresses the load-complete auto-pause. */
   const loadingSinceRef = useRef(0);
@@ -306,6 +309,19 @@ function TwitchClipPopupBody({
     const adoptSession = async (sid: string): Promise<boolean> => {
       try {
         const probe = await fetch(`/api/preview/hls/${sid}/master.m3u8`);
+        // 409 IS AN ANSWER, NOT A STALE SESSION. Measured 2026-11-12: a Twitch
+        // clip's master answers 409 ("this session is progressive - use
+        // stream.mp4") for the whole life of the session, so `!probe.ok` threw,
+        // the popup created a second session, got the same 409, and the row
+        // painted no frame in 20 s. A 409 means the local MP4 is ready now.
+        if (probe.status === 409) {
+          if (cancelled) return true;
+          sessionIdRef.current = sid;
+          timelineOffsetRef.current = 0;
+          setPlayback({ url: directApiUrl(`/api/preview/hls/${sid}/stream.mp4`), kind: 'progressive' });
+          setLoading(false);
+          return true;
+        }
         if (!probe.ok) throw new Error(`stale session ${sid.slice(0, 8)}`);
         if (cancelled) return true;
         sessionIdRef.current = sid;
@@ -467,6 +483,30 @@ function TwitchClipPopupBody({
     });
     hls.on(Hls.Events.ERROR, (_evt, data) => {
       if (cancelled || !data.fatal) return;
+      // A 409 ON THIS SESSION'S MASTER MEANS "PROGRESSIVE - USE stream.mp4", AND
+      // hls.js RETRIES IT FOREVER. Measured 2026-11-12: a Twitch clip answered
+      // its session in 104 ms with `kind=hls, resolving=true`, then the master
+      // answered 409 on every attempt and this handler called `startLoad()`
+      // again - the row painted no frame in 20 s while
+      // `/api/preview/hls/<sid>/stream.mp4` served a real 157 ms `ftypisom`
+      // MP4. App.tsx and ChannelExplorePopup already flip on this signal; the
+      // clip popup was the one player that did not.
+      const failing = String(
+        (data as { response?: { url?: string; code?: number } })?.response?.url
+        ?? (data as { url?: string })?.url
+        ?? '',
+      );
+      const status = Number((data as { response?: { code?: number } })?.response?.code ?? 0);
+      const sid = sessionIdRef.current;
+      if (status === 409 && sid && failing.includes(`/api/preview/hls/${sid}/`) && flippedRef.current !== sid) {
+        flippedRef.current = sid;
+        hls.stopLoad();
+        hls.detachMedia();
+        hls.destroy();
+        if (hlsRef.current === hls) hlsRef.current = null;
+        setPlayback({ url: directApiUrl(`/api/preview/hls/${sid}/stream.mp4`), kind: 'progressive' });
+        return;
+      }
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
         hls.startLoad();
       } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {

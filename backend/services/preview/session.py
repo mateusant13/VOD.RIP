@@ -1022,6 +1022,18 @@ class PreviewManager:
             prefer_height=prefer_height,
             anonymous=anonymous,
         )
+        # ONE INVARIANT: a session that carries a cached progressive file IS
+        # progressive, because `services/preview/hls.py` answers 409 on its master
+        # for exactly that condition and both players then have to switch source.
+        # Measured 2026-11-12 (twitch clip row, gate `--phase`): the create body
+        # said `kind=hls, playlist_ready=false`, the master answered `409` on TEN
+        # tries over 19.4 s, hls.js retried each one, and the row painted no frame
+        # in 20 s - while `/api/preview/hls/<sid>/stream.mp4` served a real MP4 in
+        # 157 ms. The resolve path sets kind and the path together (see the
+        # `_try_use_full_mux_cache` branch below); the SNAPSHOT restore carried the
+        # path without the kind, so the two halves disagreed.
+        if getattr(session, "cached_progressive_path", None):
+            session.kind = "progressive"
         # Same rule as the resolve path: a snapshot of a BROADCAST is a live
         # session. The RAM tier carries the extract it was warmed from
         # (`explore_yt_info`); the DISK tier drops that dict and persists the one
