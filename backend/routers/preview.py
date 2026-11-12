@@ -568,6 +568,37 @@ async def preview_warm(req: PreviewWarmRequest):
     from services.preview.session import warm_session_available
 
     _avail = warm_session_available(url, 360)
+    plat_name = detect_platform(url)
+    # A CLIP'S CLICK IS ITS RESOLVE (measured 2026-11-12, §79). Cold clip click
+    # through this API: create 166 ms, then the master request waited 3 281 ms on
+    # the resolve and answered 503, and the gate's browser arm recorded
+    # `playing 4 852 ms`. The SAME clip clicked again (GQL cache warm): create
+    # 15 ms, first media bytes 154 ms, `progressive` immediately. The resolve
+    # itself is 1 832 ms cold / 345 ms warm, so the hover is the whole fix: clips
+    # are immutable, and `_resolved_stream_cache` already keys them by slug.
+    from services.ytdlp_service import is_clip_url
+
+    if plat_name in ("Twitch", "Kick") and is_clip_url(url):
+        from deps import INFO_EXECUTOR
+
+        def _warm_clip() -> None:
+            try:
+                from services.preview.session import resolve_stream_info
+
+                resolve_stream_info(
+                    url,
+                    prefer_height=int(req.prefer_height or 720),
+                    priority="background",
+                )
+            except Exception:  # noqa: BLE001 - a warm never fails a hover
+                logger.debug("clip hover warm failed url=%s", url[:80], exc_info=True)
+
+        try:
+            INFO_EXECUTOR.submit(_warm_clip)
+            return {"warmed": True, "reason": "clip", "session_available": _avail}
+        except Exception:  # noqa: BLE001 - pool shut down: answer the disk fact only
+            logger.debug("clip hover warm not queued", exc_info=True)
+            return {"warmed": False, "reason": "pool", "session_available": _avail}
     if detect_platform(url) != "YouTube":
         return {"warmed": False, "reason": "not_youtube", "session_available": _avail}
     # THE ROW'S WARM SUMMARY CARRIES THE DISK-LANE FACT. The client already

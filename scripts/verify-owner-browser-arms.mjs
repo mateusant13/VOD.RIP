@@ -799,6 +799,11 @@ try {
     // the vod arm reported NO MEDIA with the master and the first resource in the
     // network log, while the seek harness on the SAME url played and sought in
     // 562 ms. So before blaming the press, look for a playing element.
+    // Declared BEFORE the vanished-card branch reads it: measured 2026-11-12 the
+    // clip arm threw `ReferenceError: Cannot access 'msFrom' before
+    // initialization` at that assignment (temporal dead zone), which aborted the
+    // whole run with INSTRUMENT FAULT and hid the clip verdict.
+    let msFrom = '';
     if (ms === null && !pressed) {
       ms = await playingSince(t0, 8000, arm);
       if (ms !== null) msFrom = ' [the card vanished because the preview was already opening]';
@@ -806,7 +811,6 @@ try {
     // DOM FIRST; THE APP'S OWN first_playable ONLY WHEN THE ELEMENT IS INVISIBLE
     // to the detector (paused-but-painted, autoplay still pending). Labelled,
     // never silently substituted.
-    let msFrom = '';
     if (ms === null) {
       const platform = arm === 'video' ? 'youtube' : arm === 'vod' ? 'twitch' : 'twitch';
       const led = await ledgerFirstPlayable(t0, platform);

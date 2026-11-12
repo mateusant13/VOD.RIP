@@ -523,6 +523,53 @@ const _warmVodTimers = new Map<string, number>();
 const _warmVodDone = new Map<string, number>();
 const WARM_VOD_DONE_TTL_MS = 90_000;
 
+/**
+ * Hover/render warm for a Twitch or Kick CLIP's resolve.
+ *
+ * A clip's click IS its resolve: measured 2026-11-12 against the live API, a cold
+ * clip answered `create 166 ms` and then blocked 3 281 ms on the resolve
+ * (`503` from the master route, then `409 use stream.mp4` once it landed), and the
+ * gate's browser arm recorded `playing 4 852 ms` for it. The SAME clip clicked
+ * again — GQL cache warm — answered `create 15 ms` and served its first 64 KB in
+ * `154 ms`. Clips are immutable, so one warm buys every later click; the backend
+ * caches the resolve by slug (`twclip:<slug>:<height>`).
+ */
+const _warmClipInflight = new Set<string>();
+const _warmClipDone = new Map<string, number>();
+
+export function warmClipPreview(url: string, delayMs = 0): void {
+  const trimmed = url.trim();
+  if (!trimmed || !isClipUrl(trimmed)) return;
+  const platform = detectUrlPlatform(trimmed);
+  if (platform !== 'twitch' && platform !== 'kick') return;
+  const doneAt = _warmClipDone.get(trimmed);
+  if (doneAt !== undefined && Date.now() - doneAt < WARM_VOD_DONE_TTL_MS) return;
+  if (_warmClipInflight.has(trimmed)) return;
+  const run = () => {
+    if (_warmClipInflight.has(trimmed)) return;
+    _warmClipInflight.add(trimmed);
+    void apiPost<{ warmed?: boolean }>('/api/preview/warm', { url: trimmed }, { signal: backgroundSignal() })
+      .then(() => { _warmClipDone.set(trimmed, Date.now()); })
+      .catch(() => {})
+      .finally(() => { _warmClipInflight.delete(trimmed); });
+  };
+  if (delayMs <= 0) run();
+  else window.setTimeout(run, delayMs);
+}
+
+/** The first CLIP url of a channel's rows — the clip twin of `pickChannelRowVodToWarm`. */
+export function pickChannelRowClipToWarm(ch: {
+  vodVideos?: ReadonlyArray<{ platform?: string; url?: string; content_kind?: string }>;
+  clipVideos?: ReadonlyArray<{ platform?: string; url?: string; content_kind?: string }>;
+}): string | null {
+  for (const v of [...(ch.vodVideos ?? []), ...(ch.clipVideos ?? [])]) {
+    if (v.content_kind !== 'clip') continue;
+    if (!isTwitchPlatform(v.platform) && v.platform !== 'Kick' && v.platform !== 'kick') continue;
+    if (v.url) return v.url;
+  }
+  return null;
+}
+
 export function warmTwitchVodPreview(url: string, delayMs = 90): void {
   const trimmed = url.trim();
   if (!trimmed || isClipUrl(trimmed)) return;

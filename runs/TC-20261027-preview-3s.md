@@ -16628,3 +16628,51 @@ timeline at the seam: it asks for the next segment and gets it in 0.19-0.33 s (1
 that is the warm-instant gate's arm, which is armed on the first quiet window
 (`tmp/run-gates-on-quiet.py`, ceiling 22 %, 6 h window) and reports a `VOID-BUSY` honestly when the
 owner is gaming.
+
+### §78 - a SERVED live body must survive one keepwarm refresh (rung 404, fixed)
+
+`playlist._install_playlist_body` dropped a replaced body's resource ids at install, on the
+assumption that "the player cannot ask for them without refetching the playlist". A LIVE body breaks
+that assumption: the keepwarm re-mints the master every 5 s, so a player holding a body served
+milliseconds ago is one generation behind. Measured in the gate-run log:
+
+```
+04:30:34.013 GET /api/preview/hls/dd05e1a939c83cad/resource?id=bb00d1540d14d38e 404
+04:30:34.284 GET /api/preview/hls/96029f3056506ae9/resource?id=948b74439b9894c2 404
+```
+
+while the master that minted those ids had answered in 4-5 ms (a cache hit). Two live channels, one
+404 each, i.e. a player that would stall on its rung.
+
+Fix: `resource_map_bodies` now holds `(current, previous)` per playlist url and the ids of a replaced
+body survive until the NEXT rewrite installs a third generation (one generation of grace, bounded at
+2x — the tripwire still reports a body past the ceiling). Mirror
+`backend/tests/test_resource_id_generation_grace.py`: 3 passed with the fix, and the same file was
+watched RED against the pre-fix drop (`AssertionError` on `s.resource_map["a1"]`).
+
+### §79 - a clip's click IS its resolve; warmed at render and at paste (4 852 ms -> 170 ms)
+
+Gate `verify-owner-browser-arms.mjs`, clip arm, in the owner's Chrome: `playing 4 852 ms` with no
+video element for the first 4 061 ms. Server side, on the real clip
+(`caedrel/clip/GrotesqueCrunchyStingrayTinyFace-hzdVIdByVTF5BOCZ`):
+
+| attempt | create | master/playback | first media bytes | kind |
+|---|---|---|---|---|
+| cold | 166 ms | `503` after 3 281 ms (resolve), then `409 use stream.mp4` | — | resolving |
+| warm (same clip, second click) | 15 ms | `206` in 154 ms | 65 536 B `video/mp4` at 170 ms | progressive |
+
+The resolve itself: `get_clip_signed_variants_sync` 1 832 ms cold / 345 ms warm (its own cache).
+Clips are immutable, so one warm buys every later click — and nothing ever warmed a clip: the client's
+`warmTwitchVodPreview` and `warmYoutubePreview` both refuse clip URLs by design, so both the row path
+and the PASTE path (the gate's own clip arm) warmed nothing.
+
+Landed:
+- `POST /api/preview/warm` answers `{warmed: true, reason: "clip"}` for a Twitch/Kick clip and runs the
+  resolve on `INFO_EXECUTOR` at `priority="background"` (measured 11-15 ms answer);
+- `warmClipPreview(url)` + `pickChannelRowClipToWarm(ch)` in `src/previewPlayerUtils.ts`, wired to the
+  EAGER row warm (same 3-channel stagger) and to the URL-paste branch, which previously fell through
+  to `warmTwitchVodPreview` (a no-op for clips);
+- `verify-owner-browser-arms.mjs`: fixed the `ReferenceError: Cannot access 'msFrom' before
+  initialization` that aborted the whole run with `INSTRUMENT FAULT` and hid the clip verdict — the
+  declaration is now above the branch that assigns it;
+- UI rebuilt (`npm run build-copy`, exit 0, 20.8 s) so the browser arms measure the new bundle.

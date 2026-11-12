@@ -67,6 +67,8 @@ import {
   warmYoutubePreviewBatch,
   warmYoutubePreviewFull,
   warmTwitchVodPreview,
+  warmClipPreview,
+  pickChannelRowClipToWarm,
   bindYoutubeChannelScrollWarm,
   planChannelWarmUrls,
   planChannelsWarmUrls,
@@ -1353,6 +1355,12 @@ export default function App() {
         const at = timers.indexOf(id);
         if (at >= 0) timers.splice(at, 1);
         warmTwitchVodPreview(url, 0);
+        // THE CLIP ROW OF THE SAME CHANNEL, warmed for the same reason: a clip's
+        // click IS its resolve (measured 2026-11-12: cold 4 852 ms to playing in
+        // the owner's browser, 170 ms warm). Backend caches by clip slug, so one
+        // warm per row satisfies every click of it inside the 90 s window.
+        const clipUrl = pickChannelRowClipToWarm(ch);
+        if (clipUrl) warmClipPreview(clipUrl, 0);
       }, i * 250);
       timers.push(id);
     });
@@ -6601,7 +6609,13 @@ export default function App() {
       // warm only fires for channel rows. Start it at the PASTE with
       // no delay; the click then joins the same resolve (single
       // flight on the server) instead of paying a second one.
-      warmTwitchVodPreview(trimmed, 0);
+      //
+      // A PASTED CLIP goes to its own warm: `warmTwitchVodPreview` refuses clips
+      // by design, so before 2026-11-12 a pasted clip warmed NOTHING and the
+      // paste-then-click path paid the 3.3 s resolve (the gate's clip arm: 4 852
+      // ms to playing). Same 90 s backend coalescer, same single flight.
+      if (isClipUrl(trimmed)) warmClipPreview(trimmed, 0);
+      else warmTwitchVodPreview(trimmed, 0);
     }
   }, []);
 
