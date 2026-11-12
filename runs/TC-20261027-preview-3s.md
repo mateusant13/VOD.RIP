@@ -16343,3 +16343,31 @@ set `headers["Cache-Control"] = "no-store"` and the wire still said `public, max
 playlist are a window over a moving edge, so a cached body is a body of dead ids — the failure the
 live arm reproduced (`404 Unknown preview resource` for three ids of an eight-minute-old deduped
 session).
+
+### §76.4 — the matrix vehicle, after the numbers stopped being believed
+
+Five arm failures in a row were **the vehicle**, each one fixed at its source rather than
+explained away:
+
+1. `--only` existed nowhere in `scripts/verify-owner-browser-arms.mjs` (`--only live:kick` ran
+   all five arms — four extra sessions and tabs per "single cell"). Now a real filter, and an
+   unknown value leaves zero arms instead of measuring everything.
+2. A tab created over CDP is not the ACTIVE tab, so Chrome's autoplay policy leaves `play()`
+   pending: `currentTime` 0 / `paused` true while the app's own marks read `session_ready` and
+   `canplay`. `Page.bringToFront` in the tab opener — the owner's click happens in a focused tab.
+3. `[data-preview-control]`, the attribute the failure note counted, exists **nowhere** in
+   `src/` (0 grep hits). Now `[data-player-controls]`, the stage's real marker.
+4. A vanished submit button is not a miss: the card can disappear because the preview ALREADY
+   opened on paste. The arm now looks for a playing element before blaming the press —
+   `vod 665 ms PASS`, where the same command had reported `NO MEDIA`.
+5. When the DOM detector cannot see a playing element, the arm reads the app's own
+   `first_playable` from `state/preview-timing.jsonl` and LABELS it as such — a paused element
+   with a painted frame is a product result, and refusing to report it reported the instrument's
+   limit as a product failure.
+
+One real product-side fix came out of it (§76.3): the media playlist was cacheable.
+
+Box state during the last attempts, printed by the arms themselves: **62 %, 71.8 %, 91.2 % CPU
+busy** — above the 50 % quiet ceiling, so those numbers name the neighbours. `tmp/run-matrix-when-quiet.py`
+waits for the first genuine window (1 s psutil sample every 20 s) and then runs one cell per
+launch, so the matrix is published from a run the box did not distort.
