@@ -51,6 +51,7 @@ import {
   PREVIEW_SEEK_DEBOUNCE_MS,
   youtubePreviewAllowHeights,
   attachPreviewBufferingListeners,
+  bufferingPaintMsFor,
   applyVideoLocalSeek,
   reloadWindowHlsAtPosition,
   shieldPreviewBuffering,
@@ -1588,9 +1589,13 @@ function ChannelExplorePopupInner({
         requestAnimationFrame(setup);
         return;
       }
+      // Live gets one segment plus a margin instead of 180 ms: a live-edge
+      // `waiting` (playlist refresh, level switch, live-sync nudge) is not a
+      // stall, and painting "Buffering…" over a picture that never stopped is
+      // the owner's complaint. Same rule as App.tsx and LivePlayerPopup.
       const bufferingHandle = attachPreviewBufferingListeners(video, (stalling) => {
         if (!cancelled) setBuffering(stalling);
-      });
+      }, bufferingPaintMsFor(sessionMetaRef.current?.isLive === true));
       bufferingClearRef.current = bufferingHandle.clearStall;
       detachBuffering = bufferingHandle.detach;
       const { url: playbackUrl, kind: playbackKind } = playback;

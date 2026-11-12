@@ -89,6 +89,7 @@ import {
   slideLongVodWindowHls,
   type LongVodLevelDetails,
   attachPreviewBufferingListeners,
+  bufferingPaintMsFor,
   applyVideoLocalSeek,
   bindLongVodWindow,
   reloadWindowHlsAtPosition,
@@ -2598,9 +2599,17 @@ export default function App() {
         requestAnimationFrame(setup);
         return;
       }
+      // A LIVE stream's `waiting` events come from the live-edge cadence
+      // itself (playlist refresh, level switch, live-sync nudge) and hls.js
+      // recovers from those well inside one segment. 180 ms — right for a VOD
+      // fragment gap on a hot socket — paints "Buffering…" over a picture that
+      // never actually stopped. Measured 2026-11-12 in the owner's Chrome: the
+      // live arm registers several `waiting` events per minute with no visible
+      // freeze. Live gets one segment plus a margin; a genuine freeze still
+      // paints and the 8 s stall watchdog reloads.
       const bufferingHandle = attachPreviewBufferingListeners(video, (stalling) => {
         if (!cancelled) setPreviewBuffering(stalling);
-      });
+      }, bufferingPaintMsFor(previewIsLiveRef.current));
       previewBufferingClearRef.current = bufferingHandle.clearStall;
       detachBuffering = bufferingHandle.detach;
       const { url: playbackUrl, kind: playbackKind } = previewPlayback;

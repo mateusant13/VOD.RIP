@@ -56,7 +56,7 @@ import { EnablePluginPrompt } from './EnablePluginPrompt';
 import TwitchLogoIcon from './TwitchLogoIcon';
 import TwitchClipPopup from './TwitchClipPopup';
 import { previewRetryAfterError, previewDeadlineVerdict, type PreviewRetryState } from '../previewRetry';
-import { attachPreviewBufferingListeners, isPermanentPreviewFailure, LIVE_BUFFERING_PAINT_MS, type PreviewBufferingHandle } from '../previewPlayerUtils';
+import { attachPreviewBufferingListeners, bufferingPaintMsFor, isPermanentPreviewFailure, type PreviewBufferingHandle } from '../previewPlayerUtils';
 import { noteDiag } from '../previewDiag';
 import { PreviewTiming } from '../previewTiming';
 import { noteUserUnpause, pauseOtherPreviews, registerPreviewPlayback } from '../previewPlaybackBus';
@@ -2023,7 +2023,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const bufferingHandle = attachPreviewBufferingListeners(video, (stalling) => {
       if (stalling && !hasPlayedOnceRef.current) return;
       setBuffering(stalling);
-    }, LIVE_BUFFERING_PAINT_MS);
+    }, bufferingPaintMsFor(true));
     bufferingHandleRef.current = bufferingHandle;
     const onTimeClearBuffer = () => {
       if (!hasPlayedOnceRef.current) return;

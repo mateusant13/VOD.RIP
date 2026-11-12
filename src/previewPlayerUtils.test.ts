@@ -19,6 +19,11 @@ import {
   waitForPreviewMuxVerdict,
   waitForPreviewSessionReady,
   youtubePreviewAllowHeights,
+  attachPreviewBufferingListeners,
+  DEFAULT_BUFFERING_PAINT_MS,
+  LIVE_BUFFERING_PAINT_MS,
+  __resetBufferingShieldForTests,
+  bufferingPaintMsFor,
 } from './previewPlayerUtils';
 
 describe('youtubePreviewAllowHeights (quality policy)', () => {
@@ -784,5 +789,88 @@ describe('previewAttachStartPosition (the element clock, not the VOD clock)', ()
     expect(previewAttachStartPosition(120, false, 0, true)).toBe(-1);
     expect(previewAttachStartPosition(Number.NaN, false, 0)).toBe(0);
     expect(previewAttachStartPosition(-30, false, 0)).toBe(0);
+  });
+});
+
+describe('attachPreviewBufferingListeners paint threshold', () => {
+  /**
+   * The owner's complaint ("fix buffering for ANY livestream — it should never
+   * appear") had one measurable cause: every surface attached this listener
+   * with the 180 ms default, INCLUDING live.
+   *
+   * A live stream emits `waiting` from its own live-edge cadence — a playlist
+   * refresh, a level switch, an hls.js live-sync nudge — and recovers inside
+   * one segment without the picture ever stopping. Painting "Buffering…" at
+   * 180 ms is therefore a false report on a healthy stream.
+   *
+   * Measured 2026-11-12 in the owner's Chrome: several `waiting` events per
+   * minute on a live arm whose frames never froze. The three surfaces
+   * (App.tsx, ChannelExplorePopup.tsx, LivePlayerPopup.tsx) now pass the live
+   * threshold; this pins both halves so a future edit cannot collapse them
+   * back into one number.
+   */
+  const makeVideo = () => {
+    const listeners = new Map<string, Array<() => void>>();
+    const video = {
+      readyState: 4,
+      networkState: 2,
+      currentTime: 10,
+      paused: false,
+      buffered: { length: 0, start: () => 0, end: () => 0 },
+      error: null,
+      addEventListener: (ev: string, fn: () => void) => {
+        listeners.set(ev, [...(listeners.get(ev) ?? []), fn]);
+      },
+      removeEventListener: () => {},
+    } as unknown as HTMLVideoElement;
+    const fire = (ev: string) => (listeners.get(ev) ?? []).forEach((fn) => fn());
+    return { video, fire };
+  };
+
+  it('a VOD gap paints after 180 ms, a live nudge does not paint at all', () => {
+    // The shield is module state keyed to wall clock; an earlier case that
+    // seeked armed one and would make this `waiting` paint nothing.
+    __resetBufferingShieldForTests();
+    vi.useFakeTimers();
+    try {
+      // VOD: 180 ms of silence IS a stall worth reporting.
+      const vod = makeVideo();
+      const vodStates: boolean[] = [];
+      attachPreviewBufferingListeners(vod.video, (b) => vodStates.push(b));
+      vod.fire('waiting');
+      vi.advanceTimersByTime(179);
+      expect(vodStates).toEqual([]);
+      vi.advanceTimersByTime(2);
+      expect(vodStates).toEqual([true]);
+
+      // LIVE: the same 180 ms is the edge's own churn — must stay silent.
+      const live = makeVideo();
+      const liveStates: boolean[] = [];
+      attachPreviewBufferingListeners(live.video, (b) => liveStates.push(b), LIVE_BUFFERING_PAINT_MS);
+      live.fire('waiting');
+      vi.advanceTimersByTime(200);
+      expect(liveStates).toEqual([]);
+      // A real freeze still paints, one segment later.
+      vi.advanceTimersByTime(LIVE_BUFFERING_PAINT_MS);
+      expect(liveStates).toEqual([true]);
+      // And recovery clears it.
+      live.fire('playing');
+      expect(liveStates).toEqual([true, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the live threshold is strictly larger than the VOD one and under the 8 s watchdog', () => {
+    expect(LIVE_BUFFERING_PAINT_MS).toBeGreaterThan(DEFAULT_BUFFERING_PAINT_MS);
+    expect(LIVE_BUFFERING_PAINT_MS).toBeLessThan(8000);
+  });
+
+  it('every surface gets the live budget from the ONE helper', () => {
+    // App.tsx, ChannelExplorePopup.tsx and LivePlayerPopup.tsx all route here;
+    // before 2026-11-12 two of them passed no argument at all and a live
+    // stream painted "Buffering…" at 180 ms.
+    expect(bufferingPaintMsFor(true)).toBe(LIVE_BUFFERING_PAINT_MS);
+    expect(bufferingPaintMsFor(false)).toBe(DEFAULT_BUFFERING_PAINT_MS);
   });
 });

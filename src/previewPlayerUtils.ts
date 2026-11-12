@@ -2256,6 +2256,14 @@ export function isPreviewBufferingShielded(): boolean {
   return Date.now() < _bufferingShieldUntil;
 }
 
+/** Test-only: clear a shield an earlier case left armed. The shield is module
+ *  state keyed to wall clock, and a test that seeks (which arms 4-60 s) leaks
+ *  it into every later case in the same file — measured here as a `waiting`
+ *  that painted nothing because a previous case's 60 s shield was still up. */
+export function __resetBufferingShieldForTests(): void {
+  _bufferingShieldUntil = 0;
+}
+
 /**
  * Set local timeline position and wait for seeked (window-HLS in-chunk seek).
  *
@@ -2463,6 +2471,25 @@ export type PreviewBufferingHandle = {
  */
 export const DEFAULT_BUFFERING_PAINT_MS = 180;
 export const LIVE_BUFFERING_PAINT_MS = 1200;
+
+/**
+ * Which silence budget a surface should use for THIS playback.
+ *
+ * The three surfaces that play media (App's main preview, ChannelExplorePopup,
+ * LivePlayerPopup) each attach `attachPreviewBufferingListeners`, and two of
+ * them used the 180 ms default for every kind — INCLUDING live. That is the
+ * owner's complaint ("fix buffering for any livestream; it should never appear
+ * or delay a livestream"): a live stream emits `waiting` from its own edge
+ * cadence and hls.js recovers inside one segment without the picture stopping,
+ * so 180 ms reports a stall that never happened.
+ *
+ * One helper instead of three ternaries: a surface that forgets to pass it
+ * re-opens the defect, and there is nothing here worth parameterising further.
+ */
+export function bufferingPaintMsFor(isLive: boolean): number {
+  return isLive ? LIVE_BUFFERING_PAINT_MS : DEFAULT_BUFFERING_PAINT_MS;
+}
+
 export function attachPreviewBufferingListeners(
   video: HTMLVideoElement,
   onBuffering: (buffering: boolean) => void,
