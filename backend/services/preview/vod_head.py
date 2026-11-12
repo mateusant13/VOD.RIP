@@ -270,9 +270,23 @@ def playlist_age_sec(platform: str, vid: str) -> Optional[float]:
     """
     try:
         ages: List[float] = []
-        for path in _vod_head_dir().glob(f"{(platform or '').lower()}_{vid}_pl_*.m3u8"):
+        # ONE directory scan serves every row in a pass. `Path.glob` here was
+        # the defect: it walks the whole 1 922-entry head directory per CALL,
+        # and the refresher calls this once per row per pass (~300 rows), so a
+        # single pass paid ~577 k `scandir` entries of directory gets. Measured
+        # 2026-11-12 on the live dev API (pid 39588, `py-spy` stack inside
+        # `warm_refresher.run_pass` -> `head_is_fresh` -> `playlist_age_sec` ->
+        # `pathlib.glob`): **738.9 MB read and 17.58 s CPU in 30 s** while the
+        # API served nothing, i.e. the refresher was the busiest reader on the
+        # box. `_vod_head_names()` already keeps a 2 s name index for exactly
+        # this reason and the sibling `_vod_head_matching` uses it - this call
+        # was the one place that bypassed it.
+        prefix = f"{(platform or '').lower()}_{vid}_pl_"
+        for name in _vod_head_names():
+            if not (name.startswith(prefix) and name.endswith(".m3u8")):
+                continue
             try:
-                ages.append(time.time() - path.stat().st_mtime)
+                ages.append(time.time() - (_vod_head_dir() / name).stat().st_mtime)
             except OSError:
                 continue
     except OSError:
@@ -1120,7 +1134,14 @@ def _segment_index_for(platform: str, vid: str) -> dict:
         return hit[1]
     merged: dict = {}
     try:
-        names = list(_vod_head_dir().glob(f"{key}_*.json"))
+        # Same fix as `playlist_age_sec`: the name index, not a per-call glob
+        # over a 1 922-entry directory (see the measurement there).
+        key_prefix = f"{key}_"
+        names = [
+            _vod_head_dir() / n
+            for n in _vod_head_names()
+            if n.startswith(key_prefix) and n.endswith(".json")
+        ]
     except OSError:
         names = []
     for meta_path in names:

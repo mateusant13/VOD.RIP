@@ -18391,3 +18391,54 @@ Live effect next claim: the queue head is `transcribe-twitch-2921311569` (alanzo
 priority 500) behind the running `2914873637` (titiltei, 18 343 s at progress 0.580 and advancing —
 0.253 -> 0.580 in 53 min). With the ceiling honest, the alanzoka row takes the lane ALONE instead of
 splitting it with a second long pull.
+
+### §100.17 — The warm refresher globbed a 1 922-entry directory once per ROW, per pass
+
+Attribution first, because the watcher's COMMIT DM named only a pid and a number:
+
+```
+culprit   = python.exe(39588)  cmdline = python.exe run.py
+cwd       = ...\TESTE\VOD.RIP\backend      parent = py.exe(42660) "py -3.11 run.py"
+age       = 337 s              threads = 92
+```
+Mine (the dev API this lane runs), and **not parked**: over 8 s it spent 1.72 s of CPU, read 9.1 MB
+and wrote 16.6 MB; over 30 s, **17.58 s of CPU and 738.9 MB read** while the HTTP surface served no
+request. So the DM's `OWED`/parked reading was wrong about the state and right about the cause being a
+number worth explaining.
+
+`py-spy dump --pid 39588` named the loop:
+
+```
+Thread 39660 (active): "vod-warm-refresher"
+    _select_from (pathlib.py:356)
+    glob (pathlib.py:953)
+    playlist_age_sec (backend\services\preview\vod_head.py:273)
+    head_is_fresh (backend\services\preview\warm_refresher.py:1363)
+    run_pass (backend\services\preview\warm_refresher.py:2262)
+```
+`playlist_age_sec` called `Path.glob` on the head directory — **1 922 entries, 538 playlists** — for
+every row, every pass (~300 rows). Its sibling `_vod_head_matching` already answers the same question
+from a 2 s name index (`_vod_head_names`); this one call, and a second at `_segment_index_for`, bypassed
+it. Per-row directory walks: ~577 k `scandir` entries per pass.
+
+**Same work, both paths, 200 calls on the live directory:**
+```
+glob      14.282 ms/call  -> 300 rows = 4.28 s
+indexed    0.763 ms/call  -> 300 rows = 0.23 s      (18.7x)
+```
+Both sites now read `_vod_head_names()` and filter on prefix/suffix; the `stat` per match is unchanged,
+so the answer is identical (pinned by an arm comparing the two).
+
+**Before/after on the live API, identical 30 s window, no request traffic:**
+| | pid 39588 (before) | pid 2732 (after) |
+|---|---|---|
+| CPU | 17.58 s (58.6 % of a core) | **1.27 s (4.2 %)** |
+| disk read | 738.9 MB | **3.9 MB** |
+| disk write | 21.3 MB | 0.4 MB |
+| private commit | 0.88 GB | **0.68 GB** (under the declared 0.75 GB) |
+
+**Arms:** `tests/test_vod_head_index_scan.py` — the scan arm counts `os.scandir` calls and asserts a
+20-call loop adds ZERO walks (watched red pre-fix: *"the directory was re-scanned 20 extra time(s) for
+20 calls"*), plus the equal-answer arm and the absent-playlist-is-None contract. With
+`test_vod_head_segment_token.py`: 9 passed. Warm-path suites
+(`test_warm_freshness_law`, `test_warm_list_refresh`, `test_unwarmable_classes`): **50 passed**.
