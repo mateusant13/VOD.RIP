@@ -5575,11 +5575,29 @@ export default function App() {
   // (1 500 ms) whether or not a popup ever appears, so a pointer that lands and
   // drags away cannot leave the grid half-filled for the rest of the session.
   useEffect(() => {
+    // The yield is BOUNDED for a pointer that lands and drags away, and that
+    // bound is what let the wave flood the sockets while a preview was still
+    // binding: the browser's own resource timeline on a clip arm (2026-11-12)
+    // shows ~20 `/api/channel/videos` requests starting at 1 536 / 1 537 / 1 553
+    // / 1 577 / 2 041 / 2 458 / 2 942 / 3 366 / 3 636 / 3 783 / 4 103 / 4 202 /
+    // 4 620 ms - i.e. the instant PREVIEW_INTENT_YIELD_MS expired - and the
+    // preview's own request landing at 4 827 ms, 5 of 6 sockets held by the
+    // grid. So the timer keeps its bound only while NO preview is open: if the
+    // popup mounted, the `previewOpen` effect owns the release and resumes the
+    // wave the moment it closes.
     const onIntent = (): void => {
       if (!waveYieldEnabled()) return;
       waveYieldRef.current = true;
       waveAbortRef.current?.abort();
+      // Released after the bound UNLESS a preview is open. The two owners do
+      // not overlap: an open preview keeps the yield because its own effect
+      // (above, on `previewOpen`) resumes the wave when it closes, so nothing
+      // has to poll for it. A plain unconditional release is what lets the grid
+      // flood the sockets while the preview is still binding (measured
+      // 2026-11-12: the preview's request landed at 4 827 ms behind 20 channel
+      // fetches that all started when this timer expired).
       window.setTimeout(() => {
+        if (previewOpenRef.current) return;
         waveYieldRef.current = false;
         waveAbortRef.current = new AbortController();
         waveResumeRef.current?.();

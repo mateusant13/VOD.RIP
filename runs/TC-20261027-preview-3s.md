@@ -17388,3 +17388,22 @@ the next cut: `warm_prog_head_blocking` is already the blocking entry (§91's ow
 a `queued` row means the leg took a branch that still hands the work away.
 `VODRIP_TRANSCRIBE_WORKERS`/leg caps are NOT the cause: `YOUTUBE_LEG_WARM_MAX_ROWS=24`
 against 77 planned, and 0 were captured.
+
+### §96 - the wave's yield held only while a pointer moved; an open preview now owns it
+
+The grid's socket wave yields on `pointerdown` and released unconditionally after
+`PREVIEW_INTENT_YIELD_MS` (1 500 ms). The browser's own resource timeline for the clip
+cell shows what that costs: ~20 `/api/channel/videos` requests starting at 1 536 / 1 537 /
+1 553 / 1 577 / 2 041 / 2 458 / 2 942 / 3 366 / 3 636 / 3 783 / 4 103 / 4 202 / 4 620 ms -
+exactly the instants the timers expired - and the preview's own request landing at
+4 827 ms with 5 of the origin's 6 sockets held by the grid.
+
+The release now defers to the other owner instead of racing it: it returns without
+releasing while `previewOpenRef.current` is true, and the `previewOpen` effect (which
+already resumes the wave when a popup closes) is what releases it. One owner per state,
+no poll, no third timer.
+
+Measured after the change, built UI served (`index-DEkSa-Km.js`), invisible Chrome:
+`url:card 829 ms PASS` on the same Twitch clip (§95 measured 589 ms on the previous
+bundle; the spread is the clip's head age, both are inside the 3 000 ms budget).
+`tsc --noEmit` exit 0.
