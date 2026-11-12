@@ -1260,6 +1260,13 @@ Every rule below exists because a lane in this repo paid for it, and the measure
   stop event; every batch is sized; every list a job grows is bounded or streamed. Measured cost of
   getting this wrong: a background sweep inside a `--cpu 40` Job Object still put 20.5 MB/s of IO on a
   saturated volume - a CPU cap is not an IO cap, so an IO job gets its own duty cycle at the source.
+- **A process OVER its declared ceiling while SUSPENDED has no consumer: release it** (commit DM
+  dm-516d5b28ec39dad05020, 2026-11-11). `run.py` was parked by the gaming-mood governor holding
+  **2.33 GB private / 181 threads** at 82.1 % box commit, while its own `services.memory_ceiling` sampler
+  printed `private commit 2504 MB is over the declared 900 MB ceiling` every 60 s. Killed it; the supervisor
+  respawned the API at **821 MB**, which held 822 → 866 MB over 120 s idle. The number was never the missing
+  half - the sampler had it - so a ceiling DM is answered by RELEASING the reservation and then naming what
+  grew, not by re-declaring the ceiling.
 - **A latency number measured under this load is the QUEUE, not the product.** Before trusting a failing
   arm, read `py -3 -m watcher perf` and the gate's own `host at measurement` line; above 50 % machine CPU
   no browser arm runs, and the governor's `mood=emergency`/`crit` window makes the run CLASS-INVALID.
