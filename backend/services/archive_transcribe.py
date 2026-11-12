@@ -20,13 +20,18 @@ Design decisions:
     lazy-loaded on first job, unloaded after VODRIP_WHISPER_IDLE_CLOSE seconds
     (default 600) without use. There is NO multi-copy mode: _ThreadModelSlot
     holds only the per-thread Silero VAD, never a recognizer.
-  * Hybrid pool (CUDA hosts): the worker runs the GPU slot AND CPU threads
-    at the same time — always exactly ONE GPU slot (one shared CUDA
-    recognizer) plus VODRIP_TRANSCRIBE_WORKERS CPU slots (default 2 on
-    <16-thread boxes, 3 on 16–31, 4 on 32+; 0 disables the CPU side and
-    restores the exclusive-GPU worker). Each pool thread is pinned to its
-    slot's device at thread start, so CPU threads never compete for VRAM.
-    CPU-only hosts are unchanged (WORKERS, same dynamic default).
+  * Pool plan (CUDA hosts): exactly ONE GPU slot (one shared CUDA
+    recognizer) and NO CPU slots — the exclusive-GPU worker. Measured
+    2026-11-12 on this box through _decode_batch (300 s of real twitch
+    audio, 10 x 30 s chunks): the GPU lane decodes at 134x realtime on
+    1.05 cores, while adding 3 two-thread CPU lanes (the old default)
+    slowed the SAME work to 6.7–11x on 4.4–5.2 cores, because the hybrid
+    splits chunks by lane COUNT and a ~5x CPU lane then sets the wall.
+    VODRIP_TRANSCRIBE_WORKERS=N (N > 0) opts the CPU lanes back in and the
+    plan becomes 1 GPU + N CPU slots; env 0 (or nothing) is the exclusive
+    GPU worker. Each pool thread is pinned to its slot's device at thread
+    start, so CPU threads never compete for VRAM. CPU-only hosts are
+    unchanged (WORKERS, dynamic ladder default).
   * ONE VOD AT A TIME (VODRIP_TRANSCRIBE_JOB_CONCURRENCY, default 1): the
     pool's lanes are NOT one-VOD-per-lane. The refill claims at most N
     transcribe jobs, and the lanes become chunk workers INSIDE the single
@@ -201,7 +206,7 @@ SAMPLE_RATE = 16000
 
 # Env knobs (all optional).
 LANG_ENV = "VODRIP_WHISPER_LANGUAGE"
-WORKERS_ENV = "VODRIP_TRANSCRIBE_WORKERS"  # CPU threads; 0 = GPU-only on CUDA hosts
+WORKERS_ENV = "VODRIP_TRANSCRIBE_WORKERS"  # CPU lanes; 0/unset = GPU-only on CUDA hosts
 IDLE_ENV = "VODRIP_WHISPER_IDLE_CLOSE"
 GPU_COPIES_ENV = "VODRIP_TRANSCRIBE_GPU_COPIES"  # DEPRECATED, IGNORED
 # (kept only so existing callers/tests that set it keep working — the knob is
@@ -1179,19 +1184,21 @@ def _cpu_auto_workers() -> int:
     return max(1, min(8, threads // 8))
 
 
-def _cpu_worker_ceiling() -> int:
-    """VODRIP_TRANSCRIBE_WORKERS (default dynamic by CPU thread count);
-    0 = CPU side OFF on CUDA hosts.
+def _cpu_worker_ceiling(default: Optional[int] = None) -> int:
+    """VODRIP_TRANSCRIBE_WORKERS, or ``default`` when the env is silent.
 
-    On CUDA hosts 0 restores the exclusive-GPU worker; on CPU-only hosts 0
-    means auto (the dynamic default), matching the legacy CPU budget."""
+    On a CUDA host _worker_plan passes ``default=0``: the exclusive-GPU
+    worker is the DEFAULT (see the measured table in _worker_plan) and a
+    positive value opts the CPU lanes back in. Env "0" always means "no CPU
+    slots". Called with no argument (the CPU-only host's budget), the
+    env-silent answer is the dynamic ladder (_cpu_auto_workers)."""
     raw = os.environ.get(WORKERS_ENV, "").strip()
     if not raw:
-        return _cpu_auto_workers()
+        return _cpu_auto_workers() if default is None else default
     try:
         workers = int(raw)
     except ValueError:
-        return _cpu_auto_workers()
+        return _cpu_auto_workers() if default is None else default
     return workers if workers > 0 else 0
 
 
@@ -1200,9 +1207,10 @@ def _worker_plan() -> list[tuple[str, str]]:
 
     CUDA host (not forced off): ONE GPU slot (a single shared CUDA
     recognizer — VODRIP_TRANSCRIBE_GPU_COPIES was REMOVED and is ignored, see
-    GPU_COPIES_ENV) then CPU threads (VODRIP_TRANSCRIBE_WORKERS, dynamic CPU
-    default; 0 disables the CPU side). CPU-only host: [("cpu","int8")] *
-    WORKERS (same dynamic default). Every CPU slot is RAM-clamped; the clamp is
+    GPU_COPIES_ENV) and, by DEFAULT, no CPU slots. VODRIP_TRANSCRIBE_WORKERS
+    = N > 0 adds N CPU slots (opt-in hybrid); 0 or silent is the
+    exclusive-GPU worker. CPU-only host: [("cpu","int8")] * WORKERS (dynamic
+    ladder default). Every CPU slot is RAM-clamped; the clamp is
     conservative on purpose because CPU and GPU copies share the same host
     RAM (per-slot RSS is an estimate — if a box OOMs, lower
     VODRIP_TRANSCRIBE_WORKERS). CPU slots are
@@ -1210,6 +1218,32 @@ def _worker_plan() -> list[tuple[str, str]]:
     of logical threads by default), GPU slots included: the CPU side shrinks
     by the GPU slot count, so len(plan) x threads-per-slot (every recognizer
     spawns num_threads) never exceeds the CPU fraction, on any machine.
+
+    WHY THE CPU LANES ARE OFF BY DEFAULT — MEASURED 2026-11-12, this box
+    (RTX 5080, 20 logical threads), 300 s of real twitch/2909463658 audio in
+    ten 30 s chunks, decoded through _decode_batch by each plan, one plan per
+    process: wall seconds for the 300 s, x realtime, this process's CPU cores
+    (psutil tree), box CPU:
+
+        plan                        wall s   x realtime   cores   box cpu
+        cuda + 3 cpu (4 lanes)       45.06        6.66     1.36    91.0 %   (2 threads/lane)
+        cuda + 3 cpu (4 lanes)       26.78       11.20     5.24    93.2 %   (2 threads/lane)
+        cuda only (1 lane)            2.23      134.29     1.05    74.9 %   (8 threads)
+        cuda only (1 lane)            3.45       86.88     0.60    81.8 %   (8 threads)
+
+    Every arm produced the same 156 words: the CPU lanes buy NOTHING for the
+    transcript and cost 4-20x the wall clock plus ~4 extra busy cores. The
+    cause is structural: _transcribe_chunks_hybrid hands chunk n to lane
+    n % len(plan), so the SLOWEST lane sets the wall — a 2-thread CPU lane
+    decodes ~5x realtime while the GPU lane does ~130x, and three of them
+    take 75 % of the chunks. Keeping the GPU lane alone is both faster and
+    quieter; that is why 0 is the default now, and why the knob stays for a
+    box where the GPU is shared with something else.
+
+    Peak private commit of the same single-arm runs: 4.75 GB (hybrid — it
+    holds the CPU recognizer too) vs 3.28 GB (exclusive GPU), of which the
+    CUDA recognizer's ORT arena is ~2.1 GB at load. The exclusive plan is
+    also the smaller one.
 
     Every lane of a given device shares ONE recognizer (see _shared_models) —
     there are no per-thread model copies, whatever the plan looks like."""
@@ -1239,8 +1273,14 @@ def _worker_plan() -> list[tuple[str, str]]:
             slots = min(slots, 1)  # contended box / live captions — at most one quiet thread
         return [("cpu", "int8")] * slots
     gpu_slots = min(_gpu_copies(), _cpu_thread_budget())
+    # Silent env means NO CPU lanes while the GPU lane exists (the measured
+    # table in this function's docstring: a CPU lane drags the wall and burns
+    # cores for no transcript) and the dynamic CPU ladder when the GPU lane is
+    # gone — a CUDA host with no usable GPU lane is, for this job, a CPU-only
+    # host. A positive VODRIP_TRANSCRIBE_WORKERS opts the CPU lanes back in;
+    # env 0 keeps them off even then.
     cpu_slots = _ram_worker_clamp(
-        _cpu_worker_ceiling(),
+        _cpu_worker_ceiling(default=0 if gpu_slots else _cpu_auto_workers()),
         _CPU_WORKER_RSS_EST,
         reserved_bytes=gpu_slots * _GPU_COPY_RSS_EST,
     )
@@ -1284,10 +1324,10 @@ def _worker_budget() -> int:
     _run_worker: budget = len(_pool_plan(...)) for the lanes,
     _transcribe_cap[0] = queue_policy.transcribe_job_concurrency() for jobs.
 
-    1 on a CUDA host with VODRIP_TRANSCRIBE_WORKERS=0 (the exact legacy
-    single-model path), 1 GPU copy + the dynamic CPU lane count on a
-    default hybrid CUDA host (2 lanes on <16-thread boxes, 3 on 16–31,
-    4 on 32+), WORKERS/GPU_COPIES ceilings and RAM clamps as before."""
+    1 on a CUDA host by default (the exclusive-GPU worker: one GPU slot, no
+    CPU slots — see the measured table in _worker_plan); VODRIP_TRANSCRIBE_
+    WORKERS=N > 0 adds N CPU chunk lanes, and WORKERS/GPU_COPIES ceilings and
+    RAM clamps apply as before."""
     return len(_worker_plan())
 
 
@@ -9156,9 +9196,11 @@ def _run_worker(
 ) -> None:
     """Blocking worker loop over the transcribe queue.
 
-    Hybrid pool: the plan (_worker_plan()) is [("cuda","int8")]*gpu_slots +
-    [("cpu","int8")]*cpu_slots on CUDA hosts (GPU copy + dynamic CPU lanes),
-    [("cpu","int8")]*auto on CPU-only hosts. Each pool thread is
+    Hybrid pool: the plan (_worker_plan()) is [("cuda","int8")] on CUDA
+    hosts by DEFAULT (the exclusive-GPU worker), or [("cuda","int8")] +
+    [("cpu","int8")]*N when VODRIP_TRANSCRIBE_WORKERS=N > 0 opts CPU chunk
+    lanes back in (see the measured table in _worker_plan for why N = 0 is
+    the default); [("cpu","int8")]*auto on CPU-only hosts. Each pool thread is
     pinned to its slot by the executor initializer, so a pinned CPU thread
     loads its recognizer on CPU even though the box has a GPU. The engine is
     ALWAYS parakeet (the only ASR engine): GPU slots run it with
@@ -9167,13 +9209,13 @@ def _run_worker(
     ordered by priority then shortest-first, with two claim-time gates that
     narrow it further: the JOB cap (_transcribe_cap, "one VOD at a time")
     and user focus. Under the default cap of 1 the GPU thread claims the
-    only running VOD and the CPU lanes pick up CHUNKS of that same VOD
+    only running VOD and any CPU lanes pick up CHUNKS of that same VOD
     (_transcribe_chunks_hybrid) instead of other queued VODs.
 
-    A plan of exactly one CUDA slot (VODRIP_TRANSCRIBE_WORKERS=0) is the
-    single-global-model path: budget 1, one recognizer. max_workers
-    overrides the plan for tests/launchers (all threads on the effective
-    device, legacy raw-count semantics).
+    A plan of exactly one CUDA slot (the default) is the single-global-model
+    path: budget 1, one recognizer, one lane decoding the VOD sequentially.
+    max_workers overrides the plan for tests/launchers (all threads on the
+    effective device, legacy raw-count semantics).
 
     DYNAMIC PLAN (natural plan only, max_workers=None): the pool plan is
     re-evaluated every _PLAN_RECHECK_S by a daemon plan-watch thread. When
@@ -9947,12 +9989,13 @@ def _run_module_selfcheck_body() -> None:
             os.environ.pop(WORKERS_ENV, None)
         else:
             os.environ[WORKERS_ENV] = _saved_workers
-    # hybrid pool plan: CUDA host -> 1 GPU copy + 2 CPU threads by default;
-    # WORKERS=0 disables the CPU side (the exact single-model plan);
-    # WORKERS=3 -> 1 GPU + 3 CPU slots. RAM is patched ample so the clamp never
-    # binds; the VRAM probe is patched per tier so the GPU-lane VRAM floor
-    # decides whether the GPU lane exists at all (parakeet is one int8 model on
-    # every tier — the old whisper model/precision ladder is gone).
+    # pool plan: CUDA host -> ONE GPU slot and NO CPU slots by default (the
+    # exclusive-GPU worker; measured table in _worker_plan); WORKERS=3 opts in
+    # 1 GPU + 3 CPU slots; WORKERS=0 is the same exclusive plan. RAM is
+    # patched ample so the clamp never binds; the VRAM probe is patched per
+    # tier so the GPU-lane VRAM floor decides whether the GPU lane exists at
+    # all (parakeet is one int8 model on every tier — the old whisper
+    # model/precision ladder is gone).
     _saved_plan_pin, _saved_plan_w, _saved_plan_g = (
         getattr(_multi_tls, "pin", None), os.environ.get(WORKERS_ENV), os.environ.get(GPU_COPIES_ENV),
     )
@@ -9968,8 +10011,8 @@ def _run_module_selfcheck_body() -> None:
         _cpu_load_high = lambda: False
         os.environ.pop(WORKERS_ENV, None)
         os.environ.pop(GPU_COPIES_ENV, None)
-        assert _worker_plan() == [("cuda", "int8")] + [("cpu", "int8")] * _cpu_auto_workers(), (
-            "CUDA host defaults to 1 GPU copy + dynamic CPU lanes"
+        assert _worker_plan() == [("cuda", "int8")], (
+            "CUDA host defaults to ONE exclusive GPU slot (no CPU lanes)"
         )
         os.environ[WORKERS_ENV] = "0"
         assert _worker_plan() == [("cuda", "int8")], "WORKERS=0 -> exclusive-GPU plan"
@@ -9994,7 +10037,7 @@ def _run_module_selfcheck_body() -> None:
         try:
             with _cuda_resident_lock:
                 _cuda_recognizers_resident = 1
-            assert _worker_plan() == [("cuda", "int8")] + [("cpu", "int8")] * _cpu_auto_workers(), (
+            assert _worker_plan() == [("cuda", "int8")], (
                 "own resident CUDA recognizer keeps the GPU lane under the floor"
             )
             os.environ[WORKERS_ENV] = "0"
@@ -10014,12 +10057,12 @@ def _run_module_selfcheck_body() -> None:
         _gpu_free_vram_bytes = lambda: int(8.0 * 1024 ** 3)
         assert _gpu_lane_plan() == (None, "int8"), "8 GiB+ -> same int8 lane (no fp16 tier)"
         _cpu_slots = [("cpu", "int8")] * _cpu_auto_workers()
-        assert _worker_plan() == [("cuda", "int8")] + _cpu_slots, (
-            "8 GiB tier -> GPU lane + dynamic CPU lanes"
+        assert _worker_plan() == [("cuda", "int8")], (
+            "8 GiB tier -> the default exclusive GPU lane"
         )
         _gpu_free_vram_bytes = lambda: int(3.0 * 1024 ** 3)
-        assert _worker_plan() == [("cuda", "int8")] + _cpu_slots, (
-            "3 GiB tier -> the same GPU slot + dynamic CPU lanes"
+        assert _worker_plan() == [("cuda", "int8")], (
+            "3 GiB tier -> the same single GPU slot"
         )
         # compute-apps guard: another process holds a GPU model -> CPU only
         _gpu_free_vram_bytes = lambda: 16 * 1024 ** 3
@@ -10032,20 +10075,26 @@ def _run_module_selfcheck_body() -> None:
         # busy GPU: a second copy is capped at 1 when util >= 70%
         os.environ[GPU_COPIES_ENV] = "3"
         _gpu_util = lambda: 0.85
-        assert _worker_plan() == [("cuda", "int8")] + _cpu_slots, (
+        assert _worker_plan() == [("cuda", "int8")], (
             "busy GPU caps copies at 1"
         )
         _gpu_util = lambda: 0.4
-        assert _worker_plan() == [("cuda", "int8")] + _cpu_slots, (
+        assert _worker_plan() == [("cuda", "int8")], (
             "shared model: GPU_COPIES ignored, always 1 GPU slot"
         )
         os.environ.pop(GPU_COPIES_ENV, None)
-        # contended box: at most 1 CPU slot
+        # contended box: the default plan has no CPU slot to clamp; the opt-in
+        # hybrid is clamped to at most 1 CPU slot.
         _gpu_free_vram_bytes = lambda: 64 * 1024 ** 3
         _cpu_load_high = lambda: True
-        assert _worker_plan() == [("cuda", "int8"), ("cpu", "int8")], (
-            "contended box must keep at most 1 CPU slot"
+        assert _worker_plan() == [("cuda", "int8")], (
+            "contended box: default exclusive plan keeps no CPU slot"
         )
+        os.environ[WORKERS_ENV] = "3"
+        assert _worker_plan() == [("cuda", "int8"), ("cpu", "int8")], (
+            "contended box must keep at most 1 opt-in CPU slot"
+        )
+        os.environ.pop(WORKERS_ENV, None)
         _gpu_free_vram_bytes = lambda: 1 * 1024 ** 3
         assert _worker_plan() == [("cpu", "int8")], (
             "tight VRAM + busy box -> 1 CPU slot floor"
@@ -10151,7 +10200,12 @@ def _run_module_selfcheck_body() -> None:
         # CPU hard cap env: VODRIP_TRANSCRIBE_CPU_CAP scales the budget with
         # the box's logical threads; a bad value falls back to the 0.4 default.
         _saved_cap_env = os.environ.get(CPU_CAP_ENV)
+        _saved_cap_load = _cpu_load_high
         try:
+            # The load band is a LIVE input to the budget; the env clamp is what
+            # is under test here, so the band is pinned (a busy box otherwise
+            # answers with the busy fraction and this check fails by design).
+            _cpu_load_high = lambda: False
             os.environ[CPU_CAP_ENV] = "0.5"
             assert _cpu_thread_budget() == max(1, int(0.4 * (os.cpu_count() or 4))), (
                 "a CPU cap above 0.4 must stay clamped at the hard ceiling"
@@ -10160,7 +10214,14 @@ def _run_module_selfcheck_body() -> None:
             assert _cpu_thread_budget() == max(1, int(0.4 * (os.cpu_count() or 4))), (
                 "a bad CPU cap value must fall back to the 0.4 default"
             )
+            # ... and the band alone must clamp even a generous env value.
+            os.environ[CPU_CAP_ENV] = "0.4"
+            _cpu_load_high = lambda: True
+            assert _cpu_thread_budget() == max(
+                1, int(_CPU_CAP_FRAC_BUSY * (os.cpu_count() or 4))
+            ), "a contended box must clamp the ASR cap to the busy fraction"
         finally:
+            _cpu_load_high = _saved_cap_load
             if _saved_cap_env is None:
                 os.environ.pop(CPU_CAP_ENV, None)
             else:

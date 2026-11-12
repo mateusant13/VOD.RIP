@@ -120,11 +120,18 @@ def test_limiter_rejects_stage_from_stale_plan(monkeypatch):
 
 # --- _worker_plan shapes ----------------------------------------------------
 
-def test_plan_nvidia_default_hybrid(monkeypatch):
-    """CUDA host, no env: 1 GPU copy + the dynamic CPU lane default."""
+def test_plan_nvidia_default_is_exclusive_gpu(monkeypatch):
+    """CUDA host, no env: ONE GPU slot and NO CPU lanes.
+
+    Measured 2026-11-12 (table in _worker_plan's docstring): the CPU chunk
+    lanes cost 4-20x the wall clock for the same 156 words, so they are
+    opt-in. A positive VODRIP_TRANSCRIBE_WORKERS restores the hybrid plan.
+    """
     _force_cuda(monkeypatch)
     monkeypatch.delenv(at.WORKERS_ENV, raising=False)
     monkeypatch.delenv(at.GPU_COPIES_ENV, raising=False)
+    assert at._worker_plan() == [("cuda", "int8")]
+    monkeypatch.setenv(at.WORKERS_ENV, str(at._cpu_auto_workers()))
     assert at._worker_plan() == [("cuda", "int8")] + [
         ("cpu", "int8"),
     ] * at._cpu_auto_workers()
@@ -134,10 +141,8 @@ def test_plan_gpu_copies_two(monkeypatch):
     """GPU_COPIES=2 is ignored: shared-model mode always produces 1 GPU slot."""
     _force_cuda(monkeypatch)
     monkeypatch.setenv(at.GPU_COPIES_ENV, "2")
-    monkeypatch.delenv(at.WORKERS_ENV, raising=False)
-    assert at._worker_plan() == [("cuda", "int8")] + [
-        ("cpu", "int8"),
-    ] * at._cpu_auto_workers()
+    monkeypatch.setenv(at.WORKERS_ENV, "2")
+    assert at._worker_plan() == [("cuda", "int8"), ("cpu", "int8"), ("cpu", "int8")]
 
 
 def test_plan_workers_zero_restores_exclusive_gpu(monkeypatch):

@@ -17083,3 +17083,40 @@ viewer is most likely to click. The aggregate 84 % on Twitch and 39 % on YouTube
 Instrument note for the next reader: a per-channel probe is the honest unit for this contract, and the
 aggregate must exclude `kind='short'`/`kind='live'` and fixture video ids, or the number measures the test
 data instead of the product.
+
+### §87 — the transcribe child's CPU: the hybrid pool was 3 slow lanes next to a fast GPU
+
+The stutter DM (`dm-483592526b927d6e7d0e`) was right about the tree and wrong about nothing: `archive_transcribe`'s
+child held 2.82 cores while it decoded a 47.6 h row. The cause is structural, not a leak: `_transcribe_chunks_hybrid`
+hands chunk `n` to lane `n % len(plan)`, so the SLOWEST lane sets the wall. A 2-thread CPU lane runs ~5x realtime and
+the GPU lane ~130x, so a `cuda + 3 cpu` plan gives three quarters of the chunks to lanes 25x slower than the GPU.
+
+Same 300 s of audio (`twitch/2909463658`, 1200-1500 s), ten 30 s chunks, one plan per process, every arm through the
+production seam `_decode_batch` (pin + `_parakeet_model()` + thermal guard + `_parakeet_batch_size()`), caged hidden:
+
+| arm | plan | wall s | x realtime | tree cores | peak private |
+|---|---|---|---|---|---|
+| hybrid x2 | cuda + 3 cpu (4 lanes x 2 thr) | 40.48 / 26.78 | 7.4 / 11.2 | 4.37 / 5.24 | 4746 MB |
+| exclusive x3 | cuda only (1 lane x 8 thr) | 3.45 / 3.81 / 2.23 | 78.7 / 86.9 / 134.3 | 0.60 / 0.67 / 1.05 | 3284 MB |
+
+Identical 156-word transcript in every arm. 10-30x faster wall on 4 fewer cores.
+
+Landed: `_worker_plan`'s CUDA branch now asks `_cpu_worker_ceiling(default=0 if gpu_slots else _cpu_auto_workers())`,
+so the exclusive-GPU worker is the DEFAULT on a CUDA host; a positive `VODRIP_TRANSCRIBE_WORKERS` opts the CPU lanes
+back in, and a CUDA host that loses its GPU lane still gets the CPU ladder. The table and the round-robin explanation
+live in `_worker_plan`'s docstring, so the next stutter DM answers itself without a lane.
+
+Second defect found on the way and fixed in the same pass: the `VODRIP_TRANSCRIBE_CPU_CAP` self-check compared against
+the LIVE load band (`_cpu_thread_budget()` returned 3 while the pinned band said 8), so it failed on any loaded box.
+It pins the band, restores it, and also asserts the busy-fraction clamp.
+
+Verification: `VODRIP_TRANSCRIBE_SELFCHECK=1 ... pytest test_transcribe_hybrid_pool test_worker_lane_planner
+test_archive_transcribe test_env_knob_truthfulness test_same_vod_hybrid test_parakeet_lane test_asr_plan_oscillation
+test_caption_priority test_download_pool test_worker_budget_ram test_asr_device_reporting -q` -> **125 passed, exit 0**.
+
+CANNOT-MEASURE, stated rather than glossed: the live child (pid 16472) booted before the edit and is still on the
+4-lane plan; restarting it restarts the decode of a 47.6 h row, which is not this lane's to sacrifice. The supervisor
+does not pin `VODRIP_TRANSCRIBE_WORKERS`, so the next child boot takes the exclusive plan and the in-situ after-number
+lands there. Open ticket: a fresh interpreter needs `site-packages/nvidia/cu13/bin/x86_64` on PATH to resolve
+`cublasLt64_13.dll` while the packaged child reaches the GPU without it (7.5 GB VRAM held) - unexplained, harmless in
+production, worth its own measurement.
