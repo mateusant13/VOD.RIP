@@ -17120,3 +17120,36 @@ does not pin `VODRIP_TRANSCRIBE_WORKERS`, so the next child boot takes the exclu
 lands there. Open ticket: a fresh interpreter needs `site-packages/nvidia/cu13/bin/x86_64` on PATH to resolve
 `cublasLt64_13.dll` while the packaged child reaches the GPU without it (7.5 GB VRAM held) - unexplained, harmless in
 production, worth its own measurement.
+
+### §88 — the rows the owner actually clicks are CLIPS, and the gate was scoring them as VODs
+
+The warm-instant gate enumerated clip rows as if they were the warm wave's own, so a clip that the plan never
+covered came back `FAIL ready=F` and read as a VOD regression. Measured today on the owner's own channels:
+
+```
+hasanabi  panel rows rendered = 25, all of them twitch CLIPS   -> zero VOD arms, gate VOID
+titiltei  panel rows rendered = 50, kick 16 + twitch 34, ALL clips -> zero VOD arms, gate VOID
+```
+
+The panel merges clips and VODs by recency, and a popular channel always has a clip newer than its newest VOD, so
+the first rows a viewer sees - and clicks - are clips. The instrument now names the class instead of confusing it:
+clip rows go to their own bucket (`clip:<platform>`), each arm prints the URL it probed, and the VOD families keep
+their own verdict.
+
+And the measurement that matters, on `titiltei`:
+
+```
+POST /api/preview/session (twitch clip)  104 ms, kind=hls
+VERDICT clip:twitch#1 | FAIL | ready F | seconds 0 | first_frame none (no frame in 20 s) | stalls n/a
+row 1 | clip:twitch | www.twitch.tv/titiltei/clip/HelpfulFrigidTofuNotATK-2afrXl1SPGIBOaMN | ready=false
+```
+
+A Twitch clip's session answers in 104 ms and the `<video>` then paints NOTHING for 20 s - the same shape the
+Kick clip showed in §79 (`master.m3u8` bound, `readyState` 0 for 40 s). That is not "cold", it is a clip that never
+starts, on the row class the panel puts first. Tracked as the open clip card; the VOD contract is unaffected and
+must not be read from this row family.
+
+Instrument notes, so the next reader trusts the number: the gate's `BASE` is `http://localhost:<port>` and
+`localhost` resolves to `::1` first on this box (a second instance on 127.0.0.1 answered `ready=true` for the same
+URL while the gate's own reading was consistent) - the two spellings were checked side by side and both returned
+`{"ready":true,...,"session_available":true}` for `twitch.tv/videos/2926035553`.

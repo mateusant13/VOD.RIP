@@ -808,7 +808,16 @@ try {
     domRows.forEach((row, domIndex) => {
       const platform = (row.getAttribute('data-vod-platform') || '').trim().toLowerCase();
       if (!platform) return;
-      const n = counts[platform] ?? 0;
+      // A CLIP IS MEASURED, IN ITS OWN BUCKET. Measured 2026-11-12: `hasanabi`
+      // renders 25/25 clip rows and `titiltei` 50/50 (kick 16 + twitch 34), so a
+      // clip-skipping gate enumerates ZERO arms on the channels the owner
+      // actually browses — and the owner's requirement covers "anything", clips
+      // included. The bucket is separate because the warm wave plans VOD and
+      // video rows only: a clip verdict is a result about the clip pipeline, and
+      // folding it into `twitch` would hide which of the two is red.
+      const isClip = row.getAttribute('data-vod-clip') === 'true';
+      const bucket = isClip ? `clip:${platform}` : platform;
+      const n = counts[bucket] ?? 0;
       // Scan DEEPER than the warm wave: the control must be a row the warm
       // cannot have reached. Index `perPlatform` (the 9th) turned out to be
       // inside the wave (measured 2026-11-09: all three controls answered
@@ -829,17 +838,17 @@ try {
       if (!url) {
         const openBtn = buttons[buttons.length - 1];
         if (!openBtn || openBtn.disabled) {
-          out.push({ platform, ordinal: n + 1, domIndex, url: null });
+          out.push({ platform: bucket, sourcePlatform: platform, ordinal: n + 1, domIndex, url: null });
           return;
         }
         window.__warmGateOpened = [];
         openBtn.click();
         url = (window.__warmGateOpened || [])[0] || null;
       }
-      counts[platform] = n + 1;
-      row.setAttribute('data-warm-gate-arm', `${platform}#${n + 1}`);
+      counts[bucket] = n + 1;
+      row.setAttribute('data-warm-gate-arm', `${bucket}#${n + 1}`);
       const label = (row.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-      out.push({ platform, ordinal: n + 1, domIndex, url, label });
+      out.push({ platform: bucket, sourcePlatform: platform, ordinal: n + 1, domIndex, url, label });
     });
     return { out, skipped: window.__warmGateSkipped };
   }, { perPlatform: PER_PLATFORM, CONTROL_DEPTH });
@@ -1234,7 +1243,7 @@ try {
       );
     } else {
       console.log(
-        `row ${arm.ordinal} | ${arm.platform} | ${statusText} first_frame=${first === null ? 'none' : first + ' ms'} | stalls=${stalls === null ? 'n/a' : stalls}${detail}`
+        `row ${arm.ordinal} | ${arm.platform} | ${String(arm.url || '?').replace(/^https?:\/\//, '')} | ${statusText} first_frame=${first === null ? 'none' : first + ' ms'} | stalls=${stalls === null ? 'n/a' : stalls}${detail}`
       );
     }
   }
