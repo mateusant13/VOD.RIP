@@ -449,6 +449,11 @@ try {
 
 for (const [arm, url, minDur] of KINDS) {
     if (ONLY && arm !== ONLY) continue;
+    // The explore arm is OPT-IN: its entry path (Channels -> channel -> video
+    // card) is still being mapped - a live channel opens the LIVE drawer instead
+    // of a video grid - so in a default run it would report a permanent GAP and
+    // drag the exit code to "every arm was a gap".
+    if (!ONLY && arm === 'explore') continue;
     // OPENING THE PREVIEW IS THE VEHICLE, NOT THE MEASUREMENT. Measured
     // 2026-11-11: on this box the card's own open intermittently lands a
     // `<video>` at readyState 0 / networkState LOADING that never advances
