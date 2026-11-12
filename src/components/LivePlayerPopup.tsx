@@ -57,6 +57,7 @@ import TwitchLogoIcon from './TwitchLogoIcon';
 import TwitchClipPopup from './TwitchClipPopup';
 import { previewRetryAfterError, previewDeadlineVerdict, type PreviewRetryState } from '../previewRetry';
 import { attachPreviewBufferingListeners, isPermanentPreviewFailure, LIVE_BUFFERING_PAINT_MS, type PreviewBufferingHandle } from '../previewPlayerUtils';
+import { noteDiag } from '../previewDiag';
 import { noteUserUnpause, pauseOtherPreviews, registerPreviewPlayback } from '../previewPlaybackBus';
 import { nextLiveEntry } from '../liveEntryFallback';
 import { fmtDuration } from '../formatters';
@@ -1240,6 +1241,19 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
   const failFirstFrameWatchdog = useCallback((serverReason?: string) => {
     clearFirstFrameWatchdog();
+    // The verdict without its evidence was the defect (see previewDiag's
+    // header): record the media state that made the watchdog fire.
+    noteDiag('note', `first_frame_watchdog${serverReason ? ` reason=${serverReason}` : ''}`
+      + ` rs=${videoRef.current?.readyState ?? '-'}`
+      + ` net=${videoRef.current?.networkState ?? '-'}`
+      + ` paused=${videoRef.current?.paused ?? '-'}`
+      + ` ct=${(videoRef.current?.currentTime ?? 0).toFixed(2)}`
+      + ` buf=${(() => {
+        try {
+          const b = videoRef.current?.buffered;
+          return b && b.length ? b.end(b.length - 1).toFixed(1) : '-';
+        } catch { return '-'; }
+      })()}`);
     destroyHls();
     const base = t('Live playback failed — try again');
     setError(serverReason ? `${base} — ${serverReason}` : base);
@@ -1583,6 +1597,25 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       }, ERROR_PAINT_DELAY_MS);
     };
     hls.on(Hls.Events.ERROR, (_e, data) => {
+      // THE LIVE PATH HAD NO TRACE AT ALL (measured 2026-11-12): App.tsx, the
+      // api client and previewPlayerUtils all call noteDiag, but this popup —
+      // the one surface that owns the live hls.js instance — did not. So a
+      // live "buffering"/"failed" click left `preview_failed open_ms=60003`
+      // and nothing under it, which is exactly the owner's complaint ("this
+      // ALL should be in our LOGS so you make sure what happened"). Record
+      // every hls.js error, fatal or not, with the fields needed to name it.
+      noteDiag(
+        data?.type === Hls.ErrorTypes.MEDIA_ERROR ? 'media_error' : 'hls_error',
+        `${data?.fatal ? 'FATAL ' : ''}${data?.type || '?'}/${data?.details || '?'}`
+          + ` http=${(data?.response as { code?: number } | undefined)?.code ?? '-'}`
+          + ` url=${String(data?.url || data?.frag?.url || '').slice(0, 70)}`
+          + ` buf=${(() => {
+            try {
+              const b = videoRef.current?.buffered;
+              return b && b.length ? `${b.start(b.length - 1).toFixed(1)}-${b.end(b.length - 1).toFixed(1)}` : '-';
+            } catch { return '-'; }
+          })()}`,
+      );
       // Confirmed-missing channel (Kick/YouTube): the live master URL proxies
       // to a 404 when the channel id/slug has no playable stream — the channel
       // doesn't exist, not a transient blip. Surface the centered channel-name

@@ -265,7 +265,11 @@ export class PreviewTiming {
       event: 'first_playable',
       session_id: this.sessionId || undefined,
       open_ms: ms,
-      detail: detail ?? `open→playable=${ms.toFixed(0)}ms`,
+      // A green `first_playable` that took 4 000 ms IS the buffering complaint
+      // in numbers, and the trace is the only record of where the wait went.
+      // Same ring the failure path serialises (previewDiag); empty stays
+      // visible as EMPTY rather than reading as "nothing happened".
+      detail: `${detail ?? `open→playable=${ms.toFixed(0)}ms`} trace=${dumpDiag(24) || 'EMPTY'}`,
     });
     // Full-path summary: the one line that accounts for the whole click.
     //

@@ -6,6 +6,7 @@ import { LivePlayerPopup, __resetLivePlayerRegistryForTests, liveQualityCountNow
 import { EXPLORE_POPUP_Z, LIVE_POPUP_ACTIVE_Z, SEARCH_POPUP_Z } from '../layoutUtils';
 import { registerPreviewPlayback } from '../previewPlaybackBus';
 import type { PreviewSessionResponse } from '../types';
+import { dumpDiag, resetDiag } from '../previewDiag';
 
 /**
  * hls.js needs MediaSource, which jsdom lacks — stub the module so the
@@ -1986,6 +1987,36 @@ describe('LivePlayerPopup auto-hide controls', () => {
     expect(text).toContain('upstream master 403');
     // Far inside FIRST_FRAME_STALL_MS (60 s): the timer did not decide this.
     expect(text).toMatch(/Live playback failed/);
+  });
+
+  it('records every hls error in the diagnostic trace (the live path had none)', async () => {
+    // Measured 2026-11-12: App.tsx, the api client and previewPlayerUtils all
+    // call noteDiag, but LivePlayerPopup — the surface that OWNS the live
+    // hls.js instance — did not. A live click that never painted left
+    // `preview_failed open_ms=60003` and nothing under it, which is the
+    // owner's "this ALL should be in our LOGS" complaint verbatim.
+    mockFetchWithLiveSrc();
+    resetDiag();
+    renderPopup();
+    await flushSession();
+    const hls = (window as unknown as { __livePopupHls?: { trigger: (e: string, ...a: unknown[]) => void } }).__livePopupHls;
+    expect(hls).toBeTruthy();
+    await act(async () => {
+      hls!.trigger('error', {
+        type: 'networkError',
+        details: 'manifestLoadError',
+        fatal: false,
+        response: { code: 503 },
+        url: 'http://127.0.0.1:7897/api/preview/hls/abc/master.m3u8',
+        frag: { url: '' },
+      });
+    });
+    const trace = dumpDiag();
+    expect(trace).toContain('hls_error');
+    // The three fields needed to name the failure without reproducing it.
+    expect(trace).toContain('networkError/manifestLoadError');
+    expect(trace).toContain('http=503');
+    expect(trace).toContain('master.m3u8');
   });
 
   it('takes the error overlay DOWN once the video is playing again', async () => {
