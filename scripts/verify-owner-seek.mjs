@@ -453,7 +453,11 @@ const KINDS = [
   // A 62 s teaser proves nothing about a real VOD: `min` is the duration the
   // element must have before the arm will arm on it (measured 2026-11-11).
   ['vod', argOf('vod-url', process.env.VODRIP_OWNER_VOD_URL || 'https://www.twitch.tv/videos/2918670556'), 600],
-  ['video', argOf('video-url', process.env.VODRIP_OWNER_VIDEO_URL || 'https://www.youtube.com/watch?v=2BlDztDKuVA'), 60],
+  // A 607 s video, the same cell as the click gate: `2BlDztDKuVA` is 6.9 h and
+  // its cold window build cannot land on a mid-rail target (measured
+  // 2026-11-12: `vod 3572 ms`, `video NO SEEK` after a CDP timeout). A long VOD
+  // is its own declared cell, never smuggled into the general seek.
+  ['video', argOf('video-url', process.env.VODRIP_OWNER_VIDEO_URL || 'https://www.youtube.com/watch?v=PVEmjQY-Tj8'), 60],
   ['clip', argOf('clip-url', process.env.VODRIP_OWNER_CLIP_URL || 'https://www.twitch.tv/caedrel/clip/GrotesqueCrunchyStingrayTinyFace-hzdVIdByVTF5BOCZ'), 10],
   // The explore popup: the SECOND player surface, and the one that had no
   // long-VOD window branch at all until §76. Its own way in (Channels ->
