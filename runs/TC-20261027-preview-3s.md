@@ -16725,3 +16725,29 @@ tracked by git, and neither had `proxy.py`, `warm.py`, `window_hls.py`, 469 test
 components or 15 routers: 856 product sources plus the measurement scripts. Committed as
 `df70205a` and `158225f9`. Nothing deleted, nothing moved; the other lane's modified files are
 untouched.
+
+### §82 - all six owner-browser arms PASS in one valid window (45.7 % box load)
+
+`node scripts/verify-owner-browser-arms.mjs` (no `--allow-busy`: the run was inside the 50 % quiet
+ceiling), owner's own Chrome over raw CDP:
+
+| arm | ms | note |
+|---|---|---|
+| live (Kick MANDIOCAA, fallback entry) | **1 949** | retried entry |
+| live:hover | **137** | hover warm |
+| live:kick | **259** | `marks {mount:0, manifest:27, frag:62, frame:77}` |
+| vod (Twitch 2918670556) | **526** | card auto-submitted |
+| clip (Twitch caedrel) | **552** | the clip warm |
+| video (YouTube PVEmjQY-Tj8, 607 s) | **281** | `--video-url` still overrides |
+| live:youtube | SKIP | nothing live on YouTube (live-status: kick 4, twitch 4) |
+
+`limit 3000 ms | attempted 6 | failed 0 | coverage gaps 0`, exit 0.
+
+**The load dependence is measured, not assumed.** The same script one minute later, at 54.3 % box
+load, reported `clip` and `video` NO MEDIA and the instrument refused its own numbers
+(`VERDICT: VOID-BUSY`, exit 5); at 65-70 % four of five failed, including one run where the live
+popup never opened (`no popup: {"popups":0,"videos":1}`). So the green row above is valid *at that
+load* and the red rows name the box, exactly as the ceiling says. Two instrument defects were fixed
+while measuring: the `video` cell now measures a 607 s video instead of a 6.9 h broadcast (that is
+the LONG cell), and the DVR rail's designed `replay-playlist` 404 no longer appears as a failure in
+every trace.
