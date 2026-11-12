@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 97,
-  "commit": "74866fb0",
+  "section": 98,
+  "commit": "ad3fa8c1",
   "verdict": "\u00a777-83 this pass, all measured. (1) ALL SIX owner-browser arms green in ONE valid window at 45.7 % box load: live 1949 (retried) / live:hover 137 / live:kick 259 (marks mount 0, manifest 27, frag 62, frame 77) / vod 526 / clip 552 / video 281 ms, live:youtube SKIP (nothing live), attempted 6 failed 0 exit 0. (2) The load curve is measured, not assumed: the same script at 54.3 % reports clip+video NO MEDIA and REFUSES its own numbers (VOID-BUSY, exit 5); at 65-70 % four of five failed, one with the live popup never opening. (3) Live false failure FIXED: a prewarm edge 403 painted 'Live playback failed' over a stream whose manifest parsed at 37 ms - /status now voids any hard upstream error once the session has a local master (measured '' after, was the 403; mirror red pre-fix, green after, 10 tests in test_live_preview_ux_guard). (4) Clip warm: /api/preview/warm answers reason=clip in 11-15 ms, warmClipPreview wired to the eager row warm and the paste branch. (5) Clip cell cold 232/453/399/18 ms, warm 166-262 ms; YouTube short cold resolve 6.1 s recorded as a known gap. (6) Seam: first segment past the warm head 0.19-0.33 s, progressive splice 104 ms. (7) Live click lane: session 5-7 ms, master 227-360 ms, first media byte 784-837 ms. (8) DATA-LOSS CLOSED: backend/services/preview/session.py (7 400 lines) and 855 more product sources plus the measurement scripts were NEVER tracked by git - committed as df70205a and 158225f9. (9) Bend gate green after the changes: 41 laws, all negative controls misbehave as designed, 50 mirror files bound, both tamper probes detected.",
   "claimed_at": "2026-11-09T01:45Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -518,5 +518,5 @@
     "api_memory": "/api/health publishes private_mb vs the 900 MB declared ceiling (839.9 MB now, over=false, age 57 s)"
   },
   "update_reason": "",
-  "last_pass": "channel clips: RSS-short probe is a page GET (30 003 ms/0 clips -> 6 757 ms/49); owner-browser vod 420 ms / clip 829 ms PASS; live popup now emits preview_open/first_playable/preview_failed + hls error diag + 5 s no-frame report"
+  "last_pass": "live buffering: LIVE_BUFFERING_PAINT_MS (1200) existed but App main preview + ChannelExplorePopup attached with the 180 ms VOD default for every kind; one helper bufferingPaintMsFor now answers for all three surfaces (reverting a call site is a compile error); 166 tests green, tsc 0, bundle checked"
 }
