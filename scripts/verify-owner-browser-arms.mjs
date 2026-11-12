@@ -488,12 +488,16 @@ const results = [];
 const ONLY = argOf('only', '');
 const onlySkip = (arm) => Boolean(ONLY) && arm !== ONLY;
 
-const push = (arm, ms, note, attempted = true) => {
+const push = (arm, ms, note, attempted = true, kind = '') => {
   if (onlySkip(arm)) return;
-  const ok = ms !== null && ms < BUDGET;
-  results.push({ arm, ms, ok, note, attempted });
+  // `kind === 'skip'` is a THIRD verdict: the arm was not applicable (nothing
+  // live on that platform), so it is neither a pass nor a failure and stays out
+  // of the pass/fail arithmetic. Anything else keeps the `attempted` semantics.
+  const skip = kind === 'skip';
+  const ok = !skip && ms !== null && ms < BUDGET;
+  results.push({ arm, ms, ok, note, attempted: skip ? false : attempted, skip });
   console.log(
-    `  ${arm.padEnd(6)} ${String(ms === null ? 'NO MEDIA' : ms + ' ms').padEnd(10)} ${ok ? 'PASS' : 'FAIL'}  ${note}`,
+    `  ${arm.padEnd(6)} ${String(ms === null ? (skip ? 'SKIP' : 'NO MEDIA') : ms + ' ms').padEnd(10)} ${skip ? 'SKIP' : ok ? 'PASS' : 'FAIL'}  ${note}`,
   );
 };
 
@@ -628,7 +632,31 @@ try {
       return (t.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 34);
     })()`).catch(() => null);
     if (!picked) {
-      push(`live:${pin.toLowerCase()}`, null, 'no tile for this platform in the strip - coverage gap', false);
+      // A PLATFORM WITH NOTHING LIVE IS NOT A PRODUCT FAILURE (measured
+      // 2026-11-12: the run printed `live:youtube NO MEDIA ... coverage gap`
+      // while `/api/channels/live-status` returned zero YouTube entries for all
+      // 45 saved channels - the strip was right and the arm blamed the product).
+      // The arm says what the live-status says, in its own words, and stays out
+      // of the pass/fail count.
+      const liveNow = await evaluate(`(async () => {
+        try {
+          const r = await fetch('/api/channels/live-status', { cache: 'no-store' });
+          const d = await r.json();
+          const per = {};
+          for (const st of Object.values(d.statuses || {})) {
+            for (const it of st.live || []) {
+              const k = String(it.platform || '').toLowerCase();
+              per[k] = (per[k] || 0) + 1;
+            }
+          }
+          return per;
+        } catch { return null; }
+      })()`).catch(() => null);
+      const n = liveNow ? liveNow[pin.toLowerCase()] || 0 : null;
+      const why = n === 0
+        ? `nothing live on this platform right now (live-status: ${JSON.stringify(liveNow)}) - not a product arm`
+        : `no tile for this platform in the strip (live-status reports ${JSON.stringify(liveNow)}) - coverage gap`;
+      push(`live:${pin.toLowerCase()}`, null, why, false, n === 0 ? 'skip' : 'gap');
       continue;
     }
     resetNet();
@@ -829,9 +857,13 @@ try {
   }
 
   // --------------------------------------------------------------- verdict --
+  const skipped = results.filter((r) => r.skip);
   const attempted = results.filter((r) => r.attempted);
   const failed = attempted.filter((r) => !r.ok);
-  const gaps = results.filter((r) => !r.attempted);
+  const gaps = results.filter((r) => !r.attempted && !r.skip);
+  if (skipped.length) {
+    console.log(`skipped ${skipped.length} (not applicable): ${skipped.map((r) => r.arm).join(', ')}`);
+  }
   console.log(
     `\nlimit ${BUDGET} ms | attempted ${attempted.length} | failed ${failed.length} | coverage gaps ${gaps.length}`,
   );
