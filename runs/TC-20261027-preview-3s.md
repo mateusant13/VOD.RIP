@@ -16564,3 +16564,40 @@ own the only slot for hours should yield the slot to queued shorter rows once it
 (pause + requeue with a duration-derived priority), so the 396-row contract fills first and the giant
 finishes last. That is a scheduler change with its own measurement; it is recorded here rather than
 rushed, because a wrong requeue loses a 2 h pull.
+
+### §76.10 — the deployed fix heals a head whose half left the disk, proven on the live loop
+
+The law family proves the DECISION; this is the same decision making the product whole while it runs.
+At 04:04Z I deleted the media playlist of a planned Twitch row (`2925952983`, the plan's first Twitch
+row) — the exact event the tier trim, a data-root move or the 2026-11-04 deletion cause — and left the
+head bytes in place. `head_is_fresh` answered `(False, 18 659 s)` immediately, i.e. the row is no longer
+a skip.
+
+The running API (pid 32376, started 03:49 on the fixed code) then ran its periodic pass:
+
+| pass | fresh_skipped | captured | by_platform | done_skipped | done_stale | ms |
+|---|---|---|---|---|---|---|
+| 04:02:20 (before the delete finished landing) | 296 | 0 | Twitch 0, Kick 0 | 1 | 0 | 2 639 |
+| **04:07:58 (after)** | **292** | **4** | **Twitch 4**, Kick 0 | 1 | 0 | 143 312 |
+
+and `twitch_2925952983_pl_f264cb79e890eb8d74c2.m3u8` is back on disk (age 100 s when probed), the same
+digest the warm wrote before, with `head_is_fresh → (True, 100 s)`. Three further Twitch rows were
+re-captured in the same pass by the same rule (their halves had aged past `HEAD_REFRESH_AFTER_SEC`).
+Before this pass's code existed, the row would have been skipped for the life of the state file.
+
+### §76.11 — the warm click's server body, measured on the live API at 89 % CPU
+
+`GET /api/preview/warm/status?url=<row>&session=1` is what the client asks at `pointerdown`; it returns
+the player body rebuilt from the head, no resolve and no network. Newest-8 of the plan's own population:
+
+| platform | n | p50 | max | `session` served |
+|---|---|---|---|---|
+| Twitch | 8 | **19 ms** | 22 ms | 8/8 |
+| Kick | 8 | **25 ms** | 136 ms | 8/8 |
+| YouTube (non-terminal) | 95 | **14 ms** | 344 ms | 92/95 |
+
+The 3 YouTube rows that answer no `session` are `AtLx5g3C0ZE` (head_mode `unknown`, its snapshot is
+served by `session_available` instead), `UTK7pIQXM_M` (`hls_only`: no progressive head can exist) and
+`9Lf_n7Lc5O8` — the one row whose four extract lanes all fail (`all_fallbacks_exhausted`, 22 343 ms,
+retried each pass). Not misses of the warm tier, and all three still open the cold path inside the
+budget.
