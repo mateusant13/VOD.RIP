@@ -16941,3 +16941,52 @@ State: the arm itself is NOT run yet in this window — the box measured **41.4 
 (`codeintel warm`, `pytest`, the ASR drain and a uv python), and the previous attempt at 91-99 % failed
 all three arms with `no playing <video> appeared in 12 s`. Instrument fixed and committed (`35103bcf`);
 the owner-surface number waits for a window under the 50 % rule.
+
+### §84.2 — the attach position is in the ELEMENT's clock (2026-11-12)
+
+Found while auditing the owner's seek complaint at code level. `src/App.tsx:2963` handed hls.js
+
+```
+startPosition: previewPendingSeekSecRef.current ?? previewTrimStartRef.current
+```
+
+which is an **absolute VOD second**, on every kind of preview. On the YouTube mux window the element's
+timeline is CHUNK-LOCAL (`windowHlsVideoTimeSec` exists exactly for that translation, and the popup at
+`src/ChannelExplorePopup.tsx:1760` already answers `trimTimelineRef.current ? 0 : ...`). So on that arm the
+attach asked for e.g. 5000 s inside a 60 s chunk: hls.js clamps it to the chunk edge, the player starts at
+the wrong second, and the first-frame correction then seeks again — a visible "the seek lands somewhere
+else" that a time-to-paint number cannot see.
+
+Fixed by naming the unit in one place: `previewAttachStartPosition(vodSec, muxTimeline, muxStartSec, live)`
+in `src/previewPlayerUtils.ts` (live -> `-1`, non-finite/negative -> 0, mux timeline -> chunk-local), used
+by the App attach. Proof: `src/previewPlayerUtils.test.ts` **62 passed** (3 new arms: absolute passes
+through off-timeline, `868 s @ mux 823.5 -> 44.5 s` and `5000 -> 4176.5` on-timeline, `-1` for live and
+0 for `NaN`/negative); `tsc --noEmit` clean.
+
+### §84.3 — why no owner-surface arm has a number yet: the app is fine, the box is not
+
+Three gate runs on the same code, all `VOID-BUSY`, and a direct CDP probe of the built app in the owner's
+own Chrome, taken between them:
+
+```
+url: http://127.0.0.1:7897   readyState: interactive
+{ "buttons": 12, "videos": 0,
+  "text": "VOD.RIP KICK // TWITCH // YOUTUBE DOWNLOADER ... LIVE NOW 8 live
+           MANDIOCAA KICK 902  GAULES KICK 8.9K  IRONMOUSE TWITCH 6.8K ...",
+  "err": [] }
+```
+
+The app boots and paints its live strip, so `no playing <video> appeared in 12 s` is not a broken surface —
+it is the arm's own budget expiring while the box runs at **76.9 / 89.0 / 99.8 %** (measured inside the gate;
+the wrapper's own line: `VOID-BUSY - 82.0% CPU busy is above the 50% quiet ceiling`). The quiet-window
+waiter caught 21.2 % at launch and the same box was at 82 % three minutes later.
+
+Attribution of that pressure, measured 5 s window with psutil `io_counters` deltas, whole box 165.6 MB/s:
+`python tools/nsfw/quadros.py` **70.9 MB/s**, `ffmpeg -i I:\!gravador\rebelde-...` **23.0 MB/s**, three
+`msedge --headless=new` capture procs 18.4 + 11.0 + 6.5 MB/s — i.e. another project's decode/capture lane.
+This lane's own share: the ASR drain 4.43 MB/s (2.7 %) and the dev API 5.19 MB/s. Reported to the watcher
+(`dm-badeedd96ee03aaaa1ea`) with those pids.
+
+Consequence for the record: every preview/seek number in this receipt's open list stays unclaimed on this
+box until a window under the 50 % rule exists; the instrument is fixed (`35103bcf` + this section) and
+idle.

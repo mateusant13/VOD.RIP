@@ -81,6 +81,7 @@ import {
   PREVIEW_SEEK_DEBOUNCE_MS,
   youtubePreviewAllowHeights,
   seekYoutubeWindowHls,
+  previewAttachStartPosition,
   windowHlsVideoTimeSec,
   isPositionInWindowHlsMux,
   isLongVodWindowPlaylist,
@@ -2960,9 +2961,15 @@ export default function App() {
           liveDurationInfinity: true,
           maxLiveSyncPlaybackRate: 1.5,
         } : {}),
-        startPosition: previewIsLiveRef.current
-          ? -1
-          : (previewPendingSeekSecRef.current ?? previewTrimStartRef.current),
+        // The mux-window element clock is CHUNK-LOCAL: an absolute VOD second
+        // handed to hls.js here is clamped to the chunk edge (see
+        // previewAttachStartPosition).
+        startPosition: previewAttachStartPosition(
+          previewPendingSeekSecRef.current ?? previewTrimStartRef.current,
+          Boolean(dashSegTimeline),
+          previewWindowHlsMuxStartRef.current,
+          previewIsLiveRef.current,
+        ),
         // peel stale-session 404s out of the HLS retry loop. Without
         // this, a player that comes back after a backend restart retries the
         // same dead manifest URLs forever and the user sees only INFO 404 lines.

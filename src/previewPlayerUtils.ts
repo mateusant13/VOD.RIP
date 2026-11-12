@@ -1571,6 +1571,29 @@ export function windowHlsVideoTimeSec(vodSec: number, muxStartSec: number): numb
   return Math.max(0, vodSec - Math.max(0, muxStartSec));
 }
 
+/**
+ * The position to hand hls.js as `startPosition`.
+ *
+ * THE ELEMENT CLOCK IS NOT ALWAYS THE VOD CLOCK. On the YouTube mux window the
+ * element's timeline is chunk-local (0 = the chunk's first second), so an
+ * absolute VOD second handed to `startPosition` is CLAMPED to the chunk's edge
+ * and the player is then yanked by the first-frame correction - the "seek
+ * glitch / jumps somewhere else" shape. Every other kind of preview plays on a
+ * timeline that IS the VOD's seconds, where the absolute value is correct.
+ *
+ * `-1` is hls.js's own "start at the live edge" for a live stream.
+ */
+export function previewAttachStartPosition(
+  vodSec: number,
+  muxTimeline: boolean,
+  muxStartSec: number,
+  live = false,
+): number {
+  if (live) return -1;
+  const sec = Number.isFinite(vodSec) ? Math.max(0, vodSec) : 0;
+  return muxTimeline ? windowHlsVideoTimeSec(sec, muxStartSec) : sec;
+}
+
 /** True when explore/main uses ffmpeg window-HLS (mux bounds on session). */
 export function isYoutubeWindowHlsPreview(
   youtube: boolean,

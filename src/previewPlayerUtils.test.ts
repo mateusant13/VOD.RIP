@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyPolicyHeights,
+  previewAttachStartPosition,
   hlsLevelExistsForHeight,
   longVodWindowOwnsTimeline,
   resolveHlsPreviewLevels,
@@ -761,5 +762,27 @@ describe('slideLongVodWindowHls (a failed slide restores, never dies at 0)', () 
     expect(loads.length).toBe(2);
     expect(loads[1]).toContain('level=0');
     expect(hls.calls).toContain('startLoad:640');
+  });
+});
+
+describe('previewAttachStartPosition (the element clock, not the VOD clock)', () => {
+  it('passes the absolute second only when the element plays VOD seconds', () => {
+    expect(previewAttachStartPosition(5000, false, 0)).toBe(5000);
+    expect(previewAttachStartPosition(42.5, false, 4990)).toBe(42.5);
+  });
+
+  it('translates to chunk-local seconds on the mux window', () => {
+    // A 60 s chunk that starts at 823.5 s: the VOD's 868 s is the element's 44.5 s.
+    expect(previewAttachStartPosition(868, true, 823.5)).toBe(44.5);
+    // An absolute second handed over untranslated is clamped to the chunk edge,
+    // which is the player landing somewhere else than where it was asked to go.
+    expect(previewAttachStartPosition(5000, true, 823.5)).toBe(4176.5);
+    expect(previewAttachStartPosition(0, true, 823.5)).toBe(0);
+  });
+
+  it('keeps hls.js live semantics and refuses garbage', () => {
+    expect(previewAttachStartPosition(120, false, 0, true)).toBe(-1);
+    expect(previewAttachStartPosition(Number.NaN, false, 0)).toBe(0);
+    expect(previewAttachStartPosition(-30, false, 0)).toBe(0);
   });
 });
