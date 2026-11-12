@@ -49,7 +49,13 @@ console.log(
   `box load: ${boxBusy.toFixed(1)}% CPU busy over 1 s (${os.cpus().length} cores; quiet ceiling ${QUIET_CEILING}%` +
   `${ALLOW_BUSY ? ', --allow-busy: not enforced' : ''})`,
 );
-const VIDEO_URL = argOf('video-url', process.env.VODRIP_OWNER_VIDEO_URL || 'https://www.youtube.com/watch?v=2BlDztDKuVA');
+// THE `video` CELL IS A NORMAL-LENGTH VIDEO, NOT A 6.9 HOUR BROADCAST.
+// Measured 2026-11-12: the arm used `2BlDztDKuVA`, a 6 911-minute YouTube video
+// whose cold window build cannot paint inside the budget, so the cell reported
+// NO MEDIA for a page the owner opens on a 10-minute upload. A 6.9 h VOD is the
+// LONG cell and it is declared where it is measured, not smuggled into the
+// general-video arm. `PVEmjQY-Tj8` = 607 s, in the archive, warm.
+const VIDEO_URL = argOf('video-url', process.env.VODRIP_OWNER_VIDEO_URL || 'https://www.youtube.com/watch?v=PVEmjQY-Tj8');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
