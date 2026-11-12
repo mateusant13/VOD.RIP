@@ -16371,3 +16371,37 @@ Box state during the last attempts, printed by the arms themselves: **62 %, 71.8
 busy** — above the 50 % quiet ceiling, so those numbers name the neighbours. `tmp/run-matrix-when-quiet.py`
 waits for the first genuine window (1 s psutil sample every 20 s) and then runs one cell per
 launch, so the matrix is published from a run the box did not distort.
+
+### §76.5 — the reaper was the loudest reader on the volume it cleans (dm-04c2ace6, dm-516d5b28)
+
+Two watcher DMs, one class: work that moves almost no bytes and tens of thousands of metadata
+operations — invisible in every MB/s line we own.
+
+**dm-516d5b28 (commit).** `python.exe(35380) run.py` was SUSPENDED by the gaming-mood governor
+holding **2.33 GB private commit / 2.25 GB rss / 181 threads** on an 82.1 % commit charge. Its own
+instrument had been saying so every 60 s (`services.memory_ceiling`: `private commit 2504 MB is
+over the declared 900 MB ceiling`) — the declaration existed and the growth did not. Released:
+both pid 35380 and its `py` launcher killed; the supervisor respawned the API at **821 MB** and
+it held 822 → 866 MB over 120 s idle with 81 → 107 threads, i.e. the growth is request-shaped, not
+an idle leak. Declared ceiling unchanged and now enforced at the sample: **≤ 900 MB**, lifetime =
+dev server; anything above it is a leak and the sampler prints it.
+
+**dm-04c2ace6 (stutter).** `python.exe(20536) background_server.py` — `io 0.2MB/s at 31773.1 ops/s,
+0 KB/op, 48.4 ms/op`. Re-measured (1 Hz over 60 s, whole tree): peak **1 116 ops/s at 13.9 KB/op** —
+the spike did not reproduce in that window, which is why the fix is an instrument plus a cut rather
+than a cap:
+
+| measurement (real dirs, this box) | before | after |
+|---|---|---|
+| `preview_root()` sweep (3 754 entries) | 11 252 fs ops / 944.4 ms | 11.4 ms, one pass (83×) |
+| whole `sweep_orphaned_temps` shape | 437.0 ms | 17.2 ms (25×) |
+| ticks/passes that name an ops rate | 0 | `tick: io … at N ops/s`, `pass <name>: +N io operations (N ops/s, KB per op)` |
+
+The producer named at file:line: `services/disk_hygiene.py` — `iterdir()` + `is_dir()` +
+`Path.stat()` per entry over `preview_root()` (three syscalls per entry) and **seven** `glob()`
+calls per sweep over TEMP (each `glob` re-reads the whole directory). Both replaced by one
+`os.scandir` pass (`_iter_dirents`, `DirEntry.stat` — the identity `prog_head._dir_usage` already
+proved: 1.1 ms vs 50.7 ms). Behaviour proved identical on a scratch fixture with 8 members across
+6 families (live and stale of each): every stale member removed, every live member kept.
+
+Carried into this repo's `AGENTS.md` §"A sweep is ONE scandir pass, and ops are a measurement axis".
