@@ -100,6 +100,20 @@ def main() -> int:
             for v in videos:
                 plat = (v.get("platform") or "").strip()
                 url = (v.get("url") or "").strip()
+                # A LIVE ROW IS NOT A VOD MISS. `vodVideos` carries live
+                # broadcasts (`content_kind == "stream"`) until they end, and
+                # asking the warm probe about them answers `head_mode:"unknown"`
+                # because a live stream has no progressive head to prefix - so
+                # they were counted as cold VOD rows and made the contract read
+                # 4 pairs short. MEASURED 2026-11-12: all four "cold" rows of the
+                # four short pairs (NecrosOW, JBSniperPRIME, lubumr, mandiocaa)
+                # are `kind='live'`/`'stream'` in archive.db, three of them live
+                # AT THAT MOMENT. Live rows have their own warm path (the live
+                # loop) and their own budget (measured 227-837 ms on a real
+                # click), so they are classified here instead of being folded
+                # into the VOD contract.
+                if (v.get("content_kind") or "").strip().lower() in ("stream", "live"):
+                    continue
                 if plat and url:
                     by_platform[plat].append(v)
             for plat, vids in by_platform.items():

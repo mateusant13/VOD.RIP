@@ -17338,3 +17338,53 @@ The classified answer to §91's question, measured by the refresher lane and re-
 fresh_skipped=296`), the request path starves — `GET /api/channel/clips` went from 1 348 ms / 11 rows to **16 381 ms /
 0 rows**, `content=streams` hit 30 016 ms (upstream timeout) and the warm gate returned `VOID (instrument)`: "no
 [data-vod-row] rows for titiltei". The refresher is background work and the panel must never lose its rows to it.
+
+### §95 - the "cold VOD" contract was counting LIVE rows, and the clip cell paints in 589 ms
+
+Three measurements on a quiet backend, after §94 landed.
+
+**1. The clip arm is FIXED and measured.** `scripts/verify-preview-platform-matrix.mjs`
+with `--url=https://www.twitch.tv/titiltei/clip/HelpfulFrigidTofuNotATK-2afrXl1SPGIBOaMN`
+(invisible Chrome, not the owner's) answers `url:card 589 ms PASS`, single-press 589 ms.
+Before §89 the same cell was 2/2 FAIL with no frame in 20 s. The mechanism, measured
+end to end on the real row:
+`POST /api/preview/session` -> 181 ms, `kind=hls`, `playlist_ready=false`;
+`GET master.m3u8` -> **503 "no upstream master yet"** once, then **409 "this session is
+progressive - use stream.mp4"** on every subsequent attempt;
+`GET /api/preview/hls/<sid>/stream.mp4` -> **200 in 131 ms**, bytes `00 00 00 20 ftypisom`.
+So the session was progressive while advertising `kind=hls`, and the client's ONE
+409->stream.mp4 switch (App.tsx:3096, TwitchClipPopup.tsx:501) is what turns that into a
+frame. The 503-first shape is real too: the first probe lands before the mux lands.
+
+**2. The warm contract read 65 % because LIVE rows were counted as cold VODs.**
+`scripts/measure-top8-warmth.py` walked `vodVideos` and asked
+`/api/preview/warm/status` about every row. `vodVideos` carries live broadcasts until
+they end, and a live row answers `head_mode:"unknown"` because it has no progressive
+head to prefix - so four pairs (NecrosOW, JBSniperPRIME, lubumr, mandiocaa) were reported
+as cold VOD, and three of those rows were live AT THAT MOMENT (`kind='live'` in
+archive.db, `is_live=True` from yt-dlp). The probe now skips
+`content_kind in ("stream","live")`: live rows have their own warm path (the live loop)
+and were measured at 227-837 ms on a real click (§77).
+
+**3. What the corrected contract says, and what is left.**
+   before this pass   65 %  (125/192, youtube 39 %)
+   after §94          99.0 % (396/400 warmable) - but that walk still counted live rows
+   after the fix      98.2 % (373/380 warmable; Kick 98.0 %, Twitch 79.0 %, YouTube 90.5 %)
+The two remaining short pairs are `upstream_unavailable`: mandiocaa's rows answer
+"YouTube: Join this channel from your computer or mobile app to get access to members-only
+content" and 9Lf_n7Lc5O8 answers "Sign in to confirm your age". Those are the platform's
+answer about the row, not a warm gap, and the pass persists them as a 7 d terminal
+verdict (`upstream.UNAVAILABLE_TTL_SEC`).
+
+**4. The YouTube rows that WERE genuinely cold warm fine - the leg just did not reach them.**
+`warm_prog_head_blocking(url, 360)` on five rows the probe called cold:
+`iXNOiHdAeyg` 5.6 s -> warmed, `CLXFrRxrYSU` 2.4 s -> warmed, `9WCNeGtceog` 6.1 s ->
+warmed 718 335 B, `xrBfyIAZejU` 1.2 s -> warmed 658 397 B, and all five read
+`disk_ready=True` afterwards. The leg's own counters for one pass were
+`{"already":64,"captured":0,"queued":4,"failed":3,"dead":2,"upstream_unavailable":4,
+"planned":77}` - i.e. the leg examined all 77 planned rows and captured none, while the
+same rows capture in 1-6 s from a process. `queued` is the remaining hand-off and it is
+the next cut: `warm_prog_head_blocking` is already the blocking entry (§91's own fix), so
+a `queued` row means the leg took a branch that still hands the work away.
+`VODRIP_TRANSCRIBE_WORKERS`/leg caps are NOT the cause: `YOUTUBE_LEG_WARM_MAX_ROWS=24`
+against 77 planned, and 0 were captured.
