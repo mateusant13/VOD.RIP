@@ -335,8 +335,48 @@ const seekToMiddle = async (tab, minDur = 600, mode = 'rail') => {
           if (Math.abs(meta.mediaTime - window.__seek.target) > ${metaTol}) return;
           window.__seek.painted = performance.now();
           window.__seek.mediaTime = meta.mediaTime;
+          window.__seek.kind = 'frame';
         };
         try { v.requestVideoFrameCallback(stamp); } catch (e) { armedEls.delete(v); }
+        // A BACKGROUND TAB PRESENTS NO FRAMES (owner order 2026-11-12: the gate
+        // must never steal his focus, so its tab is created with
+        // background:true). requestVideoFrameCallback then never fires and
+        // a seek that landed perfectly was reported as 'no frame at 14470s'
+        // while the element sat at 14 553.8 s, rs 4, playing. A hidden tab can
+        // still prove the seek LANDED, so the second witness is the element
+        // itself: at the target (readyState >= 2) and either already advancing
+        // past it or firing a seeked event at it. The evidence kind is reported, never
+        // silently substituted for a painted frame.
+        const seekedAt = () => {
+          if (window.__seek.painted !== null) return;
+          if (Math.abs(v.currentTime - window.__seek.target) > ${metaTol}) return;
+          if (v.readyState < 2) return;
+          window.__seek.painted = performance.now();
+          window.__seek.mediaTime = v.currentTime;
+          window.__seek.kind = 'seeked';
+        };
+        v.addEventListener('seeked', seekedAt, { once: true });
+        const startClock = v.currentTime;
+        const clockWatch = () => {
+          if (window.__seek.painted !== null || !v.isConnected) return;
+          const at = Math.abs(v.currentTime - window.__seek.target) <= ${metaTol};
+          if (at && v.readyState >= 2 && !v.paused && v.currentTime > startClock + 0.12) {
+            window.__seek.painted = performance.now();
+            window.__seek.mediaTime = v.currentTime;
+            window.__seek.kind = 'clock';
+            return;
+          }
+          if (at && v.readyState >= 2 && v.paused) {
+            // Paused at the target is the same landing without an advancing
+            // clock (autoplay can be refused in a hidden tab).
+            window.__seek.painted = performance.now();
+            window.__seek.mediaTime = v.currentTime;
+            window.__seek.kind = 'at-target';
+            return;
+          }
+          setTimeout(clockWatch, 60);
+        };
+        setTimeout(clockWatch, 60);
       }
       if (window.__seek.painted === null) setTimeout(tick, 40);
     };
@@ -365,7 +405,10 @@ const seekToMiddle = async (tab, minDur = 600, mode = 'rail') => {
     out = await tab.evaluate('JSON.stringify(window.__seek)');
     const st = JSON.parse(out || '{}');
     if (st.painted !== null) {
-      return { armed: { target: st.target, min: st.min, max: st.max }, ms: Math.round(st.painted - st.t), why: `rail ${st.min}-${st.max} -> ${st.target}`, mediaTime: st.mediaTime };
+      const kindNote = st.kind === 'frame'
+        ? ''
+        : ` [${st.kind === 'clock' ? 'element clock advanced past the target' : st.kind === 'seeked' ? 'seeked event at the target' : 'at target'} - a background tab presents no frame]`;
+      return { armed: { target: st.target, min: st.min, max: st.max }, ms: Math.round(st.painted - st.t), why: `rail ${st.min}-${st.max} -> ${st.target}${kindNote}`, mediaTime: st.mediaTime };
     }
     await sleep(50);
   }
