@@ -16405,3 +16405,32 @@ proved: 1.1 ms vs 50.7 ms). Behaviour proved identical on a scratch fixture with
 6 families (live and stale of each): every stale member removed, every live member kept.
 
 Carried into this repo's `AGENTS.md` §"A sweep is ONE scandir pass, and ops are a measurement axis".
+
+### §76.6 — the daemon was taking over a machine the owner was using (dm-93840af4, dm-428c9d83)
+
+`background_server.py` had one signal for "the app is closed": a 120 s `app-activity` heartbeat.
+MEASURED 2026-11-11 03:03Z: that stamp was **630 s old with pid=None** — the governor had SUSPENDED
+`run.py` while the owner was gaming, a suspended process cannot beat, so the daemon concluded the app
+was gone and started its whole service tree (live chat capture for every warmed channel, the warm pass,
+the worker hand-off) on a box already at 82 % commit. py-spy dumps taken during the bursts name that
+tree exactly: `ChatSink._flusher`, `TwitchIRCSink._connect_once`, `KickPusherSink._run`,
+`YTLiveSink._run_innertube_chat`, `instant_preview._download_range` (`tmp/spin-*.txt`).
+
+Captured bursts, whole daemon tree, 0.12 s windows: peak **112 065 ops** in one window (**933 875/s**),
+117 hot windows in 300 s at 00:06-00:17; the same instrument read 96 ops/s average when the takeover
+services were finished. The watcher's own number moved the same way: 31 773 → 118 219 → 32 885 ops/s.
+
+| decision | before | after (proved) |
+|---|---|---|
+| app suspended, LISTEN socket on :7897 | `_app_alive()` **False** → full takeover | **True** → `_stop_services()`, no start |
+| app really gone | takeover runs | takeover runs, one hygiene pass when due |
+| heartbeat pid | `None` (unusable for liveness) | the app stamps its own pid |
+
+`_api_port_listening` reads the kernel LISTEN table: a TCP connect is NOT a presence test here —
+measured on the suspended API, the socket was LISTENING and `create_connection` **timed out** because a
+suspended process never drains its backlog. `_tick_once` was factored out of `main()` so the decision is
+checkable: three arms proved (present → stop only; gone → start + worker + hygiene when due; not due → no
+pass). The existing daemon suites stay green (11 passed: guard, pass metrics, autostart).
+
+Executed on the box: the old-code daemon (pid 20536, 80 threads) was killed with its tree (POT node
+51320, conhost 35600); no process of that tree remains and commit read 41.2 %.

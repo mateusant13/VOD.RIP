@@ -1137,6 +1137,7 @@ async def _app_lifespan(_app: FastAPI):
                     from services.user_activity import wait_until_idle
 
                     total = 0
+                    contenders = 0
                     if not backfill_allowed():
                         return
                     while not _warm_shutdown.is_set():
@@ -1153,6 +1154,20 @@ async def _app_lifespan(_app: FastAPI):
                             min_missing=500,
                             max_segments=_EMBED_BACKFILL_PASS_SEGMENTS,
                         )
+                        if done < 0:
+                            # Another process owns the queue right now. That
+                            # is not an empty queue: retry a few times, then
+                            # let that owner finish instead of ending this
+                            # boot's backfill for good (MEASURED 2026-11-11: a
+                            # reload left a dead holder's lock and coverage
+                            # stayed frozen at 30.74 %).
+                            contenders += 1
+                            if contenders > 3:
+                                break
+                            if _warm_shutdown.wait(5.0):
+                                return
+                            continue
+                        contenders = 0
                         if not done:
                             break
                         total += done
@@ -1279,7 +1294,7 @@ async def _app_lifespan(_app: FastAPI):
             try:
                 from services import archive_db
 
-                archive_db.worker_heartbeat("app-activity")
+                archive_db.worker_heartbeat("app-activity", pid=os.getpid())
             except Exception:
                 logger.debug("app-activity heartbeat failed", exc_info=True)
 
@@ -1874,7 +1889,7 @@ def _stamp_app_activity() -> None:
     try:
         from services import archive_db
 
-        archive_db.worker_heartbeat("app-activity")
+        archive_db.worker_heartbeat("app-activity", pid=os.getpid())
     except Exception:
         logger.debug("app-activity stamp failed", exc_info=True)
 

@@ -36,6 +36,7 @@ above those constants.
 from __future__ import annotations
 
 import logging
+import socket
 import logging.handlers
 import os
 import subprocess
@@ -94,10 +95,67 @@ _last_ops_sample: tuple[float, float] | None = None  # (monotonic_s, read+write 
 _log = logging.getLogger(__name__)
 
 
+def _api_port_listening() -> bool:
+    """True when SOMETHING accepts a TCP connection on the API port.
+
+    A SUSPENDED APP IS ALIVE, and the heartbeat cannot say so. MEASURED
+    2026-11-11: the owner was gaming, the governor suspended `run.py`, its
+    `app-activity` stamp went 630 s stale, and this daemon - whose whole job is
+    "take over when the app is closed" - started the full service tree (live
+    chat sinks for every warmed channel, the warm pass, the worker hand-off) on
+    a box that was already at 82 % commit. That is the shape the watcher then
+    reported as a stutter from THIS tree (dm-04c2ace6, dm-93840af4: 31 773 and
+    118 219 ops/s at ~0 KB/op).
+
+    A CONNECT IS NOT A PRESENCE TEST HERE - MEASURED on the suspended API
+    (2026-11-11): the socket was LISTENING on :7897 and `create_connection`
+    timed out, because a suspended process never pulls from its backlog. The
+    kernel's own LISTEN table still names the owner, and reading it costs one
+    `GetExtendedTcpTable` call (~1-3 ms) per tick, which is nothing against a
+    60 s period.
+    """
+    port = int(os.environ.get("PORT", "7897"))
+    try:
+        import psutil
+
+        for conn in psutil.net_connections(kind="inet"):
+            if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == port:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - a probe must never break the daemon
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                return True
+        except OSError:
+            return False
+
+
 def _app_alive() -> bool:
+    """True when the desktop app is present, fresh heartbeat OR open port.
+
+    The heartbeat alone is a 120 s record, and a suspended process stops
+    writing it while staying perfectly alive: the daemon must not read "no
+    beat" as "the user closed the app" and start the machine-heavy takeover on
+    a box the owner is using for something else.
+    """
     from services import archive_db
 
-    return archive_db.worker_live(age_s=int(APP_GONE_AFTER_S), tag="app-activity")
+    if archive_db.worker_live(age_s=int(APP_GONE_AFTER_S), tag="app-activity"):
+        return True
+    owner = archive_db.worker_heartbeat_owner("app-activity", age_s=int(APP_GONE_AFTER_S))
+    if owner is not None and _pid_running(owner):
+        return True
+    return _api_port_listening()
+
+
+def _pid_running(pid: int) -> bool:
+    """A suspended process still counts as running - that is the whole point."""
+    try:
+        import psutil
+
+        return psutil.pid_exists(pid)
+    except Exception:  # noqa: BLE001 - a probe must never break the daemon
+        return False
 
 
 def _maybe_spawn_worker() -> None:
@@ -459,6 +517,38 @@ def _heartbeat_writer_is_alive(tag: str = TAG) -> bool:
         return True
 
 
+def _tick_once(last_hygiene: float) -> float:
+    """One takeover decision: stop, or run the service tree for this tick.
+
+    FACTORED OUT OF `main` SO IT CAN BE CHECKED. The decision is the expensive
+    half of this daemon - `_start_services` brings up live chat capture for every
+    warmed channel - and before this split the only way to observe it was to run
+    the daemon on the real machine for a minute. Returns the (possibly advanced)
+    hygiene clock so the caller keeps its cadence.
+    """
+    if _app_alive():
+        _stop_services()
+        _log_tick_cost()
+        return last_hygiene
+    # The detached scheduler keeps ingesting YouTube with the app
+    # closed; that needs PO tokens, and the POT server is now a
+    # detached orphan that outlives the app. Ping-first + respawn,
+    # so this is a no-op while a live POT answers on 4416.
+    try:
+        from services import youtube_pot_service
+
+        youtube_pot_service.ensure_pot_server_started()
+    except Exception:
+        _log.debug("POT ensure failed", exc_info=True)
+    _start_services()
+    _maybe_spawn_worker()
+    if time.monotonic() - last_hygiene >= HYGIENE_EVERY_S:
+        _measured_pass("hygiene+retention", _run_hygiene)
+        last_hygiene = time.monotonic()
+    _log_tick_cost()
+    return last_hygiene
+
+
 def main() -> int:
     # Singleton guard FIRST — before any `services` import and before the log
     # file is opened. A refused spawn (the app boots on every dev reload) must
@@ -540,27 +630,7 @@ def main() -> int:
             if scratch and not Path(scratch).exists():
                 _log.info("scratch DB removed — exiting.")
                 return 0
-            if _app_alive():
-                _stop_services()
-                _log_tick_cost()
-                time.sleep(TICK_S)
-                continue
-            # The detached scheduler keeps ingesting YouTube with the app
-            # closed; that needs PO tokens, and the POT server is now a
-            # detached orphan that outlives the app. Ping-first + respawn,
-            # so this is a no-op while a live POT answers on 4416.
-            try:
-                from services import youtube_pot_service
-
-                youtube_pot_service.ensure_pot_server_started()
-            except Exception:
-                _log.debug("POT ensure failed", exc_info=True)
-            _start_services()
-            _maybe_spawn_worker()
-            if time.monotonic() - last_hygiene >= HYGIENE_EVERY_S:
-                _measured_pass("hygiene+retention", _run_hygiene)
-                last_hygiene = time.monotonic()
-            _log_tick_cost()
+            last_hygiene = _tick_once(last_hygiene)
             time.sleep(TICK_S)
     except KeyboardInterrupt:
         logger.debug("background_server: swallowed in a best-effort path", exc_info=True)
