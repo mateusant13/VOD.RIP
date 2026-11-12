@@ -16990,3 +16990,76 @@ This lane's own share: the ASR drain 4.43 MB/s (2.7 %) and the dev API 5.19 MB/s
 Consequence for the record: every preview/seek number in this receipt's open list stays unclaimed on this
 box until a window under the 50 % rule exists; the instrument is fixed (`35103bcf` + this section) and
 idle.
+
+### §85 — the warm fleet does not converge: 41 % of the YouTube store is stale and a pass captures 0
+
+The owner's contract measured directly on this box (not on the plan's own intent): newest 8 VOD/video rows
+per channel x platform, `GET /api/preview/warm/status` must answer `ready=true` AND `seconds>=5`.
+
+```
+platform  n     ready     sec>=5
+twitch   112    94 (84%)   94 (84%)
+youtube   80    31 (39%)   31 (39%)
+ALL      192   125 (65%)  125 (65%)
+misses: 49 `unknown` (never warmed), 17 `upstream_unavailable` (out of contract), 1 no reason
+```
+
+The stores explain it:
+
+| store | metas | fresh (<= TTL 86 400 s) | stale | median age |
+|---|---|---|---|---|
+| `prog_head` (YouTube) | 357 | 210 (59 %) | **147 (41 %)** | 17.9 h |
+| `vod_head` (Twitch/Kick) | 568 | 377 (66 %) | 191 (34 %) | — (newest 185 s) |
+
+A stale head is not a missing file: `Rryn8DEn8wA_360.bin` is 2 112 685 bytes with `head_seconds 6.0` and
+was rejected by age alone (90 800 s > 86 400 s). Only 4 YouTube heads were captured in the last hour.
+
+The refresher's own status (`GET /api/preview/warm/refresh`) is the smoking gun:
+
+```
+last_pass  plan=289  plan_expired=120  fresh_skipped=288  captured=0  by_platform {"Twitch":0,"Kick":0}  ms=50 952
+plan       channels=32  candidates {"Twitch":207,"Kick":99}  planned=306  deduped=13  expired=120
+constants  plan_per_platform=8  head_refresh_after_s=21 600  tick_s=300  pass_budget_s=420  budget_stopped=0
+```
+
+39 % of every plan is dead on arrival and the pass captures **nothing** while `budget_stopped=0` — the
+fleet drifts stale instead of converging. YouTube is a separate leg (`YOUTUBE_LEG_BUDGET_SEC=150`,
+`plan_youtube_rows` rank-major) whose last logged passes read `planned=103 examined=103 already=92
+queued=1 dead=9 noprog=1`.
+
+Consequence for the gate: the warm-instant gate's RED on `ch_mrafykd6` (`ready=false`, click paid
+`POST /api/preview/session`, first frame 4 256 ms) is a REAL contract miss, not the load.
+
+Work dispatched with this brief: `WarmRefresherFix` (name the `expired` file:line, make the plan converge
+by age, capture YouTube too, prove with the store counts + the contract script before/after).
+
+### §85.1 — the ASR drain is 2.82 cores by design, and it is a child, not the supervisor
+
+Watcher stutter DM `dm-483592526b927d6e7d0e` named the tree of `python.exe(20780)`. Measured:
+
+```
+20780 python.exe backend/worker_server.py                          own cpu 0.0%  (supervisor)
+23440 python.exe -m services.archive_transcribe --once --poll-interval 2   child, cpu **2.82 cores = 14.1 %**
+      stacks: chunk-hybrid_0/1/2 -> sherpa_onnx decode_stream <- _transcribe_batch_parakeet:3325
+              <- _decode_batch:3554 <- _worker:4791
+```
+
+`watcher profile 20780` answers 0.0 % because it profiles ONE pid — the documented trap (AGENTS.md, "a
+measurement is addressed by the PROCESS"): the tree number and the pid number are different populations.
+The plan is the declared hybrid pool (1 CUDA slot + `VODRIP_TRANSCRIBE_WORKERS`=3 CPU lanes on a 20-thread
+box, all on the SAME VOD), so 2.82 cores is the ceiling being spent, not a leak. The audit that matters:
+
+```
+open transcribe backlog: 659 rows, 5 502 h of source audio, max 48.0 h, mean 501 min
+done 28 rows / 201 h; failed 20 / 125 h
+measured throughput: 43.78x 48.35x 49.85x 66.07x 65.03x 46.90x (cuda/int8, hybrid)
+                     late Twitch rows: 1.31x 2.95x 2.09x 4.93x(cpu) 0.54x 4.40x   <- collapsed
+already lean (measured, not assumed): pulls resumable by part-NNNN.flac prefix; model pre-read 416 MB
+only 16x in the whole log; --once on an empty queue exits before model init; chunk-level resume manifest
+(_resume_plan:4855) invalidates on model/engine/plan change only.
+```
+
+Child churn measured over 90 s (the `creation` half that IS mine): **2 new children/min** — one
+`--once` pass child + its `conhost.exe`, every 30-85 s. `CREATE_NO_WINDOW` is already set
+(`backend/worker_server.py:1674`, `hidden_spawn.background_flags`), so the conhost is a hidden console, not
+a window: it is process-creation cost, not a popup.
