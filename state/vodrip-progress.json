@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 100.17,
-  "commit": "8801080c",
+  "section": 100.19,
+  "commit": "31192370",
   "verdict": "§100 TRANSCRIPTION AUDIT (owner ask) + 7 defects closed. Coverage by VIDEO: youtube 56.9% (13403 vids), twitch 3.5%, kick 1.4%, total 36.2% of 21348. Backlog 5432 twitch/kick videos = 31154 h of audio; pull is ~17x slower than GPU inference. DEFECTS: (1) stale audio.flac refs, (2) sweep deleting text while child ran (dock-mode), (3) sweep deleting a COMPLETED audio.flac (17:26->17:32 re-pull from zero, 4 rows), (4) guard refusing the kill-path sweep, (5) worker cap ignoring -once, (6) CPU-thread-cap refusal clearing _parakeet_cuda_ok permanently -> every later job in that child failed with the false 'no CUDA-enabled sherpa-onnx' (8 of 14 rows in 40 min), (7) cached asr_threads not re-clamped to the live budget (the trigger of #6). FIXED + PINNED: sweep counts audio.flac/parts as resumable (test_a_finalized_audio_file_counts_as_a_resumable_prefix); limiter acquired OUTSIDE the CUDA try so a cap refusal no longer clears the capability flag (test_thread_cap_refusal_does_not_poison_the_cuda_flag); _parakeet_threads re-clamps the snapshot (test_stale_plan_threads_are_reclamped_to_the_live_budget). All three watched RED pre-fix and GREEN post-fix (29 passed). POST-FIX MEASURED: after 21:00:11Z, cuda-lie=0 and ffmpeg-missing=0 where 18 such rows existed before. Row-level transcript growth still NOT observed in the sample window - the remaining honest gap, named rather than glossed.",
   "claimed_at": "2026-11-12T20:35Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -523,5 +523,5 @@
   },
   "update_reason": "owner card: transcription coverage -> resolved to a named defect and fixed at the source",
   "last_pass": "live buffering: LIVE_BUFFERING_PAINT_MS (1200) existed but App main preview + ChannelExplorePopup attached with the 180 ms VOD default for every kind; one helper bufferingPaintMsFor now answers for all three surfaces (reverting a call site is a compile error); 166 tests green, tsc 0, bundle checked",
-  "section_pointer": "runs/TC-20261027-preview-3s.md §100.17"
+  "section_pointer": "runs/TC-20261027-preview-3s.md §100.17-§100.19"
 }

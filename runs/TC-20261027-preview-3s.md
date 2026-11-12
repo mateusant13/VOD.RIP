@@ -18491,3 +18491,41 @@ The real-child suite is unchanged and still green — `tests/test_asr_stall_supe
 `audio.flac` is still on disk at 19:29). What was thrown away is the decode pass and the attempt. And this fixes the
 silent-kill class, not the queue depth: 4 of the 12 alanzoka rows are still `queued` at 0.0 with one job slot at
 `transcribe_job_cap=1`.
+
+### §100.19 — The claim path bypassed the long-row ceiling: two 6 h pulls on one GPU lane
+
+Found while auditing why the asr lane starves; the subagent on the alanzoka ask caught it and I verified it in the
+code and the log. `_prefetch_start` claims the long-row ceiling **on the submitter side** and documents why
+(a pool thread runs later, so registering inside it leaves a window). The path that submits a **claimed** row's own
+audio pull never registered at all:
+
+```
+19:36:32  pull drain: started 1 lane(s) — 1/2 declared lanes in flight
+19:36:33  twitch 2925099337 audio fetch attempt: ... of 23206s
+19:36:33  twitch 2926018706 audio fetch attempt: ... of 22842s
+```
+1 ms apart, both multi-hour, against the declared "a long row never runs beside another long row". `submit` now goes
+through `_submit_claimed_row_pull`, which adds the key atomically with the submit and releases it from the future's
+done-callback — so a finished, failed or cancelled pull cannot hold the ceiling for the process lifetime. Unknown
+duration stays "short", i.e. the previous behaviour.
+
+Arm: `test_a_claimed_rows_own_pull_claims_the_long_row_ceiling` — real helper, a pool that never runs (the exact
+race window), asserts the claim is visible after submit, the drain then refuses a long row, and the claim is
+released on settle. Watched **red** pre-fix (*"a claimed 6.4 h pull did not register its ceiling claim"*). Full
+file: **16 passed**.
+
+### §100.20 — The owner's alanzoka ask: the transcripts do not exist, and that is the answer
+
+Measured by subagent against `archive.db` (`mode=ro`) and committed as `runs/alanzoka-vibe-transcripts.md`:
+
+* all 28 alanzoka `transcribe` rows sum to **0 segments**; the channel holds 195 rows / 1 117 h with exactly **3**
+  transcripts anywhere (Oct 1 ×2, Oct 8) — none in the requested five lives;
+* the **chat** does carry the signal, verbatim with `messages.id` + offset: 11-06 is a full vibecoding night around
+  a subtitle/translation mod (*"o cara virou o maior vibe coder da história"*, *"quem diria q o alan iria fazer
+  vibecode"*, *"ELE CRIOU"*, *"e quando é que isso vai pro github?"*); 11-09 has the nextage translation patch on
+  screen (*"o outro ele (alan) corrigiu com chat gpt"*, *"fez com ia do claude"*); 11-05 is a truncated replay
+  (555 rows, max offset 596 s of 32 564 s) → 0 hits, none invented.
+
+Two structural defects documented, not worked around: chat splits across the numeric VOD id and a
+`twitch-live-alanzoka-<ts>` twin with **no join column** (11-11: 0 vs 14 468 rows, so a numeric-id search reports
+"no signal" for the newest life), and `/api/channel/videos` exposes the id as `id`, making `row["video_id"]` None.
