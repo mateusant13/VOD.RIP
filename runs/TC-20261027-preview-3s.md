@@ -17311,3 +17311,30 @@ depending on media length. NOT measured on a long row: `SELECT count(*) FROM vid
 the live DB, so the 47.6 h arithmetic stays arithmetic and the evidence is the real 4 s clip.
 
 Slice I re-ran myself: `55 passed, 1 deselected in 9.48s`, child exit 0.
+
+### §94 — YouTube cold rows: the plan was looking at a different population (input defect, not capture)
+
+The classified answer to §91's question, measured by the refresher lane and re-run by me:
+
+- **YouTube cold rows are not capture misses.** With `vod_identity`'s Twitch/Kick-only bias corrected (it returns `""` for
+  every YouTube URL, so the first audit could never match a plan entry — a defect in the AUDIT, corrected), the split
+  is **26 planned-never-attempted, 19 not planned, 9 not warmable**, not the 57/57 "unplanned" the first read claimed.
+- **The input defect, two shapes.** `warm_refresher.py:1621 plan_youtube_rows` truncated each channel to
+  `PLAN_PER_PLATFORM` (8) off the SETTINGS list while the panel renders the ARCHIVE's newest rows (16 per channel on
+  this box), so the planned 8 and the rendered 8 were different rows — proved inside one channel (`necrosow`: the 2
+  newest rendered rows warm, the 6 older rendered rows never planned). And `_platform_slug` (`:282`) returns `""` for a
+  channel with no `youtubeSlug`, so rows for `gaules` could never be planned (9 rows now reported as
+  `not_warmable: no_youtube_identity` instead of counted cold — no slug invented).
+- **Fixed**: `plan_youtube_rows` now plans `youtube_rendered_rows(...)` — the archive's own newest rows per channel,
+  the panel's population — with the settings list only as a fallback when the archive answers nothing. Mirror
+  `backend/tests/test_youtube_plan_covers_rendered_rows.py` (2 renderable channels x 16 rows + 1 slug-less, plan walks
+  8): red `rendered_not_planned=['a00…' … 'b07…']`, green `2 passed`.
+- **Audit invariant now printed**: `rendered_not_planned=0` (`plan rows=320 youtube_rows=77`), zero unclassified cold
+  rows on any platform. Contract stays **160/240 = 67 %** (Twitch 118/139, Kick 31/33, YouTube 11/68) until the next
+  leg pass warms the 26 newly planned rows; not claimed solved: the 19 rows still outside the rendered population
+  (channel-name normalization / case-insensitive ranks).
+
+**And a measurement blocker found on the way**: while a warm pass runs (`state.running=True`, `last_pass plan=296
+fresh_skipped=296`), the request path starves — `GET /api/channel/clips` went from 1 348 ms / 11 rows to **16 381 ms /
+0 rows**, `content=streams` hit 30 016 ms (upstream timeout) and the warm gate returned `VOID (instrument)`: "no
+[data-vod-row] rows for titiltei". The refresher is background work and the panel must never lose its rows to it.

@@ -91,6 +91,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
 import traceback
@@ -1618,6 +1619,166 @@ def _youtube_head_unwarmable(url: str) -> bool:
     return head_mode(url, 360) == "no_progressive"
 
 
+# The archive records LIVE sessions under the same channel as its VODs
+# (`kind='live'`, id `twitch-live-<slug>-<ms>`): those have no video url and no
+# head, so a population that counts them invents cold rows no click can reach.
+# `videos.kind` is the only spelling that separates them.
+ARCHIVE_RENDERABLE_KINDS = ("vod", "video", "highlight", "clip")
+
+
+def _archive_youtube_rows() -> List[Dict[str, Any]]:
+    """Every renderable YouTube row the archive knows, newest first per channel.
+
+    Read-only and tolerant: no table (a scratch DB in tests), no archive (a box
+    that has not run one) and a locked DB all answer `[]`, which makes
+    `youtube_rendered_rows` fall back to the settings list — the pre-existing
+    behaviour — instead of breaking a pass.
+    """
+    try:
+        from services import archive_db
+
+        db_path = archive_db._db_path()
+        conn = sqlite3.connect(db_path.as_posix(), timeout=5)
+        try:
+            rows = conn.execute(
+                "select channel, video_id, title, started_at from videos "
+                "where platform='youtube' and kind in (" +
+                ",".join("?" for _ in ARCHIVE_RENDERABLE_KINDS) + ") "
+                "and video_id is not null and video_id != '' "
+                "order by channel, started_at desc",
+                ARCHIVE_RENDERABLE_KINDS,
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - a planner must never die on an archive
+        return []
+    out: List[Dict[str, Any]] = []
+    for channel, vid, title, started in rows:
+        ident = str(vid).strip()
+        if not ident:
+            continue
+        out.append(
+            {
+                "channel": str(channel or "").strip(),
+                "platform": "youtube",
+                "vid": ident,
+                "url": f"https://www.youtube.com/watch?v={ident}",
+                "title": title,
+                "started_at": started,
+            }
+        )
+    return out
+
+
+def _youtube_identity(saved_channels: Optional[Sequence[dict]]) -> Dict[str, bool]:
+    """channel (lowercased) -> can the panel ever render a YouTube row for it?
+
+    Identity is the `youtubeSlug` the lister needs, OR any YouTube row already in
+    `vodVideos` (the panel renders those whatever the slug says). MEASURED
+    2026-11-12: `gaules` carries 52 rows and no `youtubeSlug`; the archive holds 3
+    YouTube rows for it that no click can reach, and the refresh can never write
+    more (`_platform_slug` -> ""). Those rows are `not_warmable`, not cold.
+    """
+    out: Dict[str, bool] = {}
+    for channel in saved_channels or []:
+        chan = channel or {}
+        name = str(chan.get("displayName") or chan.get("id") or "").strip().lower()
+        if not name:
+            continue
+        has_rows = any(
+            str((row or {}).get("platform") or "").strip().lower() == "youtube"
+            and str((row or {}).get("url") or "").startswith("http")
+            for row in (chan.get("vodVideos") or [])
+        )
+        out[name] = bool(str(chan.get("youtubeSlug") or "").strip()) or has_rows
+    return out
+
+
+def youtube_rendered_rows(
+    saved_channels: Optional[Sequence[dict]],
+    *,
+    per_channel: int = PLAN_PER_PLATFORM,
+    archive_rows: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """The YouTube rows the PANEL renders, rank-major — plus the unwarmable ones.
+
+    WHY THIS IS THE PLAN'S INPUT. MEASURED 2026-11-12 (`scripts/preview-warm-cold-audit.py`,
+    30 channels x 8): 57 of 68 rendered YouTube rows were cold and 57 of 57 were
+    `not planned`. The plan read `settings.saved_channels[].vodVideos` and took 8
+    rows per channel from THAT list; the panel renders the archive's newest rows
+    for the channel, which is a different set with a different order key — inside
+    one channel (`necrosow`) the 2 newest rendered rows were warm and the 6 older
+    ones had never been planned. One population, walked once: whatever the panel
+    renders is either warm or in this list.
+
+    Returns `{"rows": [...], "not_warmable": [{"vid",...,"reason"}]}` where
+    `not_warmable` carries the rows of channels with NO YouTube identity (see
+    `_youtube_identity`) — never silently dropped, never given a plan slot.
+    """
+    per_limit = max(0, int(per_channel))
+    identity = _youtube_identity(saved_channels)
+    source = list(archive_rows) if archive_rows is not None else _archive_youtube_rows()
+    by_channel: Dict[str, List[Dict[str, Any]]] = {}
+    if source:
+        for row in source:
+            name = str((row or {}).get("channel") or "").strip().lower()
+            vid = str((row or {}).get("vid") or "").strip() or _yt_id(row.get("url"))
+            url = str((row or {}).get("url") or "").strip()
+            if not name or not vid or not url:
+                continue
+            by_channel.setdefault(name, []).append(
+                {
+                    "platform": "YouTube",
+                    "vid": vid,
+                    "url": url,
+                    "channel": str(row.get("channel") or "").strip(),
+                    "title": row.get("title"),
+                }
+            )
+    else:
+        # No archive: the settings list is the best available statement of what
+        # the panel shows (a scratch DB in tests, a box with no archive yet).
+        for channel in saved_channels or []:
+            chan = channel or {}
+            name = str(chan.get("displayName") or chan.get("id") or "").strip()
+            yt = _youtube_newest_first([
+                row for row in (chan.get("vodVideos") or [])
+                if str((row or {}).get("platform") or "").strip().lower() == "youtube"
+                and str((row or {}).get("url") or "").startswith("http")
+            ])
+            for row in yt:
+                by_channel.setdefault(name.lower(), []).append(
+                    {
+                        "platform": "YouTube",
+                        "vid": _yt_id(row.get("url")),
+                        "url": row.get("url"),
+                        "channel": name,
+                        "title": row.get("title"),
+                    }
+                )
+    rows: List[Dict[str, Any]] = []
+    unwarmable: List[Dict[str, Any]] = []
+    per_channel_rows: List[List[Dict[str, Any]]] = []
+    for name, group in by_channel.items():
+        if not identity.get(name, False):
+            for row in group:
+                unwarmable.append({**row, "reason": "no_youtube_identity"})
+            continue
+        per_channel_rows.append(group[:per_limit])
+    # Rank-major (see `plan_youtube_rows`): every channel's newest, then seconds.
+    rank = 0
+    while True:
+        added = False
+        for group in per_channel_rows:
+            if rank < len(group):
+                rows.append(group[rank])
+                added = True
+        if not added:
+            break
+        rank += 1
+    return {"rows": rows, "not_warmable": unwarmable}
+
+
 def plan_youtube_rows(
     saved_channels: Optional[Sequence[dict]],
     *,
@@ -1643,40 +1804,12 @@ def plan_youtube_rows(
     can never drop.
     """
     cap = max(0, int(max_rows))
-    per_limit = max(0, int(limit_per_channel))
-    per_channel: List[List[Dict[str, Any]]] = []
-    for channel in saved_channels or []:
-        chan = channel or {}
-        name = str(chan.get("displayName") or chan.get("id") or "").strip()
-        yt = _youtube_newest_first([
-            row for row in (chan.get("vodVideos") or [])
-            if str((row or {}).get("platform") or "").strip().lower() == "youtube"
-            and str((row or {}).get("url") or "").startswith("http")
-        ])
-        per_channel.append([
-            {
-                "platform": "YouTube",
-                "vid": _yt_id(row.get("url")),
-                "url": row.get("url"),
-                "channel": name,
-                "title": row.get("title"),
-            }
-            for row in yt[:per_limit]
-        ])
-    out: List[Dict[str, Any]] = []
-    rank = 0
-    while len(out) < cap:
-        added = False
-        for rows in per_channel:
-            if rank < len(rows):
-                out.append(rows[rank])
-                added = True
-                if len(out) >= cap:
-                    break
-        if not added:
-            break
-        rank += 1
-    return out
+    rendered = youtube_rendered_rows(
+        saved_channels, per_channel=max(0, int(limit_per_channel))
+    )
+    # `rendered["rows"]` is already rank-major over the panel's own population,
+    # so the cap can only cost a channel its LOWEST ranks.
+    return rendered["rows"][:cap]
 
 
 def _stale_first(
