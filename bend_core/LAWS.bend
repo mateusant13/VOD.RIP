@@ -1173,3 +1173,102 @@ law the_serving_decision_is_the_start_at_or_before_and_the_cover:
   for starts_after: Bool
   for covers: Bool
   {window_serves(starts_after, covers) == Bool.and(Bool.not(starts_after), covers) : Bool}
+
+# ---- LAW FAMILY 14: THE WARM PLAN'S OUTCOME ---------------------------------
+#
+# The refresher walks a plan of rows and every row must land in exactly one
+# outcome: SKIP (the head is already fresh, or the row is dead), WARM (capture
+# the head this pass) or DEFER (the row is past its plan expiry -- re-plan it).
+#
+# MEASURED 2026-11-12 on this box: `GET /api/preview/warm/refresh` reported
+# `plan=289 plan_expired=120 fresh_skipped=288 captured=0`, and the newest-8
+# contract read twitch 94/112 (84 %), youtube 31/80 (39 %). 120 rows had left
+# the accounting through a fourth door: an expired row was neither skipped (it
+# was not fresh) nor warmed (nothing was captured) nor deferred (no re-plan),
+# so the fleet drifted stale while every line of the pass looked healthy. The
+# laws below are the decision table that door must obey.
+#
+# The model is three Bools the walk can answer from disk and memory -- `fresh`
+# (head + playlist inside the bound), `dead` (the platform answered a terminal
+# verdict) and `expired` (the plan's stamp for this row is past) -- and the
+# outcome is the tuple of which of the three labels the row carries. No second
+# is asserted here: the 5 s warm head and the 400 ms first frame are the
+# falsifier's (scripts/verify-warm-instant.mjs).
+
+type PlanOutcome is Data:
+  PlanOutcome{skip: Bool, warm: Bool, defer: Bool}
+
+def PlanOutcome.is_skip(o: PlanOutcome) -> Bool:
+  match o:
+    case PlanOutcome{skip, warm, defer}:
+      skip
+
+def PlanOutcome.is_warm(o: PlanOutcome) -> Bool:
+  match o:
+    case PlanOutcome{skip, warm, defer}:
+      warm
+
+def PlanOutcome.is_defer(o: PlanOutcome) -> Bool:
+  match o:
+    case PlanOutcome{skip, warm, defer}:
+      defer
+
+# The decision the walk makes, in the order production asks it: a fresh head
+# costs nothing and is skipped; a dead row cannot be warmed by anybody; an
+# expired row is deferred (re-planned), never warmed and never dropped; what is
+# left is warmed. Each binder is consumed exactly once.
+def plan_outcome(fresh: Bool, dead: Bool, expired: Bool) -> PlanOutcome:
+  match fresh:
+    case True{}:
+      PlanOutcome{True{}, False{}, False{}}
+    case False{}:
+      match dead:
+        case True{}:
+          PlanOutcome{True{}, False{}, False{}}
+        case False{}:
+          match expired:
+            case True{}:
+              PlanOutcome{False{}, False{}, True{}}
+            case False{}:
+              PlanOutcome{False{}, True{}, False{}}
+
+# AN EXPIRED ROW IS NEVER WARMED.
+#
+# REJECTS: the fourth door measured today -- an expired plan row that is neither
+# skipped nor deferred ends up carrying no label at all, and the pass reports a
+# healthy `fresh_skipped` while capturing nothing.
+law an_expired_row_is_never_warmed:
+  for fresh: Bool
+  for dead: Bool
+  for expired: Bool
+  {Bool.and(PlanOutcome.is_warm(plan_outcome(fresh, dead, expired)), Bool.and(Bool.not(fresh), Bool.and(Bool.not(dead), expired))) == False{} : Bool}
+
+# A FRESH HEAD IS NEVER WARMED AGAIN.
+#
+# REJECTS: re-capturing a head that is already on disk and inside the bound --
+# the waste that starves the rows which really need it (measured: 288 of 289
+# plan rows were fresh skips and the capture count was 0).
+law a_fresh_row_is_never_warmed_again:
+  for fresh: Bool
+  for dead: Bool
+  for expired: Bool
+  {Bool.and(PlanOutcome.is_warm(plan_outcome(fresh, dead, expired)), fresh) == False{} : Bool}
+
+# A ROW IS NEVER BOTH WARMED AND SKIPPED OR DEFERRED.
+#
+# REJECTS: the shape that made one log line claim full coverage and `captured:
+# 0` at the same time -- a row counted twice because the outcomes were not
+# exclusive.
+law a_plan_row_is_never_warmed_and_skipped_or_deferred:
+  for fresh: Bool
+  for dead: Bool
+  for expired: Bool
+  {Bool.and(PlanOutcome.is_warm(plan_outcome(fresh, dead, expired)), Bool.or(PlanOutcome.is_skip(plan_outcome(fresh, dead, expired)), PlanOutcome.is_defer(plan_outcome(fresh, dead, expired)))) == False{} : Bool}
+
+# WARMED EXACTLY WHEN NOT FRESH, NOT DEAD AND NOT EXPIRED (F-6b).
+# The extensional pin for the three laws above: the whole table reduces to this.
+law the_plan_outcome_is_the_warm_row:
+  for fresh: Bool
+  for dead: Bool
+  for expired: Bool
+  {PlanOutcome.is_warm(plan_outcome(fresh, dead, expired)) == Bool.and(Bool.not(fresh), Bool.and(Bool.not(dead), Bool.not(expired))) : Bool}

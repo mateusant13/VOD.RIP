@@ -587,3 +587,133 @@ def Laws.the_serving_decision_is_the_start_at_or_before_and_the_cover(starts_aft
           {==}
         case False{}:
           {==}
+
+# ---- LAW FAMILY 14: THE WARM PLAN'S OUTCOME --------------------------------
+#
+# Three binders, so each proof eliminates all eight rows. `Bool.and`/`Bool.or`
+# do not reduce under a free binder, so every row is discharged by `{==}`: both
+# sides normalise to the same constructor tree at that row.
+
+def Laws.an_expired_row_is_never_warmed(fresh, dead, expired):
+  match fresh:
+    case True{}:
+      match dead:
+        case True{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+    case False{}:
+      match dead:
+        case True{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+
+def Laws.a_fresh_row_is_never_warmed_again(fresh, dead, expired):
+  match fresh:
+    case True{}:
+      match dead:
+        case True{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+    case False{}:
+      match dead:
+        case True{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+
+def Laws.a_plan_row_is_never_warmed_and_skipped_or_deferred(fresh, dead, expired):
+  match fresh:
+    case True{}:
+      match dead:
+        case True{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+    case False{}:
+      match dead:
+        case True{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+
+def Laws.the_plan_outcome_is_the_warm_row(fresh, dead, expired):
+  match fresh:
+    case True{}:
+      match dead:
+        case True{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+    case False{}:
+      match dead:
+        case True{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match expired:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
