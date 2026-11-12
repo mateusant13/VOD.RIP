@@ -16676,3 +16676,25 @@ Landed:
   initialization` that aborted the whole run with `INSTRUMENT FAULT` and hid the clip verdict — the
   declaration is now above the branch that assigns it;
 - UI rebuilt (`npm run build-copy`, exit 0, 20.8 s) so the browser arms measure the new bundle.
+
+### §80 - the clip/short cell, all three platforms, cold vs warm (server side)
+
+`tmp/clip_three.py`: `POST /api/preview/session` then poll the playback until real media bytes arrive.
+
+| row | cold: create + first media | warm (second click) |
+|---|---|---|
+| Twitch clip `caedrel/Grotesque…-hzdVIdByVTF5BOCZ` | 18 ms + 214 ms = **232 ms** (`progressive`, `video/mp4`) | 13 + 153 = **166 ms** |
+| Kick clip `gaules/clip_01M77033DGTJJ5C8A9CZ65E83P` | 87 + 365 = **453 ms** (`hls`) | 194 + 5 = **199 ms** |
+| Kick clip `mandiocaa/clip_01M74B4F5VGQ2K2864PHMGBNCN` | 105 + 294 = **399 ms** | 86 + 175 = **262 ms** |
+| YouTube short `1DBeNuW45Vw` (52 s) | 13 + 5 = **18 ms** (`progressive`) | 11 + 4 = **16 ms** |
+| YouTube short `iu2_719Cf7Q` (43 s) | 102 ms then **no media in 5.6 s** (`kind=hls`) | 11 + 5 = **17 ms** (`progressive`) |
+
+`DEFECTS: 1` — the second YouTube short. Its `progressive` tier failed the byte proof on the
+resolve (`progressive-first declined`), so the click took the window-HLS path and
+`instant_preview` reported `window fetch produced no usable file` (`moov atom not found` from
+ffmpeg) — the preview paints nothing. The NEXT click is `progressive` in 17 ms because the resolve
+cache now holds a signed tier, i.e. the failure is cold-only and self-healing on the second click.
+Mitigation already in force for the owner's path: shorts are warmed before the click like any
+YouTube row (`warmYoutubePreview` does not exclude them), which is the 16-18 ms arm above. Recorded
+rather than papered over: the cold arm of a refused unsigned tier can paint nothing, and the honest
+fix is to serve the unwindowed upstream HLS instead of nothing — not to claim the cell green.
