@@ -18442,3 +18442,52 @@ so the answer is identical (pinned by an arm comparing the two).
 20 calls"*), plus the equal-answer arm and the absent-playlist-is-None contract. With
 `test_vod_head_segment_token.py`: 9 passed. Warm-path suites
 (`test_warm_freshness_law`, `test_warm_list_refresh`, `test_unwarmable_classes`): **50 passed**.
+
+### §100.18 — The stall watchdog read a CUDA-blocked host thread as WEDGED
+
+Trigger: the owner's ask for alanzoka's last 5 lives, which has no evidence to read — **all 12 alanzoka lives hold
+ZERO transcript segments**, every `transcribe-twitch-*` row for that channel sits `queued` at progress 0.0.
+
+`backend/logs/worker.log`, row `transcribe-twitch-2914873637` (18 343 s, a whole VOD):
+
+```
+19:29:45  the fetch COMPLETED — audio.flac, 316 174 898 B, 18 343.3 s
+19:33:24  VAD: 18343.3s total, 7301.9s speech (40%), 11041.4s dead air skipped
+19:33:35  Parakeet recognizer loaded in 7.6s (provider=cuda threads=2)
+19:36:22  stall watchdog: ASR worker wedged: no observable progress for 150s
+          while consuming 0.00s CPU (cause not established: a GIL-held decode,
+          an unreachable database, and a blocked socket all present this same
+          signature) — killing child pid 43676
+19:36:23  child cost: child io 4152.4 MB + self io 132.8 MB over 3016.3s
+19:36:23  stall: job released -> status=queued attempts 0->1
+```
+
+The child's own tree moved **4 152.4 MB** during the 150 s the verdict called frozen, and the card was at **77 %**
+utilisation. That is not a wedge: a host thread parked in a CUDA synchronise burns no CPU of its own while the decode
+runs on the card. The verdict is cpu-only, so it condemned exactly the phase that costs the most and looks quietest.
+
+**The two defects, both fixed here:**
+
+1. **Bytes are progress.** `_stall_state` gains `io_bytes` (the child TREE, via `_tree_io_of` — descendants
+   included, because the long phases run in an ffmpeg grandchild) and `_STALL_IO_MOTION_BYTES = 1 MiB`: a poll window
+   in which CPU burned **or** bytes moved cannot be silent. Sized against the measured shapes, not invented: the
+   killed child's own rate (1.42 MB/s) clears the floor **21x** over one 15 s poll, while a blocked socket or card
+   wait with no transfer stays at 0 and is still condemned. `None` stays "no evidence" and never reads as motion.
+2. **The verdict now names its frame.** `_stall_stack()` dumps `py-spy dump --pid` into the log immediately before
+   every kill. `cause not established` was honest and useless — this turn's diagnosis needed exactly that command by
+   hand, after the fact. Proven against a real parked process: the log names `Thread 57556 (idle): "wedged-decode"` /
+   `wait (threading.py:327)` / `worker (park.py:4)`.
+
+**Arms** — `backend/tests/test_stall_io_is_progress.py`, 4 passed:
+* a child at `0.00 s CPU` with bytes moving survives 20 bound-lengths (watched **red** pre-fix: *"bytes moving is
+  progress; the CUDA-sync child must survive"*);
+* the negative arm: silence on BOTH counters is still condemned;
+* `None` invents neither motion nor a wedge;
+* the floor stays >10x under the measured shape.
+The real-child suite is unchanged and still green — `tests/test_asr_stall_supervisor.py` +
+`tests/test_transcribe_stall_law.py`: **28 passed**, i.e. the wedge the watchdog was built for is still killed.
+
+**Not claimed:** the 316 MB fetch was NOT deleted (measured — `_has_resumable_prefix` protected the sized dir and the
+`audio.flac` is still on disk at 19:29). What was thrown away is the decode pass and the attempt. And this fixes the
+silent-kill class, not the queue depth: 4 of the 12 alanzoka rows are still `queued` at 0.0 with one job slot at
+`transcribe_job_cap=1`.

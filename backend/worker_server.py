@@ -405,6 +405,38 @@ def _tree_io_bytes() -> float | None:
         return None
 
 
+def _tree_io_of(pid: int) -> float | None:
+    """Cumulative (read+write) bytes for `pid` AND its descendants.
+
+    The stall watchdog's progress signal, and the tree matters: the transcribe
+    child's longest phases run inside an ffmpeg grandchild (audio pull, shard
+    decode), so a child-only reading would miss exactly the work that keeps
+    the job alive. Returns None when unmeasurable — the caller must treat that
+    as "no evidence", never as "nothing moved" (the same rule as
+    _process_cpu_seconds).
+    """
+    try:
+        import psutil  # noqa: PLC0415 - optional at runtime
+
+        total = 0.0
+        seen = False
+        procs = [psutil.Process(int(pid))]
+        try:
+            procs += procs[0].children(recursive=True)
+        except Exception:  # noqa: BLE001 - the tree may change mid-walk
+            pass
+        for p in procs:
+            try:
+                i = p.io_counters()
+            except Exception:  # noqa: BLE001 - one dead member is not the tree
+                continue
+            total += float(i.read_bytes + i.write_bytes)
+            seen = True
+        return total if seen else None
+    except Exception:  # noqa: BLE001 - a counter never breaks the daemon
+        return None
+
+
 def _child_cost(logf, self_before: float | None, meter: "ChildIoMeter", started: float, rc: int) -> None:
     """One line: what this child moved and what the supervisor itself moved.
 
@@ -726,6 +758,13 @@ STALL_RECOVERY_BOUND_S = (
 # CPU seconds that must be exceeded in one poll window to count as "working".
 # The measured wedge is exactly 0.000; a 13.6x-throttled worker clears ~1.5.
 _STALL_CPU_FLOOR_S = 0.25
+# Bytes that must move in one poll window to count as "working" the same way.
+# Sized against the measured shapes, not invented: the killed child moved
+# 4 152.4 MB over 3 016 s (1.42 MB/s), the ALREADY EXEMPT gate spin moves zero
+# bytes and zero CPU, and a truly wedged decode moves neither. One 15 s poll
+# of the slowest real phase therefore clears this by ~20x, while a blocked
+# socket/card wait with no transfer stays at 0 and is still condemned.
+_STALL_IO_MOTION_BYTES = 1.0 * 1024 ** 2
 _STILL_ACTIVE = 259  # Windows: GetExitCodeProcess value for a live process
 _STALL_BOUND_ENV = "VODRIP_ASR_STALL_BOUND_S"
 
@@ -973,13 +1012,26 @@ def _stall_state(
     active: bool = True,
     starved: bool = False,
     starved_for_s: float = 0.0,
+    io_bytes: Optional[float] = None,
 ) -> Optional[str]:
     """Pure stall verdict: None = healthy, else the reason string.
 
     Clock-injected and process-free, exactly like download_manager's
     _stall_state, so the decision is testable without a database or a
     clock. See the module comment for why a stall requires frozen marks AND
-    a motionless child."""
+    a motionless child.
+
+    `io_bytes` is the child tree's cumulative (read+write) counter, and it is
+    LOAD-BEARING (measured 2026-11-12). A host thread blocked in a CUDA
+    synchronise call burns no CPU of its own while the work proceeds on the
+    card, so the cpu-only reading called a healthy GPU decode WEDGED: the
+    watchdog killed child pid 43676 at 19:36 with "no observable progress for
+    150s while consuming 0.00s CPU" while that child's tree had moved
+    4 152.4 MB and the card sat at 77 % utilisation. The 316 MB finished fetch
+    (`audio.flac`, 18 343 s — the whole VOD) survived on disk only because
+    `_has_resumable_prefix` protects a sized dir; the whole decode pass and
+    the attempt were still thrown away. Bytes ARE progress: a child that reads
+    or writes is doing work whatever its thread states say."""
     if not active:
         return None
     if holder.get("error"):
@@ -1028,11 +1080,18 @@ def _stall_state(
     used = 0.0
     if cpu_seconds is not None and holder["cpu_baseline"] is not None:
         used = max(0.0, cpu_seconds - float(holder["cpu_baseline"]))
-    if used > cpu_floor_s:
+    io_moved = 0.0
+    if io_bytes is not None and holder.get("io_baseline") is not None:
+        io_moved = max(0.0, io_bytes - float(holder["io_baseline"]))
+    holder["io_baseline"] = io_bytes
+    if used > cpu_floor_s or io_moved > _STALL_IO_MOTION_BYTES:
         # Burning CPU IS progress: decode, segment commit, ffmpeg unpack.
-        # Restart the clock so only a child that is busy AND silent past the
-        # bound can ever be killed. This is what keeps a throttled worker
-        # safe, and it self-heals a busy-then-wedged child.
+        # MOVING BYTES IS PROGRESS TOO (the CUDA-sync case above): a host
+        # thread parked in a card synchronise shows 0.00 s CPU while the
+        # decode reads and writes gigabytes. Restart the clock so only a
+        # child that is busy AND silent past the bound can ever be killed.
+        # This is what keeps a throttled worker safe, and it self-heals a
+        # busy-then-wedged child.
         holder["last_progress_wall"] = now
         holder["cpu_baseline"] = cpu_seconds
         return None
@@ -1204,6 +1263,39 @@ def _running_transcribe_jobs() -> list[dict]:
         ]
     except Exception:
         return []
+
+
+def _stall_stack(pid: int, logf) -> None:
+    """Dump the dying child's python stacks into the log BEFORE killing it.
+
+    `cause not established` is a true statement about the watchdog's evidence
+    and a useless one for the next reader: the verdict can only see "no CPU,
+    no marks", and three different faults present it. The child itself can say
+    WHERE it is parked, for free, while it is still alive — measured
+    2026-11-12, the 150 s wedge on row 2914873637 was diagnosed by exactly
+    this command after the fact (which is why it must run automatically, not
+    by hand).
+
+    Best effort on every path: a missing py-spy, a denied pid or a truncated
+    dump costs nothing, and the kill must never depend on this succeeding.
+    Output goes to the log with the pid so the dump can be matched to the
+    verdict line above it.
+    """
+    try:
+        out = hidden_spawn.run(
+            ["py-spy", "dump", "--pid", str(int(pid))],
+            capture_output=True, text=True, timeout=25.0,
+        )
+        text = (out.stdout or "") + (out.stderr or "")
+        if not text.strip():
+            _log(logf, f"stall watchdog: py-spy returned no stack for pid {pid}")
+            return
+        header = f"stall watchdog: stack of pid {pid} before the kill:"
+        _log(logf, header)
+        for line in text.strip().splitlines():
+            _log(logf, f"    {line}")
+    except Exception as exc:  # noqa: BLE001 - diagnostics never block a kill
+        _log(logf, f"stall watchdog: stack capture failed for pid {pid}: {exc}")
 
 
 def _mark_stalled_job_failed(reason: str, logf) -> list[str]:
@@ -1591,6 +1683,7 @@ def _stall_watchdog(
                 "returned to its own deadline check"
             )
             holder["error"] = reason
+            _stall_stack(proc.pid, logf)
             _log(logf, f"stall watchdog: {reason} — killing child pid {proc.pid}")
             rc = _kill_child_tree(proc, logf)
             if rc is None:
@@ -1601,6 +1694,7 @@ def _stall_watchdog(
             return
         marks = _progress_marks(proc.pid)
         cpu = _process_cpu_seconds(proc.pid)
+        io_now = _tree_io_of(proc.pid)
         starved = _box_starved()
         now_mono = time.monotonic()
         if starved and not holder.get("starved_since"):
@@ -1609,6 +1703,7 @@ def _stall_watchdog(
             holder["starved_since"] = 0.0
         reason = _stall_state(
             holder, now_mono, marks=marks, cpu_seconds=cpu, bound_s=bound_s,
+            io_bytes=io_now,
             starved=starved,
             starved_for_s=(now_mono - holder["starved_since"]
                            if holder.get("starved_since") else 0.0),
@@ -1616,6 +1711,7 @@ def _stall_watchdog(
         if reason is None:
             continue
         holder["error"] = reason
+        _stall_stack(proc.pid, logf)
         _log(logf, f"stall watchdog: {reason} — killing child pid {proc.pid}")
         rc = _kill_child_tree(proc, logf)
         if rc is None:
