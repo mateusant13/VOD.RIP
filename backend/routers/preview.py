@@ -2373,6 +2373,21 @@ def _playlist_response(
     import gzip as _gzip
 
     headers = dict(extra_headers or {})
+    # A PROXIED PLAYLIST IS NEVER CACHEABLE. Measured 2026-11-11 on a live Kick
+    # session reused by the live dedupe for eight minutes: the popup came up
+    # against the session with three stale segment ids and
+    # `/resource?id=…` answered `404 Unknown preview resource` for every one of
+    # them, because the media playlist had been served WITHOUT a Cache-Control
+    # (`curl -I` showed no such header) and the browser was free to hand hls.js
+    # its heuristic copy of an eight-minute-old body. The ids in a live media
+    # playlist are a window over a moving edge: a cached body is a body of dead
+    # ids. `no-store` is what makes every reload the CURRENT window.
+    # CASE-INSENSITIVE, or upstream's own `cache-control: public, max-age=3600`
+    # survives beside ours and wins: measured 2026-11-11, the media playlist still
+    # answered `public, max-age=3600` after the first attempt at this fix.
+    for key in [k for k in headers if k.lower() == "cache-control"]:
+        headers.pop(key, None)
+    headers["Cache-Control"] = "no-store"
     accepts = "gzip" in (request.headers.get("accept-encoding") or "").lower()
     raw = data if isinstance(data, (bytes, bytearray)) else None
     if (

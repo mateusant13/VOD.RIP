@@ -227,7 +227,11 @@ async function diagnoseNoPopup(at) {
       : (el.getAttribute('data-testid') || el.tagName));
     return JSON.stringify({
       under_cursor: under,
-      popups: document.querySelectorAll('[data-preview-control]').length,
+      // THE MARKER THE APP ACTUALLY RENDERS. data-preview-control exists nowhere in
+      // src/ (measured 2026-11-11: a grep for it returns 0 hits), so every failure note
+      // said popups: 0 even while a popup was playing - the probe was reporting its own
+      // blind spot. data-player-controls is the stage's real marker (PreviewStage.tsx).
+      popups: document.querySelectorAll('[data-player-controls]').length,
       close_btns: [...document.querySelectorAll('button')].filter((b) => /FECHAR PR|CLOSE PREVIEW|ABRIR URL/i.test(b.innerText || '')).length,
       videos: document.querySelectorAll('video').length,
       dialogs: [...document.querySelectorAll('[role="dialog"]')].map((d) => (d.innerText || '').slice(0, 40)),
