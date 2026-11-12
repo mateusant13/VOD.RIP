@@ -432,6 +432,20 @@ async def channel_videos(
         channel = kick_ch or twitch_ch or youtube_ch
         wanted = parse_wanted_platforms(platforms)
         content_norm = (content or "").strip().lower()
+        # `archives` is the Twitch name for a recorded broadcast, and it used to
+        # be SILENTLY ignored: the route only branched on `clips` and `streams`,
+        # so `content=archives` fell through to the generic `vods` branch and got
+        # the raw mixed list. Measured 2026-11-12: `naguura`'s newest 300 rows are
+        # 117 ARCHIVE + 180 HIGHLIGHT + 3 UPLOAD, so a client asking honestly for
+        # archives received 60% highlights with nothing on the row saying which
+        # was which. One spelling is the contract (`archives` is accepted because
+        # a caller named it); anything else unknown still means `vods`, which is
+        # the mixed list the panel shows.
+        if content_norm in ("archives", "archive"):
+            content_norm = "archives"
+        elif content_norm not in ("vods", "streams", "clips"):
+            content_norm = "vods"
+        _twitch_broadcast_types = ["ARCHIVE"] if content_norm == "archives" else None
         force_refresh = force == "1"
         limit_norm = max(1, min(int(limit), CHANNEL_CLIP_LIMIT if content_norm == "clips" else CHANNEL_LIMIT_MAX))
         page_norm = max(1, int(page))
@@ -689,6 +703,7 @@ async def channel_videos(
                                 fetch_limit,
                                 return_has_more=True,
                                 source="user",
+                                broadcast_types=_twitch_broadcast_types,
                             ),
                         ),
                         timeout=CHANNEL_VOD_FETCH_TIMEOUT_SEC,
@@ -721,6 +736,10 @@ async def channel_videos(
                     "url": v.get("url") or f"https://www.twitch.tv/videos/{v['id']}",
                     "channel": channel,
                     "content_kind": "vod",
+                    # ARCHIVE | HIGHLIGHT | UPLOAD, straight from GQL. A row's
+                    # type decides whether an offset/trim/download is even
+                    # meaningful, and the field is the only honest source for it.
+                    "broadcast_type": v.get("broadcast_type"),
                 } for v in vids], clue, bool(twitch_more)
             ref = youtube_ch or channel
             if not ref:
@@ -821,6 +840,7 @@ async def channel_videos(
                     "duration_string": v.get("duration_string"),
                     "views": v.get("views"),
                     "thumbnail_url": v.get("thumbnail_url") or v.get("thumbnail"),
+                    "broadcast_type": v.get("broadcast_type"),
                 })
             if archive_platform == "twitch":
                 # Ingest-time chat backfill: fire-and-forget kick for the
@@ -937,6 +957,7 @@ async def channel_videos(
                 "url": url,
                 "channel": r.get("channel") or channel,
                 "content_kind": r.get("kind") or "vod",
+                "broadcast_type": r.get("broadcast_type"),
                 # Effective channel language (WS-3): aggregated per channel,
                 # same value on every row (badge rendering reads it here).
                 "language": eff_language,
@@ -1014,6 +1035,12 @@ async def channel_videos(
                     _row_to_payload_item(r),
                 )
         all_videos = list(merged.values())
+        if content_norm == "archives":
+            # An index row written BEFORE broadcast_type existed carries None,
+            # and "unknown" is not "archive". Presenting it as one is the exact
+            # defect this filter fixes, so a filtered read drops unknown rows
+            # (a later refresh re-learns the type and they come back).
+            all_videos = [v for v in all_videos if (v.get("broadcast_type") or "").upper() == "ARCHIVE"]
 
         all_videos, days_eff = filter_videos_recent_or_all_by_platform(all_videos, days_norm)
 
@@ -1040,7 +1067,10 @@ async def channel_videos(
             "videos": page_slice,
             "channel": channel,
             "platforms": wanted,
-            "content": "vods",
+            # Echo what was SERVED, not a constant: `content=archives` returns
+            # the archive-only list and must say so, or a caller cannot tell the
+            # filtered answer from the mixed one.
+            "content": "archives" if content_norm == "archives" else "vods",
             "days": days_eff,
             "per_platform_errors": per_platform_errors,
             "refreshing": refreshing,

@@ -786,6 +786,7 @@ def _init_schema() -> None:
         _ensure_kind_check_includes_stream(_conn)
         _ensure_channel_columns(_conn)
         _ensure_content_sha_column(_conn)
+        _ensure_broadcast_type_column(_conn)
         _ensure_channel_language_column(_conn)
         _repair_channel_language_names(_conn)
         _ensure_original_columns(_conn)
@@ -1122,6 +1123,20 @@ def _ensure_content_sha_column(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_videos_content_sha ON videos(content_sha256)"
     )
+
+
+def _ensure_broadcast_type_column(conn: sqlite3.Connection) -> None:
+    """Idempotent migration: add videos.broadcast_type (Twitch row type).
+
+    Twitch's `user.videos` connection mixes ARCHIVE/HIGHLIGHT/UPLOAD in one
+    list with no server-side filter, so a consumer asking for full broadcasts
+    needs the type on the row (measured 2026-11-12: `naguura`'s newest 300 rows
+    are 117 ARCHIVE + 180 HIGHLIGHT + 3 UPLOAD). NULL means "not learned yet" —
+    older index rows predate the field, and a filtered read must treat NULL as
+    unknown rather than as an archive. Additive only."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)")}
+    if "broadcast_type" not in cols:
+        conn.execute("ALTER TABLE videos ADD COLUMN broadcast_type TEXT")
 
 
 def _ensure_channel_language_column(conn: sqlite3.Connection) -> None:
@@ -2341,10 +2356,10 @@ def upsert_video(video: dict) -> None:
 
 _CHANNEL_VIDEO_UPSERT_SQL = """INSERT INTO videos (platform, video_id, channel, title, started_at,
    duration_sec, duration_string, views, thumbnail_url, kind,
-   original_title, original_language, created_at, updated_at)
+   original_title, original_language, broadcast_type, created_at, updated_at)
    VALUES (:platform, :video_id, :channel, :title, :started_at,
    :duration_sec, :duration_string, :views, :thumbnail_url, :kind,
-   :original_title, :original_language, :created_at, :updated_at)
+   :original_title, :original_language, :broadcast_type, :created_at, :updated_at)
    ON CONFLICT(platform, video_id) DO UPDATE SET
      channel=excluded.channel, title=excluded.title,
      started_at=excluded.started_at,
@@ -2352,6 +2367,9 @@ _CHANNEL_VIDEO_UPSERT_SQL = """INSERT INTO videos (platform, video_id, channel, 
      duration_string=excluded.duration_string,
      views=excluded.views, thumbnail_url=excluded.thumbnail_url,
      kind=excluded.kind,
+     -- ARCHIVE|HIGHLIGHT|UPLOAD. COALESCE so a later list refresh that
+     -- carries no type never erases a type already learned.
+     broadcast_type=COALESCE(excluded.broadcast_type, videos.broadcast_type),
      -- WS-4: an absent original key (plain list refresh) must never
      -- clobber a backfilled original title/language.
      original_title=COALESCE(excluded.original_title, videos.original_title),
@@ -2374,6 +2392,7 @@ def _channel_video_row(video: dict, now: str) -> dict:
         "thumbnail_url": video.get("thumbnail_url"),
         "original_title": video.get("original_title"),
         "original_language": video.get("original_language"),
+        "broadcast_type": video.get("broadcast_type"),
         "created_at": now,
         "updated_at": now,
     }

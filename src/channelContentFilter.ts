@@ -215,3 +215,39 @@ export function selectChannelContent<T extends ChannelContentRow>(
   );
 }
 
+
+/**
+ * Is this row a FULL recorded broadcast — safe to treat as a resume point, a
+ * trim window, or a download source?
+ *
+ * Twitch's channel list is TYPE-AGNOSTIC: `user.videos` mixes ARCHIVE (a
+ * recorded broadcast), HIGHLIGHT (a clip-length edit the broadcaster published
+ * as a video) and UPLOAD, with no server-side filter. Measured 2026-11-12:
+ * `naguura`'s newest 300 rows are 117 ARCHIVE + 180 HIGHLIGHT + 3 UPLOAD, and
+ * `towelliee`'s first page mixes 15 ARCHIVE with 10 HIGHLIGHT — so a caller
+ * that assumes "a row in the VOD list is a broadcast" is wrong about 60% of
+ * that list.
+ *
+ * DURATION IS NOT A SUBSTITUTE. The intuition is "highlights are short", but
+ * `gaules` returns a 141 s row between 47 h broadcasts and that row is itself
+ * `broadcastType=ARCHIVE` — a real (if truncated) archive. A length test
+ * therefore condemns a genuine archive AND passes a long highlight.
+ *
+ * Three rules, in order:
+ *   - the type says ARCHIVE -> yes;
+ *   - the type says HIGHLIGHT/UPLOAD -> no;
+ *   - NO type at all -> non-Twitch rows (Kick/YouTube never carry one) are
+ *     broadcasts by construction, so yes; a Twitch row with no type is a
+ *     pre-`broadcast_type` index row the field was never learned for, and the
+ *     honest answer there is NO — the caller must not invent an offset for a
+ *     row whose kind nobody knows.
+ */
+export function isFullArchive(row: {
+  platform?: string | null;
+  broadcast_type?: string | null;
+}): boolean {
+  const type = (row.broadcast_type ?? '').trim().toUpperCase();
+  if (type === 'ARCHIVE') return true;
+  if (type === 'HIGHLIGHT' || type === 'UPLOAD') return false;
+  return (row.platform ?? '').trim().toLowerCase() !== 'twitch';
+}

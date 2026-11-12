@@ -89,6 +89,18 @@ export function __resetTimingBufferForTests(): void {
 export const TIMING_FLUSH_MS = 300;
 
 /**
+ * How long an open may be re-run and still count as the SAME open.
+ *
+ * The popup's create effect re-runs on a retry tick seconds after the click, so
+ * a retry has to reuse the original clock. A click ten minutes later on the same
+ * URL is a NEW open, and reusing the old tracker makes the log report the old
+ * clock against the new click — measured 2026-11-12, `open_ms=24 283` and
+ * `open_ms=30 398` printed for clicks two seconds old. The guard's own deadline
+ * is the natural ceiling: past it, nothing about this open is still running.
+ */
+const RETRY_REUSE_MAX_MS = 70_000;
+
+/**
  * A seek counts as landed when a PRESENTED frame's own media time is this close
  * to the requested position. Half a second is below one HLS segment and above
  * the keyframe rounding Twitch/Kick segments carry.
@@ -166,6 +178,8 @@ export class PreviewTiming {
   private clickToOpenMs = -1;
   /** Key of the open this tracker is measuring (see isRetryOf). */
   private openedKey = '';
+  /** This open already reached a terminal event (played, or failed). */
+  private terminal = false;
 
   constructor(
     private readonly platform: string,
@@ -203,9 +217,22 @@ export class PreviewTiming {
    * a retried open looked faster than the click the user actually made — the
    * metric improving as the experience got worse. A retry keeps the original
    * origin and is recorded as its own event.
+   *
+   * RECENCY IS PART OF THE QUESTION. A retry is the app re-running its own open
+   * seconds later; it is never a fresh click minutes later on the same URL. The
+   * first version compared the key alone, so re-clicking a clip whose preview
+   * had already been measured reused the OLD tracker and reported its clock:
+   * measured 2026-11-12, `session_ready open_ms=24 283` and `open_ms=30 398`
+   * were printed against clicks that were 2 s old, which is the number a reader
+   * would then chase. A terminal event also ends the question: once this open
+   * played or failed, the next open is a new one.
    */
   isRetryOf(detail?: string): boolean {
-    return this.tOpen > 0 && this.openedKey === (detail ?? '');
+    if (this.tOpen <= 0) return false;
+    if (this.openedKey !== (detail ?? '')) return false;
+    if (this.firstPlayableSent) return false;
+    if (this.terminal) return false;
+    return performance.now() - this.tOpen <= RETRY_REUSE_MAX_MS;
   }
 
   setSessionId(sessionId: string): void {
@@ -230,6 +257,7 @@ export class PreviewTiming {
   markFirstPlayable(detail?: string): void {
     if (this.firstPlayableSent) return;
     this.firstPlayableSent = true;
+    this.terminal = true;
     const ms = this.openMs();
     emitTiming({
       platform: this.platform,
@@ -276,6 +304,7 @@ export class PreviewTiming {
     // preview opened and played, so this is a stall/playback event. Reporting
     // it as preview_failed would make a working open look broken.
     if (this.firstPlayableSent) return;
+    this.terminal = true;
     const ms = this.openMs();
     const total = this.clickToOpenMs >= 0 ? this.clickToOpenMs + ms : -1;
     // THE VERDICT CARRIES ITS EVIDENCE. Measured 2026-11-12: the ledger held

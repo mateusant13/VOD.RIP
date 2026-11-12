@@ -63,6 +63,13 @@ export interface ChannelVideo {
    *  omitted it, which made every `=== 'short'` a compile error and hid the
    *  fact that shorts and clips are different kinds. */
   content_kind?: 'vod' | 'clip' | 'stream' | 'short';
+  /** Twitch-only: what the row ACTUALLY is on the platform — `ARCHIVE` (a
+   *  recorded broadcast), `HIGHLIGHT` (a clip-length edit published as a
+   *  video) or `UPLOAD`. Twitch's channel list mixes all three with no filter,
+   *  so anything that treats a row as a full broadcast (a resume offset, a trim
+   *  window, a download) must check this first. Absent on non-Twitch rows and
+   *  on index rows the type was never learned for. */
+  broadcast_type?: string | null;
   /** Detected channel language ('pt'/'en'/'es'/raw code; absent = unknown). */
   channel_language?: string | null;
   /** yt-dlp availability — 'subscriber_only' marks members-only rows (no preview possible). */

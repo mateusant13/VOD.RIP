@@ -5300,6 +5300,22 @@ _FETCH_CEILING_SLACK = 3.0
 _STALL_PARK_AFTER = 3
 _STALL_BACKOFF_S = 15 * 60.0
 _STALL_PARK_S = 6 * 3600.0
+# A row too LONG to finish is parked on its FIRST stall, not its third.
+#
+# Measured 2026-11-12 (watcher dm-7c785d4a88f3a83f87ee, owner stutter episode):
+# a Twitch row of 172 799 s (48 h) owned the ONLY transcribe slot
+# (`transcribe_job_concurrency` defaults to 1) for 158 min, had pulled 94 781 s
+# (26 h) of audio, and its pull was stalled and retrying the same span while
+# the child parked 4.51 -> 4.84 GB of private commit at 0.0% CPU. The stall
+# budget above cannot see this class: it counts STALLS, and a 48 h row only has
+# to stall three times to earn a 6 h park, which it reaches after hours of
+# paying for the same span. The queue decision is the cheaper one: a row whose
+# audio we cannot finish in one sitting should leave the slot to rows that fit,
+# and keep the bytes already on disk for a later pass.
+#
+# 4 h is the threshold: past it the row cannot be pulled AND transcribed in one
+# owner-quiet window, so it is work that only ever competes with the product.
+_LONG_ROW_PULL_PARK_S = 4 * 3600.0
 # Watchdog cadence while the pull runs. 5 s is 1/24 of the stall window: fine
 # enough that a dead pull is reaped promptly, coarse enough to cost nothing.
 _FETCH_POLL_S = 5.0
@@ -8359,6 +8375,59 @@ def _stall_outcome(
     return "park" if stalls_after >= limit else "backoff"
 
 
+def _row_span_seconds(platform: str, video_id: str) -> float:
+    """Declared media length of the row (0.0 when unknown).
+
+    Read from the videos index, the same table the claim order uses for its
+    duration tiebreak. 0.0 means "nobody recorded it", NOT "short" — the caller
+    must treat it as unknown and keep the ordinary stall path."""
+    try:
+        rows = archive_db.query(
+            "SELECT duration_sec FROM videos WHERE platform = ? AND video_id = ?",
+            (platform, video_id),
+        )
+    except Exception:
+        return 0.0
+    if not rows:
+        return 0.0
+    try:
+        return float(rows[0]["duration_sec"] or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _park_overlong_row(
+    job_id: str, platform: str, video_id: str, message: str
+) -> bool:
+    """Park a row too long to finish in one sitting, on its FIRST stall.
+
+    Returns False when the row is not overlong (or the DB refused), so the
+    caller falls through to the ordinary stall backoff. The partial audio stays
+    on disk — the scratch dir IS the resume cache — so a later pass continues
+    from what was pulled instead of re-downloading it.
+    """
+    span = _row_span_seconds(platform, video_id)
+    if span <= 0 or span < _LONG_ROW_PULL_PARK_S:
+        return False
+    try:
+        now = _now_iso()
+        cur = archive_db.execute(
+            "UPDATE archive_jobs SET status='queued', next_retry_at=?, error=?, "
+            "updated_at=?, heartbeat=?, work_heartbeat=?, worker_pid=NULL "
+            "WHERE id=? AND status='running'",
+            (archive_db._now_iso_plus(_STALL_PARK_S),
+             f"parked as overlong ({span:.0f}s > {_LONG_ROW_PULL_PARK_S:.0f}s): "
+             f"{message}"[:400],
+             now, now, now, job_id),
+        )
+        return bool(getattr(cur, "rowcount", 0))
+    except Exception:
+        logger.debug(
+            "archive_transcribe: overlong park refused for %s", job_id, exc_info=True
+        )
+        return False
+
+
 def _park_stalled_attempt(job_id: str, message: str) -> bool:
     """Charge ONE stall to the row; park it out of the claim order at the threshold.
 
@@ -8988,12 +9057,24 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
         # (see _park_stalled_attempt). Checked BEFORE the generic failure path
         # because update_job would spend an attempt on a condition that is not
         # a verdict about the video.
-        if getattr(exc, "stalled", False) and _park_stalled_attempt(job_id, str(exc)):
-            return {
-                "job_id": job_id,
-                "parked": "stalled",
-                "error": str(exc)[:400],
-            }
+        if getattr(exc, "stalled", False):
+            # A stall on a row that CANNOT FIT a sitting is not a stall to be
+            # charged and retried: it is work that must leave the only slot.
+            # See _LONG_ROW_PULL_PARK_S — a 48 h row measured 2026-11-12 held
+            # the slot 158 min and parked 4.84 GB of commit at 0.0% CPU while
+            # retrying the same span.
+            if _park_overlong_row(job_id, platform, video_id, str(exc)):
+                return {
+                    "job_id": job_id,
+                    "parked": "overlong",
+                    "error": str(exc)[:400],
+                }
+            if _park_stalled_attempt(job_id, str(exc)):
+                return {
+                    "job_id": job_id,
+                    "parked": "stalled",
+                    "error": str(exc)[:400],
+                }
         try:
             from yt_dlp.utils import DownloadError
             is_expected = isinstance(exc, (DownloadError, _YoutubeTransientFetch))

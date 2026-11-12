@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlencode, urljoin
 
 # Imported at module scope: rate_budget pulls NOTHING from services at module
@@ -176,6 +176,7 @@ query ChannelVideos($login: String!, $first: Int!, $after: Cursor) {
           viewCount
           previewThumbnailURL(width: 320, height: 180)
           language
+          broadcastType
         }
       }
     }
@@ -1177,19 +1178,34 @@ def _gql_persisted_with_fallback(
 
 
 def list_channel_videos_sync(
-    login: str, limit: int = 100, *, return_has_more: bool = False, source: str = "auto"
+    login: str,
+    limit: int = 100,
+    *,
+    return_has_more: bool = False,
+    source: str = "auto",
+    broadcast_types: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Return recent VODs/highlights/uploads for a Twitch channel login.
 
     return_has_more: when True, return (items, has_more) — has_more is the
     GQL pageInfo.hasNextPage at the stop point, i.e. whether a deeper page
     exists (False when the connection is exhausted OR the request crossed
-    TWITCH_VIDEOS_CEILING)."""
+    TWITCH_VIDEOS_CEILING).
+
+    broadcast_types: optional allow-list of ``broadcastType`` values
+    (``ARCHIVE``/``HIGHLIGHT``/``UPLOAD``). Twitch's connection has no
+    server-side type filter, so a filtered read pages DEEPER until ``limit``
+    matching rows are collected — the caller still gets a full page, and
+    ``has_more`` keeps describing the connection, not the filter."""
     login = (login or "").strip().lower()
     if not login:
         return ([], False) if return_has_more else []
 
     limit = max(1, min(int(limit), TWITCH_VIDEOS_CEILING))
+    wanted_types = (
+        {str(t).strip().upper() for t in broadcast_types if str(t).strip()}
+        if broadcast_types else None
+    )
 
     out: List[Dict[str, Any]] = []
     cursor: Optional[str] = None
@@ -1216,6 +1232,9 @@ def list_channel_videos_sync(
             vid = str(node.get("id") or "").strip()
             if not vid:
                 continue
+            node_type = (node.get("broadcastType") or "").upper()
+            if wanted_types is not None and node_type not in wanted_types:
+                continue
             duration = node.get("lengthSeconds")
             out.append({
                 "id": vid,
@@ -1228,6 +1247,20 @@ def list_channel_videos_sync(
                 "thumbnail_url": node.get("previewThumbnailURL"),
                 "url": f"https://www.twitch.tv/videos/{vid}",
                 "content_kind": "vod",
+                # Twitch's `user.videos` connection is TYPE-AGNOSTIC: it mixes
+                # ARCHIVE (a recorded broadcast), HIGHLIGHT (a clip-length edit
+                # the broadcaster published as a video) and UPLOAD in one list,
+                # with no server-side filter and no field that says which you
+                # got. Measured 2026-11-12: `naguura`'s newest 300 rows are
+                # 117 ARCHIVE + 180 HIGHLIGHT + 3 UPLOAD, while `gaules`
+                # returns a 141 s row between 47 h broadcasts. A consumer that
+                # treats a row as a full broadcast (a resume offset, a trim
+                # window, a download) is wrong about 60% of that list, and
+                # DURATION CANNOT STAND IN: that 141 s `gaules` row is itself
+                # broadcastType=ARCHIVE, so a length test condemns a real
+                # archive and passes a long highlight. The type is the only
+                # honest signal, so it travels with the row.
+                "broadcast_type": node_type or None,
                 # VOD language = the broadcaster language at stream time
                 # (the closest anonymous GQL analogue of the official API's
                 # broadcaster_language — 'pt', 'en', ... or None).

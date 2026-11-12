@@ -440,3 +440,52 @@ async def test_an_index_only_mention_row_never_becomes_a_vod(
     ids = [v["id"] for v in videos]
     assert "mention-titiltei" not in ids, ids
     assert all("mention-" not in (v.get("url") or "") for v in videos), videos
+
+
+@pytest.mark.asyncio
+async def test_content_archives_returns_only_broadcast_archives(client, monkeypatch, _scratch_archive_db):
+    """`content=archives` must serve archives ONLY, and must never present an
+    UNKNOWN type as an archive.
+
+    Twitch's `user.videos` connection is type-agnostic: measured 2026-11-12,
+    `naguura`'s newest 300 rows are 117 ARCHIVE + 180 HIGHLIGHT + 3 UPLOAD and
+    `towelliee`'s first page mixes 15 ARCHIVE with 10 HIGHLIGHT. The route used
+    to branch only on `clips`/`streams`, so `content=archives` fell silently
+    into the generic `vods` branch and the caller got the mixed list with
+    nothing on the row saying which was which — a consumer treating a highlight
+    as a full broadcast then used a bogus resume offset/duration.
+    """
+    mixed = [
+        {"id": "a1", "title": "Broadcast 1", "duration": 7200, "created_at": "2026-08-03T00:00:00Z",
+         "views": 1, "thumbnail_url": "https://t/1", "broadcast_type": "ARCHIVE"},
+        {"id": "h1", "title": "Highlight 1", "duration": 120, "created_at": "2026-08-02T00:00:00Z",
+         "views": 9, "thumbnail_url": "https://t/2", "broadcast_type": "HIGHLIGHT"},
+        {"id": "a2", "title": "Broadcast 2", "duration": 9000, "created_at": "2026-08-01T00:00:00Z",
+         "views": 2, "thumbnail_url": "https://t/3", "broadcast_type": "ARCHIVE"},
+    ]
+    seen: list = []
+
+    def fake_twitch(login, limit, return_has_more=False, broadcast_types=None, **kw):
+        seen.append(broadcast_types)
+        rows = [r for r in mixed
+                if not broadcast_types or r["broadcast_type"] in broadcast_types]
+        return rows, False
+
+    monkeypatch.setattr(channels, "twitch_list_channel_videos_sync", fake_twitch)
+
+    r = await client.get(_videos_url(50, platforms="Twitch", content="archives", force="1"))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["content"] == "archives"
+    rows = body["videos"]
+    assert [v["id"] for v in rows] == ["a1", "a2"], rows
+    assert all(v["broadcast_type"] == "ARCHIVE" for v in rows), rows
+    assert seen and seen[0] == ["ARCHIVE"], seen
+
+    # `vods` keeps the mixed list AND names each row's type.
+    seen.clear()
+    r2 = await client.get(_videos_url(50, platforms="Twitch", content="vods", force="1"))
+    mixed_rows = r2.json()["videos"]
+    assert [v["id"] for v in mixed_rows] == ["a1", "h1", "a2"], mixed_rows
+    assert {v["broadcast_type"] for v in mixed_rows} == {"ARCHIVE", "HIGHLIGHT"}
+    assert seen and seen[0] is None, seen
