@@ -16458,3 +16458,49 @@ Two open facts recorded rather than hidden:
   a smaller arbitrary number.
 - The dev API is repeatedly SUSPENDED by the gaming-mood governor; while suspended it cannot answer
   `/api/health`, so a health timeout in a browser arm is the governor, not the product (§76.6).
+
+### §76.8 — the warm coverage was under-reported by two instrument defects, and Twitch never stored its playlist
+
+Chasing the objective's own acceptance ("the newest 8 rows of each channel/platform are warm, and a
+click on them starts instant") turned up two defects in the warm tier itself, both measured on this box
+today, both fixed at the source in this pass.
+
+**1. `done` outlived the disk.** `warm_refresher`'s walk skipped every row whose key was in its
+persisted `done` set, and `done` is a CLAIM from an earlier pass, never re-checked against the files:
+the trim, a data-root move or the 2026-11-04 tier deletion can empty a head while the key survives for
+the life of the state file. Measured: the refresher's own pass read `done_skipped: 295, captured: 0,
+bytes: 0, pass_complete: true`, while one `warm_vod_head_blocking` on a cold Kick row captured
+362 088 B in 2.8 s (budget 327 of 1 074 MB, so nothing was refusing it). The skip now asks the SAME
+predicate the fresh skip below it already used (`head_is_fresh` → head + playlist on disk, both inside
+`HEAD_REFRESH_AFTER_SEC`), re-admits the row when it fails, and reports the count as `done_stale` in
+the pass line next to `done_skipped`. Real state, real plan (313 rows): the fixed branch skips 293,
+re-admits 20 (Twitch 19, Kick 1) — where the old branch skipped all 313 and warmed nothing.
+
+**2. Twitch's VOD playlist never landed, so every Twitch row was "stale" forever.** `_store_playlist`
+refused any body without `#EXT-X-ENDLIST`, and Twitch serves a COMPLETED VOD's media playlist in DVR
+shape with no ENDLIST — measured `2926188923` (48 199 B) and `2926144864` (168 185 B), both
+`#EXTM3U`/`#EXT-X-VERSION:3`/`#EXT-X-TARGETDURATION:12-13`, both refused. Cost, exactly: no `_pl_` file
+for any Twitch row → `playlist_age_sec` answered None → `head_is_fresh` answered stale on every Twitch
+row → the refresher re-warmed all 214 of them every pass, and a click paid the upstream 250-437 ms
+playlist fetch the head exists to remove. `_store_playlist` now takes `allow_open`, passed only from
+`_warm_hls` (a VOD-only path; a still-recording row never reaches it — `in_progress` keeps it off the
+plan, and the head keeps only the first seconds, which a growing playlist also contains).
+
+**Acceptance, measured after both fixes** (`build_plan` over the owner's saved channels + the leg's own
+`plan_youtube_rows`, the strict `head_is_fresh` / `prog_head_status ∧ warm_session_available` predicate):
+
+| platform | newest-8 instant-ready | plan rows |
+|---|---|---|
+| Twitch | **8/8** | 214 |
+| Kick | **8/8** | 99 |
+| YouTube (newest 8 per channel) | **92/103** | 103 |
+
+YouTube's 11: 8 rows the platform itself refuses (persisted terminal verdicts, e.g. `IMJNe9n8_5Y`
+"Este vídeo não está disponível") and the ~3 the leg had just queued in its last pass — not misses.
+
+Warm of one row after the playlist fix: `2926188923` 1.4 s → `ready=true seconds=10.0
+playlist_cached=true`, `_pl_12f5508c….m3u8` on disk, `head_is_fresh → (True, 0.2 s)`.
+
+Tests: `test_vod_head_segment_token`, `test_instant_preview`, `test_unwarmable_classes`,
+`test_preview_master_servability` (59 passed), `test_background_daemon_guard`,
+`test_background_pass_metrics` (4 passed).

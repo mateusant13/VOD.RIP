@@ -1876,6 +1876,7 @@ def run_pass(
             "in_progress_skipped": 0,
             "fresh_skipped": 0,
             "done_skipped": 0,
+            "done_stale": 0,
             "dead_skipped": 0,
             "gate_closed_skipped": 0,
             "captured": 0,
@@ -1924,8 +1925,25 @@ def run_pass(
                 break
             key = row["key"]
             if key in done:
-                stats["done_skipped"] += 1
-                continue
+                # `done` IS A CLAIM FROM AN EARLIER PASS AND IT OUTLIVES THE DISK.
+                # MEASURED 2026-11-12: the refresher's own pass read
+                # `done_skipped: 295, captured: 0, bytes: 0` with `pass_complete:
+                # true` while `/api/preview/warm/status?url=` answered the Kick
+                # top-8 as 1/8 ready — and one `warm_vod_head_blocking` on a cold
+                # Kick row captured 362 088 B in 2.8 s (budget 327 of 1 074 MB, so
+                # nothing was refusing it). A head can leave the disk (the budget
+                # trim, a data-root move, the 2026-11-04 tier deletion) or age
+                # past `HEAD_REFRESH_AFTER_SEC` while the key stays in `done`, and
+                # then the row is skipped for the lifetime of the state file: the
+                # summary claims coverage the disk does not have. The SAME
+                # predicate the fresh skip below uses answers this, so a row the
+                # status route calls cold can never be counted as warm.
+                fresh, _done_age = head_is_fresh(row["platform"], row["vid"])
+                if fresh:
+                    stats["done_skipped"] += 1
+                    continue
+                done.discard(key)
+                stats["done_stale"] += 1
             if row["platform"].lower() in gate_closed:
                 # MEASURED 2026-11-08: a frozen Kick gate answered EIGHT rows in
                 # the same second, each one marked `dead` with a 1 h cooldown and
@@ -2179,6 +2197,7 @@ def run_pass(
             "lists=%d/%d wrote=%d list_failed=%d list_bound=%d expired=%d "
             "in_progress=%d/%d fresh_skipped=%d captured=%d failed=%d terminal=%d yielded=%d "
             "backoff_skipped=%d budget_stopped=%d gate_closed=%d dead_skipped=%d "
+            "done_skipped=%d done_stale=%d "
             "network_calls=%d resolve_calls=%d resolve_refreshed=%d wrote=%.1f MB cursor=%d/%d "
             "resumed=%d id=%s yt=%s",
             stats["ms"] / 1000.0, stats["plan"],
@@ -2192,6 +2211,7 @@ def run_pass(
             stats["terminal"],
             stats["yielded"], stats["backoff_skipped"], stats["budget_stopped"],
             stats["gate_closed_skipped"], stats["dead_skipped"],
+            stats["done_skipped"], stats["done_stale"],
             stats["network_calls"],
             stats["resolve_calls"], stats["resolve_refreshed"],
             stats["bytes"] / 1e6, cursor, len(rows),
