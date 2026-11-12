@@ -347,17 +347,107 @@ const seekToMiddle = async (tab, minDur = 600, mode = 'rail') => {
   return { armed: { target: st.target }, ms: null, why: `no frame at ${st.target}s within 25 s (videos now ${cur})` };
 };
 
+/**
+ * Click the first visible clickable element whose text matches `pattern`.
+ * The arm needs the app's OWN way in (the popup opens from a channel's video
+ * card), so it follows the same path the owner does: Channels tab -> channel ->
+ * first video card.
+ */
+const pressAt = async (tab, at) => {
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await tab.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+  }
+};
+const clickFirst = async (tab, selector, pattern) => {
+  const at = await tab.evaluate(`(() => {
+    const rx = new RegExp(${JSON.stringify(pattern)}, 'i');
+    // The SMALLEST match, not the first: a channel name sits inside a card, and
+    // the card's centre can be empty space (measured 2026-11-11: pressing the
+    // wrapper's centre opened nothing while the name itself is a real target).
+    const els = [...document.querySelectorAll(${JSON.stringify(selector)})]
+      .filter((e) => {
+        const b = e.getBoundingClientRect();
+        return b.width > 8 && b.height > 8 && rx.test((e.textContent || '').trim());
+      })
+      .sort((x, y) => {
+        const a = x.getBoundingClientRect();
+        const b = y.getBoundingClientRect();
+        return a.width * a.height - b.width * b.height;
+      });
+    const el = els[0];
+    if (!el) return null;
+    const b = el.getBoundingClientRect();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  })()`).catch(() => null);
+  if (!at) return null;
+  await pressAt(tab, at);
+  return at;
+};
+
+/** Open an explore popup the app's own way and let the caller seek inside it. */
+const openExplorePopup = async (tab, channelPattern) => {
+  await tab.send('Page.navigate', { url: 'http://127.0.0.1:7897/' });
+  await sleep(2500);
+  // The UI is Portuguese: the tab is "CANAIS" (measured 2026-11-11 from the live
+  // app's own button list, not guessed).
+  const nav = await clickFirst(tab, 'button,[role="button"],a', '^\\s*canais');
+  if (!nav) throw new Error('no CANAIS tab button in the app');
+  await sleep(2000);
+  const chan = await clickFirst(tab, 'button,[role="button"],a,div', channelPattern);
+  if (!chan) throw new Error(`no channel card matching /${channelPattern}/ in the Channels grid`);
+  await sleep(3000);
+  if (argOf('explore-debug', '') === '1') {
+    const dump = await tab.evaluate(`JSON.stringify([...document.querySelectorAll('button,[role="button"],a,article,div')]
+      .map((e) => { const b = e.getBoundingClientRect(); return { t: (e.textContent || '').trim().slice(0, 40), w: Math.round(b.width), h: Math.round(b.height), top: Math.round(b.top) }; })
+      .filter((x) => x.w > 100 && x.h > 40 && x.top > 100))`);
+    console.log(dump);
+  }
+  // A video card carries a duration badge ("27:31", "1:02:11", "12:04").
+  const at = await tab.evaluate(`(() => {
+    const rx = /(^|\\D)\\d{1,2}:\\d{2}(:\\d{2})?(\\D|$)/;
+    const els = [...document.querySelectorAll('button,[role="button"],a,article,div')]
+      .filter((e) => {
+        const b = e.getBoundingClientRect();
+        if (b.width < 120 || b.height < 60 || b.top < 120) return false;
+        const own = (e.textContent || '').trim();
+        return own.length < 90 && rx.test(own);
+      });
+    if (!els.length) return null;
+    const b = els[0].getBoundingClientRect();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2, text: (els[0].textContent || '').trim().slice(0, 40) };
+  })()`).catch(() => null);
+  if (!at) throw new Error('no video card with a duration badge after opening the channel');
+  await pressAt(tab, at);
+  await sleep(3000);
+  return { tile: at.text };
+};
+
 const KINDS = [
   // A 62 s teaser proves nothing about a real VOD: `min` is the duration the
   // element must have before the arm will arm on it (measured 2026-11-11).
   ['vod', argOf('vod-url', process.env.VODRIP_OWNER_VOD_URL || 'https://www.twitch.tv/videos/2918670556'), 600],
   ['video', argOf('video-url', process.env.VODRIP_OWNER_VIDEO_URL || 'https://www.youtube.com/watch?v=2BlDztDKuVA'), 60],
   ['clip', argOf('clip-url', process.env.VODRIP_OWNER_CLIP_URL || 'https://www.twitch.tv/caedrel/clip/GrotesqueCrunchyStingrayTinyFace-hzdVIdByVTF5BOCZ'), 10],
+  // The explore popup: the SECOND player surface, and the one that had no
+  // long-VOD window branch at all until §76. Its own way in (Channels ->
+  // channel -> card), no URL card.
+  ['explore', 'http://127.0.0.1:7897/', 0],
 ];
 
 let exitCode = 3;
 try {
-  for (const [arm, url, minDur] of KINDS) {
+  if (argOf('dump-nav', '') === '1') {
+  const t = await openTab();
+  await sleep(2500);
+  const out = await t.evaluate(`JSON.stringify([...document.querySelectorAll('button,[role="button"],a')]
+    .map((e) => { const b = e.getBoundingClientRect(); return { text: (e.textContent || '').trim().slice(0, 24), w: Math.round(b.width), h: Math.round(b.height), top: Math.round(b.top) }; })
+    .filter((x) => x.w > 8 && x.h > 8 && x.text))`);
+  console.log(out);
+  await t.close();
+  process.exit(0);
+}
+
+for (const [arm, url, minDur] of KINDS) {
     if (ONLY && arm !== ONLY) continue;
     // OPENING THE PREVIEW IS THE VEHICLE, NOT THE MEASUREMENT. Measured
     // 2026-11-11: on this box the card's own open intermittently lands a
@@ -366,12 +456,26 @@ try {
     // the run before any seek was attempted. So the open gets up to OPEN_ATTEMPTS
     // tries, each in a fresh tab, and the note says which try produced the number.
     let tab = null;
-    let opened = false;
+    let opened = arm === 'explore';
     let openError = '';
-    for (let attempt = 1; attempt <= 3 && !opened; attempt += 1) {
+    if (arm === 'explore') tab = await openTab();
+    for (let attempt = 1; attempt <= 3 && !opened && arm !== 'explore'; attempt += 1) {
       if (tab) await tab.close();
       tab = await openTab();
       try { await openViaCard(tab, url); opened = true; } catch (e) { openError = e.message; }
+    }
+    if (arm === 'explore') {
+      try {
+        const info = await openExplorePopup(tab, argOf('explore-channel', process.env.VODRIP_EXPLORE_CHANNEL || 'kawahri|alanzoka|gaules'));
+        const r = await seekToMiddle(tab, 0, 'rail');
+        if (r.ms === null) push(arm, null, `explore popup (${info.tile}) - ${r.why}`, false);
+        else push(arm, r.ms, `explore popup (${info.tile}) -> ${r.why}, frame at ${r.mediaTime.toFixed(2)}s`);
+      } catch (e) {
+        push(arm, null, `explore popup could not be opened: ${e.message}`, false);
+      } finally {
+        await tab.close();
+      }
+      continue;
     }
     try {
       if (!opened) { push(arm, null, `${url.slice(0, 42)} - ${openError} (3 attempts)`, false); continue; }

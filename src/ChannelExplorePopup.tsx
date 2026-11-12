@@ -47,6 +47,7 @@ import {
   longVodWindowState,
   slideLongVodWindowHls,
   type LongVodLevelDetails,
+  longVodWindowOwnsTimeline,
   PREVIEW_SEEK_DEBOUNCE_MS,
   youtubePreviewAllowHeights,
   attachPreviewBufferingListeners,
@@ -227,6 +228,13 @@ function ChannelExplorePopupInner({
   const [mediaDurationSec, setMediaDurationSec] = useState(0);
   const [sessionDurationSec, setSessionDurationSec] = useState(0);
   const [windowHlsMuxEndSec, setWindowHlsMuxEndSec] = useState(0);
+  // LONG-VOD WINDOW: the media playlist of an 8 h VOD is a ~60 s WINDOW, but the
+  // rail must span the SESSION. Measured 2026-11-11: create answers
+  // `duration_sec=28940`, hls.js reports `duration=62`, and the popup's rail went
+  // `0-62` while the main player's went `0-28940` - so the seek branch added in
+  // §76 could never fire (its guard asks whether the SESSION is longer than the
+  // window). This state carries the span the manifest proved.
+  const [longVodWindowSpanSec, setLongVodWindowSpanSec] = useState(0);
   const [panelWidth, setPanelWidth] = useState(EXPLORE_PANEL_DEFAULT_W);
   /** Chat-history column alongside the video; the panel reports its footprint.
    *  The container grows to panelWidth + footprint so the video never shrinks
@@ -667,6 +675,7 @@ function ChannelExplorePopupInner({
     setMediaDurationSec(0);
     setSessionDurationSec(0);
     setWindowHlsMuxEndSec(0);
+    setLongVodWindowSpanSec(0);
     if (vodDurationRef.current > 0) {
       setSessionDurationSec(Math.floor(vodDurationRef.current));
       setMediaDurationSec(vodDurationRef.current);
@@ -1014,14 +1023,18 @@ function ChannelExplorePopupInner({
     };
   }, [youtubeEmbed, postYoutubeCommand]);
 
+  const vodSpanSec = sessionDurationSec > 0 ? sessionDurationSec : vod.durationSec;
   const effectiveDurationSec = resolvePreviewDurationSec(
     mediaDurationSec,
-    sessionDurationSec > 0 ? sessionDurationSec : vod.durationSec,
+    vodSpanSec,
     isYoutubeWindowHlsPreview(
       platform === 'youtube',
       playback?.kind ?? 'progressive',
       windowHlsMuxEndSec,
-    ),
+    )
+      // A long-VOD WINDOW is not a short video: the timeline is the VOD's, the
+      // same rule the main player applies (`previewTrimTimelineRef`).
+      || (platform !== 'youtube' && longVodWindowOwnsTimeline(vodSpanSec, longVodWindowSpanSec)),
   );
 
   const windowHlsTimeline = trimTimelineRef.current
@@ -1088,7 +1101,7 @@ function ChannelExplorePopupInner({
         sid
         && hlsWindow
         && platform !== 'youtube'
-        && isLongVodWindowPlaylist(windowDetails, effectiveDurationSec)
+        && isLongVodWindowPlaylist(windowDetails, vodSpanSec)
       ) {
         const win = longVodWindowState(windowDetails);
         if (win) {
@@ -1817,6 +1830,11 @@ function ChannelExplorePopupInner({
           if (!trimTimelineRef.current && Number.isFinite(video.duration) && video.duration > 0) {
             setMediaDurationSec(Math.round(video.duration));
           }
+          // The window's span comes from the LEVEL's own details, not from the
+          // element: `duration` is the window (62 s) and the rail needs the VOD.
+          const levelDetails = (hls.levels?.[0] as { details?: LongVodLevelDetails } | undefined)?.details;
+          const windowState = longVodWindowState(levelDetails);
+          setLongVodWindowSpanSec(windowState?.spanSec ?? 0);
         },
         onError: (data, hlsPlayer) => {
           // A 409 ON OUR OWN MASTER MEANS "THIS SESSION IS PROGRESSIVE — USE

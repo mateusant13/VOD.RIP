@@ -1639,6 +1639,26 @@ export function isLongVodWindowPlaylist(
 }
 
 /**
+ * Does a session's timeline follow the VOD rather than the served window?
+ *
+ * Measured 2026-11-11 on the 8 h Twitch VOD `2918670556`: `POST /api/preview/
+ * session` answers `duration_sec=28940.48`, hls.js reports `video.duration=62`,
+ * and the media playlist holds one ~60 s window. The MAIN player rails 0-28 940
+ * (its trim timeline knows the window) while the explore popup railed 0-62, so a
+ * drag in the popup could only reach the first minute — and the seek branch that
+ * slides the window could never fire, because its own guard compares the SESSION
+ * span against the window span.
+ *
+ * The slack is `isLongVodWindowPlaylist`'s: a VOD that is not at least twice the
+ * window (plus two segments) is a short video, and a short video's timeline IS its
+ * media duration.
+ */
+export function longVodWindowOwnsTimeline(vodSpanSec: number, windowSpanSec: number): boolean {
+  if (!(windowSpanSec > 0) || !(vodSpanSec > 0)) return false;
+  return vodSpanSec > windowSpanSec * 2 + 120;
+}
+
+/**
  * Media-playlist URL that asks the server for the window containing
  * *positionSec*. The position rides the SAME resource id (`<rid>@<sec>`), so the
  * request hls.js makes to refresh this level IS the seek: one round trip, no

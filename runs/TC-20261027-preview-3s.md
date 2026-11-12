@@ -16288,3 +16288,24 @@ Twitch's fixture is now the owner's own case (`videos/2918670556`, `position_sec
   starts; measured: a press at 977 ms found no rail even though the video was playing.
 - a clip's rail spans the *parent* VOD, so "middle of the preview" is the **media** middle for a
   clip (`mode='media'`) and the rail middle for a VOD (`mode='rail'`).
+
+### §76.1 — the explore popup's RAIL was 0-62 on an 8 h VOD, and that made the slide branch dead
+
+Found while measuring the popup arm instead of assuming it: `POST /api/preview/session` for
+`twitch.tv/videos/2918670556` answers `duration_sec=28940.48`, hls.js reports `video.duration=62`,
+and the popup's `effectiveDurationSec` preferred the **media** span whenever the two differed by
+more than 3 s (`resolvePreviewDurationSec`). The main player had already solved this with its trim
+timeline; the popup had not, so its rail spanned one window (the first minute) and the seek branch
+ported in §76 could never fire — its own guard compares the SESSION span against the window span.
+
+Fix: `longVodWindowOwnsTimeline(vodSpan, windowSpan)` (`src/previewPlayerUtils.ts`), the same slack
+as `isLongVodWindowPlaylist` (VOD > 2×window + 120 s), fed by the manifest
+(`onManifestParsed` → `longVodWindowState(levels[0].details).spanSec`) in
+`src/ChannelExplorePopup.tsx`. Unit test pins the measured pair (28 940 / 60 → true, 62 / 60 →
+false) — `npx vitest run src/previewPlayerUtils.test.ts` → **58 passed**.
+
+**Coverage statement, not a pass:** the popup's seek is proven by typecheck + build + that unit
+test, **not** by a browser measurement. The harness arm exists (`--only explore`) but the app's own
+entry path could not be driven from CDP: clicking a saved channel opens the LIVE drawer, and a
+video grid needs a different entry. It is opt-in so a default run never reports it as a gap. Next
+step is named: drive Channels → platform tab → a channel with VODs, then its first card.
