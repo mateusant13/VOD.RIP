@@ -636,6 +636,12 @@ async function livePlaybackSoak(page, windowMs, rootSel = '[data-live-popup]') {
   let maxBlackMs = 0;
   let blackSince = null;
   let overlayAt = null;
+  // Buffering-overlay accounting (added 2026-11-12): the spinner is what the
+  // owner sees, so the window reports how long it was painted and when it
+  // first came up instead of passing a stream that was covered by it.
+  let bufAt = null;
+  let bufPaintedMs = 0;
+  let bufLastSeenAt = null;
   let lastBuffered = -1;
   let maxBuffered = -1;
   let lastNetState = -1;
@@ -648,6 +654,12 @@ async function livePlaybackSoak(page, windowMs, rootSel = '[data-live-popup]') {
       const root = document.querySelector(rootSel);
       const v = root ? (root.tagName === 'VIDEO' ? root : root.querySelector('video')) : null;
       const err = document.querySelector('[data-preview-error]');
+      // The OWNER'S complaint is this overlay, not the error one: "fix
+      // 'buffering' for any livestream. should never appear or delay a
+      // livestream." Until 2026-11-12 the soak only sampled the error overlay,
+      // so a stream that spent its window under a 'Buffering...' spinner was
+      // reported PLAYED THROUGH. The marker is on the live popup's overlay.
+      const bufEl = document.querySelector('[data-player-buffering]');
       // buffered/net/requests are the forensic half of a freeze: three runs of one
       // build read "clock still for 7-13 s" and nothing said whether the player was
       // starved (no segments arriving) or stuck with data in hand (player bug).
@@ -683,6 +695,7 @@ async function livePlaybackSoak(page, windowMs, rootSel = '[data-live-popup]') {
         ended: v ? v.ended : null,
         audio: v ? Number(v.webkitAudioDecodedByteCount || 0) : 0,
         err: err ? (err.textContent || '').trim().slice(0, 60) : '',
+        buf: bufEl ? (bufEl.getAttribute('data-player-buffering') || 'on') : '',
         buffered,
         netState,
         reqs,
@@ -707,6 +720,13 @@ async function livePlaybackSoak(page, windowMs, rootSel = '[data-live-popup]') {
       mediaEnded = { ct: s.ct, dur: s.dur, at };
     }
     if (s.err && overlayAt === null) overlayAt = at;
+    if (s.buf) {
+      if (bufAt === null) bufAt = at;
+      bufLastSeenAt = at;
+    } else if (bufLastSeenAt !== null) {
+      bufPaintedMs += at - bufLastSeenAt;
+      bufLastSeenAt = null;
+    }
     await page.waitForTimeout(400);
   }
   const end = await page.evaluate((rootSel) => {
@@ -758,6 +778,12 @@ async function livePlaybackSoak(page, windowMs, rootSel = '[data-live-popup]') {
   }
   if (teardowns) notes.push(`${teardowns} teardown(s), worst black ${maxBlackMs} ms`);
   if (overlayAt !== null) notes.push(`overlay at +${overlayAt} ms`);
+  // The spinner the owner actually complains about. Reported with its total
+  // painted time over the window; a healthy stream shows `buffering 0 ms`.
+  if (bufAt !== null) {
+    const total = bufPaintedMs + (bufLastSeenAt !== null ? Date.now() - t0 - bufLastSeenAt : 0);
+    notes.push(`buffering overlay from +${bufAt} ms, ${Math.round(total)} ms of ${windowMs} ms`);
+  }
   if (end.rs < 2) notes.push(`still black when the window closed (${blackAtEnd} ms, recovering)`);
   if (blackAtEnd > 1500) {
     return { ok: false, why: `black at the end: rs=${end.rs} for ${blackAtEnd} ms`, notes };

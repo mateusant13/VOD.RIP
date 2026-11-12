@@ -3082,6 +3082,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
         {!loading && !error && buffering && (
           <div
+            data-player-buffering="live"
             className="absolute inset-0 z-[1] flex items-center justify-center bg-black/50 text-zinc-300 text-xs font-mono pointer-events-none"
           >
             <Loader2 size={28} className="animate-spin text-zinc-200/90 mr-2" />
