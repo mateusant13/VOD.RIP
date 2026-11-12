@@ -17280,3 +17280,34 @@ the server. That is the next clip item.
   (76 s) and the 180 s per-test clock, so it only fires on a park.
 - `AGENTS.md` §"Where the machine-cost ceiling now LIVES" names it beside the per-test clock and the Job Object (and
   corrects the stale "120 s" to 180 s).
+
+### §93 — the duplicate shard read in the transcribe path is gone (one pass, byte-identical text)
+
+This is the D1 of the decode/VAD audit the stutter DM pointed at: the decode pass held every shard's bytes in RAM and
+`_vad_speech_seconds_sharded` then re-read the SAME files from disk (`archive_transcribe.py:4170` at HEAD, one
+`_ShardedAudio.read` per zone) for the VAD.
+
+Landed (uncommitted by the worker, verified by me): a `_ShardVadStream` (`archive_transcribe.py:4181`) consumes the
+decode pass's own buffers - `vad_stream.push(_idx, _arr)` at `:6916`, `finish(...)` at `:6925`, the VAD call at
+`:4278` - and `_vad_speech_seconds_sharded` is now a thin feeder (`:4300-4311`). `_decode_to_shards` spills to disk
+only when `out_dir` is given (`:3967-3968`), and `transcription_cpu_limiter` became thread-reentrant (`:295-345`)
+because inline VAD loads the model INSIDE the decode window and the old limiter deadlocked on its own slot - a
+production hang the change would otherwise have shipped.
+
+Measured on a real Kick clip (`H:/VOD.RIP-data/previews/ch_mrafykd6__kick__99ae2596...mp4`), 15 iterations, deltas
+taken over the warm 14:
+
+|arm|warm wall|shard bytes via `_ShardedAudio.read`|shard bytes attributable to VAD|process `read_bytes`|
+|---|---|---|---|---|
+|before|7.886 s (0.563 s/iter)|15 708 728|866 052 (`calls=5`)|10 303 558|
+|after|5.556 s (0.397 s/iter)|3 584 000|**0** (inline)|4 230 413|
+
+`diff before.txt after.txt` empty, `sha256 f5e855c0a61aa6ff10b429fbca01f1f8af952662daf5fb0b9646279b593c5996` on both
+arms: the transcripts are byte-identical. Red arms watched: the legacy-loop comparison, the `out_dir=None` arms (no
+scratch dir, no shard file), and a `depth=0` arm that reproduces the limiter deadlock.
+
+Peak RAM moves from ~2.5 shard buffers to ~2 float32 shards + one 1.5 s tail (+19 MB at the 300 s default) and stops
+depending on media length. NOT measured on a long row: `SELECT count(*) FROM videos WHERE archive_path<>''` is 0 in
+the live DB, so the 47.6 h arithmetic stays arithmetic and the evidence is the real 4 s clip.
+
+Slice I re-ran myself: `55 passed, 1 deselected in 9.48s`, child exit 0.

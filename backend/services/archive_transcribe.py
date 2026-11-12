@@ -292,13 +292,38 @@ def _cpu_thread_budget() -> int:
 
 _cpu_limiter_condition = threading.Condition()
 _cpu_limiter_active = 0
+_cpu_limiter_depth = threading.local()
 
 
 @contextmanager
 def transcription_cpu_limiter(weight: int = 1) -> Iterator[None]:
-    """Bound CPU-heavy transcription stages across pool and off-pool callers."""
+    """Bound CPU-heavy transcription stages across pool and off-pool callers.
+
+    Re-entrant PER THREAD: a thread that already holds a slot runs one stage
+    at a time, so a nested stage takes no second slot instead of waiting for
+    a budget its own caller is holding. Without that, the sharded decode (its
+    slot is held for the generator's whole life) deadlocked every time it
+    VAD'd a shard on a busy box: measured 2026-11-12, `_load_vad` parked in
+    `_cpu_limiter_condition.wait()` for 180 s because load had clamped the
+    budget to 4 while the decode already held 1 and VAD asked for 4. A
+    nested stage is still checked against the LIVE cap, so a stage from a
+    stale plan is rejected exactly as it is at the top level."""
     global _cpu_limiter_active
     requested = max(1, int(weight))
+    depth = getattr(_cpu_limiter_depth, "n", 0)
+    if depth:
+        limit = _cpu_thread_budget()
+        if requested > limit:
+            raise RuntimeError(
+                f"transcription stage needs {requested} CPU threads, "
+                f"but the current cap is {limit}; rebuild the worker plan"
+            )
+        _cpu_limiter_depth.n = depth + 1
+        try:
+            yield
+        finally:
+            _cpu_limiter_depth.n = depth
+        return
     with _cpu_limiter_condition:
         limit = _cpu_thread_budget()
         if requested > limit:
@@ -315,9 +340,11 @@ def transcription_cpu_limiter(weight: int = 1) -> Iterator[None]:
                     f"but the current cap is {limit}; rebuild the worker plan"
                 )
         _cpu_limiter_active += requested
+    _cpu_limiter_depth.n = 1
     try:
         yield
     finally:
+        _cpu_limiter_depth.n = 0
         with _cpu_limiter_condition:
             _cpu_limiter_active -= requested
             _cpu_limiter_condition.notify_all()
@@ -3875,21 +3902,22 @@ def _decode_to_shards(
     shard_sec: Optional[float] = None,
     out_dir: Optional[str] = None,
 ) -> Iterator[tuple[float, Any]]:
-    """Decode ONCE to fixed-duration int16 PCM shard files; yield (start_sec, np.ndarray).
+    """Decode ONCE to fixed-duration int16 PCM shards; yield (start_sec, np.ndarray).
 
     One ffmpeg process pipes mono 16 kHz s16le PCM (int16 — half the disk of
     float32, no speech precision loss) to stdout. A daemon feeder thread runs
-    the read → spill-shard-file → convert loop alone and hands finished
+    the read → (optional spill) → convert loop alone and hands finished
     shards to this generator through a bounded queue (maxsize=2), so the
     consumer's VAD / ASR work overlaps the next decode instead of strictly
     alternating with it. Peak RAM stays a couple of shard buffers (queue
     depth × one float32 array, plus the in-flight int16 read), independent
     of media length. Shard boundaries stay byte-identical to the sequential
-    version — same stdout reads, same slicing — which the resume contract
-    relies on. With out_dir=None a temp dir is created and removed when the
-    iterator is exhausted or closed (also on failure); callers that need the
-    files after the loop (transcribe_video) pass their own dir and own its
-    lifecycle. Lifecycle is otherwise unchanged: transcription_cpu_limiter(1)
+    version — same stdout reads, same slicing — which the VAD region math and
+    the resume contract rely on. out_dir is the ONLY reason to touch the
+    disk: with out_dir=None nothing is written (the streaming VAD consumes
+    the yielded arrays); a caller that needs the files after the loop
+    (_transcribe_audio_source's ASR window reads) passes its own dir and owns
+    that lifecycle. Lifecycle is otherwise unchanged: transcription_cpu_limiter(1)
     is held for the generator's whole life, and on exhaust, close
     (GeneratorExit) or error the ffmpeg process is killed, the streams closed
     and the feeder joined promptly. An ffmpeg nonzero exit or a feeder
@@ -3900,10 +3928,11 @@ def _decode_to_shards(
         shard_sec = _shard_seconds()
     if ffmpeg_bin is None:
         ffmpeg_bin = _resolve_ffmpeg_exe()
-    own_dir = out_dir is None
-    tmpdir = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="vodrip-shards-"))
-    if out_dir is None:
-        _mark_scratch_owner(tmpdir)
+    # out_dir is the ONLY thing that makes the decode spill to disk: the
+    # streaming VAD consumer works from the yielded arrays, so a bare decode
+    # touches no files at all. Pass a dir only when the shards must outlive
+    # the loop (_transcribe_audio_source's ASR window reads), and own it.
+    spill_dir: Optional[Path] = Path(out_dir) if out_dir is not None else None
     shard_bytes = int(shard_sec * SAMPLE_RATE) * np.dtype(np.int16).itemsize
     cmd = [
         ffmpeg_bin, "-nostdin", "-v", "error", "-threads", "1",
@@ -3935,8 +3964,8 @@ def _decode_to_shards(
                 raw = proc.stdout.read(shard_bytes)
                 if not raw:
                     break
-                fpath = tmpdir / f"shard_{idx:06d}.i16"
-                fpath.write_bytes(raw)
+                if spill_dir is not None:
+                    (spill_dir / f"shard_{idx:06d}.i16").write_bytes(raw)
                 # int16 on disk, float32 [-1, 1] to consumers (astype makes a
                 # fresh writable array — torch.from_numpy safe).
                 arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
@@ -3989,8 +4018,6 @@ def _decode_to_shards(
                         stream.close()
                     except OSError:
                         logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
-        if own_dir:
-            shutil.rmtree(tmpdir, ignore_errors=True)
         _ffmpeg_guard.__exit__(None, None, None)
 
 
@@ -4151,27 +4178,137 @@ def _merge_speech_regions(
     return merged
 
 
-def _vad_speech_seconds_sharded(sharded_audio: _ShardedAudio) -> list[tuple[float, float]]:
-    """Silero VAD over fixed-duration shards, one window at a time.
+class _ShardVadStream:
+    """Silero VAD over shards as they arrive — never re-reading them.
 
-    Each shard is VAD'd on [i*S - overlap, (i+1)*S + overlap) so the
-    stateless-per-call model warms up before the shard's own zone; regions
-    intersecting the authoritative zone are kept with ABSOLUTE offsets, then
-    merged across boundaries (gap <= 0.5 s). VAD internals (vad_speech_seconds)
-    are called unchanged, per shard."""
-    regions: list[tuple[float, float]] = []
-    for i in range(len(sharded_audio.files)):
-        zone_lo = i * sharded_audio.shard_sec
-        zone_hi = min(sharded_audio.total_sec, (i + 1) * sharded_audio.shard_sec)
+    The ONE owner of the sharded VAD predicates: zone i is scored on
+    [i*S - overlap, (i+1)*S + overlap) so the stateless-per-call model warms
+    up before the zone's own audio; regions touching the authoritative zone
+    are kept with ABSOLUTE offsets and merged at finish (gap <= 0.5 s), so a
+    zone's result never depends on how many shards the media spans.
+
+    Fed with (absolute start sample, float32 samples) shards in order — the
+    decode feeder's own buffers on the transcribe path, _ShardedAudio reads
+    for callers that own shard files. A zone is scored only once its
+    lookahead is present, so the window is sample-exact: the previous
+    shard's overlap tail, the zone's shard, the following shard's overlap
+    head. Shards no later zone can reach are released (the first survivor is
+    trimmed to its needed tail), keeping peak RAM at one full shard plus one
+    overlap tail instead of the media."""
+
+    __slots__ = ("shard_sec", "_pending", "_next_zone", "_last_zone", "_regions")
+
+    def __init__(self, shard_sec: float) -> None:
+        self.shard_sec = float(shard_sec)
+        self._pending: list[tuple[int, Any]] = []  # (absolute first sample, samples)
+        self._next_zone = 0
+        self._last_zone = -1
+        self._regions: list[tuple[float, float]] = []
+
+    def push(self, idx: int, samples: Any) -> None:
+        """Append shard ``idx`` (float32; shards arrive in index order)."""
+        self._pending.append((_shard_sample_bounds(idx, self.shard_sec)[0], samples))
+        self._last_zone = idx
+        self._drain(None)
+
+    def finish(self, total_samples: int) -> list[tuple[float, float]]:
+        """Score the zones the lookahead rule deferred, then merge them."""
+        self._drain(int(total_samples))
+        return _merge_speech_regions(self._regions)
+
+    def _drain(self, total: Optional[int]) -> None:
+        while self._next_zone <= self._last_zone and self._ready(self._next_zone, total):
+            self._vad_zone(self._next_zone, total)
+            self._next_zone += 1
+            self._release()
+
+    def _ready(self, i: int, total: Optional[int]) -> bool:
+        """True once zone ``i``'s window can be built exactly as the disk
+        path builds it (see _ShardedAudio.read): every sample up to the
+        window end is present, and a known length clamps it."""
+        if not self._pending:
+            return False
+        window_hi = (i + 1) * self.shard_sec + _VAD_OVERLAP_SEC
+        if total is None:
+            fs, arr = self._pending[-1]
+            # One sample PAST the window end: read() clamps with
+            # int(total_sec * SR), which can land one sample below the true
+            # length — a spare sample keeps that clamp from supplying fewer
+            # samples than the disk path would.
+            return fs + len(arr) > int(window_hi * SAMPLE_RATE)
+        end = min(total, int(min(total / SAMPLE_RATE, window_hi) * SAMPLE_RATE))
+        last_fs, last_arr = self._pending[-1]
+        s0 = max(0, int(max(0.0, i * self.shard_sec - _VAD_OVERLAP_SEC) * SAMPLE_RATE))
+        # Known length: no more shards will arrive, so the window is all
+        # present exactly when the lookbehind starts before it and the decode
+        # reached its end.
+        return self._pending[0][0] <= s0 and last_fs + len(last_arr) >= end
+
+    def _vad_zone(self, i: int, total: Optional[int]) -> None:
+        import numpy as np
+
+        zone_lo = i * self.shard_sec
         lo = max(0.0, zone_lo - _VAD_OVERLAP_SEC)
-        hi = min(sharded_audio.total_sec, (i + 1) * sharded_audio.shard_sec + _VAD_OVERLAP_SEC)
-        if hi <= lo:
-            continue
-        for local_s, local_e in vad_speech_seconds(sharded_audio.read(lo, hi)):
+        s0 = max(0, int(lo * SAMPLE_RATE))
+        if total is None:
+            # A further shard exists, so total_sec > (i+1)*S: the min() the
+            # disk path applies cannot bite here.
+            zone_hi = (i + 1) * self.shard_sec
+            e0 = int(((i + 1) * self.shard_sec + _VAD_OVERLAP_SEC) * SAMPLE_RATE)
+        else:
+            total_sec = total / SAMPLE_RATE
+            zone_hi = min(total_sec, (i + 1) * self.shard_sec)
+            e0 = min(
+                total,
+                int(min(total_sec, (i + 1) * self.shard_sec + _VAD_OVERLAP_SEC) * SAMPLE_RATE),
+            )
+        if e0 <= s0:
+            return
+        parts: list[Any] = []
+        for fs, arr in self._pending:
+            a = max(s0, fs) - fs
+            b = min(e0, fs + len(arr)) - fs
+            if b > a:
+                parts.append(arr[a:b])
+            if fs + len(arr) >= e0:
+                break
+        if not parts:
+            return
+        window = np.concatenate(parts)
+        for local_s, local_e in vad_speech_seconds(window):
             s, e = lo + local_s, lo + local_e
-            if e > zone_lo and s < zone_hi:  # keep regions touching this shard's zone
-                regions.append((s, e))
-    return _merge_speech_regions(regions)
+            if e > zone_lo and s < zone_hi:  # keep regions touching this zone
+                self._regions.append((s, e))
+
+    def _release(self) -> None:
+        """Drop shards no later zone can reach; trim the first survivor."""
+        if not self._pending:
+            return
+        next_lo = max(0.0, self._next_zone * self.shard_sec - _VAD_OVERLAP_SEC)
+        s0 = max(0, int(next_lo * SAMPLE_RATE))
+        while self._pending and self._pending[0][0] + len(self._pending[0][1]) <= s0:
+            self._pending.pop(0)
+        if self._pending:
+            fs, arr = self._pending[0]
+            k = s0 - fs
+            if k > 0:
+                # A numpy slice is a view; copy the tail so the whole shard
+                # buffer is freed (peak RAM = one shard + one overlap tail).
+                self._pending[0] = (s0, arr[k:].copy())
+
+
+def _vad_speech_seconds_sharded(sharded_audio: _ShardedAudio) -> list[tuple[float, float]]:
+    """Silero VAD over shard FILES, one zone at a time.
+
+    Thin feeder for _ShardVadStream — the same predicates the decode pass
+    runs inline, so both paths produce identical regions. Used by callers
+    that own the shard files (archive_events' standalone path); the
+    transcribe path VADs the decode's own buffers instead."""
+    stream = _ShardVadStream(sharded_audio.shard_sec)
+    for i in range(len(sharded_audio.files)):
+        lo = i * sharded_audio.shard_sec
+        stream.push(i, sharded_audio.read(lo, lo + sharded_audio.shard_sec))
+    return stream.finish(sharded_audio.total_samples)
 
 
 def _clips_to_audio(
@@ -6769,8 +6906,14 @@ def _transcribe_audio_source(
     resume/manifest contract, per-clip inserts and stats are identical."""
     if sharded:
         shard_sec = _shard_seconds()
-        for _start_sec, _arr in _decode_to_shards(path, shard_sec=shard_sec, out_dir=shard_dir):
-            pass  # decode pass — PCM is spilled to disk, never held whole
+        # VAD runs on the shard the decode pass ALREADY holds in RAM: the
+        # decode writes the files the ASR later reads, and no second pass
+        # re-reads them for VAD.
+        vad_stream = _ShardVadStream(shard_sec)
+        for _idx, (_start_sec, _arr) in enumerate(
+            _decode_to_shards(path, shard_sec=shard_sec, out_dir=shard_dir)
+        ):
+            vad_stream.push(_idx, _arr)
         files = sorted(shard_dir.glob("shard_*.i16"))
         if not files:
             raise RuntimeError(f"ffmpeg produced no audio from {path}")
@@ -6779,7 +6922,7 @@ def _transcribe_audio_source(
             raise RuntimeError(f"ffmpeg produced no audio from {path}")
         audio = None
         total_sec = sharded_audio.total_sec
-        speech = _vad_speech_seconds_sharded(sharded_audio)
+        speech = vad_stream.finish(sharded_audio.total_samples)
     else:
         audio = decode_audio(path)
         total_sec = audio.size / SAMPLE_RATE

@@ -179,7 +179,16 @@ def _run() -> None:
     os.environ["VODRIP_TRANSCRIBE_SHARD_SEC"] = "5"
     os.environ["VODRIP_TRANSCRIBE_SHARD_MIN_SEC"] = "5"
     assert _should_shard(str(fixture)) is True, "17 s fixture must take the sharded path"
-    stats_a = _transcribe("__shards_a__")
+    from unittest.mock import patch
+
+    # The sharded run must VAD the decode pass's own buffers: the disk re-read
+    # (_vad_speech_seconds_sharded) is gone from this path.
+    with patch.object(
+        archive_transcribe,
+        "_vad_speech_seconds_sharded",
+        side_effect=AssertionError("sharded transcribe must not re-read shard files for VAD"),
+    ):
+        stats_a = _transcribe("__shards_a__")
     rows_a = archive_db.transcript_for(PLATFORM, "__shards_a__")
     text_a = " ".join(r["text"] for r in rows_a)
     assert rows_a, "sharded run must produce segments"
@@ -206,8 +215,6 @@ def _run() -> None:
     assert _shard_dirs() == before, "no shard dir may leak"
 
     # --- (d) events stage: shard-fed regions == full-array rows -------------
-    from unittest.mock import patch
-
     from services import archive_events as ev
 
     class _FakeSed:
@@ -276,6 +283,197 @@ def test_transcribe_shards() -> None:
             "run standalone: python tests/test_transcribe_shards.py"
         )
     _run()
+
+
+def test_cpu_limiter_is_thread_reentrant(monkeypatch):
+    """The sharded decode holds a slot for its whole life and the VAD stage
+    runs inside that window on the same thread.
+
+    A nested acquisition must not wait for a budget the caller itself is
+    occupying — measured 2026-11-12: a busy box clamped the cap to 4, the
+    decode held 1, VAD asked for 4 and `_load_vad` parked for 180 s."""
+    import threading
+
+    monkeypatch.setattr(archive_transcribe, "_cpu_thread_budget", lambda: 2)
+    done = threading.Event()
+
+    def _nested() -> None:
+        with archive_transcribe.transcription_cpu_limiter(1):
+            with archive_transcribe.transcription_cpu_limiter(2):  # 1 + 2 > 2
+                done.set()
+
+    worker = threading.Thread(target=_nested, daemon=True)
+    worker.start()
+    worker.join(5.0)
+    assert done.is_set(), "a nested transcription_cpu_limiter deadlocked on its own slot"
+
+
+def _fake_vad(audio):
+    """Deterministic stand-in for Silero: 20 ms frames, amp > 0.25 = speech.
+
+    Any difference in the WINDOW a consumer builds (its offset, length or
+    contents) changes these regions, so the equality below is a real check of
+    the shard-window arithmetic, not of the model."""
+    import numpy as np
+
+    frame = int(0.02 * SAMPLE_RATE)
+    n = len(audio) // frame
+    if n == 0:
+        return []
+    mag = np.abs(np.asarray(audio[: n * frame], dtype=np.float32)).reshape(n, frame).max(axis=1)
+    out: list[tuple[float, float]] = []
+    start = None
+    for i, m in enumerate(mag):
+        if m > 0.25 and start is None:
+            start = i
+        elif m <= 0.25 and start is not None:
+            out.append((start * 0.02, i * 0.02))
+            start = None
+    if start is not None:
+        out.append((start * 0.02, n * 0.02))
+    return out
+
+
+def _legacy_sharded_regions(sharded_audio):
+    """The sharded VAD contract, verbatim as the pre-streaming loop ran it.
+
+    Kept in the test as the SPEC both implementations must reproduce: zone i
+    VAD'd on [i*S - overlap, (i+1)*S + overlap), regions touching the zone
+    kept with ABSOLUTE offsets, merged at gap <= 0.5 s."""
+    regions = []
+    for i in range(len(sharded_audio.files)):
+        zone_lo = i * sharded_audio.shard_sec
+        zone_hi = min(sharded_audio.total_sec, (i + 1) * sharded_audio.shard_sec)
+        lo = max(0.0, zone_lo - archive_transcribe._VAD_OVERLAP_SEC)
+        hi = min(
+            sharded_audio.total_sec,
+            (i + 1) * sharded_audio.shard_sec + archive_transcribe._VAD_OVERLAP_SEC,
+        )
+        if hi <= lo:
+            continue
+        for local_s, local_e in archive_transcribe.vad_speech_seconds(sharded_audio.read(lo, hi)):
+            s, e = lo + local_s, lo + local_e
+            if e > zone_lo and s < zone_hi:
+                regions.append((s, e))
+    return archive_transcribe._merge_speech_regions(regions)
+
+
+@pytest.mark.parametrize("shard_sec", [1.0, 2.0, 4.0, 5.0])
+def test_shard_vad_stream_matches_disk_reads(tmp_path, monkeypatch, shard_sec):
+    """_ShardVadStream (decode buffers) == _vad_speech_seconds_sharded (files).
+
+    Regions must be identical zone for zone: same overlap warm-up, same
+    zone-touching filter, same ABSOLUTE offsets, same 0.5 s merge — including
+    a short trailing shard, speech straddling shard boundaries, and a
+    shard_sec shorter than the 1.5 s lookahead (multi-shard lookahead)."""
+    import numpy as np
+
+    monkeypatch.setattr(archive_transcribe, "vad_speech_seconds", _fake_vad)
+
+    total_sec = 23.7  # not a multiple of any shard_sec below -> short tail
+    n = int(total_sec * SAMPLE_RATE)
+    t = np.arange(n)
+    pcm = np.zeros(n, dtype=np.int16)
+    for start, end in [(0.3, 1.1), (1.9, 2.4), (4.6, 9.2), (11.8, 12.1),
+                       (14.9, 15.4), (19.3, 21.0), (22.9, 23.6)]:
+        i0, i1 = int(start * SAMPLE_RATE), int(end * SAMPLE_RATE)
+        pcm[i0:i1] = (12000 * np.sin(2 * np.pi * 440 * t[i0:i1] / SAMPLE_RATE)).astype(np.int16)
+
+    shard_samples = int(shard_sec * SAMPLE_RATE)
+    n_shards = -(-n // shard_samples)
+    files = []
+    for i in range(n_shards):
+        fs = int(i * shard_sec * SAMPLE_RATE)
+        fe = int((i + 1) * shard_sec * SAMPLE_RATE)
+        f = tmp_path / f"shard_{i:06d}.i16"
+        f.write_bytes(pcm[fs:fe].tobytes())
+        assert f.stat().st_size in (shard_samples * 2, (n - i * shard_samples) * 2)
+        files.append(str(f))
+
+    disk = archive_transcribe._vad_speech_seconds_sharded(_ShardedAudio(files, shard_sec))
+    legacy = _legacy_sharded_regions(_ShardedAudio(files, shard_sec))
+
+    stream = archive_transcribe._ShardVadStream(shard_sec)
+    for i, f in enumerate(files):
+        raw = pathlib.Path(f).read_bytes()
+        arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        stream.push(i, arr)
+    inline = stream.finish(n)
+
+    assert legacy, "fixture must produce VAD regions"
+    assert disk == legacy, (
+        f"disk path diverged from the spec at shard_sec={shard_sec}\n"
+        f"  legacy: {legacy}\n  disk:   {disk}"
+    )
+    assert inline == legacy, (
+        f"streaming VAD diverged from the spec at shard_sec={shard_sec}\n"
+        f"  legacy: {legacy}\n  inline: {inline}"
+    )
+
+
+def test_decode_to_shards_writes_only_with_out_dir(tmp_path, monkeypatch):
+    """A bare decode (out_dir=None) touches no disk: no temp dir, no shards.
+
+    The streaming VAD consumes the yielded arrays, so the shard files exist
+    only for callers that asked for them (the ASR window reads)."""
+    import numpy as np
+
+    shard_samples = SAMPLE_RATE  # shard_sec=1.0
+    raw = np.arange(shard_samples * 3 + 1234, dtype="<i2").tobytes()
+    chunk_bytes = shard_samples * 2
+    chunks = [raw[i * chunk_bytes:(i + 1) * chunk_bytes] for i in range(3)]
+    chunks.append(raw[3 * chunk_bytes:])
+
+    class _FakeOut:
+        def __init__(self, data: bytes) -> None:
+            self._data, self._pos = data, 0
+
+        def read(self, n: int) -> bytes:
+            out = self._data[self._pos:self._pos + n]
+            self._pos += len(out)
+            return out
+
+        def close(self) -> None:
+            pass
+
+    class _FakeProc:
+        def __init__(self, data: bytes) -> None:
+            self.stdout = _FakeOut(data)
+            self.stderr = _FakeOut(b"")
+            self.returncode = 0
+            self.kills = 0
+
+        def kill(self) -> None:
+            self.kills += 1
+
+        def poll(self) -> int:
+            return self.returncode
+
+        def wait(self) -> int:
+            return self.returncode
+
+    monkeypatch.setattr(archive_transcribe.sp, "Popen", lambda *a, **k: _FakeProc(b"".join(chunks)))
+
+    def _no_mkdtemp(*a, **k):
+        raise AssertionError("out_dir=None must not create a scratch dir")
+
+    monkeypatch.setattr(tempfile, "mkdtemp", _no_mkdtemp)
+    tmp_root = pathlib.Path(tempfile.gettempdir())
+    before = set(tmp_root.rglob("shard_*.i16"))
+    got = list(_decode_to_shards("fake.wav", ffmpeg_bin="ffmpeg", shard_sec=1.0))
+    assert [s for s, _ in got] == [float(i) for i in range(len(chunks))]
+    assert sum(a.size for _, a in got) * 2 == len(raw), "inline decode must still cover the stream"
+    assert set(tmp_root.rglob("shard_*.i16")) == before, (
+        "out_dir=None must write no shard file"
+    )
+
+    monkeypatch.undo()
+    monkeypatch.setattr(archive_transcribe.sp, "Popen", lambda *a, **k: _FakeProc(b"".join(chunks)))
+    got = list(_decode_to_shards("fake.wav", ffmpeg_bin="ffmpeg", shard_sec=1.0, out_dir=str(tmp_path)))
+    written = sorted(p.name for p in tmp_path.glob("shard_*.i16"))
+    assert written == [f"shard_{i:06d}.i16" for i in range(len(got))], (
+        f"out_dir must still receive one file per shard: {written}"
+    )
 
 
 if __name__ == "__main__":
