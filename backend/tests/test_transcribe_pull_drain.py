@@ -535,3 +535,74 @@ def test_a_cancelled_long_row_releases_the_ceiling(monkeypatch):
         at._prefetch_inflight.clear()
         at._long_lane_keys.clear()
         at._last_lane_start_at = 0.0
+
+
+def test_a_claimed_rows_own_pull_claims_the_long_row_ceiling(monkeypatch):
+    """THE CLAIM PATH BYPASSED THE CEILING (measured 2026-11-12).
+
+    `_prefetch_start` registers a long row's claim on the SUBMITTER side (see
+    `test_the_long_row_ceiling_is_claimed_by_the_submitter_not_the_pool_thread`).
+    The path that submits a job's OWN audio pull did not, and the pool thread
+    registers nothing either - so `_long_row_holder()` read False while a 6.4 h
+    pull was in flight and the drain admitted a second one. Live evidence in
+    backend/logs/worker.log at 19:36:32-33, one millisecond apart:
+
+        pull drain: started 1 lane(s) - 1/2 declared lanes in flight
+        twitch 2925099337 audio fetch attempt: ... of 23206s
+        twitch 2926018706 audio fetch attempt: ... of 22842s
+
+    Both are multi-hour rows on ONE GPU lane, which the declared ceiling
+    forbids. This arm drives the real helper with a pool that never runs, i.e.
+    exactly the window the race lives in.
+    """
+    class _Deferred:
+        cancelled = False
+        def __init__(self):
+            self.callbacks = []
+        def result(self): return None
+        def exception(self): return None
+        def add_done_callback(self, cb): self.callbacks.append(cb)
+
+    class _DeferredPool:
+        def __init__(self):
+            self.futures = []
+        def submit(self, fn, *a, **k):
+            f = _Deferred()
+            self.futures.append(f)
+            return f
+
+    pool = _DeferredPool()
+    monkeypatch.setattr(at, "_governor_download_acquire", lambda timeout=5.0: True)
+    monkeypatch.setattr(at, "_governor_download_release", lambda: None)
+    monkeypatch.setattr(at, "_get_download_pool", lambda: pool)
+    monkeypatch.setattr(at, "_video_duration_sec", lambda *_a: 23_000.0)  # > 3 h
+    at._prefetch_inflight.clear()
+    at._long_lane_keys.clear()
+    try:
+        at._submit_claimed_row_pull("twitch", "long-claimed", {}, "transcribe-twitch-x")
+        assert at._long_row_holder() is True, (
+            "a claimed 6.4 h pull did not register its ceiling claim - the drain "
+            "will admit a second long row, which is the measured 19:36:33 defect"
+        )
+        # The drain's own ceiling check now refuses another long row.
+        rows = [{"id": "transcribe-twitch-l3", "platform": "twitch",
+                 "video_id": "long-c", "duration_sec": 33_000}]
+        monkeypatch.setattr(at.archive_db, "query", lambda *_a, **_k: rows)
+        monkeypatch.setattr(at.queue_policy, "active_focus", lambda: None)
+        monkeypatch.setattr(at, "_has_local_archive", lambda *_a: False)
+        monkeypatch.setattr(at, "_audio_on_disk", lambda *_a: False)
+        at._prefetch_inflight.clear()
+        assert at._fill_pull_lanes(None, None) == 0
+
+        # And the claim is RELEASED by the future settling, so a finished or
+        # cancelled pull cannot block every long row for the process lifetime.
+        assert pool.futures, "the pull was never submitted"
+        for cb in pool.futures[0].callbacks:
+            cb(pool.futures[0])
+        assert at._long_row_holder() is False, (
+            "the claimed row's ceiling claim was never released - one finished "
+            "long pull would block every long row forever"
+        )
+    finally:
+        at._prefetch_inflight.clear()
+        at._long_lane_keys.clear()

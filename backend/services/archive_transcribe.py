@@ -1541,6 +1541,63 @@ def _long_row_holder() -> bool:
         return bool(_long_lane_keys)
 
 
+def _release_long_row(key) -> None:
+    """Give back a long-row ceiling claim, whoever made it.
+
+    Pairs with the submitter-side `_long_lane_keys.add` in `_prefetch_start`
+    AND in the claimed-row submit inside `_transcribe_*` (which registers the
+    row's own fetch). A claim that is never released blocks every long row for
+    the life of the process — the same failure the cancelled-future branch of
+    `_prefetch_start`'s settle callback exists to prevent — so this is the one
+    release path both callers use.
+    """
+    with _prefetch_lock:
+        _long_lane_keys.discard(key)
+
+
+def _submit_claimed_row_pull(
+    platform: str, video_id: str, audio_stash: dict, job_id: Optional[str],
+) -> Future:
+    """Submit a CLAIMED row's own audio pull, claiming the long-row ceiling first.
+
+    MEASURED DEFECT (2026-11-12, worker.log right after 97362bd4): the claim
+    path submitted straight to the pool and never registered in
+    `_long_lane_keys`, which is the only set `_long_row_holder()` reads. So the
+    drain saw an empty ceiling while a 6.4 h pull was in flight and admitted a
+    SECOND long row one millisecond later:
+
+        19:36:32  pull drain: started 1 lane(s) - 1/2 declared lanes in flight
+        19:36:33  twitch 2925099337 audio fetch attempt: ... of 23206s
+        19:36:33  twitch 2926018706 audio fetch attempt: ... of 22842s
+
+    Two multi-hour pulls for one GPU lane, against the declared "a long row
+    never runs beside another long row". `_prefetch_start` already documents
+    why the SUBMITTER must register atomically with the submit (the pool thread
+    runs later); this is that rule applied to the claim path. The release rides
+    on the future's done-callback, so a cancelled or failed pull cannot hold
+    the ceiling forever.
+    """
+    key = _prefetch_key(platform, video_id)
+    try:
+        long_row = _video_duration_sec(platform, video_id) > _LONG_ROW_SEC
+    except Exception:  # noqa: BLE001 - unknown duration = treat as short
+        long_row = False
+    if long_row:
+        with _prefetch_lock:
+            _long_lane_keys.add(key)
+    try:
+        future = _get_download_pool().submit(
+            _prefetch_twitch_kick_audio, platform, video_id, audio_stash, job_id,
+        )
+    except Exception:
+        if long_row:
+            _release_long_row(key)
+        raise
+    if long_row:
+        future.add_done_callback(lambda _f, _k=key: _release_long_row(_k))
+    return future
+
+
 def _pull_lane_cap() -> int:
     """Lanes the drain may run RIGHT NOW: one is held back for the owner.
 
@@ -8779,9 +8836,8 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                     _download_governor_released = True
                 else:
                     _governor_download_acquire(timeout=60.0)
-                    _prefetch_future = _get_download_pool().submit(
-                        _prefetch_twitch_kick_audio, platform, video_id, audio_stash,
-                        job_id,
+                    _prefetch_future = _submit_claimed_row_pull(
+                        platform, video_id, audio_stash, job_id,
                     )
                 # DEPTH-1 LOOK-AHEAD: the NEXT claimable row's audio starts
                 # downloading now, while THIS row is in its fetch/ASR phase.
