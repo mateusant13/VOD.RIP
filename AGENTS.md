@@ -394,6 +394,24 @@ codeintel search "callers of schedule_youtube_window_hls_mux"
 - Use `--` to separate flags from question: `gpt -f a.py -- "review this"`
 - Progress prints to stderr, response to stdout
 
+## A paint on this box comes from the HARNESS's shell spawn, not from this repo (measured 2026-11-12)
+
+Every `bash` call this agent makes is spawned by the omp CLI, and omp decided `windowsHide` from a
+`kernel32!GetConsoleWindow()` probe: `dist/cli.js` `adn()` -> `windowsHide: r`,
+`r = !hostHasInheritableConsole`, `hostHasInheritableConsole` = `GetConsoleWindow() != 0`. Under herdr
+every omp runs with stdout on the pane's **ConPTY**, so the probe answers "true", `windowsHide`
+becomes **false**, and the child `bash.exe` asks the kernel for a console: Windows allocates a
+`conhost.exe` **child of bun** and Windows Terminal - the default terminal app - paints it on the
+owner's screen. The row that proves the mechanism is `bun.exe(36400) -> conhost.exe(36560)`, while
+every pseudoconsole host on the box is a child of `herdr.exe(23668)`, so the pane's own ConPTY was
+never the painter.
+
+A ConPTY is **not** an inheritable console, and that is the whole defect: a process holding a
+pseudoconsole handle cannot hand it to a child, so "the parent has a console" must NEVER be used to
+skip `windowsHide: true` / `CREATE_NO_WINDOW`. Three sites carried the wrong premise in one file
+(`adn()`, `ZSt()`, `lFa()`) and were patched on 2026-11-12; a fresh omp process is what proves it,
+because the running one keeps the old code in memory.
+
 ## Diagnostics must never flash a console on the owner's desktop
 
 **Owner report, 2026-10-27: "are you the one opening and closing a terminal on my

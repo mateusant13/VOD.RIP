@@ -16802,3 +16802,28 @@ as a browser makes it:
 So the long-video server path is not the defect; the cell needs a browser arm that runs inside the
 app's own page. Rule applied to the instrument from now on: a probe never polls a starting stream, it
 issues the single GET a browser would.
+
+### §86 - the terminal window was the harness's own shell spawn (mechanism corrected by the fleet)
+
+My earlier attribution ("the pane's ConPTY, so it cannot paint") was refuted by the fleet's census and
+by the process tree: `bun.exe(36400) -> conhost.exe(36560) + bash.exe(46560)`, and all 11 pseudoconsole
+hosts on this box are children of `herdr.exe(23668)`. The painter is a **new console**, and the code
+that allows it is the omp CLI's own spawn flags:
+
+| site | code before | why it paints |
+|---|---|---|
+| `dist/cli.js` `adn()` | `windowsHide: r`, `r = !hostHasInheritableConsole` | `GetConsoleWindow()` is non-zero under a ConPTY host, so `r` is false |
+| `ZSt()` (python/ida child) | `windowsHide = !hostHasInheritableConsole` | same premise |
+| `lFa()` (module-init flags) | `windowsHide: !e.hostHasInheritableConsole` | same premise |
+
+A ConPTY is not an inheritable console: a process holding a pseudoconsole handle cannot give it to a
+child, so the child asks the kernel for a console and Windows Terminal paints it. Patched at the
+source on 2026-11-12: `adn()` -> `let r = !0`, `ZSt()`/`lFa()` -> always hide on win32. Backup at
+`%TEMP%\cli.js.bak-console-hide`; LF restored (the write had added 55 493 CRLFs); `node --check cli.js`
+exit 0; `omp --version` -> `omp/18.18.8` (the patched file loads); size delta -118 B = the three edits.
+
+Positive arm on this box: a `bash.exe` child spawned with `CREATE_NO_WINDOW` + `STARTF_USESHOWWINDOW`
+from `scripts/hidden-py.py` lived 6.9 s and `watcher creations --seconds 90` recorded **0 conhost,
+0 bash.exe, 0 windowsterminal** rows. The 34 live `bun ... cli.js` instances keep the old code in
+memory, so this pane's rows stop when its omp process respawns - the closing measurement is
+`python -m watcher pops --minutes 30 --fg` returning zero `terminal_flash` rows for this cwd.
