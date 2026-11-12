@@ -16434,3 +16434,27 @@ pass). The existing daemon suites stay green (11 passed: guard, pass metrics, au
 
 Executed on the box: the old-code daemon (pid 20536, 80 threads) was killed with its tree (POT node
 51320, conhost 35600); no process of that tree remains and commit read 41.2 %.
+
+### §76.7 — what the product's own ledger says about the click (evidence while the gate waits)
+
+The gate needs a quiet box (its verdict voids above 25 % machine CPU) and the box has been at
+48-96 % for hours while the owner games, so the click claim is quoted here from the **app's own
+`first_playable`** rows — the number `PreviewTiming.markFirstPlayable` writes for every real click
+in the owner's Chrome, `state/preview-timing.jsonl`:
+
+| n | min | p50 | max | surface |
+|---|---|---|---|---|
+| 12 sessions | **256 ms** | **545 ms** | **1 597 ms** | owner's Chrome, main/explore/url card |
+
+Every one is inside the 3 000 ms budget with the box loaded, which is the lower bound the gate exists
+to certify cold-vs-warm; the gate itself stays queued (`tmp/run-gate-on-quiet.py`, launches on the first
+window ≤ 22 % CPU) and its `VERDICT: VOID-BUSY` is not being reported as a pass.
+
+Two open facts recorded rather than hidden:
+- The API's own sampler reports **999 MB private commit against its declared 900 MB ceiling**
+  (`over: true`) while serving with warm executors busy (warm 3, warm-gesture 2). The caches are
+  bounded (`_SESSION_SNAPSHOT_MAX = 256`, `_RESOLVED_STREAM_MAX = 256`), so the excess is the size of
+  256 entries plus baseline, not an unbounded list — it needs a measurement of per-entry cost, not
+  a smaller arbitrary number.
+- The dev API is repeatedly SUSPENDED by the gaming-mood governor; while suspended it cannot answer
+  `/api/health`, so a health timeout in a browser arm is the governor, not the product (§76.6).
