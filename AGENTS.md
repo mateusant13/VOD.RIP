@@ -1221,6 +1221,19 @@ re-checks with `py -3 scripts/suite-gate.py --slice transcribe` (or `--slice war
 reconstructed from memory. Before/after of the change that added this line: the same slice, 45 passed
 after, and the previously invisible 7 red arms are green.
 
+### A sweep is ONE `scandir` pass, and ops are a measurement axis (2026-11-11)
+
+`iterdir()` + `is_dir()` + `stat()` is three syscalls on a directory entry Windows already
+read; `glob()` re-reads the whole directory **per pattern**. Measured on THIS box against the
+real roots: `preview_root()` (3 754 entries) cost **11 252 fs operations / 944.4 ms**, and one
+`scandir` pass costs **11.4 ms** (83x, and `prog_head._dir_usage` already made that change for
+the same reason); the whole `sweep_orphaned_temps` shape over the real dirs went **437.0 ms ->
+17.2 ms** (25x) once seven `glob()` calls became single passes. This is the shape behind the
+watcher's "io 0.2 MB/s at 31 773 ops/s, 0 KB/op" DM (dm-04c2ace6): **zero bytes moved, tens of
+thousands of metadata operations** — invisible to a bytes-only instrument, which is why
+`background_server._log_tick_cost` and `_measured_pass` now also print **ops/s and KB per op**.
+Any reaper, census or budget walk reports BOTH axes, or it cannot answer its own DM.
+
 ## This machine is 10x weaker than it looks (owner order 2026-11-11)
 
 Verbatim: *"ASSUME THIS MACHINE IS 10x WEAKER THAN IT IS AND WRITE THE CODE THAT WAY: one heavy job at a
