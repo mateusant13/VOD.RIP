@@ -16784,3 +16784,21 @@ with `Target.createTarget {background:true}` (commit 1f07a58a) instead of `/json
 activates, so a gate no longer takes focus; the seek gate learned to accept element evidence
 (clock / seeked / at-target) because a background tab presents no frame — it had reported a landed
 seek (`t 14 553.8 s, rs 4, playing`) as "no frame at 14 470 s" (commit 7ffc4161).
+
+### §85 - the 6.9 h YouTube cell is 8 ms, and my probe was the 9 s
+
+The `video` arm of the browser gate used `https://www.youtube.com/watch?v=2BlDztDKuVA` (6.9 h) and
+never produced a media sample: the tab ran the page's own bundle in a guest page (`evaluate` refused
+with a policy violation and a stale trailer element was read instead). A server-side probe then
+reported **9.2 s cold / 7.9 s warm to the first 64 KB** - and that number was MY instrument, not the
+product: the probe re-polled `stream.mp4` every 400 ms while media was pending, and each poll
+triggered a fresh `preview resolve` (the API log shows three resolves inside 1.1 s). With ONE request,
+as a browser makes it:
+
+| arm | create | first 64 KB | ctype |
+|---|---|---|---|
+| `2BlDztDKuVA` (6.9 h), cold | 23 ms | **8 ms** | `video/mp4` |
+
+So the long-video server path is not the defect; the cell needs a browser arm that runs inside the
+app's own page. Rule applied to the instrument from now on: a probe never polls a starting stream, it
+issues the single GET a browser would.
