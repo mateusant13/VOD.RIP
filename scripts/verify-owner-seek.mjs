@@ -73,11 +73,38 @@ const push = (arm, ms, note, attempted = true) => {
   console.log(`  ${arm.padEnd(6)} ${String(ms === null ? 'NO SEEK' : `${ms} ms`).padEnd(10)} ${ok ? 'PASS' : 'FAIL'}  ${note}`);
 };
 
+/**
+ * Open the app in a tab of its own that DOES NOT TAKE FOCUS (owner order
+ * 2026-11-12: "abre qualquer coisa do vodrip em background a partir de agora").
+ * `/json/new` activates the tab; `Target.createTarget` with `background: true`
+ * does not, so this measurement never interrupts the owner's window.
+ */
+const openBackgroundTab = async (url) => {
+  const version = await j('/json/version').catch(() => null);
+  const browserWs = version?.webSocketDebuggerUrl;
+  if (!browserWs) return null;
+  const created = await new Promise((resolve) => {
+    let done = false;
+    const w = new WebSocket(browserWs);
+    const finish = (v) => { if (!done) { done = true; try { w.close(); } catch { /* gone */ } resolve(v); } };
+    w.onopen = () => w.send(JSON.stringify({ id: 1, method: 'Target.createTarget', params: { url, background: true } }));
+    w.onerror = () => finish(null);
+    w.onmessage = (ev) => { try { const m = JSON.parse(ev.data); if (m.id === 1) finish(m.result?.targetId || null); } catch { /* ignore */ } };
+    setTimeout(() => finish(null), 8000);
+  });
+  if (!created) return null;
+  const list = await j('/json/list').catch(() => []);
+  return (list || []).find((t) => t.id === created) || null;
+};
+
 /** Open the app in a tab of its own, onboarding already answered. */
 const openTab = async () => {
-  let t;
-  try { t = await j(`/json/new?${encodeURIComponent(APP)}`, { method: 'PUT' }); }
-  catch { t = await j(`/json/new?${encodeURIComponent(APP)}`); }
+  let t = await openBackgroundTab(APP);
+  if (!t) {
+    try { t = await j(`/json/new?${encodeURIComponent(APP)}`, { method: 'PUT' }); }
+    catch { t = await j(`/json/new?${encodeURIComponent(APP)}`); }
+    console.log('  note: opened a FOCUSED tab (browser endpoint refused Target.createTarget)');
+  }
   const ws = new WebSocket(t.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error(`no WS: ${t.webSocketDebuggerUrl}`)); });
   let seq = 0;

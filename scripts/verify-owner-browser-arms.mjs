@@ -99,10 +99,16 @@ let createdTab = false;
   if (open) {
     target = open;
   } else {
-    try {
-      target = await j(`/json/new?${encodeURIComponent(APP)}`, { method: 'PUT' });
-    } catch {
-      target = await j(`/json/new?${encodeURIComponent(APP)}`);
+    target = await openBackgroundTab(APP);
+    if (!target) {
+      // Fallback only when the browser endpoint refuses: a focused tab is still
+      // better than no measurement, and the note says which one it was.
+      try {
+        target = await j(`/json/new?${encodeURIComponent(APP)}`, { method: 'PUT' });
+      } catch {
+        target = await j(`/json/new?${encodeURIComponent(APP)}`);
+      }
+      console.log('  note: opened a FOCUSED tab (browser endpoint refused Target.createTarget)');
     }
     createdTab = true;
   }
@@ -204,6 +210,39 @@ const send = (method, params = {}) =>
   });
 await send('Network.enable', { maxTotalBufferSize: 4_000_000 }).catch(() => {});
 const resetNet = () => { netFails = []; netSeen = []; };
+
+/**
+ * A TAB THAT NEVER TAKES FOCUS (owner order 2026-11-12: "abre qualquer coisa do
+ * vodrip em background a partir de agora").
+ *
+ * `/json/new` is a PUT that ACTIVATES the tab: every gate run stole the owner's
+ * window for its 25 s. Chrome's `Target.createTarget` takes `background: true`
+ * over the browser endpoint, so the tab renders, plays and is measured with the
+ * owner's active tab untouched; it is closed at exit like before.
+ */
+const openBackgroundTab = async (url) => {
+  const version = await j('/json/version').catch(() => null);
+  const browserWs = version?.webSocketDebuggerUrl;
+  if (!browserWs) return null;
+  const created = await new Promise((resolve) => {
+    let done = false;
+    const ws2 = new WebSocket(browserWs);
+    const finish = (v) => { if (!done) { done = true; try { ws2.close(); } catch { /* gone */ } resolve(v); } };
+    ws2.onopen = () => ws2.send(JSON.stringify({ id: 1, method: 'Target.createTarget', params: { url, background: true } }));
+    ws2.onerror = () => finish(null);
+    ws2.onmessage = (ev) => {
+      try {
+        const m = JSON.parse(ev.data);
+        if (m.id === 1) finish(m.result?.targetId || null);
+      } catch { /* ignore */ }
+    };
+    setTimeout(() => finish(null), 8000);
+  });
+  if (!created) return null;
+  const list = await j('/json/list').catch(() => []);
+  return (list || []).find((t) => t.id === created) || null;
+};
+
 const netTrace = () => {
   const hits = netSeen.filter((u) => /preview/.test(u)).slice(-3);
   return hits.length ? ` | net: ${hits.join(' ; ')}` : ' | net: no preview request at all';
