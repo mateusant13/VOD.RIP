@@ -132,6 +132,12 @@ const onWsMessage = (ev) => {
   }
   if (m.method === 'Network.responseReceived') {
     const r = m.params?.response || {};
+    // `resource?id=replay-playlist` IS THE DVR RAIL WARM, and a 404 is its
+    // DESIGNED answer when the channel has no in-progress archive
+    // (`_ensure_live_archive` -> "failures degrade gracefully (rail off)");
+    // the client swallows it. Listing it as a failure made every healthy live
+    // trace look broken (measured 2026-11-12, two runs).
+    if (/resource\?id=replay-playlist/.test(String(r.url || ''))) return;
     if ((r.status || 0) >= 400) {
       netFails.push(`${r.status} ${(r.url || '').slice(0, 120)}`);
       if (netFails.length > 12) netFails.shift();
