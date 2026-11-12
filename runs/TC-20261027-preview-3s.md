@@ -16309,3 +16309,37 @@ test, **not** by a browser measurement. The harness arm exists (`--only explore`
 entry path could not be driven from CDP: clicking a saved channel opens the LIVE drawer, and a
 video grid needs a different entry. It is opt-in so a default run never reports it as a gap. Next
 step is named: drive Channels → platform tab → a channel with VODs, then its first card.
+
+### §76.2 — click → playing, measured in the owner's own Chrome (2026-11-11, current build)
+
+`node scripts/verify-owner-browser-arms.mjs` (his Chrome over raw CDP, one fresh tab, closed at exit):
+
+| arm | click → playing | verdict |
+|---|---|---|
+| `live:kick` (MANDIOCAA, 1.0K viewers) | **333 ms** | PASS |
+| `vod` (8 h Twitch `2918670556`) | **566 ms** | PASS |
+| `clip` (Twitch clip) | **957 ms** | PASS |
+| `video` (YouTube `2BlDztDKuVA`) | **435 ms** | PASS |
+| `live:youtube` | — | GAP: no YouTube tile in the live strip |
+
+Re-run minutes later, same commands: `vod 259 ms`, `clip 1 320 ms`, `video 1 803 ms`, all PASS,
+`live:kick` failed with `no popup` while its own marks said `mount 0 / manifest 1 053 ms` — the
+preview HAD started, so the failure was the probe. Root cause found and fixed: the harness counted
+`[data-preview-control]`, an attribute that exists **nowhere** in `src/` (0 grep hits), so every
+failure note said `popups: 0` even with the popup playing. It now counts `[data-player-controls]`,
+the stage's real marker (`src/components/PreviewStage.tsx:353`).
+
+The runs after that point could not produce numbers at all: `CDP Page.enable timed out after
+20 000 ms` with 40 targets in the browser (none of them VOD.RIP — the harness closes its own tab).
+That is box/browser contention, reported as instrument state, not as a product result.
+
+### §76.3 — a proxied playlist is never cacheable (case matters)
+
+The media playlist answered **no `Cache-Control` at all** and, once the proxy's own headers were
+inspected, upstream's `public, max-age=3600` was surviving beside ours and winning: the first fix
+set `headers["Cache-Control"] = "no-store"` and the wire still said `public, max-age=3600`, because
+`extra_headers` carried the lower-case key. Landing it case-insensitively
+(`backend/routers/preview.py::_playlist_response`). Reason it matters: the ids in a live media
+playlist are a window over a moving edge, so a cached body is a body of dead ids — the failure the
+live arm reproduced (`404 Unknown preview resource` for three ids of an eight-minute-old deduped
+session).
