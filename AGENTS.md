@@ -42,6 +42,21 @@ BLAS thread env, and re-emits the child's output — measured 2026-11-09, `--cpu
 exit code with `OMP_NUM_THREADS=1`. `scripts/hidden-node.py` is the node twin; a probe that bypasses either one
 is the rule being broken, not a shortcut.
 
+**THE BUNDLE IS A HEAVY JOB TOO, and this lane proved it the expensive way (2026-11-11).** Two
+STUTTER DMs landed inside one pass naming `worker_server.py` at 8.4 % and 11.4 % of the machine. The
+re-profile right after each episode was **0.0-0.1 %** (0.06-0.11 s of CPU per 8 s window) — the
+back-end was innocent between bursts; the burst was the pass itself, and the heaviest thing a pass
+runs is the Vite/esbuild bundle (one worker per core for ~16 s). So:
+
+    py -3 scripts/build-capped.py           # the only way a pass rebuilds: 40 % ceiling, artifact asserted
+    py -3 scripts/build-capped.py --plain   # only with the reason written next to it
+
+Measured the same day, same box: plain `npm run build-copy` **16.3 s** of all-core fan-out; through
+`scripts/build-capped.py` **9.95 s / 15.5 s** with `dist` rewritten and exit 0 — the ceiling costs
+nothing because the uncapped run was waiting on the machine it was choking. One rebuild per pass, never
+beside a live-preview arm run, and the build goes through `scripts/hidden-py.py` (the project's own
+console-suppressing ceiling) rather than a second cap invented here.
+
 **`watcher run -- py -3 …` IS NOT THE WRAPPER, and this lane got it wrong 20 times in one session
 (retro 2026-11-11).** The watcher's Job Object bounds CPU and NOTHING ELSE: a `python -c` probe launched through it
 inherits the parent's whole environment, so OpenBLAS sizes its arena for every logical core. Measured that day:
@@ -1246,6 +1261,16 @@ Every rule below exists because a lane in this repo paid for it, and the measure
   long session 1 122 MB / 138 threads (dm-7d1b088e5db6ced36bf4). A limit nobody can read back is not a
   limit.
 
+- **A background ENCODE is one at a time and one thread, and its "cheaper" arm is measured in BYTES
+  first** (stutter DM `dm-da03c92a02dc781b7486`, measured 2026-11-11). `archive_transcribe`'s audio join
+  (`_finalize_fetch_parts`) re-encodes FLAC parts that are ALREADY FLAC on disk. Two rows could reach it at
+  once - the fetch lock is per OUTDIR and `_LONG_ROW_SEC` only separates long from long - and the box read
+  `cpu.saturated 94.8 %`, `io 25.5 MB/s` in `437 ops/s` of 58 KB writes while the owner's desktop stalled.
+  It now holds `_AUDIO_JOIN_LOCK` and spawns `-threads 1` (`backend/tests/test_audio_join_is_serial.py`
+  proves the lock is held during the child and a second join waits). `-compression_level 0` was the
+  obvious "faster" arm and the A/B REJECTED it: 5.25 MB against 4.75 MB on 4 min of pink noise (+11 % of
+  exactly the IO ops the DM accuses) for 0.05 s of wall time. On a disk-pressure episode, count BYTES,
+  not just CPU.
 - **The build the gate measures must be the build you changed.** `ui=built ... STALE by Ns` in a gate
   report means every number in it describes the PREVIOUS build: `npm run build-copy` first (and note that
   `npm run` cannot be launched through the `watcher run` wrapper here - `CreateProcessW failed err=2`;
