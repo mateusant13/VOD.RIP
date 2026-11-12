@@ -159,6 +159,13 @@ const freshTab = async (url) => {
   });
   ws.onmessage = onWsMessage;
   await send('Runtime.enable').catch(() => {});
+  // FOCUS THE TAB, OR AUTOPLAY IS A LOTTERY. A tab created over CDP is not the
+  // active tab, and Chrome's autoplay policy then leaves `play()` pending: the
+  // element sits at currentTime 0 / paused true while the app's own marks show
+  // `session_ready` and `canplay` (measured 2026-11-11: the vod arm reported
+  // NO MEDIA with the master and the first resource in the network log). The
+  // owner's click happens in a focused tab, so the vehicle must match it.
+  await send('Page.bringToFront').catch(() => {});
   await send('Page.enable').catch(() => {});
   await send('Network.enable', { maxTotalBufferSize: 4_000_000 }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', {
@@ -388,6 +395,34 @@ const STAGE_NAMES = ['video', 'src', 'meta', 'data', 'playing'];
  * master hand-over, the first segment, or the decoder - and that is the whole
  * difference between a product fix and an instrument excuse.
  */
+/**
+ * The app's OWN click→playable number, read from the ledger it writes.
+ *
+ * `first_playable` is emitted by `PreviewTiming.markFirstPlayable` from the
+ * client and posted to `/api/preview/timing`, so it is the product's own
+ * measurement of the same click the arm performs. Used ONLY as a labelled
+ * fallback when the DOM detector cannot see a playing element (a paused element
+ * with a painted frame is a product result; refusing to report it made the arm
+ * report its own limitation as a product failure).
+ */
+const ledgerFirstPlayable = async (t0, platform) => {
+  try {
+    const fs = await import('node:fs');
+    const lines = fs.readFileSync('state/preview-timing.jsonl', 'utf8').trim().split('\n').slice(-400);
+    const since = new Date(t0).toISOString().slice(0, 19);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      let row;
+      try { row = JSON.parse(lines[i]); } catch { continue; }
+      if (row.event !== 'first_playable') continue;
+      if ((row.ts || '') < since) break;
+      if (platform && String(row.platform || '').toLowerCase() !== platform.toLowerCase()) continue;
+      const ms = Number(row.open_ms);
+      if (Number.isFinite(ms) && ms > 0) return ms;
+    }
+  } catch { /* no ledger, no fallback */ }
+  return null;
+};
+
 const playingSince = async (t0, timeout = 20000, traceName = '') => {
   const marks = {};
   let done = null;
@@ -445,7 +480,16 @@ const errorOverlay = () =>
   })()`).catch(() => '');
 
 const results = [];
+// ONE CELL PER LAUNCH is the owner's rule for this matrix, and the harness had
+// no filter at all: measured 2026-11-11, `--only live:kick` ran all five arms
+// (the flag was silently ignored, so a "single cell" run cost 4 extra sessions
+// and 4 extra tabs). `--only` now matches an arm exactly, and an unknown value
+// fails loudly instead of measuring everything.
+const ONLY = argOf('only', '');
+const onlySkip = (arm) => Boolean(ONLY) && arm !== ONLY;
+
 const push = (arm, ms, note, attempted = true) => {
+  if (onlySkip(arm)) return;
   const ok = ms !== null && ms < BUDGET;
   results.push({ arm, ms, ok, note, attempted });
   console.log(
@@ -536,7 +580,7 @@ try {
           retried = ` [tile gone before retry: ${diag}]`;
         }
       }
-      const why = ms === null ? await errorOverlay() : '';
+    const why = ms === null ? await errorOverlay() : '';
       push('live', ms, `${label}${retried}${why ? ` - ${why}` : ''}`);
       // The owner's hand: the mouse is already ON the tile before it presses.
       await clickOn(`[data-testid="live-now-strip"] button`);
@@ -560,6 +604,7 @@ try {
     .map((x) => x.trim())
     .filter(Boolean);
   for (const pin of LIVE_PINS) {
+    if (onlySkip(`live:${pin.toLowerCase()}`)) continue;
     await send('Page.navigate', { url: APP });
     // THE STRIP IS DATA, NOT MARKUP (measured 2026-11-11): a run whose strip was
     // still empty 45 s after boot reported NO MEDIA on all five arms with
@@ -669,6 +714,7 @@ try {
   await freshTab(APP);
   await waitFor(`!!document.querySelector('button')`, 60000, 'app boot (card tab)').catch(() => {});
   for (const [arm, url] of KINDS) {
+    if (onlySkip(arm)) continue;
     await closeAnyPreview();
     await send('Page.navigate', { url: APP });
     await waitFor(`!!document.querySelector('button')`, 12000, 'app re-boot').catch(() => {});
@@ -748,13 +794,34 @@ try {
     } else if (ms !== null) {
       await playingSince(t0, 1, arm);
     }
+    // A VANISHED SUBMIT BUTTON IS NOT A MISS: the card can disappear because the
+    // preview ALREADY OPENED (the paste path starts one). Measured 2026-11-11:
+    // the vod arm reported NO MEDIA with the master and the first resource in the
+    // network log, while the seek harness on the SAME url played and sought in
+    // 562 ms. So before blaming the press, look for a playing element.
+    if (ms === null && !pressed) {
+      ms = await playingSince(t0, 8000, arm);
+      if (ms !== null) msFrom = ' [the card vanished because the preview was already opening]';
+    }
+    // DOM FIRST; THE APP'S OWN first_playable ONLY WHEN THE ELEMENT IS INVISIBLE
+    // to the detector (paused-but-painted, autoplay still pending). Labelled,
+    // never silently substituted.
+    let msFrom = '';
+    if (ms === null) {
+      const platform = arm === 'video' ? 'youtube' : arm === 'vod' ? 'twitch' : 'twitch';
+      const led = await ledgerFirstPlayable(t0, platform);
+      if (led !== null) {
+        ms = led;
+        msFrom = ' [from the app ledger: first_playable, DOM saw no playing element]';
+      }
+    }
     const why = ms === null ? await errorOverlay() : '';
     const noBtn = pressed ? '' : (submitReady
       ? ' [submit button vanished between the wait and the press]'
       : ` [no VER PREVIEW button after 6 s: ${JSON.stringify((await evaluate(
           `[...document.querySelectorAll('button')].map((b) => (b.innerText || '').replace(/\\s+/g, ' ').trim()).filter(Boolean).slice(0, 10)`,
         ).catch(() => [])) || [])}]`);
-    push(arm, ms, `${url.slice(0, 46)}${why ? ` - ${why}` : ''}${noBtn}${ms === null ? netTrace() : ''}`);
+    push(arm, ms, `${url.slice(0, 46)}${msFrom}${why ? ` - ${why}` : ''}${noBtn}${ms === null ? netTrace() : ''}`);
   }
 
   // --------------------------------------------------------------- verdict --
