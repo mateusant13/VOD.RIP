@@ -16751,3 +16751,36 @@ load* and the red rows name the box, exactly as the ceiling says. Two instrument
 while measuring: the `video` cell now measures a 607 s video instead of a 6.9 h broadcast (that is
 the LONG cell), and the DVR rail's designed `replay-playlist` 404 no longer appears as a failure in
 every trace.
+
+### §83 - the Bend gate after today's changes
+
+`bash tools/bend_verify.sh` — run to prove the §78/§81 work did not drift the decision core (the
+laws cover selection, deadline judgement and retry escalation; none of today's edits touched those
+functions, and the gate must say so rather than be assumed).
+
+### §84 - the owner's seek report, and the terminal window that was mine
+
+**Seek: "volta insta pro segundo 0".** `slideLongVodWindowHls` swaps the MediaSource, so the
+element's clock restarts at 0 the moment the new source attaches. Every failure arm (a body without
+`#EXT-X-VODRIP-WINDOW-START`, the 20 s reload timeout, the 30 s fragment timeout, an HLS fatal)
+threw with the OLD source already destroyed and the caller's catch put the slider back to
+`video.currentTime` — which was 0. Fixed at the source: the slide captures the previous playlist and
+second, and on ANY failure reloads them at the previous position before the error propagates, so the
+preview keeps playing where the user was. Mirror `reloads the previous playlist at the previous
+second when the window has no anchor`: RED pre-fix (one `loadSource`, no `startLoad:640`), green
+after; 59 tests in `previewPlayerUtils.test.ts`, `tsc --noEmit` exit 0, UI rebuilt (`build-copy`
+exit 0). Commit 6ca4d822.
+
+**The painted terminal (DM dm-c0b512f7ed93fae3183a).** `bun.exe(36400)` IS the omp CLI of this pane:
+the row's own field says `requester = bun.exe(36400)`, chain `bun <- omp <- pwsh <- herdr`. The
+project's tree already hides every spawn (`scripts/dev-all.mjs` 188/203/1048/1190/1375,
+`scripts/lib/hidden-exec.mjs`), and `scripts/spawn-census.py --root-match VOD.RIP` over 135 s of my
+tree found **7 creations, all inside `scripts/hidden-py.py` → `python -m watcher run --cpu 5`**. The
+paint was a ConPTY: the waiter ran as a **pty-backed service**, and Windows Terminal paints a ConPTY
+as a window. Measured before, `python -m watcher pops --minutes 45`: 107 rows, **2 in the
+FOREGROUND**, both `by bun.exe(36400)`. Actions: the pty service is killed and the waiter is an
+async, pty-free job (`tmp/wait-quiet.sh` → `hidden-py.py`); both browser gates now open their tab
+with `Target.createTarget {background:true}` (commit 1f07a58a) instead of `/json/new`, which
+activates, so a gate no longer takes focus; the seek gate learned to accept element evidence
+(clock / seeked / at-target) because a background tab presents no frame — it had reported a landed
+seek (`t 14 553.8 s, rs 4, playing`) as "no frame at 14 470 s" (commit 7ffc4161).
