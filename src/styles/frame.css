@@ -1,0 +1,37 @@
+/* frame.css — Frame snap layout + panel resize gutters */
+
+/* The grid geometry lives ONLY in src/frameLayout.ts (getFrameCellRect) and
+   FrameOverlay positions each cell from it. A second CSS grid definition here
+   is what let the rendered cells and the snap math drift apart (and the CSS
+   `min-height: 120px` silently overrode the computed cell height on short
+   viewports). Do not re-add one. */
+
+/* Responsive stack below 900px — no layout thrash: flex-wrap owns it */
+@media (max-width: 900px) {
+  .vod-app-shell .vod-layout-row {
+    flex-wrap: wrap;
+  }
+  .panel-resizer-gutter {
+    display: none;
+  }
+}
+
+.panel-resizer-gutter {
+  touch-action: none;
+}
+
+/* Dotted cell hover is inline in FrameOverlay for zero extra specificity */
+
+/* During frame DnD, floating windows must not steal dragover from grid cells.
+   Keyed on the shared attribute, so every frame-capable window is covered
+   without a per-component selector that has to be remembered. */
+body[data-frame-dragging='1'] [data-frame-window] {
+  pointer-events: none;
+}
+
+/* Resize is inert while a window is pinned into a cell (the pin owns its
+   size). Dim the gutters so that is visible instead of silent. */
+[data-frame-window][data-frame-snapped='1'] .panel-resizer-gutter {
+  opacity: 0.25;
+  cursor: default;
+}

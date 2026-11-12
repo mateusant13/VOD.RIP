@@ -1,0 +1,217 @@
+/**
+ * Channel content filter vocabulary - one place that decides what "Shorts"
+ * means and which rows belong to it.
+ *
+ * WHY THIS EXISTS: the channel UI used to present ONE `clips` state under two
+ * different labels - "Shorts" when YouTube was the only platform, "Clips" in
+ * multi-platform mode - and returned the whole `clipVideos` pile unfiltered in
+ * both cases. YouTube shorts and Kick/Twitch clips therefore landed in one
+ * list with no way to separate them. The fix is a fourth filter, `shorts`, and
+ * this module is where its two rules live.
+ *
+ * RULE 1 - THE URL IS THE DISCRIMINATOR, AND content_kind IS THE FALLBACK.
+ *
+ * What the backend actually sends for `content=clips` (backend/routers/
+ * channels.py `_gather_channel_clips`): ONE merged list built from three
+ * crawls, and the two families carry DIFFERENT kinds today:
+ *   - YouTube, via `_fetch_youtube_shorts` -> playlist="shorts". Rows keep the
+ *     kind youtube_service assigned them: `_content_kind_for_playlist` returns
+ *     "short" for that playlist and `_classify_youtube_video` returns "short"
+ *     for any "/shorts/" url - its FIRST rule, commented "URL pattern
+ *     (strongest signal for shorts)".
+ *   - Twitch and Kick, stamped `content_kind: "clip"` by channels.py itself.
+ * They only reach the same list because backend/utils.py `looks_like_clip_entry`
+ * has an explicit carve-out for `content_kind == "short"` on YouTube, whose own
+ * comment says the clips filter "was written when shorts were classified
+ * 'clip'".
+ *
+ * That comment is the reason the URL outranks the kind, and it is a real
+ * disagreement rather than a hypothetical one: a row cached by a backend from
+ * before the "short" kind exists carries `/shorts/...` with
+ * content_kind "clip". Rows that came through the archive sweep carry whatever
+ * `kind` the DB held. content_kind is also OPTIONAL on the wire, so a row can
+ * arrive without it. The URL is the one signal every one of those rows agrees
+ * on.
+ *
+ * WHICH SIGNAL WINS, AND WHY:
+ *   - `/shorts/` on a YouTube host, whatever content_kind says  -> SHORT.
+ *     Content kind 'short' (current backend), 'clip' (pre-'short' backend) and
+ *     'vod' (anything an older /videos fetch mis-filed) all mean the same row.
+ *   - no `/shorts/` path, content_kind 'clip'                  -> CLIP. This is
+ *     every Twitch/Kick clip, and no Twitch or Kick url can ever carry a
+ *     YouTube `/shorts/` path, so the URL rule can never pull one into Shorts.
+ *   - no `/shorts/` path, anything else                         -> neither.
+ *
+ * The rule is host-anchored, the same way archiveScope.ts:32 anchors the shorts
+ * id (`/^\/(?:shorts|embed)\/([\w-]{6,})/` behind the same youtube.com host
+ * check): `youtu.be/<id>` is the short form of a WATCH url, never a shorts url,
+ * and a non-YouTube host that merely contains "/shorts/" is not a Short. A row
+ * with a missing or unparseable url is NOT a short, so an odd url can never
+ * make the Shorts filter quietly drop content - it stays in Clips, which is
+ * where it already appeared.
+ *
+ * RULE 2 - `shorts` IS A CLIENT-SIDE VIEW OVER THE `clips` PAYLOAD.
+ * The backend normalises its `content` parameter and only knows three values
+ * (backend/routers/channels.py: `is_clips = content_norm == "clips"`, then a
+ * `streams` branch, then vods as the fall-through). Sending `content=shorts`
+ * would therefore fetch VODS, not shorts. Shorts live in the shorts playlist
+ * that the `clips` branch already crawls, so `shorts` asks the backend for
+ * `clips` and splits the response here. `backendContentForFilter` is the one
+ * place that translation happens, so the vocabulary difference is stated once
+ * instead of being re-derived at each call site.
+ */
+
+/** Every value the channel content filter can hold. */
+export const CHANNEL_CONTENT_FILTERS = ['vods', 'clips', 'streams', 'shorts'] as const;
+
+export type ChannelContentFilter = (typeof CHANNEL_CONTENT_FILTERS)[number];
+
+/** The filter the UI starts on when nothing valid is persisted. */
+export const DEFAULT_CHANNEL_CONTENT_FILTER: ChannelContentFilter = 'vods';
+
+/**
+ * Type guard for a persisted/untrusted filter value.
+ *
+ * Both persistence paths feed this: the `channel_content_filter` setting and
+ * the `vodrip_channel_ui` localStorage blob. Both previously enumerated their
+ * accepted values inline, so adding `shorts` without editing them made the
+ * value silently revert to `vods` on reload - a filter that looks like it
+ * works and is not persisted at all.
+ */
+export function isChannelContentFilter(value: unknown): value is ChannelContentFilter {
+  return (
+    typeof value === 'string' &&
+    (CHANNEL_CONTENT_FILTERS as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Coerce an untrusted persisted value to a real filter, falling back to
+ * `vods`. This is what keeps `shorts` (and any future value) across a reload.
+ */
+export function normalizeChannelContentFilter(value: unknown): ChannelContentFilter {
+  return isChannelContentFilter(value) ? value : DEFAULT_CHANNEL_CONTENT_FILTER;
+}
+
+/** Path segment that marks a YouTube Short. */
+const SHORTS_PATH = '/shorts/';
+
+/** Minimal shape needed to classify - keeps this testable without a full row.
+ * content_kind is carried (and deliberately NOT read) because that is the
+ * shape production rows actually have: ChannelContentRow is this type
+ * intersected with that field, and the classifier is called with rows. The
+ * URL outranks it — see RULE 1 for why — so a disagreeing content_kind must
+ * change nothing, which is only testable if the parameter accepts the field
+ * at all.
+ */
+export type ShortsCandidate = { url?: string | null; content_kind?: string | null };
+
+/**
+ * True when the row is a YouTube Short. See RULE 1 for the signal ranking;
+ * this is the whole rule: a YouTube host plus a `/shorts/` path.
+ */
+export function isShortsVideo(v: ShortsCandidate): boolean {
+  const raw = (v.url ?? '').trim();
+  if (!raw) return false;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  const host = u.hostname.toLowerCase();
+  const isYouTube = host === 'youtube.com' || host.endsWith('.youtube.com');
+  if (!isYouTube) return false;
+  return u.pathname.startsWith(SHORTS_PATH);
+}
+
+/**
+ * Split one cached list into its Shorts and its genuine Clips.
+ * The two outputs are disjoint and together cover the input, which is what
+ * keeps a Short out of the Clips filter instead of showing it twice.
+ */
+export function splitShortsAndClips<T extends ShortsCandidate>(list: readonly T[]): {
+  shorts: T[];
+  clips: T[];
+} {
+  const shorts: T[] = [];
+  const clips: T[] = [];
+  for (const item of list) {
+    if (isShortsVideo(item)) shorts.push(item);
+    else clips.push(item);
+  }
+  return { shorts, clips };
+}
+
+/** The `content` value to send the backend for a given UI filter. */
+export type BackendContentFilter = 'vods' | 'clips' | 'streams';
+
+export function backendContentForFilter(filter: ChannelContentFilter): BackendContentFilter {
+  // Shorts are served by the clips payload; see RULE 2 above.
+  if (filter === 'clips' || filter === 'shorts') return 'clips';
+  return filter;
+}
+
+/**
+ * True for the filters whose rows come from the clips payload and therefore
+ * share its fetch, paging, missing-cache and has-more bookkeeping.
+ * `streams` is the opposite: its own tab, its own page counter.
+ */
+export function isClipLikeFilter(filter: ChannelContentFilter): boolean {
+  return filter === 'clips' || filter === 'shorts';
+}
+
+/** Structural minimum the selector needs. `ChannelVideo` satisfies it. */
+export type ChannelContentRow = ShortsCandidate & { content_kind?: string | null };
+
+/**
+ * The one place that turns a filter into a row list.
+ *
+ * This is the body of App's `allChannelVideos` memo, extracted so the Shorts /
+ * Clips split is a real unit under test rather than something only reachable by
+ * mounting the whole app. The caller passes lists that are ALREADY filtered for
+ * public visibility (members-only rows are dropped at the source, see
+ * `allChannelVideos`), so this function never re-applies that policy.
+ *
+ * `keyOf` supplies the dedupe identity for the Shorts union.
+ */
+export function selectChannelContent<T extends ChannelContentRow>(
+  filter: ChannelContentFilter,
+  lists: { clipVideos: T[]; vodVideos: T[] },
+  opts: { youtubePlatformOnly: boolean; keyOf: (v: T) => string },
+): T[] {
+  const { clipVideos, vodVideos } = lists;
+  if (filter === 'shorts') {
+    // Also consider vodVideos: a Short cached by an older /videos fetch would
+    // otherwise be invisible on the Shorts tab, which reads as data loss.
+    const { shorts: fromClips } = splitShortsAndClips(clipVideos);
+    const { shorts: fromVods } = splitShortsAndClips(vodVideos);
+    const seen = new Set(fromClips.map(opts.keyOf));
+    return [...fromClips, ...fromVods.filter((v) => !seen.has(opts.keyOf(v)))];
+  }
+  if (filter === 'clips') {
+    // Shorts are excluded here, not duplicated: one cached list, two filters.
+    return splitShortsAndClips(clipVideos).clips;
+  }
+  if (filter === 'streams') {
+    return vodVideos.filter((v) => v.content_kind === 'stream');
+  }
+  // Multi-platform UI: recorded YouTube broadcasts (kind 'stream') belong
+  // in the channel's VOD list — the /streams tab content is now merged
+  // into the vods fetch. YouTube-only mode keeps them out of "Videos"
+  // because its dedicated "VODs" tab shows them.
+  //
+  // A Short is dropped here by the SAME rule the Shorts filter uses, not by
+  // its content_kind. That matters: backend/routers/channels.py
+  // `_row_to_payload_item` builds a WATCH url for every YouTube archive row
+  // and stamps whatever `kind` the DB held, so `kind: "short"` arrives with a
+  // /watch/ url. Filtering on the kind would drop that row from the VOD list
+  // while `isShortsVideo` put it in no list at all - data loss. Filtering on
+  // the url cannot: a row leaves VODs only if it is simultaneously in Shorts.
+  return vodVideos.filter((v) =>
+    opts.youtubePlatformOnly
+      ? v.content_kind !== 'stream' && v.content_kind !== 'clip' && !isShortsVideo(v)
+      : v.content_kind !== 'clip' && !isShortsVideo(v),
+  );
+}
+

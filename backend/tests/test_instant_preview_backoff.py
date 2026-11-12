@@ -1,0 +1,155 @@
+"""A failing preview candidate must not be retried every pass.
+
+Measured 2026-10-27 (runs/TC-20261027-preview-3s.md §42): after the startup warm
+wave ended, the app still ran ~8-12 YouTube extracts per minute, and the producer
+was this pass retrying the SAME ids - `yt-dlp: ERROR: [youtube] yuW53Wb8yvE: A
+pagina precisa ser atualizada` at 22:46:15, kiLLn9dLvEc at 22:46:26, g1rlQ_jOCI4
+at 22:46:34 - each attempt paying a full extract first. The error is not a gate
+signal, so it armed no freeze, and nothing remembered it.
+
+These tests pin the shape of the fix: the window grows, it is capped, it is per
+candidate (one broken video never delays its neighbours), and success clears it.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+
+import pytest
+
+BACKEND = pathlib.Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from services import instant_preview as ip  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    ip._failed.clear()
+    yield
+    ip._failed.clear()
+
+
+def _group(*ids: str) -> dict:
+    return {"vod": {"vod_url": f"https://example.invalid/{ids[0]}", "vod_id": ids[0]},
+            "aliases": [], "ids": list(ids)}
+
+
+def test_the_first_failure_owes_the_base_window():
+    group = _group("v1")
+    key = ip._backoff_key("ch", group)
+    assert ip._backoff_remaining(key) == 0.0
+    assert ip._note_candidate_failure(key) == ip._BACKOFF_BASE_SEC
+    assert ip._backoff_remaining(key) == pytest.approx(ip._BACKOFF_BASE_SEC, abs=1.0)
+
+
+def test_the_window_doubles_and_is_capped():
+    group = _group("v2")
+    key = ip._backoff_key("ch", group)
+    windows = [ip._note_candidate_failure(key) for _ in range(8)]
+    assert windows[0] == pytest.approx(ip._BACKOFF_BASE_SEC)
+    assert windows[1] == pytest.approx(ip._BACKOFF_BASE_SEC * 2)
+    assert windows[2] == pytest.approx(ip._BACKOFF_BASE_SEC * 4)
+    assert max(windows) == pytest.approx(ip._BACKOFF_MAX_SEC)
+    # Every window is a window: the candidate is due again eventually.
+    assert all(w <= ip._BACKOFF_MAX_SEC for w in windows)
+
+
+def test_a_success_clears_the_backoff():
+    group = _group("v3")
+    key = ip._backoff_key("ch", group)
+    ip._note_candidate_failure(key)
+    ip._note_candidate_failure(key)
+    assert ip._backoff_remaining(key) > 0.0
+    ip._clear_candidate_failure(key)
+    assert ip._backoff_remaining(key) == 0.0
+
+
+def test_the_window_expires(monkeypatch):
+    group = _group("v4")
+    key = ip._backoff_key("ch", group)
+    clock = {"now": 10_000.0}
+    monkeypatch.setattr(ip.time, "monotonic", lambda: clock["now"])
+    ip._note_candidate_failure(key)
+    assert ip._backoff_remaining(key) > 0.0
+    clock["now"] += ip._BACKOFF_BASE_SEC + 1.0
+    assert ip._backoff_remaining(key) == 0.0
+
+
+def test_backoff_is_per_candidate_not_per_channel():
+    broken = _group("bad")
+    healthy = _group("good")
+    kb = ip._backoff_key("same-channel", broken)
+    kh = ip._backoff_key("same-channel", healthy)
+    ip._note_candidate_failure(kb)
+    assert ip._backoff_remaining(kb) > 0.0
+    assert ip._backoff_remaining(kh) == 0.0
+
+
+def test_the_key_is_stable_across_groups_of_the_same_video():
+    # The pass rebuilds groups every pass; a key that drifted would never hit.
+    a = ip._group_ids(_group("v5"))
+    b = ip._group_ids(_group("v5"))
+    assert a == b
+    assert ip._backoff_key("ch", _group("v5")) == ip._backoff_key("ch", _group("v5"))
+
+
+def test_the_map_is_bounded_under_a_pathological_channel_set(monkeypatch):
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(ip.time, "monotonic", lambda: clock["now"])
+    for i in range(5000):
+        ip._note_candidate_failure(f"ch|v{i}")
+    assert len(ip._failed) <= 4096 + 1000
+    # Once the failures are old, the next failure prunes them.
+    clock["now"] += ip._BACKOFF_MAX_SEC + 1.0
+    ip._note_candidate_failure("ch|fresh")
+    assert len(ip._failed) == 1
+
+
+def test_the_pass_actually_consults_the_backoff():
+    """The mechanism must be WIRED, not merely importable.
+
+    A pure helper nobody calls is decorative green: the pass is what burns the
+    extracts, so this asserts at AST level that ``run_pass`` reads the remaining
+    window, skips on it, records the failure on the exception path, and clears
+    it on success.
+    """
+    import ast
+
+    src = (BACKEND / "services" / "instant_preview.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    run_pass = next(
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name == "run_pass"
+    )
+    calls: list[str] = [
+        n.func.id
+        for n in ast.walk(run_pass)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    ]
+    assert "_backoff_remaining" in calls, "run_pass never reads the backoff window"
+    assert "_note_candidate_failure" in calls, "run_pass never records a failure"
+    assert "_clear_candidate_failure" in calls, "run_pass never clears on success"
+
+    # And the skip must be a REAL guard, not a value thrown away and not a
+    # dead `if False:` kept to satisfy the name check above. Structurally: an
+    # `if <name> > 0:` whose body skips the candidate.
+    guards = [
+        node for node in ast.walk(run_pass)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Compare)
+        and isinstance(node.test.left, ast.Name)
+        and any(isinstance(op, ast.Gt) for op in node.test.ops)
+        and any(isinstance(inner, ast.Continue) for inner in ast.walk(node))
+    ]
+    assert guards, "run_pass has no `if <owed> > 0: continue` guard"
+    supervised = {node.test.left.id for node in guards}
+    assert "_backoff_remaining" in ast.get_source_segment(src, run_pass)
+    # The guard's condition must be fed by the call, not by a constant.
+    body_src = ast.get_source_segment(src, run_pass) or ""
+    for name in supervised:
+        assert f"{name} = _backoff_remaining(" in body_src, (
+            f"the `{name}` guard is not fed by _backoff_remaining()"
+        )

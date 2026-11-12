@@ -405,7 +405,10 @@ def backfill_missing(
 
     lock = _acquire_backfill_lock()
     if lock is None:
-        return 0  # another process owns the queue
+        # -1 is not "nothing to do": another process owns the queue. The
+        # caller used to read this as an empty queue and `break` its loop for
+        # the whole boot (app.py `_embed_backfill_guarded`).
+        return -1
     try:
         return _backfill_locked(archive_db, interrupt, min_missing, max_segments)
     finally:
@@ -421,21 +424,55 @@ def _backfill_lock_path() -> Optional[Path]:
         return None
 
 
+def _lock_holder_is_dead(path: Path) -> bool:
+    """True when the pid written in the lock file no longer exists.
+
+    MEASURED 2026-11-11: the dev API reloads on every backend edit, and a
+    reload killed a holder mid-pass. Its lock file stayed behind, every later
+    `backfill_missing` returned 0 on `FileExistsError`, the caller's loop
+    breaks on the first 0 (`app.py` `_embed_backfill_guarded`), and the
+    embedding index sat frozen at 30.74 % coverage for ~1.6 h with the stale
+    file named by a pid that no longer existed. The age rule alone
+    (`_BACKFILL_LOCK_STALE_S`) made that wait 15 min per reload; the pid in
+    the file is exact evidence, so it is read before the clock is trusted.
+    """
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").strip()
+        pid = int(raw.split()[0] if raw else 0)
+    except (OSError, ValueError):
+        return False  # unreadable/blank: not evidence of death, fall back to age
+    if pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        import psutil  # present on this box; every dev tool already imports it
+
+        return not psutil.pid_exists(pid)
+    except Exception:  # noqa: BLE001 - no psutil: the age rule still applies
+        return False
+
+
 def _acquire_backfill_lock() -> Optional[Path]:
     path = _backfill_lock_path()
     if path is None:
         return None
-    try:
-        if path.exists() and time.time() - path.stat().st_mtime > _BACKFILL_LOCK_STALE_S:
-            path.unlink(missing_ok=True)  # stale holder: a dead process
-        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
-        return path
-    except FileExistsError:
-        return None
-    except OSError:
-        return path  # cannot lock (permissions/AV): proceed, never wedge
+    for _ in range(2):  # second pass only after clearing a dead holder
+        try:
+            if path.exists() and (
+                time.time() - path.stat().st_mtime > _BACKFILL_LOCK_STALE_S
+                or _lock_holder_is_dead(path)
+            ):
+                path.unlink(missing_ok=True)  # stale holder: a dead process
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            return path
+        except FileExistsError:
+            if _lock_holder_is_dead(path):
+                continue  # cleared next lap; a live holder still returns None
+            return None
+        except OSError:
+            return path  # cannot lock (permissions/AV): proceed, never wedge
+    return None
 
 
 def _release_backfill_lock(path: Optional[Path]) -> None:
