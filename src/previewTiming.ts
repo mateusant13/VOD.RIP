@@ -1,5 +1,6 @@
 import { apiPost } from './hooks/useApiClient';
 import { createConcurrencyLane, type ConcurrencyLane } from './lib/backgroundBudget';
+import { dumpDiag, resetDiag } from './previewDiag';
 
 export type PreviewTimingSurface = 'main' | 'explore';
 
@@ -175,6 +176,8 @@ export class PreviewTiming {
     this.tOpen = performance.now();
     this.tSeek = 0;
     this.firstPlayableSent = false;
+    // One trace per open: a failure must not carry the previous click's events.
+    resetDiag();
     // Consume the gesture timestamp — only trust it when it's fresh (<15s).
     const gap = _gestureStartMs > 0 ? this.tOpen - _gestureStartMs : -1;
     this.clickToOpenMs = gap >= 0 && gap < 15_000 ? gap : -1;
@@ -275,6 +278,12 @@ export class PreviewTiming {
     if (this.firstPlayableSent) return;
     const ms = this.openMs();
     const total = this.clickToOpenMs >= 0 ? this.clickToOpenMs + ms : -1;
+    // THE VERDICT CARRIES ITS EVIDENCE. Measured 2026-11-12: the ledger held
+    // `reason=start_timeout:playback` at 60 003 ms with nothing under it, so
+    // the only way to learn what happened was to reproduce the click. The
+    // trace is the events that led here (hls errors, media errors, HTTP
+    // statuses, buffering transitions, reloads), serialised onto this line.
+    const trace = dumpDiag();
     emitTiming({
       platform: this.platform,
       surface: this.surface,
@@ -283,7 +292,21 @@ export class PreviewTiming {
       open_ms: ms,
       detail:
         `click→fail=${total >= 0 ? `${total.toFixed(0)}ms` : 'unknown'} ` +
-        `open→fail=${ms.toFixed(0)}ms reason=${reason}`,
+        `open→fail=${ms.toFixed(0)}ms reason=${reason}` +
+        (trace ? ` trace=${trace}` : ' trace=EMPTY'),
+    });
+  }
+
+  /** A playback stall/freeze the user actually felt (after a first frame). */
+  markStall(detail: string): void {
+    const ms = this.openMs();
+    emitTiming({
+      platform: this.platform,
+      surface: this.surface,
+      event: 'preview_stalled',
+      session_id: this.sessionId || undefined,
+      open_ms: ms,
+      detail: `${detail} trace=${dumpDiag(24) || 'EMPTY'}`,
     });
   }
 

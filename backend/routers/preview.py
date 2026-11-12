@@ -1434,6 +1434,25 @@ async def preview_timing_event(req: PreviewTimingRequest):
     return {"ok": True}
 
 
+@router.get("/api/preview/timing/clicks")
+async def preview_timing_clicks(
+    limit: int = Query(20, ge=1, le=200),
+    failures_only: bool = Query(False),
+):
+    """The last N real preview clicks, reconstructed — the ledger as an answer.
+
+    `state/preview-timing.jsonl` is append-only evidence, but reading it by hand
+    meant knowing which of ~20 event names matter and pairing them across `sid`
+    while 2 634 of 3 224 rows were server housekeeping. This returns one record
+    per click with its URL, kind, the measured segments and — for a failure —
+    the client's own trace (`trace=...`), which is where the HTTP status, the
+    hls.js error and the buffering transitions live.
+    """
+    from services.preview_timing import read_click_digest
+    rows = read_click_digest(limit=limit, failures_only=failures_only)
+    return {"count": len(rows), "clicks": rows}
+
+
 @router.post("/api/preview/invalidate")
 async def preview_invalidate(req: PreviewWarmRequest):
     """Cold-reset every in-memory preview cache for one URL (test/debug hook).

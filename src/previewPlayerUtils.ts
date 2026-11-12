@@ -6,6 +6,7 @@ import type { PreviewSessionResponse, PreviewSessionStatusResponse } from './typ
 import { beginPreviewPriorityWindow, backgroundSignal } from './lib/backgroundBudget';
 import { directApiUrl } from './lib/directApi';
 import { noteChannelRowVodWarmMiss } from './previewTiming';
+import { noteDiag } from './previewDiag';
 
 /** Warm response cache — skip recently-warmed URLs to avoid redundant POSTs. */
 const _warmCache = new Map<string, number>();
@@ -2434,12 +2435,43 @@ export type PreviewBufferingHandle = {
   clearStall: () => void;
 };
 
-/** Debounced waiting/playing/seeked hooks — avoids spinner flicker on sub-200ms gaps. */
+/**
+ * Debounced waiting/playing/seeked hooks — avoids spinner flicker on sub-200ms gaps.
+ *
+ * Every transition is also recorded in the diagnostic trace (previewDiag), so a
+ * click that ends in `start_timeout:playback` says whether the element ever
+ * entered `waiting`, how long it stayed, and how many times — instead of leaving
+ * one bare verdict at 60 000 ms.
+ */
+
+/**
+ * Silence tolerated before the spinner paints.
+ *
+ * 180 ms is right for a VOD segment gap: the next fragment is on a socket and
+ * lands in tens of milliseconds.
+ *
+ * A LIVE stream is different in kind. Its `waiting` events come from the
+ * live-edge cadence itself — a playlist refresh, a level switch, a live-sync
+ * nudge — and hls.js recovers from those on its own well inside a segment
+ * duration. Painting the overlay at 180 ms is what the owner sees as
+ * "buffering" on a stream that is not in trouble: measured 2026-11-12, a live
+ * arm could register several `waiting` events per minute while the picture
+ * never actually stopped for a viewer. The live threshold is therefore one
+ * full segment plus a margin: shorter than a real stall, longer than the
+ * edge's own churn. A genuine freeze still paints (and the stall watchdog in
+ * playbackStallWatchdog reloads at 8 s regardless of this number).
+ */
+export const DEFAULT_BUFFERING_PAINT_MS = 180;
+export const LIVE_BUFFERING_PAINT_MS = 1200;
 export function attachPreviewBufferingListeners(
   video: HTMLVideoElement,
   onBuffering: (buffering: boolean) => void,
+  /** Silence before the spinner paints. See DEFAULT_BUFFERING_PAINT_MS. */
+  paintAfterMs: number = DEFAULT_BUFFERING_PAINT_MS,
 ): PreviewBufferingHandle {
   let stallTimer: number | undefined;
+  let stallStartedAt = 0;
+  let waits = 0;
   const clearStallTimer = () => {
     if (stallTimer !== undefined) {
       window.clearTimeout(stallTimer);
@@ -2448,28 +2480,72 @@ export function attachPreviewBufferingListeners(
   };
   const clearStall = () => {
     clearStallTimer();
+    if (stallStartedAt > 0) {
+      noteDiag('buffering_clear', `after=${Math.round(performance.now() - stallStartedAt)}ms waits=${waits}`);
+      stallStartedAt = 0;
+    }
     onBuffering(false);
   };
   const onWaiting = () => {
-    if (isPreviewBufferingShielded()) return;
+    if (isPreviewBufferingShielded()) {
+      noteDiag('stall', 'waiting shielded');
+      return;
+    }
+    waits += 1;
     clearStallTimer();
-    stallTimer = window.setTimeout(() => onBuffering(true), 180);
+    stallTimer = window.setTimeout(() => {
+      stallStartedAt = performance.now();
+      noteDiag(
+        'buffering',
+        `rs=${video.readyState} nets=${video.networkState} buf=${bufferedAheadSec(video).toFixed(2)}s t=${video.currentTime.toFixed(2)} painted_after=${paintAfterMs}ms`,
+      );
+      onBuffering(true);
+    }, paintAfterMs);
   };
   const onResume = () => {
     clearStall();
+  };
+  const onMediaError = () => {
+    const err = video.error;
+    noteDiag(
+      'media_error',
+      err ? `code=${err.code} msg=${(err.message || '').slice(0, 120)}` : 'no error object',
+    );
+  };
+  const onStalled = () => {
+    noteDiag(
+      'stall',
+      `event=stalled rs=${video.readyState} buf=${bufferedAheadSec(video).toFixed(2)}s`,
+    );
   };
   video.addEventListener('waiting', onWaiting);
   video.addEventListener('playing', onResume);
   video.addEventListener('canplay', onResume);
   video.addEventListener('seeked', onResume);
+  video.addEventListener('error', onMediaError);
+  video.addEventListener('stalled', onStalled);
   const detach = () => {
     clearStallTimer();
     video.removeEventListener('waiting', onWaiting);
     video.removeEventListener('playing', onResume);
     video.removeEventListener('canplay', onResume);
     video.removeEventListener('seeked', onResume);
+    video.removeEventListener('error', onMediaError);
+    video.removeEventListener('stalled', onStalled);
   };
   return { detach, clearStall };
+}
+
+/** Seconds of media buffered ahead of the playhead (0 when nothing is buffered). */
+function bufferedAheadSec(video: HTMLVideoElement): number {
+  const b = video.buffered;
+  if (!b || b.length === 0) return 0;
+  for (let i = 0; i < b.length; i += 1) {
+    if (video.currentTime >= b.start(i) - 0.1 && video.currentTime <= b.end(i)) {
+      return b.end(i) - video.currentTime;
+    }
+  }
+  return b.end(b.length - 1) - video.currentTime;
 }
 
 /**

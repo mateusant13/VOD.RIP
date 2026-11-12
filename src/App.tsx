@@ -109,6 +109,7 @@ import {
   PREVIEW_INTENT_YIELD_MS,
 } from './previewPlayerUtils';
 import { PreviewTiming, waitVideoPlayable, notePreviewGesture } from './previewTiming';
+import { noteDiag } from './previewDiag';
 import { createPlaybackStallWatchdog } from './playbackStallWatchdog';
 import { pauseOtherPreviews, autoPauseOtherPreviews, noteUserUnpause, registerPreviewPlayback } from './previewPlaybackBus';
 import DownloadConfirmDialog from './components/DownloadConfirmDialog';
@@ -3062,6 +3063,22 @@ export default function App() {
       };
       const onHlsError = (data: PreviewHlsErrorData, hlsPlayer: PreviewHlsPlayer) => {
         const status = data?.response?.code;
+        // EVERY hls.js error reaches the diagnostic trace, fatal or not.
+        //
+        // Measured 2026-11-12: a click that ended in `start_timeout:playback`
+        // at 60 003 ms left no evidence of any kind. The non-fatal half matters
+        // most — hls.js retries those silently, so a stream that only ever
+        // produces recoverable errors looks identical to a stream that produces
+        // none until the deadline fires. `resp=` carries the HTTP status when
+        // there was one; without it "sem resposta do servidor" has no number.
+        noteDiag(
+          'hls_error',
+          `type=${String(data?.type)} details=${String(data?.details)} ` +
+            `fatal=${data?.fatal === true ? 1 : 0}` +
+            (status !== undefined ? ` http=${status}` : ' http=none') +
+            (data?.response?.text ? ` text=${String(data.response.text).slice(0, 60)}` : '') +
+            (data?.response?.url ? ` url=${String(data.response.url).slice(-60)}` : ''),
+        );
         // The request that failed may belong to ANOTHER session: a playlist body
         // carrying stale `/api/preview/hls/<old-sid>/…` URLs makes hls.js report
         // that 404 against THIS instance. Measured 2026-10-28 (tmp/probe-vod.mjs,

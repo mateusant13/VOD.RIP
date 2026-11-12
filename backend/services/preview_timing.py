@@ -206,6 +206,159 @@ def log_preview_timing(
 
 
 
+_CLICK_EVENTS = frozenset({
+    "preview_open", "preview_failed", "preview_stalled", "first_playable", "full_path",
+    "session_created", "session_pending", "retry", "hls_fatal", "canplay",
+    "session_flipped_progressive", "seek_start", "seek_playable", "seek_failed",
+})
+
+
+def read_click_digest(*, limit: int = 20, failures_only: bool = False) -> list:
+    """Reconstruct the last N preview clicks from the ledger, one row per click.
+
+    THE LEDGER WAS AN ARCHIVE, NOT AN ANSWER. Measured 2026-11-12: 3 224 rows in
+    `state/preview-timing.jsonl` where 2 635 are server housekeeping
+    (`playlist_refresh` 1 324 + `live_keepwarm` 1 311), and a real owner failure
+    was two lines — `preview_failed ... reason=start_timeout:playback` — with no
+    status, no error, no buffered range under them. Reading it required knowing
+    which event names mattered and pairing them by hand across `sid`.
+
+    This returns ONE record per click: its URL, platform/kind, the measured
+    segments, whether it failed, and the evidence string the client attached.
+
+    JOIN RULE. The client sets `session_id` on every milestone except
+    `preview_open`, and several previews can be in flight at once, so a naive
+    "current click" walk attaches a YouTube failure to a Kick clip that already
+    succeeded (that bug was real in the first version of this function). Instead:
+    every `preview_open` claims the FIRST later client milestone on its own
+    surface+platform whose sid is not yet claimed, and everything after that
+    joins by sid. Server rows (`surface=server`) have a sid and join the click
+    that claimed it.
+
+    Cost: a linear read of the ledger tail, no index, no write.
+    """
+    try:
+        if not _TIMING_LEDGER.exists():
+            return []
+        with _TIMING_LEDGER.open("r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except Exception:  # noqa: BLE001 - a reader must never fail a request
+        logger.debug("preview_timing: digest read failed", exc_info=True)
+        return []
+
+    recs: list = []
+    for raw in lines[-6000:]:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            rec = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        if str(rec.get("event") or "") in _CLICK_EVENTS:
+            recs.append(rec)
+
+    def _plat(rec) -> str:
+        return str(rec.get("platform") or "").lower()
+
+    def _surf(rec) -> str:
+        return str(rec.get("surface") or "")
+
+    def _sid(rec) -> str:
+        return str(rec.get("sid") or "")
+
+    # Pass 1 — every client-side preview_open, in order, claims a sid.
+    opens = [i for i, r in enumerate(recs) if str(r.get("event")) == "preview_open"]
+    claimed: set = set()
+    clicks: list = []
+    for oi, idx in enumerate(opens):
+        rec = recs[idx]
+        click = {
+            "ts": rec.get("ts"),
+            "surface": _surf(rec),
+            "platform": _plat(rec),
+            "url": (str(rec.get("detail") or "").split(" click")[0] or "")[:160],
+            "sid": "",
+            "kind": "",
+            "click_to_open_ms": _parse_int(str(rec.get("detail") or ""), "click→open="),
+            "open_to_playable_ms": None,
+            "outcome": "open",
+            "evidence": "",
+        }
+        # The next open on the same surface bounds this click's search window.
+        end = len(recs)
+        for later in opens[oi + 1:]:
+            if _surf(recs[later]) == _surf(rec) and _plat(recs[later]) == _plat(rec):
+                end = later
+                break
+        for j in range(idx + 1, end):
+            nxt = recs[j]
+            if _plat(nxt) != _plat(rec):
+                continue
+            # Server rows carry the sid and arrive BEFORE the client's own
+            # session_created on a warm path (the resolve lands first), so they
+            # are the earliest reliable claim. Measured on the previous version:
+            # the YouTube watch click kept sid="" while its session f3cd45de
+            # failed at 60 003 ms, because only client rows were consulted.
+            s = _sid(nxt)
+            if s and s not in claimed:
+                click["sid"] = s
+                claimed.add(s)
+                break
+        clicks.append(click)
+    if not clicks:
+        return []
+
+    # Pass 2 — join every milestone to the click that owns its sid.
+    by_sid = {c["sid"]: c for c in clicks if c["sid"]}
+    for rec in recs:
+        s = _sid(rec)
+        click = by_sid.get(s) if s else None
+        if click is None:
+            continue
+        event = str(rec.get("event") or "")
+        if event in ("first_playable", "full_path"):
+            ms = rec.get("open_ms")
+            if event == "first_playable" and isinstance(ms, (int, float)):
+                click["open_to_playable_ms"] = round(ms)
+                if click["outcome"] == "open":
+                    click["outcome"] = "ok"
+        elif event == "preview_failed":
+            click["outcome"] = "FAILED"
+            click["open_to_playable_ms"] = rec.get("open_ms")
+            click["evidence"] = str(rec.get("detail") or "")[:1400]
+        elif event == "preview_stalled":
+            if click["outcome"] != "FAILED":
+                click["outcome"] = "STALLED"
+            click["evidence"] = (click["evidence"] + " || " + str(rec.get("detail") or ""))[:1400]
+        elif event == "session_created" and not click["kind"]:
+            detail = str(rec.get("detail") or "")
+            if "kind=" in detail:
+                click["kind"] = detail.split("kind=", 1)[1].split()[0]
+
+    if failures_only:
+        clicks = [c for c in clicks if c["outcome"] in ("FAILED", "STALLED")]
+    return clicks[-limit:]
+
+
+def _parse_int(text: str, marker: str) -> Optional[int]:
+    """`click→open=31ms` -> 31; `click→open=unknown` -> None (never 0)."""
+    try:
+        idx = text.find(marker)
+        if idx < 0:
+            return None
+        tail = text[idx + len(marker):]
+        digits = ""
+        for ch in tail:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        return int(digits) if digits else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def log_server_session_created(
     session,
     *,

@@ -6,6 +6,11 @@
  * with different retry/timeout behaviour. One client, imported everywhere.
  */
 
+// A request failure on the session stage is recorded in the diagnostic trace:
+// "sem resposta do servidor" had no status, no path and no attempt number
+// anywhere the owner or I could read (measured 2026-11-12).
+import { noteDiag } from '../previewDiag';
+
 const API_BASE = '';
 const API_TIMEOUT_MS = 60_000;
 const API_RETRY_ATTEMPTS = 2;
@@ -94,14 +99,27 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   // TimeoutError, and AbortSignal.any() lets us honour a caller-supplied
   // signal without losing that distinction.
   for (let i = 0; i <= API_RETRY_ATTEMPTS; i++) {
+    const startedAt = performance.now();
     const timeoutSignal = AbortSignal.timeout(API_TIMEOUT_MS);
     const signal = init?.signal
       ? AbortSignal.any([init.signal, timeoutSignal])
       : timeoutSignal;
     try {
-      return await fetch(`${API_BASE}${path}`, { ...init, signal });
+      const res = await fetch(`${API_BASE}${path}`, { ...init, signal });
+      // The session stage is where "sem resposta do servidor" comes from, and
+      // its status was never recorded anywhere on the client: measured
+      // 2026-11-12, a click that failed at 60 003 ms left no status, no path.
+      if (!res.ok) {
+        noteDiag('http', `${res.status} ${path.slice(0, 90)}`);
+      }
+      return res;
     } catch (err: unknown) {
       lastErr = err;
+      const name = err instanceof DOMException ? err.name : 'network';
+      noteDiag(
+        'fetch_fail',
+        `${name} after ${Math.round(performance.now() - startedAt)}ms try=${i} ${path.slice(0, 90)}`,
+      );
       // Caller-initiated aborts are not retries; surface them immediately.
       if (err instanceof DOMException && err.name === 'AbortError') {
         throw err;
