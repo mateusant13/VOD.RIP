@@ -1,0 +1,520 @@
+# Proofs of the laws declared in bend_core/LAWS.bend.
+#
+# THE GATE IS THIS FILE: `bend PROOF.bend --verdict` asks the proven kernel
+# (Lean 4.34 BendTT) to check every law, and prints ALL PROOFS CHECK with rc=0
+# only when they all hold. tools/bend_verify.sh runs that, then the negative
+# controls, then the proof-state guards.
+#
+# ONE `def Laws.<law name>` PER LAW, aliasing the import `Laws`. The alias form
+# is what fills a law declared in another file; a law with no proof keeps the
+# gate red, so a claim cannot be added here and silently left undischarged.
+#
+# WHAT IS PROVEN HERE, AND WHAT IS NOT. Every law in LAWS.bend is a decidable
+# equality over a FINITE domain (Bool binders) plus `Nat` binders that the
+# function under test does not inspect. Each proof therefore closes by
+# case-splitting the binders and letting the kernel COMPUTE both sides: `{==}`
+# is not a hand-wave, it is the kernel reducing `choose(True{}, False{}, False{})`
+# to `True{}` and checking the two normal forms are identical. Nothing in this
+# file asserts a millisecond - the 3000 ms budget is the falsifier's job
+# (`scripts/verify-live-preview-3s.mjs`), never a theorem.
+#
+# The refutation primitives below are the documented recipe from
+# docs/bend/BEND_PROOFS_REFERENCE.md (a branch whose hypothesis is false cannot
+# be closed by `{==}`, and `match` cannot scrutinise a computed value). They are
+# carried verbatim because a later law with an impossible premise needs them,
+# and a proof file that has to be restructured the first time a premise is
+# added is a proof file nobody extends.
+#
+# Run:  bend PROOF.bend --verdict    # the proof gate (ALL PROOFS CHECK)
+
+import Base
+import LAWS.bend as Laws
+
+# ---------------------------------------------------------------------------
+# Refutation primitives (verbatim from BEND_PROOFS_REFERENCE.md section 3.5)
+# ---------------------------------------------------------------------------
+
+def Bool.disc(b: Bool) -> Type:
+  match b:
+    case True{}:
+      Empty
+    case False{}:
+      Unit
+
+def Bool.absurd_false_true(e: {False{} == True{} : Bool}) -> Empty:
+  %e : {Bool.disc(_) : Type}
+  Unit{}
+
+def Empty.elim(-A: Type, e: Empty) -> A:
+  match e:
+
+# ===========================================================================
+# LAW FAMILY 1 -- SOURCE SELECTION
+# ===========================================================================
+
+# The only candidate that exists is taken.
+def Laws.choose_the_candidate_that_exists(a_best):
+  match a_best:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# The second candidate is taken when the first does not exist.
+def Laws.choose_the_second_candidate_when_only_it_exists(a_best):
+  match a_best:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# When both exist, the better-ranked one is taken.
+def Laws.choose_the_better_rank_when_both_exist(a_best):
+  match a_best:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# When neither exists, NOTHING is taken.
+def Laws.choose_nothing_when_no_candidate_exists(a_best):
+  match a_best:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# ===========================================================================
+# LAW FAMILY 2 -- A DEADLINE FIRES AT MOST ONE CEILING
+#
+# The judgement is a total function over four Bool binders, so the law is
+# discharged by computation on all sixteen rows: `fires_both` asks the judge
+# twice and `Fire.is_first` / `Fire.is_total` are simple projections, so each
+# row reduces to `False{} == False{}`.
+# ===========================================================================
+
+def Laws.judge_deadline_never_fires_both(no_output, late, silent, total_hit):
+  # With nothing arrived the judgement is `Fire{silent, False{}}`, so `silent`
+  # is what `Bool.and` has to reduce on: split it, or the kernel is left facing
+  # `Bool.and(silent, False{})` and cannot answer. On the `False` branch the
+  # first argument of the conjunction is already a literal, so it reduces.
+  match no_output silent:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} _:
+      match late:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+# ===========================================================================
+# LAW FAMILY 3 -- THE DEADLINE IS JUDGED BY THE FIRST OUTPUT
+# ===========================================================================
+
+# A late first output is reported as `first-output`, whatever the total says.
+def Laws.judge_deadline_judges_silence_by_the_first_output_time(late, silent, total_hit):
+  match late silent total_hit:
+    case True{} _ _:
+      {==}
+    case False{} _ _:
+      {==}
+
+# Nothing arrived and the silence ceiling was reached: the fire is SILENCE.
+def Laws.judge_deadline_reports_silence_when_nothing_arrived(silent, total_hit):
+  match silent total_hit:
+    case True{} _:
+      {==}
+    case False{} _:
+      {==}
+
+# ===========================================================================
+# LAW FAMILY 4 -- THE RETRY ESCALATION IS EXACTLY ONE RULE
+# ===========================================================================
+
+# The extensional form: the function IS `session AND stalled`.
+def Laws.retry_decides_is_the_session_silence(session, stalled):
+  match session stalled:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} _:
+      {==}
+
+# The session silence escalates to a full re-run.
+def Laws.retry_escalates_on_the_session_silence():
+  {==}
+
+# A session timeout does NOT escalate (the create answered).
+def Laws.retry_does_not_escalate_on_the_session_timeout():
+  {==}
+
+# A playback silence does NOT escalate (the session exists).
+def Laws.retry_does_not_escalate_on_the_playback_silence():
+  {==}
+
+# ===========================================================================
+# LAW FAMILY 5 -- A RETRY IS SCOPED TO THE MEDIA THAT FAILED
+#
+# `next_attempts` matches on `same_media` first, so the `prev` binder is never
+# inspected on the reset branches - those proofs close by computation, with no
+# induction on `Nat`. The advance branch returns `1n + prev` unchanged, so it is
+# reflexivity.
+# ===========================================================================
+
+# A failure on a DIFFERENT media resets the counter.
+def Laws.retry_attempts_reset_on_a_different_media(was_retry, prev):
+  match was_retry:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# A FRESH failure (not a retry) on the same media also starts at zero.
+def Laws.retry_attempts_reset_on_a_fresh_failure(prev):
+  {==}
+
+# A retry of the SAME media advances the counter.
+def Laws.retry_attempts_advance_on_the_same_media(prev):
+  {==}
+
+# ===========================================================================
+# LAW FAMILY 6 -- THE WARM PLAN PARTITIONS EVERY ROW, AND THE JOIN
+#                   ACCELERATES ONLY AT THE BOUNDARY
+#
+# `classify_row` and `judge_join` are total functions over two Bool binders
+# each, so every law below closes on four rows by computation: both sides
+# reduce to the same literal. The splits are written because a `Bool.and` /
+# `Bool.not` whose argument is still symbolic does not reduce -- the kernel
+# needs the binder to be a constructor before it can answer.
+# ===========================================================================
+
+# The DEDUPED class is taken exactly by a duplicate row.
+def Laws.warm_plan_dedupes_exactly_the_duplicate(duplicate, is_url):
+  match duplicate is_url:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
+
+# A duplicate row is never also kept.
+def Laws.warm_plan_never_keeps_a_duplicate(duplicate, is_url):
+  match duplicate is_url:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
+
+# A row is kept exactly when it is not a duplicate and names a platform.
+def Laws.warm_plan_keeps_exactly_the_url_that_is_not_a_duplicate(duplicate, is_url):
+  match duplicate is_url:
+    case True{} _:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
+
+
+# ===========================================================================
+# LAW FAMILY 8 -- THE ARMED-GATE POLICY
+# ===========================================================================
+# Four rows, both sides reduced by the kernel. `Bool.and`/`Bool.not` over a
+# symbolic binder do not reduce, so the splits are written out.
+
+# An armed gate never refuses a playable rung.
+def Laws.gate_armed_never_refuses_a_playable_rung(armed):
+  match armed:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# Serving is exactly "armed and playable".
+def Laws.gate_serves_exactly_the_armed_rung(armed, playable):
+  match armed playable:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
+
+# An open gate always continues.
+def Laws.gate_open_always_continues(playable):
+  match playable:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# Refusing is exactly "armed with nothing to serve".
+def Laws.gate_refuses_exactly_the_armed_empty_hand(armed, playable):
+  match armed playable:
+    case True{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case False{} False{}:
+      {==}
+
+
+# ===========================================================================
+# LAW FAMILY 9 -- THE WARM-BATCH PLAN (see LAWS.bend family 9)
+#
+# `warm_batch_plan` is total over one Bool binder, so every law below closes
+# on two rows by computation: both sides reduce to the same literal. The split
+# is written because `Bool.and` / `Bool.not` whose argument is still symbolic
+# does not reduce — the kernel needs the binder to be a constructor first.
+# ===========================================================================
+
+# A frozen platform claims nothing.
+def Laws.a_frozen_platform_is_never_claimed_as_warmed(gated):
+  match gated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# An open platform claims everything.
+def Laws.an_open_platform_is_always_claimed(gated):
+  match gated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# The plan claims exactly what it did not skip.
+def Laws.a_warm_plan_claims_exactly_the_rows_it_did_not_skip(gated):
+  match gated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# A frozen platform never starts a YouTube warm.
+def Laws.a_frozen_platform_never_starts_a_youtube_warm(gated):
+  match gated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# ===========================================================================
+# LAW FAMILY 7 -- A STALLED PULL CANNOT OWN THE ONLY WORKER
+# ===========================================================================
+
+# The pull is dead exactly when the window delivered less than the floor.
+def Laws.an_under_floor_pull_is_dead(under):
+  match under:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# A pull that delivered the floor is alive (the boundary is on the healthy side).
+def Laws.a_pull_at_the_floor_is_alive(under):
+  match under:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# At the threshold the row is parked.
+def Laws.a_stall_at_the_threshold_parks_the_row(surplus):
+  match surplus:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# Below the threshold the row backs off instead.
+def Laws.a_stall_below_the_threshold_backs_off(surplus):
+  match surplus:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# A stall never ends the row.
+def Laws.a_stall_never_ends_the_row(at_limit):
+  match at_limit:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# ===========================================================================
+# LAW FAMILY 10 -- A DISCOVERED PLATFORM MUST BE REACHABLE
+# ===========================================================================
+
+# The declared branch keeps `keeps_declared` true, so the conjunction's second
+# argument is a literal `False{}` and reduces; the undeclared branch has the
+# conjunction's FIRST argument literal instead. Splitting the binder is what
+# gives the kernel a literal on one side either way.
+def Laws.a_declared_slug_is_never_replaced(declared, discovered):
+  match declared:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# With a declared slug both sides are `True{}`; without one both are
+# `discovered`, because `records` is that very binder and `Bool.or(False{}, _)`
+# reduces to it.
+def Laws.the_recorded_slug_is_the_declared_or_the_discovered(declared, discovered):
+  match declared:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# ===========================================================================
+# LAW FAMILY 11 -- A QUANTISED SNAPSHOT IS SCORED ONLY WITH BOTH ITS HALVES
+# ===========================================================================
+
+# Bare unfolding: both sides are `and(scales, and(ids, matrix))`, so with a
+# missing scale each reduces to `False{}` and with a present one each reduces to
+# the same term over `ids`/`matrix`. Binders are matched in DECLARATION order --
+# `matrix` before `scales` -- because bend refuses a match on a binder that is
+# earlier than one already matched ("'matrix' can't be matched in this position",
+# measured on 2.0.39).
+def Laws.no_part_of_a_quantised_snapshot_is_optional(ids, matrix, scales):
+  match matrix:
+    case True{}:
+      match scales:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match scales:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+# ===========================================================================
+# LAW FAMILY 11 -- THE PLAN'S INPUT IS THE PAGE THE GRID SERVES
+# ===========================================================================
+# Every law of this family is an EQUALITY of two `Bool` expressions, so the
+# kernel discharges each by normalization: after the case split the two sides are
+# the same term. Splits are only where a `match` sits on the LEFT (bend cannot
+# see through an open `match`), never over a flag that only appears as an
+# argument to an already-normalizing def.
+
+# `window_keeps(dated, in_window)` normalizes to `in_window` under a date and to
+# `True{}` without one; `or(not(dated), in_window)` normalizes to the same term,
+# so the split on `dated` closes both sides.
+def Laws.the_page_window_keeps_a_dated_row_exactly_inside_it(dated, in_window):
+  match dated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# The left side is `row_kept`, whose `match` is on `in_index` and then
+# `in_saved`; when ANY source holds the row both sides reduce to
+# `window_keeps(dated, in_window)` (the `or` collapses to `True{}` and the `and`
+# to its second argument), and when neither holds it both sides reduce to
+# `False{}` (the `and` matches its `False{}` first argument). `dated` and
+# `in_window` need no split: they occur unmodified on both sides.
+def Laws.the_plan_input_holds_a_row_exactly_when_a_source_holds_it_and_the_window_keeps_it(in_index, in_saved, dated, in_window):
+  match in_index:
+    case True{}:
+      {==}
+    case False{}:
+      match in_saved:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+# `channel_pending` matches `forced`: under `True{}` both sides are `True{}`, and
+# under `False{}` both sides are `Bool.not(fresh)`.
+def Laws.a_channel_is_pending_until_its_attempt_is_fresh(forced, fresh):
+  match forced:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# ===========================================================================
+# LAW FAMILY 12 -- THE WARM FRESHNESS DECISION AND THE VOD PLAYLIST
+# ===========================================================================
+# Every law here is an equality of two `Bool` expressions over at most two Bool
+# binders, so each closes by splitting the binders and letting the kernel
+# normalize both sides: `done_decision` is a nested `match` on the binders
+# themselves (bend cannot scrutinise a computed scrutinee, so it must be written
+# that way in LAWS.bend too).
+
+# `is_skip(done_decision(h, p))` is `True{}` only on the (True, True) branch,
+# which is exactly `and(h, p)`.
+def Laws.a_done_row_is_skipped_exactly_when_both_halves_are_on_disk(head_on_disk, playlist_on_disk):
+  match head_on_disk:
+    case True{}:
+      match playlist_on_disk:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      {==}
+
+# `is_warm` is the complement inside the decision, so its conjunction with
+# `and(h, p)` is `False{}` on every branch.
+def Laws.a_done_row_with_a_missing_half_is_never_skipped(head_on_disk, playlist_on_disk):
+  match head_on_disk:
+    case True{}:
+      match playlist_on_disk:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      {==}
+
+# The two accessors never agree on one outcome.
+def Laws.the_done_decision_is_exactly_one_outcome(head_on_disk, playlist_on_disk):
+  match head_on_disk:
+    case True{}:
+      match playlist_on_disk:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      {==}
+
+# `or` normalizes to its first `True{}` and to its second argument otherwise;
+# the right side is the same term.
+def Laws.a_vod_playlist_is_stored_exactly_when_the_caller_knows_it_is_a_vod(allow_open, has_endlist):
+  match allow_open:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# With `allow_open = False{}` the store reduces to `has_endlist`, whose
+# conjunction with `not(has_endlist)` is `False{}`.
+def Laws.the_default_path_never_stores_a_live_shaped_playlist(has_endlist):
+  match has_endlist:
+    case True{}:
+      {==}
+    case False{}:
+      {==}

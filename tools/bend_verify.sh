@@ -366,6 +366,7 @@ NEGATIVE_PARK.bend=a_stall_never_ends_the_row
 NEGATIVE_SLUG.bend=the_recorded_slug_is_the_declared_or_the_discovered
 NEGATIVE_QUANT.bend=no_part_of_a_quantised_snapshot_is_optional
 NEGATIVE_INPUT.bend=the_plan_input_holds_a_row_exactly_when_a_source_holds_it_and_the_window_keeps_it
+NEGATIVE_FRESH.bend=a_done_row_is_skipped_exactly_when_both_halves_are_on_disk
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -463,6 +464,11 @@ the_page_window_keeps_a_dated_row_exactly_inside_it
 the_plan_input_holds_a_row_exactly_when_a_source_holds_it_and_the_window_keeps_it
 a_channel_is_pending_until_its_attempt_is_fresh
 no_part_of_a_quantised_snapshot_is_optional
+a_done_row_is_skipped_exactly_when_both_halves_are_on_disk
+a_done_row_with_a_missing_half_is_never_skipped
+the_done_decision_is_exactly_one_outcome
+a_vod_playlist_is_stored_exactly_when_the_caller_knows_it_is_a_vod
+the_default_path_never_stores_a_live_shaped_playlist
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \
