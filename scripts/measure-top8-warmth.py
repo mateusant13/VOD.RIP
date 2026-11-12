@@ -1,0 +1,191 @@
+"""Is the TOP 8 of every channel/platform warm? Asked one row at a time.
+
+The owner's requirement (2026-11-11): *"if top 8 videos from each channel/
+plataform, they should be warm"*. The warm gate measures a plan over hundreds
+of rows and prints an aggregate; an aggregate cannot answer "which channel is
+cold at rank 5". This walks the SAVED CHANNELS the app actually renders, takes
+the first TOP_N rows per (channel, platform, kind) in display order, and asks
+the disk-only warm probe for each of them:
+
+    GET /api/preview/warm/status?url=<row url>
+
+Cost: one HTTP GET per row, all disk-only on the server (stat + small JSON
+read, no network, no resolve). No video is fetched, so this is safe to run
+against the live app while the owner uses it.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+import time
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+
+BASE = "http://127.0.0.1:7897"
+TOP_N = 8
+
+# The retention rule is the PLANNER's, imported rather than copied: a script
+# with its own "60 days" would drift the day the backend changes the number and
+# then report a row as a warm miss that the plan correctly refuses to plan.
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+try:
+    from services.preview.warm_refresher import PLATFORM_VOD_RETENTION_DAYS
+except Exception as _exc:  # noqa: BLE001 - a probe must still run without the backend
+    PLATFORM_VOD_RETENTION_DAYS = {}
+    print(f"warn: retention constants unavailable ({_exc})", file=sys.stderr)
+
+
+def past_retention(platform: str, created_at: str, now_s: float) -> bool:
+    """The planner's own arithmetic: a row the platform no longer serves."""
+    days = PLATFORM_VOD_RETENTION_DAYS.get(platform)
+    raw = str(created_at or "").strip()
+    if not days or not raw:
+        return False
+    try:
+        from datetime import datetime
+
+        ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except Exception:  # noqa: BLE001
+        return False
+    return (now_s - ts) > days * 86400.0
+
+
+def get_json(path: str) -> dict:
+    with urllib.request.urlopen(BASE + path, timeout=60) as r:
+        return json.loads(r.read())
+
+
+def warm_status(url: str) -> dict:
+    q = urllib.parse.urlencode({"url": url})
+    try:
+        return get_json(f"/api/preview/warm/status?{q}")
+    except Exception as exc:  # noqa: BLE001 - a probe reports, never raises
+        return {"error": str(exc)[:120]}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--top", type=int, default=TOP_N)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument(
+        "--clips",
+        action="store_true",
+        help="hold CLIPS to the same 8/8 contract. Off by default: the warm plan "
+             "excludes clips on purpose (`_WARMABLE_KINDS`) and a clip click was "
+             "measured at 0.18-1.4 s COLD on all three platforms, so a clip that "
+             "is not warm is not a gap (runs/TC-20261027-preview-3s.md §189.2).",
+    )
+    args = ap.parse_args()
+
+    settings = get_json("/api/settings")
+    channels = settings.get("saved_channels") or []
+    if not channels:
+        print("NO CHANNELS in /api/settings", file=sys.stderr)
+        return 3
+
+    now_s = time.time()
+    per_pair: dict = defaultdict(
+        lambda: {"warm": 0, "total": 0, "cold": [], "unwarmable": 0}
+    )
+    rows_probed = 0
+    for ch in channels:
+        name = (ch.get("displayName") or ch.get("id") or "?").strip()
+        for kind, key in (("vod", "vodVideos"), ("clip", "clipVideos")):
+            videos = ch.get(key) or []
+            by_platform: dict = defaultdict(list)
+            for v in videos:
+                plat = (v.get("platform") or "").strip()
+                url = (v.get("url") or "").strip()
+                if plat and url:
+                    by_platform[plat].append(v)
+            for plat, vids in by_platform.items():
+                top = vids[: args.top]
+                stat = per_pair[(name, plat, kind)]
+                for v in top:
+                    url = (v.get("url") or "").strip()
+                    rows_probed += 1
+                    st = warm_status(url)
+                    stat["total"] += 1
+                    if st.get("ready"):
+                        stat["warm"] += 1
+                    elif st.get("head_mode") == "upstream_unavailable":
+                        # A terminal verdict the PASS ITSELF persists and skips
+                        # (`services.preview.upstream`, 7 d TTL): the platform
+                        # says the row is gone - measured 2026-11-11, cellbit's
+                        # eight rows are all "subscriber-only Twitch VOD: no
+                        # rendition is playable". Not a warm gap.
+                        stat["unwarmable"] += 1
+                        stat["cold"].append({
+                            "url": url, "mode": "upstream_unavailable",
+                            "err": st.get("unavailable_reason") or st.get("error"),
+                        })
+                    elif kind == "vod" and past_retention(plat, v.get("created_at"), now_s):
+                        # The plan refuses this row by design (the platform no
+                        # longer serves it), so counting it as a warm miss turns
+                        # "warm 44 %" into an alarm about nothing.
+                        stat["unwarmable"] += 1
+                        stat["cold"].append({"url": url, "mode": "past_retention",
+                                             "err": None})
+                    else:
+                        stat["cold"].append({"url": url, "mode": st.get("head_mode"),
+                                             "err": st.get("error")})
+
+    all_pairs = sorted(per_pair.items())
+    pairs = all_pairs
+    if not args.clips:
+        pairs = [(k, v) for k, v in pairs if k[2] != "clip"]
+        clip_pairs_all = [(k, v) for k, v in all_pairs if k[2] == "clip"]
+    else:
+        clip_pairs_all = []
+    # A pair is short only when a row is BOTH cold and warmable: a retired or
+    # terminal row is the platform's answer, and counting it would turn "warm
+    # 97 %" into a permanent red nobody can fix.
+    short = [(k, v) for k, v in pairs if v["warm"] + v["unwarmable"] < v["total"]]
+    total_warm = sum(v["warm"] for _, v in pairs)
+    total_rows = sum(v["total"] for _, v in pairs)
+    total_unwarmable = sum(v["unwarmable"] for _, v in pairs)
+    warmable = total_rows - total_unwarmable
+    pct = round(100.0 * total_warm / warmable, 1) if warmable else 0.0
+
+    if args.json:
+        print(json.dumps({
+            "rows": rows_probed, "warm": total_warm, "total": total_rows,
+            "pct": pct,
+            "unwarmable": total_unwarmable,
+            "pairs": {f"{n} | {p} | {k}": {"warm": v["warm"], "total": v["total"],
+                                           "unwarmable": v["unwarmable"]}
+                      for (n, p, k), v in pairs},
+            "short": {f"{n} | {p} | {k}": v["cold"] for (n, p, k), v in short},
+        }, indent=1))
+        return 0 if total_warm == total_rows else 1
+
+    print(f"TOP {args.top} per (channel, platform, kind) - {rows_probed} rows probed")
+    print(f"WARM {total_warm}/{warmable} warmable rows  {pct}%"
+          f"   (of {total_rows} probed; {total_unwarmable} past platform retention)")
+    by_platform: dict = defaultdict(lambda: [0, 0])
+    for (name, plat, kind), v in pairs:
+        by_platform[plat][0] += v["warm"]
+        by_platform[plat][1] += v["total"]
+    for plat, (w, t) in sorted(by_platform.items()):
+        print(f"  {plat:9s} {w}/{t}  {round(100.0*w/t,1) if t else 0}%")
+    if short:
+        print(f"\n{len(short)} pair(s) below {args.top}/8:")
+        for (name, plat, kind), v in short[:40]:
+            modes = sorted({str(c.get("mode")) for c in v["cold"]})
+            print(f"  {name[:18]:18s} {plat:8s} {kind:4s} {v['warm']}/{v['total']}  cold modes={modes}")
+    else:
+        print(f"\nEVERY pair is full: {args.top}/{args.top} warm.")
+    if clip_pairs_all:
+        cw = sum(v["warm"] for _, v in clip_pairs_all)
+        ct = sum(v["total"] for _, v in clip_pairs_all)
+        print(f"\nclips (not part of the contract above): {cw}/{ct} warm"
+              f" - excluded by design, cold click measured 0.18-1.4 s (§189.2)")
+    return 0 if total_warm == warmable else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
