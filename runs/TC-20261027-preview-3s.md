@@ -17407,3 +17407,87 @@ Measured after the change, built UI served (`index-DEkSa-Km.js`), invisible Chro
 `url:card 829 ms PASS` on the same Twitch clip (§95 measured 589 ms on the previous
 bundle; the spread is the clip's head age, both are inside the 3 000 ms budget).
 `tsc --noEmit` exit 0.
+
+### §97 — the channel spinner was a 52 s YouTube probe, and the live path had no log at all
+
+Three owner cards, three measured causes.
+
+**1. "the channel keeps loading when it should be super fast" — a yt-dlp extract inside the clips request.**
+
+`_gather_channel_clips` unions the channel RSS feed into `/shorts` and classified
+each RSS-only candidate with a FULL single-video `yt-dlp` extract
+(`_RSS_SHORT_PROBE_BUDGET = 4`). Measured in-process, order-swapped control:
+
+| call | ms |
+|---|---|
+| `list_channel_videos_sync('titiltei', 50, playlist='shorts', enrich=True)` | 39 996 / 53 940 / 39 569 |
+| same, `enrich=False` | 4 375 / 1 963 / 1 979 |
+| `_gather_channel_clips(days=1)` BEFORE | **30 003 ms → 0 clips** |
+| `_gather_channel_clips(days=1)` AFTER | **6 757 ms → 49 clips** |
+
+30 003 ms is exactly `YOUTUBE_CHANNEL_FETCH_TIMEOUT_SEC`: the `wait_for` fired, the
+shorts leg returned nothing, the clips payload came back empty, and an empty
+payload with no `per_platform_errors` is NOT skipped by `_cache_channel_payload`
+(only error-only responses are), so the panel kept re-showing the spinner.
+
+The cut is the upgrade path the old comment itself named — a `/shorts/<id>` that
+still serves the shorts page IS a short, long-form 302s to `/watch?v=<id>`.
+Measured 322 / 298 / 585 ms per candidate. The page exposes no `lengthSeconds`,
+so duration stays `None`; the clips listing never filters YouTube by duration
+(`utils.looks_like_clip_entry` skips the 60 s rule for platform YouTube).
+
+The 7-step era ladder (`1,7,14,30,180,365,0`) is now cheap: `days=0` answers 25
+clips in 1 496 ms. Live endpoint: 8 337 ms cold → **1 532 ms**, 13 ms warm.
+
+Tests: 4 arms repinned (page GET, no yt-dlp egress, budget bound, failure cached
+as unknown) — watched RED pre-fix (3 failed), green after (30 passed).
+
+**2. The clips/VOD card — MEASURED PASS in the owner's own Chrome** (raw CDP,
+one tab created and closed, budget 3 000 ms):
+
+    vod   420 ms  PASS  https://www.twitch.tv/videos/2918670556
+    clip  829 ms  PASS  https://www.twitch.tv/caedrel/clip/GrotesqueCr...
+    video 316 ms  PASS  https://www.youtube.com/watch?v=PVEmjQY-Tj8
+
+Server-side for the same rows (POST /api/preview/session → first media bytes):
+clip 11 ms → 145 ms and 14 ms → 508 ms, both `200 video/mp4`. Warm probe answers
+reason=clip in 4-6 ms.
+
+**3. "buffering" on live — the server is healthy, the CLIENT had no trace.**
+
+Server chain measured end to end on real live rows: `POST /api/preview/live`
+4-61 ms, master 234-286 ms, media playlist 143-325 ms, first three segments
+274-402 ms (`video/mp2t` Kick, `video/mp4` Twitch). Nothing to cut there.
+
+What was broken is answerability. `state/preview-timing.jsonl` carried
+`preview_open → session_ready → first_playable` for the main panel, the explore
+popup and the clip popup, and **NOTHING for a live click** — `LivePlayerPopup`
+constructed no `PreviewTiming` at all and never called `noteDiag`, while App.tsx,
+useApiClient and previewPlayerUtils all did. That is the owner's "this ALL should
+be in our LOGS" complaint, exactly.
+
+Landed:
+* `PreviewTiming` per live entry — `markOpen` on mount, `markFirstPlayable` on
+  the first decodable frame (carrying the diag trace), `markFailed` from the
+  first-frame watchdog;
+* every hls.js `ERROR` (fatal and not) into the ring with type/details, HTTP
+  status, url and buffered range;
+* the watchdog verdict records readyState/networkState/paused/currentTime/buffered;
+* a live open that has not painted by **5 s** writes the media state then,
+  instead of 60 s of silence.
+
+Proven in the owner's Chrome the same minute: 16:07:33
+`preview_open plat=kick surf=main | https://fa723fc1b171...live-video.net/...m3u8`
+where before it wrote nothing.
+
+**Still open, with the reason stated:** the live ARM reaches no frame within
+6 s + a 9 s retry (three `NO MEDIA` runs). All three runs returned
+`VERDICT: VOID-BUSY` — 81.2% / 70.3% / 61.1% box CPU against the harness's 50%
+quiet ceiling — so those frame times name the neighbour, not the product. The
+harness also reports `popups:0` because `data-player-controls` exists only in
+`PreviewStage.tsx` and `ChannelExplorePopup.tsx`; the live popup never renders
+it, so that counter is a probe blind spot for this surface.
+
+Gates: 30 passed (`test_youtube_channel_walk_governor.py`), 91 passed
+(LivePlayerPopup + previewTiming), `tsc --noEmit` exit 0, `build-copy` done.
+Commits `0f3750bd`, `34367de8`, `2239dd02`, `74866fb0`.
