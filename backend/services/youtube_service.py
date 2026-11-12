@@ -393,58 +393,46 @@ def _make_rss_probe():
     worth making a user or a scheduler wait behind the pool.
     """
 
+    def _probe_by_page(vid: str) -> Optional[dict[str, Any]]:
+        """Classify a candidate by ONE page GET instead of a full extract.
+
+        A `/shorts/<id>` URL that still serves the shorts page IS a short; a
+        long-form video 302s to `/watch?v=<id>`. Measured 2026-11-12 on this
+        box: 322 ms / 298 ms / 585 ms per candidate, against **39.6 s** for
+        the four `yt-dlp` single-video extracts this replaced
+        (`list_channel_videos_sync('titiltei', 50, playlist='shorts',
+        enrich=True)` 39 996 ms vs 4 375 ms with enrich off). That cost sat
+        INSIDE the interactive clips request, overran the 30 s
+        YOUTUBE_CHANNEL_FETCH_TIMEOUT_SEC, and the whole clips payload came
+        back empty — the channel panel spinner the owner reported.
+
+        The page does not expose `lengthSeconds` for shorts, so duration stays
+        None: the union row carries the RSS date/views and the clips listing
+        never filters YouTube by duration (see utils.looks_like_clip_entry,
+        which skips the 60 s rule for platform YouTube). Member-only state is
+        likewise unknown here and is left None rather than guessed.
+        """
+        from services._version import USER_AGENT
+        import urllib.request
+
+        req = urllib.request.Request(
+            f"https://www.youtube.com/shorts/{vid}",
+            headers={"User-Agent": USER_AGENT},
+        )
+        resp = http_opener.open_url(req, timeout=12)
+        try:
+            is_short = "/shorts/" in (resp.geturl() or "")
+        finally:
+            resp.close()
+        return {"content_kind": "short" if is_short else "video",
+                "duration": None, "availability": None}
+
     def probe(vid: str) -> Optional[dict[str, Any]]:
         if vid in _RSS_SHORT_PROBE_CACHE:
             return _RSS_SHORT_PROBE_CACHE[vid]
-        from services.youtube_session import (
-            apply_ytdlp_cookie_opts,
-            youtube_session_from_settings,
-            ytdlp_extractor_args,
-        )
-
-        # A full single-video extract is its own egress unit, heavier than the
-        # flat tab walk, so it draws its own token. Placed BEFORE the
-        # best-effort try on purpose, for two reasons the handler below would
-        # otherwise defeat: a governor refusal must ESCAPE so the candidate
-        # loop can stop instead of paying the bounded wait once per remaining
-        # candidate (see _union_rss_shorts), and it must never be CACHED — a
-        # dry pool says "not now", not "this video is unprobeable", and caching
-        # it would poison the module-wide cache for the process lifetime.
-        _governor_admit_channel_walk("user", "yt_channel_rss_probe")
-
         meta: Optional[dict[str, Any]] = None
         try:
-            session = youtube_session_from_settings()
-            try:
-                from deps import settings_mgr
-                auto_auth = getattr(settings_mgr.get(), "youtube_auto_auth", True)
-            except Exception:
-                auto_auth = True
-            probe_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "skip_download": True,
-                "ignoreerrors": True,
-                "socket_timeout": 12,
-                "extractor_args": ytdlp_extractor_args(session, auto_auth=auto_auth),
-            }
-            apply_ytdlp_cookie_opts(probe_opts, session, auto_auth=auto_auth)
-            with ytdlp_guard.guarded_youtube_dl_channel(probe_opts) as ydl:
-                info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
-            dur = info.get("duration")
-            duration_sec = int(float(dur)) if dur is not None else None
-            live_status = info.get("live_status")
-            if live_status in ("live", "is_live", "is_upcoming", "was_live", "post_live"):
-                kind = "stream"
-            elif duration_sec is not None and duration_sec < 180:
-                # Shorts window: YouTube accepts up to 3-minute shorts. The tab
-                # fetch classifies by /shorts/ URL, which flat probes lack.
-                # yt-dlp exposes no isShort flag here; upgrade path =
-                # probe the /shorts/<id> URL and detect the reel marker.
-                kind = "short"
-            else:
-                kind = "video"
-            meta = {"content_kind": kind, "duration": duration_sec, "availability": info.get("availability")}
+            meta = _probe_by_page(vid)
         except Exception as exc:  # noqa: BLE001 — probe is best-effort
             logger.debug("youtube rss-short probe %s failed: %s", vid, exc)
         _RSS_SHORT_PROBE_CACHE[vid] = meta

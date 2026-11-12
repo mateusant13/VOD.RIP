@@ -227,25 +227,63 @@ def test_channel_search_takes_exactly_one_token(acquires, no_ytdlp):
     assert acquires.calls == [("youtube", "user", "yt_channel_search")]
 
 
-def test_rss_probe_takes_its_own_token(acquires, no_ytdlp, monkeypatch):
-    """A full single-video extract is a heavier egress than the flat tab walk,
-    so it is its own unit — but it is never free, and never per-entry."""
+def test_rss_probe_classifies_by_page_get_not_a_full_extract(acquires, no_ytdlp, monkeypatch):
+    """The RSS-short probe is ONE page GET, not a yt-dlp single-video extract.
+
+    Measured 2026-11-12: the extract cost ~9 s per candidate, so the 4-deep
+    budget put **39.6 s** inside one interactive /api/channel/videos
+    content=clips request — past YOUTUBE_CHANNEL_FETCH_TIMEOUT_SEC (30 s) —
+    and the whole clips payload came back empty, which is the channel panel
+    spinner the owner reported. A `/shorts/<id>` that still serves the shorts
+    page IS a short; a long-form video redirects to /watch?v=<id>.
+    """
+    seen: list[str] = []
+
+    class _Page:
+        def __init__(self, url: str):
+            self._url = url
+
+        def geturl(self) -> str:
+            return self._url
+
+        def close(self) -> None:
+            pass
+
+    def _fake_open(req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        seen.append(url)
+        vid = url.rsplit("/", 1)[-1]
+        return _Page(url if vid.startswith("short") else f"https://www.youtube.com/watch?v={vid}")
+
+    monkeypatch.setattr(youtube_service.http_opener, "open_url", _fake_open)
+
     probe = youtube_service._make_rss_probe()
-    probe("VzuPKrGl0z8")
-    assert [c[2] for c in acquires.calls] == ["yt_channel_rss_probe"]
+    assert probe("short00000a")["content_kind"] == "short"
+    assert probe("longvid0001")["content_kind"] == "video"
+    assert seen == [
+        "https://www.youtube.com/shorts/short00000a",
+        "https://www.youtube.com/shorts/longvid0001",
+    ], "the probe must hit the /shorts page once per candidate, never a yt-dlp extract"
+    # No channel-walk token: a page GET is not a channel-tab egress.
+    assert acquires.calls == []
 
 
-def test_rss_probe_is_user_scope_by_construction(acquires, no_ytdlp):
-    """The probe takes no source parameter: it only runs for an
-    enrich=True /shorts listing, and the one background enumerator passes
-    enrich=False, so no background caller can ever reach it. Pinning this keeps
-    the no-argument signature (which several test doubles stub) honest."""
-    import inspect
-
-    sig = inspect.signature(youtube_service._make_rss_probe)
-    assert list(sig.parameters) == [], "the probe must not grow a source parameter"
+def test_the_probe_never_reaches_ytdlp(no_ytdlp, monkeypatch):
+    """Pins the COST cut, not just the shape: the classified page carries no
+    yt-dlp extract at all, so the listing cannot pay a full-video boot per
+    RSS-only candidate again. `no_ytdlp` installs a stub extractor; touching it
+    is the regression."""
+    monkeypatch.setattr(
+        youtube_service.http_opener, "open_url",
+        lambda req, timeout=None: types.SimpleNamespace(
+            geturl=lambda: "https://www.youtube.com/shorts/VzuPKrGl0z8",
+            close=lambda: None,
+        ),
+    )
     youtube_service._make_rss_probe()("VzuPKrGl0z8")
-    assert [c[1] for c in acquires.calls] == ["user"]
+    assert no_ytdlp.extracted == [], (
+        "the probe reached the yt-dlp seam; it must classify by page GET only"
+    )
 
 
 # --- THE regression: no double charge across the youtube_service boundary ----
@@ -399,18 +437,16 @@ def test_missing_governor_module_is_not_a_new_failure_mode(monkeypatch, no_ytdlp
     assert rows
 
 
-# --- the batch-break guarantee ----------------------------------------------
+# --- the batch-cost guarantee ------------------------------------------------
 
-def test_rss_probe_union_breaks_instead_of_paying_per_candidate(acquires, no_ytdlp, monkeypatch):
-    """THE 20x-stall guard.
+def test_rss_probe_union_is_bounded_to_the_budget(acquires, no_ytdlp, monkeypatch):
+    """The stall guard, in its current form.
 
-    _union_rss_shorts probes up to _RSS_SHORT_PROBE_BUDGET candidates in a
-    loop. The pool is platform-wide, so once it is dry every remaining
-    candidate refuses too; paying the bounded wait per candidate turns a
-    4-deep budget into a 4x stall inside one listing.
+    _union_rss_shorts probes at most _RSS_SHORT_PROBE_BUDGET candidates per
+    listing. That bound is what keeps one clips request from walking the whole
+    RSS feed; each probe is now one page GET (~0.3 s) instead of a ~9 s
+    single-video extract, so the worst case fell from 39.6 s to under 2 s.
     """
-    slept: list[float] = []
-    monkeypatch.setattr(archive_ytdlp, "time", _time_spy(slept))
     monkeypatch.setattr(
         youtube_service, "_fetch_youtube_rss_rows",
         lambda cid, content_kind="vod": [
@@ -418,37 +454,42 @@ def test_rss_probe_union_breaks_instead_of_paying_per_candidate(acquires, no_ytd
             for i in range(8)
         ],
     )
-    acquires.calls.clear()
-    # USER pool, as the probe always is: refuses immediately, no sleep. The
-    # point of this test is the ONE admission attempt, not the wait.
-    acquires.script = [_decision(False, wait_s=30.0, source="user")]
+    probed: list[str] = []
+
+    def _probe(vid):
+        probed.append(vid)
+        return {"content_kind": "video", "duration": None, "availability": None}
 
     kept = youtube_service._union_rss_shorts(
         [{"id": "existing0000", "platform": "YouTube", "title": "tab row"}],
         "UCaaa",
-        youtube_service._make_rss_probe(),
+        _probe,
     )
 
-    # ONE admission attempt, not eight: the loop bailed on the first refusal.
-    assert len(acquires.calls) == 1, "the batch must not retry per remaining candidate"
+    assert len(probed) == youtube_service._RSS_SHORT_PROBE_BUDGET, (
+        "the union must stop at the budget, not walk the whole feed"
+    )
     # The tab rows already in hand are still returned — freshness is additive.
     assert [r["id"] for r in kept] == ["existing0000"]
-    assert len(slept) <= 1, f"a dry pool must cost at most one bounded sleep, got {len(slept)}"
+    # A page-GET probe draws no channel-walk token at all.
+    assert acquires.calls == []
 
 
-def test_probe_refusal_is_never_cached(acquires, no_ytdlp, monkeypatch):
-    """A dry pool says 'not now', not 'this video is unprobeable'. Caching the
-    refusal would poison the module-wide probe cache for the process lifetime."""
-    monkeypatch.setattr(archive_ytdlp, "time", _time_spy([]))
-    acquires.calls.clear()
-    acquires.script = [_decision(False, wait_s=1.0, source="user")]
+def test_probe_page_get_failure_is_cached_as_unknown(acquires, no_ytdlp, monkeypatch):
+    """A failed page GET says 'not classified', never 'this is a short'.
+
+    A network error on the /shorts page must leave the candidate OUT of the
+    union (None, not a fabricated kind), and it is cached so a listing does not
+    re-pay the same timeout for the same id.
+    """
+    def _boom(req, timeout=None):
+        raise OSError("network down")
+
+    monkeypatch.setattr(youtube_service.http_opener, "open_url", _boom)
 
     probe = youtube_service._make_rss_probe()
-    with pytest.raises(YtGovernorExhausted):
-        probe("VzuPKrGl0z8")
-    assert "VzuPKrGl0z8" not in youtube_service._RSS_SHORT_PROBE_CACHE, (
-        "a refused probe must not be cached as a negative result"
-    )
+    assert probe("VzuPKrGl0z8") is None
+    assert youtube_service._RSS_SHORT_PROBE_CACHE["VzuPKrGl0z8"] is None
 
 
 def test_sweep_enumeration_stops_the_whole_walk_on_a_dry_pool(acquires, no_ytdlp, monkeypatch):
