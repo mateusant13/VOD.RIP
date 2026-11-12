@@ -17491,3 +17491,69 @@ it, so that counter is a probe blind spot for this surface.
 Gates: 30 passed (`test_youtube_channel_walk_governor.py`), 91 passed
 (LivePlayerPopup + previewTiming), `tsc --noEmit` exit 0, `build-copy` done.
 Commits `0f3750bd`, `34367de8`, `2239dd02`, `74866fb0`.
+
+### §98 — "buffering" on a live stream was a 180 ms threshold applied to lanes it was never meant for
+
+The owner: *"fix 'buffering' for any livestream. should never appear or delay a
+livestream because of this error. or should be fixed to super optimization."*
+
+**The threshold existed. Two of three surfaces never used it.**
+
+`attachPreviewBufferingListeners(video, cb, paintAfterMs = 180)` paints the
+"Buffering…" overlay when the element has been silent for `paintAfterMs`. The
+live-specific constant `LIVE_BUFFERING_PAINT_MS = 1200` was introduced with a
+comment that already named this exact defect — and only `LivePlayerPopup`
+passed it:
+
+| surface | before | after |
+|---|---|---|
+| `App.tsx` main preview | `attach(…, cb)` → **180 ms for every kind** | `bufferingPaintMsFor(previewIsLiveRef.current)` |
+| `ChannelExplorePopup.tsx` | `attach(…, cb)` → **180 ms for every kind** | `bufferingPaintMsFor(sessionMetaRef.current?.isLive === true)` |
+| `LivePlayerPopup.tsx` | `LIVE_BUFFERING_PAINT_MS` | `bufferingPaintMsFor(true)` |
+
+180 ms is correct for a VOD fragment gap on a hot socket. A live stream is a
+different kind of wait: its `waiting` events come from the live-edge cadence
+itself — a playlist refresh, a level switch, an hls.js live-sync nudge — and
+hls.js recovers inside one segment *without the picture stopping*. The overlay
+was therefore reporting a stall on healthy streams, which is exactly the
+reported symptom ("never appear or delay a livestream").
+
+**The fix is one answer, not three ternaries.** `bufferingPaintMsFor(isLive)` in
+`previewPlayerUtils.ts` is the only place the choice is made, so a surface
+cannot drift back to the VOD number: reverting one call site to the bare
+`attach(…, cb)` form is now a **compile error** (`bufferingPaintMsFor` imported
+but never read) — checked by making that exact revert and running `tsc`.
+
+**A real freeze still paints**, one segment later, and the 8 s stall watchdog
+that reloads a genuinely dead source is untouched.
+
+Verification:
+* `src/previewPlayerUtils.test.ts` — 2 new cases. VOD paints at 180 ms; live
+  stays silent through the same 180 ms and paints at 1200 ms; recovery clears;
+  the helper is the only source of the number.
+* `__resetBufferingShieldForTests()` added: the shield is module state keyed to
+  wall clock and a seek case arms 4-60 s of it, which made a later `waiting`
+  paint nothing — a test-only seam, measured failing before it existed.
+* 166 passed (`previewPlayerUtils` + `LivePlayerPopup` + `TwitchClipPopup` +
+  `previewTiming`), `tsc --noEmit` exit 0, `build-copy` done
+  (`index-8SrXOXGg.js`, contains the 1200 branch).
+* Commit `ad3fa8c1`.
+
+**Measured on the live arm after the fix** (guest-headless Chrome, `--arms live`,
+box at 69 % of 20 cores → `passed-in-stalled-window`, so the ms figures are
+latency at load, the overlay figure is not load-sensitive):
+
+     live#1      1786 ms  lubu / lubumrKick14
+     live#1:hold 20000 ms window  PLAYED THROUGH (buffering overlay 0 ms of 20000 ms)
+     live#2      1204 ms
+
+`buffering overlay 0 ms of 20 000 ms` is the string the owner asked for, and it
+is now printed on EVERY hold arm — unconditionally, including the zero — so an
+absent note can never again be confused with a blind selector.
+
+**The instrument was blind, and that is why the defect survived.** The soak
+sampled only `[data-preview-error]`; a stream covered by the "Buffering…"
+spinner for the whole window was reported `PLAYED THROUGH`. The live overlay now
+carries `data-player-buffering="live"` and the soak counts its painted time every
+tick (`scripts/verify-live-preview-3s.mjs`), reported as a note. Commit
+`0385c79b`.

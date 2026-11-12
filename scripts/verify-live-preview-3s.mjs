@@ -778,12 +778,17 @@ async function livePlaybackSoak(page, windowMs, rootSel = '[data-live-popup]') {
   }
   if (teardowns) notes.push(`${teardowns} teardown(s), worst black ${maxBlackMs} ms`);
   if (overlayAt !== null) notes.push(`overlay at +${overlayAt} ms`);
-  // The spinner the owner actually complains about. Reported with its total
-  // painted time over the window; a healthy stream shows `buffering 0 ms`.
-  if (bufAt !== null) {
-    const total = bufPaintedMs + (bufLastSeenAt !== null ? Date.now() - t0 - bufLastSeenAt : 0);
-    notes.push(`buffering overlay from +${bufAt} ms, ${Math.round(total)} ms of ${windowMs} ms`);
-  }
+  // The spinner the owner actually complains about. ALWAYS reported, including
+  // `0 ms`: an absent note is indistinguishable from a blind selector, and the
+  // whole point of this instrument is that a stream covered by a spinner can
+  // never again read as PLAYED THROUGH. `0 ms of W ms` is positive evidence the
+  // selector ran and found nothing.
+  const bufTotal = bufPaintedMs + (bufLastSeenAt !== null ? Date.now() - t0 - bufLastSeenAt : 0);
+  notes.push(
+    bufAt === null
+      ? `buffering overlay 0 ms of ${windowMs} ms`
+      : `buffering overlay from +${bufAt} ms, ${Math.round(bufTotal)} ms of ${windowMs} ms`,
+  );
   if (end.rs < 2) notes.push(`still black when the window closed (${blackAtEnd} ms, recovering)`);
   if (blackAtEnd > 1500) {
     return { ok: false, why: `black at the end: rs=${end.rs} for ${blackAtEnd} ms`, notes };
