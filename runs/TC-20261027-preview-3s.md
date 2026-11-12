@@ -16601,3 +16601,30 @@ served by `session_available` instead), `UTK7pIQXM_M` (`hls_only`: no progressiv
 `9Lf_n7Lc5O8` — the one row whose four extract lanes all fail (`all_fallbacks_exhausted`, 22 343 ms,
 retried each pass). Not misses of the warm tier, and all three still open the cold path inside the
 budget.
+
+### §77 - the seam: what the player pays when the warm head ends, all three platforms
+
+Owner clause: *"it should be warm for 5 or 8 seconds until the video is truly loaded cold past
+that"*. The head is 6-10 s of media on disk; the question is the FIRST byte the head does NOT
+hold. Measured through the real proxy with real network (`tmp/seam_probe.py`,
+`tmp/seam_prog.py`), no browser, no synthetic body: for HLS the playlist's segment N+1 after the
+cached span, for progressive a Range past `bytes`.
+
+| row | warm artifact | first segment BEYOND the head | verdict |
+|---|---|---|---|
+| twitch/2925050116 | 10 s head, 1 seg | 369 608 B in 325 ms | no stall |
+| twitch/2926370026 | 10 s head, 1 seg | 366 036 B in 215 ms (1 218 ms when the playlist fetch itself was 867 ms) | no stall |
+| kick/57041661-8dd5-4a3f-92f5-486f5a0fc319 | 10 s head, 1 seg | 367 540 B in 195 ms | no stall |
+| kick/e7ac5f46-7d0a-4480-833b-ac4015dff32a | 10 s head, 1 seg | 357 388 B in 188 ms | no stall |
+| youtube/3q6XLP2nXJc | 6 s head, 1 seg | 1 359 992 B in 10 ms (segment already in the disk cache) | no stall |
+| youtube/CWTqwUrzDKs (progressive) | 4.49 MB of 629.5 MB cached | 206, 102 400 B in 104 ms via the byte splice | no stall |
+
+The cached side of the same rows answers in 12-30 ms, and every playlist we serve lists the WHOLE
+VOD (Twitch 9 716-124 920 s, Kick 60 s window, YouTube 757 s), so the player never runs out of
+timeline at the seam: it asks for the next segment and gets it in 0.19-0.33 s (1.2 s on a box at
+86 % CPU), i.e. inside a 10 s segment and inside the owner's 3 s.
+
+`DEFECTS: 0` on this arm. What this does NOT prove: the browser's frame time at and after the seam -
+that is the warm-instant gate's arm, which is armed on the first quiet window
+(`tmp/run-gates-on-quiet.py`, ceiling 22 %, 6 h window) and reports a `VOID-BUSY` honestly when the
+owner is gaming.
