@@ -17189,3 +17189,34 @@ Re-measurement of the clip arm is PENDING and stated as such: the dev API restar
 (`ERR_CONNECTION_REFUSED` at 07:51:10) because a concurrent lane is editing `warm_refresher.py`, and a
 row measured across a backend restart is not a measurement of the row. The gate is the same command once
 that lane is quiet.
+
+### §90 — RETRO: the gate now refuses a window the API restarted inside
+
+Observed, and it cost a wrong reading today: the clip arm reported `no frame in 20 s` and I nearly filed it as
+a product regression, while the app's own console (captured with the new `--console`) showed
+`ERR_CONNECTION_REFUSED` at 07:51:10 — a concurrent lane was editing `warm_refresher.py`, so the dev supervisor
+restarted the API mid-arm. A row scored across a restart is not a measurement of the row.
+
+One change, at the instrument that produced the observation (`scripts/verify-warm-instant.mjs`): the gate now
+reads the dev supervisor's log for its own window (`RUN_STARTED_AT` .. now, `supervisorRestartsBetween`) and
+
+- a restart inside the window -> `VERDICT: VOID (backend restarted mid-run)`, exit 6, never RED and never GREEN;
+- an unreadable log -> the verdict stands but the line says `the window is unattested` (an instrument gap named,
+  not hidden);
+- no restart -> the verdict is published as before.
+
+Proven on the failing case, both arms, same command:
+
+```
+env VODRIP_SUPERVISOR_LOG=tmp/probe-supervisor-restart.log \
+  verify-warm-instant.mjs --allow-busy --port 7897 --channel titiltei --per-platform 1 --no-control
+VERDICT withheld: the API restarted 1 time(s) inside this window — a row measured across a restart is not the row
+VERDICT: VOID (backend restarted mid-run)
+
+env VODRIP_SUPERVISOR_LOG=tmp/probe-supervisor-quiet.log (empty, no restart)  ->  VERDICT: RED
+```
+
+The first draft of this guard silently reported `restart count unknown` on every run: the module used
+`supervisorRestartsBetween` without importing it, `path`/`fs` were never imported in this file, and the window
+start was a name that did not exist (`runStart is not defined`). All three were found by watching the gate's own
+output rather than assuming the wiring was live — the same class of defect the guard exists to prevent.

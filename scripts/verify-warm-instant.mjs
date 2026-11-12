@@ -65,8 +65,12 @@
  * keeps the old behaviour for a deliberate loaded-box probe.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { launchAppBrowser, dismissOverlays } from './lib/launchAppBrowser.mjs';
+import { supervisorRestartsBetween } from './devall_resources.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (name, dflt) => {
@@ -101,6 +105,11 @@ const CONTROL = !flag('no-control');
 const ALLOW_BUSY = flag('allow-busy');
 const QUIET_CEILING = Number(arg('quiet-ceiling', '25'));
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SUPERVISOR_LOG =
+  process.env.VODRIP_SUPERVISOR_LOG
+  || path.resolve(REPO_ROOT, 'tmp', 'vodrip-devall-supervisor.log');
+const RUN_STARTED_AT = Date.now();
 const BASE = `http://localhost:${PORT}`;
 const log = (m) => console.log(new Date().toISOString().slice(11, 23) + ' ' + m);
 
@@ -1348,7 +1357,29 @@ try {
   // PARTIAL measurement and the honest verdict is VOID, not GREEN (measured
   // 2026-11-10: `/api/channel/videos` serves kick 3 + youtube 10 for `xqc`
   // while the panel rendered 10 Twitch rows).
-  if (green && instrumentGap.length) {
+  // A ROW MEASURED ACROSS A BACKEND RESTART IS NOT A MEASUREMENT OF THE ROW.
+  // Measured 2026-11-12: a clip arm reported "no frame in 20 s" while a
+  // concurrent lane was editing `warm_refresher.py`, so the dev supervisor had
+  // restarted the API mid-arm (`ERR_CONNECTION_REFUSED` in the app's own
+  // console) and the row was scored against a process that did not exist for
+  // part of the window. The gate now reads the supervisor log for its own
+  // window and refuses the verdict instead of printing a red the product did
+  // not earn.
+  const runRestarts = (() => {
+    try {
+      return supervisorRestartsBetween(SUPERVISOR_LOG, RUN_STARTED_AT, Date.now());
+    } catch (e) {
+      log(`INSTRUMENT: restart probe threw: ${String(e && e.message || e).slice(0, 160)}`);
+      return null;
+    }
+  })();
+  if (runRestarts === null) {
+    log(`INSTRUMENT: supervisor log unreadable at ${SUPERVISOR_LOG} — restart count unknown, the verdict stands but the window is unattested`);
+  } else if (runRestarts > 0) {
+    log(`VERDICT withheld: the API restarted ${runRestarts} time(s) inside this window — a row measured across a restart is not the row`);
+    console.log('VERDICT: VOID (backend restarted mid-run)');
+    process.exitCode = 6;
+  } else if (green && instrumentGap.length) {
     log(`VERDICT withheld: ${instrumentGap.join(', ')} had rows the panel did not render — the arms measured a partial channel`);
     console.log('VERDICT: VOID (instrument coverage)');
     process.exitCode = 6;
