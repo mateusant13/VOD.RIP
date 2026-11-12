@@ -1885,12 +1885,49 @@ export async function slideLongVodWindowHls(
     hls.on(Hls.Events.LEVEL_LOADED, onLoaded);
   });
 
+  // A FAILED SLIDE MUST NOT LEAVE THE PREVIEW AT ZERO (owner report
+  // 2026-11-12: "o seek ta dando glitch ou voltando insta pro segundo 0").
+  // `loadSource` swaps the MediaSource, so the element's clock restarts at 0 the
+  // moment the new source attaches. Every failure arm below (`served without
+  // #EXT-X-VODRIP-WINDOW-START`, a 20 s reload timeout, a 30 s fragment timeout,
+  // an HLS fatal) used to throw with the OLD source already destroyed: the
+  // caller's catch put the slider back to `video.currentTime`, which was 0. The
+  // slide is now cancellable-with-restore: the previous playlist is reloaded at
+  // the previous second before the error propagates, so the preview keeps
+  // playing where the user was instead of dying at 0:00.
+  const prevSec = Number(video.currentTime) || 0;
+  const prevPlaylistUrl = levelUrl || '';
+  const restorePreviousWindow = async () => {
+    if (generation !== _longVodSlideGen || !prevPlaylistUrl) return;
+    try {
+      hls.stopLoad();
+      hls.loadSource(prevPlaylistUrl);
+      hls.startLoad(prevSec);
+      await applyVideoLocalSeek(video, prevSec);
+    } catch {
+      // The restore is a safety net; a failure inside it must not mask the
+      // original error, which the caller reports.
+    }
+  };
+
   hls.stopLoad();
   hls.loadSource(playlistUrl);
   if (generation !== _longVodSlideGen) return null;
-  const { details, anchor } = await parsed;
+  let parsedWindow: { details: LongVodLevelDetails; anchor: number };
+  try {
+    parsedWindow = await parsed;
+  } catch (err) {
+    // The reload timed out, or the body arrived without the window tag: both
+    // mean the new source is useless and the element is sitting at 0.
+    await restorePreviousWindow();
+    throw err;
+  }
+  const { details, anchor } = parsedWindow;
   const spanSec = Number(details.totalduration) || 0;
-  if (!(spanSec > 0)) throw new Error('long-VOD window has no media');
+  if (!(spanSec > 0)) {
+    await restorePreviousWindow();
+    throw new Error('long-VOD window has no media');
+  }
 
   const mediaSource = await mediaOpened;
   const fullDuration = Number(vodDurationSec) || 0;
@@ -1959,11 +1996,21 @@ export async function slideLongVodWindowHls(
   });
 
   hls.startLoad(target);
-  await buffered;
+  try {
+    await buffered;
+  } catch (err) {
+    await restorePreviousWindow();
+    throw err;
+  }
   // A newer slide took the element while this one waited: do NOT land the stale
   // target on top of it (that is the double-press bug this counter exists for).
   if (generation !== _longVodSlideGen) return null;
-  await applyVideoLocalSeek(video, target);
+  try {
+    await applyVideoLocalSeek(video, target);
+  } catch (err) {
+    await restorePreviousWindow();
+    throw err;
+  }
 
   return {
     startSec: anchor,

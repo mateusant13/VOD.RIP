@@ -713,3 +713,53 @@ describe('longVodWindowOwnsTimeline (rail spans the VOD, not the served window)'
     expect(longVodWindowOwnsTimeline(0, 60)).toBe(false);
   });
 });
+
+describe('slideLongVodWindowHls (a failed slide restores, never dies at 0)', () => {
+  /** Minimal stand-in: the function only needs levels, on/off/stopLoad/loadSource/startLoad. */
+  const makeFakeHls = () => {
+    const handlers = new Map<string, Array<(e: string, d: unknown) => void>>();
+    const calls: string[] = [];
+    const hls = {
+      calls,
+      levels: [{ url: ['/api/preview/hls/aaaa/master.m3u8?level=0'] }] as Array<{ url: string[] }>,
+      on(event: string, cb: (e: string, d: unknown) => void) {
+        const list = handlers.get(event) ?? [];
+        list.push(cb);
+        handlers.set(event, list);
+      },
+      off(event: string, cb: (e: string, d: unknown) => void) {
+        handlers.set(event, (handlers.get(event) ?? []).filter((h) => h !== cb));
+      },
+      emit(event: string, data: unknown) {
+        for (const cb of handlers.get(event) ?? []) cb(event, data);
+      },
+      stopLoad() { calls.push('stopLoad'); },
+      loadSource(url: string) { calls.push(`loadSource:${url}`); },
+      startLoad(pos?: number) { calls.push(`startLoad:${pos ?? ''}`); },
+    };
+    return hls;
+  };
+
+  it('reloads the previous playlist at the previous second when the window has no anchor', async () => {
+    const { slideLongVodWindowHls } = await import('./previewPlayerUtils');
+    const hls = makeFakeHls();
+    const video = { currentTime: 640, pause: () => {}, buffered: { length: 0 } } as unknown as HTMLVideoElement;
+    const pending = slideLongVodWindowHls(
+      hls as unknown as import('hls.js').default,
+      '',
+      video,
+      14_470,
+      28_940,
+    );
+    // The new window arrives WITHOUT `#EXT-X-VODRIP-WINDOW-START`: it cannot be
+    // placed on the VOD timeline, so the slide must refuse - and put the old
+    // source back where the user was (owner report: "volta insta pro segundo 0").
+    await Promise.resolve();
+    hls.emit('hlsLevelLoaded', { level: 0, details: { totalduration: 60, fragments: [] } });
+    await expect(pending).rejects.toThrow(/VODRIP-WINDOW-START/);
+    const loads = hls.calls.filter((c) => c.startsWith('loadSource:'));
+    expect(loads.length).toBe(2);
+    expect(loads[1]).toContain('level=0');
+    expect(hls.calls).toContain('startLoad:640');
+  });
+});

@@ -1,4 +1,18 @@
 # VOD.RIP-remake — Agent Instructions
+## Owner order 2026-11-12 — everything from VOD.RIP launches in the BACKGROUND
+
+Verbatim: *"chega de me atrapalhar. abre qualquer coisa do vodrip em background a partir de agora"*.
+
+- Every command, probe, gate, browser run and build this project starts runs **backgrounded**: no
+  tab that takes focus in his Chrome, no console window, no foreground process. `bash` jobs that
+  outlive a few seconds go `async`/background; Python probes go through `scripts/hidden-py.py` (which
+  already applies `CREATE_NO_WINDOW`); a browser run opens its tab with `background: true` and closes
+  only that tab.
+- This supersedes any earlier instruction to drive HIS Chrome tab for a measurement: the relay is
+  still allowed, but the tab must not steal focus and must not be his active one.
+- A run that cannot be backgrounded is not run; report `CANNOT-MEASURE: needs a foreground window`
+  instead of opening one on his desktop.
+
 ## Owner rule — ship work without paperwork drag (2026-10-31T02:59:01-03:00)
 Keep useful behavior and its minimum proof/docs moving in the same fast delivery. Skip optional process artifacts when they cost more than the change. Before agent fan-out or disk-heavy builds/tests, use `fast-land-shared-artifacts`: measure total disk growth, share the sanctioned target/cache across lanes, and serialize instead of duplicating heavy artifacts when sharing is unsafe. This owner direction supersedes older process checklists that add optional work without protecting a concrete risk; keep only minimum proof for correctness, security, data integrity, or destructive work.
 
