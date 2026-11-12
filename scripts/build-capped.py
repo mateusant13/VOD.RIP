@@ -22,6 +22,8 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
+
+from lib import hidden_exec  # repo-local hidden launcher (no console window)
 import sys
 import time
 from pathlib import Path
@@ -69,7 +71,7 @@ def main() -> int:
     # The SHELL runs in the REPO (npm needs package.json); only the ceiling
     # wrapper runs from the watcher root, and it is invoked by absolute path
     # (`-m watcher` needs the watcher package importable, which cwd provides).
-    proc = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, shell=True)
+    proc = hidden_exec.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, shell=True)
     ms = int((time.monotonic() - t0) * 1000)
     ok = proc.returncode == 0 and dist_stamp() > before
     tail = ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()[-1:] or [""]

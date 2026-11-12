@@ -218,6 +218,13 @@ except (ValueError, OverflowError):
 if not math.isfinite(_CPU_CAP_FRAC):
     _CPU_CAP_FRAC = 0.4  # inf/nan would blow the budget to the whole box
 _CPU_CAP_FRAC = max(0.0, min(0.4, _CPU_CAP_FRAC))
+# INTERACTIVE FIRST (owner order 2026-11-12: assume the machine is 10x weaker and write the code
+# that way). 0.4 of a 20-core box is EIGHT threads, and `python -m watcher profile 20780` measured
+# this tree at 23.7 % of the machine while the owner was typing - a real stutter episode, not a
+# hypothetical. The fraction is therefore not a flat constant: while the box is already contended
+# (`_cpu_load_high`, the same 0.70/0.60 band the plan uses) the budget drops to this frac, so a
+# running worker re-plans cheaper WITHOUT stopping - "optimize, never stop".
+_CPU_CAP_FRAC_BUSY = 0.15
 
 
 JOB_CAP_CORES_ENV = "VODRIP_TRANSCRIBE_JOB_CAP_CORES"  # hard PROCESS cap, in cores
@@ -268,6 +275,13 @@ def _cpu_thread_budget() -> int:
         if not math.isfinite(frac):
             frac = 0.4
     frac = max(0.0, min(0.4, frac))
+    # The load band decides the ceiling, not just the plan: an explicit operator value is still
+    # clamped by the interactive rule, because the owner waits behind this box, not the backlog.
+    try:
+        if _cpu_load_high():
+            frac = min(frac, _CPU_CAP_FRAC_BUSY)
+    except Exception:  # an unmeasurable box is never clamped (fail-open, as the probe does)
+        pass
     return max(1, int(frac * (os.cpu_count() or 4)))
 
 

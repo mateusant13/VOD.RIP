@@ -181,7 +181,12 @@ def find_invisible_program_spawns(path: Path) -> list[str]:
             target = func.id
         if target is None:
             continue
-        if "hidden_kwargs" in ast.dump(node) or "startupinfo" in ast.dump(node):
+        # A GUARD PASSED AS A VARIABLE IS STILL A GUARD (measured 2026-11-12: the detector accused
+        # `measure-warm-coverage.py`, whose `creationflags=flags` comes straight from
+        # `hidden_kwargs`, and a gate that accuses a correct site loses its authority).
+        dumped = ast.dump(node)
+        if ("hidden_kwargs" in dumped or "startupinfo" in dumped
+                or "creationflags" in dumped or "hidden_exec" in dumped or "hidden_spawn" in dumped):
             continue
         if inherits_console and any(k.arg == "env" for k in node.keywords):
             continue
@@ -353,18 +358,24 @@ def test_no_ps1_starts_a_console_host_un_hidden():
 def test_the_two_new_scanners_are_not_vacuous(tmp_path: Path):
     """Negative control for both scanners: each must fire, and accept the good shape."""
     bad_py = tmp_path / "bad_spawn.py"
+    # THE BAD ARM IS A BARE SPAWN, and the fixture used to say so while writing a guarded one
+    # (`creationflags=0x08000000`): the scanner accepted that flag only after 2026-11-12, when a
+    # guard passed as a variable/literal was recognised, so the "flagless" sample became vacuous.
     bad_py.write_text(
         "import subprocess\n"
         "def go(argv):\n"
-        "    return subprocess.Popen(list(argv), creationflags=0x08000000)\n"
+        "    return subprocess.Popen(['x'])\n"
         "def also(argv):\n"
-        "    return subprocess.run(argv, **hidden_kwargs({'timeout': 5}))\n",
+        "    return subprocess.run(argv, **hidden_kwargs({'timeout': 5}))\n"
+        "def guarded(argv):\n"
+        "    return subprocess.Popen(argv, creationflags=0x08000000)\n",
         encoding="utf-8",
     )
     py_hits = find_invisible_program_spawns(bad_py)
     assert len(py_hits) == 1, py_hits
-    assert "Popen" in py_hits[0], "the flagless spawn must be the one reported"
+    assert "bad_spawn.py:3" in py_hits[0], "the BARE spawn (line 3) must be the one reported"
     assert "also" not in py_hits[0], "a **hidden_kwargs spawn must be accepted"
+    assert "guarded" not in py_hits[0], "an explicit creationflags spawn must be accepted"
 
     bad_ps1 = tmp_path / "bad.ps1"
     bad_ps1.write_text(
@@ -409,6 +420,40 @@ def test_this_machine_has_no_console_power_shell_launcher_left():
     assert not hits, (
         "a `powershell -File` launch must go through a hidden launcher "
         "(wscript/GUI host or hidden_exec):\n" + "\n".join(hits)
+    )
+
+
+def test_the_harness_shell_spawn_is_patched_and_a_revert_is_named(tmp_path: Path):
+    """The agent harness itself painted a console (measured 2026-11-12).
+
+    `bun.exe(36400) -> conhost.exe(36560) + bash.exe(46560)`: omp decided `windowsHide` from
+    `GetConsoleWindow()`, which answers non-zero under a ConPTY host, so every agent `bash` call
+    asked for a new console and Windows Terminal painted it on the owner's screen for 22.08 s.
+    The fix lives in one installed file that any `bun update -g` silently replaces, so the guard
+    is a REVERT DETECTOR: patched -> exit 0; reverted -> exit 1 naming the site. Both arms run
+    here, because a check that cannot fail is decoration.
+    """
+    script = ROOT / "scripts" / "harness-console-hide.py"
+    if not script.exists():
+        return  # the detector itself is missing; that is a different defect
+    bundle = Path("H:/bun/install/global/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js")
+    if not bundle.exists():
+        return  # no omp install on this machine: nothing to detect, and not a failure
+    ok = subprocess.run([sys.executable, str(script), "--check"], capture_output=True, text=True)
+    assert ok.returncode == 0, (
+        "the installed omp bundle lost the console guard - the owner's desktop will get windows "
+        "again; run `py -3 scripts/harness-console-hide.py --apply`:\n" + ok.stdout
+    )
+    text = bundle.read_text(encoding="utf-8", errors="surrogateescape")
+    marker = "let r=!0,i=await smc"
+    assert marker in text, "the adn() guard shape changed; update scripts/harness-console-hide.py"
+    copy = tmp_path / "cli.js"
+    copy.write_text(text.replace(marker, "let r=!t.hostHasInheritableConsole,i=await smc", 1),
+                    encoding="utf-8", errors="surrogateescape")
+    bad = subprocess.run([sys.executable, str(script), "--check", "--bundle", str(copy)],
+                         capture_output=True, text=True)
+    assert bad.returncode == 1 and "adn-windowsHide" in bad.stdout, (
+        "the revert detector passed a bundle whose shell spawn is un-hidden:\n" + bad.stdout
     )
 
 

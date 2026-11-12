@@ -16827,3 +16827,38 @@ from `scripts/hidden-py.py` lived 6.9 s and `watcher creations --seconds 90` rec
 0 bash.exe, 0 windowsterminal** rows. The 34 live `bun ... cli.js` instances keep the old code in
 memory, so this pane's rows stop when its omp process respawns - the closing measurement is
 `python -m watcher pops --minutes 30 --fg` returning zero `terminal_flash` rows for this cwd.
+
+### §87 - the ASR lane was the stutter, and the console class has a revert detector now
+
+**The stutter episode (DM dm-f6447be55f69d01b0214).** `python.exe(20780)` is this project's
+`backend/worker_server.py`; its tree at the episode was `python(23440)
+-m services.archive_transcribe --once --poll-interval 2` at 73.9 % of a core plus two `ffmpeg`
+children (115.7 % and idle), 4 conhosts, and the box ranked it at 23.7 % of the machine. Re-measured
+after the episode: `watcher profile 20780` -> **2.0 % of one core = 0.1 % of the machine**,
+`watcher perf` -> cpu 76.8 % with System 9.7 %, msedge 7.1 %, chatterino 3.4 % (the owner's own
+desktop). The `creation` signal's top creator was another lane (`host/jcode` cargo nextest, x3).
+
+The accountable line was `_cpu_thread_budget()`: a flat `0.4 x 20 = 8` threads, so a background
+transcription could take eight cores while the owner typed. Now, while `_cpu_load_high()` is true (the
+same 0.70/0.60 band the plan uses, re-parsed live), the budget clamps to `_CPU_CAP_FRAC_BUSY = 0.15`
+-> **3 threads**, and returns to 8 when the box is quiet; the running worker re-plans without stopping.
+Red arm by hand: clamp disabled -> busy box answers 8; enabled -> 3. Test
+`test_the_cpu_budget_shrinks_while_the_box_is_contended` plus the pre-existing clamp test made
+deterministic (`_cpu_load_high` pinned) -> `backend/tests/test_transcribe_hybrid_pool.py` **16 passed**.
+
+**Console children, repo side.** The AST detector `backend/tests/test_no_console_children.py` caught
+three genuinely un-guarded children in this tree: `scripts/_npm_build.py:19` (npm.cmd),
+`scripts/build-capped.py:72` (`shell=True`), `scripts/harness-console-hide.py:118` (`node --check`).
+All three now go through `scripts/lib/hidden_exec.py`. The detector itself was widened to accept a
+guard passed as a variable (`creationflags=`, `hidden_exec`, `hidden_spawn`) because it had accused the
+correct `scripts/measure-warm-coverage.py`; its non-vacuity fixture was rewritten with a genuinely bare
+spawn (the old "flagless" sample carried `creationflags=0x08000000`, so after the widening the negative
+arm was vacuous) -> **9 passed**.
+
+**Harness durability.** `scripts/harness-console-hide.py --check | --apply`: four markers (`adn()`,
+`ZSt()`, `lFa()`, and the `tmc()` predicate now treating a `PseudoConsole` window as NOT an inheritable
+console), exit 1 naming the missing site on a revert, exit 0 when patched, `node --check` after apply.
+Both arms proven: a copy with the adn guard reverted -> `REVERTED ... adn-windowsHide` exit 1;
+`--apply` on the same copy -> `PATCHED` exit 0. The pytest arm
+`test_the_harness_shell_spawn_is_patched_and_a_revert_is_named` runs the same pair.
+Installed bundle now `sha256 906ac85a...`, 18 862 829 B, `omp --version` -> `omp/18.18.8`.

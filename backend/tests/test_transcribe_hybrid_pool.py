@@ -45,7 +45,25 @@ def _force_cpu(monkeypatch) -> None:
 
 def test_cpu_cap_env_above_40_percent_is_clamped(monkeypatch):
     monkeypatch.setattr("os.cpu_count", lambda: 20)
+    monkeypatch.setattr(at, "_cpu_load_high", lambda: False)  # idle box: the operator value governs
     monkeypatch.setenv(at.CPU_CAP_ENV, "0.9")
+    assert at._cpu_thread_budget() == 8
+
+
+def test_the_cpu_budget_shrinks_while_the_box_is_contended(monkeypatch):
+    """Owner order 2026-11-12: the machine is 10x weaker than it looks.
+
+    `python -m watcher profile 20780` measured the transcription tree at 23.7 % of the machine while
+    the owner was typing, and a flat 0.4 fraction on a 20-core box is EIGHT threads: the work stops
+    being background. While `_cpu_load_high()` is true the same budget is 0.15 -> 3 threads, and the
+    work continues cheaper instead of pausing.
+    """
+    monkeypatch.setattr("os.cpu_count", lambda: 20)
+    monkeypatch.delenv(at.CPU_CAP_ENV, raising=False)
+    monkeypatch.setattr(at, "_cpu_load_high", lambda: True)
+    assert at._cpu_thread_budget() == 3
+    # And it goes back up the moment the box is quiet: no restart, no state left behind.
+    monkeypatch.setattr(at, "_cpu_load_high", lambda: False)
     assert at._cpu_thread_budget() == 8
 
 
