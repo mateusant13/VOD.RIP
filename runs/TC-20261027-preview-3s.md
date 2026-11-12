@@ -16504,3 +16504,63 @@ playlist_cached=true`, `_pl_12f5508c….m3u8` on disk, `head_is_fresh → (True,
 Tests: `test_vod_head_segment_token`, `test_instant_preview`, `test_unwarmable_classes`,
 `test_preview_master_servability` (59 passed), `test_background_daemon_guard`,
 `test_background_pass_metrics` (4 passed).
+
+## §76.9 — the two audits, at current state (2026-11-12 04:00Z), and why ASR coverage is 15.9 %
+
+Both audits were written from the product's own instruments, not from a prior pass's summary.
+
+### Search — current latency, `/api/archive/search` on the live API (pid 32376)
+
+| query | chars | run 1 | run 2 (warm) |
+|---|---|---|---|
+| `gta` | 3 | 974 ms | 779 ms |
+| `minecraft` | 9 | 755 ms | 29 ms |
+| `marvel rivals season 11 preview stream` | 38 | 1 989 ms | 884 ms |
+| 14-word sentence | 255 | 2 750 ms | 1 423 ms |
+
+All four stay inside 3 s warm; the first call after a cold process was 2 819 ms (`gta`) and 3 510 ms
+(38 chars) — page-cache cost, measured with the box at 26 % CPU. The earlier 30.010 s abandonment
+(§191.5) did not reproduce.
+
+### Transcriptions — the DECLARED scope is not the global percentage
+
+`archive.db` (`H:\VOD.RIP-data`, 13.98 GB, read-only): **21 051 videos, 7 134 with transcript rows
+(6 840 783 segments) = 33.9 %**. The settings say what the scope actually is —
+`archive_auto_transcribe: true`, `archive_transcribe_latest_per_channel: 5`,
+`archive_transcribe_concurrency: 1`, `asr_language: pt`. So the contract is "the latest 5 per channel",
+and that population, measured with a window function over `videos`:
+
+| measurement | value |
+|---|---|
+| channels with >= 1 video | 84 |
+| latest-5 rows | 396 |
+| of those, transcribed | **63 = 15.9 %** |
+| channels with all their latest rows transcribed | **8 / 84** |
+
+Worst channels are whole Kick channels at 0/5 (`Mandiocaa`, `adolfz`, `arthurlanches`, `cellbit`,
+`gaules`, `guiven`). So the 34 % is NOT an owner switch — the declared scope is 15.9 % satisfied.
+
+**Why, measured.** `archive_jobs` holds 1 `running` + 49 `queued`. The running row is
+`transcribe-twitch-2923327008` — `gaules`, `RERUN: Lobby do Alastro!`, **duration 171 341 s (47.6 h)**,
+`created_at 2026-11-08T18:01`, `progress 0.407`. Its pull is alive and progressing: the child
+`ffmpeg` (pid 41896, 2.05 h old) writes `G:\Temp\vodrip-transcribe-twitch-2923327008\part-0001.flac`,
+**1 401.4 MB and growing 10 s before the probe**; `transcripts` rows for that video: **0**.
+The claim ordering is already `priority DESC, duration_sec ASC, created_at ASC`, so this row is not
+queue-policy-wrong — it was claimed when it was the shortest available and it has owned the ONLY job
+slot for four days. At `concurrency: 1` those 49 rows cannot start, which is exactly the 15.9 %.
+A 47.6 h VOD needs a ~2 h pull plus hours of ASR; it is real work, not a hang, so it is left running
+(owner rule: optimize, never stop) and the finding is the SCHEDULE, not the code.
+
+Pull-lane state, so the next reader does not have to re-derive it: 3 `vodrip-transcribe-*` dirs exist
+(`2909463658` 154.7 MB, `2923327008` 1 425.3 MB live, `2923366615` 623.7+148.4+475.2 MB chunked), and
+two of the three `.fetch.lock` files name dead pids — harmless, because `_acquire_fetch_lock` reclaims
+on IDENTITY (`_pid_wrote_file`), not on `pid_exists`; nothing was blocked on them.
+
+### The cut this audit names (not applied, needs the owner's machine)
+
+`concurrency: 1` is the owner's setting and the box is already at 70-80 % CPU while he games, so
+raising it spends his machine. The schedule fix that does NOT raise it: a row whose duration makes it
+own the only slot for hours should yield the slot to queued shorter rows once it is in flight
+(pause + requeue with a duration-derived priority), so the 396-row contract fills first and the giant
+finishes last. That is a scheduler change with its own measurement; it is recorded here rather than
+rushed, because a wrong requeue loses a 2 h pull.
