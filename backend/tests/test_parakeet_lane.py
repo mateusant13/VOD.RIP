@@ -491,3 +491,125 @@ def test_job_level_routing_failures_are_terminal_and_clean(tmp_path, monkeypatch
         with archive_db._lock:
             archive_db._conn = None
             archive_db._schema_ready = False
+
+
+def test_thread_cap_refusal_does_not_poison_the_cuda_flag(monkeypatch):
+    """A plan/thread-cap refusal is NOT a CUDA failure.
+
+    Measured 2026-11-12: one load at 12:45 raised the CPU-thread-cap
+    RuntimeError inside the CUDA try-block, `_parakeet_cuda_ok` latched to
+    False for the whole process, and every later job in that child failed
+    with the false message "no CUDA-enabled sherpa-onnx" — 8 of 14 transcribe
+    rows in a 40-minute window. The limiter is now acquired OUTSIDE the CUDA
+    try, so the cap error propagates and the capability flag keeps the truth.
+    """
+    at._parakeet_ok = True
+    at._parakeet_cuda_ok = True
+
+    class _Refuse:
+        def __enter__(self):
+            raise RuntimeError(
+                "transcription stage needs 8 CPU threads, but the current cap is 3; "
+                "rebuild the worker plan"
+            )
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(at, "transcription_cpu_limiter", lambda *a, **k: _Refuse())
+    monkeypatch.setattr(at, "_parakeet_model_dir", lambda: Path("."))
+    monkeypatch.setattr(at, "_prefault_model_files", lambda paths: None)
+    monkeypatch.setattr(at, "_ensure_cuda_libs", lambda: None)
+
+    with pytest.raises(RuntimeError, match="rebuild the worker plan"):
+        at._load_parakeet("cuda")
+
+    assert at._parakeet_cuda_ok is True, (
+        "a CPU-thread-cap refusal must not clear the CUDA capability flag"
+    )
+
+
+def test_stale_plan_threads_are_reclamped_to_the_live_budget(monkeypatch):
+    """A cached plan snapshot must degrade, not fail, when the live cap drops.
+
+    The CPU-load band clamps `_cpu_thread_budget()` without re-planning, so a
+    slot can hold `asr_threads=8` while the live cap is 3; the limiter then
+    refused the load. `_parakeet_threads` re-clamps the cached value.
+    """
+    at._multi_tls.plan = (("cuda", "int8"),)
+    at._multi_tls.asr_threads = 8
+    monkeypatch.setattr(at, "_cpu_thread_budget", lambda: 3)
+    try:
+        assert at._parakeet_threads() == 2
+    finally:
+        at._multi_tls.plan = None
+        at._multi_tls.asr_threads = None
+
+
+def test_plan_leaves_a_slot_for_the_concurrent_pull():
+    """A stage must not ask for the WHOLE budget while a pull holds one slot.
+
+    MEASURED 2026-11-12: `download_1` held one limiter slot for a whole
+    download and `transcribe_0` sat in `transcription_cpu_limiter` ->
+    `vad_speech_seconds` for 20+ minutes. The wait is UNBOUNDED there: the
+    re-check raises only on `requested > limit`, and a stage that asked for
+    exactly `limit` fails that test forever. The plan therefore leaves one
+    slot for the pull.
+    """
+    at._multi_tls.asr_threads = None
+    at._multi_tls.plan = None
+    import types
+    with patch.object(at, "_cpu_thread_budget", lambda: 4):
+        # single lane, budget 4 -> 3 threads (one slot reserved for the pull)
+        n = at._plan_thread_count((("cuda", "int8"),))
+        assert n == 3, f"expected 3 threads with budget 4 and 1 lane, got {n}"
+    with patch.object(at, "_cpu_thread_budget", lambda: 8):
+        n2 = at._plan_thread_count((("cuda", "int8"),))
+        assert n2 == 7, f"expected 7 threads with budget 8 and 1 lane, got {n2}"
+        n3 = at._plan_thread_count((("cuda", "int8"), ("cpu", "int8")))
+        assert n3 == 3, f"two lanes must still leave the slot, got {n3}"
+
+
+def test_a_pull_holding_a_slot_does_not_block_the_vad_stage():
+    """The deadlock, end to end over the real limiter.
+
+    One thread holds a slot (the pull) while a second thread enters the
+    limiter with the VAD weight. Before the reservation the VAD weight WAS
+    the whole budget, so the second `with` block never returned.
+    """
+    import threading
+
+    at._multi_tls.plan = None
+    at._multi_tls.asr_threads = None
+    with patch.object(at, "_cpu_thread_budget", lambda: 4):
+        vad_weight = at._vad_thread_count()
+        assert vad_weight < 4, (
+            f"the VAD weight must leave room for the pull's slot, got {vad_weight}"
+        )
+        held = threading.Event()
+        release = threading.Event()
+
+        def pull():
+            with at.transcription_cpu_limiter(1):
+                held.set()
+                release.wait(timeout=10)
+
+        t = threading.Thread(target=pull, daemon=True)
+        t.start()
+        assert held.wait(timeout=5), "the pull never acquired its slot"
+        entered = threading.Event()
+
+        def vad():
+            with at.transcription_cpu_limiter(vad_weight):
+                entered.set()
+
+        v = threading.Thread(target=vad, daemon=True)
+        v.start()
+        got = entered.wait(timeout=5)
+        release.set()
+        t.join(timeout=5)
+        v.join(timeout=5)
+        assert got, (
+            "the VAD stage deadlocked behind the pull's slot — this is the "
+            "20-minute stall measured on 2026-11-12"
+        )

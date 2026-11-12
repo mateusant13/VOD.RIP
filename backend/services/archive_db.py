@@ -315,7 +315,8 @@ CREATE TABLE IF NOT EXISTS channel_priorities (
 -- so the honest 'Indexing…' line never sits on a queue nobody consumes.
 CREATE TABLE IF NOT EXISTS worker_heartbeats (
   tag TEXT PRIMARY KEY,
-  at  TEXT NOT NULL
+  at  TEXT NOT NULL,
+  pid INTEGER
 );
 
 -- User-interaction focus: the item the user is currently looking at. The
@@ -806,6 +807,7 @@ def _init_schema() -> None:
         _ensure_jobs_retry_columns(_conn)
         _ensure_jobs_work_heartbeat_column(_conn)
         _ensure_jobs_worker_pid_column(_conn)
+        _ensure_worker_heartbeat_pid_column(_conn)
         _ensure_jobs_stall_count_column(_conn)
         _ensure_jobs_status_paused(_conn)
         _ensure_rate_limit_events(_conn)
@@ -1846,6 +1848,39 @@ def _ensure_jobs_worker_pid_column(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE archive_jobs ADD COLUMN worker_pid INTEGER")
 
 
+def _ensure_worker_heartbeat_pid_column(conn: sqlite3.Connection) -> None:
+    """Idempotent migration: add worker_heartbeats.pid (WHO stamped the beat).
+
+    This column used to be created lazily, by `worker_heartbeat()`'s own
+    catch-the-column-error self-heal (see `_HB_PID_COL`), so it existed only
+    on a DB some process had already stamped a pid into. Every READER then had
+    to hope: `_progress_marks(pid)` filters on `pid`, and a scratch/older DB
+    without the column raised `no such column: pid`, which its `except`
+    swallowed as "the DB is unreachable" -> `None` -> "no evidence".
+
+    MEASURED 2026-11-12 (tmp/marksprobe.py): a fresh DB answered
+    `PRAGMA table_info(worker_heartbeats)` = `['tag','at']`, `_progress_marks`
+    returned None, and a module-scoped test DB therefore reported the stall
+    verdict as unobservable for every arm after it. Deeper consequence on the
+    product path, and the reason this is a migration and not a comment: a
+    wedged transcribe child could never arm the watchdog on any database that
+    had not stamped a pid, which is the same 4-hour freeze this column's
+    readers were written to prevent.
+
+    Creating it at boot makes the column part of the schema, not a race.
+    Additive only; the PRAGMA guard makes repeated calls no-ops, and
+    `worker_heartbeat()` keeps its self-heal for databases rebound after boot.
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(worker_heartbeats)")}
+    if "pid" not in cols:
+        conn.execute("ALTER TABLE worker_heartbeats ADD COLUMN pid INTEGER")
+    # The boot connection now provably has the column, so the write path
+    # skips its self-heal probe. A later rebind (tests) can point at a DB this
+    # process never migrated; `worker_heartbeat()` still catches that case.
+    global _HB_PID_COL
+    _HB_PID_COL = True
+
+
 def _ensure_jobs_stall_count_column(conn: sqlite3.Connection) -> None:
     """Idempotent migration: add archive_jobs.stall_count.
 
@@ -2247,10 +2282,37 @@ def execute(sql: str, params: Any = ()) -> sqlite3.Cursor:
         return cur
 
 
+# A leading write keyword. Deliberately narrow: `WITH …` and `PRAGMA` are not
+# matched (a CTE can end in a SELECT, a PRAGMA read is legitimate), and the
+# pattern only looks at the START of the statement, so a column named
+# `updated_at` inside a SELECT never trips it.
+_WRITE_STATEMENT_RE = re.compile(
+    r"^(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b", re.IGNORECASE
+)
+
+
 def query(sql: str, params: Any = ()) -> list[sqlite3.Row]:
     # Per-thread READ connection: no _lock, so a long read (search,
     # _phrase_span_rows full-table scan, chat_window) neither serializes
     # against other readers nor blocks the write path.
+    #
+    # A WRITE reaching this function is not a read that returns no rows: the
+    # read connection never commits, so the statement opens a transaction that
+    # holds the write lock until this PROCESS dies. MEASURED 2026-11-12
+    # (tmp/lockprobe.py): one `query("UPDATE archive_jobs SET worker_pid …")`
+    # made the very next `execute("DELETE FROM archive_jobs")` fail with
+    # `database is locked` after 10.56 s of busy_timeout, and every write
+    # after it too. The caller in that case was a test arranging a row, but
+    # the boundary is the library's, not the caller's, so writes are routed to
+    # the write path here instead of being executed on a connection that
+    # cannot commit them.
+    if _WRITE_STATEMENT_RE.match(sql.lstrip()):
+        logger.warning(
+            "archive_db.query got a WRITE statement, routing to execute(): %s",
+            " ".join(sql.split())[:120],
+        )
+        execute(sql, params)
+        return []
     global _read_ops
     with _read_ops_lock:
         _read_ops += 1

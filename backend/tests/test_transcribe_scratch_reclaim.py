@@ -229,3 +229,38 @@ def test_proc_birth_is_read_from_a_live_process():
 
     assert _proc_birth(os.getpid()) > 0.0
     assert _proc_birth(4_000_000) == 0.0, "an unknown pid must degrade to 0.0 (number rule)"
+
+
+def test_a_finalized_audio_file_counts_as_a_resumable_prefix(tmp_path):
+    """MEASURED 2026-11-12: the sweep looked ONLY for `part-*.flac`, so a dir
+    whose fetch had COMPLETED — `_finalize_fetch_parts` consumes the parts and
+    writes one `audio.flac` — read as empty and was deleted, throwing away the
+    finished download.
+
+    The cycle is in worker.log: `2924469489 audio already complete on disk
+    (144s) — reusing` at 17:26, then `offset_in=0.000s parts=0 next_part=1 of
+    144s` at 17:32 for the same video. Four rows repeated it. The parent sweeps
+    on every non-zero exit, which includes a child exiting normally after one
+    row, so this was the ordinary path, not an edge.
+    """
+    import worker_server as ws
+
+    d = tmp_path / "vodrip-transcribe-twitch-2924469489"
+    d.mkdir()
+    (d / "audio.flac").write_bytes(b"fLaC" + b"\0" * 1024)
+    assert ws._has_resumable_prefix(d) is True, (
+        "a finished audio.flac is the MOST valuable thing in the dir — the "
+        "sweep must never reclaim it")
+
+    # The part form still counts.
+    d2 = tmp_path / "vodrip-transcribe-twitch-1"
+    d2.mkdir()
+    (d2 / "part-0001.flac").write_bytes(b"fLaC")
+    assert ws._has_resumable_prefix(d2) is True
+
+    # An empty dir (nothing pulled yet) is still reclaimable garbage.
+    d3 = tmp_path / "vodrip-transcribe-twitch-2"
+    d3.mkdir()
+    (d3 / "notes.txt").write_bytes(b"x")
+    assert ws._has_resumable_prefix(d3) is False
+

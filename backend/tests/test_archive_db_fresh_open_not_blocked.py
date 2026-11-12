@@ -74,3 +74,104 @@ def test_fresh_open_is_not_blocked_by_a_reader_holding_the_wal(scratch_archive):
     finally:
         reader.rollback()
         reader.close()
+
+
+def test_a_write_sent_to_query_lands_on_the_write_path_instead_of_wedging_the_db(
+    scratch_archive,
+):
+    """`query()` must never OPEN a transaction it cannot commit.
+
+    MEASURED 2026-11-12 (tmp/lockprobe.py, then a module-scoped test DB): the
+    read path uses a per-thread READ connection, and that connection never
+    commits. A write routed to `query()` therefore leaves an open write
+    transaction behind, and the NEXT honest write waits the whole 10 s
+    busy_timeout and raises `database is locked`.
+
+    Observed cost, before the fix: one
+    `query("UPDATE archive_jobs SET worker_pid = ?")` (a test arranging a row)
+    turned the following `execute("DELETE FROM archive_jobs")` into a 10.56 s
+    failure, and every later write in that process failed too - which is how
+    three arms of test_asr_stall_supervisor.py reported
+    `sqlite3.OperationalError: database is locked` at fixture SETUP while two
+    arms with no database at all.
+
+    Asserting the mechanism rather than the symptom: the write must be
+    VISIBLE to a second connection immediately (a committed write), and the
+    write path must stay usable afterwards (no lock left behind).
+    """
+    archive_db.query("SELECT 1")
+    archive_db.execute(
+        "CREATE TABLE IF NOT EXISTS t_route (id INTEGER PRIMARY KEY, v TEXT)"
+    )
+    archive_db.execute("INSERT INTO t_route (id, v) VALUES (1, 'old')")
+
+    # The exact shape that used to open an uncommittable transaction.
+    archive_db.query("UPDATE t_route SET v = ? WHERE id = 1", ("new",))
+
+    # 1. The write took effect through the write path...
+    assert archive_db.query("SELECT v FROM t_route WHERE id = 1")[0]["v"] == "new"
+
+    # 2. ...and it is COMMITTED: a second connection sees it without being
+    #    told to wait for a transaction to drain. An uncommitted write on the
+    #    read connection would still be invisible here (or lock this read out).
+    other = sqlite3.connect(str(scratch_archive), timeout=1.0)
+    try:
+        assert other.execute("SELECT v FROM t_route WHERE id = 1").fetchone()[0] == "new"
+    finally:
+        other.close()
+
+    # 3. The write path is still usable - the defect's real cost was the NEXT
+    #    writer starving for the full busy_timeout.
+    started = time.perf_counter()
+    archive_db.execute("DELETE FROM t_route")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 3.0, (
+        f"the next write waited {elapsed:.1f}s behind a transaction query() left "
+        "open - a write must be routed to the write path, never executed on the "
+        "read connection"
+    )
+
+
+def test_a_fresh_db_has_the_heartbeat_pid_column_so_marks_are_observable(
+    scratch_archive,
+):
+    """The stall watchdog's marks must be OBSERVABLE on a fresh database.
+
+    `_progress_marks(pid)` filters `worker_heartbeats` on `pid`, and that
+    column used to be created only by `worker_heartbeat()`'s self-heal ALTER -
+    so on a database no process had stamped a pid into, the query raised
+    `no such column: pid`, `_progress_marks`' `except` read it as "the DB is
+    unreachable" and returned None ("no evidence"). A wedged transcribe child
+    can never arm the stall watchdog on such a database, which is the same
+    unbounded freeze the column's readers exist to prevent.
+
+    MEASURED 2026-11-12 (tmp/marksprobe.py): a fresh DB answered
+    `PRAGMA table_info(worker_heartbeats)` = ['tag','at']; `_progress_marks`
+    returned None; and the module-scoped DB in test_asr_stall_supervisor.py
+    then reported every later arm's setup as `database is locked`.
+
+    Pinned as a SCHEMA contract, so a future refactor of the lazy ALTER cannot
+    silently bring the unobservable reading back.
+    """
+    archive_db.query("SELECT 1")  # force the schema
+
+    cols = [row[1] for row in archive_db.query("PRAGMA table_info(worker_heartbeats)")]
+    assert "pid" in cols, (
+        "worker_heartbeats.pid must exist on a fresh DB - without it every "
+        f"_progress_marks() reads as unobservable; columns were {cols}"
+    )
+
+    # The reader that depends on it answers marks instead of None.
+    import worker_server as ws
+
+    archive_db.enqueue_job("transcribe-pid-probe", "transcribe", "twitch", "vid1")
+    archive_db.update_job("transcribe-pid-probe", status="running", progress=0.1)
+    archive_db.query(
+        "UPDATE archive_jobs SET worker_pid = ? WHERE id = ?",
+        (424242, "transcribe-pid-probe"),
+    )
+    marks = ws._progress_marks(424242)
+    assert marks is not None, (
+        "an existing pid-addressed mark set must not read as unobservable"
+    )
+    assert "transcribe-pid-probe" in marks

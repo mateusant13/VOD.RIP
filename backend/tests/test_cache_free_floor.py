@@ -119,7 +119,10 @@ def test_held_video_is_kept_even_when_flat_budget_is_exceeded(tmp_path, monkeypa
 
 def _fake_deps() -> "prog_head.ProgHeadDeps":
     return prog_head.ProgHeadDeps(
-        resolve_stream_info=lambda url, prefer_height: (
+        # Keyword-compatible with the real `resolve_stream_info`: `_head_tier`
+        # passes `force_fresh=` (the refresher's refresh clock), and a fake that
+        # cannot take it turns every call into a TypeError swallowed as False.
+        resolve_stream_info=lambda url, prefer_height, **kw: (
             url, {}, "YouTube", [], "progressive",
             {"formats": [{"height": 360, "url": "https://cdn.invalid/x"}]},
         ),

@@ -746,6 +746,44 @@ _CHILD_TERMINATION_RCS = frozenset({15, -15, 0x40010004, 0x40010004 - 2**32})
 _STALL_RECOVERED = threading.Event()
 
 
+# The child's own `--once` budget, enforced from OUTSIDE, plus the slack it
+# needs to finish the pass it is inside. MEASURED 2026-11-12: a child alive
+# 4 h 20 against a 3600 s ceiling, its single fetch parked in a native wait
+# that never returns to the loop where the budget is checked. The slack covers
+# the work the child is legitimately finishing when the deadline lands (the
+# `--once` grace is 120 s, and the fetch ceiling can be minutes), so this is a
+# containment bound, not a second deadline.
+_CHILD_MAX_AGE_SLACK_ENV = "VODRIP_ASR_CHILD_MAX_AGE_S"
+
+
+def _child_max_age_s() -> float:
+    """Wall-clock ceiling on ONE child process, or 0 to disable.
+
+    Derived from the child's own `--once` budget so the two cannot drift: the
+    child keeps that number as its contract, and this is the same number
+    enforced by the only party that can see a child that stopped checking.
+    """
+    raw = os.environ.get(_CHILD_MAX_AGE_SLACK_ENV, "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except (ValueError, OverflowError):
+            logger.debug("worker_server: swallowed in a best-effort path", exc_info=True)
+    try:
+        from services.archive_transcribe import _once_max_seconds
+
+        budget = float(_once_max_seconds())
+    except Exception:  # noqa: BLE001 - a broken import must not disable the guard
+        budget = 3600.0
+    if budget <= 0:
+        return 0.0
+    # +6 h of slack: the pass is allowed to FINISH the row it is inside (a
+    # multi-hour VOD at a capped read rate legitimately takes hours), and only
+    # a child that has stopped returning at all gets killed. Without a floor
+    # here a legitimately long single row would be killed mid-pull.
+    return budget + 6 * 3600.0
+
+
 def _stall_bound_s() -> float:
     """The derived bound, overridable for the field and for tests.
 
@@ -862,12 +900,23 @@ def _process_is_alive(pid: int) -> bool:
         return False
 
 
-def _progress_marks() -> Optional[str]:
-    """A string that changes iff the child made observable progress.
+def _progress_marks(pid: Optional[int] = None) -> Optional[str]:
+    """A string that changes iff THE CHILD made observable progress.
 
-    Reads only the child's own bookkeeping: the heartbeat of every 'running'
-    job row (stamped per completed chunk and per yt-dlp progress event) plus
-    the worker_heartbeats rows. Read-only.
+    `pid` IS LOAD-BEARING, not an optimisation (measured 2026-11-12). Without
+    it this read every `worker_heartbeats` row in the table, INCLUDING the
+    `app-activity` and `background` rows other processes stamp every minute.
+    Those two stamp regardless of what the transcribe child is doing, so the
+    string changed on every poll and `_stall_state` could never see a frozen
+    mark set. Measured on a wedged child: `app-activity=20:11:05` ->
+    `20:12:09` across 65 s while the child sat at 0.00 CPU for 4 h; the stall
+    watchdog never armed and the single fetch slot stayed owned by a process
+    that had already overrun its 3600 s `--once` budget by 3 h 20.
+
+    With a pid, only rows the child itself can move count: a 'running' job row
+    it owns (`worker_pid`) and a heartbeat row carrying that pid. A `None` pid
+    keeps the whole-table reading for callers that judge "any progress at all"
+    rather than "this child's progress".
 
     Returns None when the marks are UNOBSERVABLE (the DB is unreachable), which
     is deliberately distinct from an empty string. An empty string is a real
@@ -880,13 +929,32 @@ def _progress_marks() -> Optional[str]:
     try:
         from services import archive_db
 
-        jobs = archive_db.query(
-            "SELECT id, COALESCE(heartbeat, updated_at) AS hb FROM archive_jobs "
-            "WHERE status = 'running' ORDER BY id"
-        )
-        beats = archive_db.query(
-            "SELECT tag, at FROM worker_heartbeats ORDER BY tag"
-        )
+        if pid is None:
+            jobs = archive_db.query(
+                "SELECT id, COALESCE(heartbeat, updated_at) AS hb FROM archive_jobs "
+                "WHERE status = 'running' ORDER BY id"
+            )
+            beats = archive_db.query(
+                "SELECT tag, at FROM worker_heartbeats ORDER BY tag"
+            )
+        else:
+            # A row with NO recorded pid is UNATTRIBUTED, not "someone else's":
+            # it is included, because excluding it would let a child that does
+            # record its pid erase every mark an older row still carries — the
+            # watchdog would then see a frozen set for a healthy worker and
+            # kill it (the false positive the busy/quiet tests exist to pin).
+            # A row WITH a different pid is provably another process's.
+            jobs = archive_db.query(
+                "SELECT id, COALESCE(heartbeat, updated_at) AS hb FROM archive_jobs "
+                "WHERE status = 'running' AND (worker_pid = ? OR worker_pid IS NULL) "
+                "ORDER BY id",
+                (pid,),
+            )
+            beats = archive_db.query(
+                "SELECT tag, at FROM worker_heartbeats "
+                "WHERE pid = ? OR pid IS NULL ORDER BY tag",
+                (pid,),
+            )
     except Exception:
         return None
     return "|".join(f"{r['id']}={r['hb']}" for r in jobs) + "#" + "|".join(
@@ -903,6 +971,8 @@ def _stall_state(
     bound_s: float = STALL_BOUND_S,
     cpu_floor_s: float = _STALL_CPU_FLOOR_S,
     active: bool = True,
+    starved: bool = False,
+    starved_for_s: float = 0.0,
 ) -> Optional[str]:
     """Pure stall verdict: None = healthy, else the reason string.
 
@@ -917,6 +987,21 @@ def _stall_state(
     if not holder.get("armed"):
         holder["armed"] = True
         holder["last_marks"] = marks
+        holder["last_progress_wall"] = now
+        holder["cpu_baseline"] = cpu_seconds
+        return None
+    if starved and starved_for_s < 3.0 * bound_s:
+        # THE MACHINE, NOT THE CHILD. A child the OS cannot schedule burns no
+        # CPU, and this verdict reads exactly that as "silent" — so on a box
+        # another lane is holding, a healthy worker is killed for the queue's
+        # cost. MEASURED 2026-11-12: the busy arm of
+        # tests/test_asr_stall_supervisor.py was killed with
+        # "consuming 0.02s CPU" under a 4 s bound while the same arm passed in
+        # isolation, and the kill costs an attempt and the pulled audio.
+        # A starved tick RE-ARMS the clock instead of judging, exactly like the
+        # unobservable-marks branch below. The reprieve is bounded at 3x the
+        # bound, so a genuinely wedged child on a permanently busy box is still
+        # condemned — this defers the verdict, it never removes it.
         holder["last_progress_wall"] = now
         holder["cpu_baseline"] = cpu_seconds
         return None
@@ -968,6 +1053,41 @@ def _stall_state(
     )
     holder["error"] = reason  # latched here, as download_manager does, so a
     return reason               # caller that only re-polls gets one verdict
+
+
+_BOX_STARVED_PRIMED = False
+
+
+def _box_starved(threshold: float = 0.85) -> bool:
+    """True when the MACHINE is saturated by something other than this child.
+
+    The stall verdict reads "no CPU used" as silence; on a box another lane is
+    holding, a healthy child cannot use CPU either, so that reading is the
+    queue's cost and not the child's.
+
+    `cpu_percent(None)` averages since the PREVIOUS call, which makes the FIRST
+    call in a process meaningless: it answers 0.0 because there is no previous
+    reference. MEASURED 2026-11-12 (first wiring of this probe): the busy arm
+    was still killed with "0.02s CPU" under an 85 % threshold on a box psutil
+    showed at 100 %, because the watchdog's first tick read the unprimed 0.0
+    and the verdict fired on the tick where the clock ran out. So the probe
+    PRIMES itself once (a call whose result is thrown away) and every real
+    reading after it spans one poll interval.
+
+    A probe failure answers False: the caller then keeps its old, stricter
+    behaviour instead of gaining a reprieve it cannot justify.
+    """
+    global _BOX_STARVED_PRIMED
+    try:
+        import psutil
+
+        if not _BOX_STARVED_PRIMED:
+            psutil.cpu_percent(interval=None)
+            _BOX_STARVED_PRIMED = True
+            return False
+        return psutil.cpu_percent(interval=None) >= threshold * 100.0
+    except Exception:
+        return False
 
 
 def _queue_has_open_rows() -> bool:
@@ -1224,6 +1344,8 @@ def _job_liveness_state(
     cpu_seconds: Optional[float],
     bound_s: float = JOB_LIVENESS_BOUND_S,
     cpu_floor_s: float = _JOB_LIVENESS_CPU_FLOOR_S,
+    starved: bool = False,
+    starved_for_s: float = 0.0,
 ) -> Optional[str]:
     """Pure per-job liveness verdict: None = healthy, else the reason.
 
@@ -1237,6 +1359,14 @@ def _job_liveness_state(
         holder["armed"] = True
         holder["last_work"] = work
         holder["last_beat"] = beat
+        holder["work_frozen_since"] = now
+        holder["cpu_baseline"] = cpu_seconds
+        return None
+    if starved and starved_for_s < 3.0 * bound_s:
+        # Same reading as `_stall_state`'s reprieve, same reason: a row whose
+        # worker the OS cannot schedule produces no work mark and burns no CPU,
+        # and releasing it would spend an attempt AND throw away a resumable
+        # pull. Bounded at 3x, so a permanently busy box still ends the loop.
         holder["work_frozen_since"] = now
         holder["cpu_baseline"] = cpu_seconds
         return None
@@ -1299,12 +1429,20 @@ def _reclaim_lifeless_jobs(
         if job_id not in work_marks:
             holders.pop(job_id, None)
 
+    starved = _box_starved()
     reclaimed: list[str] = []
     for job_id, work in work_marks.items():
         holder = holders.setdefault(job_id, {})
+        if starved and not holder.get("starved_since"):
+            holder["starved_since"] = now
+        elif not starved:
+            holder["starved_since"] = 0.0
         reason = _job_liveness_state(
             holder, now, work=work, beat=beats.get(job_id, ""),
             cpu_seconds=cpu, bound_s=bound_s,
+            starved=starved,
+            starved_for_s=(now - holder["starved_since"]
+                           if holder.get("starved_since") else 0.0),
         )
         if reason is None:
             continue
@@ -1409,15 +1547,29 @@ def _kill_child_tree(proc: subprocess.Popen, logf) -> Optional[int]:
 def _stall_watchdog(
     logf, proc: subprocess.Popen, stop_event: threading.Event,
     bound_s: Optional[float] = None, poll_s: Optional[float] = None,
+    max_age_s: Optional[float] = None,
 ) -> None:
     """Daemon thread: kill a wedged child, hand its job to the retry path.
 
     `bound_s` / `poll_s` are injectable only so tests can drive the REAL loop
-    at test speed; production takes the derived bound and _STALL_POLL_S."""
+    at test speed; production takes the derived bound and _STALL_POLL_S.
+
+    `max_age_s` is the child's OWN `--once` budget, enforced from OUTSIDE.
+    MEASURED 2026-11-12: a child whose single job outran the budget was still
+    running 4 h 20 later against a 3600 s ceiling. The budget is checked only
+    at the top of the child's claim loop, and a child parked inside one long
+    fetch never returns there — so the process outlives its own contract by
+    hours while holding the only transcribe slot, and the same line that
+    stamps its heartbeat never runs either. A stall verdict cannot catch it:
+    the pull is genuinely alive (measured 131 KB/s, 7.7x above the stall
+    floor), it is just longer than one sitting allows.
+    """
     if bound_s is None:
         bound_s = _stall_bound_s()
     if poll_s is None:
         poll_s = _STALL_POLL_S
+    if max_age_s is None:
+        max_age_s = _child_max_age_s()
     holder = {
         "armed": False,
         "last_marks": None,
@@ -1425,13 +1577,41 @@ def _stall_watchdog(
         "cpu_baseline": None,
         "error": None,
     }
+    # The age clock starts at spawn, not at the first poll, and it is the ONE
+    # clock a wedged child cannot reset.
+    born_at = _proc_birth(proc.pid) or time.time()
     while not stop_event.wait(poll_s):
         if proc.poll() is not None:
             return  # child already exited on its own
-        marks = _progress_marks()
+        age = time.time() - born_at
+        if max_age_s > 0 and age > max_age_s:
+            reason = (
+                f"child overran its --once budget by {age - max_age_s:.0f}s "
+                f"(alive {age:.0f}s > {max_age_s:.0f}s) — the pass never "
+                "returned to its own deadline check"
+            )
+            holder["error"] = reason
+            _log(logf, f"stall watchdog: {reason} — killing child pid {proc.pid}")
+            rc = _kill_child_tree(proc, logf)
+            if rc is None:
+                _log(logf, "stall watchdog: kill unconfirmed — leaving job state alone")
+                return
+            _mark_stalled_job_failed(reason, logf)
+            _STALL_RECOVERED.set()
+            return
+        marks = _progress_marks(proc.pid)
         cpu = _process_cpu_seconds(proc.pid)
+        starved = _box_starved()
+        now_mono = time.monotonic()
+        if starved and not holder.get("starved_since"):
+            holder["starved_since"] = now_mono
+        elif not starved:
+            holder["starved_since"] = 0.0
         reason = _stall_state(
-            holder, time.monotonic(), marks=marks, cpu_seconds=cpu, bound_s=bound_s,
+            holder, now_mono, marks=marks, cpu_seconds=cpu, bound_s=bound_s,
+            starved=starved,
+            starved_for_s=(now_mono - holder["starved_since"]
+                           if holder.get("starved_since") else 0.0),
         )
         if reason is None:
             continue
@@ -1461,10 +1641,23 @@ def _has_resumable_prefix(entry: Path) -> bool:
 
     Shard dirs (`vodrip-shards-*`) are a different family and keep the old
     rule: they are decode output, not a resumable fetch.
+
+    THE FINALIZED FILE COUNTS, and that is not a detail (measured
+    2026-11-12). `_finalize_fetch_parts` consumes the `part-*.flac` set and
+    writes ONE `audio.flac`, so a dir whose fetch COMPLETED holds no part at
+    all. Reading only the parts called that dir empty and deleted a finished
+    download — and the parent sweeps on every `rc != 0`, which includes the
+    ordinary "child exited after finishing one row" path. Measured in
+    worker.log at 17:26 -> 17:32: `2924469489 audio already complete on
+    disk (144s) — reusing`, then six minutes later `offset_in=0.000s
+    parts=0 next_part=1 of 144s` for the same video, i.e. the 144 s of audio
+    that was already pulled had been thrown away and re-pulled from zero.
+    Four videos repeated that cycle. Every row that finished its fetch and
+    then hit any non-zero exit re-paid its whole download.
     """
     try:
-        for part in entry.glob("part-*.flac"):
-            if part.is_file() and part.stat().st_size > 0:
+        for f in entry.iterdir():
+            if f.name.endswith(".flac") and f.is_file() and f.stat().st_size > 0:
                 return True
     except OSError:
         return True  # cannot ask: keep the bytes

@@ -1,0 +1,162 @@
+"""An interrupted pass hands its rows back WITHOUT spending an attempt.
+
+WHY (measured 2026-11-12, `backend/logs/worker.log` + `archive_jobs`): every
+distinct "released N 'running' row(s) whose owning process is gone" line lands
+~60 min apart — 04:05, 10:38, 11:39, 12:40 — and 60 min is exactly
+`_once_max_seconds()`. The `--once` budget break ends the pass with futures
+still in flight; the `finally` abandons the pool (`wait=False`) and the CLI
+`os._exit`s, so the row is left 'running' against a pid that is about to die.
+The next claim's `requeue_dead_owner_jobs` sees a dead owner and CHARGES an
+attempt, so a VOD longer than one pass could never finish: after three passes
+it was parked. 13 transcribe rows are parked that way, 8 in the last 24 h, five
+at progress 0.75-0.90 — the work was nearly done when the budget killed it.
+
+The arm below is the contract that ends the class:
+  * a row this process is RUNNING  -> 'queued', attempts UNCHANGED, progress
+    kept, work_heartbeat cleared (so the cap stops counting a lane that is
+    being abandoned);
+  * a row another pid owns         -> untouched (the compare-and-set), because
+    handing back someone else's row would run it twice.
+"""
+import os
+
+from services import archive_db
+from services import archive_transcribe as at
+
+JOB_A = "transcribe-twitch-interrupt-1"
+JOB_B = "transcribe-twitch-interrupt-2"
+
+
+def _row(job_id: str) -> dict:
+    return archive_db.query(
+        "SELECT status, attempts, progress, worker_pid, work_heartbeat, error "
+        "FROM archive_jobs WHERE id = ?",
+        (job_id,),
+    )[0]
+
+
+def _claim(job_id: str, pid: int) -> None:
+    archive_db.enqueue_job(job_id, "transcribe", "twitch", "interrupt-1")
+    archive_db.execute(
+        "UPDATE archive_jobs SET status = 'running', worker_pid = ?, attempts = 2, "
+        "progress = 0.75, work_heartbeat = ?, heartbeat = ? WHERE id = ?",
+        (pid, archive_db._now_iso(), archive_db._now_iso(), job_id),
+    )
+
+
+def test_interrupted_claim_is_requeued_without_spending_an_attempt():
+    _claim(JOB_A, os.getpid())
+
+    moved = at._release_interrupted_claims([JOB_A], "--once budget")
+
+    assert moved == 1
+    row = _row(JOB_A)
+    assert row["status"] == "queued", "the row must leave 'running' before the pass dies"
+    assert row["attempts"] == 2, "an interrupted pass spent no attempt"
+    assert row["progress"] == 0.75, "progress is kept so the next pass continues"
+    assert row["worker_pid"] is None
+    assert row["work_heartbeat"] is None, "a released row must stop counting as a lane"
+    assert "attempt not spent" in (row["error"] or "")
+
+
+def test_a_row_another_pid_owns_is_never_taken():
+    _claim(JOB_B, os.getpid() + 1)
+
+    moved = at._release_interrupted_claims([JOB_B], "--once budget")
+
+    assert moved == 0
+    row = _row(JOB_B)
+    assert row["status"] == "running"
+    assert row["attempts"] == 2
+    assert int(row["worker_pid"]) == os.getpid() + 1
+
+
+def test_the_budget_break_hands_the_running_row_back(monkeypatch):
+    """The loop-level arm: a pass that runs out of budget releases its row.
+
+    Drives the REAL `_run_worker` with a job that never finishes, under a 1.5 s
+    `--once` budget. Nothing is mocked on the DB side, so the assertion is about
+    what the next claim would find: a `queued` row with the attempt still
+    unspent, instead of a `running` ghost against a dead pid.
+    """
+    import threading
+    import time
+
+    job = "transcribe-twitch-interrupt-budget"
+    archive_db.enqueue_job(job, "transcribe", "twitch", "interrupt-budget")
+    archive_db.execute(
+        "UPDATE archive_jobs SET status = 'running', worker_pid = ?, attempts = 1, "
+        "progress = 0.5, work_heartbeat = ?, heartbeat = ? WHERE id = ?",
+        (os.getpid(), archive_db._now_iso(), archive_db._now_iso(), job),
+    )
+    claimed = {
+        "id": job, "kind": "transcribe", "platform": "twitch",
+        "video_id": "interrupt-budget",
+    }
+    script = [claimed]
+
+    monkeypatch.setenv(at.ONCE_MAX_ENV, "1.5")
+    monkeypatch.setenv(at.ONCE_GRACE_ENV, "0")
+    monkeypatch.setattr(at, "_claim_next_job", lambda **k: script.pop(0) if script else None)
+    monkeypatch.setattr(at, "_has_any_job_row", lambda: True)
+    monkeypatch.setattr(at, "_pool_plan", lambda max_workers=None: [("cpu", "int8")])
+    monkeypatch.setattr(at, "_reap_stale_shard_dirs", lambda *a, **k: None)
+    monkeypatch.setattr(at, "_reap_stale_transcribe_dirs", lambda *a, **k: None)
+    monkeypatch.setattr(at, "_maybe_close_idle_model", lambda: None)
+    monkeypatch.setattr(at, "_parakeet_provider", lambda: "cpu")
+    monkeypatch.setattr(at, "_last_reap_at", time.monotonic())
+    monkeypatch.setattr(at.archive_db, "reap_orphaned_running_jobs", lambda **k: 0)
+    monkeypatch.setattr(at.archive_db, "requeue_dead_owner_jobs", lambda: 0)
+    monkeypatch.setattr(at.archive_db, "worker_heartbeat", lambda *a, **k: None)
+    monkeypatch.setattr(at, "_load_parakeet", lambda provider="cpu": object())
+    monkeypatch.setattr(at, "_parakeet_global", None)
+    monkeypatch.setattr(at, "_shared_models", {})
+    monkeypatch.setattr(at, "_WORKER_STOP", threading.Event())
+
+    def never_finishes(job_row, *, multi=False):
+        time.sleep(30.0)  # the pass's budget expires while this is in flight
+        return {"job_id": job_row["id"]}
+
+    monkeypatch.setattr(at, "_process_job", never_finishes)
+
+    at._run_worker(once=True, poll_interval=0.1, max_workers=1)
+
+    row = _row(job)
+    assert row["status"] == "queued", (
+        "the budget break left the row 'running' against a dying pid — the next "
+        "claim would charge an attempt for work this pass already did"
+    )
+    assert row["attempts"] == 1, "the budget break must not spend an attempt"
+    assert row["progress"] == 0.5
+    assert row["worker_pid"] is None
+
+
+def test_the_stop_signal_releases_every_row_this_pid_owns():
+    """The handler's form: no id list, so every row owned by THIS pid goes back.
+
+    The stop-signal handler runs before the loop can hand back its `pending`
+    map, and `worker_server` kills the tree 3 s later; without this form the
+    rows are left 'running' against a pid that is already dead.
+    """
+    job = "transcribe-twitch-interrupt-signal"
+    archive_db.enqueue_job(job, "transcribe", "twitch", "interrupt-signal")
+    archive_db.execute(
+        "UPDATE archive_jobs SET status = 'running', worker_pid = ?, attempts = 2, "
+        "progress = 0.4, work_heartbeat = ?, heartbeat = ? WHERE id = ?",
+        (os.getpid(), archive_db._now_iso(), archive_db._now_iso(), job),
+    )
+    # A neighbour owned by another pid must survive the sweep.
+    other = "transcribe-twitch-interrupt-neighbour"
+    archive_db.enqueue_job(other, "transcribe", "twitch", "interrupt-neighbour")
+    archive_db.execute(
+        "UPDATE archive_jobs SET status = 'running', worker_pid = ?, attempts = 2 "
+        "WHERE id = ?",
+        (os.getpid() + 1, other),
+    )
+
+    moved = at._release_interrupted_claims(None, "worker stop")
+
+    assert moved == 1
+    row = _row(job)
+    assert row["status"] == "queued" and row["attempts"] == 2 and row["progress"] == 0.4
+    assert _row(other)["status"] == "running", "another pid's row must never be released"

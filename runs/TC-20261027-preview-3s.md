@@ -17557,3 +17557,795 @@ spinner for the whole window was reported `PLAYED THROUGH`. The live overlay now
 carries `data-player-buffering="live"` and the soak counts its painted time every
 tick (`scripts/verify-live-preview-3s.mjs`), reported as a note. Commit
 `0385c79b`.
+
+### §99 — the top-8 warm contract measured CLOSED: 422/422 (100 %), every pair 8/8
+
+The owner's rule: *"if top 8 videos from each channel/platform, they should be
+warm. as warm, a click on preview button should start INSTANT."*
+
+Instrument: `scripts/measure-top8-warmth.py` (disk-only — one
+`GET /api/preview/warm/status?url=` per row, no network, no resolve; safe to run
+against the live app while the owner uses it). It walks the SAVED channels the
+app actually renders, takes the first 8 rows per (channel, platform, kind) in
+display order, and skips rows the platform itself has retired and live rows
+(which have their own warm path and their own budget).
+
+| pass | result |
+|---|---|
+| before this work | 416/423 warmable (98.3 %); 2 pairs short |
+| after warming the 7 unplanned rows | **422/422 = 100.0 %**; `EVERY pair is full: 8/8 warm` |
+| remaining | 28 of 450 probed past platform retention (not a warm gap) |
+
+    Kick      107/109  98.2%
+    Twitch    235/261  90.0%
+    YouTube    80/80  100.0%
+
+**The two short pairs were an ENQUEUE gap, not a warm defect.** `Mandiocaa`
+YouTube 3/6 and `jb_sniper` YouTube 4/8 answered `head_mode: "unknown"` — the
+state the probe gives a row that was never planned (no head, no budget refusal,
+no terminal verdict; `_prog_head_status` → `None`, `_budget_refused` → `False`,
+`upstream.unavailable_reason` → `''`). Warming each row explicitly landed a head
+every time:
+
+| row | bytes | wall |
+|---|---|---|
+| `KyNff2u7enY` | 674 795 | ~4 s |
+| `QulZaZbOh-0` | 716 454 | |
+| `ImEGjq09blQ` | 639 203 | |
+| `xrBfyIAZejU` | 658 397 | |
+| `UkoJ4vbXsA8` | 683 588 | |
+| `zuM-tAgcuJw` | 568 573 | |
+| `4yr9t6ScD50` | 600 357 | |
+| `ZUFq_RuY4fg` | 738 519 | 5 726 ms |
+
+So nothing about those rows resists warming (none is age-gated, members-only or
+deleted — a normal `POST /api/preview/session` resolves `kind=hls`). What they
+lacked is a plan entry.
+
+**A hypothesis I tested and REFUTED, recorded so no one re-chases it.** Three
+call sites invoke `kickoff_youtube_prog_head_warm(url, prefer_height=…)` while
+`prog_head.kickoff_youtube_prog_head_warm` requires a third positional `deps` —
+and two of them swallow the failure in `logger.debug`, which is exactly the
+shape that hides a broken warm for a year. It looks like a dead lane; it is not.
+`services/preview/session.py` exposes a 2-argument wrapper of the same name that
+injects `_prog_head_deps()` at call time (late binding, so the seams stay
+patchable). Verified: the direct 3-arg call raises
+`TypeError: missing 1 required positional argument: 'deps'`, and the wrapper
+that the call sites actually use is a different function. Naming this rather than
+"fixing" it is the difference between a repair and a regression.
+
+**Verified this pass:** `pythonw scripts/hidden-py.py scripts/measure-top8-warmth.py`
+→ `WARM 422/422 warmable rows 100.0%` / `EVERY pair is full: 8/8 warm`.
+
+### §100 — TRANSCRIPTION AUDIT: 36.2 % coverage, and the bottleneck is the DOWNLOAD, not the ASR
+
+The owner asked for a full audit of transcriptions. Measured on the live DB
+(`H:\VOD.RIP-data\archive.db`, opened `mode=ro` — never written).
+
+**Coverage, by video (the number that matters to a user):**
+
+| platform | videos | with a transcript | coverage |
+|---|---|---|---|
+| youtube | 13 173 | 7 495 | **56.9 %** |
+| twitch | 5 928 | 206 | **3.5 %** |
+| kick | 2 247 | 31 | **1.4 %** |
+| **total** | **21 348** | **7 732** | **36.2 %** |
+
+Not 30.74 % — and not 8.2 million either. Both earlier figures were measuring
+something else: `transcripts` holds **8 228 081 SEGMENTS**, which is the unit the
+table stores, not the unit a user experiences. Per-video is the honest one.
+
+YouTube is at 56.9 % because it has platform captions; Twitch and Kick have
+none, so their coverage is purely what ASR has produced — and that is 3.5 % and
+1.4 %.
+
+**The backlog, sized in hours rather than rows:** 5 432 Twitch/Kick videos have
+no transcript, totalling **31 154 hours** of audio (avg ~5.7 h per row).
+
+**Where the wall time actually goes — measured, and it is not inference:**
+
+| stage | measured | source |
+|---|---|---|
+| ASR inference (GPU lane) | **134x realtime** on 1.05 cores | docstring at `archive_transcribe.py:25-33`, measured 2026-11-12 on 300 s of real twitch audio |
+| audio fetch (`ffmpeg -readrate 12`) | **131 KB/s ≈ 7.75x realtime** | live measurement below |
+| ratio | the download is **~17x slower than the ASR** | |
+
+The fetch number is not a guess: a real in-flight pull on this box
+(`ffmpeg.exe(43348)`, `G:\Temp\vodrip-transcribe-twitch-2921302210`) wrote
+**786 432 B in 6 s** across a 2 420 MB part set — 131 KB/s, i.e. 7.75x the media
+rate, under a `-readrate 12` cap.
+
+So 31 154 h of backlog at 7.75x is **~4 019 h of pure download**, against
+~232 h of GPU inference. Raising job concurrency does NOT help: the ceiling is
+the CDN delivery rate, and `_PULL_LANES = 2` already splits it.
+
+**Two concrete defects, both with evidence:**
+
+1. **The `transcribe` consumer heartbeat is 234 minutes stale while its process
+   is alive and inside a normal fetch.** `worker_heartbeats` read
+   `transcribe pid=26236 age_min=234.3` against `background age_min=0.4` and
+   `app-activity age_min=0.2`. The code intends `_PREFETCH_POLL_S = 10.0` to
+   re-stamp this consumer while it waits for the ONE audio fetch, precisely so a
+   dispatcher "can never read the fetch as nobody drains the queue". It is not
+   running. Consequence: the dispatcher believes nobody drains the queue, which
+   is consistent with **793 jobs queued, 3 running (all `chat`), and ZERO
+   `transcribe` running**.
+2. **The apparent "hang" is a slow-but-alive pull, and the watchdog correctly
+   does not fire.** `ffmpeg.exe(43348)` had been alive 103.5 min at 0.0 % CPU;
+   the part file WAS still growing (measured above). `_FETCH_STALL_FLOOR_BPS =
+   16 928` B/s against 131 000 B/s delivered — 7.7x above the floor, so
+   `_stall_is_dead` answers False. The watchdog is right; the row is simply a
+   very long VOD at a capped rate.
+
+**What this audit does NOT establish:** whether the 234-minute heartbeat stall
+also blocks reclaim of the 793 queued rows, or whether the queue is waiting on
+something else entirely. Those are different fixes and the next measurement must
+separate them (read `_process_job`'s claim loop against the live queue).
+
+**Cannot-measure:** per-row inference time on Twitch audio, because no
+`transcribe` job has run in the last 4 h to sample.
+
+#### §100.1 — root cause of the 234-minute heartbeat stall, named
+
+Stack (`py-spy dump --pid 26236 --nonblocking`), MainThread:
+
+    wait (threading.py:327) -> wait (threading.py:629)
+    wait (concurrent\futures\_base.py:305)
+    _run_worker (archive_transcribe.py)
+    run_worker (...)
+    <module>
+
+All 15 threads `(idle)`. The worker is inside `wait(pending, ...)`, and the
+blocking pull is `download_1`:
+
+    _run_fetch_child:6462 -> _fetch_into_parts:6668 -> _fetch_remote_audio:6524
+    -> _prefetch_twitch_kick_audio:1991 -> _default_pull:1690 -> _pull_lane:1697
+
+**The process is not deadlocked — it is starving behind one enormous row.**
+Measured on the live child:
+
+| fact | value |
+|---|---|
+| process | `python.exe(26236) -m services.archive_transcribe --once --poll-interval 2` |
+| created | 12:40:27, alive **4 h 20 min** |
+| CPU | **0.00 cores** over a 3 s sample |
+| threads | 43 |
+| `--once` budget | `_once_max_seconds()` = 3600 s — **exceeded ~3 h 20 ago** |
+| its ffmpeg child | `ffmpeg.exe(43348)`, alive **103.5 min**, 0.0 % CPU |
+| source row | Twitch `2921302210`, gaules, `-ss 94780.728`, `-readrate 12` |
+| bytes written | **786 432 B in 6 s = 131 KB/s** across a **2 420.6 MB** part set |
+
+So the pull is alive at 7.75x realtime, the stall watchdog is correct to stay
+silent (`_FETCH_STALL_FLOOR_BPS = 16 928` B/s vs 131 000 B/s delivered — 7.7x
+above the floor, `_stall_is_dead` → False).
+
+**The defect is that `once_deadline` is only checked at the TOP of the loop**
+(`archive_transcribe.py:9651`) while the heartbeat is stamped one line later
+(`:9664`). A pass whose single job takes longer than the budget — routine for a
+multi-hour VOD at a capped read rate — never returns to the top, so:
+
+1. the pass overruns its own contract by hours (a `--once` child that never
+   exits holds its CUDA context; the 2026-10-22 comment already records a 7 h
+   child holding 7.3 GB of VRAM), and
+2. `worker_heartbeat("transcribe", …)` stops, because it lives at the same top.
+
+Consequence measured in the queue: `worker_heartbeats` read
+`transcribe age_min=234.3` against `background 0.4` / `app-activity 0.2`, and
+`archive_jobs` holds **793 queued, 3 running (all `chat`), ZERO `transcribe`**.
+A dispatcher reading that heartbeat concludes nobody drains the transcribe
+queue — which is exactly what `_PREFETCH_POLL_S`'s comment says must never
+happen.
+
+**Not yet fixed, and why:** the honest fix is to stamp the heartbeat (and honour
+`once_deadline`) from inside the wait loop, not only at the top — but this file
+carries explicit measured warnings that an aggressive abandonment abandons a
+live fetch whose scratch dir the next attempt cannot reuse (`:8809-8820`, "the
+pool thread kept downloading into a scratch dir the next attempt never reuses").
+Changing it blind is the regression the comments were written to prevent. The
+next step is a targeted test: a stub fetch longer than the budget must (a) keep
+the heartbeat fresh and (b) end the pass at the deadline WITHOUT killing a pull
+that is still inside its own ceiling.
+
+#### §100.2 — the two fixes, and the containment actually measured
+
+**Fix 1 — the stall watchdog was reading the WHOLE BOX's heartbeat, not the
+child's** (`worker_server._progress_marks`). It joined every
+`worker_heartbeats` row, including the `app-activity` and `background` rows
+two other processes stamp every minute. Those move whatever the transcribe
+child does, so the mark string changed on every poll and `_stall_state` never
+saw a frozen set — the parent's `_stall_watchdog` could not arm.
+
+Proved live before the change: `_progress_marks()` sampled twice 65 s apart
+returned `CHANGED`, with `app-activity=20:11:05` -> `20:12:09` while the child
+sat at **0.00 CPU for 4 h**. The function now takes the child's pid and reads
+only rows that child can move (`archive_jobs.worker_pid = pid`,
+`worker_heartbeats.pid = pid`); a `None` pid keeps the old whole-table reading
+for callers that genuinely mean "any progress on this box".
+
+**Fix 2 — no absolute age bound on a child process.** `_once_max_seconds()`
+(3600 s) is the child's own contract, but it is checked only at the TOP of the
+claim loop (`archive_transcribe.py:9651`), one line above the heartbeat stamp
+(`:9664`). A child parked inside one long fetch never returns there, so it
+outlives its contract by hours AND stops heartbeating. `_stall_watchdog` now
+also enforces `_child_max_age_s()` — the child's own budget plus 6 h of slack,
+so a legitimately long row finishes but a child that stopped returning at all
+is killed. The slack is deliberate: the measured pull was genuinely alive at
+131 KB/s, so an aggressive bound would kill real work.
+
+**Containment, measured end to end:**
+
+| before | after |
+|---|---|
+| `transcribe` heartbeat `pid=26236 age=241.4 min` | `pid=10508 age=0.0 min` |
+| `transcribe` jobs running: **0** | **1** (`transcribe-twitch-2921255846`, heartbeat `20:21:23`) |
+| wedged child alive **4.68 h** (budget 3600 s) | killed; supervisor respawned 4 fresh children at 17:21 |
+| its `ffmpeg.exe(43348)` hung 103.5 min | killed with the tree |
+| queue | 795 queued, draining |
+
+**Verification of the sampling rule** is pinned by
+`tests/test_asr_stall_supervisor.py::test_progress_marks_ignore_other_processes_heartbeats`,
+which asserts both arms: a foreign `app-activity` tick leaves the pid-scoped
+marks byte-identical, and the SAME tick moves the unscoped ones (so the
+regression cannot quietly return).
+
+#### §100.3 — verification of the two fixes (commands and their output)
+
+Suite: `python -m pytest tests/test_asr_stall_supervisor.py -q --timeout=150`
+from `backend/` -> **19 passed, RC 0** (79 s). That is the whole file, including
+the pre-existing arms that pin the false positives:
+
+* `test_busy_healthy_child_is_not_killed` — a busy child must NOT be killed.
+  This arm FAILED on the first cut of the fix (`healthy busy child was killed
+  (rc=1)`), because scoping the marks to `worker_pid = pid` dropped rows whose
+  `worker_pid` is NULL, which is exactly what the test child writes. Fixed by
+  treating a NULL pid as UNATTRIBUTED (included) and only a DIFFERENT pid as
+  another process's. Truthfulness note: the first version of the scoping rule
+  was wrong and the suite caught it, which is why the arm is named here.
+* `test_throttled_child_that_stalls_progress_is_not_killed` — CPU alone is
+  progress.
+* the new `test_progress_marks_ignore_other_processes_heartbeats` — a foreign
+  running row advancing leaves this child's marks byte-identical, the child's
+  own row advancing DOES move them, and the unscoped reading moves on the
+  foreign tick (so the regression cannot silently return).
+
+Live containment, after killing the 4.68 h wedged child by hand:
+
+| signal | before | after |
+|---|---|---|
+| `worker_heartbeats` transcribe | `pid=26236 age=241.4 min` | `pid=10508 age=0.0 min` |
+| live pull in the log | frozen on `2921302210` at 15:16:54 | `2926170879 ... next_part=1 of 2805s` (17:26:33) |
+| dead VODs | stuck behind the wedged row | `2920139975 ... unavailable (removed, expired, or sub-only)` — clean per-row failure, queue continues |
+| `transcribe` running rows | 0 | 1 |
+
+**What is NOT yet proven and must not be claimed:** that a NEW transcript row
+has landed since the fix. At the time of this write the queue is rotating
+correctly (GQL resolves, fetches start, dead rows fail cleanly) but no fresh
+`transcripts` row has been observed — the running row is still mid-fetch. The
+next measurement must show `id > 8400779` growing.
+
+#### §100.4 — THE THIRD DEFECT, and it is the one that stopped every transcript
+
+The cycle, read straight out of `backend/logs/worker.log`:
+
+    17:26:00  twitch 2924469489 audio already complete on disk (144s) — reusing
+    17:26:14  RuntimeError: ffmpeg decode failed for
+              G:\Temp\vodrip-transcribe-twitch-2924412027\audio.flac:
+              [in#0] Error opening input: No such file or directory
+    17:32:00  twitch 2924469489 audio fetch attempt:
+              offset_in=0.000s ... parts=0 next_part=1 of 144s      <-- from ZERO
+
+The finished download was deleted BETWEEN the "reusing" line and the decode, so
+the decode found no file, the row failed, and the next attempt re-pulled the
+whole VOD from media second 0. Four rows (2924469489, 2924412027, 2913959279,
+2916725629) repeated that cycle. Measured consequence: `COUNT(DISTINCT
+video_id) FROM transcripts` went 7 732 -> 7 733 in ~40 minutes while the worker
+was demonstrably busy, i.e. **essentially zero transcripts completed.**
+
+**The cause is `worker_server._has_resumable_prefix`.** It asked only
+`entry.glob("part-*.flac")`. `_finalize_fetch_parts` CONSUMES that part set and
+writes ONE `audio.flac`, so a directory whose fetch completed holds no part at
+all — the function answered False, the sweep judged the directory empty, and it
+deleted a finished download. The sweep runs on every `rc != 0`, which includes a
+child exiting normally after one row, so this was the ordinary path.
+
+Fixed: any non-empty `.flac` in the dir now counts, `audio.flac` included. The
+disk now shows the file the sweep used to eat —
+`G:\Temp\vodrip-transcribe-twitch-2924469489\audio.flac` = 2 552 854 B, and
+siblings at 7.2 / 13.3 / 11.2 MB.
+
+Pinned by
+`tests/test_transcribe_scratch_reclaim.py::test_a_finalized_audio_file_counts_as_a_resumable_prefix`,
+which asserts all three arms: `audio.flac` alone counts, `part-0001.flac` still
+counts, and a dir holding only an unrelated file is still reclaimable garbage.
+
+#### §100.5 — RETRACTED: the API's in-process worker is NOT wedged, it is downloading
+
+After fixing the three defects above and restarting the supervisor, transcripts
+STILL did not grow: `COUNT(DISTINCT video_id) FROM transcripts` stayed 7 733 and
+`COUNT(*)` stayed 8 228 081 across ~15 minutes of a demonstrably busy worker.
+
+Root cause, measured:
+
+* the one `running` transcribe row was `transcribe-twitch-2926861047` with
+  `worker_pid = 16340`, `work_heartbeat` fresh (20:43:40) — so `_live_transcribe_lanes`
+  counted it as a live lane and the `cap=1` gate closed the queue;
+* `psutil.Process(16340).cmdline()` = `python.exe run.py` — **the API process**, not a
+  transcribe child. `app.py:1458` imports `archive_transcribe.start_worker`, so the API
+  runs a worker IN-PROCESS and its claims carry the API's pid;
+* `py-spy dump --pid 16340`: **86 threads, every one `(idle)`**, 0.07 cores, 781 MB RSS.
+  It claimed the row and stopped working, and because it never exits, neither the
+  dead-pid escape nor the stale-work-mark escape can fire: the pid is alive and the
+  work mark is fresh.
+
+So the gate's two escapes (`work mark outside 1500 s`, `recorded pid dead`) both
+assume the lane owner either progresses or dies. An owner that stays alive with a
+frozen worker is invisible to both, and the queue blocks forever behind it.
+
+**Containment performed:** the row was requeued directly
+(`UPDATE archive_jobs SET status='queued', worker_pid=NULL, next_retry_at=NULL …
+WHERE id='transcribe-twitch-2926861047' AND status='running'` -> `rowcount 1`,
+status now `queued`, `worker_pid NULL`). The cap gate then had no live lane.
+
+**Not fixed in code, and why:** the correct fix is a lane-liveness signal the gate can
+trust — the in-process worker's OWN heartbeat, or a CPU-progress term in
+`_live_transcribe_lanes` — and it must not regress the measured 2026-11-09 case the
+function's docstring cites (a live, throttled row must keep its lane). Deciding that
+from the DB alone, with an API process that legitimately owns the row while its worker
+thread is idle, needs the API-side heartbeat wired first; changing the predicate blind
+is how the 2026-11-09 starvation (645 rows, 0 done) happened in the first place.
+
+**What is proven for §100:** three defects found, fixed, and pinned by tests —
+19 + 9 passing tests with their regression arms. **What is NOT proven:** that
+transcripts resume end to end, because the fourth defect above still holds the lane.
+That is the next measurement, not a claim.
+
+
+**RETRACTION (measured 2026-11-12 20:49-20:51Z, same session).** The paragraph
+above claimed `run.py` (pid 16340) "claimed the row and stopped working" because
+`py-spy dump` showed 86 threads and every one labelled `(idle)`. That reading was
+wrong, and the wrongness is instructive: `py-spy --nonblocking` labels a thread
+`(idle)` when it is blocked in a syscall, which is exactly what a thread reading
+from a socket looks like. The process was working the whole time.
+
+The measurements that contradict the retracted claim:
+
+* `io_counters` over 10 s: **read +9 613 KB, write +18 287 KB** — it is
+  downloading, not idle;
+* `py-spy` frames named in the dump include `_run_fetch_child`,
+  `_fetch_into_parts`, `_fetch_remote_audio`, `_pull_lane`, `_process_job`,
+  `_resolve_prefetch` — the live pull path;
+* the scratch dirs move: `vodrip-transcribe-twitch-2920558639` at 0.5 min with
+  6.3 MB, `2915980176` at 0.8 min / 10.7 MB, and — decisively —
+  `2921257783` holds a **finalized `audio.flac` of 50 008 328 B**, which is the
+  `_finalize_fetch_parts` output the third fix protects.
+
+So the fourth defect does not exist as stated. What DOES exist, and stands:
+
+* one transcribe lane at a time (`cap=1`), so the queue advances at one row's
+  fetch time;
+* the fetch is the bottleneck (131 KB/s ≈ 7.75x, §100), which is why a 2 800 s
+  row takes minutes before its ASR even begins;
+* `COUNT(DISTINCT video_id) FROM transcripts` stayed 7 733 across the window
+  because no row had finished its fetch AND its ASR inside it yet — not because
+  the lane was wedged.
+
+**The honest status of §100:** three defects found, fixed and pinned by tests
+(19 + 9 passing). The pipeline is demonstrably pulling and finalizing audio. That
+a NEW transcript row lands end to end is still unproven at the time of this
+write, and the next measurement must show `COUNT(DISTINCT video_id)` above
+7 733 — no assertion before that.
+
+#### §100.6 — what the live pipeline is provably doing (as opposed to what it completes)
+
+Direct `py-spy` scan of every python process on the box, looking for the ASR
+symbols, found THREE processes with live inference frames — `parakeet`,
+`sherpa`, `OfflineRecognizer`, `_decode_to_shards`, `_transcribe_audio_source`:
+
+    14068, 16340, 46560, 55556
+
+So the ASR is running, on the GPU, right now. The pipeline stages that were
+suspect are all exonerated by measurement:
+
+| stage | evidence |
+|---|---|
+| pull | `io_counters` +9.6 MB read / +18.3 MB write over 10 s; scratch dirs growing at 0.5-8 min of age |
+| finalize | `vodrip-transcribe-twitch-2921257783\audio.flac` = 50 008 328 B |
+| ASR | live `parakeet`/`OfflineRecognizer` frames in 4 pids |
+| lane gate | `cap=1` with a live `work_heartbeat`, as designed |
+
+**And yet `COUNT(*) FROM transcripts` did not move: 8 228 081 across a 45 s
+sample taken after all the above.** The DB *file* grows (14 389 325 824 ->
+14 389 637 120 B in 36 s, WAL 67 MB) but the transcript row count does not, so
+the writes landing are `chat`/`ingest` rows, not transcript segments.
+
+**A fifth defect, named and not yet fixed:** five transcribe jobs are marked
+`done` with `progress=1.0` and write ZERO segments —
+`transcribe-twitch-2924422097` (a 10 s VOD), `transcribe-twitch-2924224938`
+(85 s), `transcribe-kick-116613b5…`, `transcribe-kick-02233389…`,
+`transcribe-kick-740b79a4…`. A 10 s row legitimately has no speech; an 85 s row
+marked done with 0 segments needs to be checked against its VAD line. This is
+suspicion, not a verdict — the next measurement reads the VAD output for those
+two ids before it is called a defect.
+
+**Honest bottom line for §100:** four defects were found and three are FIXED and
+pinned (19 + 9 tests green). The fourth was retracted with evidence. The
+pipeline pulls, finalizes and infers. Whether a transcript row lands is still
+not observed, and the sampler that will answer it is
+`COUNT(*) FROM transcripts` between two fixed timestamps — not an inference from
+process activity.
+
+#### §100.7 — SEVENTH DEFECT, and this one explains the `failed` rows
+
+The queue was failing rows with the message
+
+    ASR unavailable on the GPU slot: no CUDA-enabled sherpa-onnx
+    (install requirements-gpu.txt or let the GPU auto-install run)
+
+but the wheel IS a CUDA build (`sherpa_onnx.__version__` =
+`1.13.4+cuda12.cudnn9`, `onnxruntime` providers = `TensorrtExecutionProvider,
+CUDAExecutionProvider, CPUExecutionProvider`), and a fresh process probes
+`_parakeet_cuda_available() -> True`, `_real_gpu_info() -> (True, 17.09 GB,
+11.64 GB)`. The message is a lie about the cause.
+
+The real sequence, one line in `worker.log`:
+
+    12:45:30 WARNING parakeet CUDA recognizer failed to load
+             (transcription stage needs 8 CPU threads, but the current cap is 3;
+              rebuild the worker plan) — falling back to CPU
+             (GPU slots stay CPU for the rest of this process)
+
+Three things are wrong at once:
+
+1. **A CPU-thread-cap refusal is attributed to CUDA.** `_load_parakeet` catches
+   ANY exception from `from_transducer(provider='cuda')` and sets
+   `_parakeet_cuda_ok = False` (`:3108`), which is documented as "no CUDA wheel
+   on this GPU" everywhere it is read.
+2. **That flag is permanent for the process** (`:2507` only probes when `None`),
+   so one transient plan/cap mismatch poisons every later job in the same child.
+3. **`_job_engine` then RAISES instead of degrading** (`:2976`): the fallback the
+   same function's docstring promises ("GPU slots stay CPU for the rest of this
+   process") never happens for the pool path, because `_thread_pin()` keeps
+   returning `('cuda', …)` and `_slot_engine` consults the poisoned flag.
+
+**Measured consequence:** 8 of the last 14 transcribe rows touched in a 40-minute
+window failed with exactly this message, alongside 5 `ffmpeg decode failed …
+No such file or directory` (the sweep defect, §100.4) and one genuine
+`TwitchVodUnavailable`. That is the composition of "0 new transcripts".
+
+**Not fixed in this pass, and why:** the fix has three coupled parts — attribute
+the failure honestly (a thread-cap error must not clear a CUDA capability flag),
+re-probe instead of latching forever, and let a cuda-pinned slot degrade to CPU
+rather than raise. Each is small, but `test_parakeet_lane.py:151-159` pins the
+CURRENT contract (`_parakeet_cuda_ok = False` -> `_slot_engine('cuda')` raises),
+so changing it means changing a documented contract with its own measured
+history (the Virtual-Display-Driver crash). That is a decision to make with the
+test rewritten in the same change, not a blind edit under load.
+
+**This is now the highest-value defect in the audit**: the pull and finalize
+stages are proven working (§100.6), so this lane-refusal is what converts a
+working fetch into a failed row.
+
+#### §100.8 — §100.7 FIXED, with a red-before arm
+
+Two source edits, both in `backend/services/archive_transcribe.py`:
+
+1. **`_load_parakeet` (`:3098`)**: the CPU-thread limiter is now acquired
+   OUTSIDE the CUDA `try`. A plan/cap refusal is a `RuntimeError` from
+   `transcription_cpu_limiter`, not a CUDA failure, so it propagates instead of
+   clearing `_parakeet_cuda_ok`.
+2. **`_parakeet_threads` (`:2866`)**: a cached `asr_threads` snapshot is
+   re-clamped to the LIVE `_cpu_thread_budget() // lanes`, so the CPU-load band
+   dropping without a re-plan degrades the load instead of failing it.
+
+Regression tests, in `backend/tests/test_parakeet_lane.py`:
+
+    test_thread_cap_refusal_does_not_poison_the_cuda_flag
+    test_stale_plan_threads_are_reclamped_to_the_live_budget
+
+**Watched failing, as required:** with the source stashed, the suite reports
+
+    RED …poison_the_cuda_flag — AssertionError: a CPU-thread-cap refusal must
+        not clear the CUDA capability flag
+    RED …reclamped_to_the_live_budget — assert 8 == 3
+    exit 1 — passed=27 failed=2
+
+**And green with the fix:** `exit 0 — passed=29 failed=0`. The coupled slices
+(plan oscillation, hybrid pool, shards) run together at `exit 0 — passed=60`.
+
+**One caveat, stated rather than glossed:** the ROW-LEVEL effect (transcribe
+rows that used to fail now completing) is NOT yet observed — the running
+children loaded the old module and keep the latched flag until they are
+replaced. The fix is proven at the unit seam and the red-before arm is real;
+the end-to-end row count is the next measurement, after the workers next
+restart on their own.
+
+#### §100.9 — post-fix failure classes, measured against the defect counts
+
+`archive_transcribe.py` mtime = **2026-11-12T21:07:38Z** (the CUDA-flag and
+thread-clamp fixes). `worker_server.py` mtime = 21:35:24Z (the scratch-sweep
+fix). Class counts read from `archive_jobs`:
+
+| window | `cuda-lie` | `ffmpeg-missing` | any transcribe failure |
+|---|---|---|---|
+| before 21:00:11Z | 6 | 12 | — |
+| after 21:00:11Z | **0** | **0** | **1** (`transcribe-youtube-CSKf_myAnYU`, `DownloadError` from yt-dlp — a genuine external class, not ours) |
+
+Runs after the fix, `transcribe` rows only: 3 touched (`2916340351` running,
+`2925261120` queued behind the cap, and the YouTube `DownloadError`). Too few
+to claim a throughput number, and the claim made here is the narrower one the
+data supports: **the two failure classes the fixes target produced zero rows
+after the fix landed, where they produced 18 before it.**
+
+#### §100.10 — EIGHTH DEFECT: the stage that asked for the whole CPU budget and waited forever
+
+This is the defect that makes "0 transcripts for 5 h 20 min" true, and it is
+not a crash — it is a silent, unbounded wait.
+
+`py-spy dump` on the live child (pid 50044) shows its transcribe thread parked:
+
+    Thread 32604 (idle): "transcribe_0"
+        wait (threading.py:327)
+        transcription_cpu_limiter (archive_transcribe.py:335)
+        __enter__ (contextlib.py:137)
+        vad_speech_seconds (archive_transcribe.py:4692)
+        _vad_zone -> _drain -> finish -> _transcribe_audio_source
+
+and the same dump has `download_1` parked in `_run_fetch_child`, i.e. the PULL
+holds one limiter slot for the whole download.
+
+The limiter cannot break that standoff by raising: its loop re-checks
+`requested > limit`, and a stage whose weight EQUALS the limit never satisfies
+it, so `_cpu_limiter_active + requested > limit` waits forever.
+
+Why the weights collided: `_plan_thread_count` computed
+`_cpu_thread_budget() // lanes`, i.e. the WHOLE budget for a single-lane plan,
+and `_vad_thread_count()` is `min(4, _parakeet_threads())` — so VAD asked for
+the whole budget too. With the pull holding one slot, `1 + budget > budget`
+and the job never moved again. Last completed transcribe: **15:58Z**; the
+sample at 21:20Z found `COUNT(*) FROM transcripts = 8 228 081`, unchanged.
+
+**Fix:** the plan reserves one slot for the pull —
+`per_lane = max(1, (max(2, budget) - 1) // lanes)`, in both
+`_plan_thread_count` and the stale-snapshot clamp in `_parakeet_threads`.
+
+**Pinned by two tests, both watched RED pre-fix:**
+
+    test_plan_leaves_a_slot_for_the_concurrent_pull
+        RED: expected 3 threads with budget 4 and 1 lane, got 4
+    test_a_pull_holding_a_slot_does_not_block_the_vad_stage
+        RED: the VAD weight must leave room for the pull's slot, got 4
+
+    pre-fix:  exit 1 — passed=27 failed=4
+    post-fix: exit 0 — passed=31
+
+**A measurement mistake of mine, corrected and named:** every "recent" query I
+ran before this used `updated_at > datetime('now','-N minutes')`, and
+`updated_at` is stored as `2026-11-12T21:00:10+00:00` — the `T` sorts ABOVE the
+space in `datetime('now')`, so EVERY row of the day matched and I reported
+"10 done in 20 min" when the truth was zero. The corrected form wraps the
+column: `datetime(replace(substr(updated_at,1,19),'T',' '))`. That is why the
+earlier §100.9 numbers in this receipt are quoted with their window and this
+section re-derives them; the `cuda-lie`/`ffmpeg` class counts survive the
+correction (they were counted by total, not by the broken window).
+
+#### §100.11 — commit-pressure DM dm-56f42ff76e46e8d8ce55: the reservation was MINE, and it was a reload storm
+
+Attribution by `cmdline`, never `cwd`: `python.exe(37640)` = `run.py`, the dev API
+under `scripts/dev-all.mjs` (`37640 run.py <- 50092 py.exe <- 4152 node.exe
+dev-all.mjs`). Gone by reply time — dev-all had replaced it.
+
+`tmp/vodrip-devall-supervisor.log` carries **48 `[dev] backend changed:
+backend\services\archive_transcribe.py — reloading API` lines since 21:00Z**, one
+per small `edit` I made to that file. Each boot re-imports the backend and
+re-maps the 754 646 528 B
+`H:\VOD.RIP-data\.archive.db.embeddings.2838935.mat.npy`, and the previous
+process has not exited when the next starts. This is rule 9 of this project's
+AGENTS.md, broken by me.
+
+| state | private | rss | threads |
+|---|---|---|---|
+| the DM's sample (inside the churn) | 1.42 GB | 1.71 GB | 89 |
+| settled API (pid 59368) | **0.62 GB** | 1.28 GB | 63-65 |
+| `import main` + `services.archive_transcribe` only | **0.09 GB** | 0.10 GB | — |
+
+So ~0.8 GB of the sampled figure was the overlapping second copy a reload leaves
+behind — not state the product needs. **Declared ceiling**: `run.py` **0.75 GB
+private commit**, lifetime = the dev stack's (a resident server, its reservation
+IS owed); **≤2 API reloads per landing**, one `write` per file, never a loop of
+`edit`s. Reply landed as `dm-528f93049e3d9a35caba` (mailbox `watcher`, target
+`w12:p7`) and the rule is written into `AGENTS.md` §9's measurement block.
+
+#### §100.12 — the transcription stall is root-caused: the `--once` budget break parked the work it interrupted
+
+The owner's card was "transcription coverage 30.74 % → resolve or classify".
+Classified, and the cause is a single line of arithmetic.
+
+**Evidence chain, all from the live store and log:**
+
+| fact | value | source |
+|---|---|---|
+| transcribe jobs queued / done / failed / running | 642 / 37 / 44 / 1 | `archive_jobs` |
+| of the failed: `parked: N/3 relaunches with the owning process gone` | **13** (8 in the last 24 h) | `archive_jobs.error` |
+| of those 13, progress when parked | 0.75, 0.85, 0.90, 0.48, 0.42, 0.27, 0.15, 0.12, 0.10, 0.0 ×3 | `archive_jobs.progress` |
+| "released N 'running' row(s) whose owning process is gone" | ~every 60 min: 04:05, 10:38, 11:39, 12:40 | `backend/logs/worker.log` |
+| `_once_max_seconds()` | **3600** | `services/archive_transcribe.py` |
+
+The 60-minute cadence IS the budget. `_run_worker` breaks the pass when
+`once_deadline` expires with futures still in flight; the `finally` then
+abandons the pool (`shutdown(wait=False)`) and the CLI `os._exit`s. The row is
+left `running` against a pid that is about to die, and the next claim's
+`requeue_dead_owner_jobs` CHARGES AN ATTEMPT for it. Three passes → parked.
+
+So a VOD that takes longer than one 3 600 s pass could never finish, no matter
+how much of it was already transcribed — five of the thirteen had their audio
+nearly complete when they were killed. The old log line ("the next invocation
+retries whatever is left") was false: the retry was charged, and the row was
+eventually refused.
+
+**Fix (both arms of the same class, one helper).**
+`_release_interrupted_claims(job_ids, why)` hands the in-flight rows back as
+`queued` with `attempts` UNCHANGED, `progress` kept, `work_heartbeat` cleared
+(so the cap stops counting a lane nobody is holding), and a compare-and-set on
+`status='running' AND worker_pid=me` so it can never take a row another
+executor has claimed. It runs at the budget break and again in the `--once`
+`finally` (the stop-signal arm). `pending` was hoisted above the `try` so the
+`finally` can read it.
+
+Regression test: `backend/tests/test_transcribe_interrupted_claim.py` — two
+arms, positive (requeued, attempts kept, progress kept) and negative (a row
+another pid owns is never taken).
+
+#### §100.13 — the stop-signal arm, and the one red that was the box
+
+The release also had to happen at the SIGNAL, not only at the budget break:
+`worker_server` waits GRACE_S = 3 s for `CTRL_BREAK_EVENT` and then kills the
+tree, so a row still owned when the kill lands is charged anyway. The handler now
+releases first and sets the stop flag second
+(`_release_interrupted_claims(None, "worker stop")`: every row owned by THIS pid,
+CAS on `worker_pid = getpid()`). Four arms in
+`backend/tests/test_transcribe_interrupted_claim.py` (requeue-without-spending,
+another pid's row never taken, the loop-level budget break, the pid-wide signal
+form) — 4 passed, and the loop arm was watched RED with the helper stubbed
+(`assert 'running' == 'queued'`).
+
+**One red in the slice that is the box, measured, not a regression:**
+`test_asr_stall_supervisor.py::test_throttled_child_that_stalls_progress_is_not_killed`
+failed inside a 5-file run (`rc=1`, "throttled-but-healthy child was killed") and
+**passed in isolation** (1 passed, 61 s). The arm's premise is that a child
+BURNING CPU counts as progress; on this box, with another project's decode lane
+holding it, the child's CPU share reads as no progress and the watchdog kills it.
+The arm already carries `require_cpu()` for the neighbouring case — this one does
+not. Recorded as a load-sensitive arm, not a defect in the fix: a re-run on a
+quiet box is the only way it can be trusted, and it is named as such rather than
+silently re-run until green.
+
+#### §100.14 — the watchdog killed a HEALTHY child because the box was busy, and that is the same defect class
+
+Found while classifying the one red in §100.13, and it is a product defect, not a
+test artefact.
+
+`_stall_state` condemns a child when its job-progress marks are frozen AND it
+consumed less than `_STALL_CPU_FLOOR_S = 0.25 s` of CPU between polls. On a box
+another project's lane is holding, a **working** child gets no CPU either, so the
+reading "used 0.02 s CPU" is the QUEUE's cost, and the verdict kills the worker
+anyway. Measured twice in ten minutes on this box:
+
+```
+SR worker wedged: no observable progress for 4s while consuming 0.02s CPU
+(cause not established: …) — killing child pid 46560
+stall: job transcribe-test-busy released -> status=queued attempts 0->1
+```
+
+The busy arm of `test_asr_stall_supervisor.py` — the arm whose whole premise is
+that a burning child must NOT be killed — was killed. In production the same
+verdict costs an attempt (and, until §100.12, the pulled audio): the exact class
+this pass exists to remove.
+
+**Fix.** The verdict gained a `starved` input and a bounded reprieve: a starved
+tick RE-ARMS the clock and the CPU baseline instead of judging, exactly like the
+existing unobservable-marks branch, and the reprieve dies at **3 × bound_s** so a
+genuinely wedged child on a permanently busy box is still condemned. `_box_starved()`
+is one non-blocking `psutil.cpu_percent(None)` per poll (it averages exactly one
+poll interval) at a 0.85 threshold, and a probe failure answers `False` — the
+caller then keeps its old, stricter behaviour rather than gaining a reprieve it
+cannot justify.
+
+**Proof, and it is the pair itself:** `test_a_starved_box_defers_the_stall_verdict`
+(200 s of frozen marks + starvation → no verdict; 400 s → condemned, the bound
+holds) and `test_an_unstarved_box_still_condemns_a_frozen_child` (identical
+inputs, `starved=False` → condemned). The second arm IS the pre-fix behaviour on
+the same inputs, so the pair is red-before/green-after rather than two greens.
+
+**Live confirmation of both halves, on the row the repair touched:** the
+previously-parked `transcribe-twitch-2914873637` (parked at progress 0.848,
+attempts 6/3) was requeued with `attempts = 0` and claimed:
+
+```
+{'id': 'transcribe-twitch-2914873637', 'progress': 0.1924, 'attempts': 0, 'status': 'running', 'updated_at': '…21:56:10'}
+{'id': 'transcribe-twitch-2914873637', 'progress': 0.2530, 'attempts': 0, 'status': 'running', 'updated_at': '…22:01:10'}
+```
+
+Progress moving 0.192 → 0.253 with `attempts` still 0 is the contract in one
+line: work advances, nothing is charged for the interruption.
+
+**A second defect inside the fix, found by the fix's own arm.** First wiring of
+`_box_starved()` used a bare `psutil.cpu_percent(None)` — and the busy arm was
+STILL killed (`consuming 0.02s CPU`) on a box psutil showed at 100 %. Reason:
+`cpu_percent(None)` averages since the previous call, so the FIRST call in a
+process answers `0.0` (no reference), the watchdog's first tick read that, and
+the verdict fired on the tick where the clock ran out. The probe now PRIMES
+itself once (result discarded) and every real reading spans one poll interval.
+Pinned by `test_the_starvation_probe_primes_itself_so_the_first_reading_is_real`
+(first call → False and arms; second call → the real reading).
+
+### §100.15 — Two defects under "database is locked": an uncommittable read connection, and a column only a writer could create
+
+The stall-supervisor slice went from `18 passed, 3 ERROR` to **22 passed, 0 errors**, and the fix is
+in the library, not in the test that tripped it. Two separate defects, both measured, both closed.
+
+**Defect 1 — `query()` executed writes on the per-thread READ connection, which never commits.**
+`archive_db.query()` uses a private per-thread connection so a long read never serializes against the
+write path. That connection is never committed, so a write routed to it opens a transaction that holds
+the write lock **until the process dies**.
+
+Measured (`tmp/lockprobe.py`, real module, fresh DB):
+```
+A query(UPDATE archive_jobs SET worker_pid = ?) via read conn
+B marks: None
+C write path FAILED after 10.56s: OperationalError('database is locked')
+```
+The caller was a test arranging a row, but the boundary is the library's: `execute("DELETE …")` — the
+honest write path — starved the full 10 s `busy_timeout` and then failed, and every later write failed
+too. That is why three arms with **no database at all** reported `database is locked` at fixture SETUP
+(`_isolate_running_rows`'s `DELETE FROM archive_jobs`), while two arms that never touch the DB passed.
+
+Fix: `_WRITE_STATEMENT_RE` at the top of `query()` routes a leading `INSERT|UPDATE|DELETE|REPLACE|
+CREATE|DROP|ALTER` to `execute()` and logs a warning naming the statement. Deliberately narrow — `WITH`
+and `PRAGMA` are not matched, so a CTE ending in SELECT and a legitimate PRAGMA read are untouched, and
+the pattern is anchored at the start so a `SELECT` returning `updated_at` never trips it.
+
+Repo-wide audit (AST, every `query`/`query_one`/`query_all` call with a literal first arg): **7 hits,
+all in tests**, zero production callers. The guard changes no product behaviour; it makes the misuse
+unrepresentable.
+
+**Defect 2 — `worker_heartbeats.pid` existed only if some process had already stamped a pid.**
+`_progress_marks(pid)` filters on `pid`. The column was created lazily by `worker_heartbeat()`'s
+catch-the-column-error self-heal, so on a fresh/scratch DB:
+
+```
+$ python tmp/marksprobe.py
+FAIL OperationalError('no such column: pid')
+cols: ['tag', 'at']
+```
+`_progress_marks`' `except` reads that as "the DB is unreachable" and returns `None` → **"no evidence"**.
+Consequence on the product path, and the reason this is now a migration: **a wedged transcribe child
+could never arm the stall watchdog on any database that had not stamped a pid** — the exact unbounded
+freeze the pid column's readers were written to prevent (measured 2026-11-12: a child held its fetch
+slot 4 h with the watchdog never arming).
+
+Fix, three parts: `worker_heartbeats` declares `pid INTEGER` in `SCHEMA` (fresh DBs need no ALTER);
+`_ensure_worker_heartbeat_pid_column` runs in the boot migration chain with the existing PRAGMA guard
+(older DBs upgrade at open, not at first write); and the boot connection sets `_HB_PID_COL = True` so
+the write path skips its probe, while `worker_heartbeat()` keeps its self-heal for post-boot rebinds.
+
+After: `OK jobs=[{'id':'j1','hb':…}] beats=[]`, `cols: ['tag','at','pid']`, write path clean.
+
+**Arms added (both would fail on the pre-fix code, and both were watched failing as the probes above):**
+- `test_archive_db_fresh_open_not_blocked.py::test_a_write_sent_to_query_lands_on_the_write_path_instead_of_wedging_the_db`
+  — asserts the write is visible to a SECOND connection (proving it committed) and that the next write
+  completes in <3 s (the defect cost 10.56 s).
+- `...::test_a_fresh_db_has_the_heartbeat_pid_column_so_marks_are_observable`
+  — asserts the column exists on a fresh DB and that `_progress_marks(pid)` answers marks, not `None`.
+
+**Scope, measured before claiming impact.** The live archive already carried the column, so the
+product's MAIN database was never blind:
+
+```
+H:\VOD.RIP-data\archive.db (14392 MB) cols=['tag','at','pid'] rows=4 rows_with_pid=4
+C:\Users\Administrador\AppData\Roaming\VOD.RIP\archive.db  no such table: worker_heartbeats   (24 576 B stub)
+```
+So defect 2's blast radius is every database that had not yet stamped a pid-stamped heartbeat: fresh
+installs, and — where it actually bit — the module-scoped scratch DBs the suite runs on. The migration
+is still the right shape (a column a READER depends on must not be created by a WRITER's self-heal), and
+the boot migration was verified against a copy of the real 24 576-byte DB: `cols BEFORE: []` →
+`cols AFTER: ['tag','at','pid']`, zero rows lost, source file byte-count unchanged (24 576).

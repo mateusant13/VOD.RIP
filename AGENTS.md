@@ -164,6 +164,35 @@ storm competes with the tests); and when a subagent is given backend files, tell
 side of this storm is fixed (`background_server._singleton_mutex_held`, 3 488 ms → 106 ms per refused
 spawn), so the remaining cost is the reloads themselves.
 
+**MEASURED AGAIN 2026-11-12, from the watcher's side (COMMIT DM dm-56f42ff76e46e8d8ce55).** One lane
+editing `backend/services/archive_transcribe.py` in ~10 small `edit` calls put **48
+`[dev] backend changed: … reloading API` lines into `tmp/vodrip-devall-supervisor.log` in 40 minutes**
+(one per save, no debounce), and the watcher sampled inside that churn: `python.exe(37640)` at
+**1.42 GB private commit / 1.71 GB rss, parked**. The API settles at **0.62 GB private / 1.28 GB rss**
+once the edits stop, and a bare `import main` + `services.archive_transcribe` costs **0.09 GB**. So
+~0.8 GB of the sampled number was the OVERLAPPING second copy a reload leaves behind, not state the
+product needs. Declared ceiling, per the watcher's demand (`run.py`, a resident server — its
+reservation IS owed): **0.75 GB private commit**, lifetime = the dev stack's; **at most 2 API reloads
+per landing** (one `write` per file, never a loop of `edit`s). A multi-edit landing into `backend/`
+while the stack runs is a commit-pressure event, and the DM names it as one.
+
+**The ORDER of answers is fixed: optimize, batch, reuse, do it once — a cap comes LAST (owner order
+2026-11-12, relayed by the watcher).** A declared ceiling is a decision, never a substitute for making the
+work cheaper: the preferable answers are do less, do it once, batch it, reuse a result, make it
+incremental, drop the duplicate. A limit that was not measured is not a limit, so every ceiling carries
+the number it came from — measured today for this API: **0.68 GB private commit, flat across three real
+`POST /api/preview/session` requests** (base 0.68, peak 0.68), settled 0.62 GB, `import` floor 0.09 GB.
+That is why the declaration is `0.75 GB` and not larger: the 1.42 GB a parked-commit DM sampled was the
+reload churn itself (two APIs alive at once, the 754 646 528 B `.archive.db.embeddings.*.mat.npy` mapped
+in both), not a ceiling the process needs. A ceiling chosen to make a knob bind is a guess with a witness.
+
+**The declaration is LIVE as of 2026-11-12** (`[[perf.commit_parked_declared]]` in `I:\!watcher\config\watcher.toml`,
+row `match = "vod.rip\\backend"`, `max_gb = 0.75`, scoped by cwd so no foreign `run.py` inherits it). It
+REPLACES the 1.0 GB global floor for this process in both directions — measured by the watcher in-process:
+0.69 GB silent (`basis=declared`), **0.90 GB raises the DM even though it is under the old floor**, 1.42 GB
+raises with `declared_gb 0.75 / floor_gb 1.00` in the evidence. So the number above is not decoration: it is
+the boundary this tree is judged by, and raising it without a measurement would be the guess this rule forbids.
+
 ## Storage: how many bytes this project generated, and on WHICH disk (owner order 2026-11-08)
 
 A worktree, a clone, a model cache or a build cache lives OUTSIDE the repo, so a `du` of this

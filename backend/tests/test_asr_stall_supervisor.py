@@ -407,7 +407,16 @@ def test_busy_healthy_child_is_not_killed(logf):
 def test_throttled_child_that_stalls_progress_is_not_killed(logf):
     """The false-positive trap: alive and burning CPU, but no progress mark
     for longer than the bound (a slow chunk, or a network fetch on a
-    throttled box). CPU consumption counts as progress, so no kill."""
+    throttled box). CPU consumption counts as progress, so no kill.
+
+    The premise is CPU BURN, so it carries the same per-arm share guard as the
+    busy arm above. MEASURED 2026-11-12: without it this arm failed inside a
+    5-file run on a box another project's decode lane was holding (the child's
+    share read as no progress, so the watchdog killed it, rc=1) and passed in
+    isolation 61 s later. A cost measured under starvation is the queue, never
+    the instrument.
+    """
+    require_cpu()
     job = _make_running_job("transcribe-test-throttled")
     proc = _spawn("quiet", {
         "VODRIP_TEST_JOB_ID": job,
@@ -607,3 +616,138 @@ def test_progress_marks_tolerate_an_unreachable_db(monkeypatch):
     # And a dead child must not be reportable as stalled either.
     assert ws._process_cpu_seconds(99999999) is None
 
+
+
+# --- the marks must be the CHILD's, not the box's -------------------------
+
+def test_progress_marks_ignore_other_processes_heartbeats():
+    """MEASURED 2026-11-12: a wedged child kept its fetch slot for 4 h because
+    this function read every `worker_heartbeats` row, including the
+    `app-activity` and `background` rows OTHER processes stamp every minute.
+
+    Those rows move whatever the transcribe child is doing, so the mark string
+    changed on every poll, `_stall_state` never saw a frozen set, and the
+    parent's `_stall_watchdog` never armed. Grabbed live: `app-activity`
+    20:11:05 -> 20:12:09 across 65 s while the child sat at 0.00 CPU and had
+    overrun its 3600 s `--once` budget by 3 h 20.
+
+    Driven through `archive_jobs` (a column the schema already carries) rather
+    than `worker_heartbeats`, whose `pid` column is added by a lazy ALTER that
+    a scratch DB cannot always take. Same rule, no migration in the way:
+    another process's row must not move THIS child's marks.
+    """
+    child_pid = 424242
+    foreign_pid = 999001
+    mine = _make_running_job("transcribe-test-marks-mine")
+    theirs = _make_running_job("transcribe-test-marks-theirs")
+    archive_db.query(
+        "UPDATE archive_jobs SET worker_pid = ? WHERE id = ?", (child_pid, mine))
+    archive_db.query(
+        "UPDATE archive_jobs SET worker_pid = ? WHERE id = ?",
+        (foreign_pid, theirs))
+
+    before = ws._progress_marks(child_pid)
+    assert before is not None
+    assert mine in before, "the child's own running row must be a mark"
+    assert theirs not in before, (
+        "another process's running row must not be a mark for this child")
+
+    # The box keeps working: only the FOREIGN row advances.
+    time.sleep(1.1)  # the heartbeat column is second-resolution
+    archive_db.query(
+        "UPDATE archive_jobs SET heartbeat = ? WHERE id = ?",
+        (archive_db._now_iso(), theirs))
+    after = ws._progress_marks(child_pid)
+    assert after == before, (
+        "a foreign row advancing must not read as this child's progress")
+
+    # The child's OWN row advancing DOES move its marks.
+    time.sleep(1.1)
+    archive_db.query(
+        "UPDATE archive_jobs SET heartbeat = ? WHERE id = ?",
+        (archive_db._now_iso(), mine))
+    assert ws._progress_marks(child_pid) != before, (
+        "this child's own progress must still be observable")
+
+    # Unscoped, the foreign tick DOES move the marks — that is the defect.
+    unscoped_before = ws._progress_marks()
+    time.sleep(1.1)
+    archive_db.query(
+        "UPDATE archive_jobs SET heartbeat = ? WHERE id = ?",
+        (archive_db._now_iso(), theirs))
+    assert ws._progress_marks() != unscoped_before, (
+        "the unscoped reading is what moved on every poll; keep it honest "
+        "so the regression cannot silently come back")
+
+
+# --- 7. a starved box is not a wedged child --------------------------------
+
+def test_a_starved_box_defers_the_stall_verdict():
+    """Frozen marks + no CPU, but the MACHINE is saturated: no verdict.
+
+    MEASURED 2026-11-12: the busy arm of this file was killed with
+    "consuming 0.02s CPU" while another project's decode lane held the box, and
+    the same arm passed in isolation. A child the OS cannot schedule burns no
+    CPU, and the verdict cannot tell that from a wedge — so the reprieve is the
+    only honest reading. The clock is re-armed, not the verdict removed.
+    """
+    h = {"armed": False, "last_marks": None, "last_progress_wall": 0.0,
+         "cpu_baseline": None, "error": None}
+    assert ws._stall_state(h, 0.0, marks="a", cpu_seconds=10.0) is None
+    # 200 s of frozen marks, and the box is starved for all of it.
+    assert ws._stall_state(
+        h, 200.0, marks="a", cpu_seconds=10.0, bound_s=100.0,
+        starved=True, starved_for_s=200.0,
+    ) is None
+    # The reprieve is BOUNDED: past 3x the bound the wedge is condemned even on
+    # a permanently busy box, so this defers a verdict instead of removing it.
+    reason = ws._stall_state(
+        h, 400.0, marks="a", cpu_seconds=10.0, bound_s=100.0,
+        starved=True, starved_for_s=400.0,
+    )
+    assert reason and "wedged" in reason
+
+
+def test_an_unstarved_box_still_condemns_a_frozen_child():
+    """The negative arm: without starvation the old verdict is untouched."""
+    h = {"armed": False, "last_marks": None, "last_progress_wall": 0.0,
+         "cpu_baseline": None, "error": None}
+    assert ws._stall_state(h, 0.0, marks="a", cpu_seconds=10.0) is None
+    reason = ws._stall_state(
+        h, 200.0, marks="a", cpu_seconds=10.0, bound_s=100.0, starved=False,
+    )
+    assert reason and "wedged" in reason
+
+
+def test_the_starvation_probe_primes_itself_so_the_first_reading_is_real():
+    """The probe's first call is a PRIMER, not a reading.
+
+    MEASURED 2026-11-12: without priming, `psutil.cpu_percent(None)` answers 0.0
+    on its first call (no previous reference), so the watchdog's first tick saw
+    a quiet box while psutil showed 100 % — the reprieve never applied and the
+    busy child was still killed. This pins the contract, not the CPU reading:
+    the first call answers False AND arms the probe, and the monkeypatched
+    reading is what the second call returns.
+    """
+    class _Fake:
+        calls = 0
+
+        @staticmethod
+        def cpu_percent(interval=None):
+            _Fake.calls += 1
+            return 0.0 if _Fake.calls == 1 else 100.0
+
+    import psutil
+
+    monkeypatch_psutil = _Fake()
+    saved = psutil.cpu_percent
+    primed_saved = ws._BOX_STARVED_PRIMED
+    try:
+        psutil.cpu_percent = monkeypatch_psutil.cpu_percent
+        ws._BOX_STARVED_PRIMED = False
+        assert ws._box_starved() is False, "the primer must not read as a verdict"
+        assert ws._box_starved() is True, "the second call is the real reading"
+        assert _Fake.calls == 2
+    finally:
+        psutil.cpu_percent = saved
+        ws._BOX_STARVED_PRIMED = primed_saved

@@ -2851,10 +2851,23 @@ def _parakeet_langs() -> frozenset[str]:
 
 
 def _plan_thread_count(plan: Any) -> int:
-    """Return one recognizer's threads for an immutable lane plan."""
+    """Return one recognizer's threads for an immutable lane plan.
+
+    The budget is shared with the PULL, which holds one slot for a whole
+    download (`_fetch_into_parts` wraps `_run_fetch_child`). A stage that
+    asks for the WHOLE budget therefore cannot acquire it while a fetch is in
+    flight, and `transcription_cpu_limiter` does not raise for it —
+    `_cpu_limiter_active + requested > limit` simply waits, and when
+    `requested == limit` the re-check `requested > limit` is False, so the
+    wait is UNBOUNDED. MEASURED 2026-11-12: `transcribe_0` sat in
+    `transcription_cpu_limiter` -> `vad_speech_seconds` for 20+ minutes with
+    `download_1` holding a slot, while `COUNT(*) FROM transcripts` never moved
+    and the job never completed. Leave one slot for the pull."""
     lanes = max(1, len(plan))
     cores = os.cpu_count() or 4
-    return max(1, min(_PARAAKEET_MAX_THREADS, cores // lanes, _cpu_thread_budget() // lanes))
+    budget = max(2, _cpu_thread_budget())  # >=2 so the reserved slot exists
+    per_lane = max(1, (budget - 1) // lanes)
+    return max(1, min(_PARAAKEET_MAX_THREADS, cores // lanes, per_lane))
 
 
 def _parakeet_threads(plan: Optional[Any] = None) -> int:
@@ -2865,7 +2878,14 @@ def _parakeet_threads(plan: Optional[Any] = None) -> int:
     if plan is None:
         cached = getattr(_multi_tls, "asr_threads", None)
         if cached is not None and getattr(_multi_tls, "plan", None) is not None:
-            return cached
+            # The plan snapshot can be STALE against the live budget: the
+            # CPU-load band moves without a re-plan (measured 2026-11-12, a
+            # slot cached 8 threads while the live cap had dropped to 3, and
+            # transcription_cpu_limiter then refused the load). Re-clamp to
+            # the live budget so a stale plan degrades instead of failing.
+            lanes = max(1, len(_multi_tls.plan))
+            budget = max(2, _cpu_thread_budget())
+            return max(1, min(cached, (budget - 1) // lanes))
         plan = getattr(_multi_tls, "plan", None)
         if plan is None:
             plan = tuple(_worker_plan())
@@ -3095,25 +3115,30 @@ def _load_parakeet(provider: str = "cpu") -> Any:
         kwargs["provider"] = provider
     # Big sequential reads instead of page faults (see _prefault_model_files).
     _prefault_model_files([kwargs["encoder"], kwargs["decoder"], kwargs["joiner"], kwargs["tokens"]])
-    try:
-        with transcription_cpu_limiter(threads):
+    # The CPU-thread budget is a PLAN error, not a CUDA error: acquire the
+    # limiter OUTSIDE the CUDA try so a cap refusal propagates as what it is
+    # instead of clearing the CUDA capability flag. This used to poison every
+    # later job in the process with a bogus "no CUDA-enabled sherpa-onnx"
+    # (measured 2026-11-12: one cap mismatch at 12:45 latched the flag and 8
+    # of 14 transcribe rows then failed on a lane that was healthy).
+    with transcription_cpu_limiter(threads):
+        try:
             rec = sherpa_onnx.OfflineRecognizer.from_transducer(**kwargs)
-        if provider != "cpu":
-            with _cuda_resident_lock:
-                _cuda_recognizers_resident += 1
-    except Exception as exc:
-        if provider == "cpu":
-            raise
-        global _parakeet_cuda_ok
-        _parakeet_cuda_ok = False
-        kwargs.pop("provider", None)
-        logger.warning(
-            "parakeet CUDA recognizer failed to load (%s) — falling back to CPU "
-            "(GPU slots stay CPU for the rest of this process)", exc,
-        )
-        with transcription_cpu_limiter(threads):
+            if provider != "cpu":
+                with _cuda_resident_lock:
+                    _cuda_recognizers_resident += 1
+        except Exception as exc:
+            if provider == "cpu":
+                raise
+            global _parakeet_cuda_ok
+            _parakeet_cuda_ok = False
+            kwargs.pop("provider", None)
+            logger.warning(
+                "parakeet CUDA recognizer failed to load (%s) — falling back to CPU "
+                "(GPU slots stay CPU for the rest of this process)", exc,
+            )
             rec = sherpa_onnx.OfflineRecognizer.from_transducer(**kwargs)
-        provider = "cpu"
+            provider = "cpu"
     logger.info(
         "Parakeet recognizer loaded in %.1fs (provider=%s threads=%d, cache=%s)",
         time.monotonic() - t0, provider, threads, _parakeet_cache_dir(),
@@ -7945,6 +7970,81 @@ def _release_unrun_claim(job_id: Optional[str]) -> bool:
     return moved
 
 
+def _release_interrupted_claims(job_ids, why: str) -> int:
+    """Hand back rows this pass was RUNNING when it had to stop.
+
+    A defended stop (the `--once` budget, a supervisor's stop signal) ends the
+    loop while futures are still in flight; `run_worker`'s `finally` then
+    abandons the pool (`wait=False`) and the CLI `os._exit`s, so those rows
+    stay `running` owned by a pid that is about to disappear. The next claim's
+    `requeue_dead_owner_jobs` sees a dead owner and CHARGES AN ATTEMPT.
+
+    MEASURED 2026-11-12 (this is the whole transcription stall): every distinct
+    "released N 'running' row(s) whose owning process is gone" line in
+    `backend/logs/worker.log` lands ~60 min apart — 04:05, 10:38, 11:39, 12:40 — and
+    60 min is exactly `_once_max_seconds()`. Each one charged a row that was
+    mid-transcription, so a VOD longer than one pass could never finish: after
+    three passes `requeue_dead_owner_jobs` parked it. 13 transcribe rows are
+    parked with `parked: N/3 relaunches with the owning process gone, no
+    recorded work`, 8 of them in the last 24 h, five at progress 0.75-0.90 (the
+    work was nearly DONE when the budget killed it) and five at 0.0.
+
+    An attempt is the budget for a job that CANNOT run. A pass that ran out of
+    time is not that: it did real work, it kept `progress`, and its audio cache
+    is what lets the next pass continue. So this release charges NOTHING and
+    keeps `progress`; it clears `work_heartbeat` so the cap stops counting the
+    row as an active lane, and compare-and-sets on `status='running' AND
+    worker_pid=me` so it can never steal a row another executor has taken.
+    """
+    released = 0
+    ids = list(job_ids) if job_ids is not None else [None]
+    for job_id in ids:
+        try:
+            if job_id:
+                cur = archive_db.execute(
+                    "UPDATE archive_jobs SET status = 'queued', updated_at = ?, "
+                    "heartbeat = ?, work_heartbeat = NULL, worker_pid = NULL, "
+                    "error = ? WHERE id = ? AND status = 'running' AND worker_pid = ?",
+                    (
+                        _now_iso(),
+                        _now_iso(),
+                        ("requeued: %s stopped the pass before this job finished; "
+                         "attempt not spent" % why)[:400],
+                        job_id,
+                        os.getpid(),
+                    ),
+                )
+            else:
+                # No id list: release EVERY row this process owns. Used by the
+                # stop-signal handler, which runs before the loop can hand back
+                # its `pending` map and has no time for it — the supervisor
+                # waits only 3 s before it kills the tree, and a hard kill
+                # charges the attempt this helper exists to refund.
+                cur = archive_db.execute(
+                    "UPDATE archive_jobs SET status = 'queued', updated_at = ?, "
+                    "heartbeat = ?, work_heartbeat = NULL, worker_pid = NULL, "
+                    "error = ? WHERE status = 'running' AND worker_pid = ?",
+                    (
+                        _now_iso(),
+                        _now_iso(),
+                        ("requeued: %s stopped the pass before this job finished; "
+                         "attempt not spent" % why)[:400],
+                        os.getpid(),
+                    ),
+                )
+            moved = int(getattr(cur, "rowcount", 0) or 0)
+        except Exception:
+            logger.debug("interrupted-claim release failed for %s", job_id, exc_info=True)
+            continue
+        released += moved
+    if released:
+        logger.warning(
+            "%d interrupted job(s) returned to the queue by '%s' — attempts kept, "
+            "progress kept", released, why,
+        )
+    return released
+
+
 def _process_events_job(job_id: str, platform: str, video_id: str) -> dict:
     """Run one kind='events' job (PANNs acoustic-event detection).
 
@@ -9524,12 +9624,15 @@ def _run_worker(
 
     _pool_thread_seq = count()  # realign: new pool pins thread 0 -> plan[0]
     pool = _make_pool(plan, budget)
+    # Hoisted above the `try` because the `finally` must be able to read it:
+    # a stop that arrives before the first claim still has to hand back the
+    # rows a previous arm claimed (`_release_interrupted_claims`).
+    pending: dict = {}  # Future -> claimed job
     try:
         # Per-slot claim loop: each finished future frees a slot and a
         # refill claims the next job immediately. The old await-all
         # barrier idled every worker behind the slowest job of the batch
         # (a 10-min clip sat ~1h behind a 13.5h VOD).
-        pending: dict = {}  # Future -> claimed job
         # R1 (owner, 2026-10-22): `--once` is ONE PASS, and two holes made a
         # `--once` child immortal. (a) A row that is immediately reclaimable —
         # YouTube bot-gate cooldown, park+retry — kept `pending` non-empty
@@ -9649,9 +9752,20 @@ def _run_worker(
         _refill()
         while not _WORKER_STOP.is_set():
             if once_deadline is not None and time.monotonic() > once_deadline:
+                # Hand the in-flight rows BACK before ending the pass: the
+                # `finally` abandons this pool and the CLI `os._exit`s, so an
+                # un-released row is left 'running' with a dying pid and the
+                # next claim CHARGES AN ATTEMPT for it — the measured reason a
+                # VOD longer than one pass was parked after three passes
+                # (`_release_interrupted_claims`).
+                _release_interrupted_claims(
+                    [job.get("id") for job in list(pending.values())],
+                    "--once budget",
+                )
                 logger.warning(
                     "archive transcribe: --once exceeded its %.0fs budget — ending the "
-                    "pass; the next invocation retries whatever is left",
+                    "pass; the rows it was running are back in the queue and the next "
+                    "invocation continues them from their progress",
                     _once_max_seconds(),
                 )
                 break
@@ -9798,6 +9912,16 @@ def _run_worker(
             # CLI belt below `os._exit`s, so they cannot keep the process
             # alive) and bound the model unload, because close_model() takes
             # _model_lock — the very lock a wedged inference may be holding.
+            #
+            # Every row still in flight is handed back FIRST: the thread that
+            # was running it is about to die with the process, and a row left
+            # 'running' against a dead pid is charged an attempt (and parked
+            # after three) by the next claim's dead-owner sweep. The budget
+            # break releases its own rows; this covers the stop-signal arm.
+            _release_interrupted_claims(
+                [job.get("id") for job in list(pending.values())],
+                "worker stop",
+            )
             pool.shutdown(wait=False)
             closer = threading.Thread(
                 target=close_model, name="once-close-model", daemon=True
@@ -10057,7 +10181,18 @@ if __name__ == "__main__":
         # handler the default console handler kills the child mid-inference and
         # the fortran/BLAS runtime prints an abort dump.
         try:
-            signal.signal(signal.SIGBREAK, lambda *_a: _WORKER_STOP.set())
+            def _on_stop_signal(*_a) -> None:
+                # Release FIRST, then signal the stop: `worker_server` waits only
+                # GRACE_S (3 s) before it kills the tree, and a hard kill leaves
+                # the row 'running' against a dead pid — which is exactly how the
+                # next claim came to charge an attempt for work this pass had
+                # already done (`_release_interrupted_claims`, §100.12). The
+                # handler runs in the main thread while the pool threads are
+                # still inside their native calls, so nothing else can do it.
+                _release_interrupted_claims(None, "worker stop")
+                _WORKER_STOP.set()
+
+            signal.signal(signal.SIGBREAK, _on_stop_signal)
         except (AttributeError, ValueError, OSError):
             logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     run_worker(once=args.once, poll_interval=max(0.1, args.poll_interval))
