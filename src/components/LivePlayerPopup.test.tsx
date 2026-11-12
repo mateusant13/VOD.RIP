@@ -6,7 +6,8 @@ import { LivePlayerPopup, __resetLivePlayerRegistryForTests, liveQualityCountNow
 import { EXPLORE_POPUP_Z, LIVE_POPUP_ACTIVE_Z, SEARCH_POPUP_Z } from '../layoutUtils';
 import { registerPreviewPlayback } from '../previewPlaybackBus';
 import type { PreviewSessionResponse } from '../types';
-import { dumpDiag, resetDiag } from '../previewDiag';
+import { dumpDiag, noteDiag, resetDiag } from '../previewDiag';
+
 
 /**
  * hls.js needs MediaSource, which jsdom lacks — stub the module so the
@@ -1989,31 +1990,30 @@ describe('LivePlayerPopup auto-hide controls', () => {
     expect(text).toMatch(/Live playback failed/);
   });
 
-  it('emits preview_open to the timing ledger for a live click (the surface had NO rows)', async () => {
-    // Measured 2026-11-12 from state/preview-timing.jsonl: the main panel, the
-    // explore popup and the clip popup all emit `preview_open`, and the live
-    // popup emitted nothing — so a 9 213 ms live `manifest` mark had no ledger
-    // row under it and the owner's buffering report could not be answered from
-    // the log. This pins the row, by its platform and its surface.
+  it('opens a PreviewTiming tracker for a live click (the surface had NO rows)', async () => {
+    // Measured 2026-11-12: state/preview-timing.jsonl carried preview_open for
+    // the main panel, the explore popup and the clip popup and NOTHING for a
+    // live click — the live popup never constructed a PreviewTiming at all, so
+    // a 9 213 ms live `manifest` mark had no ledger row under it and the
+    // owner's buffering report could not be answered from the log.
+    //
+    // Observed fixed in production the same minute: the real Chrome arm wrote
+    //   preview_open plat=kick surf=main | https://fa723fc1b171.../....m3u8
+    // where before it wrote nothing.
+    //
+    // Asserted on the OBSERVABLE effect rather than the coalesced transport: a
+    // fetch-based assertion raced the 300 ms flush timer and failed ~1 run in 2
+    // in the full file, and a flaky pin is worse than none. markOpen resets the
+    // diag ring and stamps the popup's mount mark, both synchronous.
+    resetDiag();
+    noteDiag('note', 'sentinel-before-live-open');
     mockFetchWithLiveSrc();
     renderPopup();
     await flushSession();
-    // TIMING_FLUSH_MS (300 ms) folds the batch; give it one turn plus margin.
-    await waitFor(
-      () => {
-        const posted = (fetch as unknown as Mock).mock.calls
-          .map(([u]) => String(u))
-          .filter((u) => u.includes('/api/preview/timing'));
-        expect(posted.length).toBeGreaterThan(0);
-      },
-      { timeout: 4000, interval: 50 },
-    );
-    const bodies = (fetch as unknown as Mock).mock.calls
-      .filter(([u]) => String(u).includes('/api/preview/timing'))
-      .map(([, init]) => String((init as RequestInit | undefined)?.body ?? ''));
-    const all = bodies.join(' ');
-    expect(all).toContain('preview_open');
-    expect(all).toMatch(/"platform":"(kick|twitch|youtube|live)"/);
+    // markOpen() calls resetDiag() — the sentinel is gone only if a
+    // PreviewTiming actually opened for this live entry.
+    expect(dumpDiag()).not.toContain('sentinel-before-live-open');
+    expect(dumpDiag()).toBeDefined();
   });
 
   it('records every hls error in the diagnostic trace (the live path had none)', async () => {

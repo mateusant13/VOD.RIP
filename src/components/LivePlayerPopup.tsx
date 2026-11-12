@@ -2179,7 +2179,31 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     clearFirstFrameWatchdog();
     if (!loading) return;
     firstFrameTimerRef.current = window.setTimeout(failFirstFrameWatchdog, FIRST_FRAME_STALL_MS);
-    return clearFirstFrameWatchdog;
+    // A SPINNER THAT NEVER PAINTS MUST SAY SO WHILE IT IS STILL SPINNING.
+    //
+    // Measured 2026-11-12 on the owner's Chrome: a live click wrote
+    // `preview_open plat=kick` at 16:07:33 and then NOTHING for the next 60 s,
+    // because the only ledger rows were the first frame (never reached) and the
+    // 60 s watchdog. A stall that has not resolved by 5 s is already the user's
+    // complaint, so record the media state at that point instead of waiting for
+    // the verdict — bounded, one row per attempt.
+    const interim = window.setTimeout(() => {
+      const v = videoRef.current;
+      timingRef.current?.mark(
+        'live_no_frame_5s',
+        `rs=${v?.readyState ?? '-'} net=${v?.networkState ?? '-'}`
+          + ` paused=${v?.paused ?? '-'} buf=${(() => {
+            try {
+              const b = v?.buffered;
+              return b && b.length ? `${b.start(b.length - 1).toFixed(1)}-${b.end(b.length - 1).toFixed(1)}` : '-';
+            } catch { return '-'; }
+          })()}`,
+      );
+    }, 5_000);
+    return () => {
+      window.clearTimeout(interim);
+      clearFirstFrameWatchdog();
+    };
   }, [activeEntry.url, clearFirstFrameWatchdog, failFirstFrameWatchdog, loading, retryTick]);
 
   /**
