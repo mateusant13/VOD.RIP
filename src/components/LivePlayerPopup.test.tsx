@@ -1989,6 +1989,33 @@ describe('LivePlayerPopup auto-hide controls', () => {
     expect(text).toMatch(/Live playback failed/);
   });
 
+  it('emits preview_open to the timing ledger for a live click (the surface had NO rows)', async () => {
+    // Measured 2026-11-12 from state/preview-timing.jsonl: the main panel, the
+    // explore popup and the clip popup all emit `preview_open`, and the live
+    // popup emitted nothing — so a 9 213 ms live `manifest` mark had no ledger
+    // row under it and the owner's buffering report could not be answered from
+    // the log. This pins the row, by its platform and its surface.
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await flushSession();
+    // TIMING_FLUSH_MS (300 ms) folds the batch; give it one turn plus margin.
+    await waitFor(
+      () => {
+        const posted = (fetch as unknown as Mock).mock.calls
+          .map(([u]) => String(u))
+          .filter((u) => u.includes('/api/preview/timing'));
+        expect(posted.length).toBeGreaterThan(0);
+      },
+      { timeout: 4000, interval: 50 },
+    );
+    const bodies = (fetch as unknown as Mock).mock.calls
+      .filter(([u]) => String(u).includes('/api/preview/timing'))
+      .map(([, init]) => String((init as RequestInit | undefined)?.body ?? ''));
+    const all = bodies.join(' ');
+    expect(all).toContain('preview_open');
+    expect(all).toMatch(/"platform":"(kick|twitch|youtube|live)"/);
+  });
+
   it('records every hls error in the diagnostic trace (the live path had none)', async () => {
     // Measured 2026-11-12: App.tsx, the api client and previewPlayerUtils all
     // call noteDiag, but LivePlayerPopup — the surface that OWNS the live

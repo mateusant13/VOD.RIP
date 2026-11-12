@@ -58,6 +58,7 @@ import TwitchClipPopup from './TwitchClipPopup';
 import { previewRetryAfterError, previewDeadlineVerdict, type PreviewRetryState } from '../previewRetry';
 import { attachPreviewBufferingListeners, isPermanentPreviewFailure, LIVE_BUFFERING_PAINT_MS, type PreviewBufferingHandle } from '../previewPlayerUtils';
 import { noteDiag } from '../previewDiag';
+import { PreviewTiming } from '../previewTiming';
 import { noteUserUnpause, pauseOtherPreviews, registerPreviewPlayback } from '../previewPlaybackBus';
 import { nextLiveEntry } from '../liveEntryFallback';
 import { fmtDuration } from '../formatters';
@@ -397,6 +398,28 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // First-frame timing marker (fast-start verification hook).
   const firstFrameTimerRef = useRef<number | null>(null);
   const firstFrameStartRef = useRef<number>(performance.now());
+  /**
+   * THE LIVE SURFACE HAD NO LEDGER ROWS AT ALL (measured 2026-11-12).
+   *
+   * `state/preview-timing.jsonl` carries `preview_open` → `session_ready` →
+   * `first_playable` for the main panel, the explore popup and the clip popup,
+   * and NOTHING for a live click: the chain read `mount:0, manifest:1304` in the
+   * marks and then vanished, so the owner's "when I click a live it buffers"
+   * could not be answered from the log at all. One instance per open, opened on
+   * mount and closed by the first frame or the first-frame watchdog.
+   */
+  const timingRef = useRef<PreviewTiming | null>(null);
+  // Open the ledger row for THIS live click. `entryIndex` moves when the
+  // platform-fallback chain advances, so each attempt gets its own row.
+  useEffect(() => {
+    const t = new PreviewTiming(
+      String(activeEntry.platform || 'live').toLowerCase(),
+      'main',
+    );
+    timingRef.current = t;
+    t.markOpen(activeEntry.url || '');
+    return () => { timingRef.current = null; };
+  }, [activeEntry.platform, activeEntry.url]);
   const firstFrameLoggedRef = useRef(false);
   // §145: the invisible recreate is the one recovery path with no timing
   // surface — the fatal that triggers it also ends `first-frame`'s one-shot.
@@ -1255,6 +1278,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         } catch { return '-'; }
       })()}`);
     destroyHls();
+    // A failed live open lands as a ledger row with the trace under it, the
+    // same shape the clip/preview surfaces emit.
+    timingRef.current?.markFailed(serverReason ? `first_frame_watchdog:${serverReason}` : 'first_frame_watchdog');
     const base = t('Live playback failed — try again');
     setError(serverReason ? `${base} — ${serverReason}` : base);
     setLoading(false);
@@ -2058,6 +2084,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       performance.mark('vodrip:preview:frame');
       firstFrameLoggedRef.current = true;
       console.info('[live] first-frame', Math.round(performance.now() - firstFrameStartRef.current));
+      // Ledger row: the click is answered. Carries the diag trace, so a live
+      // that took 9 s says WHERE the 9 s went without a reproduction.
+      timingRef.current?.markFirstPlayable(
+        `live open→frame=${Math.round(performance.now() - firstFrameStartRef.current)}ms`,
+      );
     };
     // MANIFEST_PARSED no longer ends the spinner: a manifest is just the
     // playlist facade and its bytes arrive before any decodable frame — a dead
