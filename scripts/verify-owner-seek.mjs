@@ -321,7 +321,29 @@ const seekToMiddle = async (tab, minDur = 600, mode = 'rail') => {
         .map((v) => (isFinite(v.duration) ? v.duration : 0)));
       if (mediaDur > 1) target = mediaDur / 2;
     }
-    window.__seek = { target, min, max, t: null, painted: null, mediaTime: null, from: null };
+    window.__seek = { target, min, max, t: null, painted: null, mediaTime: null, from: null, snap: null, tail: null };
+    // A LANDING IS NOT THE END OF THE ARM (owner report 2026-11-12: "e o seek
+    // ta dando glitch ou voltando insta pro segundo 0"). After the frame paints
+    // at the target, watch the element clock for 2.5 s: a loadSource that swaps
+    // the MediaSource, a failed window slide, or the play handler trim guard all
+    // move currentTime back toward 0 AFTER a successful seek, and a
+    // time-to-paint number cannot see it. snap is that evidence; tail is the
+    // range the clock actually held.
+    const watchClock = (v) => {
+      const end = performance.now() + 2500;
+      let lo = Infinity; let hi = -Infinity;
+      const step = () => {
+        if (!v.isConnected) return;
+        const now = v.currentTime;
+        if (Number.isFinite(now)) { lo = Math.min(lo, now); hi = Math.max(hi, now); }
+        if (Number.isFinite(now) && window.__seek.snap === null && lo < Math.max(1, target * 0.5) && hi > target * 0.5) {
+          window.__seek.snap = { at: +now.toFixed(2), after_ms: Math.round(performance.now() - (window.__seek.painted || performance.now())) };
+        }
+        if (performance.now() < end) setTimeout(step, 100);
+        else window.__seek.tail = { lo: +lo.toFixed(2), hi: +hi.toFixed(2) };
+      };
+      step();
+    };
     // The poller: a window move can replace the element AND the hls instance,
     // so arm per element, and only once the element is AT the target.
     const armedEls = new Set();
@@ -343,6 +365,7 @@ const seekToMiddle = async (tab, minDur = 600, mode = 'rail') => {
           window.__seek.painted = performance.now();
           window.__seek.mediaTime = meta.mediaTime;
           window.__seek.kind = 'frame';
+          watchClock(v);
         };
         try { v.requestVideoFrameCallback(stamp); } catch (e) { armedEls.delete(v); }
         // A BACKGROUND TAB PRESENTS NO FRAMES (owner order 2026-11-12: the gate
@@ -361,6 +384,7 @@ const seekToMiddle = async (tab, minDur = 600, mode = 'rail') => {
           window.__seek.painted = performance.now();
           window.__seek.mediaTime = v.currentTime;
           window.__seek.kind = 'seeked';
+          watchClock(v);
         };
         v.addEventListener('seeked', seekedAt, { once: true });
         const startClock = v.currentTime;
@@ -372,6 +396,7 @@ const seekToMiddle = async (tab, minDur = 600, mode = 'rail') => {
             window.__seek.mediaTime = v.currentTime;
             window.__seek.kind = 'clock';
             return;
+            watchClock(v);
           }
           if (at && v.readyState >= 2 && v.paused) {
             // Paused at the target is the same landing without an advancing
@@ -380,6 +405,7 @@ const seekToMiddle = async (tab, minDur = 600, mode = 'rail') => {
             window.__seek.mediaTime = v.currentTime;
             window.__seek.kind = 'at-target';
             return;
+            watchClock(v);
           }
           setTimeout(clockWatch, 60);
         };
@@ -415,7 +441,13 @@ const seekToMiddle = async (tab, minDur = 600, mode = 'rail') => {
       const kindNote = st.kind === 'frame'
         ? ''
         : ` [${st.kind === 'clock' ? 'element clock advanced past the target' : st.kind === 'seeked' ? 'seeked event at the target' : 'at target'} - a background tab presents no frame]`;
-      return { armed: { target: st.target, min: st.min, max: st.max }, ms: Math.round(st.painted - st.t), why: `rail ${st.min}-${st.max} -> ${st.target}${kindNote}`, mediaTime: st.mediaTime };
+      // Let the 2.5 s clock watch finish so the arm reports the SNAP, not only
+      // the landing: a preview that paints at the target and then jumps back to
+      // 0:00 is the owner's complaint, and it is invisible in a paint time.
+      await sleep(2700);
+      const after = JSON.parse((await tab.evaluate('JSON.stringify(window.__seek)')) || '{}');
+      const snapNote = after.snap ? ` | SNAPPED BACK to ${after.snap.at}s ${after.snap.after_ms} ms after the landing` : (after.tail ? ` | held ${after.tail.lo}-${after.tail.hi}s` : '');
+      return { armed: { target: st.target, min: st.min, max: st.max }, ms: Math.round(st.painted - st.t), why: `rail ${st.min}-${st.max} -> ${st.target}${kindNote}${snapNote}`, mediaTime: st.mediaTime, snap: after.snap || null, tail: after.tail || null };
     }
     await sleep(50);
   }
@@ -530,6 +562,11 @@ try {
 
 for (const [arm, url, minDur] of KINDS) {
     if (ONLY && arm !== ONLY) continue;
+    // THE LOAD IS PART OF THE MEASUREMENT. A 12 s arm timeout on a box at 76 %
+    // busy says nothing about the product (measured 2026-11-12: three GAPs with
+    // `[]` videos at 69 % load), so every arm carries the load it ran under.
+    const armLoad = await cpuBusyPercent(400);
+    console.log(`  ${arm}: box load ${armLoad.toFixed(1)}%`);
     // The explore arm is OPT-IN: its entry path (Channels -> channel -> video
     // card) is still being mapped - a live channel opens the LIVE drawer instead
     // of a video grid - so in a default run it would report a permanent GAP and
