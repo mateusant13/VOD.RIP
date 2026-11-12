@@ -17063,3 +17063,23 @@ Child churn measured over 90 s (the `creation` half that IS mine): **2 new child
 `--once` pass child + its `conhost.exe`, every 30-85 s. `CREATE_NO_WINDOW` is already set
 (`backend/worker_server.py:1674`, `hidden_spawn.background_flags`), so the conhost is a hidden console, not
 a window: it is process-creation cost, not a popup.
+
+### §85.2 — per channel, the warm contract HOLDS on Twitch and fails on YouTube
+
+Newest 8 VOD/video rows per channel from `H:/VOD.RIP-data/archive.db`, each probed through the live route
+(`ready=true` AND `seconds>=5`), twitch channels with >= 8 rows:
+
+```
+8/8  titiltei  8/8  shroud      8/8  lubu         8/8  kingsman265_twitch
+8/8  jynxzi    8/8  hasanabi    8/8  caedrel      8/8  arthurlanches
+8/8  alanzoka  7/8  gaules      0/8  cellbit      0/8  baiano
+```
+
+So the defect is not uniform: nine channels are at 8/8 today, which is the owner's contract met on the rows a
+viewer is most likely to click. The aggregate 84 % on Twitch and 39 % on YouTube is dominated by
+(a) rows whose head aged past the 86 400 s bound and were never re-captured (147 of 357 YouTube metas), and
+(b) eight synthetic `deepchan` rows (`tv0159x`, "vlog neutral", 60 s) that are test fixtures, not product rows.
+
+Instrument note for the next reader: a per-channel probe is the honest unit for this contract, and the
+aggregate must exclude `kind='short'`/`kind='live'` and fixture video ids, or the number measures the test
+data instead of the product.
