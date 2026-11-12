@@ -837,3 +837,52 @@ def _no_global_gate_outlives_its_test():
             fn()
         except Exception:  # noqa: BLE001 - teardown must not mask the result
             pass
+
+
+# ---------------------------------------------------------------- wall clock
+# A SUITE THAT CANNOT FINISH MUST NOT PARK. Measured 2026-11-12 (watcher commit
+# DM dm-072bea6883679e62e7f4): `pytest tests/test_transcribe_shards.py -m real`
+# sat 601 s with 1.61 GB of private commit and no CPU progress at 81 % commit
+# charge, so the pagefile served every other process and the owner felt it as a
+# freeze. `pytest.ini`'s `timeout = 180` (`timeout_method = thread`) cannot
+# cover that shape: it clocks a TEST, not collection, not an import, not a
+# session fixture waiting on the suite lock, and a thread cannot interrupt a
+# native call at all. Proven on this box: a 5 s `--timeout` stopped a parked
+# `subprocess.wait` in 6.6 s, so the plugin works and the budget was elsewhere.
+#
+# So the process carries its OWN ceiling: one daemon thread armed at import,
+# `os._exit(3)` when the whole run exceeds `VODRIP_PYTEST_MAX_WALL_S` (default
+# 900 s, well above the 76 s happy slice and the 180 s per-test clock). It
+# prints the stack of every thread before it exits, so the park names itself
+# instead of being inferred from a DM. `VODRIP_PYTEST_MAX_WALL_S=0` disarms it.
+def _arm_suite_wall_clock() -> None:
+    import os as _os
+    import threading as _threading
+
+    try:
+        budget = float(_os.environ.get("VODRIP_PYTEST_MAX_WALL_S", "900") or 0)
+    except ValueError:
+        budget = 900.0
+    if budget <= 0:
+        return
+
+    def _refuse() -> None:
+        import faulthandler as _faulthandler
+        import traceback as _tb
+
+        try:
+            sys.stderr.write(
+                f"\n=== VODRIP pytest wall clock: {int(budget)} s exceeded — refusing to park ===\n"
+            )
+            _faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        except Exception:  # noqa: BLE001 - the exit must not depend on printing
+            _tb.print_exc()
+        sys.stderr.flush()
+        _os._exit(3)
+
+    timer = _threading.Timer(budget, _refuse)
+    timer.daemon = True
+    timer.start()
+
+
+_arm_suite_wall_clock()

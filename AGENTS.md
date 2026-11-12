@@ -44,8 +44,12 @@ decides the product's behaviour. Never trade one for the other.
 
 **Where the machine-cost ceiling now LIVES (2026-11-08).** It is code, not a rule to remember:
 `backend/conftest.py` cages every pytest run at import (thread caps, IDLE while `GetLastInputInfo` says the
-owner is at the keyboard, BELOW_NORMAL when idle, EcoQoS) and `backend/pytest.ini` gives every test a 120 s
-wall clock; `backend/services/hidden_spawn.py` puts `JobObjectCpuRateControlInformation`
+owner is at the keyboard, BELOW_NORMAL when idle, EcoQoS), `backend/pytest.ini` gives every test a 180 s
+wall clock, and since 2026-11-12 the same `conftest.py` arms a **process-level** wall clock
+(`VODRIP_PYTEST_MAX_WALL_S`, default 900 s, `os._exit(3)` with every thread's stack dumped) because the
+per-test clock does not cover collection, an import, or a session fixture — measured: `pytest
+tests/test_transcribe_shards.py -m real` parked 601 s holding 1.61 GB of private commit at 81 % charge with
+zero CPU progress, and the per-test thread clock cannot interrupt that shape at all; `backend/services/hidden_spawn.py` puts `JobObjectCpuRateControlInformation`
 (`ENABLE│HARD_CAP`, `VODRIP_BG_CPU_PERCENT`, default 40 % of the machine) on the job that carries EVERY child
 this tree spawns. Do not add another ceiling beside these two — a third one is a rule that will be forgotten,
 which is exactly what produced 62 stutter DMs. When a heavy job is launched by hand, still go through

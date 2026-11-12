@@ -17259,3 +17259,24 @@ From "no frame in 20 s" to a painted frame at 4 025 ms: the §89 client flip wor
 never even needed). It is still 1 s over the owner's 3 s, and the time is BEFORE any media request - the progressive
 request starts at +3 628 ms - so the remaining cost is in the client's path from click to binding a source, not in
 the server. That is the next clip item.
+
+### §92 — COMMIT DM: the 1.61 GB park, and the suite now has a process-level wall clock
+
+`dm-072bea6883679e62e7f4` named `python.exe(41468)`, `pytest tests/test_transcribe_shards.py::test_transcribe_shards
+-q -o addopts= -m real`, 1.61 GB private / 0.98 GB rss parked 601 s with no CPU progress at 81.3 % commit charge.
+
+- **The reservation was mine and was NOT owed**: a real-network test, 22.8 s of CPU then parked. Both pids the DM
+  named (41468 and its `python.exe` parent 48296) were **already gone** when I looked — the run self-exited between
+  the DM and my probe, so there was nothing to release. Commit line after: `VITALS cpu=41.1% ram=33.8/47.7G (70.8%)
+  commit=79.7%` (`pythonw scripts/hidden-py.py watcher.py overview` from `I:/!watcher`).
+- **Why `pytest.ini`'s clock did not stop it**: `timeout = 180` / `timeout_method = thread` clocks a TEST. It does
+  not cover collection, an import, or a session fixture — and a thread cannot interrupt a native call at all. Proven
+  on this box: a 5 s `--timeout` stopped a parked `subprocess.wait` in **6.6 s** (exit 1), so the plugin works and
+  the budget was simply not on the path that hung.
+- **Fixed at the source**: `backend/conftest.py` now arms a process-level wall clock at import —
+  `VODRIP_PYTEST_MAX_WALL_S` (default 900 s, `0` disarms) — one daemon `threading.Timer` that dumps every thread's
+  stack with `faulthandler` and `os._exit(3)`. Proven both ways: a test parked in `subprocess.wait` with the budget
+  at 6 s exits **code 3 at 7.5 s**; with the guard absent the same shape is the DM's 601 s. Above the happy slice
+  (76 s) and the 180 s per-test clock, so it only fires on a park.
+- `AGENTS.md` §"Where the machine-cost ceiling now LIVES" names it beside the per-test clock and the Job Object (and
+  corrects the stale "120 s" to 180 s).
