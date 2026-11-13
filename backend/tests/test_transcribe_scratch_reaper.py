@@ -131,3 +131,42 @@ def test_audio_for_a_row_that_is_no_longer_pending_is_reclaimed(tmp_path, monkey
         "audio for a row that is not queued or running is re-fetchable garbage; "
         "keeping it leaks every dead job's bytes"
     )
+
+
+def test_a_video_id_with_an_illegal_character_still_matches_its_queued_row(
+    tmp_path, monkeypatch
+):
+    """The scratch NAME is sanitized and the video_id is not — both sides must
+    go through the same normaliser.
+
+    `_fetch_scratch_path` re.sub's illegal characters to `_`, so a video_id
+    containing one produces a directory whose name no longer equals
+    `platform-video_id`. If the reaper's census were keyed on the RAW id, such a
+    queued row would not match its own directory and the reaper would DELETE
+    audio the next pass was going to resume from — the exact loss class this
+    whole section exists to prevent. No id on this box needs it today (768 of
+    768 round-trip unchanged), which is why it needs an arm rather than a
+    measurement.
+    """
+    import tempfile as _tempfile
+
+    from services import archive_db
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    vid = "a:b/c"  # every illegal char becomes `_`
+    archive_db.enqueue_job("transcribe-twitch-odd-id", "transcribe", "twitch", vid)
+    d = _dir(tmp_path, "vodrip-transcribe-twitch-a_b_c")
+    part = d / "part-0001.flac"
+    part.write_bytes(b"\x00" * 4096)
+    (d / ".owner").write_text("999999", encoding="ascii")  # a dead pid
+    old = time.time() - 7 * 3600.0
+    os.utime(part, (old, old))
+    os.utime(d, (old, old))
+
+    at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+
+    assert d.exists(), (
+        "the reaper deleted the audio of a queued row whose id carries an "
+        "illegal character - the census and the dir name must be normalised by "
+        "the same function"
+    )

@@ -9481,6 +9481,23 @@ def _has_audio_to_resume(d: Path) -> bool:
     return False
 
 
+def _scratch_identity(platform: str, video_id: str) -> str:
+    """The `platform-video_id` string as it appears in a SCRATCH DIR NAME.
+
+    `_fetch_scratch_path` sanitizes illegal characters, so the directory name and
+    the queue row's `video_id` are not the same string whenever an id contains
+    one of them. Comparing a census keyed on the RAW id against a directory name
+    would silently miss such a row — and missing it in the reaper means DELETING
+    audio the queue would have resumed from. Both sides go through this one
+    function so the comparison cannot diverge.
+
+    Measured 2026-11-12: all 768 pending rows on this box round-trip unchanged
+    (no current id carries an illegal character), so this is a guard against the
+    next one, not a fix for a live miss.
+    """
+    return re.sub(r"[^A-Za-z0-9._-]", "_", f"{platform}-{video_id}")
+
+
 def _pending_row_keys() -> "Optional[set]":
     """The `(platform, video_id)` pairs of every queued/running row, or None.
 
@@ -9502,7 +9519,7 @@ def _pending_row_keys() -> "Optional[set]":
     except Exception:
         logger.debug("pending-row census failed; keeping the bytes", exc_info=True)
         return None
-    return {(r["platform"], r["video_id"]) for r in rows}
+    return {_scratch_identity(r["platform"], r["video_id"]) for r in rows}
 
 
 def _dir_owns_a_pending_row(d: Path, pending: "Optional[set]" = None) -> bool:
@@ -9523,7 +9540,7 @@ def _dir_owns_a_pending_row(d: Path, pending: "Optional[set]" = None) -> bool:
         pending = _pending_row_keys()
         if pending is None:
             return True
-    return (ident[0], ident[1]) in pending
+    return _scratch_identity(ident[0], ident[1]) in pending
 
 
 def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
