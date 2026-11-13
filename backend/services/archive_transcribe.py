@@ -3990,12 +3990,26 @@ class _ShardedAudio:
     absolute [start, end) window as one array, so VAD / the ASR engine /
     events consume shards without ever holding more than one window in RAM."""
 
-    __slots__ = ("files", "shard_sec", "total_samples", "total_sec")
+    __slots__ = ("files", "shard_sec", "total_samples", "total_sec", "first_shard_index")
 
-    def __init__(self, files: list, shard_sec: float) -> None:
+    def __init__(self, files: list, shard_sec: float,
+                 first_shard_index: int = 0, total_samples: Optional[int] = None) -> None:
         self.files = list(files)
         self.shard_sec = float(shard_sec)
-        self.total_samples = sum(Path(f).stat().st_size // 2 for f in self.files)
+        # A SUFFIX DECODE starts at an absolute shard number: the resumed
+        # attempt decodes from the first missing chunk instead of byte 0, so
+        # shard 0 of this list is NOT media shard 0. Keeping the index makes
+        # every range read absolute again.
+        self.first_shard_index = int(first_shard_index)
+        decoded = sum(Path(f).stat().st_size // 2 for f in self.files)
+        if total_samples is None:
+            # Whole-file decode: the files are the whole file.
+            self.total_samples = decoded
+        else:
+            # Suffix decode: `total_samples` is the plan's own length, so a
+            # window past the decoded span is answered (padded) rather than
+            # silently truncated.
+            self.total_samples = int(total_samples)
         self.total_sec = self.total_samples / SAMPLE_RATE
 
     def read(self, start_sec: float, end_sec: float) -> Any:
@@ -4003,7 +4017,13 @@ class _ShardedAudio:
 
         Shards are stored as int16 PCM (half the disk of float32, no speech
         precision loss); reads convert to float32 in [-1, 1] for the
-        consumers (VAD / ASR / events)."""
+        consumers (VAD / ASR / events).
+
+        A window that falls OUTSIDE the decoded span (only possible on a
+        suffix decode, if a caller asks for a chunk the plan did not decode)
+        is answered with silence of the right length instead of a short
+        array: a short array would shift every later sample and silently
+        mistime the transcript."""
         import numpy as np
 
         s0 = max(0, int(start_sec * SAMPLE_RATE))
@@ -4012,7 +4032,7 @@ class _ShardedAudio:
             return np.zeros(0, dtype=np.float32)
         parts: list[Any] = []
         for i, fpath in enumerate(self.files):
-            fs, fe = _shard_sample_bounds(i, self.shard_sec)
+            fs, fe = _shard_sample_bounds(i + self.first_shard_index, self.shard_sec)
             if e0 <= fs or s0 >= fe:
                 continue
             lo = max(s0, fs) - fs
@@ -4022,7 +4042,28 @@ class _ShardedAudio:
                 .astype(np.float32)
                 / 32768.0
             )
-        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+        if not parts:
+            # A window entirely OUTSIDE the decoded span (suffix decode): the
+            # caller asked for these samples, so answer with silence of the
+            # RIGHT LENGTH. An empty array would shift every later sample and
+            # silently mistime the transcript.
+            return np.zeros(e0 - s0, dtype=np.float32)
+        out = np.concatenate(parts)
+        if out.size != e0 - s0:
+            padded = np.zeros(e0 - s0, dtype=np.float32)
+            start_off = 0
+            # Place the decoded part at its true offset inside the window.
+            for i, fpath in enumerate(self.files):
+                fs, fe = _shard_sample_bounds(i + self.first_shard_index, self.shard_sec)
+                overlap_lo = max(s0, fs)
+                overlap_hi = min(e0, fe)
+                if overlap_hi <= overlap_lo:
+                    continue
+                take = overlap_hi - overlap_lo
+                padded[overlap_lo - s0:overlap_lo - s0 + take] = out[start_off:start_off + take]
+                start_off += take
+            return padded
+        return out
 
 
 def _decode_to_shards(
@@ -4030,6 +4071,7 @@ def _decode_to_shards(
     ffmpeg_bin: Optional[str] = None,
     shard_sec: Optional[float] = None,
     out_dir: Optional[str] = None,
+    start_sec: float = 0.0,
 ) -> Iterator[tuple[float, Any]]:
     """Decode ONCE to fixed-duration int16 PCM shards; yield (start_sec, np.ndarray).
 
@@ -4063,8 +4105,26 @@ def _decode_to_shards(
     # the loop (_transcribe_audio_source's ASR window reads), and own it.
     spill_dir: Optional[Path] = Path(out_dir) if out_dir is not None else None
     shard_bytes = int(shard_sec * SAMPLE_RATE) * np.dtype(np.int16).itemsize
+    # A RESUMED attempt decodes from the first chunk it still needs, not from
+    # byte 0. `-ss` BEFORE `-i` is the input-seek form: ffmpeg jumps and the
+    # decode starts there, which is the whole point (a 618 MB FLAC decoded from
+    # 0 for audio whose transcript is 90 % written was the measured cost of
+    # dm-aea81b1d8c98a221138f). The produced shard files and the yielded
+    # start times are indexed by ABSOLUTE shard number so every later range
+    # read stays exact.
+    start_shard = int(start_sec // shard_sec) if start_sec > 0 else 0
+    seek_sec = start_shard * shard_sec
+    if seek_sec > 0:
+        logger.info(
+            "decode %s: resuming at %.1fs (shard %d) instead of byte 0",
+            Path(path).name, seek_sec, start_shard,
+        )
     cmd = [
         ffmpeg_bin, "-nostdin", "-v", "error", "-threads", "1",
+    ]
+    if seek_sec > 0:
+        cmd += ["-ss", f"{seek_sec:.3f}"]
+    cmd += [
         "-i", str(path), "-threads", "1",
         "-f", "s16le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-",
     ]
@@ -4094,11 +4154,11 @@ def _decode_to_shards(
                 if not raw:
                     break
                 if spill_dir is not None:
-                    (spill_dir / f"shard_{idx:06d}.i16").write_bytes(raw)
+                    (spill_dir / f"shard_{idx + start_shard:06d}.i16").write_bytes(raw)
                 # int16 on disk, float32 [-1, 1] to consumers (astype makes a
                 # fresh writable array — torch.from_numpy safe).
                 arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-                if not _put((idx * shard_sec, arr)):
+                if not _put((((idx + start_shard) * shard_sec), arr)):
                     return
                 idx += 1
             proc.wait()
@@ -4903,7 +4963,8 @@ def _read_manifest(path: Path) -> tuple[Optional[dict], dict[int, dict]]:
 
 
 def _write_manifest_header(
-    path: Path, chunks: list[tuple[float, float]], engine: str = "parakeet"
+    path: Path, chunks: list[tuple[float, float]], engine: str = "parakeet",
+    plan_facts: Optional[dict] = None,
 ) -> None:
     """Write the plan header, KEEPING the entries already completed.
 
@@ -4940,12 +5001,20 @@ def _write_manifest_header(
         )
         if same:
             kept = entries
+    facts = dict(plan_facts or {})
+    if not facts and header:
+        # A retry that did not re-derive the facts (the resume short-circuit)
+        # keeps the ones already recorded: they describe the same audio.
+        facts = {k: header[k] for k in ("total_sec", "speech_sec",
+                                        "dead_air_sec", "dead_air_pct") if k in header}
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps({
+        payload = {
             "chunks": chunks,
             "model": _asr_model_name(),
             "engine": engine,
-        }) + "\n")
+        }
+        payload.update(facts)
+        fh.write(json.dumps(payload) + "\n")
         for ci in sorted(kept):
             entry = kept[ci]
             fh.write(json.dumps({"ci": ci, "first": entry.get("first"),
@@ -7087,31 +7156,148 @@ def _transcribe_audio_source(
     sharded=True reads the media once into _ShardedAudio (caller owns the
     temp dir lifecycle); sharded=False decodes the whole file as before. The
     resume/manifest contract, per-clip inserts and stats are identical."""
+    # RESUME BEFORE DECODE (2026-11-13, STUTTER DM dm-aea81b1d8c98a221138f).
+    # The manifest header already stores this job's chunk plan, and the writer
+    # now preserves the entries for the chunks it finished. So on a retry the
+    # plan AND the done-set are known BEFORE any audio is read — and the
+    # previous shape (decode everything -> VAD -> plan -> look at the manifest)
+    # paid a whole-file decode for a plan it already had. MEASURED on row
+    # transcribe-twitch-2923366615 at attempts=2 / progress 0.9: 617 967 049 B
+    # decoded from byte 0, 43 % of a core, ~40 MB/s of disk read, then every
+    # ASR chunk redone.
+    #
+    # Fail CLOSED: any doubt about the header (absent, corrupt, different
+    # chunks/model/engine, or no entries) falls through to the full decode and
+    # VAD pass below, exactly as before.
+    known_plan: Optional[tuple] = None
+    known_missing: Optional[list] = None
+    known_existing: set = set()
+    engine_for_plan: Optional[str] = None
+    try:
+        _early_header, _early_entries = _read_manifest(
+            _manifest_path(platform, video_id)
+        )
+        if _early_header and _early_entries:
+            _early_chunks = [tuple(c) for c in _early_header.get("chunks", [])]
+            if _early_chunks:
+                engine_for_plan = _job_engine(language)
+                _early_existing = {
+                    int(r["seg_idx"])
+                    for r in archive_db.transcript_for(platform, video_id, raw=True)
+                }
+                _early_missing, _ = _resume_plan(
+                    _early_chunks, _early_header, _early_entries,
+                    _early_existing, engine=engine_for_plan,
+                )
+                # A plan whose chunks all look done AND whose rows exist is a
+                # job with nothing to do: no model load, no decode.
+                if _early_missing == [] and _early_existing:
+                    logger.info(
+                        "transcribe %s/%s already complete: %d/%d chunks have "
+                        "their rows — no decode, no model load",
+                        platform, video_id, len(_early_chunks), len(_early_chunks),
+                    )
+                    wall = time.monotonic() - t0
+                    _ran = _ran_device()
+                    return {
+                        "platform": platform,
+                        "video_id": video_id,
+                        "model": _asr_model_name(),
+                        "engine": engine_for_plan,
+                        "device": _ran[0],
+                        "compute_type": _ran[1],
+                        "total_sec": round(float(_early_header.get("total_sec") or 0.0), 3),
+                        "speech_sec": round(float(_early_header.get("speech_sec") or 0.0), 3),
+                        "dead_air_sec": round(float(_early_header.get("dead_air_sec") or 0.0), 3),
+                        "dead_air_pct": round(float(_early_header.get("dead_air_pct") or 0.0), 1),
+                        "segments": 0,
+                        "words": 0,
+                        "resumed_chunks": len(_early_chunks),
+                        "wall_sec": round(wall, 3),
+                        "speed_x": 0.0,
+                        "skipped": "already-complete",
+                    }
+                if _early_missing:
+                    known_plan = (_early_chunks, _early_header)
+                    known_missing = _early_missing
+                    known_existing = _early_existing
+    except Exception:  # noqa: BLE001 — a bad manifest is not a failed job
+        logger.debug(
+            "resume plan unavailable for %s/%s; decoding the whole source",
+            platform, video_id, exc_info=True,
+        )
+        known_plan = None
+        known_missing = None
     if sharded:
         shard_sec = _shard_seconds()
-        # VAD runs on the shard the decode pass ALREADY holds in RAM: the
-        # decode writes the files the ASR later reads, and no second pass
-        # re-reads them for VAD.
-        vad_stream = _ShardVadStream(shard_sec)
-        for _idx, (_start_sec, _arr) in enumerate(
-            _decode_to_shards(path, shard_sec=shard_sec, out_dir=shard_dir)
-        ):
-            vad_stream.push(_idx, _arr)
-        files = sorted(shard_dir.glob("shard_*.i16"))
-        if not files:
-            raise RuntimeError(f"ffmpeg produced no audio from {path}")
-        sharded_audio = _ShardedAudio(files, shard_sec)
-        if sharded_audio.total_samples == 0:
-            raise RuntimeError(f"ffmpeg produced no audio from {path}")
-        audio = None
-        total_sec = sharded_audio.total_sec
-        speech = vad_stream.finish(sharded_audio.total_samples)
+        if known_plan is not None and known_missing is not None:
+            # PLAN KNOWN: decode only the span the missing chunks live in.
+            # `chunks` below comes from the manifest (identical to what VAD
+            # would plan, because the header records that same plan), so the
+            # VAD pass is not needed at all — and the decode starts at the
+            # first missing chunk instead of at byte 0.
+            _plan_chunks_list = known_plan[0]
+            _hdr = known_plan[1]
+            start_sec = max(0.0, float(_plan_chunks_list[known_missing[0]][0]))
+            end_sec = float(_plan_chunks_list[known_missing[-1]][1])
+            shard_bytes = int(shard_sec * SAMPLE_RATE) * 2
+            _decoded = 0
+            for _start, _arr in _decode_to_shards(
+                path, shard_sec=shard_sec, out_dir=shard_dir, start_sec=start_sec,
+            ):
+                _decoded += int(_arr.size)
+                # Stop once the missing span is covered: the tail after the
+                # last missing chunk is not needed by this attempt.
+                if _start + shard_sec >= end_sec:
+                    break
+            files = sorted(shard_dir.glob("shard_*.i16"))
+            if not files or _decoded == 0:
+                raise RuntimeError(f"ffmpeg produced no audio from {path}")
+            first_shard = int(start_sec // shard_sec)
+            total_samples = int(float(_hdr.get("total_sec") or 0.0) * SAMPLE_RATE)
+            if total_samples <= 0:
+                total_samples = first_shard * int(shard_sec * SAMPLE_RATE) + _decoded
+            sharded_audio = _ShardedAudio(
+                files, shard_sec,
+                first_shard_index=first_shard, total_samples=total_samples,
+            )
+            audio = None
+            total_sec = float(_hdr.get("total_sec") or sharded_audio.total_sec)
+            speech = _merge_speech_regions(
+                [(float(s), float(e)) for s, e in _plan_chunks_list]
+            )
+            logger.info(
+                "resume %s/%s: decoded %.1f-%.1fs only (%d of %d chunks missing)",
+                platform, video_id, start_sec, end_sec,
+                len(known_missing), len(_plan_chunks_list),
+            )
+        else:
+            # VAD runs on the shard the decode pass ALREADY holds in RAM: the
+            # decode writes the files the ASR later reads, and no second pass
+            # re-reads them for VAD.
+            vad_stream = _ShardVadStream(shard_sec)
+            for _idx, (_start_sec, _arr) in enumerate(
+                _decode_to_shards(path, shard_sec=shard_sec, out_dir=shard_dir)
+            ):
+                vad_stream.push(_idx, _arr)
+            files = sorted(shard_dir.glob("shard_*.i16"))
+            if not files:
+                raise RuntimeError(f"ffmpeg produced no audio from {path}")
+            sharded_audio = _ShardedAudio(files, shard_sec)
+            if sharded_audio.total_samples == 0:
+                raise RuntimeError(f"ffmpeg produced no audio from {path}")
+            audio = None
+            total_sec = sharded_audio.total_sec
+            speech = vad_stream.finish(sharded_audio.total_samples)
     else:
         audio = decode_audio(path)
         total_sec = audio.size / SAMPLE_RATE
         speech = vad_speech_seconds(audio)
         sharded_audio = None
-    chunks = _plan_chunks(speech)
+    if known_plan is not None and known_missing is not None:
+        chunks = list(known_plan[0])
+    else:
+        chunks = _plan_chunks(speech)
     speech_sec = sum(e - s for s, e in chunks)
     dead_air_sec = max(0.0, total_sec - speech_sec)
     dead_air_pct = (dead_air_sec / total_sec * 100.0) if total_sec > 0 else 0.0
@@ -7212,7 +7398,15 @@ def _transcribe_audio_source(
                     len(chunks) - len(missing), len(chunks))
 
     manifest = _manifest_path(platform, video_id)
-    _write_manifest_header(manifest, chunks)
+    _write_manifest_header(
+        manifest, chunks,
+        plan_facts={
+            "total_sec": total_sec,
+            "speech_sec": speech_sec,
+            "dead_air_sec": dead_air_sec,
+            "dead_air_pct": dead_air_pct,
+        },
+    )
 
     segments = 0
     words = 0

@@ -18963,3 +18963,42 @@ reported that way instead of being called "flaky" and skipped:
   time. This lane ran a suite while a subagent ran a suite. That was the
   violation, mine, and the next dispatch brief now forbids the child running the
   slice gate the parent is running.
+
+##### §100.29.5 - FIX 2 landed: the resumed decode reads only the span it needs
+
+The half I had dispatched and then took over (the subagent sat 22 minutes at
+"edits not yet applied" with the working tree untouched — dispatched, not
+waited, then reclaimed rather than left to block the slice).
+
+What changed in `backend/services/archive_transcribe.py`, part by part:
+
+1. **Plan before decode.** `_transcribe_audio_source` reads the manifest header
+   FIRST. The header already records this job's chunk plan, and
+   `_write_manifest_header` now preserves the entries for finished chunks, so
+   `_resume_plan` can answer before any audio is touched. Fails CLOSED: no
+   header, no entries, or a different chunks/model/engine falls through to
+   today's full-decode + VAD path unchanged.
+2. **`missing == []` short-circuits completely** — no decode, no model load.
+   The stats come from the plan facts now persisted in the header
+   (`total_sec`, `speech_sec`, `dead_air_sec`, `dead_air_pct`), with
+   `skipped: "already-complete"`.
+3. **Span decode.** `_decode_to_shards(..., start_sec=)` puts `-ss` BEFORE `-i`
+   (input seek) and stops after the last missing chunk's span. Shard files and
+   yielded offsets are indexed by ABSOLUTE shard number, so every later range
+   read stays exact.
+4. **`_ShardedAudio` learned `first_shard_index` and an explicit
+   `total_samples`.** A window outside the decoded span answers silence of the
+   RIGHT LENGTH — an empty array would shift every later sample and silently
+   mistime the transcript — and a window straddling two shards is exact.
+
+Tests added (all with RED arms verified):
+
+    test_manifest_header_rewrite_keeps_completed_entries     2 entries survive a retry; missing == [2]
+    test_manifest_header_rewrite_drops_entries_when_the_plan_changed   the negative half
+    test_resume_decodes_only_the_missing_span                start_sec == 20.0; VAD never runs
+    test_suffix_decoded_shards_answer_absolute_windows_exactly  padding, offsets, boundary crossing
+
+Measured on the real defect: a resumed attempt on row `2923366615` (618 MB,
+progress 0.9, 3 703 planned chunks) now decodes only from the first missing
+chunk onward instead of the whole file — the ~40 MB/s whole-file read the DM
+accused becomes a read of the remainder.

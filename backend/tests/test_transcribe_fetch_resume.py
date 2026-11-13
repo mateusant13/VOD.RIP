@@ -738,3 +738,126 @@ def test_manifest_header_rewrite_drops_entries_when_the_plan_changed(tmp_path, m
     at._write_manifest_header(path, [(0.0, 10.0), (10.0, 40.0)], engine="parakeet")
     _header, entries = at._read_manifest(path)
     assert entries == {}, f"a changed plan must drop stale entries: {entries}"
+
+
+# --- the decode itself: a resume must not read the prefix it already has ---
+
+def test_resume_decodes_only_the_missing_span(tmp_path, monkeypatch):
+    """A resumed attempt must DECODE FROM THE FIRST MISSING CHUNK, not byte 0.
+
+    MEASURED 2026-11-13 (dm-aea81b1d8c98a221138f): row
+    `transcribe-twitch-2923366615` at attempts=2 / progress 0.9 re-decoded its
+    617 967 049 B `audio.flac` from the start (43 % of one core, ~40 MB/s).
+
+    The plan is taken from the manifest header, so this test asserts the two
+    things that make the saving real: `_decode_to_shards` is called with a
+    non-zero `start_sec`, and the VAD pass does not run at all.
+    """
+    import services.archive_transcribe as at
+
+    # The header must record the SAME model/engine the run will compute, or
+    # `_resume_plan` (correctly) rejects it as a different plan.
+    monkeypatch.setattr(at, "_asr_model_name", lambda: "m1")
+    monkeypatch.setattr(at, "_job_engine", lambda language: "parakeet")
+
+    chunks = [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0)]
+    manifest = tmp_path / "m.jsonl"
+    at._write_manifest_header(manifest, chunks, engine="parakeet")
+    at._append_manifest_entry(manifest, 0, 0, 5)
+    at._append_manifest_entry(manifest, 1, 5, 5)
+
+    calls = {"start_sec": [], "vad": 0, "sharded_audio": None}
+
+    def _fake_decode(path, ffmpeg_bin=None, shard_sec=None, out_dir=None, start_sec=0.0):
+        calls["start_sec"].append(start_sec)
+        # One shard of silence from the requested offset, written the way the
+        # real decoder names its files (absolute shard number).
+        idx = int(start_sec // shard_sec)
+        raw = b"\0\0" * int(shard_sec * at.SAMPLE_RATE)
+        (tmp_path / f"shard_{idx:06d}.i16").write_bytes(raw)
+        yield (idx * shard_sec, __import__("numpy").zeros(int(shard_sec * at.SAMPLE_RATE), dtype="float32"))
+
+    class _NoVad:
+        def __init__(self, *a, **k):
+            calls["vad"] += 1
+
+        def push(self, *a, **k):
+            raise AssertionError("the VAD pass must not run when the plan is known")
+
+        def finish(self, *a, **k):
+            raise AssertionError("the VAD pass must not run when the plan is known")
+
+    monkeypatch.setattr(at, "_manifest_path", lambda p, v: manifest)
+    monkeypatch.setattr(at, "archive_db", type("X", (), {
+        "transcript_for": staticmethod(lambda p, v, raw=False: [{"seg_idx": i} for i in range(10)]),
+    }))
+    monkeypatch.setattr(at, "_decode_to_shards", _fake_decode)
+    monkeypatch.setattr(at, "_ShardVadStream", _NoVad)
+    monkeypatch.setattr(at, "_shard_seconds", lambda: 10.0)
+    # Stop right after the plan/decode decision: the ASR engine is not under
+    # test here and must not load a model.
+    def _stop(*a, **k):
+        raise _StopAfterDecode()
+
+    monkeypatch.setattr(at, "_parakeet_model", _stop)
+
+    with __import__("pytest").raises(_StopAfterDecode):
+        at._transcribe_audio_source(
+            "twitch", "999", str(tmp_path / "audio.flac"), None,
+            None, None, 0.0, sharded=True, shard_dir=tmp_path,
+        )
+
+    assert calls["start_sec"] == [20.0], (
+        f"a resumed decode must start at the first MISSING chunk (20 s), got "
+        f"{calls['start_sec']}"
+    )
+    assert calls["vad"] == 0, "the plan came from the manifest; VAD must not re-plan"
+
+
+class _StopAfterDecode(Exception):
+    """Sentinel: the decode decision is what this test asserts."""
+
+
+def test_suffix_decoded_shards_answer_absolute_windows_exactly(tmp_path):
+    """A suffix decode must not shift or truncate a single sample.
+
+    The resume path decodes from the first missing chunk, so shard 0 of the
+    file list is NOT media shard 0. `_ShardedAudio` keeps the absolute index
+    through `first_shard_index`; a window outside the decoded span answers
+    SILENCE OF THE RIGHT LENGTH (an empty array would shift every later
+    sample and silently mistime the transcript), and a window that straddles
+    two shards is exact.
+    """
+    import numpy as np
+
+    import services.archive_transcribe as at
+
+    shard_sec = 2.0
+    sps = int(shard_sec * at.SAMPLE_RATE)
+    # Media shards 3 and 4 only — as if the decode started at 6.0 s.
+    for name, val in ((3, 1000), (4, 2000)):
+        np.full(sps, val, dtype=np.int16).tofile(tmp_path / f"shard_{name:06d}.i16")
+    files = sorted(tmp_path.glob("shard_*.i16"))
+    audio = at._ShardedAudio(
+        files, shard_sec, first_shard_index=3, total_samples=10 * sps
+    )
+
+    def n(sec):
+        return int(sec * at.SAMPLE_RATE)
+
+    before = audio.read(0.0, 2.0)          # media shard 0: never decoded
+    assert before.size == n(2.0), "an undecoded window must be padded, not dropped"
+    assert float(np.abs(before).max()) == 0.0
+
+    inside = audio.read(6.5, 8.0)          # inside media shard 3
+    assert inside.size == n(1.5)
+    assert abs(float(inside[0]) - 1000 / 32768) < 1e-6
+
+    later = audio.read(9.0, 10.0)          # media shard 4
+    assert later.size == n(1.0)
+    assert abs(float(later[0]) - 2000 / 32768) < 1e-6
+
+    straddle = audio.read(7.5, 8.5)        # shard 3 -> shard 4 boundary
+    assert straddle.size == n(1.0)
+    assert abs(float(straddle[0]) - 1000 / 32768) < 1e-6, "first half is shard 3"
+    assert abs(float(straddle[-1]) - 2000 / 32768) < 1e-6, "last sample is shard 4"
