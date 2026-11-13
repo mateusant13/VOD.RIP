@@ -18875,3 +18875,26 @@ biggest single consumer at the same moment was `ffmpeg.exe(156708)` at
 **487 % of one core** (`-c:v libx264 -preset veryfast -crf 20` on
 `I:\!gravador\moongoddess-30030438\...part8...`), parent 191816 - the
 gravador lane, not this one.
+
+##### §100.29.1 - retro on the second DM: one change, verified on the failing case
+
+Per the retro contract, scoping the loop in three sentences:
+
+1. **Observed**: the same transcribe tree was the box's top measured pressure twice in two
+   days; the second time the log showed row `2923366615` at attempts=2 / progress 0.9 with a
+   manifest holding zero entries.
+2. **Cost, measured**: one whole-file decode of a 617 967 049 B FLAC per attempt (43 % of one
+   core, ~40 MB/s of disk read) plus every ASR chunk redone, on a job that was already 90 %
+   finished. `delivery` of that work: zero — the chunks it re-transcribed were on disk.
+3. **Owner**: `_write_manifest_header`'s `open(path, "w")`. One artifact, one line of cause.
+
+Change landed: the writer now replays entries when the plan is unchanged and drops them when
+it changed. Proved on the failing case, not on a neighbouring one — the REAL manifest file
+(`H:/VOD.RIP-data/whisper_manifest/twitch__2923366615.jsonl`, 3 703 planned chunks) copied
+and put through a retry: entries preserved. Its RED arm (replay removed) fails the new test.
+
+Gate: `--slice transcribe` -> **582 passed, 1 failed**. The red is
+`test_prefetch_cache::test_the_pass_log_reports_how_many_videos_the_cache_served`, proven
+PRE-EXISTING last turn by checking out `e27a9e39^` in a throwaway worktree where it fails
+identically with no transcribe code in its path. It is still a finding on this slice and is
+being diagnosed rather than waved through.
