@@ -13,6 +13,7 @@ Both halves are pinned here: the age source is the newest FILE, and a dir that
 holds audio is never deleted regardless of its owner or its age.
 """
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -169,4 +170,82 @@ def test_a_video_id_with_an_illegal_character_still_matches_its_queued_row(
         "the reaper deleted the audio of a queued row whose id carries an "
         "illegal character - the census and the dir name must be normalised by "
         "the same function"
+    )
+
+
+def test_the_ytdlp_container_shapes_count_as_audio(tmp_path):
+    """`download_bestaudio` writes a CONTAINER, not `.flac`.
+
+    Review finding (verified 2026-11-12): `_has_audio_to_resume` knew only
+    `.flac`/`.wav`/`.i16`, so the YouTube prefetch dir — which yt-dlp fills with
+    `.m4a` / `.webm` / `.opus` / `.mp3` — was never audio-protected and a
+    dead-owner one was reaped with its whole download. The arm that claimed to
+    cover this wrote `part-0001.flac`, i.e. the one shape the predicate already
+    knew, so it could not fail for the gap it appeared to guard.
+    """
+    for ext in (".m4a", ".webm", ".opus", ".mp3"):
+        d = _dir(tmp_path, f"vodrip-transcribe-youtube-{ext.strip('.')}-probe")
+        (d / f"audio{ext}").write_bytes(b"\x00" * 4096)
+        assert at._has_audio_to_resume(d), f"{ext} is audio a later pass reuses"
+        # and also the yt-dlp intermediate name shape
+        d2 = _dir(tmp_path, f"vodrip-transcribe-youtube-{ext.strip('.')}-raw")
+        (d2 / f"VIDEOID.f137{ext}").write_bytes(b"\x00" * 4096)
+        assert at._has_audio_to_resume(d2), f"a yt-dlp {ext} part is audio"
+
+
+def test_a_ytdlp_prefetch_dir_matches_its_queued_row_despite_the_random_tail(
+    tmp_path, monkeypatch
+):
+    """`mkdtemp(prefix=f"vodrip-transcribe-youtube-{id}-")` adds a RANDOM tail.
+
+    So the parsed video_id is `<id>-<rand>` and an EXACT census lookup never
+    matches. Review finding (verified 2026-11-12): such a dir was reaped even
+    though its row was queued. The arm builds the real `mkdtemp` name and the
+    real container the prefetch writes.
+    """
+    import tempfile as _tempfile
+
+    from services import archive_db
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    vid = "dQw4w9WgXcQ"
+    archive_db.enqueue_job("transcribe-youtube-ytdlp-tail", "transcribe", "youtube", vid)
+    d = Path(tempfile.mkdtemp(prefix=f"vodrip-transcribe-youtube-{vid}-", dir=str(tmp_path)))
+    assert d.name != f"vodrip-transcribe-youtube-{vid}", "mkdtemp must add a tail"
+    (d / "audio.m4a").write_bytes(b"\x00" * 4096)
+    (d / ".owner").write_text("999999", encoding="ascii")  # a dead pid
+    old = time.time() - 7 * 3600.0
+    for f in d.iterdir():
+        os.utime(f, (old, old))
+    os.utime(d, (old, old))
+
+    at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+
+    assert d.exists(), (
+        "the reaper deleted a queued YouTube row's prefetch container - the dir "
+        "has a random tail, so the census must prefix-match, not exact-match"
+    )
+
+
+def test_the_prefix_match_does_not_swallow_a_longer_video_id(tmp_path, monkeypatch):
+    """`youtube-abc` must not claim a pending `youtube-abcdef`'s protection."""
+    import tempfile as _tempfile
+
+    from services import archive_db
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    archive_db.enqueue_job("transcribe-youtube-longer", "transcribe", "youtube", "abcdef")
+    d = _dir(tmp_path, "vodrip-transcribe-youtube-abc-tail1")
+    (d / "audio.m4a").write_bytes(b"\x00" * 4096)
+    (d / ".owner").write_text("999999", encoding="ascii")
+    old = time.time() - 7 * 3600.0
+    for f in d.iterdir():
+        os.utime(f, (old, old))
+    os.utime(d, (old, old))
+
+    at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+
+    assert not d.exists(), (
+        "a dir for video 'abc' was kept alive by a queued row for 'abcdef' - the "
+        "prefix match must require the dash delimiter"
     )

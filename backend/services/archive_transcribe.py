@@ -7760,6 +7760,27 @@ def claim_gate_reason() -> str:
                 f"nothing while the governor's RAM pause was up (physical RAM >= 80 %) "
                 f"— the refill clamps to one lane; pid {_os.getpid()}"
             )
+        # A row released mid-flight carries a live pid and is therefore SKIPPED by
+        # design for up to `_RELEASED_OWNER_HOLD_S`. `claim_gate_reason` recomputes
+        # "due" from `status='queued' AND next_retry_at <= now`, and the release
+        # never touches `next_retry_at` — so without this arm the guard's own skip
+        # is reported as "that is a CLAIM DEFECT", the one sentence this function
+        # exists to keep honest (review finding, verified 2026-11-12).
+        held = archive_db.query(
+            "SELECT COUNT(*) AS n FROM archive_jobs WHERE status='queued' "
+            "AND worker_pid IS NOT NULL AND updated_at > ?",
+            (
+                (datetime.now(timezone.utc) - timedelta(
+                    seconds=_RELEASED_OWNER_HOLD_S)).isoformat(timespec="seconds"),
+            ),
+        )
+        if int(held[0]["n"] or 0) and int(held[0]["n"] or 0) >= int(ready[0]["n"] or 0):
+            return (
+                f"{int(held[0]['n'] or 0)} row(s) were released mid-flight and are "
+                f"held for up to {_RELEASED_OWNER_HOLD_S:.0f}s while their recorded "
+                f"executor pid may still be inside the job — that is the double-run "
+                f"guard, not a defect (pid {_os.getpid()})"
+            )
         return (
             f"{int(ready[0]['n'] or 0)} row(s) are due but none was claimed — that is "
             f"a CLAIM DEFECT, not a gate (pid {_os.getpid()})"
@@ -9461,11 +9482,18 @@ def _scratch_newest_mtime(d: Path) -> Optional[float]:
 def _has_audio_to_resume(d: Path) -> bool:
     """True when `d` holds audio a later pass would reuse.
 
-    Covers every shape the fetch leaves behind: the finalized `audio.flac`, the
-    resumable `part-*.flac` prefix, and a legacy `audio.wav`. An EMPTY file is
-    not audio (it is a kill that got the header and no data), so it never
+    Covers every shape a fetch leaves behind: the finalized `audio.flac`, the
+    resumable `part-*.flac` prefix, a legacy `audio.wav`, decode shards (`.i16`),
+    and the yt-dlp container the YouTube prefetch downloads
+    (`download_bestaudio` -> `.m4a` / `.webm` / `.opus` / `.mp3`). An EMPTY file
+    is not audio (it is a kill that got the header and no data), so it never
     keeps a dir alive. This is the reaper-side twin of
     `worker_server._has_resumable_prefix`, which knows only `.flac`.
+
+    The container shapes were MISSING until a review caught it (2026-11-12):
+    without them a dead-owner YouTube prefetch dir was reaped with its downloaded
+    media, so the next attempt paid the whole download again. Measured against
+    `download_bestaudio`'s own output rather than assumed.
     """
     try:
         for f in d.iterdir():
@@ -9474,7 +9502,9 @@ def _has_audio_to_resume(d: Path) -> bool:
                     continue
             except OSError:
                 continue
-            if f.name.endswith((".flac", ".wav", ".i16")):
+            if f.name.endswith(
+                (".flac", ".wav", ".i16", ".m4a", ".webm", ".opus", ".mp3")
+            ):
                 return True
     except OSError:
         return False
@@ -9540,7 +9570,21 @@ def _dir_owns_a_pending_row(d: Path, pending: "Optional[set]" = None) -> bool:
         pending = _pending_row_keys()
         if pending is None:
             return True
-    return _scratch_identity(ident[0], ident[1]) in pending
+    platform, video_id = ident
+    if _scratch_identity(platform, video_id) in pending:
+        return True
+    # THE yt-dlp PREFETCH SHAPE, and it cannot match by exact name: it is made
+    # with `tempfile.mkdtemp(prefix=f"vodrip-transcribe-youtube-{video_id}-")`,
+    # so the directory carries a RANDOM tail and its video_id parses as
+    # `<id>-<rand>`. Comparing the parsed tail exactly would never match, and the
+    # reaper would then delete a queued row's downloaded container. A prefix
+    # match on `<platform>-<id>` is the honest test for this shape.
+    # `mkdtemp` writes `<platform>-<id>-<random>`, so the PARSED identity is
+    # `<id>-<random>` and the pending key `<platform>-<id>` is what prefixes it.
+    # The dash is required, or a pending "youtube-abc" would also protect a dir
+    # belonging to "youtube-abcdef".
+    parsed = _scratch_identity(platform, video_id)
+    return any(parsed.startswith(key + "-") for key in pending)
 
 
 def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:

@@ -191,6 +191,23 @@ def test_the_stop_signal_releases_every_row_this_pid_owns():
     assert _row(other)["status"] == "running", "another pid's row must never be released"
 
 
+def _drain_claims(limit: int = 25) -> list:
+    """Claim until nothing is left (or *limit*), returning the ids claimed.
+
+    The transcribe lane cap is 1 by default and the rows are ordered by
+    priority/duration, so an arm that inspects ONE `_claim_next_job()` result is
+    measuring the claim ORDER, not the guard. Draining makes the arm assert
+    "this row appeared / did not appear", which is the question it means to ask.
+    """
+    seen = []
+    for _ in range(limit):
+        got = at._claim_next_job()
+        if got is None:
+            break
+        seen.append(got.get("id"))
+    return seen
+
+
 def test_a_row_released_while_this_process_still_runs_it_is_not_reclaimable():
     """THE SAME-PROCESS DOUBLE-RUN (reviewer finding 1, verified 2026-11-12).
 
@@ -199,14 +216,29 @@ def test_a_row_released_while_this_process_still_runs_it_is_not_reclaimable():
     `pool.shutdown(wait=False)` + `os._exit`, and a supervisor stop/start cycle
     leaves the loop alive. Clearing `worker_pid` made that row claimable in that
     exact window, so the same process could start a SECOND executor of the VOD
-    it was still transcribing: two HLS pulls into the same `part-*.flac`, i.e. a
+    it was still transcribing: two HLS pulls into the same `part-*.flac`, a
     corrupt FLAC and a transcript written from garbage.
 
     A live pid alone cannot answer this (it is this process), which is why the
-    earlier `pid != os.getpid()` exemption was a hole. `_INFLIGHT_JOBS` is the
-    real answer: it holds exactly the ids this process still has executing.
+    `pid != os.getpid()` exemption was a hole. `_INFLIGHT_JOBS` is the answer.
+
+    THE ARM PROVES BOTH HALVES IN ONE TEST, and that is not cosmetic: asserting
+    only "the claim did not return this row" passes VACUOUSLY whenever some other
+    row holds the transcribe lane cap and every claim returns None. Measured
+    exactly that way — a reviewer's revert of `_still_executing` to always-False
+    left this arm GREEN, because a neighbour test's `running` row spent the only
+    lane. So the same test also asserts that the claim DOES return the row once
+    the in-flight mark clears: a cap that blocks everything now fails the second
+    half instead of silently satisfying the first.
     """
     job = "transcribe-twitch-interrupt-live-owner"
+    # Spend no lane on rows this arm does not measure: the cap is 1 by default,
+    # so any other 'running' transcribe row makes every claim return None.
+    archive_db.execute(
+        "UPDATE archive_jobs SET status = 'queued', worker_pid = NULL, "
+        "work_heartbeat = NULL WHERE status = 'running' AND id != ?",
+        (job,),
+    )
     _claim(job, os.getpid())
     at._release_interrupted_claims([job], "--once budget")
 
@@ -215,16 +247,29 @@ def test_a_row_released_while_this_process_still_runs_it_is_not_reclaimable():
     assert row["worker_pid"] == os.getpid()
 
     # The executor is STILL inside the job (what `_process_job` records).
+    # DRAIN, do not take "the first claim": the transcribe lane cap is 1 by
+    # default, so the claim order decides which row a single call returns and
+    # a neighbour test's row can sit in front of ours.
     at._inflight_mark(job)
     try:
-        claimed = at._claim_next_job()
-        assert claimed is None or claimed.get("id") != job, (
-            "the claim took a row this process is still executing - two "
-            "executors of one VOD would interleave two pulls into the same "
-            "part-*.flac"
-        )
+        during = _drain_claims()
     finally:
         at._inflight_clear(job)
+    assert job not in during, (
+        "the claim took a row this process is still executing - two executors "
+        f"of one VOD would interleave two pulls into the same part-*.flac "
+        f"(claimed: {during})"
+    )
+
+    # The control half: with the mark cleared, the SAME row must be claimable.
+    # Without this, a lane cap that refuses everything makes the assertion
+    # above pass for the wrong reason - which is exactly how a reviewer's
+    # revert of `_still_executing` to always-False left this arm GREEN.
+    after = _drain_claims()
+    assert job in after, (
+        "the row must be claimable once this process finished it - otherwise the "
+        f"half above proved nothing (claimed: {after})"
+    )
 
 
 def test_the_same_row_is_claimable_once_this_process_finishes_it():
