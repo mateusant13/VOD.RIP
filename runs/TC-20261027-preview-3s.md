@@ -19002,3 +19002,15 @@ Measured on the real defect: a resumed attempt on row `2923366615` (618 MB,
 progress 0.9, 3 703 planned chunks) now decodes only from the first missing
 chunk onward instead of the whole file — the ~40 MB/s whole-file read the DM
 accused becomes a read of the remainder.
+
+##### §100.29.6 - the one consumer that would have misread a suffix decode
+
+`_vad_speech_seconds_sharded` fed its VAD stream by FILE ORDINAL
+(`for i in range(len(files)): lo = i * shard_sec`). Correct for a whole-file
+decode, silently wrong for a suffix decode: file 0 would be pushed as media
+shard 0, so every region it produced would be shifted earlier by the seek
+offset. It is only reached by `archive_events`' standalone path today — which is
+exactly why it would have been found later, by a wrong transcript, not now.
+
+Fixed to push the ABSOLUTE shard number (`i + first_shard_index`). Commit
+`f79c8ccc`.
