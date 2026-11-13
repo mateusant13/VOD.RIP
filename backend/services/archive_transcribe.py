@@ -9481,24 +9481,49 @@ def _has_audio_to_resume(d: Path) -> bool:
     return False
 
 
-def _dir_owns_a_pending_row(d: Path) -> bool:
+def _pending_row_keys() -> "Optional[set]":
+    """The `(platform, video_id)` pairs of every queued/running row, or None.
+
+    ONE query for the whole sweep, because the per-dir probe is expensive: the
+    only index is `(status, priority, created_at)`, so asking
+    `WHERE platform=? AND video_id=? AND status IN (...)` walks all 788 queued
+    rows. MEASURED 2026-11-12 against the live 14 GB `archive.db`: **83.9 ms per
+    probe** (20 probes), and this box has ~122 pull scratch dirs — 10 s of
+    blocking work on every child boot, which is exactly the kind of cost that
+    makes the reaper skip itself.
+
+    None means "cannot ask", and every caller then keeps the bytes.
+    """
+    try:
+        rows = archive_db.query(
+            "SELECT platform, video_id FROM archive_jobs "
+            "WHERE status IN ('queued','running')"
+        )
+    except Exception:
+        logger.debug("pending-row census failed; keeping the bytes", exc_info=True)
+        return None
+    return {(r["platform"], r["video_id"]) for r in rows}
+
+
+def _dir_owns_a_pending_row(d: Path, pending: "Optional[set]" = None) -> bool:
     """True when the pull scratch dir *d* belongs to a queued/running row.
 
     The scratch name IS the identity (`vodrip-transcribe-<platform>-<video_id>`,
-    built by `_fetch_scratch_path`), so the directory can be matched to `(platform,
-    video_id)` and the queue asked. `disk_hygiene._transcribe_row_pending` is the
-    predicate that already answers it for the sibling sweep, and it answers "keep
-    the bytes" when it cannot ask — reused rather than reimplemented.
+    built by `_fetch_scratch_path`), so the directory maps back to the row that
+    would resume from it. *pending* is the caller's precomputed census
+    (`_pending_row_keys`); None there means "cannot ask", which keeps the bytes —
+    the same answer `disk_hygiene._transcribe_row_pending` gives.
     """
-    from services.disk_hygiene import (
-        _transcribe_dir_identity,
-        _transcribe_row_pending,
-    )
+    from services.disk_hygiene import _transcribe_dir_identity
 
     ident = _transcribe_dir_identity(d)
     if not ident:
         return False
-    return _transcribe_row_pending(ident[0], ident[1])
+    if pending is None:
+        pending = _pending_row_keys()
+        if pending is None:
+            return True
+    return (ident[0], ident[1]) in pending
 
 
 def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
@@ -9528,6 +9553,10 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
     cutoff = time.time() - max_age_s
     dead = 0
     freed = 0
+    # The queued/running census, computed at most ONCE per sweep and only if an
+    # audio-holding dir is actually met (see `_pending_row_keys` for the
+    # measured cost of asking per dir).
+    pending: "Optional[set]" = None
     try:
         for d in tdir.glob("vodrip-transcribe-*"):
             if not d.is_dir():
@@ -9590,8 +9619,13 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
             # predicate: a parked/absent :NoSuchRow row's audio is re-fetchable
             # garbage, a queued/running row's audio is the download the next pass
             # resumes from. Same question, one answer, no second implementation.
-            if _has_audio_to_resume(d) and _dir_owns_a_pending_row(d):
-                continue  # audio the queue will still resume from
+            if _has_audio_to_resume(d):
+                if pending is None:
+                    pending = _pending_row_keys()
+                    if pending is None:
+                        continue  # cannot ask -> keep the bytes
+                if _dir_owns_a_pending_row(d, pending):
+                    continue  # audio the queue will still resume from
             try:
                 size = sum(
                     f.stat().st_size for f in d.rglob("*") if f.is_file()
