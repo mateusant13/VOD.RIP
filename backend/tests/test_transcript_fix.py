@@ -549,7 +549,10 @@ def _fake_audio_source(tmp_path, monkeypatch, *, batch_out) -> dict:
     monkeypatch.setattr(at, "_parakeet_model", lambda: object())
     monkeypatch.setattr(at, "_parakeet_batch_size", lambda: 1)
     monkeypatch.setattr(at, "_read_manifest", lambda path: (None, {}))
-    monkeypatch.setattr(at, "_write_manifest_header", lambda path, chunks: None)
+    monkeypatch.setattr(
+        at, "_write_manifest_header",
+        lambda path, chunks, engine="parakeet", plan_facts=None: None,
+    )
     monkeypatch.setattr(at, "_append_manifest_entry", lambda path, ci, first, count: None)
     monkeypatch.setattr(at, "_transcribe_batch_parakeet", batch_out)
     return at._transcribe_audio_source(

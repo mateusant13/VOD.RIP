@@ -62,9 +62,13 @@ def test_all_job_stats_device_sites_use_the_choke_point():
         "a stats site regressed to reporting the raw plan pin: a cuda slot "
         "whose CUDA session failed to build would be reported as a GPU run"
     )
-    assert src.count("_ran = _ran_device()") == 3, (
-        "expected the no-speech, twin-won and final stats sites to all use "
-        "_ran_device()"
+    # FOUR sites: no-speech, already-complete (the resume short-circuit added
+    # 2026-11-13), twin-won, and the final stats. The invariant is that EVERY
+    # stats site goes through the choke point — so this count is a tripwire for
+    # a site that skipped it, and a new site must raise it deliberately.
+    assert src.count("_ran = _ran_device()") == 4, (
+        "expected the no-speech, already-complete, twin-won and final stats "
+        "sites to all use _ran_device()"
     )
 
 
