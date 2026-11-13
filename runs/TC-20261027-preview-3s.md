@@ -19014,3 +19014,21 @@ exactly why it would have been found later, by a wrong transcript, not now.
 
 Fixed to push the ABSOLUTE shard number (`i + first_shard_index`). Commit
 `f79c8ccc`.
+
+##### §100.29.7 - the gate's own three red arms were MY change's contract breaks
+
+The first post-fix gate reported `TREE MOVED DURING THE RUN` plus three reds.
+Both halves mattered and neither was noise:
+
+- `test_all_job_stats_device_sites_use_the_choke_point` counted the stats sites
+  that route through `_ran_device()` (3). The new already-complete
+  short-circuit is a FOURTH site, so the tripwire fired exactly as designed.
+  Updated to 4 with the invariant restated: a site that skips the choke point
+  would report a failed CUDA slot as a GPU run.
+- `test_transcript_fix`'s `_write_manifest_header` stub took `(path, chunks)`
+  and my writer gained `plan_facts`. The stub now accepts it — a reminder that
+  a stubbed seam encodes the signature.
+- `TREE MOVED` came from my own edit landing mid-run (`inspect.getsource` reads
+  the file from disk). The verdict was void, not merely noisy, so the re-run
+  happened on a frozen tree — one gate run, not a second identical one for
+  comfort.
