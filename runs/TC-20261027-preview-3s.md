@@ -18691,3 +18691,41 @@ And the same-pid hole the first version had — an in-process worker re-claiming
 the row and when it finished it, so the registry is the only discriminator. Both reverts (guard deleted; registry
 arm disabled with the pid arm intact) make `test_a_row_released_while_this_process_still_runs_it_is_not_reclaimable`
 fail, so the arm is not passing for the wrong reason.
+
+#### §100.26 — the reviewer's three findings, all verified and fixed
+
+`UnchangedApe` reviewed the corrected slice (59 min, snapshotting the tree because it was being edited under it).
+Verdict on the two fixes: **F1 closes at the claim as required**, the 120 s bound is not a defect (every release
+path is the `--once` child, and `close_model()` caps its exit at 10 s, so 120 s is ~12× the abandonment window), and
+`requeue_dead_owner_jobs` cannot re-open the race (it selects `status='running'`; the release writes `'queued'`).
+
+Three real findings, each verified here before acting:
+
+**(1) My same-process arm passed with the guard neutered — and my own reverts could not see it.**
+The reviewer reverted `_still_executing` to always-`False` via a pytest plugin instead of editing the source, and
+the arm stayed **green**. Cause: the transcribe lane cap is 1, another test left a `running` transcribe row behind,
+so `_claim_next_job()` returned `None` for an unrelated reason and my `assert blocked is None` was satisfied
+vacuously. My two source reverts both failed the arm, which is why I did not catch it — the arm was measuring the
+claim ORDER, not the guard. **Fixed:** `_drain_claims()` claims until nothing is left and the arm asserts
+`job not in during` **and** `job in after` (the control half). Re-running the reviewer's exact plugin now fails with
+*"the claim took a row this process is still executing … (claimed: ['transcribe-twitch-interrupt-live-owner'])"*.
+
+**(2) `_has_audio_to_resume` missed the yt-dlp container shapes.** It knew `.flac`/`.wav`/`.i16`, but
+`download_bestaudio` writes `.m4a` / `.webm` / `.opus` / `.mp3`. A dead-owner YouTube prefetch dir was reaped with
+its whole download. My original arm wrote `part-0001.flac` — the one shape the predicate already knew — so it could
+never fail for the gap it appeared to guard. **Fixed:** the extensions are added, and the arm now iterates the four
+container shapes plus a yt-dlp `.f137` part name; watched failing with `.m4a is audio a later pass reuses`.
+
+**(3) The prefetch dir's random tail could never match the census.** The YouTube prefetch uses
+`tempfile.mkdtemp(prefix=f"vodrip-transcribe-youtube-{video_id}-")`, so the parsed identity is `<id>-<rand>` and an
+exact lookup misses by construction — the dir was reaped while its row was queued. **Fixed:** a prefix arm where the
+pending key prefixes the parsed identity, requiring the dash (so a pending `youtube-abc` does not protect
+`youtube-abcdef`). Both directions are armed, and the exact-match arm was watched failing.
+
+**One diagnostic corrected.** `claim_gate_reason` recomputed "due" as `status='queued' AND next_retry_at <= now`,
+which a released row satisfies, so a normal pid-hold skip was reported as *"that is a CLAIM DEFECT, not a gate"* —
+the one sentence that function exists to keep honest. It now names the hold.
+
+**Not covered, stated rather than hidden:** the reviewer's residual for F1 is a wall-clock one — if a `--once` child
+never reaches `os._exit`, its non-daemon pool threads hold the pid past 120 s. The reviewer marks that as
+UNVERIFIED-reachable; the bound is what makes it a bound rather than a proof.
