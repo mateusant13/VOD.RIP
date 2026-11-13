@@ -18572,3 +18572,11 @@ next `_process_job` zeroes it); resumption is the audio on disk.
 **Not fixed, and stated rather than hidden:** the release is still not safe on a supervisor that does not
 synchronously kill its executors — the 120 s hold is a bound on the *observed* window (3 s), not a proof. A
 synchronous tree kill before release would be the stronger fix and costs the stop path its deadline.
+
+**F2 arm, watched failing (added after the review).** `backend/tests/test_transcribe_scratch_reaper.py`
+— four arms: the age source is the newest FILE; `part-*.flac` / `audio.flac` count as resumable audio; a
+zero-byte part does not; and an end-to-end arm through the real `_reap_stale_transcribe_dirs` with a dead
+`.owner` pid and a 6.5 h-old **directory** mtime but a fresh part file. Reverting both reaper halves makes the
+end-to-end arm fail with *"the reaper deleted a dir holding audio to resume"*; restored, 25 passed across the
+five affected files. Note the arm had to redirect `tempfile.gettempdir()` — the reaper globs the top level of
+the temp root, so a nested `tmp_path` passes without exercising it at all (caught, fixed).

@@ -1,0 +1,101 @@
+"""The pull-scratch reaper must not delete audio a later pass would resume.
+
+WHY (SliceReview finding 2, verified 2026-11-12): `_reap_stale_transcribe_dirs`
+ran on every child boot. Its unmarked branch read the DIRECTORY's mtime, which
+never moves while a pull appends to one open part file, so a live 6.5 h-old pull
+aged out from under itself; and a dead `.owner` pid skipped the age rule
+entirely (`live = False` -> delete on the very next boot). A parked row's owner
+is ALWAYS dead between passes, so every resumable pull in the queue was one
+restart away from being thrown away - the exact audio the release path above
+exists to preserve.
+
+Both halves are pinned here: the age source is the newest FILE, and a dir that
+holds audio is never deleted regardless of its owner or its age.
+"""
+import os
+import time
+from pathlib import Path
+
+from services import archive_transcribe as at
+
+
+def _dir(tmp_path: Path, name: str = "vodrip-transcribe-reaper-probe") -> Path:
+    d = tmp_path / name
+    d.mkdir()
+    return d
+
+
+def test_the_age_source_is_the_newest_file_not_the_directory(tmp_path):
+    """A pull appending to ONE open part file never moves the dir's mtime."""
+    d = _dir(tmp_path)
+    part = d / "part-0001.flac"
+    part.write_bytes(b"\x00" * 32)
+    # The directory itself looks ancient (its mtime is when the last ENTRY was
+    # created, which for a long pull is hours ago)...
+    old = time.time() - 7 * 3600.0
+    os.utime(d, (old, old))
+    # ...but the part file it is still appending to is fresh.
+    now = time.time()
+    os.utime(part, (now, now))
+
+    newest = at._scratch_newest_mtime(d)
+
+    assert newest is not None
+    assert abs(newest - now) < 5.0, (
+        "the reaper must age a pull by its newest FILE; reading the directory "
+        "mtime ages out a pull that is still downloading"
+    )
+    assert newest > d.stat().st_mtime + 3600.0, (
+        "this fixture only discriminates if the dir mtime is far older"
+    )
+
+
+def test_a_dir_holding_audio_is_never_reaped(tmp_path):
+    """The dead-owner path used to delete a resumable dir on the next boot."""
+    d = _dir(tmp_path, "vodrip-transcribe-has-part")
+    (d / "part-0003.flac").write_bytes(b"FLAC" * 8)
+    assert at._has_audio_to_resume(d), "a resumable part prefix IS audio"
+
+    fin = _dir(tmp_path, "vodrip-transcribe-finalized")
+    (fin / "audio.flac").write_bytes(b"FLAC" * 8)
+    assert at._has_audio_to_resume(fin), "the finalized audio.flac IS audio"
+
+
+def test_an_empty_file_is_not_audio_to_resume(tmp_path):
+    """A kill that got the header and no data must not keep a dir alive."""
+    d = _dir(tmp_path, "vodrip-transcribe-empty")
+    (d / "part-0001.flac").write_bytes(b"")
+    assert not at._has_audio_to_resume(d), (
+        "a zero-byte part is a killed pull, not reusable audio - keeping it "
+        "would leak scratch dirs forever"
+    )
+
+
+def test_a_dead_owner_dir_with_audio_survives_the_reaper(tmp_path, monkeypatch):
+    """End to end through the real reaper: a parked row's audio is not deleted.
+
+    MEASURED loss this pins: 6.5 h of downloaded audio, owner pid long dead
+    (a parked row between passes), deleted on the next child boot.
+
+    The reaper globs the TOP LEVEL of `tempfile.gettempdir()`, so the arm must
+    redirect that root — a nested `tmp_path` is invisible to it and the arm
+    would pass without exercising the reaper at all.
+    """
+    import tempfile as _tempfile
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    d = _dir(tmp_path)
+    part = d / "part-0001.flac"
+    part.write_bytes(b"\x00" * 4096)
+    (d / ".owner").write_text("999999", encoding="ascii")  # a dead pid
+    now = time.time()
+    os.utime(part, (now, now))
+    old = time.time() - 7 * 3600.0
+    os.utime(d, (old, old))
+
+    at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+
+    assert d.exists(), (
+        "the reaper deleted a dir holding audio to resume - the parked VOD's "
+        "downloaded audio is what lets the next pass continue"
+    )
