@@ -159,6 +159,15 @@ def test_the_stop_signal_releases_every_row_this_pid_owns():
     rows are left 'running' against a pid that is already dead.
     """
     job = "transcribe-twitch-interrupt-signal"
+    # The release form here takes NO id list, so it sweeps every 'running' row
+    # owned by THIS pid. Another file's test can leave such a row in the shared
+    # DB (measured: 'assert 2 == 1' only when run with the wider slice), so the
+    # arm pins the population it measures instead of assuming it.
+    archive_db.execute(
+        "UPDATE archive_jobs SET status = 'queued', worker_pid = NULL "
+        "WHERE status = 'running' AND worker_pid = ? AND id != ?",
+        (os.getpid(), job),
+    )
     archive_db.enqueue_job(job, "transcribe", "twitch", "interrupt-signal")
     archive_db.execute(
         "UPDATE archive_jobs SET status = 'running', worker_pid = ?, attempts = 2, "

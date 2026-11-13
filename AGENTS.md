@@ -1286,6 +1286,46 @@ re-checks with `py -3 scripts/suite-gate.py --slice transcribe` (or `--slice war
 reconstructed from memory. Before/after of the change that added this line: the same slice, 45 passed
 after, and the previously invisible 7 red arms are green.
 
+### Assume the machine is 10x weaker, and declare the ceiling BEFORE the job (owner, 2026-11-12)
+
+The owner's order, verbatim: *"UPDATE YOUR LOCAL AGENTS.md SO YOU STOP CAUSING PERFORMANCE DROPS ON THIS
+COMPUTER. ASSUME THIS MACHINE IS 10x WEAKER THAN IT IS AND WRITE THE CODE THAT WAY: one heavy job at a time, a
+declared ceiling in threads/MB/s/GiB measured BEFORE the job starts (not after it hurts), cache and resume so
+nothing is redone, and no unbounded loop, fan-out or in-memory accumulation. THROTTLING IS THE WORST OF THE
+APPROACHES: every preferable approach is a genuine optimization -- do less work, do it once, batch it, reuse it,
+make it incremental, drop the duplicate -- and a cap only comes after the work itself got cheaper. A limit you
+did not measure is not a limit."*
+
+It arrived as a COMMIT-PRESSURE DM, and the culprit was **this lane's own run**:
+`python.exe(35624) -m pytest tests/ -q -k "worker or supervisor or claim or reap or scratch"`, **1.25 GB of
+private commit parked 270 s with no CPU progress**, at **90.8 % commit charge** while the owner was in a
+`deadlock.exe` match holding 10.04 GB. Two separate violations, both mine:
+
+1. **I ran raw `pytest` on a 30-file slice.** The project's own gate is
+   `py -3 scripts/suite-gate.py --slice transcribe`, which runs every check under a declared ceiling
+   (`scripts/lib/cage.py`, 12 %). A hand-typed `pytest -k` is exactly the "a gate you have to re-type is a gate
+   that gets forgotten" failure the slice work above exists to end — and it has no ceiling at all.
+2. **I ran the SAME heavy slice twice in one session** for a result I already had the shape of (12 failed /
+   286 passed). The second run's information value was zero and its commit cost was 1.25 GB on a box at 90 %
+   commit. A repeat of an unchanged question is waste, not verification (`extreme-optimization-audit`
+   §"Reuse before re-running").
+
+What this lane corrects, permanently:
+
+- **A pytest invocation is a heavy job.** It goes through `scripts/suite-gate.py --slice <name>`; the named
+  slices exist for transcribe/warm/search and a file list reconstructed from memory is forbidden.
+- **One heavy job at a time per lane, and never while the owner is in a match.** `py -3 -m watcher overview`
+  names `GAME */state=match`; that is a stop-the-heavy-work signal (the WORK, not the lane: choose the cheap
+  arms, or wait for the match window — the owner's own rule is optimize, never stop the objective).
+- **A ceiling is declared before the run, in the command**, not discovered from a DM afterwards: the slice
+  gate's `--cpu` is that declaration. A test run that needs 1.25 GB of private commit does not get to start
+  silently on a box at 90 %.
+- **Delete the duplicate, do not re-measure it.** If a question was already answered this session, cite the
+  answer; re-running it to confirm what was not in doubt is the class the owner named.
+- **Nothing accumulates unbounded**: no test that leaves its rows in the shared `archive.db` (the `assert 2 == 1`
+  in `test_the_stop_signal_releases_every_row_this_pid_owns` was exactly that — another file's own-pid row made
+  the pid-wide sweep return 2), no pool or cache without a size the receipt names.
+
 ### A sweep is ONE `scandir` pass, and ops are a measurement axis (2026-11-11)
 
 `iterdir()` + `is_dir()` + `stat()` is three syscalls on a directory entry Windows already
