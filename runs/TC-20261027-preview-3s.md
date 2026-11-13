@@ -18738,3 +18738,31 @@ source revert and a call-boundary revert are different experiments (editing sour
 neighbour tests walk; injecting `False` at the call isolates the arm's own claim loop), and only the second found
 the vacuous arm. Same rule for the prefix arm: a prefix test that still passes when its comparison is inverted is
 not a prefix test — the fixed one now inverts to a miss, and that is the property to keep whenever it is touched.
+
+#### §100.27 — a `git stash pop` of mine popped someone else's stash, recovered
+
+Recording this because the failure mode is silent and I caused it.
+
+To test whether the standing red arm (`test_the_pass_log_reports_how_many_videos_the_cache_served`) predated my
+slice, I ran `git stash push -- backend/services/archive_transcribe.py` … `git stash pop`. **The `push` was a no-op**
+(the file was already committed, so nothing to stash), and the `pop` then took **`stash@{0}`, which belonged to
+another lane** — a `WIP on main: 62abf48 merge: apply 6 audit fix branches` with conflicts in
+`.steady-watcher.json`, `e2e/tests/frame-mode.spec.ts`, `src/App.tsx`, `src/components/FrameOverlay.tsx`. Four
+conflicted files landed in this tree and my next commit was refused with *"Committing is not possible because you
+have unmerged files"*.
+
+Recovery, in order:
+
+1. `git ls-files -u` named the four paths.
+2. Each was restored to **HEAD** (`git checkout --ours` / `HEAD`, then `git add`), which is where the tree was
+   before the pop — the foreign stash's changes are NOT adopted, because they are not mine to judge.
+3. `.steady-watcher.json` is deliberately untracked (`ac9df5eb` "Untrack the machine-local scratch the repo itself
+   said not to commit"); my blanket `git add` had re-staged it, so it was `git rm --cached`'d back out.
+4. **The stash entry itself is intact** (`stash@{0}` still resolves to `5dcbd3d8`), so the other lane's work is not
+   lost. Nothing was dropped.
+5. Only `state/vodrip-progress.json` was committed.
+
+The rule this leaves: **`git stash pop` without a stash reference pops whatever `stash@{0}` happens to be**, and in
+a repo with other lanes that is not necessarily yours. Use `git stash list` first and `git stash pop stash@{N}` with
+the exact entry, or — better — do not stash a file that is already committed, which is the mistake that made the
+`push` a silent no-op.
