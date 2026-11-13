@@ -7773,7 +7773,9 @@ def claim_gate_reason() -> str:
         return f"claim gate could not be read ({type(exc).__name__})"
 
 
-def _still_executing(job_id: str, owner_pid: int) -> bool:
+def _still_executing(
+    job_id: str, owner_pid: int, released_at: object = None
+) -> bool:
     """True when the row released mid-flight is STILL being run by someone.
 
     Two arms, because the double-run has two shapes and only one of them is
@@ -7795,6 +7797,12 @@ def _still_executing(job_id: str, owner_pid: int) -> bool:
 
     Both arms are bounded, so a released row always becomes claimable again; the
     residual risk is stated in `_release_interrupted_claims`.
+
+    *released_at* is the `updated_at` the caller already has in hand (the claim
+    iterates `SELECT *` rows). It is passed IN rather than re-read: MEASURED
+    2026-11-12, one `SELECT updated_at ... WHERE id = ?` against the live 14 GB
+    `archive.db` costs **25.5 ms** (200 probes, 5 096 ms), and the guard runs per
+    candidate row — re-reading would put ~200 ms into every refill.
     """
     if _inflight_has(job_id):
         return True
@@ -7804,17 +7812,15 @@ def _still_executing(job_id: str, owner_pid: int) -> bool:
     if not _pid_alive(owner_pid):
         return False
     try:
-        released_at = datetime.fromisoformat(
-            str(archive_db.query(
-                "SELECT updated_at FROM archive_jobs WHERE id = ?", (job_id,)
-            )[0]["updated_at"]).replace("Z", "+00:00")
+        stamp = datetime.fromisoformat(
+            str(released_at).replace("Z", "+00:00")
         )
-        if released_at.tzinfo is None:
-            released_at = released_at.replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - released_at).total_seconds() < (
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - stamp).total_seconds() < (
             _RELEASED_OWNER_HOLD_S
         )
-    except (IndexError, KeyError, TypeError, ValueError):
+    except (TypeError, ValueError):
         # Cannot age the release -> treat a live pid as still executing.
         return True
 
@@ -8019,7 +8025,9 @@ def _claim_next_job(
             # left alone; the dead-owner sweep clears the pid once the process
             # (and therefore its in-flight children) is really gone.
             owner = row["worker_pid"]
-            if owner and _still_executing(row["id"], int(owner)):
+            if owner and _still_executing(
+                row["id"], int(owner), row["updated_at"]
+            ):
                 logger.debug(
                     "claim skipped %s: released mid-flight and pid %s is still "
                     "executing it", row["id"], owner,
@@ -9473,6 +9481,26 @@ def _has_audio_to_resume(d: Path) -> bool:
     return False
 
 
+def _dir_owns_a_pending_row(d: Path) -> bool:
+    """True when the pull scratch dir *d* belongs to a queued/running row.
+
+    The scratch name IS the identity (`vodrip-transcribe-<platform>-<video_id>`,
+    built by `_fetch_scratch_path`), so the directory can be matched to `(platform,
+    video_id)` and the queue asked. `disk_hygiene._transcribe_row_pending` is the
+    predicate that already answers it for the sibling sweep, and it answers "keep
+    the bytes" when it cannot ask — reused rather than reimplemented.
+    """
+    from services.disk_hygiene import (
+        _transcribe_dir_identity,
+        _transcribe_row_pending,
+    )
+
+    ident = _transcribe_dir_identity(d)
+    if not ident:
+        return False
+    return _transcribe_row_pending(ident[0], ident[1])
+
+
 def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
     """Delete orphaned PULL scratch dirs (`vodrip-transcribe-*`), dead owner first.
 
@@ -9551,8 +9579,19 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
                 continue  # cannot ask -> keep the bytes
             if newest >= cutoff and pid is None:
                 continue  # unmarked but recently written: not an orphan yet
-            if _has_audio_to_resume(d):
-                continue  # a resumable prefix is never reaped on age or pid
+            # A DIR HOLDING AUDIO FOR A ROW THAT IS STILL QUEUED IS NOT GARBAGE —
+            # but a dir holding audio for a row that is NOT pending very much is.
+            # The two arms disagree in the only place it matters, and I got this
+            # wrong first: an unconditional "audio is never reaped" exemption
+            # leaked every dead job's bytes forever (that is exactly what
+            # `test_a_recycled_pid_no_longer_keeps_an_orphan_forever` pins — a
+            # recycled pid must not preserve a dead job's audio). The queue row
+            # is the fact that settles it, and `disk_hygiene` already owns the
+            # predicate: a parked/absent :NoSuchRow row's audio is re-fetchable
+            # garbage, a queued/running row's audio is the download the next pass
+            # resumes from. Same question, one answer, no second implementation.
+            if _has_audio_to_resume(d) and _dir_owns_a_pending_row(d):
+                continue  # audio the queue will still resume from
             try:
                 size = sum(
                     f.stat().st_size for f in d.rglob("*") if f.is_file()

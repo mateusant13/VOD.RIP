@@ -16,6 +16,7 @@ import os
 import time
 from pathlib import Path
 
+from services import archive_db
 from services import archive_transcribe as at
 
 
@@ -84,7 +85,12 @@ def test_a_dead_owner_dir_with_audio_survives_the_reaper(tmp_path, monkeypatch):
     import tempfile as _tempfile
 
     monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
-    d = _dir(tmp_path)
+    # The dir name IS the identity, and the queue row is what makes the audio
+    # resumable rather than garbage: seed a QUEUED row for it.
+    archive_db.enqueue_job(
+        "transcribe-twitch-reaper-probe", "transcribe", "twitch", "reaper-probe"
+    )
+    d = _dir(tmp_path, "vodrip-transcribe-twitch-reaper-probe")
     part = d / "part-0001.flac"
     part.write_bytes(b"\x00" * 4096)
     (d / ".owner").write_text("999999", encoding="ascii")  # a dead pid
@@ -96,6 +102,32 @@ def test_a_dead_owner_dir_with_audio_survives_the_reaper(tmp_path, monkeypatch):
     at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
 
     assert d.exists(), (
-        "the reaper deleted a dir holding audio to resume - the parked VOD's "
-        "downloaded audio is what lets the next pass continue"
+        "the reaper deleted the audio of a QUEUED row whose owner pid is dead - "
+        "a parked row's owner is always dead between passes, and that audio is "
+        "what lets the next pass continue"
+    )
+
+
+def test_audio_for_a_row_that_is_no_longer_pending_is_reclaimed(tmp_path, monkeypatch):
+    """The other half, and the arm that keeps the exemption from leaking.
+
+    600 s of audio for a job that is done (or was never queued) is dead bytes:
+    an unconditional "audio is never reaped" rule leaks exactly this forever.
+    """
+    import tempfile as _tempfile
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    d = _dir(tmp_path, "vodrip-transcribe-twitch-not-pending")
+    part = d / "part-0001.flac"
+    part.write_bytes(b"\x00" * 4096)
+    (d / ".owner").write_text("999999", encoding="ascii")  # a dead pid
+    old = time.time() - 7 * 3600.0
+    os.utime(part, (old, old))
+    os.utime(d, (old, old))
+
+    at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+
+    assert not d.exists(), (
+        "audio for a row that is not queued or running is re-fetchable garbage; "
+        "keeping it leaks every dead job's bytes"
     )
