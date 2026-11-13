@@ -18898,3 +18898,25 @@ Gate: `--slice transcribe` -> **582 passed, 1 failed**. The red is
 PRE-EXISTING last turn by checking out `e27a9e39^` in a throwaway worktree where it fails
 identically with no transcribe code in its path. It is still a finding on this slice and is
 being diagnosed rather than waved through.
+
+##### §100.29.2 - the slice's last red was a leak, not a tolerated failure
+
+`test_prefetch_cache::test_the_pass_log_reports_how_many_videos_the_cache_served`
+was carried as "pre-existing" for one turn. It was still a finding, and it was
+mine to close: a red on the slice I gate is not excused by predating me.
+
+The shape: it PASSED alone and in a 3-test subset, and FAILED as the last test
+of its own file with `caplog.text` empty — no summary line was produced at all.
+A cumulative-prefix bisect named the first failing length as 8, i.e. the step
+that added `test_pass_attempt_budget_includes_failures`.
+
+Root cause, module-global state: that test fails 4 prefetches, pushing
+`_platform_fail_streak` to `PREFETCH_PLATFORM_FAIL_LIMIT` (4) and tripping
+`_platform_tripped_until`. Nothing resets it, so every later test's pass skips
+the channel at `services/prefetch_cache.py:926` (`if _platform_tripped(...)`),
+`stats["attempted"]` stays 0, and the summary — gated on
+`attempted or evicted or refused_low_disk` — never logs.
+
+Fix: an autouse fixture that clears the two dicts around every test, so each
+starts where production starts. RED ARM: with the fixture body removed the file
+returns `1 failed, 24 passed`; restored, **25 passed**.

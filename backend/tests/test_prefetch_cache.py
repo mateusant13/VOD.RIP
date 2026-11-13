@@ -28,6 +28,34 @@ _TW = "https://www.twitch.tv/videos/1234567890"
 _PL_URL = "https://cdn.example.com/vod/720p30/index-dvr.m3u8"
 
 
+@pytest.fixture(autouse=True)
+def _reset_platform_backoff():
+    """The platform fail-streak/trip state is MODULE-GLOBAL, not per-pass.
+
+    MEASURED 2026-11-13 (gate run on the transcribe slice, 582 passed / 1
+    failed): `test_the_pass_log_reports_how_many_videos_the_cache_served`
+    passed alone and in a 3-test subset but failed as the LAST test of the
+    file with `caplog.text` empty — the pass produced no summary line at all.
+
+    The cause is `test_pass_attempt_budget_includes_failures`: it fails 4
+    prefetches for 4 channels, which pushes `_platform_fail_streak` to
+    `PREFETCH_PLATFORM_FAIL_LIMIT` and trips `_platform_tripped_until` for
+    that platform. Nothing resets it, so every later test's pass skips the
+    channel at `if _platform_tripped(platform)` (prefetch_cache.py:926),
+    `stats["attempted"]` stays 0, and the summary — which only logs when
+    something was attempted, evicted or refused — never fires.
+
+    A bisect over cumulative prefixes named the first bad length as 8, the
+    step that added that test. Resetting the two dicts around every test makes
+    each one start from the state production starts from.
+    """
+    pc._platform_fail_streak.clear()
+    pc._platform_tripped_until.clear()
+    yield
+    pc._platform_fail_streak.clear()
+    pc._platform_tripped_until.clear()
+
+
 def _session(sid="pfx-test", vod_url=_TW, platform="Twitch", cache_dir="."):
     s = PreviewSession(
         session_id=sid,
