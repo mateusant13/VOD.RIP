@@ -1326,6 +1326,34 @@ What this lane corrects, permanently:
   in `test_the_stop_signal_releases_every_row_this_pid_owns` was exactly that — another file's own-pid row made
   the pid-wide sweep return 2), no pool or cache without a size the receipt names.
 
+### A RESUME THAT RESTARTS IS THE LOUDEST JOB ON THE BOX (2026-11-13)
+
+A second STUTTER DM landed on the SAME tree (`worker_server.py` -> `services.archive_transcribe`) one day
+after the first, at io 40.3 MB/s in 1 868.5 ops/s. The cost was not a new loop: it was **the resume log being
+truncated by every retry**.
+
+`_write_manifest_header` opened `whisper_manifest/*.jsonl` with `"w"`, so each attempt wrote the header and
+destroyed the entries describing finished chunks. `_resume_plan` then answers `range(len(chunks))` (its
+`if not (header and entries)` branch) and the job re-decodes the WHOLE file — measured on row
+`transcribe-twitch-2923366615` at attempts=2 / progress 0.9: a 618 MB FLAC decoded from byte 0, 43 % of a core,
+40 MB/s of disk read, for audio whose transcript was already 90 % written.
+
+The rule for this repo, and for any state file this lane writes:
+
+- **`open(path, "w")` on a file that records COMPLETED WORK is a data-loss bug.** Write the new state, replay
+  what is still valid, and only then drop what the new plan invalidates. The manifest writer now keeps entries
+  when chunks+model+engine match and drops them when the plan changed (stale entries describe chunk indices
+  that no longer mean the same audio).
+- **A resume path is proven by a test that asserts the WORK IS SKIPPED**, not by a test that the code runs.
+  `tests/test_transcribe_fetch_resume.py::test_manifest_header_rewrite_keeps_completed_entries` asserts both
+  the surviving entries and `missing == [2]`; its RED arm is the truncating writer.
+- **Before calling a 40 MB/s read a "greedy fetch", do the pace math.** 508 MB of audio over 36 143 s is
+  ~14 KB/s of media, so `-readrate 12` asks ~170 KB/s — the pull cannot be the culprit; a whole-file DECODE can.
+  An unexplained read at the full size of an input is a re-do, not a rate.
+- **State the ceiling, and state which process you measured.** The box's top consumer at the same minute was
+  `ffmpeg.exe(156708)` at 487 % of one core (`libx264 -preset veryfast` under `I:\!gravador`), not this tree;
+  the tree's number is the one in the DM's subject line, and the tree's biggest spend was the re-decode.
+
 ### A sweep is ONE `scandir` pass, and ops are a measurement axis (2026-11-11)
 
 `iterdir()` + `is_dir()` + `stat()` is three syscalls on a directory entry Windows already
