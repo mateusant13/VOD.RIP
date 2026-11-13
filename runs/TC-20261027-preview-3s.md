@@ -18729,3 +18729,12 @@ the one sentence that function exists to keep honest. It now names the hold.
 **Not covered, stated rather than hidden:** the reviewer's residual for F1 is a wall-clock one — if a `--once` child
 never reaches `os._exit`, its non-daemon pool threads hold the pid past 120 s. The reviewer marks that as
 UNVERIFIED-reachable; the bound is what makes it a bound rather than a proof.
+
+**The generalisable lesson, from the reviewer's own note.** A discriminating arm needs a **control half**, not just
+an absence: `assert blocked is None` is satisfied by ANY exhaustion of the lane, the budget or the exclusion set,
+so it proves nothing on its own. The shape that works is "the row is absent while the cause holds, and present once
+it is removed" — in one test, so a cap that refuses everything fails the second half. Related and measured here: a
+source revert and a call-boundary revert are different experiments (editing source also changes the code path the
+neighbour tests walk; injecting `False` at the call isolates the arm's own claim loop), and only the second found
+the vacuous arm. Same rule for the prefix arm: a prefix test that still passes when its comparison is inverted is
+not a prefix test — the fixed one now inverts to a miss, and that is the property to keep whenever it is touched.
