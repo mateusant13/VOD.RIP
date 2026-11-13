@@ -33,6 +33,12 @@ DATA_ENV = "VODRIP_DATA_DIR"
 # crash orphan or a stale cache. Same guard for the transcribe e2e temp dirs
 # and cookie-store selfcheck DBs (kill leftovers).
 _ORPHAN_AGE_SEC = 24 * 3600
+# A TRANSCRIBE ROW THAT SPENT ITS ATTEMPT BUDGET can never resume its audio, so
+# its scratch dir does not need the 24 h orphan gate — only proof that nothing
+# is still writing it. MEASURED 2026-11-13: 7 dirs / 3.14 GB of dead audio at
+# 3/3 attempts. Five minutes is longer than any single ffmpeg/ASR flush and
+# shorter than a sweep interval, so one quiet window is conclusive.
+_TERMINAL_QUIET_SEC = 5 * 60
 # settings_*.tmp exists only for the few milliseconds of an atomic settings
 # write; anything a week old is a crash leftover, never an in-flight write.
 _SETTINGS_TMP_AGE_SEC = 7 * 24 * 3600
@@ -189,6 +195,47 @@ def _transcribe_row_pending(platform: str, video_id: str) -> bool:
     return bool(rows)
 
 
+def _transcribe_row_terminal(platform: str, video_id: str) -> bool:
+    """True when the row is parked permanently — no retry can use its audio.
+
+    MEASURED DEFECT (2026-11-13, the STUTTER DM's own census): 36
+    `vodrip-transcribe-*` dirs held 7.72 GB, of which **2.63 GB across 13 dirs
+    belonged to rows in a terminal state**. Six of them were `failed` at
+    3/3 attempts with "ASR worker wedged", and `reclaim_relaunch_plan`
+    reaches `exhausted` by budget alone — so that audio can never be resumed
+    and the 24 h age gate was keeping it forever.
+
+    A row is terminal only when it is `failed` AND its attempt budget is
+    spent. The `failed` status ALONE is not enough: `_park_lane_unavailable`
+    writes `failed` without spending an attempt precisely so the stale-failed
+    pass requeues the row, and reaping that audio would restart its pull from
+    media second 0 (the 5.21 h regression `_transcribe_row_pending` documents).
+
+    FAILS CLOSED: any probe error answers False, so the bytes are kept.
+    """
+    try:
+        from services import archive_db
+
+        rows = archive_db.query(
+            "SELECT attempts, max_attempts FROM archive_jobs "
+            "WHERE platform=? AND video_id=? AND status='failed' "
+            "ORDER BY attempts DESC LIMIT 1",
+            (platform, video_id),
+        )
+    except Exception:
+        logger.debug("disk_hygiene: terminal probe failed; keeping the prefix", exc_info=True)
+        return False
+    if not rows:
+        return False
+    row = rows[0]
+    try:
+        attempts = int(row["attempts"] or 0)
+        max_attempts = int(row["max_attempts"] or 0) or 3
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+    return attempts >= max_attempts
+
+
 def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
     """Delete age-guarded orphaned files/dirs. Returns {sweep: deleted_count}.
 
@@ -253,6 +300,7 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
     #    leave the former behind.
     removed = 0
     kept = 0
+    reaped = 0
     # ONE PASS FOR FOUR FAMILIES. Measured on this box 2026-11-11: seven
     # `glob()` calls over TEMP (1 901 entries) cost **44.1 ms**; one `scandir`
     # pass costs **7.4 ms** - each `glob` re-reads the whole directory, and this
@@ -268,24 +316,43 @@ def sweep_orphaned_temps(temp_dir: Path, app_data: Path) -> dict:
     for entry, is_dir, mtime in _iter_dirents(temp_dir):
         if not entry.name.startswith(_transcribe_prefixes):
             continue
-        if not is_dir or mtime is None or mtime >= orphan_cutoff:
+        if not is_dir or mtime is None:
             continue
         _entry_path = Path(entry.path)
+        _identity = _transcribe_dir_identity(_entry_path)
+        # TWO ADMISSION ROUTES, each with its own gate:
+        #  (a) the 24 h orphan gate — unchanged, and it needs the dir AND its
+        #      contents quiet (`_job_scratch_is_stale`), which is what keeps a
+        #      long append-only job alive.
+        #  (b) a TERMINAL row — parked at its attempt budget, so no retry can
+        #      ever resume the audio. MEASURED 2026-11-13: 7 dirs / 3.14 GB sat
+        #      there at 3/3 attempts ("ASR worker wedged") because route (a)
+        #      waits a day for a row that will never come back. Route (b) needs
+        #      a much shorter QUIESCENCE instead, because a child may still be
+        #      flushing the file the row already gave up on.
+        if mtime < orphan_cutoff:
+            if not _job_scratch_is_stale(_entry_path, orphan_cutoff):
+                continue
+        elif _identity and mtime < time.time() - _TERMINAL_QUIET_SEC and _transcribe_row_terminal(*_identity):
+            pass
+        else:
+            continue
         # A DIR WITH AUDIO FOR A ROW STILL IN THE QUEUE IS WORK IN PROGRESS,
         # not an orphan. MEASURED 2026-11-10: this age sweep deleted 120 stale
         # transcribe dirs / 881 MB, 25 of them belonging to rows that were still
         # queued — 5.21 h of already-pulled audio — and the pull then restarted
         # at media second 0. The 24 h+6 h age gate stays for a row that is
         # finished, failed or gone, which is what makes this bounded.
-        if _job_scratch_is_stale(_entry_path, orphan_cutoff):
-            identity = _transcribe_dir_identity(_entry_path)
-            if identity and _has_sized_part(_entry_path) and _transcribe_row_pending(*identity):
-                kept += 1
-                continue
-            shutil.rmtree(_entry_path, ignore_errors=True)
-            if not os.path.exists(_entry_path):
-                removed += 1
+        if _identity and _has_sized_part(_entry_path) and _transcribe_row_pending(*_identity):
+            kept += 1
+            continue
+        if _identity and _transcribe_row_terminal(*_identity):
+            reaped += 1
+        shutil.rmtree(_entry_path, ignore_errors=True)
+        if not os.path.exists(_entry_path):
+            removed += 1
     stats["transcribe"] = removed
+    stats["transcribe_terminal_reaped"] = reaped
     stats["transcribe_kept"] = kept
 
     # 2b) vodrip-shards-* and vodrip-pending-*: two families this repo creates
@@ -348,7 +415,11 @@ def run_startup_hygiene() -> dict:
         stats = sweep_orphaned_temps(
             Path(tempfile.gettempdir()), _get_appdata_dir()
         )
-        total = sum(stats.values())
+        # Only the `*_kept`/`*_reaped` counters are NOT deletions; every other
+        # key is a removed-count. `sum(stats.values())` used to add the KEPT
+        # dirs to the "removed" total, so a sweep that deleted nothing while
+        # protecting 25 queued rows reported "removed 25 items".
+        total = sum(v for k, v in stats.items() if not k.endswith(("_kept", "_reaped")))
         if total:
             logger.info("Disk hygiene: removed %d stale items %s", total, stats)
         return stats

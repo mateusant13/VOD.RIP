@@ -18766,3 +18766,58 @@ The rule this leaves: **`git stash pop` without a stash reference pops whatever 
 a repo with other lanes that is not necessarily yours. Use `git stash list` first and `git stash pop stash@{N}` with
 the exact entry, or — better — do not stash a file that is already committed, which is the mistake that made the
 `push` a silent no-op.
+
+#### §100.28 - the STUTTER DM's own census: 3.14 GB of audio no retry could ever use
+
+DM `dm-dfad796a5818b63a462a` accused `python.exe(62460)` — this lane's
+`worker_server.py` — at io 51.9 MB/s in 6 590.5 ops/s (8 KB/op). Attribution was
+CORRECT this time, unlike the cwd-based misattribution this receipt recorded
+before: the argv is `backend/worker_server.py`, and the 4-process tree is the
+supervisor + `services.archive_transcribe --once` + two ffmpeg children.
+
+WHAT WAS ACTUALLY MEASURED, in order:
+
+- Re-measured before refuting: `watcher profile 62460` -> **1.5 % of one core**
+  (0.1 % of the machine, 12 threads). The DM's number is a retained spike, as
+  its own header says.
+- The 8 KB/op x 6 590 ops/s = **52 MB/s** signature is not small-file thrash: it
+  is ffmpeg streaming a whole FLAC. Both children carried `-threads 1`; the
+  decode uses the bounded 2-shard queue, and ASR resume (`Resume: N/M chunks
+  already transcribed`) means no chunk is re-done.
+- The pace math kills the "the pull is too greedy" theory: 508 MB over 36 143 s
+  of audio is ~14 KB/s of media, so `-readrate 12` asks for ~170 KB/s. The cost
+  is the ASR DECODE reading 508 MB, not the network.
+- The real overlap: a decode on row `2916181042` running beside a next-row
+  prefetch writing `part-0005.flac` for `2924308181`. That overlap is
+  deliberate (`_submit_claimed_row_pull`), and both sides are already on one
+  thread.
+
+THE FINDING THAT PAID: 36 `vodrip-transcribe-*` dirs held **7.72 GB**, and
+**3.14 GB across 7 dirs belonged to rows parked at 3/3 attempts** ("ASR worker
+wedged"). `reclaim_relaunch_plan` reaches `exhausted` by budget alone, so that
+audio can never be resumed — yet the sweep's 24 h orphan gate held all of it.
+The gate protects a RETRY; a terminal row has no retry left to protect.
+
+THE FIX (two guards, both sides tested):
+
+- `_transcribe_row_terminal` admits a dir on QUISCENCE (`_TERMINAL_QUIET_SEC`,
+  5 min) instead of the 24 h orphan age, and only when `failed` AND
+  `attempts >= max_attempts`. `failed` ALONE is not enough: `_park_lane_unavailable`
+  writes `failed` without spending an attempt precisely so the stale-failed
+  pass requeues it, and reaping that audio restarts its pull from second 0.
+- Any probe error answers False, so the bytes are kept.
+
+MEASURED, on the real box:
+
+    stats: {'transcribe': 7, 'transcribe_terminal_reaped': 7, 'transcribe_kept': 0, ...}
+    before 7.33 GB -> after 4.19 GB | freed 3.14 GB in 2.7s
+    pending kept: 23 dirs, 4.19 GB   (every queued/running row's audio intact)
+
+Also fixed in the same pass: `run_startup_hygiene` summed `sum(stats.values())`,
+which added the `*_kept` counters to the "removed" total — a sweep that deleted
+nothing while protecting 25 queued rows reported "removed 25 items".
+
+Gate: `suite-gate.py backend/tests/test_exhaust_disk_scratch.py` -> **29 passed,
+0 failed** (two new cases: the terminal arm reaped, the budget-left arm kept, and
+a freshly-written terminal dir kept). Negative control: with the terminal route
+disabled the new test fails `assert 0 == 1`, and passes again when restored.

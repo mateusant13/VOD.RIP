@@ -216,6 +216,64 @@ def test_hygiene_sweeps_worker_audio_dirs(tmp_path):
     assert not stale.exists() and fresh.exists()
 
 
+def test_hygiene_reaps_terminal_row_audio_before_the_orphan_gate(tmp_path, monkeypatch):
+    """A row parked at its attempt budget can never resume its audio.
+
+    MEASURED 2026-11-13: 7 dirs / 3.14 GB sat behind the 24 h orphan gate at
+    3/3 attempts ("ASR worker wedged"). The gate protects a RETRY, so a
+    terminal row needs only quiescence. The negative half matters as much: a
+    row that still has budget (`failed` written by _park_lane_unavailable,
+    attempts 1/3) must KEEP its bytes, or the pull restarts at second 0.
+    """
+    import services.disk_hygiene as dh
+    from services import archive_db as _real_db
+
+    rows = {
+        ("twitch", "9999000011"): {"attempts": 3, "max_attempts": 3},   # terminal
+        ("twitch", "9999000022"): {"attempts": 1, "max_attempts": 3},   # still has budget
+    }
+
+    def _query(sql, params):
+        if "status='failed'" not in sql:
+            return []
+        row = rows.get((params[0], params[1]))
+        return [row] if row else []
+
+    monkeypatch.setattr(_real_db, "query", _query)
+
+    quiet = time.time() - (dh._TERMINAL_QUIET_SEC + 60)     # past quiescence,
+    assert quiet > time.time() - 24 * 3600                  # but INSIDE the 24 h gate
+
+    dead = tmp_path / "vodrip-transcribe-twitch-9999000011"
+    dead.mkdir()
+    (dead / "audio.flac").write_bytes(b"x" * 4096)
+    alive = tmp_path / "vodrip-transcribe-twitch-9999000022"
+    alive.mkdir()
+    (alive / "audio.flac").write_bytes(b"x" * 4096)
+    for p_ in (dead, dead / "audio.flac", alive, alive / "audio.flac"):
+        os.utime(p_, (quiet, quiet))
+
+    stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
+    assert stats["transcribe_terminal_reaped"] == 1, stats
+    assert not dead.exists(), "a spent-budget row's audio must be reaped"
+    assert alive.exists(), "a row with attempts left must keep its resumable audio"
+
+
+def test_hygiene_keeps_a_freshly_written_terminal_dir(tmp_path, monkeypatch):
+    """Quiescence is the gate: a terminal row whose dir was just written stays."""
+    import services.disk_hygiene as dh
+    from services import archive_db as _real_db
+
+    monkeypatch.setattr(_real_db, "query", lambda sql, params: [{"attempts": 3, "max_attempts": 3}])
+    fresh = tmp_path / "vodrip-transcribe-twitch-9999000033"
+    fresh.mkdir()
+    (fresh / "audio.flac").write_bytes(b"x" * 4096)
+
+    stats = sweep_orphaned_temps(tmp_path, tmp_path / "appdata")
+    assert stats["transcribe_terminal_reaped"] == 0, stats
+    assert fresh.exists(), "a child may still be flushing; keep it"
+
+
 def test_hygiene_sweeps_legacy_yt_transcribe_dirs(tmp_path):
     """Pre-fix yt-transcribe-* / twitch-transcribe-* leftovers must be swept."""
     stale = tmp_path / "yt-transcribe-dQw4w9WgXcQ-"
