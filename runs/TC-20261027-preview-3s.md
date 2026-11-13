@@ -18821,3 +18821,57 @@ Gate: `suite-gate.py backend/tests/test_exhaust_disk_scratch.py` -> **29 passed,
 0 failed** (two new cases: the terminal arm reaped, the budget-left arm kept, and
 a freshly-written terminal dir kept). Negative control: with the terminal route
 disabled the new test fails `assert 0 == 1`, and passes again when restored.
+
+#### §100.29 - the second STUTTER DM: the resume log was being truncated by every retry
+
+DM `dm-aea81b1d8c98a221138f`, same tree (`python.exe(62460)` ->
+`services.archive_transcribe --once` -> 2 ffmpeg), io 40.3 MB/s at 1 868.5
+ops/s (22 KB/op).
+
+NAMED CODE PATH, file:line:
+
+    backend/services/archive_transcribe.py:4905  _write_manifest_header  (opened with "w")
+    backend/services/archive_transcribe.py:4909  the open(..., "w") that truncated
+    backend/services/archive_transcribe.py:5182  _resume_plan: `if not (header and entries)` -> ALL chunks
+    backend/services/archive_transcribe.py:4057-4070  the whole-file decode spawn
+    backend/services/archive_transcribe.py:7097  _decode_to_shards(path, ...) - no -ss, byte 0 every attempt
+    backend/services/archive_transcribe.py:7114  chunks = _plan_chunks(speech) - AFTER the decode
+
+THE DEFECT, measured on the live row. `transcribe-twitch-2923366615` was at
+**attempts=2, progress 0.9**, its `audio.flac` 617 967 049 B, and
+`H:/VOD.RIP-data/whisper_manifest/twitch__2923366615.jsonl` held **one line:
+the header, zero entries**. Proven with the two real functions:
+
+    _write_manifest_header(); _append_entry(0); _append_entry(1)
+    -> _read_manifest: 2 entries
+    _write_manifest_header()        # what every retry does
+    -> _read_manifest: 0 entries    # resume record destroyed
+
+So a retry did not resume, it RESTARTED: `_resume_plan` answers
+`list(range(len(chunks)))`, and the 618 MB FLAC is decoded from byte 0 (43 % of
+one core, ~40 MB/s of disk read - the DM's number) before the missing set is
+even computed.
+
+FIX 1 (landed, tested): `_write_manifest_header` replays the entries it read
+back when the plan is unchanged (same chunks, same `_asr_model_name()`, same
+engine), and DROPS them when the plan changed - stale entries describe chunk
+indices that no longer mean the same audio. Measured after the fix:
+
+    entries after retry: 2 -> [0, 1]
+    missing from a completed prefix: [2]      # only the unfinished chunk
+
+RED ARM: with the replay removed, `test_manifest_header_rewrite_keeps_completed_entries`
+fails (`- 0, - 1` missing); restored, 2 passed.
+
+FIX 2 (dispatched, NOT claimed): the decode still precedes `_resume_plan`, so
+even a correct manifest pays one whole-file decode per attempt. The fix is to
+establish the chunk plan from the manifest header, call `_resume_plan` FIRST,
+and decode only `chunks[missing[0]][0] .. chunks[missing[-1]][1]` with `-ss`,
+indexing shards by absolute shard number. Dispatched to a subagent with this
+measured brief; the receipt will carry its evidence when it lands.
+
+NOT MY TREE, named to avoid a repeat of the cwd misattribution: the box's
+biggest single consumer at the same moment was `ffmpeg.exe(156708)` at
+**487 % of one core** (`-c:v libx264 -preset veryfast -crf 20` on
+`I:\!gravador\moongoddess-30030438\...part8...`), parent 191816 - the
+gravador lane, not this one.

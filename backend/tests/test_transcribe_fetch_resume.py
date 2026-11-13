@@ -680,3 +680,61 @@ def test_a_header_probe_that_raises_falls_through_to_the_decode(tmp_path, monkey
     )
     assert at._clean_part_seconds(part, max_seconds=600.0) == (12.5, True)
     assert measured == [part], "the decode must be the fallback"
+
+
+# --- the resume log itself: a retry must not truncate what is done ----------
+
+def test_manifest_header_rewrite_keeps_completed_entries(tmp_path, monkeypatch):
+    """A RETRY MUST RESUME, NOT RESTART.
+
+    MEASURED 2026-11-13 (STUTTER DM dm-aea81b1d8c98a221138f): every job run
+    calls `_write_manifest_header`, and it opened the manifest with "w". Live
+    on row `transcribe-twitch-2923366615` at attempts=2 / progress 0.9 the
+    manifest held ONE line — the header, zero entries — so `_resume_plan`
+    answered `range(len(chunks))` and the 618 MB `audio.flac` was decoded from
+    byte 0 again, then every ASR chunk redone. The full-file decode IS the
+    40 MB/s the watcher measured on this tree.
+
+    RED ARM: restore `open(path, "w")` without replaying `kept` and this fails
+    on `entries == {0, 1}`.
+    """
+    import services.archive_transcribe as at
+
+    monkeypatch.setattr(at, "_asr_model_name", lambda: "m1")
+    path = tmp_path / "m.jsonl"
+    chunks = [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0)]
+
+    at._write_manifest_header(path, chunks, engine="parakeet")
+    at._append_manifest_entry(path, 0, 0, 5)
+    at._append_manifest_entry(path, 1, 5, 5)
+
+    # The retry's unconditional header write.
+    at._write_manifest_header(path, chunks, engine="parakeet")
+
+    header, entries = at._read_manifest(path)
+    assert header is not None
+    assert [tuple(c) for c in header["chunks"]] == chunks
+    assert sorted(entries) == [0, 1], f"resume entries were truncated: {entries}"
+
+    # Rows exist for the finished prefix, so only the last chunk is missing.
+    missing, _ = at._resume_plan(chunks, header, entries, set(range(10)), engine="parakeet")
+    assert missing == [2], f"a resumed run must redo only the unfinished chunk: {missing}"
+
+
+def test_manifest_header_rewrite_drops_entries_when_the_plan_changed(tmp_path, monkeypatch):
+    """A changed plan invalidates the entries — redo rather than splice.
+
+    The negative control for the fix above: keeping entries whose chunk
+    indices now describe different audio would write rows for the wrong
+    seconds, so the writer must drop them.
+    """
+    import services.archive_transcribe as at
+
+    monkeypatch.setattr(at, "_asr_model_name", lambda: "m1")
+    path = tmp_path / "m.jsonl"
+    at._write_manifest_header(path, [(0.0, 10.0), (10.0, 20.0)], engine="parakeet")
+    at._append_manifest_entry(path, 0, 0, 5)
+
+    at._write_manifest_header(path, [(0.0, 10.0), (10.0, 40.0)], engine="parakeet")
+    _header, entries = at._read_manifest(path)
+    assert entries == {}, f"a changed plan must drop stale entries: {entries}"

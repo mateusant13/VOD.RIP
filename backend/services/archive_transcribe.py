@@ -4905,13 +4905,51 @@ def _read_manifest(path: Path) -> tuple[Optional[dict], dict[int, dict]]:
 def _write_manifest_header(
     path: Path, chunks: list[tuple[float, float]], engine: str = "parakeet"
 ) -> None:
+    """Write the plan header, KEEPING the entries already completed.
+
+    MEASURED DEFECT (2026-11-13, STUTTER DM dm-aea81b1d8c98a221138f): this
+    opened the manifest with "w" and every retry truncated the resume log.
+    Live evidence on row `transcribe-twitch-2923366615` at attempts=2,
+    progress 0.9: `whisper_manifest/twitch__2923366615.jsonl` held ONE line —
+    the header, zero entries — while its 618 MB `audio.flac` was being
+    decoded from byte 0 again. `_resume_plan` then answers
+    `list(range(len(chunks)))` (`if not (header and entries)`) and the row
+    redoes the WHOLE VOD: the full-file FLAC decode the watcher measured at
+    40 MB/s, plus every ASR chunk.
+
+    So a retry did not resume, it restarted — the exact "stop re-doing work,
+    make it incremental" the owner ordered, failing at the one place that
+    records what is done.
+
+    An unchanged plan (same chunks, model and engine) keeps its entries
+    verbatim. A plan that DID change drops them: the old entries describe
+    chunk indices that no longer mean the same audio, and `_resume_plan`
+    would rather redo than splice mismatched rows.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
+    kept: dict[int, dict] = {}
+    try:
+        header, entries = _read_manifest(path)
+    except Exception:  # noqa: BLE001 - a corrupt manifest is a fresh one
+        header, entries = None, {}
+    if header and entries:
+        same = (
+            [tuple(c) for c in header.get("chunks", [])] == [tuple(c) for c in chunks]
+            and header.get("engine", "parakeet") == engine
+            and header.get("model") == _asr_model_name()
+        )
+        if same:
+            kept = entries
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(json.dumps({
             "chunks": chunks,
             "model": _asr_model_name(),
             "engine": engine,
         }) + "\n")
+        for ci in sorted(kept):
+            entry = kept[ci]
+            fh.write(json.dumps({"ci": ci, "first": entry.get("first"),
+                                 "count": entry.get("count")}) + "\n")
 
 
 def _append_manifest_entry(path: Path, ci: int, first: int, count: int) -> None:
