@@ -4495,8 +4495,11 @@ def _vad_speech_seconds_sharded(sharded_audio: _ShardedAudio) -> list[tuple[floa
     transcribe path VADs the decode's own buffers instead."""
     stream = _ShardVadStream(sharded_audio.shard_sec)
     for i in range(len(sharded_audio.files)):
-        lo = i * sharded_audio.shard_sec
-        stream.push(i, sharded_audio.read(lo, lo + sharded_audio.shard_sec))
+        # ABSOLUTE shard number: a suffix-decoded _ShardedAudio starts at
+        # `first_shard_index`, so file 0 is not media shard 0.
+        idx = i + sharded_audio.first_shard_index
+        lo = idx * sharded_audio.shard_sec
+        stream.push(idx, sharded_audio.read(lo, lo + sharded_audio.shard_sec))
     return stream.finish(sharded_audio.total_samples)
 
 
