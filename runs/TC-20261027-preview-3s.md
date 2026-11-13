@@ -18643,3 +18643,35 @@ same pass: a signature a call site gained and its doubles did not is the same de
 already there to fix.
 
 Whole transcribe/archive_jobs area: **269 passed, 1 skipped.**
+
+#### §100.24 — the commit-pressure DM was this lane, and it changed the rules
+
+DM `dm-02fc4cee56e609028d4f` named `python.exe(35624)`, and the `cmdline` in its own header is mine:
+`-m pytest tests/ -q -k "worker or supervisor or claim or reap or scratch"`. **1.25 GB of private commit parked
+270 s with no CPU progress at 90.8 % commit charge**, while the owner was in a `deadlock.exe` match holding
+10.04 GB. Nothing in it was owed: not a model, not a pool, a test process.
+
+Two violations, and the second one is the expensive one:
+
+1. **Raw `pytest` on a ~30-file slice.** This repo carries `scripts/suite-gate.py --slice transcribe`, which runs
+   every check under a declared 12 % ceiling. A hand-built `-k` expression has no ceiling — the exact
+   "a gate you have to re-type is a gate that gets forgotten" failure the slice work above ends, committed by the
+   lane that read the rule.
+2. **The same heavy slice, twice, in one session.** The first run answered the question (12 failed / 286 passed).
+   The second run re-asked it. Zero information, 1.25 GB of commit on a box at 90.8 %, and the box's hard ceiling
+   is the owner's ceiling.
+
+Killed the duplicate (`bg_626`) rather than letting it finish, and re-checked through the gated slice.
+
+**Rule written into `AGENTS.md`** (§"Assume the machine is 10x weaker, and declare the ceiling BEFORE the job"),
+quoting the owner: one heavy job at a time, a ceiling in threads/MB/s/GiB declared *before* the run, cache and
+resume so nothing is redone, no unbounded loop/fan-out/accumulation — and **throttling is the worst approach**, so
+a cap only comes after the work itself got cheaper.
+
+**One real defect the run found, fixed in the same pass.** `test_the_stop_signal_releases_every_row_this_pid_owns`
+asserted `moved == 1` for a release that takes **no id list** and sweeps every `running` row owned by the test
+process's pid. Another test file leaving such a row behind produced `assert 2 == 1` — green alone, red in the wider
+slice. The arm now pins the population it measures: a test that leaves rows in the shared `archive.db` is the
+"nothing accumulates unbounded" half of the same order.
+
+Reply filed at `I:\!watcher\state\herdr-inbox\reply-dm-02fc4cee56e609028d4f-vodrip.md`.
