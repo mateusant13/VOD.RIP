@@ -18610,3 +18610,36 @@ the six affected files.
 **Still not fixed, stated rather than hidden:** the cross-process arm is a bound on the observed 3 s window, not
 a proof. A synchronous tree kill before the release would be the stronger fix; it costs the stop path its
 deadline, so it is a trade I did not make silently.
+
+#### §100.23 — F2's first fix was too broad, and a pre-existing arm caught it
+
+My first F2 fix said "a dir holding audio is never reaped, whoever owned it". That is false, and
+`tests/test_transcribe_scratch_reclaim.py::test_a_recycled_pid_no_longer_keeps_an_orphan_forever` — an arm
+written weeks earlier — failed on it with *"a pid recycled by a live process kept a dead job's audio forever"*.
+The unconditional rule leaks every dead job's bytes, which is the entire reason that arm exists.
+
+The fact that settles it is the QUEUE ROW, not the bytes:
+
+| the dir holds | the row is | verdict |
+|---|---|---|
+| audio | queued or running | keep — the next pass resumes from it |
+| audio | done / failed / absent | reclaim — re-fetchable garbage |
+| nothing | anything | ordinary age/owner rule |
+
+`_dir_owns_a_pending_row` maps the scratch dir name back to `(platform, video_id)` with `disk_hygiene`'s
+existing `_transcribe_dir_identity`, so there is no second parser and no second definition of "pending".
+
+**Cost, measured, because the first version was also too slow.** The per-dir probe
+(`WHERE platform=? AND video_id=? AND status IN (...)`) costs **83.9 ms** on the live 14 GB `archive.db` — the
+only index is `(status, priority, created_at)`, so it walks all 788 queued rows. Times ~122 scratch dirs that is
+~10 s of blocking work on every child boot. `_pending_row_keys()` now runs **one** query per sweep
+(cold 1.4-5.5 s, warm 1.2 ms) and the dirs are answered from the set; a real sweep over the 31 dirs present on
+this box completes in **45 ms**, and a sweep that meets no audio-holding dir pays nothing (computed lazily).
+
+**Five more failures in the same file were pre-existing, not mine** — `allow_chat` was added to the
+`_claim_next_job` call site without the test fakes accepting it (`test_transcribe_once_grace` ×3,
+`test_transcribe_queue_starvation` ×2). Confirmed pre-existing by stashing my diff and re-running. Fixed in the
+same pass: a signature a call site gained and its doubles did not is the same defect class as the guard I was
+already there to fix.
+
+Whole transcribe/archive_jobs area: **269 passed, 1 skipped.**
