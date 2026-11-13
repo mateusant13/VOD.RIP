@@ -18167,18 +18167,20 @@ Classified, and the cause is a single line of arithmetic.
 | transcribe jobs queued / done / failed / running | 642 / 37 / 44 / 1 | `archive_jobs` |
 | of the failed: `parked: N/3 relaunches with the owning process gone` | **13** (8 in the last 24 h) | `archive_jobs.error` |
 | of those 13, progress when parked | 0.75, 0.85, 0.90, 0.48, 0.42, 0.27, 0.15, 0.12, 0.10, 0.0 ×3 | `archive_jobs.progress` |
-| "released N 'running' row(s) whose owning process is gone" | ~every 60 min: 04:05, 10:38, 11:39, 12:40 | `backend/logs/worker.log` |
+| "released N 'running' row(s) whose owning process is gone" | 04:05, 10:38, 11:39, 12:40 — two gaps ~61 min, one 6 h 33 m (NOT a fixed cadence) | `backend/logs/worker.log` |
 | `_once_max_seconds()` | **3600** | `services/archive_transcribe.py` |
 
-The 60-minute cadence IS the budget. `_run_worker` breaks the pass when
+The 61-minute gaps ARE the budget (the third gap is 6 h 33 m, i.e. the box sat
+idle between passes — the set is not a period, the release is what repeats).
+`_run_worker` breaks the pass when
 `once_deadline` expires with futures still in flight; the `finally` then
 abandons the pool (`shutdown(wait=False)`) and the CLI `os._exit`s. The row is
 left `running` against a pid that is about to die, and the next claim's
 `requeue_dead_owner_jobs` CHARGES AN ATTEMPT for it. Three passes → parked.
 
 So a VOD that takes longer than one 3 600 s pass could never finish, no matter
-how much of it was already transcribed — five of the thirteen had their audio
-nearly complete when they were killed. The old log line ("the next invocation
+how much of it was already transcribed — three of the thirteen (0.75, 0.85,
+0.90) were nearly DONE when they were killed. The old log line ("the next invocation
 retries whatever is left") was false: the retry was charged, and the row was
 eventually refused.
 
@@ -18529,3 +18531,44 @@ Measured by subagent against `archive.db` (`mode=ro`) and committed as `runs/ala
 Two structural defects documented, not worked around: chat splits across the numeric VOD id and a
 `twitch-live-alanzoka-<ts>` twin with **no join column** (11-11: 0 vs 14 468 rows, so a numeric-id search reports
 "no signal" for the newest life), and `/api/channel/videos` exposes the id as `id`, making `row["video_id"]` None.
+
+### §100.21 — Review REJECTED the interrupted-claim slice: three real defects, all fixed
+
+`SliceReview` (13 files, 1 972 lines) returned REJECT with three code-level findings I verified one by one. All three
+were true; two of them would have re-paid the exact loss the slice exists to prevent.
+
+**F1 — the release handed a row back while its executor was still transcribing it (double-run).**
+The release fired while pool threads were still inside native ffmpeg/ASR calls: `--once` abandons them with
+`pool.shutdown(wait=False)` + `os._exit`, and SIGBREAK releases before its 3 s graceful wait has landed a tree kill.
+Clearing `worker_pid` made that row claimable *in that same window*, and nothing in the claim path asked whether
+another executor was still running it. Two executors of one VOD means two HLS pulls writing the same
+`part-*.flac` — a corrupt FLAC and a transcript written from garbage. A `_process_job`-opening CAS is **not**
+sufficient (I wrote one and it does not work: the release sets `queued`, the claim sets `running` again, and a
+mid-flight thread never re-reads the row). The fix is where the reviewer said it had to be:
+* the release **keeps** `worker_pid` as an executor-alive marker instead of NULLing it;
+* the queued-claim predicate refuses a row whose recorded pid is still alive, bounded by
+  `_RELEASED_OWNER_HOLD_S = 120 s` (the real window is ~3 s; 120 s stays far under the 1 500 s work window) so a
+  recycled pid cannot hold a row forever.
+
+**F2 — "its audio cache is what lets the next pass continue" was false, and worse than reported.**
+`_reap_stale_transcribe_dirs` ran on every child boot. The unmarked branch read the **directory's** mtime, which
+never moves while a pull appends to one open part file — and a dead `.owner` pid skipped the age rule entirely
+(`live = False` → delete on the very next boot). A parked row's owner is *always* dead between passes, so every
+resumable pull in the queue was one restart away from deletion. Both halves now read the newest **file** mtime
+(`_scratch_newest_mtime`) and refuse to delete a dir holding audio (`_has_audio_to_resume`, covering
+`audio.flac` / `part-*.flac` / `audio.wav` / shards, empty files excluded). The supervisor's own sweep delegates to
+the same predicate.
+
+**F3 — an arm passed for the wrong reason.** `test_the_budget_break_hands_the_running_row_back` asserted only
+columns the `finally` also produces, so it passed with the budget-break release deleted. It now asserts
+`"budget" in row["error"]` — the one column that discriminates the call site — plus the kept pid.
+
+**F4/F6 — two claims in my own docstring/receipt were arithmetically false.** "~60 min apart — 04:05, 10:38,
+11:39, 12:40": 04:05 → 10:38 is 6 h 33 m. "five at progress 0.75-0.90 … and five at 0.0": the same table lists
+three and three. Both corrected in place, and the "progress is what the next pass resumes from" sentence is
+replaced with what is true: nothing on the transcribe path reads `archive_jobs.progress` as a resume offset (the
+next `_process_job` zeroes it); resumption is the audio on disk.
+
+**Not fixed, and stated rather than hidden:** the release is still not safe on a supervisor that does not
+synchronously kill its executors — the 120 s hold is a bound on the *observed* window (3 s), not a proof. A
+synchronous tree kill before release would be the stronger fix and costs the stop path its deadline.

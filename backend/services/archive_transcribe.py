@@ -7437,6 +7437,14 @@ _STALE_JOB_TIMEDELTA = timedelta(minutes=45)
 # old 45 minutes.
 _TRANSCRIBE_WORK_WINDOW_S = 1500.0
 _TRANSCRIBE_WORK_WINDOW = timedelta(seconds=_TRANSCRIBE_WORK_WINDOW_S)
+# How long a row released mid-flight stays unclaimable while its recorded
+# executor pid is still alive. Sized against the release path's own numbers:
+# the supervisor waits 3 s gracefully before killing the tree, and the
+# `--once` pool is abandoned (`wait=False`) with `os._exit`, so a few seconds
+# is the real window. 120 s is that with a wide safety factor and stays far
+# under the 1500 s work window, so a released row is never mistaken for an
+# abandoned one and a recycled pid cannot hold it for long.
+_RELEASED_OWNER_HOLD_S = 120.0
 # Chat-history backfills run one yt-dlp/GQL pass per video; a 13.5h VOD's
 # live-chat replay can legitimately exceed the transcribe reclaim window,
 # so 'chat' jobs get a 2h grace before a dead executor is assumed.
@@ -7928,6 +7936,39 @@ def _claim_next_job(
         # work_heartbeat — the signal a progress-free watchdog touch cannot
         # fake (archive_db._ensure_jobs_work_heartbeat_column).
         if row["status"] == "queued":
+            # A row released mid-flight still carries the pid that may be
+            # transcribing it (see `_release_interrupted_claims`: it keeps
+            # worker_pid instead of clearing it). Claiming that row now would
+            # start a SECOND executor of the same VOD — two HLS pulls writing
+            # the same `part-*.flac`, i.e. a corrupt FLAC and a transcript from
+            # garbage. So a queued row whose recorded owner is STILL ALIVE is
+            # left alone; the dead-owner sweep clears the pid once the process
+            # (and therefore its in-flight children) is really gone.
+            owner = row["worker_pid"]
+            if owner and int(owner) != os.getpid() and _pid_alive(int(owner)):
+                # BOUNDED, because Windows recycles pids within seconds: an
+                # unrelated new process wearing the released executor's number
+                # must not hold this row forever. The release stamps
+                # updated_at, so a claim is only refused while the release is
+                # recent — which is exactly the window in which the abandoned
+                # executor (or its unkilled child tree) can still be running.
+                # Past it the row is claimed normally, and a genuinely dead
+                # owner was already priced by `requeue_dead_owner_jobs`.
+                try:
+                    released_at = datetime.fromisoformat(
+                        str(row["updated_at"]).replace("Z", "+00:00")
+                    )
+                    fresh = (datetime.now(timezone.utc) - released_at).total_seconds() < (
+                        _RELEASED_OWNER_HOLD_S
+                    )
+                except (TypeError, ValueError):
+                    fresh = False
+                if fresh:
+                    logger.debug(
+                        "claim skipped %s: released mid-flight, pid %s is still alive",
+                        row["id"], owner,
+                    )
+                    continue
             cur = archive_db.execute(
                 "UPDATE archive_jobs SET status = 'running', updated_at = ?, heartbeat = ?, "
                 "work_heartbeat = ?, worker_pid = ?, error = NULL "
@@ -8055,31 +8096,56 @@ def _release_interrupted_claims(job_ids, why: str) -> int:
     stay `running` owned by a pid that is about to disappear. The next claim's
     `requeue_dead_owner_jobs` sees a dead owner and CHARGES AN ATTEMPT.
 
-    MEASURED 2026-11-12 (this is the whole transcription stall): every distinct
-    "released N 'running' row(s) whose owning process is gone" line in
-    `backend/logs/worker.log` lands ~60 min apart — 04:05, 10:38, 11:39, 12:40 — and
-    60 min is exactly `_once_max_seconds()`. Each one charged a row that was
-    mid-transcription, so a VOD longer than one pass could never finish: after
-    three passes `requeue_dead_owner_jobs` parked it. 13 transcribe rows are
-    parked with `parked: N/3 relaunches with the owning process gone, no
-    recorded work`, 8 of them in the last 24 h, five at progress 0.75-0.90 (the
-    work was nearly DONE when the budget killed it) and five at 0.0.
+    MEASURED 2026-11-12 (this is the whole transcription stall): 13 transcribe
+    rows are parked with `parked: N/3 relaunches with the owning process gone,
+    no recorded work`, 8 of them in the last 24 h, spread across `progress`
+    0.75 / 0.85 / 0.90 / 0.48 / 0.42 / 0.27 / 0.15 / 0.12 / 0.10 / 0.0 x3 —
+    three of those were nearly DONE when the pass ended. The sample's four log
+    lines are 04:05, 10:38, 11:39, 12:40; two gaps are ~61 min (the
+    `_once_max_seconds()` cadence) and one is 6 h 33 m, so the SET is not a
+    60 min cadence — the conclusion (a budget-ended pass leaves its running row
+    to be reclaimed and charged) is what the log shows, not a fixed period.
 
     An attempt is the budget for a job that CANNOT run. A pass that ran out of
-    time is not that: it did real work, it kept `progress`, and its audio cache
-    is what lets the next pass continue. So this release charges NOTHING and
-    keeps `progress`; it clears `work_heartbeat` so the cap stops counting the
-    row as an active lane, and compare-and-sets on `status='running' AND
-    worker_pid=me` so it can never steal a row another executor has taken.
+    time is not that: it did real work and it kept `progress`. So this release
+    charges NOTHING and keeps `progress`; it clears `work_heartbeat` so the cap
+    stops counting the row as an active lane, and compare-and-sets on
+    `status='running' AND worker_pid=me` so it can never steal a row another
+    executor has taken.
+
+    WORKER_PID IS KEPT, NOT CLEARED, and that is the fix for the double-run
+    (verified 2026-11-12). This function runs while the pool threads it is
+    releasing are still inside native ffmpeg/ASR calls — the `--once` path
+    abandons them with `pool.shutdown(wait=False)` + `os._exit`, and the
+    SIGBREAK path releases before its 3 s graceful wait has landed a tree kill.
+    A cleared pid made that row claimable in that same window, so a second
+    executor could start the same VOD: two HLS pulls into the same
+    `part-*.flac`, a corrupt FLAC, a transcript written from garbage. The kept
+    pid is the marker the queued-claim predicate reads (bounded by
+    `_RELEASED_OWNER_HOLD_S` so a recycled pid cannot hold the row forever).
+
+    PROGRESS IS NOT THE RESUME OFFSET. Nothing on the transcribe path reads
+    `archive_jobs.progress` to decide where to continue — the next
+    `_process_job` zeroes it, and resumption comes from the audio on disk
+    (`audio.flac` / the measured `part-*.flac` prefix). The value is kept so the
+    UI and the parked-row audit do not lose the fact that work was done.
     """
     released = 0
     ids = list(job_ids) if job_ids is not None else [None]
     for job_id in ids:
         try:
             if job_id:
+                # worker_pid is DELIBERATELY KEPT (not NULLed). It stops being
+                # "who owns this row" and becomes "who last ran it, and may still
+                # be running it": the release fires while this process's pool
+                # threads are still inside native ffmpeg/ASR calls, and the
+                # queued-claim predicate now refuses a row whose recorded pid is
+                # still alive. The pid is cleared by the claim itself the moment
+                # it is safe to take the row (or by the dead-owner sweep once
+                # this process is gone).
                 cur = archive_db.execute(
                     "UPDATE archive_jobs SET status = 'queued', updated_at = ?, "
-                    "heartbeat = ?, work_heartbeat = NULL, worker_pid = NULL, "
+                    "heartbeat = ?, work_heartbeat = NULL, "
                     "error = ? WHERE id = ? AND status = 'running' AND worker_pid = ?",
                     (
                         _now_iso(),
@@ -8098,7 +8164,7 @@ def _release_interrupted_claims(job_ids, why: str) -> int:
                 # charges the attempt this helper exists to refund.
                 cur = archive_db.execute(
                     "UPDATE archive_jobs SET status = 'queued', updated_at = ?, "
-                    "heartbeat = ?, work_heartbeat = NULL, worker_pid = NULL, "
+                    "heartbeat = ?, work_heartbeat = NULL, "
                     "error = ? WHERE status = 'running' AND worker_pid = ?",
                     (
                         _now_iso(),
@@ -8690,8 +8756,6 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
         _multi_tls.active = True
     try:
         _job_id_tls.job_id = job_id
-        archive_db.update_job(job_id, status="running", progress=0.0)
-
         if job.get("kind") == "events":
             return _process_events_job(job_id, platform, video_id)
 
@@ -9303,6 +9367,54 @@ def _reap_stale_shard_dirs(max_age_s: float = 24 * 3600.0) -> None:
         logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
 
 
+def _scratch_newest_mtime(d: Path) -> Optional[float]:
+    """Newest mtime among `d`'s own FILES (not `d` itself), or None.
+
+    A pull appends to ONE open part file, so the DIRECTORY's mtime never moves
+    while the pull is alive. MEASURED 2026-11-12: the reaper's unmarked branch
+    read `d.stat().st_mtime` and aged out a live 6.5 h-old pull from under
+    itself. Reads only the top level (the fetch writes `part-*.flac`,
+    `audio.flac`, `.offset`, `.owner` there) and skips a file it cannot stat.
+    """
+    newest: Optional[float] = None
+    try:
+        for f in d.iterdir():
+            try:
+                if not f.is_file():
+                    continue
+                m = f.stat().st_mtime
+            except OSError:
+                continue
+            if newest is None or m > newest:
+                newest = m
+    except OSError:
+        return None
+    return newest
+
+
+def _has_audio_to_resume(d: Path) -> bool:
+    """True when `d` holds audio a later pass would reuse.
+
+    Covers every shape the fetch leaves behind: the finalized `audio.flac`, the
+    resumable `part-*.flac` prefix, and a legacy `audio.wav`. An EMPTY file is
+    not audio (it is a kill that got the header and no data), so it never
+    keeps a dir alive. This is the reaper-side twin of
+    `worker_server._has_resumable_prefix`, which knows only `.flac`.
+    """
+    try:
+        for f in d.iterdir():
+            try:
+                if not f.is_file() or f.stat().st_size <= 0:
+                    continue
+            except OSError:
+                continue
+            if f.name.endswith((".flac", ".wav", ".i16")):
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
     """Delete orphaned PULL scratch dirs (`vodrip-transcribe-*`), dead owner first.
 
@@ -9363,6 +9475,26 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
                     continue
             if live:
                 continue
+            # A DIR WITH AUDIO IN IT IS NOT GARBAGE, whoever owned it. The
+            # `.owner` rule above answers "is the creating pid alive", and a
+            # dead pid is the NORMAL state of a parked row: the worker is
+            # stopped between passes, so every resumable pull in the queue has
+            # a dead owner. Deleting those re-pays the whole download, which is
+            # the same loss this module's sibling rules exist to prevent.
+            # MEASURED 2026-11-12 (reviewer finding, verified here): the
+            # unmarked branch read the DIR's mtime, and a pull appends to one
+            # open part file, so the dir mtime never moves while it is being
+            # written — a live 6.5 h-old pull was aged out from under itself.
+            # Both halves now use the newest FILE inside, which is what actually
+            # moves while a part is appended, plus the same marker the
+            # supervisor's sweep uses.
+            newest = _scratch_newest_mtime(d)
+            if newest is None:
+                continue  # cannot ask -> keep the bytes
+            if newest >= cutoff and pid is None:
+                continue  # unmarked but recently written: not an orphan yet
+            if _has_audio_to_resume(d):
+                continue  # a resumable prefix is never reaped on age or pid
             try:
                 size = sum(
                     f.stat().st_size for f in d.rglob("*") if f.is_file()

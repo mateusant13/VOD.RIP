@@ -54,7 +54,11 @@ def test_interrupted_claim_is_requeued_without_spending_an_attempt():
     assert row["status"] == "queued", "the row must leave 'running' before the pass dies"
     assert row["attempts"] == 2, "an interrupted pass spent no attempt"
     assert row["progress"] == 0.75, "progress is kept so the next pass continues"
-    assert row["worker_pid"] is None
+    assert row["worker_pid"] == os.getpid(), (
+        "the release keeps worker_pid as the executor-alive marker: a pool "
+        "thread can still be inside a native call, and the claim refuses a "
+        "queued row whose recorded pid is alive until it is really gone"
+    )
     assert row["work_heartbeat"] is None, "a released row must stop counting as a lane"
     assert "attempt not spent" in (row["error"] or "")
 
@@ -128,7 +132,23 @@ def test_the_budget_break_hands_the_running_row_back(monkeypatch):
     )
     assert row["attempts"] == 1, "the budget break must not spend an attempt"
     assert row["progress"] == 0.5
-    assert row["worker_pid"] is None
+    # DISCRIMINATES THE CALL SITE, not just the helper: the `finally` also
+    # releases the same `pending` rows, with the same CAS and the same
+    # attempt/progress outcome, so every assertion above holds even with the
+    # budget-break release deleted. `error` is the only column that names WHO
+    # released it.
+    assert "budget" in (row["error"] or ""), (
+        "the budget break itself must be the releaser, not the stop-path "
+        f"finale (error was {row['error']!r})"
+    )
+    # The pid is KEPT as the executor-alive marker (a mid-flight pool thread can
+    # still be inside a native call), so the claim can refuse this row until the
+    # process is really gone. Clearing it here is what allowed two executors of
+    # one VOD.
+    assert row["worker_pid"] is not None, (
+        "the release cleared worker_pid, so a still-live executor's row is "
+        "immediately claimable — the double-run this marker prevents"
+    )
 
 
 def test_the_stop_signal_releases_every_row_this_pid_owns():
@@ -160,3 +180,68 @@ def test_the_stop_signal_releases_every_row_this_pid_owns():
     row = _row(job)
     assert row["status"] == "queued" and row["attempts"] == 2 and row["progress"] == 0.4
     assert _row(other)["status"] == "running", "another pid's row must never be released"
+
+
+def test_a_released_row_is_not_claimable_while_its_executor_is_still_alive():
+    """THE DOUBLE-RUN (reviewer finding 1, verified 2026-11-12).
+
+    `_release_interrupted_claims` runs while the pool threads it releases are
+    still inside native ffmpeg/ASR calls: the `--once` path abandons them with
+    `pool.shutdown(wait=False)` + `os._exit`, and the SIGBREAK path releases
+    before its 3 s graceful wait has landed a tree kill. A cleared `worker_pid`
+    made that row claimable in that exact window, and the claim path never asked
+    whether another executor was still transcribing it.
+
+    Two executors of one VOD is not a wasted pass — it is two HLS pulls writing
+    the same `part-*.flac` (`_acquire_fetch_lock` exists for this), i.e. a
+    corrupt FLAC and a transcript written from garbage.
+
+    This arm releases a row owned by a LIVE pid (the test process's own child
+    stand-in is overkill; `os.getpid()` is alive by construction) and asserts the
+    claim refuses it. Pre-fix the claim took it.
+    """
+    job = "transcribe-twitch-interrupt-live-owner"
+    _claim(job, os.getpid())
+    at._release_interrupted_claims([job], "--once budget")
+
+    row = _row(job)
+    assert row["status"] == "queued"
+    assert row["worker_pid"] == os.getpid()
+
+    # The claim must refuse it: the recorded executor is alive right now.
+    claimed = at._claim_next_job()
+    assert claimed is None or claimed.get("id") != job, (
+        "the claim took a row whose recorded executor is still alive - two "
+        "executors of one VOD would interleave two pulls into the same "
+        "part-*.flac"
+    )
+
+
+def test_a_released_row_becomes_claimable_once_the_hold_expires():
+    """The bound: a recycled pid must not park a row forever."""
+    job = "transcribe-twitch-interrupt-stale-hold"
+    _claim(job, os.getpid())
+    at._release_interrupted_claims([job], "--once budget")
+    # Age the release past the hold, the way real time would.
+    archive_db.execute(
+        "UPDATE archive_jobs SET updated_at = ?, heartbeat = ? WHERE id = ?",
+        (
+            archive_db._now_iso_plus(-(at._RELEASED_OWNER_HOLD_S + 60.0)),
+            archive_db._now_iso_plus(-(at._RELEASED_OWNER_HOLD_S + 60.0)),
+            job,
+        ),
+    )
+    # Drain: the module-scoped DB may hold other tests' claimable rows, so this
+    # asserts the row APPEARS in the claim order, not that it comes first.
+    seen: list[str] = []
+    for _ in range(20):
+        got = at._claim_next_job()
+        if got is None:
+            break
+        seen.append(str(got.get("id")))
+        if got.get("id") == job:
+            break
+    assert job in seen, (
+        "a released row past the hold must be claimable again - Windows recycles "
+        f"pids, so a live pid alone cannot hold a row forever (claimed: {seen})"
+    )
