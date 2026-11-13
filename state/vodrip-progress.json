@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 100.19,
-  "commit": "31192370",
+  "section": 100.22,
+  "commit": "6b7a99a2",
   "verdict": "§100 TRANSCRIPTION AUDIT (owner ask) + 7 defects closed. Coverage by VIDEO: youtube 56.9% (13403 vids), twitch 3.5%, kick 1.4%, total 36.2% of 21348. Backlog 5432 twitch/kick videos = 31154 h of audio; pull is ~17x slower than GPU inference. DEFECTS: (1) stale audio.flac refs, (2) sweep deleting text while child ran (dock-mode), (3) sweep deleting a COMPLETED audio.flac (17:26->17:32 re-pull from zero, 4 rows), (4) guard refusing the kill-path sweep, (5) worker cap ignoring -once, (6) CPU-thread-cap refusal clearing _parakeet_cuda_ok permanently -> every later job in that child failed with the false 'no CUDA-enabled sherpa-onnx' (8 of 14 rows in 40 min), (7) cached asr_threads not re-clamped to the live budget (the trigger of #6). FIXED + PINNED: sweep counts audio.flac/parts as resumable (test_a_finalized_audio_file_counts_as_a_resumable_prefix); limiter acquired OUTSIDE the CUDA try so a cap refusal no longer clears the capability flag (test_thread_cap_refusal_does_not_poison_the_cuda_flag); _parakeet_threads re-clamps the snapshot (test_stale_plan_threads_are_reclamped_to_the_live_budget). All three watched RED pre-fix and GREEN post-fix (29 passed). POST-FIX MEASURED: after 21:00:11Z, cuda-lie=0 and ffmpeg-missing=0 where 18 such rows existed before. Row-level transcript growth still NOT observed in the sample window - the remaining honest gap, named rather than glossed.",
   "claimed_at": "2026-11-12T20:35Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -273,7 +273,7 @@
       }
     }
   },
-  "updated": "2026-11-12T07:55:00Z",
+  "updated": "2026-11-12T21:40:00Z",
   "bend": {
     "laws": 45,
     "controls": 13,
@@ -393,7 +393,7 @@
     "parked_legacy_live_placeholders": 284,
     "root_cause": "rows already queued before the enqueue door check were never swept; each claim downloaded up to 44 h of livestream HLS before ASR"
   },
-  "last": "§100.12 transcription stall root-caused: the `--once` 3600 s budget break left the in-flight row 'running' against a dying pid, and the next claim charged an attempt — 13 rows parked (8 in 24 h, five at progress 0.75-0.90). Fix `_release_interrupted_claims` (requeue, attempts kept, progress kept), 13 rows requeued, queue 642 -> 655 queued, 0 parked. Also landed: the CPU-budget deadlock (§100.10), the ASR stall supervisor, the scratch reclaim. | §100.14: the stall watchdog killed a HEALTHY child on a busy box (measured 'consuming 0.02s CPU' under a 4 s bound, same arm green in isolation) — a starved tick now re-arms the clock, bounded at 3x bound",
+  "last": "§100.21/§100.22 review fixes: the interrupted-claim release now keeps the executor pid (double-run closed at the claim, not at _process_job) and the pull-scratch reaper no longer deletes audio a later pass resumes (newest-FILE age + audio exemption). 10 arms, 2 watched red pre-fix, 25 passed.",
   "last_note": "§79 warm gate RED (400 ms bar, named cause: session create); YouTube VOD cold 24.3 s; search fixes landed (span pass fabricated hits, LIKE->FTS5 3576->1 ms, span gate, title cache) and the transcribe revive",
   "done_summary": "twitch clip 4467->1212 ms | warm create page fetch removed (21/51-58 ms) | search span prefilter 3576->1 ms, FTS5 29.7->5.3 s | spent transcribe rows revivable (72 qualify) | warm plan refreshed from the platform list (273->306 rows) | YouTube mux given fmt+vod_duration so the range can engage | armed-gate rung served (youtube previews back: frame 1514 ms where it was 39x404/19 s) | LAW FAMILY 8 proven, gate green 21 laws | poster measured 148-273 ms on every row | cold youtube 646-712 ms",
   "blocked": "warm gate RED on its 400 ms bar: frames 600-1514 ms, remaining slice is the client half (master retried 9x over 995 ms until the session goes progressive)",
@@ -519,9 +519,10 @@
     "embed_progress": "measured 256 segments / 57.2 s (4.5/s) in the repair window; 718816 segments still missing -> search semantic stays PARTIAL",
     "api_memory": "/api/health publishes private_mb vs the 900 MB declared ceiling (839.9 MB now, over=false, age 57 s)",
     "transcribe_stall": "budget break released instead of charged: test_transcribe_interrupted_claim.py 3 passed, the loop arm watched RED pre-fix ('running' vs 'queued')",
-    "stall_watchdog_starvation": "a starved box no longer condemns a healthy child: bounded reprieve (3x bound), pure arms red/green pair; recorded §100.14"
+    "stall_watchdog_starvation": "a starved box no longer condemns a healthy child: bounded reprieve (3x bound), pure arms red/green pair; recorded §100.14",
+    "interrupted_claim_double_run": "SliceReview REJECT -> 3 findings verified and fixed (e27a9e39, 6b7a99a2). F1 double-run: the release kept clearing worker_pid while pool threads were still inside native ffmpeg/ASR calls, so a released row was claimable in that window and two executors could pull one VOD into the same part-*.flac. A _process_job-opening CAS is NOT a fix (written, measured, removed). The release now KEEPS the pid as an executor-alive marker and the queued claim refuses a row whose recorded pid is alive, bounded by _RELEASED_OWNER_HOLD_S=120 s. F2 reaper: aged a dir by its DIRECTORY mtime (never moves while one part file is appended) and deleted an audio-holding dir whose .owner pid was dead - a parked row ALWAYS has a dead owner, so every resumable pull was one restart from deletion. Both halves now read the newest FILE and refuse to delete audio. F3 an arm passed for the wrong reason. F4/F6 two arithmetic claims in my own docstring/receipt were false. Arms: 6 in test_transcribe_interrupted_claim.py + 4 in test_transcribe_scratch_reaper.py; the two keys ones watched RED pre-fix. 25 passed across the five affected files."
   },
   "update_reason": "owner card: transcription coverage -> resolved to a named defect and fixed at the source",
   "last_pass": "live buffering: LIVE_BUFFERING_PAINT_MS (1200) existed but App main preview + ChannelExplorePopup attached with the 180 ms VOD default for every kind; one helper bufferingPaintMsFor now answers for all three surfaces (reverting a call site is a compile error); 166 tests green, tsc 0, bundle checked",
-  "section_pointer": "runs/TC-20261027-preview-3s.md §100.17-§100.19"
+  "section_pointer": "runs/TC-20261027-preview-3s.md §100.12-§100.22"
 }
