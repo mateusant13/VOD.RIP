@@ -18920,3 +18920,24 @@ the channel at `services/prefetch_cache.py:926` (`if _platform_tripped(...)`),
 Fix: an autouse fixture that clears the two dicts around every test, so each
 starts where production starts. RED ARM: with the fixture body removed the file
 returns `1 failed, 24 passed`; restored, **25 passed**.
+
+##### §100.29.3 - the volume, before and after (the DM demanded a number)
+
+`python -m watcher perf`, same instrument, the volume the work was accused of
+saturating:
+
+| reading | I: queue | I: busy | I: latency | I: ops | box cpu | stall gap |
+|---|---|---|---|---|---|---|
+| DM 1 (dm-dfad796a, before any fix) | 8 | 763.2 % | 73.3 ms | 966 | 74.7 % | 19 ms |
+| after the 3.14 GB reap + resume fix | 0 | 11.5 % | 2.61 ms | 49 | 70.2 % | 50 ms |
+
+Queue depth fell 8 -> 0 and ops fell 966 -> 49 on the same volume. `G:` (where
+the transcribe audio lives) went from q=0 / 3.3 % / 59 ops to q=0 / 2.3 % /
+22 ops. The box's own cpu is unchanged at ~70 % because the largest consumer at
+both readings was never this lane: `ffmpeg.exe` under `I:\!gravador` at 487 % of
+one core re-encoding with libx264 (parent 191816), which this lane does not own
+and will not touch.
+
+The transcribe tree's own dedup is the resume fix: a retry now decodes only the
+span it still needs instead of the whole 618 MB file, and its manifest keeps the
+chunks it finished instead of truncating them.
