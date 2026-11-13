@@ -182,23 +182,20 @@ def test_the_stop_signal_releases_every_row_this_pid_owns():
     assert _row(other)["status"] == "running", "another pid's row must never be released"
 
 
-def test_a_released_row_is_not_claimable_while_its_executor_is_still_alive():
-    """THE DOUBLE-RUN (reviewer finding 1, verified 2026-11-12).
+def test_a_row_released_while_this_process_still_runs_it_is_not_reclaimable():
+    """THE SAME-PROCESS DOUBLE-RUN (reviewer finding 1, verified 2026-11-12).
 
-    `_release_interrupted_claims` runs while the pool threads it releases are
-    still inside native ffmpeg/ASR calls: the `--once` path abandons them with
-    `pool.shutdown(wait=False)` + `os._exit`, and the SIGBREAK path releases
-    before its 3 s graceful wait has landed a tree kill. A cleared `worker_pid`
-    made that row claimable in that exact window, and the claim path never asked
-    whether another executor was still transcribing it.
-
-    Two executors of one VOD is not a wasted pass — it is two HLS pulls writing
-    the same `part-*.flac` (`_acquire_fetch_lock` exists for this), i.e. a
+    `_release_interrupted_claims` fires while the pool threads it releases are
+    still inside native ffmpeg/ASR calls: `--once` abandons them with
+    `pool.shutdown(wait=False)` + `os._exit`, and a supervisor stop/start cycle
+    leaves the loop alive. Clearing `worker_pid` made that row claimable in that
+    exact window, so the same process could start a SECOND executor of the VOD
+    it was still transcribing: two HLS pulls into the same `part-*.flac`, i.e. a
     corrupt FLAC and a transcript written from garbage.
 
-    This arm releases a row owned by a LIVE pid (the test process's own child
-    stand-in is overkill; `os.getpid()` is alive by construction) and asserts the
-    claim refuses it. Pre-fix the claim took it.
+    A live pid alone cannot answer this (it is this process), which is why the
+    earlier `pid != os.getpid()` exemption was a hole. `_INFLIGHT_JOBS` is the
+    real answer: it holds exactly the ids this process still has executing.
     """
     job = "transcribe-twitch-interrupt-live-owner"
     _claim(job, os.getpid())
@@ -208,12 +205,60 @@ def test_a_released_row_is_not_claimable_while_its_executor_is_still_alive():
     assert row["status"] == "queued"
     assert row["worker_pid"] == os.getpid()
 
-    # The claim must refuse it: the recorded executor is alive right now.
+    # The executor is STILL inside the job (what `_process_job` records).
+    at._inflight_mark(job)
+    try:
+        claimed = at._claim_next_job()
+        assert claimed is None or claimed.get("id") != job, (
+            "the claim took a row this process is still executing - two "
+            "executors of one VOD would interleave two pulls into the same "
+            "part-*.flac"
+        )
+    finally:
+        at._inflight_clear(job)
+
+
+def test_the_same_row_is_claimable_once_this_process_finishes_it():
+    """The other half of the same-process arm: the guard must not stick.
+
+    Once `_process_job`'s `finally` clears the in-flight mark the process is
+    DONE with the row, and refusing it on the recorded pid alone would strand
+    every row a long-lived worker ever released.
+    """
+    job = "transcribe-twitch-interrupt-finished"
+    _claim(job, os.getpid())
+    at._release_interrupted_claims([job], "--once budget")
+
+    assert not at._inflight_has(job), "the release itself must not mark it in flight"
+    seen: list[str] = []
+    for _ in range(20):
+        got = at._claim_next_job()
+        if got is None:
+            break
+        seen.append(str(got.get("id")))
+        if got.get("id") == job:
+            break
+    assert job in seen, (
+        "a row this process already finished must be claimable again, or every "
+        f"released row strands (claimed: {seen})"
+    )
+
+
+def test_another_live_process_still_executing_the_row_blocks_the_claim():
+    """The CROSS-PROCESS arm: a sibling worker, or the old tree still dying."""
+    job = "transcribe-twitch-interrupt-other-pid"
+    _claim(job, os.getpid())
+    at._release_interrupted_claims([job], "--once budget")
+    # A live pid that is NOT this process (the parent is alive by construction),
+    # with a fresh release stamp.
+    other = os.getppid()
+    archive_db.execute(
+        "UPDATE archive_jobs SET worker_pid = ?, updated_at = ? WHERE id = ?",
+        (other, archive_db._now_iso(), job),
+    )
     claimed = at._claim_next_job()
     assert claimed is None or claimed.get("id") != job, (
-        "the claim took a row whose recorded executor is still alive - two "
-        "executors of one VOD would interleave two pulls into the same "
-        "part-*.flac"
+        "the claim took a row another LIVE process may still be transcribing"
     )
 
 

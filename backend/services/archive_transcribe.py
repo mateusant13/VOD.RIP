@@ -3050,6 +3050,34 @@ def _current_job_id() -> Optional[str]:
     return getattr(_job_id_tls, "job_id", None)
 
 
+# Job ids this PROCESS still has executing on a pool thread. `_job_id_tls` is
+# per-thread and answers "what is THIS thread running"; the claim needs the
+# process-wide answer, because the double-run guarded at `_claim_next_job` is
+# same-process as often as it is cross-process: `--once` releases its rows and
+# then `os._exit`s, but a supervisor start/stop cycle or a long-lived worker
+# loop can release a row and keep running (or respawn) while the abandoned
+# thread is still inside a native ffmpeg call. A set, mutated under a lock, is
+# the whole machinery this needs.
+_INFLIGHT_JOBS: set = set()
+_INFLIGHT_LOCK = threading.Lock()
+
+
+def _inflight_mark(job_id: str) -> None:
+    with _INFLIGHT_LOCK:
+        _INFLIGHT_JOBS.add(job_id)
+
+
+def _inflight_clear(job_id: str) -> None:
+    with _INFLIGHT_LOCK:
+        _INFLIGHT_JOBS.discard(job_id)
+
+
+def _inflight_has(job_id: str) -> bool:
+    """True while this PROCESS still has an executor inside *job_id*."""
+    with _INFLIGHT_LOCK:
+        return job_id in _INFLIGHT_JOBS
+
+
 def _job_engine(language: Optional[str]) -> str:
     """Engine for THIS job on the calling lane — always 'parakeet' or raise.
 
@@ -7745,6 +7773,52 @@ def claim_gate_reason() -> str:
         return f"claim gate could not be read ({type(exc).__name__})"
 
 
+def _still_executing(job_id: str, owner_pid: int) -> bool:
+    """True when the row released mid-flight is STILL being run by someone.
+
+    Two arms, because the double-run has two shapes and only one of them is
+    visible from `os.getpid()`:
+
+    * SAME PROCESS — the release fires while this process's own pool thread is
+      still inside a native ffmpeg/ASR call (`pool.shutdown(wait=False)` does
+      not kill it, and a supervisor cycle can leave the loop alive). `_pid_alive`
+      answers True for ourselves, which is why the earlier form had to exempt
+      `os.getpid()` and why the exemption was a hole: a long-lived worker could
+      re-claim the row it had just released. `_INFLIGHT_JOBS` is the real
+      answer — it holds exactly the ids this process still has executing.
+    * ANOTHER PROCESS — the pid is alive and it is not us: a sibling worker
+      (the supervisor respawns before the old tree is gone) or the old process
+      still dying. `_pid_alive` answers it, BOUNDED by
+      `_RELEASED_OWNER_HOLD_S` from the release's own `updated_at`, because
+      Windows recycles pids within seconds and an unrelated new process wearing
+      the number must not hold the row forever.
+
+    Both arms are bounded, so a released row always becomes claimable again; the
+    residual risk is stated in `_release_interrupted_claims`.
+    """
+    if _inflight_has(job_id):
+        return True
+    if owner_pid == os.getpid():
+        # Not in flight here, so this process is done with it.
+        return False
+    if not _pid_alive(owner_pid):
+        return False
+    try:
+        released_at = datetime.fromisoformat(
+            str(archive_db.query(
+                "SELECT updated_at FROM archive_jobs WHERE id = ?", (job_id,)
+            )[0]["updated_at"]).replace("Z", "+00:00")
+        )
+        if released_at.tzinfo is None:
+            released_at = released_at.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - released_at).total_seconds() < (
+            _RELEASED_OWNER_HOLD_S
+        )
+    except (IndexError, KeyError, TypeError, ValueError):
+        # Cannot age the release -> treat a live pid as still executing.
+        return True
+
+
 def _claim_next_job(
     exclude_ids: Optional[Iterable[str]] = None, *, allow_chat: bool = True,
 ) -> Optional[dict]:
@@ -7945,30 +8019,12 @@ def _claim_next_job(
             # left alone; the dead-owner sweep clears the pid once the process
             # (and therefore its in-flight children) is really gone.
             owner = row["worker_pid"]
-            if owner and int(owner) != os.getpid() and _pid_alive(int(owner)):
-                # BOUNDED, because Windows recycles pids within seconds: an
-                # unrelated new process wearing the released executor's number
-                # must not hold this row forever. The release stamps
-                # updated_at, so a claim is only refused while the release is
-                # recent — which is exactly the window in which the abandoned
-                # executor (or its unkilled child tree) can still be running.
-                # Past it the row is claimed normally, and a genuinely dead
-                # owner was already priced by `requeue_dead_owner_jobs`.
-                try:
-                    released_at = datetime.fromisoformat(
-                        str(row["updated_at"]).replace("Z", "+00:00")
-                    )
-                    fresh = (datetime.now(timezone.utc) - released_at).total_seconds() < (
-                        _RELEASED_OWNER_HOLD_S
-                    )
-                except (TypeError, ValueError):
-                    fresh = False
-                if fresh:
-                    logger.debug(
-                        "claim skipped %s: released mid-flight, pid %s is still alive",
-                        row["id"], owner,
-                    )
-                    continue
+            if owner and _still_executing(row["id"], int(owner)):
+                logger.debug(
+                    "claim skipped %s: released mid-flight and pid %s is still "
+                    "executing it", row["id"], owner,
+                )
+                continue
             cur = archive_db.execute(
                 "UPDATE archive_jobs SET status = 'running', updated_at = ?, heartbeat = ?, "
                 "work_heartbeat = ?, worker_pid = ?, error = NULL "
@@ -8756,6 +8812,7 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
         _multi_tls.active = True
     try:
         _job_id_tls.job_id = job_id
+        _inflight_mark(job_id)
         if job.get("kind") == "events":
             return _process_events_job(job_id, platform, video_id)
 
@@ -9330,6 +9387,7 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
         return {"job_id": job_id, "error": str(exc)}
     finally:
         _job_id_tls.job_id = None
+        _inflight_clear(job_id)
         # P2-4: the first engine attempt's download dir is kept alive for a
         # possible retry — release it here if no retry consumed it.
         if audio_stash.get("dir"):
