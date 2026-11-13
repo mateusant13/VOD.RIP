@@ -18675,3 +18675,19 @@ slice. The arm now pins the population it measures: a test that leaves rows in t
 "nothing accumulates unbounded" half of the same order.
 
 Reply filed at `I:\!watcher\state\herdr-inbox\reply-dm-02fc4cee56e609028d4f-vodrip.md`.
+
+#### §100.25 — the three residual-race questions, answered against the code
+
+The review asked whether the F1 guard leaves a hole. Worked through each, with the line that settles it:
+
+| question | answer | evidence |
+|---|---|---|
+| does the 120 s bound open a hole when the abandoned executor runs LONGER than 120 s? | **No hole, a bound.** Past 120 s the row becomes claimable even if the old pid lives, so two executors are possible again — but only after a release stamp older than the whole stop window (the supervisor's graceful wait is 3 s; `--once` `os._exit`s immediately). A longer-lived executor than that is a HANG, which the stall supervisor already owns. Stated as a bound, not a proof. | `_RELEASED_OWNER_HOLD_S` docstring; `worker_server` stop path |
+| from a DIFFERENT process's view, is the pid still alive at claim time after `--once`'s `pool.shutdown(wait=False)` + `os._exit`? | **Yes while it lives, and that is exactly what the registry replaces for the same process.** For another process `_pid_alive` is the only signal; `os._exit` is fast, so the window is small but real. The bounded arm is what handles it. | `_still_executing` arm 2 |
+| can `requeue_dead_owner_jobs` clear the pid and re-open the race? | **No.** It selects `WHERE status = 'running'` only, and the release has already set the row to `queued`. A released row is invisible to that sweep. | `archive_db.py:4687-4688` |
+
+And the same-pid hole the first version had — an in-process worker re-claiming its own released row — is closed by
+`_INFLIGHT_JOBS`, not by the pid: `pid == os.getpid()` answers True both when this process is still transcribing
+the row and when it finished it, so the registry is the only discriminator. Both reverts (guard deleted; registry
+arm disabled with the pid arm intact) make `test_a_row_released_while_this_process_still_runs_it_is_not_reclaimable`
+fail, so the arm is not passing for the wrong reason.
