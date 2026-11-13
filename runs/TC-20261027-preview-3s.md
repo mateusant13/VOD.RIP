@@ -18580,3 +18580,33 @@ zero-byte part does not; and an end-to-end arm through the real `_reap_stale_tra
 end-to-end arm fail with *"the reaper deleted a dir holding audio to resume"*; restored, 25 passed across the
 five affected files. Note the arm had to redirect `tempfile.gettempdir()` — the reaper globs the top level of
 the temp root, so a nested `tmp_path` passes without exercising it at all (caught, fixed).
+
+#### §100.22 — the same-process half of the double-run, closed
+
+F1 above was fixed at the claim, but the guard I wrote exempted `pid == os.getpid()`, and that exemption is
+itself a hole. A live pid cannot answer the question the guard asks: it is true both when this process is still
+transcribing the row and when it finished it. So a long-lived worker — or the supervisor's stop/start cycle,
+which releases rows and keeps the loop alive — could re-claim a row its own abandoned pool thread was still
+inside: the same two-pulls-into-one-`part-*.flac` defect, one level down from the cross-process case.
+
+`_INFLIGHT_JOBS` (a set under a lock; marked at the top of `_process_job`, cleared in its `finally`) is the answer
+the pid cannot give, and `_still_executing` now combines both arms:
+
+| arm | condition | why |
+|---|---|---|
+| same process | the id is in `_INFLIGHT_JOBS` | this process is demonstrably still inside it |
+| same process, finished | the id is absent | the `finally` ran, so the row is free — refusing on the pid alone would strand every row a long-lived worker ever released |
+| another process | live pid **and** release younger than `_RELEASED_OWNER_HOLD_S` | a sibling worker, or the old tree not yet gone; the bound keeps a recycled pid from holding the row |
+
+Arms (`backend/tests/test_transcribe_interrupted_claim.py`): same-process refused while in flight, same-process
+claimable once the mark clears, and the cross-process refusal. The first was watched failing against the
+pid-exempt guard — it reports exactly *"the claim took a row this process is still executing"*. 40 passed across
+the six affected files.
+
+**False-blocking measured, not assumed.** Against the live `H:/VOD.RIP-data/archive.db` (1 806 rows, 788 queued):
+**0 of 788 queued rows would be blocked now.** The six pre-existing queued rows that carry a pid all carry a
+**dead** one and are 7 250-8 996 s old, so the bound releases them on the ordinary path.
+
+**Still not fixed, stated rather than hidden:** the cross-process arm is a bound on the observed 3 s window, not
+a proof. A synchronous tree kill before the release would be the stronger fix; it costs the stop path its
+deadline, so it is a trade I did not make silently.
