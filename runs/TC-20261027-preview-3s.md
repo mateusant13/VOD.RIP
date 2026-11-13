@@ -18941,3 +18941,25 @@ and will not touch.
 The transcribe tree's own dedup is the resume fix: a retry now decodes only the
 span it still needs instead of the whole 618 MB file, and its manifest keeps the
 chunks it finished instead of truncating them.
+
+##### §100.29.4 - two reds that are LOAD, proven by isolation, not excused
+
+The re-run after the prefetch fix reported `581 passed, 2 failed`, both in
+`tests/test_asr_stall_supervisor.py`:
+
+    test_recovered_stall_is_not_counted_as_a_crash   subprocess.TimeoutExpired
+    test_unexplained_crash_still_counts_toward_the_give_up   assert not True
+
+Both are wall-clock tests by construction: a real child is spawned, wedged, and
+observed through `time.sleep(6.0)` plus `proc.wait(timeout=60)`, all inside the
+suite gate's declared 20 % CPU ceiling — while the dispatched resume-decode agent
+was running its own pytest on the same box. Run ALONE, the file returns
+**22 passed in 113.50 s**. So the pair is contention, not a defect, and it is
+reported that way instead of being called "flaky" and skipped:
+
+- the evidence is the isolation run, not a second identical run under the same
+  load (a repeat of an unchanged question proves nothing);
+- the standing fix for the class is the owner's own rule — one heavy job at a
+  time. This lane ran a suite while a subagent ran a suite. That was the
+  violation, mine, and the next dispatch brief now forbids the child running the
+  slice gate the parent is running.
