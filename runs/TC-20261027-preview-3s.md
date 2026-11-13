@@ -19032,3 +19032,12 @@ Both halves mattered and neither was noise:
   the file from disk). The verdict was void, not merely noisy, so the re-run
   happened on a frozen tree — one gate run, not a second identical one for
   comfort.
+
+##### §100.29.8 - GREEN, frozen tree
+
+    suite-gate: ceiling 20% of the machine, 63 target(s)
+    suite-gate: exit 0 - passed=585 failed=0 errors=0 skipped=0 in 303.039s
+
+585 vs the 577 baseline, the increase being the four resume-decode tests plus
+the two manifest tests and the alias/suffix arm. No `TREE MOVED` this time: the
+edit had landed before the run started.
