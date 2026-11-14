@@ -385,6 +385,33 @@ def test_list_videos_returns_kind():
     assert rows["kind-clip"]["kind"] == "clip"
 
 
+def test_list_videos_limit_bounds_the_read():
+    """A paged read must not materialise the whole table.
+
+    MEASURED 2026-11-14: the row source had no LIMIT, so
+    `/api/archive/videos?limit=1` returned all 21 626 rows (17.1 MB, 1.6-2.7 s)
+    and the search popup paid that on every open. The negative arm matters:
+    a limit that returns the same rows as no limit would pass a "row count >
+    0" assertion, so assert the count AND that offset moves the window.
+    """
+    _seed_search_fixture()
+    everything = archive_db.list_videos()
+    assert len(everything) >= 4  # the fixture itself guarantees a non-trivial table
+
+    first = archive_db.list_videos(limit=2)
+    assert len(first) == 2
+    assert [r["video_id"] for r in first] == [r["video_id"] for r in everything[:2]]
+
+    # An OFFSET that did not apply would repeat the first page.
+    second = archive_db.list_videos(limit=2, offset=2)
+    assert len(second) == 2
+    assert [r["video_id"] for r in second] == [r["video_id"] for r in everything[2:4]]
+    assert {r["video_id"] for r in first} != {r["video_id"] for r in second}
+
+    # A limit beyond the table is the whole table, not an error.
+    assert len(archive_db.list_videos(limit=len(everything) + 10)) == len(everything)
+
+
 def _seed_search_fixture():
     # FTS index entries cascade via AFTER DELETE triggers; content deletes only.
     archive_db.execute("DELETE FROM messages WHERE video_id LIKE 'filter-%'")

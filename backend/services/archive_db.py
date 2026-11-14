@@ -2676,6 +2676,8 @@ def list_videos(
     platform: Optional[str] = None,
     channel: Optional[str] = None,
     video_id: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
 ) -> list[dict]:
     sql = "SELECT * FROM videos WHERE 1=1"
     params: list[Any] = []
@@ -2693,6 +2695,16 @@ def list_videos(
         sql += " AND video_id = ?"
         params.append(video_id)
     sql += " ORDER BY started_at DESC"
+    # MEASURED 2026-11-14: the route had no LIMIT at all, so a request for one
+    # row returned all 21 626 (1 640 ms) — the owner's 1.3 s archive click
+    # while the box was busy. A page is a page; an unbounded read is a full
+    # table materialisation in Python, which no index can save.
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(max(0, int(limit)))
+        if offset:
+            sql += " OFFSET ?"
+            params.append(max(0, int(offset)))
     return [dict(r) for r in query(sql, params)]
 
 

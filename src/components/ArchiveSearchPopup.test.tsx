@@ -84,7 +84,7 @@ function mockFetch(
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    if (url.includes('/api/archive/videos')) {
+    if (url.includes('/api/archive/video')) {
       return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -462,7 +462,7 @@ describe('ArchiveSearchPopup', () => {
       new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes('/api/archive/videos')) return json(ARCHIVE_VIDEOS);
+      if (url.includes('/api/archive/video')) return json(ARCHIVE_VIDEOS);
       if (url.includes('/api/archive/search')) {
         calls += 1;
         // First search resolves normally; the chip-triggered refetch stays
@@ -695,7 +695,7 @@ describe('ArchiveSearchPopup', () => {
     };
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(videos), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -903,7 +903,7 @@ describe('ArchiveSearchPopup', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -937,7 +937,7 @@ describe('ArchiveSearchPopup', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1000,7 +1000,7 @@ describe('ArchiveSearchPopup', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1067,7 +1067,7 @@ describe('ArchiveSearchPopup', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1126,7 +1126,7 @@ describe('ArchiveSearchPopup', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1190,7 +1190,7 @@ describe('ArchiveSearchPopup', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1231,7 +1231,7 @@ describe('ArchiveSearchPopup', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1534,7 +1534,7 @@ describe('ArchiveSearchPopup batch-3', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1566,7 +1566,7 @@ describe('ArchiveSearchPopup batch-3', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1595,7 +1595,7 @@ describe('ArchiveSearchPopup batch-3', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1637,7 +1637,7 @@ describe('ArchiveSearchPopup batch-3', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1707,7 +1707,7 @@ describe('ArchiveSearchPopup batch-3', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1770,7 +1770,7 @@ describe('ArchiveSearchPopup batch-3', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/archive/videos')) {
+      if (url.includes('/api/archive/video')) {
         return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -2628,7 +2628,7 @@ describe('ArchiveSearchPopup semantic honesty', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url.includes('/api/archive/videos')) {
+        if (url.includes('/api/archive/video')) {
           return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },

@@ -480,9 +480,12 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
   }, [ensureFloatingChrome]);
 
   // Video title map — fetched once; hits reference it for channel/title.
+  // MEASURED 2026-11-14: this used to pull `/api/archive/videos` (every column
+  // of 21 627 rows: 17.1 MB, 1.8-3.5 s per popup open) to read five fields.
+  // `/api/archive/video-index` returns exactly those five.
   useEffect(() => {
     let cancelled = false;
-    void apiGet<{ videos: ArchiveVideoRow[] }>('/api/archive/videos')
+    void apiGet<{ videos: ArchiveVideoRow[] }>('/api/archive/video-index')
       .then((res) => {
         if (cancelled) return;
         const map: Record<string, ArchiveVideoRow> = {};

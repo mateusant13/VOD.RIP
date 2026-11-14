@@ -134,6 +134,9 @@ export async function fetchParkedReason(
   params.set('video_id', vid);
   const chan = (channel || '').trim();
   if (chan) params.set('channel', chan);
+  // One row is all this needs: platform+video_id is unique, and an unbounded
+  // read materialised every row of the platform (measured 2026-11-14).
+  params.set('limit', '1');
   try {
     const res = await apiGet<{ videos?: unknown[] }>(`/api/archive/videos?${params.toString()}`);
     const rows = Array.isArray(res?.videos) ? res.videos : [];

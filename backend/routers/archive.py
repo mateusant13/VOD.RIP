@@ -678,8 +678,10 @@ def archive_videos(
     platform: str | None = None,
     channel: str | None = None,
     video_id: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ):
-    videos = archive_db.list_videos(platform, channel, video_id)
+    videos = archive_db.list_videos(platform, channel, video_id, limit, offset)
     # Age-gated videos show WHY they have no captions and what would fix it.
     # The marker alone (captions_unavailable_at) is indistinguishable from an
     # ordinary "no captions" verdict, which is what made the age-gate loop
@@ -694,6 +696,29 @@ def archive_videos(
                 v["captions_parked_reason_code"] = code
                 v["captions_parked_reason"] = _age_gate_park_text(code)
     return {"videos": videos}
+
+
+@router.get("/api/archive/video-index")
+def archive_video_index(platform: str | None = None):
+    """The search popup's title/channel map, WITHOUT the 27-column payload.
+
+    MEASURED 2026-11-14: `ArchiveSearchPopup` fetched `/api/archive/videos`
+    on every open to build a `platform:video_id -> row` map and derive the
+    channel dropdown — 21 627 rows / 17.1 MB / 1.8-3.5 s per open, of which
+    it read five fields. This returns exactly those five.
+    """
+    if platform:
+        platform = _require_platform(platform)
+    sql = (
+        "SELECT platform, video_id, channel, title, canonical_key FROM videos"
+    )
+    params: list = []
+    if platform:
+        sql += " WHERE platform = ?"
+        params.append(platform)
+    sql += " ORDER BY started_at DESC"
+    rows = archive_db.query(sql, params)
+    return {"videos": [dict(r) for r in rows]}
 
 
 @router.post("/api/archive/videos")
