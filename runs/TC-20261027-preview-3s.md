@@ -19086,3 +19086,30 @@ control that stops failing, an unpinned law, or a mirror that stopped binding it
 all turn this red. The negative arm is what makes the green mean something —
 each of the 14 controls is a FALSE claim that must be refuted at the exact law
 it names in `Location:`.
+
+##### §100.32 - BASELINE measured 2026-11-14 19:2x, on a reachable surface
+
+    VODRIP_UI=http://127.0.0.1:5173/ node scripts/verify-live-preview-3s.mjs
+
+      startup     42884 ms   (13 live tiles, DOM 41172 ms)   budget 3000  FAIL
+      live#1      36242 ms   (lubu / lubumrKick28)                        FAIL
+      live#1:hold 20000 ms   BROKEN: clock still for 6 s, buffer to 54.2 s
+                             at ct 31.2 s with data in hand               FAIL
+      live:hover   4616 ms   (hover 350 ms)                               FAIL
+      vod          8490 ms   (row6 Twitch, to playing)                    FAIL
+      vod:hold    20000 ms   PLAYED THROUGH (warm body handed to cold)    PASS
+
+Three facts this run establishes, and one it refuses to:
+
+1. THE APP WAS UNREACHABLE FOR THE EARLIER RUNS, and the reason was mine, not
+   the product's: `npx vite` implied `--host` bound it IPv6-ONLY (`::1`), so
+   `127.0.0.1:5173` answered ECONNREFUSED while `::1:5173` was fine. A 4/4
+   NO-MEDIA verdict on an unreachable port is not a product statement.
+2. `:5173/api/health` costs 7.8 s COLD and 22-55 ms warm against 32-81 ms
+   direct. The proxy is not the defect; the API's first answer is.
+3. The UI THE RUN MEASURED IS STALE BY 22211 s (built 2026-11-12 19:39, newest
+   source `src/components/FrameOverlay.tsx`). These numbers describe the
+   PREVIOUS build and must be re-taken after `npm run build-copy`.
+
+The run itself says `CLASS-INVALID` (governor `stall.window=crit/20`, cpu 57 %),
+so it is a baseline, not a verdict.
