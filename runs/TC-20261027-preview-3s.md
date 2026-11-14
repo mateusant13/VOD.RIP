@@ -19069,3 +19069,20 @@ Two more facts worth keeping:
   on does not help while an override exists either - the override must go.
 - `scout.md` carried `model: free/auto`, a resolver that landed on the same dead
   route. A pin that is an ALIAS is a pin nobody measured.
+
+##### §100.31 - the bend2 half of the goal, verified THIS turn (not from a commit message)
+
+    bash tools/bend_verify.sh
+    ALL PROOFS CHECK
+    PASS: negative control NEGATIVE_*.bend fails on <its law>, as it must   (14/14)
+    PASS: law inventory matches the pinned 49 laws
+    PASS: LAWS.bend alone reports its laws as open claims: 49 TODOs found
+    PASS: every pinned law is named by a mirror test (53 files scanned)
+    PASS: tamper probe A / B are detected
+    == gate green ==      (24.5 s)
+
+The gate is the contract, not the summary: a law whose proof is missing, a
+control that stops failing, an unpinned law, or a mirror that stopped binding it
+all turn this red. The negative arm is what makes the green mean something —
+each of the 14 controls is a FALSE claim that must be refuted at the exact law
+it names in `Location:`.
