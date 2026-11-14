@@ -204,6 +204,11 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
 
+# Keeps os.add_dll_directory results ALIVE for the process's life: the returned
+# object removes the directory from the loader search on __del__, so dropping it
+# would re-break the load this list exists to fix.
+_CUDA_DLL_HANDLES: list = []
+
 # Env knobs (all optional).
 LANG_ENV = "VODRIP_WHISPER_LANGUAGE"
 WORKERS_ENV = "VODRIP_TRANSCRIBE_WORKERS"  # CPU lanes; 0/unset = GPU-only on CUDA hosts
@@ -2187,15 +2192,52 @@ def _ensure_cuda_libs() -> None:
     for extra in (getattr(sys, "_MEIPASS", None), sys.prefix):
         if extra and Path(extra) not in [Path(r) for r in roots]:
             roots.append(str(extra))
-    for lib in ("cublas", "cuda_runtime", "cufft", "curand", "cudnn", "nvjitlink"):
-        try:
+    def _expose(d: Path) -> None:
+        """Put one DLL directory on PATH AND in the loader search."""
+        if str(d) not in os.environ.get(env_name, ""):
+            os.environ[env_name] = str(d) + os.pathsep + os.environ.get(env_name, "")
+        if hasattr(os, "add_dll_directory"):
+            try:
+                _CUDA_DLL_HANDLES.append(os.add_dll_directory(str(d)))
+            except OSError:
+                pass
+
+    try:
+        for lib in (
+            "cublas", "cuda_runtime", "cufft", "curand", "cudnn", "nvjitlink",
+            # THE cu13 WHEELS ARE A PACKAGE OF THEIR OWN and missing them is a
+            # CRASH, not a CPU fallback. MEASURED 2026-11-13/14 on this box, 22
+            # times in worker.log:
+            #
+            #   Could not locate cublasLt64_13.dll. Please make sure it is in your library path!
+            #   Invalid handle. Cannot load symbol cublasLtGetVersion
+            #   child cost: io 7393.2 MB ... rc=3221226505
+            #
+            # rc=3221226505 is 0xC0000409 STATUS_STACK_BUFFER_OVERRUN: a FAIL-FAST
+            # abort, so the child died AFTER paying the whole decode and the 416 MB
+            # model read. The DLL it named IS installed, at
+            # nvidia/cu13/bin/x86_64/cublasLt64_13.dll — and every layout that only
+            # searches nvidia/<pkg>/bin cannot see it.
+            "cu13",
+        ):
             for root in roots:
-                d = Path(root) / "nvidia" / lib / subdir
-                if d.is_dir() and str(d) not in os.environ.get(env_name, ""):
-                    os.environ[env_name] = str(d) + os.pathsep + os.environ.get(env_name, "")
-        except Exception:
-            # best-effort — missing wheels just mean CPU fallback
-            logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+                base = Path(root) / "nvidia" / lib / subdir
+                if not base.is_dir():
+                    continue
+                _expose(base)
+                # cu13 carries an arch level more: bin/x86_64/ on Windows.
+                for arch in base.iterdir():
+                    if arch.is_dir():
+                        _expose(arch)
+    except Exception:
+        # best-effort — missing wheels just mean CPU fallback
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+    # PATH ALONE IS NOT ENOUGH (MEASURED 2026-11-14 with ctypes.WinDLL): with
+    # every dir above on PATH, WinDLL('cublasLt64_13.dll') raised "Could not find
+    # module"; after os.add_dll_directory(<same dir>) it loaded BY NAME. Since
+    # Python 3.8 the loader search for a DLL's DEPENDENCIES ignores PATH, so
+    # add_dll_directory is the mechanism — and its handle must stay alive or the
+    # directory is dropped again (hence _CUDA_DLL_HANDLES).
 
 
 def close_model() -> None:

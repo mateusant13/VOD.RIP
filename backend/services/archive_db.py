@@ -6310,6 +6310,13 @@ def _search_uncached(
         if hint is not None:
             channel = hint
             q = " ".join(q.split()[1:]) or q
+            # raw_q MUST follow the strip. Measured 2026-11-14: it did not, and
+            # every derived value below (`q_tokens_all`, `phrase_pattern`, the
+            # span tokens) was built from the UNSTRIPPED query, so a hinted
+            # search ("titiltei zebra") looked for the literal phrase "titiltei
+            # zebra" in message text — guaranteed empty — losing the phrase and
+            # AND boosts and paying a useless transcript span scan.
+            raw_q = q.strip()
             _channel_hint_out.append(hint)
     if username:
         # Chat-only: transcripts/title rows have no author.
@@ -6801,13 +6808,23 @@ def _search_uncached(
 
 
 def _fold_tokens(text: str) -> list[str]:
-    """Lowercase, accent-folded, non-alphanumeric-split tokens (titles)."""
+    """Lowercase, accent-folded, non-alphanumeric-split tokens (titles).
+
+    THE SPLIT MUST BE UNICODE-WIDE, not `[^a-z0-9]`. Measured 2026-11-14: with
+    the ASCII class, every CJK/emoji-adjacent character was a SEPARATOR, so a
+    CJK title folded to `[]` — `_titles_search` returned nothing for a CJK
+    query, and `mode=exact`'s post-filter (`toks = _fold_tokens(text+title)`;
+    `if not toks: return False`) DISCARDED hits FTS had already matched. The
+    archive was silently unsearchable in those paths. `[^\\W_]` keeps every
+    script's letters and digits (and drops `_`), which is what the QUERY
+    tokenizer at `q_tokens_all` already used — the two disagreed.
+    """
     import unicodedata
     folded = "".join(
         c for c in unicodedata.normalize("NFD", str(text or "").lower())
         if unicodedata.category(c) != "Mn"
     )
-    return [t for t in re.split(r"[^a-z0-9]+", folded) if t]
+    return re.findall(r"[^\W_]+", folded)
 
 
 def _strip_diacritics(text: str) -> str:
