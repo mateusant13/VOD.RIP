@@ -19113,3 +19113,25 @@ Three facts this run establishes, and one it refuses to:
 
 The run itself says `CLASS-INVALID` (governor `stall.window=crit/20`, cpu 57 %),
 so it is a baseline, not a verdict.
+
+##### §100.33 - four defects landed from measurement, not from reading
+
+| # | defect | evidence | fix |
+|---|---|---|---|
+| 1 | `_ensure_cuda_libs` never exposed the `cu13` wheels, and PATH alone cannot resolve a DLL's dependencies on Py3.8+ | 22 × `Could not locate cublasLt64_13.dll` → `rc=3221226505` (`0xC0000409` fail-fast) in `worker.log`, each AFTER a 7.4 GB decode + 416 MB model read | one `_expose()` helper: `nvidia/<pkg>/bin` **and** its arch subdir, `cu13` included, each via `os.add_dll_directory` with the handle retained in `_CUDA_DLL_HANDLES` |
+| 2 | `_fold_tokens` split on `[^a-z0-9]`, so CJK titles folded to `[]` | `_titles_search` → nothing; `mode=exact` post-filter `if not toks: return False` silently DISCARDED rows FTS had matched | `re.findall(r"[^\W_]+")`, the same class the query tokenizer already used |
+| 3 | `raw_q` captured before the channel-hint strip and never updated | a hinted query searched `"<channel> <word>"` as a literal phrase in message text — impossible — losing the phrase+AND boosts and paying a useless span scan | `raw_q = q.strip()` after the strip |
+| 4 | `GET /api/archive/videos` had no `video_id` filter, so a one-row lookup pulled the whole platform | `list_videos('twitch', None)` = **5.43 s / 5 960 rows**; the caller wanted one park reason | `video_id` param, threaded route → db → `src/captionsPark.ts`: **0.001 s**, 6238× |
+
+Arms, each watched failing before it passed:
+- `tests/test_cuda_runtime_dlls.py` — asserts the DLL does NOT load before the
+  fix and DOES after, and that the handles were retained. Fails on the old code.
+- `tests/test_search_fold_tokens.py` — carries the exact old expression as the
+  red arm (`_old_fold_tokens('日本語') == []`) so it cannot pass on a broken build.
+- Search regression suite: `test_archive_search_cache` + `deep_search` +
+  `search_robust` = **37 passed**; `src/captionsPark.test.ts` = **18 passed**.
+
+Still unexplained from the same baseline: startup 42.9 s with only 2.5 s of
+long tasks — the strip waits on the network, not on JS. `/api/archive/videos`
+was one of those waits (4.6 s) and is now scoped at the caller; the strip's own
+fan-out has not been attributed yet.
