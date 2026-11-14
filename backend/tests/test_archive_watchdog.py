@@ -329,3 +329,93 @@ def test_dead_sink_is_restarted_while_still_live():
             "capture not stopped after stream end"
     finally:
         wd.stop_archive_watchdog()
+
+
+def test_restart_stops_orphaned_sinks_instead_of_leaking_them():
+    """A second `start_archive_watchdog` must STOP the captures it forgets.
+
+    MEASURED 2026-11-14 on the live API (pid 41276, 178 threads): 13 sinks
+    named `irc-twitch-twitch-live-` were still blocked in
+    `twitch_irc.py:_connect_once` while `_captures` was EMPTY - each carrying a
+    `-flush` thread, so 26 orphans. `start_archive_watchdog` cleared the
+    registry and dropped the sinks without setting their stop event, so the
+    worker loop never saw a stop and its socket stayed open for the life of the
+    process. A dev reload (or a second `app.py` import) reaches that line with
+    live captures, which is how they accumulated.
+
+    The negative arm is the point: without the fix the orphan's thread is still
+    alive after the restart, and this test asserts it is not.
+    """
+    import threading
+
+    def _poll(channel):
+        return [{"platform": "twitch", "title": "Test Stream",
+                 "url": "https://www.twitch.tv/testuser", "started_at": STARTED_AT}]
+
+    created, factory = _make_sinks()
+
+    watchdog = wd.start_archive_watchdog(
+        poll=_poll, sink_factory=factory, channels_provider=lambda: [CHANNEL],
+        poll_interval=0.05,
+    )
+    try:
+        assert _wait_until(lambda: len(created) == 1, timeout=5.0), "capture never started"
+        orphan = created[0]
+        # The stub is a daemon that only ends on stop_requested(); give it a
+        # moment to enter its loop so is_alive() is not racing thread startup.
+        assert _wait_until(lambda: orphan.is_alive(), timeout=5.0), (
+            "fixture must have a live sink to orphan"
+        )
+
+        # Simulate the restart: stop the loop, then start it again. The old
+        # sink is no longer in `_captures` after the second call.
+        wd.stop_archive_watchdog(timeout=5.0)
+        assert wd._captures == {}
+
+        # Force an orphan: put the (now stopped) capture back and restart.
+        # This mirrors the real state - a registry that lost its sinks while
+        # the sinks themselves never heard a stop.
+        orphan_revived = StubSink(
+            video_id="twitch-live--0", channel="", title="", stream_start_ts=None,
+            flush_interval=0.1,
+        )
+        orphan_revived.start()
+        assert _wait_until(lambda: orphan_revived.is_alive(), timeout=6.0)
+        with wd._lock:
+            wd._captures["chan1:twitch"] = wd.Capture(
+                "chan1", "twitch", "twitch-live--0", "", "", 0.0, "", orphan_revived,
+            )
+
+        # The second start must stop the orphan it is about to forget.
+        wd.start_archive_watchdog(
+            poll=_poll, sink_factory=factory, channels_provider=lambda: [CHANNEL],
+            poll_interval=0.05, restart_cooldown=0.05,
+        )
+        assert _wait_until(lambda: not orphan_revived.is_alive(), timeout=6.0), (
+            "the forgotten sink kept running: _captures.clear() dropped it "
+            "without setting its stop event"
+        )
+        assert wd._captures == {} or all(
+            c is not orphan_revived for c in wd._captures.values()
+        )
+    finally:
+        wd.stop_archive_watchdog(timeout=5.0)
+
+
+def test_twitch_sink_with_empty_login_never_opens_a_socket():
+    """An empty login used to join `#`, then block in recv forever.
+
+    The 13 orphaned threads measured on 2026-11-14 were all named
+    `irc-twitch-twitch-live-` and all sat in `_connect_once`: an anonymous
+    Twitch connection with no channel stays open, so the reconnect loop never
+    turned and the sink looked healthy. A sink with no channel must refuse to
+    connect and exit instead.
+    """
+    from services.chat_sinks.twitch_irc import TwitchIRCSink
+
+    sink = TwitchIRCSink(video_id="twitch-live--0", channel="", login="")
+    sink.start()
+    assert _wait_until(lambda: not sink.is_alive(), timeout=5.0), (
+        "an empty-login sink must exit instead of holding an open IRC connection"
+    )
+    assert sink.disconnect_reason == "empty login"

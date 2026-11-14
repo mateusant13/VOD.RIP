@@ -101,6 +101,20 @@ class TwitchIRCSink(ChatSink):
                 logger.debug("twitch_irc: swallowed in a best-effort path", exc_info=True)
 
     def _run(self) -> None:
+        # An empty login opens a socket, answers `JOIN #`, and then blocks in
+        # `recv` forever: Twitch keeps an anonymous connection alive, so the
+        # `while not stop_requested()` below never turns and the sink looks
+        # healthy while capturing nothing. MEASURED 2026-11-14 (pid 41276):
+        # 13 threads named `irc-twitch-twitch-live-` sat in _connect_once with
+        # no channel attached. A sink with no channel is a misconfiguration,
+        # never a live capture - say so once and exit.
+        if not str(self.login or "").strip():
+            self.disconnect_reason = "empty login"
+            self._log.warning(
+                "twitch IRC sink started with no login (video_id=%r); not connecting",
+                self.video_id,
+            )
+            return
         backoff = RECONNECT_BASE_SEC
         while not self.stop_requested():
             try:

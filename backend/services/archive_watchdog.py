@@ -176,8 +176,28 @@ def start_archive_watchdog(*, poll: Optional[Callable] = None,
         if _thread is not None and _thread.is_alive():
             return _thread
         _stop.clear()
+        # `_captures.clear()` ALONE LEAKS EVERY SINK IT DROPS. MEASURED
+        # 2026-11-14 on the live API (pid 41276, 178 threads): 13 sinks named
+        # `irc-twitch-twitch-live-` were still blocked in
+        # `twitch_irc.py:_connect_once` while `_captures` was EMPTY - each one
+        # carrying a `-flush` thread, so 26 orphans. A restart (dev reload,
+        # a second `app.py` import) reaches this line with live captures and
+        # used to forget them: their `_stop_evt` was never set, so the JOIN
+        # loop never saw a stop and the sockets stayed open forever. Stop
+        # them first, off this lock (stop() joins, and joining under _lock
+        # deadlocks the reconcile pass).
+        orphans = list(_captures.values())
         _captures.clear()
         _last_start.clear()
+    for cap in orphans:
+        try:
+            cap.sink.stop()
+        except Exception:  # noqa: BLE001 - a dead orphan must not block restart
+            logger.debug(
+                "archive watchdog: orphan sink stop failed for %s: %s",
+                cap.video_id, cap.sink, exc_info=True,
+            )
+    with _lock:
         t = threading.Thread(
             target=_run_loop,
             args=(channels_provider or _default_channels,

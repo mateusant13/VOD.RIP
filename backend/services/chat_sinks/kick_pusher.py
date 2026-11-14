@@ -142,6 +142,16 @@ class KickPusherSink(ChatSink):
                 logger.debug("kick_pusher: swallowed in a best-effort path", exc_info=True)
 
     def _run(self) -> None:
+        # Same defect class as twitch_irc's empty login (measured 2026-11-14):
+        # a sink with no channel opens an upstream socket for nobody and its
+        # reconnect loop keeps it alive, so it is invisible work. Say so once.
+        if not str(getattr(self, "slug", "") or "").strip():
+            self.disconnect_reason = "empty slug"
+            logger.warning(
+                "kick pusher sink started with no slug (video_id=%r); not connecting",
+                self.video_id,
+            )
+            return
         backoff = RECONNECT_BASE_SEC
         while not self.stop_requested():
             try:
