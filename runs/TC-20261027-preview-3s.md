@@ -19041,3 +19041,31 @@ Both halves mattered and neither was noise:
 585 vs the 577 baseline, the increase being the four resume-decode tests plus
 the two manifest tests and the alias/suffix arm. No `TREE MOVED` this time: the
 edit had landed before the run started.
+
+##### §100.30 - six dispatches died in 1.2 s, and the file that won was the PROJECT's
+
+Owner order this turn: "troca os subagents pro seu modelo e provider". The
+measurement that mattered is not the edit, it is WHERE the pin came from:
+
+  H:\pi-agent\config.yml                 REPOINTED (69 entries) -> no effect
+  ~\.omp\agent\config.yml fallback chain REPOINTED (1 entry)    -> no effect
+  H:\pi-agent\agents\*.md  `model:`      REPOINTED (13 files)   -> no effect
+  .omp/config.yml (THE PROJECT)          29 `commandcode-4` pins -> THIS WAS IT
+
+The project file's own comment already said so: "This PROJECT file beat the two
+global surfaces (H:\pi-agent\config.yml and ~/.omp/agent/config.yml) which had
+already been repointed - that is why two dispatches still failed on -5 after the
+pane was switched." I read that comment AFTER the fourth failed probe, which is
+the whole lesson: the config that wins is the one nearest the consumer, and the
+consumer's own root answers where it is (`omp config path`).
+
+Evidence, same probe, same prompt:
+  before: 1.2 s, `400 insufficient credits` [commandcode-4/...], six times
+  after : 4.4 s, `PINOK` [commandcode-5/...]
+
+Two more facts worth keeping:
+- `task.perCallModel` was `off`, so an explicit `model:` on a task call is
+  REJECTED ("Per-call model conflicts with task.agentModelOverrides"). Turning it
+  on does not help while an override exists either - the override must go.
+- `scout.md` carried `model: free/auto`, a resolver that landed on the same dead
+  route. A pin that is an ALIAS is a pin nobody measured.
