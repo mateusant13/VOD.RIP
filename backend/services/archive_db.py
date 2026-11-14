@@ -2339,6 +2339,41 @@ def query(sql: str, params: Any = ()) -> list[sqlite3.Row]:
             )
 
 
+def _query_id_array(sql: str, params: Any = ()):
+    """Run a single-column integer query straight into an int64 numpy array.
+
+    `[r["id"] for r in query(...)]` materialises one `sqlite3.Row` per row
+    (~100 B each) before the array exists, which on a million-row scope is a
+    few hundred MB of live objects for 8 MB of payload. This walks the cursor
+    instead, so peak memory is the array itself plus a list of Python ints
+    that is appended in bounded slices rather than held whole.
+
+    Small scopes (the overwhelmingly common case) go through the same path:
+    the chunk flush only kicks in past `_ID_CHUNK`, so the behaviour and the
+    cost are identical to the old expression below a few thousand ids.
+    """
+    import numpy as np
+
+    _ID_CHUNK = 200_000
+    buf: list[int] = []
+    chunks: list[Any] = []
+    global _read_ops
+    with _read_ops_lock:
+        _read_ops += 1
+    for row in _get_read_conn().execute(sql, _bind(params)):
+        buf.append(int(row[0]))
+        if len(buf) >= _ID_CHUNK:
+            chunks.append(np.asarray(buf, dtype=np.int64))
+            buf = []
+    if buf:
+        chunks.append(np.asarray(buf, dtype=np.int64))
+    if not chunks:
+        return np.empty(0, dtype=np.int64)
+    if len(chunks) == 1:
+        return chunks[0]
+    return np.concatenate(chunks)
+
+
 # --- videos ---------------------------------------------------------------
 
 def _normalize_kind(value: Any) -> str:
@@ -9027,6 +9062,19 @@ def _merge_semantic_hits(
     return out
 
 
+def _compact_scope(idx, scope_ids, keep):
+    """Apply `keep` to BOTH the matrix indices and the scope ids.
+
+    `scores` is produced from the kept `idx`, so anything that indexes
+    `scores` must index the kept arrays. Splitting the compaction (dropping
+    rows from `idx` only) made `cand_ids` read the unfiltered `scope_ids` while
+    `cand_scores` read the filtered scores: every candidate after a dropped
+    middle id was attributed to the wrong transcript, silently. Kept as its own
+    function so a test can prove the two arrays move together.
+    """
+    return idx[keep], scope_ids[keep]
+
+
 def _semantic_search(
     q: str,
     fetch: int,
@@ -9228,7 +9276,15 @@ def _semantic_search(
         )
         if parts:
             sql += " AND " + " AND ".join(parts)
-        scope_ids = np.asarray([r["id"] for r in query(sql, params)], dtype=np.int64)
+        # STREAM the ids into the array instead of materialising one
+        # `sqlite3.Row` per matching segment. MEASURED 2026-11-14 (audit): a
+        # broad filter (`platform=youtube`, `source=transcript`) matches
+        # millions of segments, so `[r["id"] for r in query(sql)]` built a
+        # multi-hundred-MB list of Row objects before any bounding ran, and
+        # `_SEMANTIC_TIME_BUDGET_S` only checks BETWEEN phases so it could not
+        # interrupt the allocation. The int64 array this produces is 8 bytes
+        # per id; the Row list was ~100.
+        scope_ids = _query_id_array(sql, params)
 
     if len(scope_ids) == 0:
         return _done([])  # the pass ran; nothing in scope has a vector
@@ -9243,7 +9299,12 @@ def _semantic_search(
         # they cannot be scored — drop them instead of refusing the whole
         # query (a single new vector used to degrade every filtered search).
         keep = (idx < len(ids)) & (ids[np.minimum(idx, len(ids) - 1)] == scope_ids)
-        idx = idx[keep]
+        # `scope_ids` MUST be compacted with `idx`: it is indexed below by
+        # `order`, whose indices address the POST-filter `scores`. Leaving the
+        # unfiltered array here attributes every score to a different
+        # transcript the moment a dropped id is not trailing — and a middle
+        # gap is exactly the state the embed rewalk repairs (audit 2026-11-14).
+        idx, scope_ids = _compact_scope(idx, scope_ids, keep)
         if idx.size == 0:
             return _done([])  # every vector in scope is newer than the snapshot
         scores = _matmul_scores(mat, qv, idx=idx, scales=scales)

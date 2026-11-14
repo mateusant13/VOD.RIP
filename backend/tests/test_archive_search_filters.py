@@ -1521,3 +1521,45 @@ async def test_search_username_only_router_passthrough_and_validation():
     with pytest.raises(HTTPException) as exc:
         await archive_search(q="", username="ok," + "x" * 121, limit=20)
     assert exc.value.status_code == 400
+
+
+def test_compact_scope_keeps_ids_aligned_with_scores():
+    """A dropped MIDDLE vector must not shift every later id.
+
+    MEASURED risk (audit 2026-11-14): `_compact_scope`'s caller used to drop
+    rows from `idx` only, then read `cand_ids` from the unfiltered
+    `scope_ids` while reading `cand_scores` from the filtered scores — so a
+    middle gap (the exact state the embed rewalk repairs) attributed every
+    later score to a different transcript, silently.
+
+    The negative arm is the point: a trailing-only gap would pass even with
+    the bug, so the dropped row here sits in the MIDDLE.
+    """
+    import numpy as np
+
+    # The MATRIX is missing id 30 (its vector was dropped); the scope still
+    # names it, because the SQL scope joins on "has a vector".
+    ids = np.array([10, 20, 40, 50], dtype=np.int64)
+    scope_ids = np.array([10, 20, 30, 40, 50], dtype=np.int64)
+
+    # Same searchsorted + equality test the caller performs.
+    idx = np.searchsorted(ids, scope_ids)
+    keep = (idx < len(ids)) & (ids[np.minimum(idx, len(ids) - 1)] == scope_ids)
+    kept_idx, kept_scope = archive_db._compact_scope(idx, scope_ids, keep)
+
+    scores = np.array([0.9, 0.8, 0.7, 0.6], dtype=np.float32)  # length == kept
+    order = np.argsort(-scores)  # every score/position must map to the same id
+    cand_ids = [int(kept_scope[int(i)]) for i in order]
+    cand_scores = [float(scores[int(i)]) for i in order]
+
+    assert len(cand_ids) == len(cand_scores) == scores.size
+    # 0.9 belongs to transcript 10, 0.8 to 20, 0.7 to 40, 0.6 to 50 - never 30.
+    # Compare the ATTRIBUTION, not the float32 rounding of the scores.
+    by_score = dict(zip(np.round(cand_scores, 4).tolist(), cand_ids))
+    assert by_score == {0.9: 10, 0.8: 20, 0.7: 40, 0.6: 50}
+    assert 30 not in cand_ids
+
+    # The bug this test exists for: without compacting, position 2 reads 30.
+    shifted = [int(scope_ids[int(i)]) for i in order]
+    assert shifted[2] == 30, "fixture must reproduce the misattribution"
+    assert shifted != cand_ids
