@@ -131,6 +131,7 @@ export async function fetchParkedReason(
   const vid = (videoId || '').trim();
   if (!plat || !vid) return null;
   const params = new URLSearchParams({ platform: plat });
+  params.set('video_id', vid);
   const chan = (channel || '').trim();
   if (chan) params.set('channel', chan);
   try {

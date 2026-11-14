@@ -674,8 +674,12 @@ def _is_iso_date(value: str) -> bool:
 
 
 @router.get("/api/archive/videos")
-def archive_videos(platform: str | None = None, channel: str | None = None):
-    videos = archive_db.list_videos(platform, channel)
+def archive_videos(
+    platform: str | None = None,
+    channel: str | None = None,
+    video_id: str | None = None,
+):
+    videos = archive_db.list_videos(platform, channel, video_id)
     # Age-gated videos show WHY they have no captions and what would fix it.
     # The marker alone (captions_unavailable_at) is indistinguishable from an
     # ordinary "no captions" verdict, which is what made the age-gate loop

@@ -2672,7 +2672,11 @@ def forget_channel_snapshots(index_id: str) -> None:
         (key[4:],),
     )
 
-def list_videos(platform: Optional[str] = None, channel: Optional[str] = None) -> list[dict]:
+def list_videos(
+    platform: Optional[str] = None,
+    channel: Optional[str] = None,
+    video_id: Optional[str] = None,
+) -> list[dict]:
     sql = "SELECT * FROM videos WHERE 1=1"
     params: list[Any] = []
     if platform:
@@ -2681,6 +2685,13 @@ def list_videos(platform: Optional[str] = None, channel: Optional[str] = None) -
     if channel:
         sql += " AND channel = ?"
         params.append(channel)
+    if video_id:
+        # MEASURED 2026-11-14: without this, a caller that wants ONE video's
+        # park reason (src/captionsPark.ts `fetchParkedReason`) pulled every row
+        # of a platform — 2.74 s for 21 622 rows — because the route had no
+        # way to scope by id. The index is (platform, video_id).
+        sql += " AND video_id = ?"
+        params.append(video_id)
     sql += " ORDER BY started_at DESC"
     return [dict(r) for r in query(sql, params)]
 
