@@ -21869,3 +21869,47 @@ Mirrors: `test_warm_tier_law.py` (9) + `test_prog_head_handover.py` (8) = 17 gre
 **What the gate still cannot show**: that the handover is seamless in a real
 player, and that a click under 3 s. Both stay with the falsifier, on the owner's
 surface.
+
+## §86 — I BROKE THE WHOLE LIVE STRIP WITH A BAD INSERT, AND THE INSTRUMENT FOUND IT
+
+### §86.1 What happened
+
+`b06545e0` added `_live_preview_fields` and placed it at the TOP of
+`_fetch_channel_live_payload` instead of above it. The function therefore ended at
+its `raise`, and its body — the `live: list[dict] = []` build and the
+`return payload` — became unreachable code that belonged to no function at all.
+
+Every call answered `None`. The writer persisted `payload: null` for all 48 saved
+channels, and the read-side guard added an hour earlier (§83.2) then correctly
+refused them. Measured on the live app:
+
+| probe | with the split | after the fix |
+|---|---|---|
+| `/api/channels/live-status` | `channels=48 live=0 stale=48`, **repeatedly, forever** | `channels=48 live=11 stale=1` |
+| tiles carrying a ladder | 0 | **11** |
+
+So the owner's *"channel refreshing forever when i change the content or filter
+the content"* was, at least on this surface, MY bug: every channel was permanently
+stale because every refresh stored `None`.
+
+### §86.2 Why nothing caught it
+
+The batch tests stub `_fetch_channel_live_payload`; the persisted-cache tests write
+their own rows. The ONE function that builds every live payload had no test that it
+produced one. A missing `return` is silent — Python answers `None`, no exception, no
+log line.
+
+The new arm calls it for real with the three platform resolvers stubbed to answer
+"offline" (a fetch that RETURNED None is a real answer) and asserts the payload is a
+dict with `live == []`. Without the fix it fails with `assert None is not None`.
+
+### §86.3 The two lessons, both already written in this project's rules
+
+1. **An insert is a structural edit.** I treated "add a helper function" as a text
+   operation and inserted it at an anchor without checking that the anchor was
+   inside a body. The file still parsed; the function still existed; nothing failed.
+2. **A diagnosis is not a fix.** §83.2 guarded the READER and declared the 500
+   closed, while the WRITER kept producing the poison. The reader guard is what
+   turned a crash loop into a permanent empty strip — strictly worse to observe,
+   and I would have shipped it if I had not gone back to look at what the writer
+   wrote.
