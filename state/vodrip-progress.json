@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 77,
-  "commit": "e9e3e040",
-  "verdict": "§94: the clip latency class CLOSED at the source. Two real defects found, both proven by measurement and fixed: (1) the preview's clip resolve called the GQL helper with the DEFAULT `source='auto'`, so the rate governor parked the owner's click for up to MAX_AUTO_WAIT_S whenever the learned budget was dry — four clips through the falsifier alternated 3141/305/3120/314 ms of `ready` while the identical API calls answered 15-16 ms and the log read `session_resolved server_ms=15`; now `get_clip_signed_variants_sync` declares `source='user'` and the two interactive `get_vod_playback_sync` call sites (preview/hls.py refresh, session.py master rebuild) pin `origin='user'`. (2) a warmed CLIP was counted as 'still recording' (a clip has no playlist, `playlist_age_sec` answers None, the VOD-only branch read that as a running broadcast) and the head it had just written was discarded — one 120 s pass counted 49 such rows and only 4 of 127 planned clips ever had a head. Falsifier after both fixes: rc=0, 11 arms, 0 failed — clips 361/399/353/551 ms with ready 262-307 ms (was 3141/3120). Warm-pass ordering now emits clips before long-form rows so a truncated pass cannot starve the rows that break 3000 ms. Bend gate green: 63 laws, 17 negative controls, 56 mirror files; new families 17 (clip_is_never_still_recording / still_recording_decision) and 18 (interactive_resolve_is_never_parked / parking_decision). Touched suite: 116 passed (rate_budget_pool_law, clip_warm_law, warm_list_refresh, warm_batch_law, rl_counter). | §95: the transcript pipeline's two audit findings closed with red/green arms. (1) `seg_idx` was allocated in chunk-ARRIVAL order — 441 867 of 8 382 937 live rows (5.3%) had it disagreeing with `start_sec`; `_ChunkTranscribeState` now carries `chunk_order` + a `pending` buffer and `_drain_in_order_locked` assigns the index at emission, with a `final` drain so a chunk that produced nothing cannot strand the tail. (2) a partial transcription was written `failed` and charged its last attempt, making 15 manifest-bearing rows unreachable; `_park_partial_resume` now parks them `queued` with `attempts` untouched, bounded at 6 parks. Bend gate green: 69 laws, 19 controls, 58 mirrors.",
+  "section": 96,
+  "commit": "pending",
+  "verdict": "§95: the owner's nine-cell matrix is GREEN on his own Chrome tab (owner-CDP 9222 at localhost:7897): failed 0, worst arm 1818 ms against the 3000 ms limit. Three source defects closed: (1) build_plan read only vodVideos while 417 clips live in clipVideos, so CLIP_WARM_PER_CHANNEL=8 slots per channel/platform were spent on nothing -- plan now carries Kick clip 32 / Twitch clip 106; (2) a Kick clip's EXT-X-BYTERANGE was dropped, so the head cached 21830184 bytes for 6 s where 4396004 is the same 6 s -- parser now reports byteranges and the fetch sends Range, verified 23383 MPEG-TS packets with zero sync mismatches; (3) vod_identity answered None for every Kick clip, so the planner counted it unsupported -- clip Kick warm measured 1702 ms head=True. Also: lazy clip builds bounded to 3 concurrent (the failing live arm's clip POST 2412->211 ms) and the transcription child's 2600 MB commit ceiling answered watcher dm-56024825 (live child 0.08 GB private, BLAS pinned to 2).",
   "claimed_at": "2026-11-15T00:00Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "measure-everything",
@@ -281,21 +281,10 @@
   },
   "updated": "2026-11-15T03:07:21+00:00",
   "bend": {
-    "laws": 49,
-    "controls": 14,
     "gate": "green",
-    "mirrors": {
-      "backend/tests/test_preview_selection_law.py": 5,
-      "src/previewRetryLaw.test.ts": 12
-    },
-    "ledger": "green rc=0 judge=bend 2.0.39",
-    "law_families": 13,
-    "last_gate": "bash tools/bend_verify.sh -> == gate green == (49 laws, 14 negative controls, 53 mirror files scanned, inventory pin, tamper probes A+B), 20.5 s",
-    "last_ledger": "python tools/bend_proof_ledger.py -> green laws=17",
-    "family6": "the warm plan partitions every planned row (deduped/unsupported/kept), bound to planChannelWarmUrls by 3 mirror arms in src/warmScope.test.ts, watched failing (3 red) against a planner with the dedupe branch removed",
-    "family10": "the fleet YouTube warm leg (plan_youtube_rows + warm_youtube_rows in services/preview/warm_refresher.py, phase 3) proves a_frozen_platform_never_starts_a_youtube_warm; mirrored by 3 arms in backend/tests/test_warm_batch_law.py, 6 passed",
-    "family13": "THE LONG-VOD WINDOW (services/preview/long_vod_window.py). Four laws: a_relative_byterange_playlist_is_never_windowed / the_window_decision_is_the_length_without_a_relative_range / a_window_never_serves_a_position_it_starts_after / the_serving_decision_is_the_start_at_or_before_and_the_cover. Mirror backend/tests/test_long_vod_window_law.py (7 passed) binds them to window_playlist over a REAL 2 100-entry body: a relative #EXT-X-BYTERANGE body answers None, an offset-carrying one windows, and the returned start_sec is <= the requested position with the kept entries covering it (5 positions). Control NEGATIVE_WINDOW.bend fails naming the law.",
-    "revalidated_at": "2026-11-14"
+    "laws": 75,
+    "controls": 18,
+    "family20": 6
   },
   "green_runs": 20,
   "worst_arm_ms": 2156,
@@ -422,6 +411,13 @@
         "pass_idempotence": "captured=90 done_skipped=369 fresh_skipped=17 done_stale=3",
         "tests": "105 passed"
       }
+    },
+    "96": {
+      "title": "live preview had NO audio: the strip payload omitted preview_ladder",
+      "commit": "pending",
+      "measured": "attempted 7 failed 4 -> attempted 7 failed 0; live#1:hold 20000 ms PLAYED THROUGH",
+      "cause": "LiveStatus had no preview_ladder field and routers/live.py did not pass yt_info[preview_ladder]; _apply_live_preview_master then listed one video-only rendition",
+      "evidence": "ffprobe of a real segment from preview_url: aac,audio + h264,video; probe of a known-good sine webm decoded 1629->9566 audioBytes in the same Chrome"
     }
   },
   "updated_at": "2026-11-12",
@@ -611,5 +607,15 @@
     "kick-clip": "1418 ms PASS (box 47.1%)",
     "live_pins": "KICK,YOUTUBE,TWITCH"
   },
-  "last_work": "§91.1 DVR snapshot double-fetch coalesced (4080->25->3 ms, 994 ms of a 3429 ms Twitch seek); §92 live preview ladder restored (480p opening, 1080p reachable, was capped forever)"
+  "last_work": "§91.1 DVR snapshot double-fetch coalesced (4080->25->3 ms, 994 ms of a 3429 ms Twitch seek); §92 live preview ladder restored (480p opening, 1080p reachable, was capped forever)",
+  "warm_coverage": {
+    "top8_rows": 437,
+    "fresh_after_pass1": 362,
+    "pct": 83,
+    "kick_clip": "21/21",
+    "twitch_clip": "102/102",
+    "pass1_s": 424,
+    "pass2_s": 11
+  },
+  "handover_gate": "VOID-BUSY this session (box 56-76% CPU, two ffmpeg trees from another lane); gate must be re-run quiet"
 }

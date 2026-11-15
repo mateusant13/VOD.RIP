@@ -45,6 +45,12 @@ class LiveStatus(BaseModel):
     preview_url: str = ""
     preview_height: int = 0
     audio_url: str = ""
+    # Every rung the preview may climb to, OPENING RUNG FIRST. YouTube live
+    # publishes one muxed m3u8 per quality: the stream carries its own audio,
+    # so a preview that names only `preview_url` and no ladder gives the popup a
+    # single video-only rendition and the player decodes NO audio (measured
+    # 2026-11-15: `audioBytes=0` on `live#1:hold` after 20 s of playback).
+    preview_ladder: List[dict] = []
     # Why a NOT-live answer is not "offline": a price on being refused (Kick
     # Cloudflare gate). Both fields default to empty/zero, so every existing
     # is_live=false consumer keeps working untouched.
@@ -732,6 +738,11 @@ def _fetch_channel_live_payload(
             "preview_url": yt_info.get("preview_url", "") or "",
             "preview_height": int(yt_info.get("preview_height") or 0),
             "audio_url": yt_info.get("audio_url", "") or "",
+            # Carries `muxed` per rung. Without it the popup asks the backend
+            # for a master naming `preview_url` alone, which is one video-only
+            # rendition — the audio that is already inside the muxed m3u8 never
+            # reaches the decoder (measured 2026-11-15, audioBytes=0).
+            "preview_ladder": yt_info.get("preview_ladder") or [],
         })
     # A platform that answered "refused" (see kick_live_info) is not live, so
     # it must not become a tile — but dropping the reason entirely is what made
