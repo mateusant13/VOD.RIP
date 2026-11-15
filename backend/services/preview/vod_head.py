@@ -105,6 +105,11 @@ _SEGMENT_INDEX_MAX = 512
 
 _TWITCH_VOD_RE = re.compile(r"twitch\.tv/(?:[^/]+/)?videos/(\d+)", re.I)
 _TWITCH_USHER_RE = re.compile(r"usher\.ttvnw\.net/vod/(?:v\d+/)?(\d+)", re.I)
+# A CLIP IS A WARMABLE IDENTITY (see `vod_identity`): both spellings the client
+# and the channel listing produce. The slug is the id, because it is what the
+# signed variant URL and the on-disk head key on.
+_TWITCH_CLIP_RE = re.compile(r"twitch\.tv/[^/?#]+/clip/([^/?#]+)", re.I)
+_CLIPS_HOST_RE = re.compile(r"clips\.twitch\.tv/([^/?#]+)", re.I)
 _KICK_VOD_RE = re.compile(
     r"kick\.com/(?:[^/?#]+/)?videos?/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})",
     re.I,
@@ -181,7 +186,21 @@ def _vod_head_matching(prefix: str, suffix: str) -> list:
 
 
 def vod_identity(url: str, platform: str = "") -> Optional[Tuple[str, str]]:
-    """Return ("Twitch"|"Kick", vod_id) for a VOD page or resolved URL."""
+    """Return ("Twitch"|"Kick", vod_id) for a VOD page or resolved URL.
+
+    A TWITCH CLIP IS AN IDENTITY TOO, and it is the thing that let a clip row be
+    warmed at all: `_warm_progressive` already carries a documented "Direct MP4
+    (Twitch clip)" path (it keeps `index + _HEAD_TARGET_SEC` of bytes), but the
+    identity gate answered None for every clip URL, so that path was unreachable
+    from the warm — a clip row was planned and then warmed by nothing. Measured
+    2026-11-15: the one clip that missed the warm was the only FAIL arm of an
+    eleven-arm run at 3 435 ms; with `index + 6 s` of bytes on disk the same row
+    answers create=13-31 ms / ready=3 ms.
+
+    The id is the clip SLUG, which is what the upstream URL and the on-disk head
+    both key on (`_vod_head_paths` sanitises it). Both spellings are accepted:
+    `twitch.tv/<channel>/clip/<slug>` and `clips.twitch.tv/<slug>`.
+    """
     raw = (url or "").strip()
     if not raw:
         return None
@@ -192,6 +211,9 @@ def vod_identity(url: str, platform: str = "") -> Optional[Tuple[str, str]]:
             return "Kick", m.group(1).lower()
         return None
     m = _TWITCH_VOD_RE.search(raw) or _TWITCH_USHER_RE.search(raw)
+    if m:
+        return "Twitch", m.group(1)
+    m = _TWITCH_CLIP_RE.search(raw) or _CLIPS_HOST_RE.search(raw)
     if m:
         return "Twitch", m.group(1)
     return None
@@ -259,6 +281,31 @@ def head_age_sec(platform: str, vid: str) -> Optional[float]:
         return max(0.0, time.time() - Path(best["path"]).stat().st_mtime)
     except (OSError, KeyError, TypeError):
         return None
+
+
+def head_is_progressive(platform: str, vid: str) -> bool:
+    """True when this row's warmed head is a DIRECT MP4, so it HAS no playlist.
+
+    A PROGRESSIVE ROW IS WHOLE WITHOUT A PLAYLIST, and reading it as half-warm
+    is what made every such row cold forever. MEASURED 2026-11-15: Twitch's
+    resolver hands back a progressive `index.mp4` (`source:
+    .../landscape/h264/360/index.mp4`, `segments: []`, `bytes: 270000`,
+    `head_seconds: 6.0`) — the head IS the first 6 s of the file, there is no
+    master to follow and `_store_playlist` is never called on this path, because
+    `_warm_progressive` has nothing to store. `warm_refresher.head_is_fresh`
+    demanded `playlist_age_sec(...) is not None` for EVERY row, so a progressive
+    row answered `(False, 0.02)` one millisecond after a successful capture and
+    was re-captured on every pass, forever, while `/api/preview/warm` counted it
+    `captured`. The 0-of-60 and 149-warmable-but-cold readings on this box are
+    that loop, not a slow warm.
+
+    Disk only: the tier's own meta names the source, which is the same fact
+    `head_age_sec` already reads (`_best_vod_head`). No network, no resolve.
+    """
+    best = _best_vod_head(platform, vid)
+    if not best:
+        return False
+    return _is_progressive_url(str(best.get("source") or ""))
 
 
 def playlist_age_sec(platform: str, vid: str) -> Optional[float]:

@@ -1504,11 +1504,26 @@ def _prune_in_progress(entries: Dict[str, float], now: float) -> Dict[str, float
 
 def head_is_fresh(platform: str, vid: str) -> Tuple[bool, Optional[float]]:
     """(fresh, age_s). No network, no resolve — two stats and a small JSON."""
-    from services.preview.vod_head import head_age_sec, playlist_age_sec
+    from services.preview.vod_head import (
+        head_age_sec,
+        head_is_progressive,
+        playlist_age_sec,
+    )
 
     age = head_age_sec(platform, vid)
     if age is None or age >= HEAD_REFRESH_AFTER_SEC:
         return False, age
+    # A PROGRESSIVE ROW HAS NO PLAYLIST TO STORE, so demanding one made every
+    # such row permanently stale. MEASURED 2026-11-15: Twitch resolves to a
+    # direct `index.mp4`, `_warm_progressive` writes the first 6 s and never
+    # calls `_store_playlist`, and this test then answered `(False, 0.02)` one
+    # millisecond after a successful capture — so the row was re-captured on
+    # every pass forever while the pass counted it `captured` (0 of 60 rows
+    # fresh, 149 warmable-but-cold, on a box whose head dir already held 449 MB).
+    # The head bytes ARE the whole warm for that shape; `head_is_progressive`
+    # reads the tier's own `source`, so this is a disk fact, not a guess.
+    if head_is_progressive(platform, vid):
+        return True, age
     pl_age = playlist_age_sec(platform, vid)
     if pl_age is None or pl_age >= HEAD_REFRESH_AFTER_SEC:
         # The head alone does not make the first frame instant: the open still
