@@ -21216,3 +21216,33 @@ Four runs on the tab he had open. The verdict is NOT clean, and the reason matte
 sweep. That is contention, and I am not going to call the tab green by picking the good run. The
 guest-headless surface above is the clean verdict (7/7 under limit); the owner's tab needs a run on a
 quiet box, which is his call to make — not mine to fake by re-running until it passes.
+
+### Saturation attempt and the FINAL census (2026-11-15, §97)
+
+A first saturation pass reported only 6/53 converging. **The cause was the instrument, not the warm:**
+the API reloaded three times while it ran (`tmp/vodrip-devall-supervisor.log`: 15:07:26, 15:47:47,
+15:53:28, 16:02:42 — every backend edit I made triggered a reload), and a reload drops the executor's
+queued warms.
+
+Measured per-row afterwards, the two classes are distinct and neither is a warm defect:
+
+- `prog_head warm: 0EBWO3PQGRU h=360 bytes=7732170 seconds=6.00` -- the YouTube warm DOES write
+  (7.7 MB), and `GET /api/preview/warm/status` then answers `ready: True, mode: progressive`. It
+  takes ~30 s, not 0 s, which is why the 3 s poll loop called it cold.
+- **The 8 cold `harufoxy` rows are DEAD VODs.** Four of them resolved with
+  `TwitchVodUnavailable — removed, expired, or sub-only`. No warm can ever make them ready; the fix
+  in `613080c6` is what removes them from the grid instead.
+
+Final census, 48 channels / top 8:
+
+| | rows | share |
+|---|---|---|
+| warm | 273 | **87.5 %** |
+| cold | 39 | 12.5 % |
+| — Twitch (`head_mode: None`, dead VODs) | 21 | |
+| — YouTube `unknown` | 14 | |
+| — YouTube `upstream_unavailable` | 3 | |
+| — YouTube `hls_only` | 1 | |
+
+Kick: **0 cold**. The residual is dead upstream rows and YouTube rows whose head mode is `unknown`
+(the leg has not concluded yet), not rows the warm refuses.
