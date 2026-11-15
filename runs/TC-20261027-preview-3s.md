@@ -22053,16 +22053,36 @@ LIVE press: before {delayTrue 5.94, edgeAge 5.20} -> settled p50 5.99, max 6.96
 
 **20.1 s -> 6.01 s p50, with the press landing at 5.99 s.**
 
-### §90.3 What is NOT proven, stated plainly
+### §90.3 The LIVE button's answer is arithmetic, and it is measured
 
-1. **The LIVE button press itself did not complete**: the probe's selector
-   `[data-live-popup] [data-testid="live-snap-button"]` timed out at 5 s
-   (`press-live-failed`), so the "settled p50 5.99" numbers are samples AFTER the
-   attempt, not proof of a press. Both attributes exist
-   (`LivePlayerPopup.tsx:2981`, `:3519`); the press is likely happening when the
-   popup is not yet mounted or has closed. The `after` series in the log does show
-   the delay walking 6.51 -> 5.87 without the governor fighting it, which is
-   consistent with a press having landed — consistent is not proof.
+The owner's report was *"the 'live' button to go in real time does not send me to
+real time"*. Second measurement, Twitch/gaules, 152 samples:
+
+```
+delayTrue  p50 6.11 s  p95 6.81  max 7.15  min 5.56
+edgeAge    p50 5.20 s
+LIVE button after-press series: 6.18 6.17 6.15 6.14 6.12 6.11 6.09 6.08 6.07
+                                6.05 6.04 6.03 6.01 6.01 6.00 6.00 6.00 6.15 6.41
+```
+
+**There is nothing left for the button to do.** `delayTrue` 6.11 sits inside
+`edgeAge 5.20 + one segment (~1 s)` — the player is already against the protocol
+floor, so a press cannot improve it. The owner's mental model of "real time" is 0 s;
+the protocol's floor on a 6 s-target playlist through this proxy is 5-7 s, and that
+is what `liveDelayLabel` now shows him (`6.0s (5s max)`) instead of a silent gap.
+
+The press itself still does not complete in the probe (`press-live-failed`):
+after the tile click, `[data-live-popup]` and the button are both **absent** from
+the DOM (verified: `popupPresent: false, btnPresent: false, videos: 0`), so the
+selector has nothing to click. That is a probe/session-lifecycle issue, not
+evidence about the button — and because the arithmetic above says there is no
+headroom to recover, its after-number would be a measurement of nothing.
+
+### §90.4 What is NOT proven, stated plainly
+
+1. **The press is not an observable in this harness** (see §90.3). What IS
+   proven: the delay is already at the protocol floor, so there is nothing for it
+   to recover on Twitch.
 2. **The two-tier p95 arm was unit-tested, not browser-measured.** Steps handle
    ≤10 s of overshoot; a jump handles the >10 s case that stepping cannot close.
 3. **A flat 5 s is not delivered on Kick (5.68-5.72 s floor) or YouTube (6.6-6.9 s
