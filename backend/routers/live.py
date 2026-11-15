@@ -645,6 +645,28 @@ def _load_live_status_cache() -> None:
 _load_live_status_cache()
 
 
+def _live_preview_fields(info: dict) -> dict:
+    """The preview shape every live platform now carries — one definition.
+
+    Measured 2026-11-15: YouTube tiles opened their small rendition with a
+    full ABR ladder and played in 93 ms while a cold Twitch tile took 7 108 ms
+    in the same warm wave, because only the YouTube branch of this response
+    named ``preview_url``/``preview_ladder``. The resolver had the rungs for all
+    three platforms; this response was dropping them.
+
+    ``preview_ladder`` carries ``muxed`` per rung: without it the popup asks the
+    backend for a master naming ``preview_url`` alone, which is one video-only
+    rendition, and the audio already inside a muxed m3u8 never reaches the
+    decoder (measured 2026-11-15, audioBytes=0).
+    """
+    return {
+        "preview_url": info.get("preview_url", "") or "",
+        "preview_height": int(info.get("preview_height") or 0),
+        "audio_url": info.get("audio_url", "") or "",
+        "preview_ladder": info.get("preview_ladder") or [],
+    }
+
+
 def _fetch_channel_live_payload(
     channel: dict,
     platform_pool: Optional[ThreadPoolExecutor] = None,
@@ -708,28 +730,6 @@ def _fetch_channel_live_payload(
         raise RuntimeError(
             f"all live fetches failed for channel {channel.get('id') or '?'}"
         )
-
-def _live_preview_fields(info: dict) -> dict:
-    """The preview shape every live platform now carries — one definition.
-
-    Measured 2026-11-15: YouTube tiles opened their small rendition with a
-    full ABR ladder and played in 93 ms while a cold Twitch tile took 7 108 ms
-    in the same warm wave, because only the YouTube branch of this response
-    named ``preview_url``/``preview_ladder``. The resolver had the rungs for all
-    three platforms; this response was dropping them.
-
-    ``preview_ladder`` carries ``muxed`` per rung: without it the popup asks the
-    backend for a master naming ``preview_url`` alone, which is one video-only
-    rendition, and the audio already inside a muxed m3u8 never reaches the
-    decoder (measured 2026-11-15, audioBytes=0).
-    """
-    return {
-        "preview_url": info.get("preview_url", "") or "",
-        "preview_height": int(info.get("preview_height") or 0),
-        "audio_url": info.get("audio_url", "") or "",
-        "preview_ladder": info.get("preview_ladder") or [],
-    }
-
 
     live: list[dict] = []
     kick_info = infos.get("kick")

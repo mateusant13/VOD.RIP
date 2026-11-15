@@ -149,3 +149,45 @@ def test_no_saved_channels_is_an_empty_answer_not_an_error(monkeypatch):
     body = live_router.channels_live_status_batch()
 
     assert body == {"statuses": {}, "stale": 0}
+
+
+def test_the_fetcher_RETURNS_a_payload_dict(monkeypatch):
+    """`_fetch_channel_live_payload` must RETURN, and a missing return is invisible.
+
+    MEASURED 2026-11-15: the function ended at its `raise` with no return
+    statement, so every call answered None. That None was persisted as
+    `payload: null` for 48 channels on disk, and the read path then answered 500
+    for the WHOLE strip ("TypeError: 'NoneType' object is not iterable"). NOTHING
+    caught it: the batch tests stub the fetcher, and the persisted-cache tests
+    write their own rows — so the one function that builds every live payload had
+    no test that it produced one.
+
+    This arm calls it for real with the three platform resolvers stubbed to
+    answer "offline" — a fetch that RETURNED (None) is a real answer, so the
+    payload must be the empty shape, not None.
+    """
+    from routers import live as live_router
+
+    monkeypatch.setattr(
+        live_router, "_live_resolve_prime", lambda *a, **k: None, raising=False
+    )
+    # All three resolvers answer "not live" — the cheap, network-free shape.
+    monkeypatch.setattr(live_router, "kick_live_info", lambda slug: None)
+    monkeypatch.setattr(live_router, "twitch_live_info", lambda login: None)
+    monkeypatch.setattr(live_router, "youtube_live_info", lambda handle: None)
+
+    channel = {
+        "id": "ch_return",
+        "kickSlug": "someone",
+        "twitchSlug": "someone",
+        "youtubeSlug": "someone",
+    }
+    payload = live_router._fetch_channel_live_payload(channel)
+
+    assert payload is not None, (
+        "_fetch_channel_live_payload returned None; the caller caches that as "
+        "`payload: null` and the whole live-status batch then answers 500"
+    )
+    assert isinstance(payload, dict), payload
+    assert payload["live"] == [], payload
+    assert payload["channel_id"] == "ch_return", payload
