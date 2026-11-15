@@ -21982,3 +21982,30 @@ modes: clips, videos
 
 Two requests for six flips — and they are the two modes being entered, not a loop.
 Against the 19-in-97-s baseline that is the end of the storm.
+
+## §89 — THE YOUTUBE-ONLY TABS, SEEN IN THE OWNER'S OWN BROWSER
+
+The two orders from 2026-11-15 — *"should have section for REAL vods from youtube,
+and section for videos. with videos being the left most one"* and *"when ONLY
+youtube selected, should not have a section of clips"* — were implemented inline in
+`SelectedChannelPanel.tsx` as JSX, which cannot fail. `channelContentTabs()` is now
+a pure function with four arms in `src/channelContentTabs.test.ts`.
+
+Measured on the live app, the owner's Chrome, LofiGirl — the one saved channel with
+a `youtubeSlug` and no Twitch/Kick slug:
+
+```
+YOUTUBE  LofiGirl
+SHOW:  Vídeos | VODs | Shorts
+● AO VIVO   christmas lofi radio ...
+```
+
+**Vídeos left-most, VODs as its own section (past broadcasts), Shorts after, and no
+Clips button at all.** The same probe on NecrosOW (Twitch+YouTube) shows
+`VODs | Shorts | Clips` — multi-platform keeps its original order and gains no
+streams button.
+
+One caveat worth stating: on the multi-platform channel there is no `Videos` button,
+because there the plain uploads and the broadcasts live in one `vods` list. The
+owner's order was about the YouTube-only view, and that is the view that now has
+the split.
