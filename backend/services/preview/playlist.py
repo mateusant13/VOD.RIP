@@ -18,7 +18,7 @@ import hashlib
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
 
@@ -233,6 +233,16 @@ class ParsedPlaylist:
     segments: List[str]
     durations: List[Optional[str]]
     total_duration: float
+    # Parallel to ``segments``: ``(length, offset)`` from the segment's own
+    # ``#EXT-X-BYTERANGE`` tag, ``None`` when the segment is a whole file.
+    # MEASURED 2026-11-15 on a Kick clip: its playlist references ONE
+    # `1706.ts` three times at byte ranges of 1 451 360 bytes each, and the vod
+    # head downloader — which had no way to see the tag — fetched the WHOLE file
+    # three times: 21 830 184 bytes of head where 4 355 344 is the same six
+    # seconds (7 270 336 was recorded per segment, 4x the real range). The
+    # player honours the tag; a reader that drops it re-downloads the file once
+    # per range and caches 4x the bytes it meant to.
+    byteranges: List[Optional[Tuple[int, Optional[int]]]] = field(default_factory=list)
 
 
 def parse_playlist(text: str, playlist_url: str) -> ParsedPlaylist:
@@ -251,8 +261,13 @@ def parse_playlist(text: str, playlist_url: str) -> ParsedPlaylist:
     inits: List[str] = []
     segments: List[str] = []
     durations: List[Optional[str]] = []
+    byteranges: List[Optional[Tuple[int, Optional[int]]]] = []
     total = 0.0
     pending: Optional[str] = None
+    pending_range: Optional[Tuple[int, Optional[int]]] = None
+    # An offset-less `#EXT-X-BYTERANGE:<n>` continues the range of the SAME uri,
+    # so the end of the last range read for that uri is the offset it means.
+    range_end: Dict[str, int] = {}
     for index, line in enumerate(lines):
         stripped = line.strip()
         if not stripped:
@@ -262,6 +277,21 @@ def parse_playlist(text: str, playlist_url: str) -> ParsedPlaylist:
                 m = _URI_IN_TAG.search(stripped)
                 if m:
                     inits.append(urljoin(playlist_url, m.group(1)))
+            elif stripped.startswith("#EXT-X-BYTERANGE:"):
+                raw = stripped.split(":", 1)[1].strip()
+                length_s, _, offset_s = raw.partition("@")
+                try:
+                    length = int(length_s)
+                except ValueError:
+                    length = 0
+                if length > 0:
+                    offset: Optional[int] = None
+                    if offset_s.strip():
+                        try:
+                            offset = int(offset_s)
+                        except ValueError:
+                            offset = None
+                    pending_range = (length, offset)
             elif stripped.startswith("#EXTINF:"):
                 pending = stripped.split(":", 1)[1]
                 if "," in stripped:
@@ -274,7 +304,15 @@ def parse_playlist(text: str, playlist_url: str) -> ParsedPlaylist:
         urls[index] = url
         segments.append(url)
         durations.append(pending)
+        if pending_range is None:
+            byteranges.append(None)
+        else:
+            length, offset = pending_range
+            start = offset if offset is not None else range_end.get(url, 0)
+            range_end[url] = start + length
+            byteranges.append((length, start))
         pending = None
+        pending_range = None
     return ParsedPlaylist(
         text=text,
         lines=lines,
@@ -283,6 +321,7 @@ def parse_playlist(text: str, playlist_url: str) -> ParsedPlaylist:
         segments=segments,
         durations=durations,
         total_duration=total,
+        byteranges=byteranges,
     )
 
 

@@ -966,3 +966,55 @@ def Laws.the_terminal_verdict_is_the_absence_of_a_resume(is_resumable):
       {==}
     case False{}:
       {==}
+
+# --- LAW FAMILY 20 -- a stated range is fetched as a range -------------------
+#
+# `fetch_honours_the_range` is a `Bool.pick` on the STATEMENT, so each proof
+# case-splits the statement and then the free binder the other branch leaves
+# untouched. The kernel computes both sides: no arithmetic is asserted here.
+
+def Laws.a_stated_range_is_fetched_as_a_range(fetched_whole):
+  match fetched_whole:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.a_segment_without_a_range_is_the_whole_body(used_range):
+  match used_range:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.the_fetch_honours_exactly_what_was_stated(stated):
+  match stated:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.a_kick_clip_is_warmed():
+  {==}
+
+def Laws.a_non_clip_row_never_enters_the_clip_leg_on_a_served_platform(served):
+  match served:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.the_clip_warm_is_the_served_clip(is_clip, served):
+  match is_clip:
+    case True{}:
+      match served:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match served:
+        case True{}:
+          {==}
+        case False{}:
+          {==}

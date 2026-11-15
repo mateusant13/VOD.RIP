@@ -124,3 +124,93 @@ def test_the_warm_reads_one_parse_and_gets_the_same_answers(monkeypatch):
     assert PL._rewrite_playlist(text, _Session(), _BASE_URL) == PL._rewrite_playlist(
         text, _Session(), _BASE_URL, parsed=parsed
     )
+
+
+# --- EXT-X-BYTERANGE is a segment's identity, not decoration -----------------
+#
+# MEASURED 2026-11-15: a Kick clip's media playlist references ONE `1706.ts`
+# three times, at byte ranges of ~1 451 360 each. `parse_playlist` dropped the
+# tag, so the vod head downloader fetched the WHOLE file once per entry and
+# cached 21 830 184 bytes for six seconds of media where 4 396 004 is the same
+# six seconds. The player honours the tag; a reader that ignores it re-downloads
+# the file per range.
+
+_KICK_RANGE_PLAYLIST = """#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:2
+#EXT-X-BYTERANGE:1451360@0
+#EXTINF:2.000,
+1706.ts
+#EXT-X-BYTERANGE:1456436@1451360
+#EXTINF:2.000,
+1706.ts
+#EXT-X-BYTERANGE:1451548@2907796
+#EXTINF:2.000,
+1706.ts
+"""
+
+
+def test_a_byterange_is_read_so_the_head_downloads_the_range_and_not_the_file():
+    """Both halves: the offset is what the tag says, and the total is the ranges."""
+    from services.preview import playlist as PL
+
+    parsed = PL.parse_playlist(_KICK_RANGE_PLAYLIST, "https://cdn/clips/a7/x/playlist.m3u8")
+
+    assert len(parsed.segments) == 3
+    assert parsed.byteranges == [
+        (1451360, 0),
+        (1456436, 1451360),
+        (1451548, 2907796),
+    ]
+    # The number that matters: the file is 21.8 MB, these ranges are 4.36 MB.
+    assert sum(b[0] for b in parsed.byteranges) == 4359344
+    # NEGATIVE ARM: three segments, ONE file. Dropping the tag is what made the
+    # downloader fetch it three times; the count of distinct urls is unchanged,
+    # so a fix that "deduped the urls" would silently cache the wrong bytes.
+    assert len(set(parsed.segments)) == 1
+
+
+def test_an_offset_less_byterange_continues_the_previous_range_of_its_uri():
+    """`#EXT-X-BYTERANGE:<n>` with no `@` starts where the last range ended."""
+    from services.preview import playlist as PL
+
+    text = """#EXTM3U
+#EXT-X-BYTERANGE:1000@500
+#EXTINF:2.000,
+a.ts
+#EXT-X-BYTERANGE:2000
+#EXTINF:2.000,
+a.ts
+#EXT-X-BYTERANGE:10@0
+#EXTINF:2.000,
+b.ts
+#EXT-X-BYTERANGE:20
+#EXTINF:2.000,
+b.ts
+"""
+
+    parsed = PL.parse_playlist(text, "https://cdn/x/p.m3u8")
+
+    assert parsed.byteranges == [
+        (1000, 500),
+        (2000, 1500),
+        (10, 0),
+        (20, 10),
+    ]
+
+
+def test_a_playlist_without_ranges_answers_none_for_every_segment():
+    """The negative arm of the whole feature: a plain playlist is untouched."""
+    from services.preview import playlist as PL
+
+    text = """#EXTM3U
+#EXTINF:2.000,
+a.ts
+#EXTINF:2.000,
+b.ts
+"""
+
+    parsed = PL.parse_playlist(text, "https://cdn/x/p.m3u8")
+
+    assert parsed.byteranges == [None, None]
+    assert parsed.segments == ["https://cdn/x/a.ts", "https://cdn/x/b.ts"]

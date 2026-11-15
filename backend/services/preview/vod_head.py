@@ -114,6 +114,15 @@ _KICK_VOD_RE = re.compile(
     r"kick\.com/(?:[^/?#]+/)?videos?/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})",
     re.I,
 )
+# A KICK CLIP IS AN IDENTITY TOO, and without it 100 saved clips were planned by
+# NOTHING. MEASURED 2026-11-15: the saved channels carry 100 `content_kind=clip`
+# Kick rows, `_is_warmable_row` says True for every one of them, and
+# `vod_identity` answered None for all 100 because the Kick branch only tried the
+# VOD spellings — so the row was counted `unsupported` and dropped before the
+# plan, while `build_plan`'s kind budgets already reserve 8 clip slots per
+# channel. The id is the clip id (`clip_...`), which is what the upstream
+# `clips.kick.com` playlist and the on-disk head key on.
+_KICK_CLIP_RE = re.compile(r"kick\.com/[^/?#]+/clips?/([^/?#]+)", re.I)
 # The new Kick VOD URL shape the client actually sends:
 # `https://kick.com/<slug>?video=<uuid>`. `extract_vod_id` (kick_api_service)
 # understands it, and so must the cache key or every warm would be a miss.
@@ -199,7 +208,9 @@ def vod_identity(url: str, platform: str = "") -> Optional[Tuple[str, str]]:
 
     The id is the clip SLUG, which is what the upstream URL and the on-disk head
     both key on (`_vod_head_paths` sanitises it). Both spellings are accepted:
-    `twitch.tv/<channel>/clip/<slug>` and `clips.twitch.tv/<slug>`.
+    `twitch.tv/<channel>/clip/<slug>` and `clips.twitch.tv/<slug>`. A KICK clip
+    (`kick.com/<slug>/clips/<clip_id>`) is an identity for the same reason; its
+    platform branch below answers it.
     """
     raw = (url or "").strip()
     if not raw:
@@ -207,6 +218,9 @@ def vod_identity(url: str, platform: str = "") -> Optional[Tuple[str, str]]:
     low = raw.lower()
     if "kick.com" in low or str(platform or "").lower() == "kick":
         m = _KICK_VOD_RE.search(raw) or _KICK_QUERY_VOD_RE.search(raw)
+        if m:
+            return "Kick", m.group(1).lower()
+        m = _KICK_CLIP_RE.search(raw)
         if m:
             return "Kick", m.group(1).lower()
         return None
@@ -1016,14 +1030,16 @@ def _warm_hls(
         logger.info("vod head warm: %s %s empty media playlist", platform, vid)
         return False
 
-    chosen: List[Tuple[str, float]] = []
+    chosen: List[Tuple[str, float, Optional[Tuple[int, Optional[int]]]]] = []
     covered = 0.0
-    for seg_url, raw_dur in zip(parsed.segments, parsed.durations):
+    for seg_url, raw_dur, byterange in zip(
+        parsed.segments, parsed.durations, parsed.byteranges or [None] * len(parsed.segments)
+    ):
         try:
             dur = float((raw_dur or "0").split(",", 1)[0])
         except (TypeError, ValueError):
             dur = 0.0
-        chosen.append((seg_url, dur))
+        chosen.append((seg_url, dur, byterange))
         covered += dur
         if covered >= _HEAD_TARGET_SEC or len(chosen) >= _VOD_HEAD_MAX_SEGMENTS:
             break
@@ -1052,7 +1068,9 @@ def _warm_hls(
         _vod_head_dir().mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + _VOD_HEAD_STALL_S
         with open(tmp, "wb") as fh:
-            for part_url, part_seconds in [(u, 0.0) for u in init_urls] + chosen:
+            for part_url, part_seconds, part_range in [
+                (u, 0.0, None) for u in init_urls
+            ] + chosen:
                 if time.monotonic() > deadline:
                     logger.info(
                         "vod head warm: %s %s stalled >%.0fs at %d bytes",
@@ -1060,7 +1078,19 @@ def _warm_hls(
                     )
                     break
                 try:
-                    resp = _fetch(part_url, headers)
+                    # A RANGE IS FETCHED AS A RANGE. A Kick clip's playlist
+                    # references ONE `.ts` at several offsets, so asking for the
+                    # whole file per entry downloads it once per range and caches
+                    # the wrong length (see `ParsedPlaylist.byteranges`).
+                    resp = _fetch(
+                        part_url,
+                        headers,
+                        range_header=(
+                            None
+                            if part_range is None
+                            else "bytes=%d-%d" % (part_range[1] or 0, (part_range[1] or 0) + part_range[0] - 1)
+                        ),
+                    )
                     try:
                         status = resp.status_code
                         body = resp.content if status in (200, 206) else b""

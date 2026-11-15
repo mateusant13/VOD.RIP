@@ -375,6 +375,8 @@ NEGATIVE_CLIPHOLD.bend=a_clip_is_never_held_back
 NEGATIVE_PARKED.bend=an_interactive_resolve_is_never_parked
 NEGATIVE_ARRIVAL.bend=a_pending_earlier_chunk_holds_every_later_one
 NEGATIVE_TERMINAL.bend=resumable_work_is_never_terminal
+NEGATIVE_RANGE.bend=a_stated_range_is_fetched_as_a_range
+NEGATIVE_KICKCLIP.bend=a_kick_clip_is_warmed
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -505,6 +507,12 @@ the_emit_decision_is_rows_and_no_waiting_chunk
 resumable_work_is_never_terminal
 work_with_nothing_to_resume_is_terminal
 the_terminal_verdict_is_the_absence_of_a_resume
+a_stated_range_is_fetched_as_a_range
+a_segment_without_a_range_is_the_whole_body
+the_fetch_honours_exactly_what_was_stated
+a_kick_clip_is_warmed
+a_non_clip_row_never_enters_the_clip_leg_on_a_served_platform
+the_clip_warm_is_the_served_clip
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \

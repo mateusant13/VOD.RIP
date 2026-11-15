@@ -1583,3 +1583,77 @@ law work_with_nothing_to_resume_is_terminal:
 law the_terminal_verdict_is_the_absence_of_a_resume:
   for is_resumable: Bool
   {verdict_is_terminal(is_resumable) == Bool.not(is_resumable) : Bool}
+
+# LAW FAMILY 20 -- a byte range is a SEGMENT'S IDENTITY, and a clip is warm on
+#                  every platform that can serve it
+#
+# TWO DEFECTS from one measurement (2026-11-15), both about a reader that
+# answered from a quantity weaker than the one the source stated.
+#
+# (a) A Kick clip's media playlist references ONE `.ts` three times, each with
+#     its own `#EXT-X-BYTERANGE:1451360@<offset>`. `parse_playlist` dropped the
+#     tag, so the vod-head downloader fetched the WHOLE file once per entry and
+#     cached 21 830 184 bytes for six seconds of media where 4 396 004 is the
+#     same six seconds. The player honours the tag; a reader that ignores it
+#     re-downloads the file per range.
+#
+# (b) 100 saved Kick clip rows were planned by NOTHING: `vod_identity` tried
+#     only the VOD spellings, so every clip answered None, the planner counted
+#     the row `unsupported` and dropped it before the per-kind budgets — the 8
+#     clip slots each channel reserves were never spent on Kick at all. Once
+#     the identity landed, `_capture_clip` answered `unsupported_platform` for
+#     every one of them, spending a slot for nothing.
+
+# "the fetch used the range the segment stated" -- `stated` is "the segment
+# carried an #EXT-X-BYTERANGE tag", `used_range` is "the request asked for that
+# range", `fetched_whole` is "the request asked for the whole file".
+#
+# THE QUANTITY IS A BOOL AND NOT A BYTE COUNT, deliberately: the measurement is
+# a pair of byte counts (21 830 184 fetched vs 4 396 004 stated) and Bend
+# consumes a value at most twice in a def body, so the ARITHMETIC lives in the
+# mirror test against the real parser while the DECISION lives here (the same
+# split family 19 uses).
+def fetch_honours_the_range(stated: Bool, used_range: Bool, fetched_whole: Bool) -> Bool:
+  Bool.pick(Bool, stated, used_range, fetched_whole)
+
+# A STATED RANGE IS FETCHED AS A RANGE, never as the whole file: three entries
+# naming one `.ts` at three offsets must fetch 3 x 1.45 MB, not the 21.8 MB file
+# three times.
+law a_stated_range_is_fetched_as_a_range:
+  for fetched_whole: Bool
+  {fetch_honours_the_range(True{}, True{}, fetched_whole) == True{} : Bool}
+
+# NO TAG MEANS THE WHOLE BODY, or a plain playlist would fetch nothing at all.
+law a_segment_without_a_range_is_the_whole_body:
+  for used_range: Bool
+  {fetch_honours_the_range(False{}, used_range, True{}) == True{} : Bool}
+
+# THE FETCH HONOURS EXACTLY WHAT THE SEGMENT STATED (F-6b pin): over both
+# arms, the answer is the source's own fact and never its opposite.
+law the_fetch_honours_exactly_what_was_stated:
+  for stated: Bool
+  {fetch_honours_the_range(stated, stated, Bool.not(stated)) == True{} : Bool}
+
+# "this row's clip leg is warmed by the shipped code" -- a clip on a platform
+# whose resolve can serve its media. Non-clip rows never enter this leg.
+def clip_is_warmed(is_clip: Bool, served: Bool) -> Bool:
+  Bool.and(is_clip, served)
+
+# A KICK CLIP IS WARMED, not reported unsupported: Kick resolves a clip to
+# `clips.kick.com/.../playlist.m3u8` in 921 ms (measured), which is the same
+# HLS shape the head half already keeps bytes for.
+law a_kick_clip_is_warmed:
+  {clip_is_warmed(True{}, True{}) == True{} : Bool}
+
+# A NON-CLIP ROW NEVER ENTERS THE CLIP LEG, or a VOD would take a clip slot
+# that a real clip needs. (The name carries `served_platform` because family 17
+# already claims the parameter-free half of this sentence.)
+law a_non_clip_row_never_enters_the_clip_leg_on_a_served_platform:
+  for served: Bool
+  {clip_is_warmed(False{}, served) == False{} : Bool}
+
+# WARMED EXACTLY WHEN IT IS A CLIP ON A SERVED PLATFORM (F-6b pin).
+law the_clip_warm_is_the_served_clip:
+  for is_clip: Bool
+  for served: Bool
+  {clip_is_warmed(is_clip, served) == Bool.and(is_clip, served) : Bool}

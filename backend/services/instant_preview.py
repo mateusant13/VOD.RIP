@@ -1107,6 +1107,21 @@ def _user_busy(quiet_sec: float = 6.0, max_wait_s: float = 15.0) -> bool:
 _LAZY_LOCK = threading.Lock()
 _LAZY_INFLIGHT: dict[str, threading.Event] = {}
 _LAZY_TTL_S = 900.0
+# HOW MANY SLICE BUILDS MAY RUN AT ONCE. Each lazy build is a yt-dlp extract plus
+# an ffmpeg copy, and the falsifier opens N cards INSIDE ONE browser, so N clicks
+# used to mean N concurrent extracts on a box the owner is also using.
+# MEASURED 2026-11-15: a nine-cell matrix run put a YouTube LIVE at 4 852 ms —
+# the only failing arm — and the same URL measured alone answered in 484 ms with
+# every preview call under 100 ms. The live's own clip build is doomed (a live
+# has no end; `ensure_clip(wait_s=25)` spent 12 422 ms to answer None), and nine
+# of those competing with the sessions is what the run actually paid for.
+# Three is the house ceiling for a fan-out on this machine.
+_LAZY_BUILD_SLOTS = threading.Semaphore(3)
+
+
+def lazy_build_slots_free() -> int:
+    """Slots currently unused — read by tests and by the failure log."""
+    return _LAZY_BUILD_SLOTS._value  # noqa: SLF001 - a Semaphore exposes no getter
 
 _TWITCH_VOD_RE = re.compile(r"twitch\.tv/videos/(\d+)", re.I)
 _KICK_VOD_RE = re.compile(r"kick\.com/(?:[^/]+/)?videos?/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", re.I)
@@ -1248,8 +1263,14 @@ def ensure_clip(url: str, *, wait_s: float = 2.5) -> Optional[dict]:
         return result
 
     def _build() -> None:
+        # BOUNDED: see `_LAZY_BUILD_SLOTS`. A build that cannot take a slot waits
+        # for one instead of stacking another extract beside it.
+        acquired = _LAZY_BUILD_SLOTS.acquire(timeout=max(0.0, wait_s))
         mp4_path, json_path = _clip_paths(stem)
         try:
+            if not acquired:
+                logger.info("instant clip on click: no build slot within %.1fs for %s", wait_s, url)
+                return
             _download_range(url, mp4_path, 0.0, PREVIEW_DURATION_SEC)
             if not mp4_path.is_file() or mp4_path.stat().st_size == 0:
                 raise RuntimeError("lazy clip download produced no output")
@@ -1267,6 +1288,8 @@ def ensure_clip(url: str, *, wait_s: float = 2.5) -> Optional[dict]:
             mp4_path.unlink(missing_ok=True)
             logger.info("instant clip on click failed for %s: %s", url, exc)
         finally:
+            if acquired:
+                _LAZY_BUILD_SLOTS.release()
             with _LAZY_LOCK:
                 _LAZY_INFLIGHT.pop(stem, None)
             event.set()
@@ -1492,12 +1515,32 @@ def _scan_previews() -> list[dict]:
     if not d.is_dir():
         return []
     out: list[dict] = []
+    # A WARM ENTRY FOR A VOD THAT IS GONE IS A 404 WITH A CLIP ATTACHED.
+    #
+    # Measured 2026-11-15 on the live server: of 28 Kick warm entries, 7 answered
+    # `404 KickNotFound: Kick VOD not found` on the click and 12 more never became
+    # ready (15 s each). The clip on disk outlived its VOD, and the click handed
+    # the client an entry the resolve path immediately rejected - the worst shape,
+    # because the overlay plays a clip of a video the platform deleted.
+    #
+    # The verdict is already recorded (`videos.vod_unavailable_at`, written by the
+    # resolve path) and this scan never read it - the same defect the channel list
+    # had. One read per entry is affordable here: the scan is cached behind
+    # `_list_stamp`, and `fresh_verdict` answers None on any DB failure, so a
+    # broken archive degrades to today's listing instead of an empty one.
     for jp in d.glob("*.json"):
         if not (d / f"{jp.stem}.mp4").is_file():
             continue  # mp4 evicted — never advertise a media_url that 404s
         sidecar = _read_sidecar(jp)
         if not sidecar:
             continue
+        try:
+            from services.vod_availability import fresh_verdict
+
+            if fresh_verdict(str(sidecar.get("vod_url") or "")):
+                continue  # platform says it is gone: do not advertise it
+        except Exception:  # noqa: BLE001 - a marker read never hides a real preview
+            logger.debug("instant_preview: verdict read failed for %s", jp.stem, exc_info=True)
         try:
             rank = int(sidecar.get("rank") or 0)
         except (TypeError, ValueError):

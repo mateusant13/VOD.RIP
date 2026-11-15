@@ -1224,7 +1224,16 @@ def build_plan(
         chan = channel or {}
         name = str(chan.get("displayName") or chan.get("id") or "").strip()
         by_platform: Dict[str, List[dict]] = {}
-        for row in chan.get("vodVideos") or []:
+        # BOTH LISTS. The client keeps LONG-FORM rows in `vodVideos` and CLIPS in
+        # `clipVideos`, and this loop read only the first: MEASURED 2026-11-15 on
+        # the owner's saved channels -- 417 clip rows (65 Kick, 352 Twitch, 184
+        # YouTube) lived in `clipVideos` and ZERO clips in `vodVideos`, so the
+        # plan emitted 0 clip rows while `CLIP_WARM_PER_CHANNEL = 8` slots per
+        # channel/platform were reserved for them. Every clip arm was cold by
+        # construction: the clip warm code, its law and its negative control were
+        # all correct and nothing ever called them.
+        for _row in list(chan.get("vodVideos") or []) + list(chan.get("clipVideos") or []):
+            row = _row
             plat = _platform_name((row or {}).get("platform"))
             if plat is None:
                 continue  # YouTube: `prog_head`'s pass owns that cache
@@ -1560,15 +1569,25 @@ def _capture_clip(row: Dict[str, Any], started: float) -> Dict[str, Any]:
       seconds until the video is truly loaded cold" — the first frames come off
       local bytes while the real stream opens behind them.
 
-    TWITCH ONLY: `get_clip_signed_variants_sync` is the Twitch signed-variant
-    call and `vod_identity` learns the Twitch clip spelling. A Kick clip has its
-    own resolver and is reported `unsupported_platform` rather than pretended.
+    BOTH PLATFORMS, and the halves differ by what each one HAS:
+    * Twitch pre-resolves into `twclip:<slug>:<height>` (the signed GQL variant
+      call), because that is the key its click reads;
+    * Kick has no such key — its clip resolves through the generic HLS path,
+      measured 921 ms cold on `clips.kick.com/.../playlist.m3u8` — so a Kick
+      clip takes ONLY the head half here. That is still the half the owner
+      asked for ("warm for 5 or 8 seconds until the video is truly loaded
+      cold"): the first frames come off local bytes.
+    MEASURED 2026-11-15: 100 saved Kick clip rows were planned by nothing before
+    `vod_identity` learned the shape, so this branch had no caller and its
+    Twitch-only guard never surfaced. With the identity in place the plan
+    carries 94 Kick clip rows and every one of them would answer
+    `unsupported_platform` — a slot spent for nothing.
     """
     from services.preview.session import resolve_stream_info
 
     url = row["url"]
     plat = row["platform"]
-    if plat != "Twitch":
+    if plat not in ("Twitch", "Kick"):
         return {"ok": False, "error": "unsupported_platform", "ms": 0}
     try:
         from services.preview.vod_head import warm_vod_head_blocking
@@ -1582,7 +1601,17 @@ def _capture_clip(row: Dict[str, Any], started: float) -> Dict[str, Any]:
         # (session.py, the `is_clip_url` branch, `_put_resolved_stream_cache`),
         # so this function must NOT write a second copy: two writers for one key
         # is how the two halves drift.
-        resolved = resolve_stream_info(url, prefer_height=_CLIP_WARM_HEIGHT)
+        if plat == "Kick":
+            # Kick needs no cache write of its own (see the branch note above):
+            # resolving it here is what makes the HEAD half below possible, and
+            # a resolve that fails must not fail the warm.
+            try:
+                resolved = resolve_stream_info(url, prefer_height=_CLIP_WARM_HEIGHT)
+            except Exception:  # noqa: BLE001 - the head half is still worth it
+                logger.debug("kick clip warm: resolve failed for %s", url[:80], exc_info=True)
+                resolved = None
+        else:
+            resolved = resolve_stream_info(url, prefer_height=_CLIP_WARM_HEIGHT)
         # The head is best-effort and does NOT fail the warm: its absence costs
         # the first frames, the resolve alone already removes the metadata wait.
         head_ok = False

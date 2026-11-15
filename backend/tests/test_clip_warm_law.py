@@ -30,6 +30,15 @@ from services.preview import warm_refresher
 CLIP_URL = "https://www.twitch.tv/caedrel/clip/UnsightlySullenHorseSquadGoals-cnOxH-atz3pnQAox"
 
 
+# A KICK CLIP IS THE SAME IDENTITY, and 100 of them were planned by nothing.
+# MEASURED 2026-11-15 on the owner's saved channels: 100 `content_kind=clip`
+# Kick rows, `_is_warmable_row` True for every one, `vod_identity` None for all
+# 100 (.  The Kick branch only tried the VOD spellings). The plan counts the
+# row `unsupported` and drops it before the kind budgets, so the 8 clip slots
+# each channel reserves were never spent on Kick at all.
+KICK_CLIP_URL = "https://kick.com/titiltei/clips/clip_01M7AXFA25SFR637S6WJWFVRRS"
+
+
 def _row(url=CLIP_URL, kind="clip", platform="Twitch", availability=""):
     return {
         "url": url,
@@ -40,6 +49,27 @@ def _row(url=CLIP_URL, kind="clip", platform="Twitch", availability=""):
 
 
 # --- the predicate: which rows the pass may spend a slot on ------------------
+
+
+def test_a_kick_clip_has_an_identity():
+    """`vod_identity` must answer the clip id, or the planner cannot see the row.
+
+    The negative arm is the SECOND assertion: the same URL with no `/clips/`
+    segment and no VOD uuid is still nothing, so the new regex cannot be
+    passing by matching every Kick URL.
+    """
+    from services.preview.vod_head import vod_identity
+
+    assert vod_identity(KICK_CLIP_URL, "Kick") == (
+        "Kick",
+        "clip_01m7axfa25sfr637s6wjwfvrrs",
+    )
+    assert vod_identity("https://kick.com/titiltei", "Kick") is None
+    # The VOD shapes keep their own ids (a clip regex that swallowed them would
+    # silently point every VOD warm at a clip key).
+    assert vod_identity(
+        "https://kick.com/titiltei/videos/8eb49fe7-fcf9-4f85-9fe4-03e9bd3995a1", "Kick"
+    ) == ("Kick", "8eb49fe7-fcf9-4f85-9fe4-03e9bd3995a1")
 
 
 def test_a_clip_row_is_warmable():
@@ -152,14 +182,46 @@ def test_a_head_failure_does_not_fail_the_warm(monkeypatch):
     assert result["head"] is False
 
 
-def test_a_non_twitch_clip_says_it_is_unsupported_instead_of_pretending(monkeypatch):
-    """A Kick clip has its own resolver; this leg must not claim it warmed one."""
+def test_a_kick_clip_is_warmed_not_reported_unsupported(monkeypatch):
+    """KICK IS A SERVED PLATFORM for clips, and it was silently not one.
+
+    MEASURED 2026-11-15: once `vod_identity` learned the Kick clip spelling the
+    plan carried 94 Kick clip rows and every one of them hit
+    `unsupported_platform` — eight slots per channel spent for nothing. The two
+    halves differ (Twitch pre-resolves into `twclip:<slug>:<height>`, Kick has
+    no such key and takes only the head), but both ARE warmed.
+    """
+    from services.preview import session as preview_session
+    from services.preview import vod_head
+
+    entered = []
+    monkeypatch.setattr(
+        preview_session, "resolve_stream_info",
+        lambda url, prefer_height=720, **kw: entered.append(prefer_height) or (
+            "https://clips.kick.com/x/playlist.m3u8", {}, "Kick", [], "hls", None),
+    )
+    seen = []
+    monkeypatch.setattr(
+        vod_head, "warm_vod_head_blocking",
+        lambda url, height, plat, resolved=None: seen.append(plat) or True,
+    )
+
+    result = warm_refresher._capture(_row(platform="Kick"))
+
+    assert result["ok"] is True, result
+    assert result["head"] is True, result
+    assert entered == [warm_refresher._CLIP_WARM_HEIGHT], entered
+    assert seen == ["Kick"], seen
+
+
+def test_an_unsupported_platform_spends_no_network_call(monkeypatch):
+    """The negative arm of the row above: a platform with no clip leg at all."""
     from services.preview import session as preview_session
 
     called = []
     monkeypatch.setattr(preview_session, "resolve_stream_info", lambda *a, **kw: called.append(1))
 
-    result = warm_refresher._capture(_row(platform="Kick"))
+    result = warm_refresher._capture(_row(platform="YouTube"))
 
     assert result == {"ok": False, "error": "unsupported_platform", "ms": 0}
     assert called == [], "an unsupported platform must not spend a network call"
@@ -339,8 +401,10 @@ def test_the_shipped_dispatch_matches_the_law_table(monkeypatch):
 
     # served clip -> clip leg (law row: warm == True)
     assert _ran_clip_leg("clip", "Twitch") is _clip_verdict_py(True, True, False)["warm"]
+    # served clip on the SECOND served platform -> the clip leg too
+    assert _ran_clip_leg("clip", "Kick") is _clip_verdict_py(True, True, False)["warm"]
     # nonserved clip -> NOT the clip leg (law row: warm == False)
-    assert _ran_clip_leg("clip", "Kick") is _clip_verdict_py(True, False, False)["warm"]
+    assert _ran_clip_leg("clip", "YouTube") is _clip_verdict_py(True, False, False)["warm"]
     # served non-clip -> NOT the clip leg (law row: warm == False)
     assert _ran_clip_leg("vod", "Twitch") is _clip_verdict_py(False, True, False)["warm"]
 
@@ -426,3 +490,55 @@ def test_the_shipped_pass_reads_a_clip_as_finished(monkeypatch):
         "a clip row is warmable; only the still-recording branch could park it"
     )
     assert stats.get("in_progress", 0) == 0
+
+
+# --- THE PLANNER MUST SEE THE LIST THE CLIENT ACTUALLY FILLS ----------------
+#
+# MEASURED 2026-11-15 on the owner's saved channels: 417 clip rows (65 Kick,
+# 352 Twitch, 184 YouTube) lived in `clipVideos` and ZERO clips in `vodVideos`.
+# `build_plan` read only `vodVideos`, so it emitted 0 clip rows while
+# `CLIP_WARM_PER_CHANNEL = 8` slots per channel/platform were reserved for them
+# — every clip arm was cold by construction, and the clip warm code, its law and
+# its negative control were all correct while nothing ever called them.
+
+
+def test_the_plan_reads_clipvideos_because_that_is_where_clips_live():
+    """A clip saved in `clipVideos` is PLANNED, not silently ignored."""
+    from services.preview import warm_refresher
+
+    channels = [
+        {
+            "displayName": "cellbit",
+            "vodVideos": [
+                {
+                    "url": "https://kick.com/cellbit/videos/8eb49fe7-fcf9-4f85-9fe4-03e9bd3995a1",
+                    "platform": "Kick",
+                    "content_kind": "vod",
+                    "created_at": 1_700_000_000_000,
+                }
+            ],
+            "clipVideos": [
+                {
+                    "url": KICK_CLIP_URL,
+                    "platform": "Kick",
+                    "content_kind": "clip",
+                    "created_at": 1_700_000_500_000,
+                }
+            ],
+        }
+    ]
+
+    out = warm_refresher.build_plan(channels)
+    keys = {r["key"] for r in out["rows"]}
+
+    # The clip rides along on its OWN budget, so the VOD keeps its slot.
+    assert "kick_clip_01m7axfa25sfr637s6wjwfvrrs" in keys, sorted(keys)
+    assert "kick_8eb49fe7-fcf9-4f85-9fe4-03e9bd3995a1" in keys, sorted(keys)
+    # NEGATIVE ARM: with `clipVideos` empty the same planner answers no clip,
+    # which is exactly the old behaviour — so this test cannot pass by accident.
+    out_no_clips = warm_refresher.build_plan(
+        [{"displayName": "cellbit", "vodVideos": channels[0]["vodVideos"]}]
+    )
+    assert not any(
+        r["key"].startswith("kick_clip_") for r in out_no_clips["rows"]
+    ), out_no_clips["rows"]
