@@ -21143,3 +21143,26 @@ py -3 -m pytest backend/tests/test_vod_availability.py \
 ```
 
 `tools/bend_verify.sh` was CRLF and died on line 56 (`$'\r': command not found`); converted to LF.
+
+### Census after both fixes (48 channels, top 8 per platform, 426 rows)
+
+| Platform | Rows | Warm | Cold |
+|---|---|---|---|
+| Twitch | 249 | 211 | 38 |
+| Kick | 110 | 110 | **0** |
+| YouTube | 105 | 68 | 37 |
+| **Total** | **426** | **351 (82.4 %)** | **75** |
+
+**Kick is 100 % warm** -- the platform the warm used to refuse outright. The cold rows are
+`bytes: 0, mode: None`, i.e. rows that were never warmed in this session, not rows that failed a
+warm: the warm is driven by the hover and by the grid's plan, and a row nobody hovered stays cold.
+
+The end-to-end proof on a real cold row the census named:
+
+```
+before: {'ready': False, 'bytes': 0, 'platform': 'twitch'}
+POST /api/preview/warm {"url": "https://www.twitch.tv/videos/2929689664"}
+      -> {'warmed': True, 'reason': 'vod', 'session_available': False}   # was: reason "not_youtube"
+after ~2 s: {'ready': True, 'bytes': 482220, 'seconds': 12.78,
+             'playlist_cached': True, 'session_available': True}
+```
