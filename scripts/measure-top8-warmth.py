@@ -162,7 +162,19 @@ def main() -> int:
                         stat["cold"].append({"url": url, "mode": "past_retention",
                                              "err": None})
                     else:
-                        stat["cold"].append({"url": url, "mode": st.get("head_mode"),
+                        # `head_mode: unknown` with `age_sec: null` means NOTHING
+                        # EVER ASKED for this row: it is not a warm attempt that
+                        # failed, it is a row the warm wave was never given.
+                        # Measured 2026-11-14: the six rows this script called
+                        # "cold" all answered `bytes=0, age_sec=null` and settled
+                        # in under 10 s once `/api/preview/warm/batch` was asked
+                        # for them -- the gap was in the ASKING, and the script
+                        # printed a mode that named neither cause.
+                        mode = st.get("head_mode")
+                        if mode == "unknown" and st.get("age_sec") is None:
+                            mode = "never_requested"
+                        stat["cold"].append({"url": url, "mode": mode,
+                                             "bytes": st.get("bytes"),
                                              "err": st.get("error")})
 
     all_pairs = sorted(per_pair.items())
