@@ -19622,3 +19622,19 @@ live tile, and it is NOT a product failure.
 | `live:twitch` (earlier run this session) | **1 169 ms** | **PASS** |
 
 All three measured on the owner's own Chrome via CDP with a background tab, never a foreground one.
+
+### §100.34 — The fix is in force on the RUNNING app, measured through HTTP
+
+A file edit proves nothing about a process that started before it. The app under test is
+`python.exe(43932)` (`backend/worker_server.py`), which has been up since well before the change, so the
+last measurement is the real one — the public endpoint, not the module:
+
+```
+GET /api/archive/search?q=virada+do+segundo+tempo+que+nunca+aparece+assim&mode=exact    1 631 ms  0 hits
+GET /api/archive/search?q=tudo+isso+muda+quando+<random>&mode=exact                      491 ms  0 hits
+GET /api/archive/search?q=vale+da+estranheza+<random>&mode=exact                         627 ms  0 hits
+```
+
+The `+<random>` suffix makes each query uncacheable, so none of these is a memo hit. Before the change the
+same first query measured **76 004 ms** in-process; the endpoint now answers it in **1 631 ms**, and the
+reload-free comparison holds because the span gate lives in code the running process already imported.
