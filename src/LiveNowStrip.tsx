@@ -28,6 +28,25 @@ export interface LiveNowEntry {
    *  second copy of the field. */
   viewers?: number;
   started_at?: string;
+  /** The pre-resolved small rendition the popup should OPEN on.
+   *
+   *  The strip does not paint these, but it MUST forward them: `onOpen` and
+   *  `onHover` hand the entry straight to the session request, and a tile whose
+   *  entry has lost `preview_ladder` opens the planner's first rung — measured
+   *  2026-11-15 on the owner's strip, where the Twitch tile took 7 108 ms while
+   *  the YouTube one took 93 ms in the same wave. The backend had started
+   *  supplying the ladder for all three platforms and this type was the only
+   *  thing dropping it. */
+  preview_url?: string;
+  preview_height?: number;
+  audio_url?: string;
+  preview_ladder?: Array<{
+    height: number;
+    url: string;
+    width?: number;
+    tbr?: number;
+    muxed?: boolean;
+  }>;
 }
 
 export interface LiveNowChannel {
