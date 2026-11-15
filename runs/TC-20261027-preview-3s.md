@@ -21840,3 +21840,32 @@ That the handover is seamless in a real player. The byte boundary is necessary, 
 sufficient: a segment whose first bytes come from disk and whose remainder arrives
 late still stalls the decoder. That is the falsifier's job (`verify-live-preview-3s.mjs`
 and the browser arms), and it is measured on the owner's surface, not here.
+
+## §85 — THE GATE, GREEN ON 88 LAWS AND 25 CONTROLS
+
+`bash tools/bend_verify.sh` → `== gate green ==` (43 s):
+
+```
+PASS: law inventory matches the pinned 88 laws.
+PASS: LAWS.bend alone reports its laws as open claims: Error: 88 TODOs found.
+PASS: every pinned law is named by a mirror test (63 files scanned).
+PASS: tamper probe A is detected (proof state is checked, not assumed).
+PASS: tamper probe B is detected.
+PASS: negative control NEGATIVE_HANDOVER.bend fails on
+      a_seek_past_the_prefix_falls_through_to_cold, as it must.
+PASS: negative control NEGATIVE_WARMTIER.bend fails on
+      no_row_is_both_warm_and_cold, as it must.
+```
+
+The warm tier is covered by five laws (§80.3) plus the two handover laws
+`a_seek_inside_the_prefix_is_served_from_the_head` /
+`a_seek_past_the_prefix_falls_through_to_cold`, which are the formal statement of
+the byte boundary §84 measured — so the gate has been asserting the handover's
+SHAPE since before anything measured it, and §84 added the runtime arm that binds
+it to `_prog_head_range`.
+
+Mirrors: `test_warm_tier_law.py` (9) + `test_prog_head_handover.py` (8) = 17 green.
+
+**What the gate still cannot show**: that the handover is seamless in a real
+player, and that a click under 3 s. Both stay with the falsifier, on the owner's
+surface.
