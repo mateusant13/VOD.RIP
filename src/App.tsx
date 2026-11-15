@@ -108,6 +108,9 @@ import {
   type PreviewLevelOption,
   PREVIEW_INTENT_EVENT,
   PREVIEW_INTENT_YIELD_MS,
+  selectWarmTargets,
+  WARM_SESSION_BUDGET,
+  type WarmCandidate,
 } from './previewPlayerUtils';
 import { PreviewTiming, waitVideoPlayable, notePreviewGesture } from './previewTiming';
 import { noteDiag } from './previewDiag';
@@ -6556,10 +6559,26 @@ export default function App() {
         ? []
         : liveNowChannels
             .flatMap((c) => c.entries as unknown as ChannelLiveStatus['live'])
-            .filter((e) => e?.url)
-            .slice(0, 6);
+            .filter((e) => e?.url);
     if (!entries.length) return;
-    const key = entries.map((e) => e.url).join('|');
+    // THE STRIP'S OWN LIMIT WAS 6 IN ISOLATION. This wave is not alone: the eager
+    // row warm takes 3 and the YouTube VOD warm takes 8, so the three bounded
+    // paths summed to 17 sessions against a soft LRU limit of 12 — and past the
+    // hard cap of 20 the LRU evicts regardless of read protection, taking the
+    // tile the user is about to click (`runs/TC-20261027-preview-3s.md` §83.1).
+    // One shared budget, live-first, keeps the sum below the soft limit.
+    // The key IS the index: this list is a snapshot of this one render, so an
+    // index identifies a warm target unambiguously and `selectWarmTargets` still
+    // dedupes by URL through the key the caller chose.
+    const budgeted = selectWarmTargets(
+      entries.map((_e, i): WarmCandidate => ({ key: String(i), live: true })),
+      () => false,
+      WARM_SESSION_BUDGET,
+    );
+    const allowed = new Set(budgeted);
+    const warmEntries = entries.filter((_e, i) => allowed.has(String(i)));
+    if (!warmEntries.length) return;
+    const key = warmEntries.map((e) => e.url).join('|');
     if (liveStripWarmChainRef.current?.key === key) return; // same tiles: keep the chain
     if (liveStripWarmChainRef.current) liveStripWarmChainRef.current.cancelled = true;
     const token = { key, cancelled: false };
@@ -6586,9 +6605,9 @@ export default function App() {
         else window.setTimeout(resolve, 600);
       });
       if (token.cancelled) return;
-      const first = entries.slice(0, 3);
+      const first = warmEntries.slice(0, 3);
       await Promise.all(first.map((entry) => warmLiveTile(entry)));
-      const rest = entries.slice(3);
+      const rest = warmEntries.slice(3);
       for (const entry of rest) {
         if (token.cancelled) return;
         await sleep(300);

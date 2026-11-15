@@ -998,17 +998,25 @@ function sameWarmVod(a: WarmPlanRow, b: WarmPlanRow): boolean {
 }
 
 /** Rows worth a warm slot: everything whose click would otherwise pay a cold
- *  resolve. Shorts and members-only rows stay out; CLIPS ARE IN, measured
- *  2026-11-15 — a cold clip row took 3407 ms to playing media on the owner's tab
- *  (create=88, ready=3126, media=193) while the same clip warm answered in 15 ms.
- *  The old rule called clips "cheap on click" and excluded them, which is
- *  exactly why the one clip that missed the head warm was the only FAIL arm. */
+ *  resolve. Members-only rows stay out; CLIPS AND SHORTS ARE IN.
+ *
+ *  Clips, measured 2026-11-15 — a cold clip row took 3407 ms to playing media on
+ *  the owner's tab (create=88, ready=3126, media=193) while the same clip warm
+ *  answered in 15 ms. The old rule called clips "cheap on click" and excluded
+ *  them, which is exactly why the one clip that missed the head warm was the
+ *  only FAIL arm.
+ *
+ *  Shorts, measured 2026-11-15 on the same tab (`tmp/probe_shorts_vs_watch.py`,
+ *  5 runs per shape): `POST /api/preview/session` for
+ *  `youtube.com/shorts/<id>` reached a usable body in p50 17 625 ms cold, the
+ *  SAME id as `/watch?v=` in 20 726 ms cold, and both in ~100 ms with a head on
+ *  disk. So the URL shape costs nothing and being cold costs everything — and
+ *  this predicate answering `false` for a Short was the reason the one tab the
+ *  owner browses was the one tab guaranteed cold. */
 function isWarmablePlanRow(v: WarmPlanRow): boolean {
   const url = (v.url ?? '').trim();
   if (!url) return false;
   if (v.availability === 'subscriber_only') return false;
-  if (v.content_kind === 'short') return false;
-  if (isShortsVideo(v)) return false;
   return true;
 }
 
@@ -4205,3 +4213,54 @@ void (() => {
     console.assert(endDated.deduped === 1, 'warm scope: an END-dated archive still dedupes');
   }
 })();
+
+/**
+ * The ONE session budget every warmer draws from.
+ *
+ * MEASURED 2026-11-15 (`runs/TC-20261027-preview-3s.md` §83.1): each warm path
+ * is bounded on its own — live strip 6, eager rows 3, YouTube VOD 8 — and no path
+ * owned their SUM. 6+3+8 = 17 sessions against the backend's soft LRU limit of
+ * 12 (`LRU_SIZE_HARD_LIMIT`) and hard cap of 20 (`_MAX_SESSIONS`), and the hard
+ * tier evicts regardless of read protection. A tile warmed first is the coldest
+ * when the third click lands, which is the owner's report *"if i click to preview
+ * 3 videos, maybe the second plays, or the third, not the first"*.
+ *
+ * This is a *priority* budget, not an additive one: the caller passes the whole
+ * ordered candidate list and gets back the members to warm, in order. Cold-start
+ * live tiles come first because the strip is the first thing the user sees.
+ *
+ * The number is deliberately below the soft limit, not at it: the popup itself
+ * creates sessions and a session being read is protected for 15 s
+ * (`_SESSION_READ_PROTECT_SEC`), so headroom is what keeps "warm" meaning warm
+ * instead of "warm until the user opens something".
+ */
+export const WARM_SESSION_BUDGET = 10;
+
+export type WarmCandidate = { key: string; live: boolean };
+
+/**
+ * Pick the sessions worth warming, in priority order, capped at the budget.
+ *
+ * Live before VOD (the strip is the first surface), then declaration order.
+ * A candidate already warm (`isWarm`) is dropped WITHOUT consuming budget — it
+ * is already the thing the budget exists to pay for — but its `key` is still
+ * reported so the caller can keep its bookkeeping.
+ */
+export function selectWarmTargets(
+  candidates: readonly WarmCandidate[],
+  isWarm: (key: string) => boolean = () => false,
+  budget: number = WARM_SESSION_BUDGET,
+): string[] {
+  if (!Number.isFinite(budget) || budget <= 0) return [];
+  const seen = new Set<string>();
+  const live: string[] = [];
+  const rest: string[] = [];
+  for (const c of candidates) {
+    const key = (c?.key ?? '').trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (isWarm(key)) continue;
+    (c.live ? live : rest).push(key);
+  }
+  return [...live, ...rest].slice(0, Math.floor(budget));
+}
