@@ -474,6 +474,35 @@ def twitch_live_info(login: str) -> Optional[dict]:
                 "player_type": probed.get("player_type"),
                 "ad_free": bool(probed.get("ad_free")),
             }
+            # THE TWITCH TILE WAS THE ONLY ONE WITHOUT A PREVIEW LADDER, AND THE
+            # CLICK PAID FOR IT. Measured on the owner's own Chrome 2026-11-15
+            # (`tmp/probe_tile_ok.mjs`, warm strip already built): the YouTube
+            # tile played in 93 ms while a COLD Twitch live tile took 7 108 ms.
+            # The live-status payload said why: every YouTube entry carried
+            # `preview_url` + a 6-rung `preview_ladder`, and every Twitch/Kick
+            # entry carried neither -- so the popup opened the usher DVR master,
+            # whose first listed variant is SOURCE quality. The usher master
+            # already contains every rung, so the ladder costs one parse of a
+            # body this function fetched a moment ago; nothing new goes on the
+            # wire. Without it `_apply_live_preview_master` emits a single-rung
+            # master at source resolution and hls.js has nothing to climb from.
+            try:
+                from services.twitch_gql_service import _parse_hls_master_variants
+
+                full_master = _LIVE_HTTP.get(
+                    probed["url"], headers=_TWITCH_HEADERS, timeout=6.0
+                )
+                full_master.raise_for_status()
+                variants = _parse_hls_master_variants(probed["url"], body_text(full_master))
+            except Exception as exc:  # noqa: BLE001 - a ladder must never fail a tile
+                logger.debug("twitch_live_info(%r): ladder parse failed: %s", login, exc)
+                variants = []
+            if variants:
+                low, _audio = _live_preview_renditions(variants)
+                _attach_preview_renditions(info, low, None)
+                ladder = _live_preview_ladder(variants, low)
+                if len(ladder) > 1:
+                    info["preview_ladder"] = ladder
             with _TWITCH_MASTER_LOCK:
                 cached = _TWITCH_MASTER_CACHE.get(login)
             if not cached or time.time() - cached[0] >= _TWITCH_MASTER_TTL_SEC:
