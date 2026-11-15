@@ -1515,3 +1515,71 @@ law the_parking_decision_is_an_auto_request_with_a_dry_budget:
   for is_user: Bool
   for budget_dry: Bool
   {may_park(is_user, budget_dry) == Bool.and(Bool.not(is_user), budget_dry) : Bool}
+
+# ---------------------------------------------------------------------------
+# LAW FAMILY 19 -- a segment's index follows the MEDIA, and partial work is not
+#                  a spent verdict
+#
+# TWO DEFECTS, one theme: the transcript pipeline was making decisions from the
+# WRONG quantity.
+#
+# (a) `seg_idx` was allocated in chunk-ARRIVAL order. Three parallel chunk
+#     workers finish when they finish, so a chunk that sat later in the media
+#     took the low indices when its decode returned first. Measured on the live
+#     archive 2026-11-15: 441 867 of 8 382 937 rows (5.3 %) had `seg_idx`
+#     disagreeing with `start_sec`, and every reader that orders by `seg_idx`
+#     served those transcripts out of order.
+#
+# (b) A failure was written as `status='failed'`, charging the last attempt,
+#     whenever ANY exception reached the generic handler — including a job that
+#     held a manifest on disk and rows already committed. Fifteen rows sat at
+#     `attempts = max_attempts` that way: their next run would have RESUMED, but
+#     `queue_policy` excluded the video forever afterwards. The progress was
+#     real and nothing would ever read it again.
+
+# "emit this chunk's rows now" -- true only when every earlier chunk this run
+# will produce has already been emitted. `waiting` is that earlier chunk.
+def emit_now(has_rows: Bool, waiting: Bool) -> Bool:
+  Bool.and(has_rows, Bool.not(waiting))
+
+# AN EARLIER CHUNK STILL PENDING HOLDS EVERY LATER ONE. This is the ordering half
+# of defect (a): a chunk cannot be emitted while one that belongs before it has
+# not been, whatever order the workers finish in.
+law a_pending_earlier_chunk_holds_every_later_one:
+  {emit_now(True{}, True{}) == False{} : Bool}
+
+# A CHUNK WHOSE TURN HAS COME IS EMITTED: the other half, so the law cannot be
+# satisfied by never emitting anything.
+law a_chunk_whose_turn_has_come_is_emitted:
+  {emit_now(True{}, False{}) == True{} : Bool}
+
+# A CHUNK WITH NO ROWS EMITS NOTHING, whatever it is waiting on (F-6b): the
+# extensional pin — the whole table in one equation over both binders.
+law the_emit_decision_is_rows_and_no_waiting_chunk:
+  for has_rows: Bool
+  for waiting: Bool
+  {emit_now(has_rows, waiting) == Bool.and(has_rows, Bool.not(waiting)) : Bool}
+
+# "this failure spends the attempt" -- false while there is progress to resume.
+# `has_manifest` is "a resume plan exists on disk"; `has_rows` is "the archive
+# already holds this video's rows", i.e. the work produced something.
+def verdict_is_terminal(is_resumable: Bool) -> Bool:
+  Bool.not(is_resumable)
+
+# RESUMABLE WORK IS NEVER A TERMINAL VERDICT.
+#
+# REJECTS: writing `failed` over a job that has a manifest and committed rows.
+# The defect's whole cost was in this line: the row was reachable, its progress
+# was on disk, and the write made it unreachable for good.
+law resumable_work_is_never_terminal:
+  {verdict_is_terminal(True{}) == False{} : Bool}
+
+# WORK WITH NOTHING TO RESUME IS A VERDICT: the half that must survive, or a
+# genuinely broken row would cycle forever.
+law work_with_nothing_to_resume_is_terminal:
+  {verdict_is_terminal(False{}) == True{} : Bool}
+
+# TERMINAL EXACTLY WHEN THERE IS NOTHING TO RESUME (F-6b pin).
+law the_terminal_verdict_is_the_absence_of_a_resume:
+  for is_resumable: Bool
+  {verdict_is_terminal(is_resumable) == Bool.not(is_resumable) : Bool}

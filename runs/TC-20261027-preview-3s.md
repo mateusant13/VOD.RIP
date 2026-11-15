@@ -20634,3 +20634,85 @@ asserts the `source="user"` default by signature.
   `note_channel_view` passes a no-op one: a view note writes what the view saw
   and must not fetch the platform again (it doubled the request cost of opening
   a channel and burned the budget the click's resolve needs).
+
+---
+
+## §95 — the transcript pipeline stops deciding from the wrong quantity (2026-11-15)
+
+Two defects the transcription audit measured and specified; both are now fixed
+with a red/green arm, and both share one cause — a decision taken from a
+quantity that does not describe the thing being decided.
+
+### §95.1 `seg_idx` followed chunk ARRIVAL order, not the media
+
+`_commit_chunk_rows` handed out `seg_idx` the moment a chunk's decode returned.
+Three parallel chunk workers finish when they finish, so a chunk that sat later
+in the media took the low indices when its thread was faster.
+
+Measured on the live archive: **441 867 of 8 382 937 rows (5.3 %)** had `seg_idx`
+disagreeing with `start_sec`, and every reader that orders by `seg_idx`
+(`archive_db.py:3820` and the FTS/rebuild paths) served those transcripts out of
+order.
+
+Fix: `_ChunkTranscribeState` now carries `chunk_order` (the ascending list of
+chunks THIS run will produce — a resume omits the chunks already done) plus a
+`pending` buffer keyed by chunk index. `_drain_in_order_locked` assigns `seg_idx`
+at emission time and only emits a chunk once every earlier chunk in `chunk_order`
+has been emitted. The manifest entry for a chunk is written when its rows are
+actually drained, so a resume never sees a chunk marked done while its rows sit
+unemitted.
+
+One trap found while fixing it: deriving the start index from `min(pending)`
+is wrong in exactly the case that matters — chunk 1 finishing first makes `min`
+1, and chunk 0's rows would never enter the sequence. Measured during the fix:
+`drain1 -> next_ci 2` with chunk 0 still pending. That is what `chunk_order` is
+for.
+
+A second: a chunk whose decode produces no segments writes no `pending` entry at
+all. Holding the tail hostage to an index that will never arrive would silently
+drop rows, so the end-of-job drain passes `final=True` and skips to the next
+present index in ascending order.
+
+### §95.2 Partial work was written off as a spent verdict
+
+Fifteen rows sat at `attempts = max_attempts` with a manifest on disk and
+transcripts already committed. They were not unfixable — the next run would have
+resumed — they were **unreachable**: `_process_job`'s generic handler wrote
+`status='failed'` and charged the last attempt, `queue_policy.py:196` then
+excluded the video forever, and pass 2's `NOT EXISTS` cannot see a row that
+exists.
+
+Fix: `_park_partial_resume` runs before that write. When a manifest exists **and**
+the video already holds transcript rows, the row parks `queued` with a 6 h
+backoff, `attempts` untouched, bounded by `_PARTIAL_PARK_AFTER = 6` parks
+counted in `stall_count`. Past the bound, or with nothing to resume, the ordinary
+failure path takes over — a genuinely broken row still dies.
+
+### §95.3 The laws
+
+**family 19**, two halves and two F-6b pins, each with a control naming its law:
+
+- `a_pending_earlier_chunk_holds_every_later_one` /
+  `a_chunk_whose_turn_has_come_is_emitted` /
+  `the_emit_decision_is_rows_and_no_waiting_chunk`.
+  Control `NEGATIVE_ARRIVAL.bend` emits on arrival.
+- `resumable_work_is_never_terminal` /
+  `work_with_nothing_to_resume_is_terminal` /
+  `the_terminal_verdict_is_the_absence_of_a_resume`.
+  Control `NEGATIVE_TERMINAL.bend` marks every failure terminal.
+
+Gate: **69 laws, 19 negative controls, 58 mirror files, gate green**.
+
+Mirrors: `test_chunk_seg_order_law.py` drives the real
+`_drain_in_order_locked` with chunk 1 arriving before chunk 0 and asserts
+`seg_idx` 0 then 1; `test_partial_resume_park_law.py` drives the real
+`_park_partial_resume` and asserts the UPDATE statement never mentions
+`attempts` (a park that spent an attempt would reproduce the defect it exists to
+fix), plus a source-order pin that the generic handler consults the park before
+the terminal write.
+
+### §95.4 Note on a flake
+
+`test_parakeet_lane.py::test_gpu_autoinstall_respects_stamp_and_installs` fails
+in a combined run and passes isolated — a shared install-stamp fixture, not a
+regression from this section.

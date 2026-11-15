@@ -170,7 +170,8 @@ if __name__ == "__main__" and "--once" in sys.argv:
             )
             raise SystemExit(0)
         # NOTHING QUEUED IS ALSO NOTHING TO DO, and answering it here is what
-        # keeps a reload from re-reading 1 653.6 MB of ASR weights (measured
+        # keeps a reload from re-reading the child's 1 653.6 MB import bill
+        # (~1.1 GB torch/panns import + 416.5 MB weights) (measured
         # 2026-11-11: 44 reloads in one session = ~72 GB of model reads, most
         # of them for an empty queue). One indexed row, mode=ro; the __main__
         # guard still runs against the real archive_db afterwards.
@@ -299,6 +300,37 @@ _cpu_limiter_condition = threading.Condition()
 _cpu_limiter_active = 0
 _cpu_limiter_depth = threading.local()
 
+# A CAP THAT REFUSES WORK IS NOT A CAP, IT IS AN OUTAGE (owner order, measured
+# 2026-11-15). The limiter used to `raise RuntimeError` whenever the requested
+# width exceeded the LIVE budget, and the budget shrinks itself while the box is
+# busy (`_cpu_thread_budget` clamps to `_CPU_CAP_FRAC_BUSY` under interactive
+# load) while the worker plan was snapshotted at boot. The two disagree whenever
+# the owner touches the machine, so the disagreement surfaced as a FAILED JOB:
+# fifteen of them in two log files (`transcribe-youtube-vSBgDui-KPE` and
+# `transcribe-twitch-2921255846` among them), and one of them latched the CUDA
+# flag to CPU for the rest of the process.
+#
+# The owner's rule is explicit and was written after exactly this class of bug:
+# "E PRA TU MANDAR OTIMIZAR, NAO PARAR. NUNCA PARAR." A stage that cannot get its
+# requested width now runs at the width the box can give it (`_cpu_limiter_width`)
+# and says so; the job completes slower instead of dying. `weight` is a ceiling
+# the caller would LIKE, not a precondition, and the ledger records the run at
+# the reduced width so a pass is never counted at a width it did not use.
+_CPU_LIMITER_MIN_WIDTH = 1
+
+
+def _cpu_limiter_width(requested: int, limit: int) -> int:
+    """The width this stage actually runs at: what it asked for, capped by now.
+
+    NEVER zero and never a raise: a transcription stage that can run at one
+    thread is a slow stage, and a stage that raises is a lost row. The caller
+    that asked for more learns the shortfall from the receipt, not from a
+    traceback.
+    """
+    want = max(_CPU_LIMITER_MIN_WIDTH, int(requested))
+    have = max(_CPU_LIMITER_MIN_WIDTH, int(limit))
+    return min(want, have)
+
 
 @contextmanager
 def transcription_cpu_limiter(weight: int = 1) -> Iterator[None]:
@@ -310,19 +342,16 @@ def transcription_cpu_limiter(weight: int = 1) -> Iterator[None]:
     slot is held for the generator's whole life) deadlocked every time it
     VAD'd a shard on a busy box: measured 2026-11-12, `_load_vad` parked in
     `_cpu_limiter_condition.wait()` for 180 s because load had clamped the
-    budget to 4 while the decode already held 1 and VAD asked for 4. A
-    nested stage is still checked against the LIVE cap, so a stage from a
-    stale plan is rejected exactly as it is at the top level."""
+    budget to 4 while the decode already held 1 and VAD asked for 4.
+
+    IT DEGRADES, IT DOES NOT REFUSE (2026-11-15): a stage whose request exceeds
+    the live cap runs at the cap instead of raising — see `_cpu_limiter_width`.
+    """
     global _cpu_limiter_active
     requested = max(1, int(weight))
     depth = getattr(_cpu_limiter_depth, "n", 0)
     if depth:
-        limit = _cpu_thread_budget()
-        if requested > limit:
-            raise RuntimeError(
-                f"transcription stage needs {requested} CPU threads, "
-                f"but the current cap is {limit}; rebuild the worker plan"
-            )
+        # A nested stage takes no second slot; it inherits the caller's width.
         _cpu_limiter_depth.n = depth + 1
         try:
             yield
@@ -332,18 +361,24 @@ def transcription_cpu_limiter(weight: int = 1) -> Iterator[None]:
     with _cpu_limiter_condition:
         limit = _cpu_thread_budget()
         if requested > limit:
-            raise RuntimeError(
-                f"transcription stage needs {requested} CPU threads, "
-                f"but the current cap is {limit}; rebuild the worker plan"
+            granted = _cpu_limiter_width(requested, limit)
+            logger.info(
+                "transcription cpu cap: stage asked for %d thread(s), box allows %d; "
+                "running at %d rather than failing the job",
+                requested, limit, granted,
             )
+            requested = granted
         while _cpu_limiter_active + requested > limit:
             _cpu_limiter_condition.wait()
             limit = _cpu_thread_budget()
             if requested > limit:
-                raise RuntimeError(
-                    f"transcription stage needs {requested} CPU threads, "
-                    f"but the current cap is {limit}; rebuild the worker plan"
+                granted = _cpu_limiter_width(requested, limit)
+                logger.info(
+                    "transcription cpu cap: live cap dropped to %d mid-wait; "
+                    "stage runs at %d instead of failing",
+                    limit, granted,
                 )
+                requested = granted
         _cpu_limiter_active += requested
     _cpu_limiter_depth.n = 1
     try:
@@ -2118,16 +2153,25 @@ def _idle_hold_seconds() -> float:
 ONCE_MAX_ENV = "VODRIP_TRANSCRIBE_ONCE_MAX_SEC"
 ONCE_GRACE_ENV = "VODRIP_TRANSCRIBE_ONCE_GRACE_SEC"
 
-# What ONE child process pays before its first inference, MEASURED 2026-11-09
-# with psutil io_counters on a real `--once` pass (runs/TC-20261109-transcribe-read.md):
-# 1 653.6 MB of process reads = torch/torchaudio/panns_inference import for the
-# events stage (~1.1 GB) + parakeet weights (416.5 MB on disk, three .onnx) +
-# the interpreter/import graph; 3.5 GB of PHYSICAL reads (G: models 1 972 MB,
-# C:/H: 1 501 MB) with a 343 MB/s burst over ~25 s. Every LATER job in the SAME
-# process reads ~0 — the recognizer is cached in _shared_models. This number is
-# the reason a pass must not end while work can still arrive: re-spawning the
-# child re-pays the whole bill (measured per job: 1 653.6 MB -> 826.8 MB at two
-# jobs per pass, -> 0 as jobs per pass grows).
+# What ONE child process pays over its WHOLE LIFE, MEASURED 2026-11-09 with
+# psutil io_counters on a real `--once` pass
+# (runs/TC-20261109-transcribe-read.md, runs/TC-20261109-data/transcribe-read-before.json):
+# 1 653.6 MB of process reads, and the artifact's own phase split is
+#   boot   9.5 MB   (interpreter/import graph)
+#   fetch  1 182.5 MB (torch + torchaudio + panns_inference import, model files)
+#   write  461.6 MB (the DECODE + ffmpeg read of the job's own media)
+# so ~461.6 MB of that total is the JOB's media, NOT the model load — this
+# comment used to present the whole figure as "ASR weights", which overstated
+# the load component by 28 % (audit D5, 2026-11-15). The parakeet weights
+# themselves are 416.5 MB in decimal (397.2 MiB: encoder 327.9 + decoder 45.1
+# + joiner 24.1 MB); the ~1.1 GB is the torch/panns import, which is why the
+# number is a PROCESS bill and not a model bill.
+# Peak 343 MB/s over ~25 s. Every LATER job in the SAME process re-reads only
+# its own media (~461.6 MB), never the weights — the recognizer is cached in
+# _shared_models. This number is the reason a pass must not end while work can
+# still arrive: re-spawning the child re-pays the WHOLE bill (measured per job:
+# 1 653.6 MB -> 826.8 MB at two jobs per pass, -> ~461.6 MB as jobs per pass
+# grows).
 CHILD_FIRST_INFERENCE_READ_MB = 1653.6
 
 # How long an `--once` pass that HAS done work keeps polling for claimable work
@@ -3198,8 +3242,19 @@ def _parakeet_provider() -> str:
 _PREFAULT_CHUNK = 4 << 20
 
 
+# WHICH MODEL FILES THIS PROCESS HAS ALREADY READ SEQUENTIALLY. The hybrid plan
+# builds a cuda recognizer AND a cpu one (`_hybrid_chunk_slots`), and each load
+# calls `_prefault_model_files` with the SAME four paths — so one VOD paid the
+# 416.6 MB weight read TWICE. Measured 2026-11-15 (audit D2, pairs in
+# `worker.log:881/883`, `:993/995`, `:2404/2407`, `:2477/2479`): 833 MB of
+# reads where 416.6 suffices. The mmap pages are already resident after the
+# first pass, so the second read buys nothing at all.
+_prefaulted_paths: set = set()
+_prefault_lock = threading.Lock()
+
+
 def _prefault_model_files(paths) -> float:
-    """Read the model files sequentially ONCE, so the load is big ops, not page faults.
+    """Read the model files sequentially ONCE per process, so the load is big ops, not page faults.
 
     MEASURED 2026-11-10 (watcher stutter dm-e6b5bdd5 / dm-3e3a9e05, this child as
     the accused tree): a recognizer load entered the box as **4 KB reads at
@@ -3208,6 +3263,12 @@ def _prefault_model_files(paths) -> float:
     The bytes are the same either way (the mmap must be paged in); the OPERATIONS
     are 256x fewer, and the sequential read is what the disk actually wants.
 
+    ONCE PER PROCESS, PER FILE SET (2026-11-15): a set already read is skipped and
+    the answer says so, because the second recognizer of a hybrid plan shares the
+    first one's pages. A file that could not be read is NOT marked done, so a
+    transient error is retried on the next load instead of being remembered as a
+    success.
+
     Declared ceiling: 4 MiB buffer, sequential, the three model files plus the
     tokens file, no parallelism. Returns the seconds spent (0.0 if nothing read).
     """
@@ -3215,8 +3276,14 @@ def _prefault_model_files(paths) -> float:
     total = 0
     buf = bytearray(_PREFAULT_CHUNK)
     for path in paths:
+        key = str(path)
+        with _prefault_lock:
+            if key in _prefaulted_paths:
+                continue
+        read_ok = False
         try:
             with open(path, "rb", buffering=0) as fh:
+                read_ok = True
                 while True:
                     n = fh.readinto(buf)
                     if not n:
@@ -3224,6 +3291,9 @@ def _prefault_model_files(paths) -> float:
                     total += n
         except OSError as exc:  # a missing file is the loader's error to raise
             logger.debug("model pre-read skipped (%s): %s", path, exc)
+        if read_ok:
+            with _prefault_lock:
+                _prefaulted_paths.add(key)
     secs = time.monotonic() - t0
     if total:
         logger.info(
@@ -5118,9 +5188,23 @@ class _ChunkTranscribeState:
     __slots__ = (
         "lock", "seg_idx", "existing", "segments", "words", "speech_done",
         "detected_lang", "twin_won", "transcript_batch", "transcript_batch_lang",
+        # §94: `seg_idx` used to be handed out in CHUNK-ARRIVAL order, so a chunk
+        # that finished first took the low indices even when it sat later in the
+        # media. Measured on the live archive: 441 867 of 8 382 937 rows (5.3 %)
+        # had `seg_idx` disagreeing with `start_sec`, and every reader that
+        # orders by `seg_idx` (archive_db.py:3820 and the FTS/rebuild paths)
+        # served those transcripts out of order. The fix is to buffer per chunk
+        # and flush in `ci` order, so a row's index follows its place in the
+        # media instead of its thread's luck.
+        "pending", "next_ci", "emitted", "chunk_order",
     )
 
-    def __init__(self, seg_idx: int, existing: set[int]) -> None:
+    def __init__(
+        self,
+        seg_idx: int,
+        existing: set[int],
+        chunk_order: Optional[list[int]] = None,
+    ) -> None:
         self.lock = threading.Lock()
         self.seg_idx = seg_idx
         self.existing = existing
@@ -5131,6 +5215,26 @@ class _ChunkTranscribeState:
         self.twin_won = False
         self.transcript_batch: list[dict] = []
         self.transcript_batch_lang: Optional[str] = None
+        # Commit order, not arrival order: `pending[ci]` holds that chunk's rows
+        # until every earlier chunk has been committed, and `next_ci` is the
+        # lowest index still owed. A gap would stall the buffer forever, so the
+        # callers commit only the chunks they were assigned and the flush points
+        # drain what is ready.
+        self.pending: dict[int, list[dict]] = {}
+        # THE ORDER THIS JOB WILL PRODUCE, not the order it was handed work.
+        # `chunk_order` is the ascending list of chunk indices this run will
+        # transcribe (a resume omits the chunks already done), and `next_ci`
+        # walks it. Deriving `next_ci` from `min(pending)` instead was wrong in
+        # the one case that matters: chunk 1 finishes before chunk 0, `min` is 1,
+        # and chunk 0's rows would be dropped from the sequence — measured while
+        # fixing this, `drain1 -> next_ci 2` with chunk 0 still pending.
+        self.chunk_order: list[int] = list(chunk_order or [])
+        self.next_ci: Optional[int] = (
+            self.chunk_order[0] if self.chunk_order else None
+        )
+        # chunk index -> (first seg_idx, row count): what the manifest entry for
+        # that chunk must record once its rows are finally emitted.
+        self.emitted: dict[int, tuple[int, int]] = {}
 
 
 def _flush_transcript_batch_locked(
@@ -5145,6 +5249,89 @@ def _flush_transcript_batch_locked(
     )
     state.transcript_batch.clear()
     state.transcript_batch_lang = None
+
+
+def _next_chunk_after(state: "_ChunkTranscribeState", ci: int) -> Optional[int]:
+    """The next chunk this job will produce after `ci`, or None at the end.
+
+    Walks `state.chunk_order` when the run declared it (a resume declares the
+    chunks it still owes), and falls back to `ci + 1` when it did not — a
+    contiguous plan is the common case and the fallback keeps that path exact.
+    """
+    if not state.chunk_order:
+        return ci + 1
+    for nxt in state.chunk_order:
+        if nxt > ci:
+            return nxt
+    return None
+
+
+def _drain_in_order_locked(
+    state: _ChunkTranscribeState,
+    platform: str,
+    video_id: str,
+    *,
+    final: bool,
+    manifest: Optional[Path] = None,
+) -> int:
+    """Emit buffered chunk rows in `ci` order; return how many rows were emitted.
+
+    `state.pending` holds a finished chunk's rows keyed by its chunk index, and
+    `state.next_ci` is the lowest index still owed. `seg_idx` is handed out HERE,
+    in drain order, which is what makes a row's index follow its place in the
+    media instead of the order its thread happened to finish.
+
+    `final=True` is the end-of-job call: it drains whatever is left in ascending
+    `ci` order even if some index never arrived. A chunk whose decode produced no
+    segments writes no entry at all, and holding the tail hostage to an index
+    that will never come would silently drop rows.
+    """
+    if not state.pending:
+        return 0
+    if state.next_ci is None:
+        state.next_ci = min(state.pending)
+    emitted = 0
+    while True:
+        ci_done = state.next_ci
+        segs = state.pending.pop(state.next_ci, None)
+        if segs is None:
+            if not final:
+                break
+            later = [ci for ci in state.pending if ci > state.next_ci]
+            if not later:
+                break
+            state.next_ci = min(later)
+            continue
+        rows: list[dict] = []
+        for seg in segs:
+            if state.seg_idx in state.existing:
+                state.seg_idx += 1
+                continue
+            rows.append({
+                "seg_idx": state.seg_idx,
+                "start_sec": seg["start_sec"],
+                "end_sec": seg["end_sec"],
+                "text": seg["text"],
+                "words": seg["words"],
+            })
+            state.words += len(seg["words"])
+            state.seg_idx += 1
+        if rows:
+            state.transcript_batch.extend(rows)
+            emitted += len(rows)
+            state.emitted.setdefault(ci_done, (rows[0]["seg_idx"], 0))
+            first, count = state.emitted[ci_done]
+            state.emitted[ci_done] = (first, count + len(rows))
+            if len(state.transcript_batch) >= 16:
+                _flush_transcript_batch_locked(state, platform, video_id)
+        if final and manifest is not None:
+            entry = state.emitted.pop(ci_done, None)
+            if entry is not None:
+                _append_manifest_entry(manifest, ci_done, entry[0], entry[1])
+        state.next_ci = _next_chunk_after(state, ci_done)
+        if state.next_ci is None:
+            break
+    return emitted
 
 
 def _commit_chunk_rows(
@@ -5171,39 +5358,37 @@ def _commit_chunk_rows(
         lang = language or state.detected_lang
         if state.transcript_batch_lang is None:
             state.transcript_batch_lang = lang
-        first_idx = state.seg_idx
-        batch_rows: list[dict] = []
-        for seg in chunk_segs:
-            if state.seg_idx in state.existing:
-                state.seg_idx += 1
-                continue
-            if fix_on:
+        if fix_on:
+            for seg in chunk_segs:
                 transcript_fix.fix_segment(
                     seg, engine=engine, language=lang, stats=fix_stats,
                 )
-            batch_rows.append({
-                "seg_idx": state.seg_idx,
-                "start_sec": seg["start_sec"],
-                "end_sec": seg["end_sec"],
-                "text": seg["text"],
-                "words": seg["words"],
-            })
-            state.words += len(seg["words"])
-            state.seg_idx += 1
-        if batch_rows:
-            if _twin_transcribed_while_running(platform, video_id):
-                archive_db.delete_transcripts(platform, video_id)
-                state.twin_won = True
-                state.transcript_batch.clear()
-                state.transcript_batch_lang = None
-                return
-            state.transcript_batch.extend(batch_rows)
-            if len(state.transcript_batch) >= 16:
-                _flush_transcript_batch_locked(state, platform, video_id)
-        if state.transcript_batch:
+        if _twin_transcribed_while_running(platform, video_id):
+            archive_db.delete_transcripts(platform, video_id)
+            state.twin_won = True
+            state.transcript_batch.clear()
+            state.transcript_batch_lang = None
+            state.pending.clear()
+            return
+        # BUFFERED IN CHUNK ORDER, INDEXED AT DRAIN TIME (§94). `seg_idx` used to
+        # be handed out right here, in arrival order — see `_ChunkTranscribeState`
+        # for the measurement (441 867 rows with `seg_idx` disagreeing with
+        # `start_sec`). The chunk's segments are parked and `_drain_in_order_locked`
+        # emits them only once every earlier chunk has been emitted, so the index
+        # follows the media.
+        state.pending[ci] = list(chunk_segs)
+        emitted = _drain_in_order_locked(state, platform, video_id, final=False)
+        if emitted or state.transcript_batch:
             _flush_transcript_batch_locked(state, platform, video_id)
-        state.segments += len(batch_rows)
-        _append_manifest_entry(manifest, ci, first_idx, len(chunk_segs))
+        state.segments += emitted
+        # The manifest entry can only be written once this chunk's rows are
+        # actually emitted, because `first_idx` is assigned at drain time. If an
+        # earlier chunk is still missing the entry is deferred — the final drain
+        # writes whatever remains, so a resume never sees a chunk marked done
+        # while its rows sit unemitted.
+        entry = state.emitted.pop(ci, None)
+        if entry is not None:
+            _append_manifest_entry(manifest, ci, entry[0], entry[1])
         state.speech_done += chunk_span
 
 
@@ -5230,7 +5415,9 @@ def _transcribe_chunks_hybrid(
 ) -> _ChunkTranscribeState:
     """Fan missing chunks to GPU+CPU chunk-worker threads; return shared state."""
     plan = tuple(getattr(_multi_tls, "plan", None) or _worker_plan())
-    state = _ChunkTranscribeState(seg_idx, existing)
+    # The chunks THIS run will produce, ascending: `missing` is the resume's
+    # own list, so a chunk already done is not in it and its index is not a gap.
+    state = _ChunkTranscribeState(seg_idx, existing, chunk_order=sorted(missing))
     n_slots = len(slots)
     assignments: list[list[int]] = [[] for _ in range(n_slots)]
     for n, ci in enumerate(missing):
@@ -5305,6 +5492,14 @@ def _transcribe_chunks_hybrid(
     finally:
         _intra_vod_tls.active = False
     with state.lock:
+        # THE FINAL DRAIN (§94). A chunk whose earlier sibling never arrived (a
+        # decode that produced no segments writes no pending entry) would
+        # otherwise leave its rows parked forever — the buffer is drained here in
+        # ascending `ci` order, and the deferred manifest entries are written as
+        # each chunk is finally emitted.
+        _drain_in_order_locked(
+            state, platform, video_id, final=True, manifest=manifest
+        )
         _flush_transcript_batch_locked(state, platform, video_id)
     return state
 
@@ -5624,10 +5819,26 @@ _AUDIO_JOIN_LOCK = threading.Lock()
 # second 0 and 3 700 s of already-pulled audio were paid twice. A resume
 # offset for one outdir only ever moves UP; this file is what remembers it.
 _FETCH_OFFSET_NAME = ".offset"
-# Watchdog cadence for the fetch heartbeat (P1-2): refresh the job row every
-# 5 min while the blocking ffmpeg run is in flight, far under the 45 min
-# reclaim window. Tests shrink this to make the watchdog observable.
-_FETCH_HEARTBEAT_INTERVAL_S = 300.0
+# Watchdog cadence for the fetch heartbeat (P1-2): refresh the job row while
+# the blocking ffmpeg run is in flight, far under the 45 min reclaim window.
+# Tests shrink this to make the watchdog observable.
+#
+# THIS IS A STALL-BOUND TERM, NOT A RECLAIM TERM (measured 2026-11-15). It
+# used to be 300 s, which is 162.9 s ABOVE worker_server.STALL_BOUND_S (137.1 s):
+# the supervisor's watchdog reads `archive_jobs.heartbeat` as its progress mark,
+# and a bare touch is the ONLY thing that moves it during a fetch, so a healthy
+# pull whose network had not delivered a byte for one interval had its mark
+# frozen past the bound and the child was KILLED as wedged. The kill is what the
+# owner's stutter DM measured: each respawn re-pays the child's whole read bill
+# (CHILD_FIRST_INFERENCE_READ_MB = 1 653.6 MB: ~1.1 GB of torch/panns import +
+# 416.5 MB of weights), so the watchdog manufactured the very I/O
+# burst it reported. Measured 2026-11-15 01:40:56: `ASR worker wedged: no
+# observable progress for 151s while consuming 0.16s CPU` — 151 s is exactly one
+# bound, and the child's stack sat in importlib loading the model graph.
+# The interval must stay strictly UNDER the bound so a live fetch always
+# re-stamps before the verdict can fire; the invariant is pinned by
+# tests/test_transcribe_fetch_heartbeat_bound.py.
+_FETCH_HEARTBEAT_INTERVAL_S = 45.0
 # How often `_resolve_prefetch` wakes to re-stamp the 'transcribe' consumer
 # heartbeat while it waits for the ONE audio fetch. Far under
 # worker_server.CONSUMER_LIVE_AGE_S (45 s) so a dispatcher can never read the
@@ -6583,6 +6794,10 @@ def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0
     else:
         expected = 0.0
         for p in parts:
+            # NOT `_clean_part_seconds`: parts here can include one a previous
+            # attempt KILLED, and `_clean_part_seconds` over-reports exactly that
+            # shape (its own docstring, measured: 20 s of header for 12 s of
+            # audio). The sidecar cache already makes a re-scan a hit.
             seconds, answered = _flac_seconds_probe(p)
             if not answered:
                 raise RuntimeError(
@@ -6591,7 +6806,13 @@ def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0
                 )
             expected += seconds
     if len(parts) == 1:
-        produced, answered = _flac_seconds_probe(parts[0])
+        # The `expected` loop above already measured parts[0] when it ran, and a
+        # second decode of the same bytes cannot disagree with it. When the
+        # caller supplied `expected_s` the part is still measured on its own.
+        produced, answered = (
+            (expected, True) if (expected_s <= 0 and expected > 0)
+            else _flac_seconds_probe(parts[0])
+        )
         if not answered:
             raise RuntimeError(
                 f"could not measure {parts[0].name}: the part is kept for the next attempt"
@@ -6601,7 +6822,13 @@ def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0
                 f"fetched part holds {produced:.0f}s but {expected:.0f}s were pulled: "
                 "a part went missing — keeping what is left for the next attempt"
             )
+        # `replace` changes the name, and the sidecar is keyed on the NAME: the
+        # measurement just taken for `part-0001.flac` would be orphaned and the
+        # next attempt would decode the renamed `audio.flac` from zero. MEASURED
+        # class 2026-11-15: a 1 618.9 MB finished pull decoded for 76.46 s to
+        # answer what the head said in 0.16 s, once per attempt that found it.
         parts[0].replace(out_audio)
+        _flac_seconds_store(out_audio, produced)
         return
     listfile = outdir / _FETCH_CONCAT_LIST
     listfile.write_text(
@@ -6611,11 +6838,17 @@ def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0
     # row (`ffmpeg -f concat ... -c:a flac`, the 2 923 366 615 s pull) was the
     # box's top pressure at io 25.5 MB/s in 437 ops/s of 58 KB writes while the
     # owner's desktop stalled. Two rows could reach it at once (the fetch lock
-    # is per OUTDIR, the long-row rule only separates long from long), and the
-    # FLAC entropy coder is the expensive half of the join: it re-encodes bytes
-    # that were already FLAC on disk. So the join is serialised for the whole
-    # process and encoded on ONE thread — the work still lands, it just stops
-    # fighting the desktop for 20 cores.
+    # is per OUTDIR, the long-row rule only separates long from long). So the
+    # join is serialised for the whole process and encoded on ONE thread — the
+    # work still lands, it just stops fighting the desktop for 20 cores.
+    # MEASURED 2026-11-15, the same 1 618.7 MB 8-part set, both ways on this box:
+    # a FLAC frame SPLICE (byte copy, no entropy coder) took 90.45 s and this
+    # re-encode took 89.79 s — 18 MB/s either way. The join is bound by READING
+    # AND WRITING 1.6 GB, not by the encoder, so there is no re-encode to skip
+    # and `-threads` is not the lever (measured on a smaller set: -threads 1
+    # 1.60 s, -threads 8 1.83 s, default 4.10 s). What WAS repeated work here
+    # was the full 76.46 s decode this function ran on its OWN output to learn
+    # a length its header already held; that is now a 0.16 s header read.
     # `-compression_level 0` was tried and REJECTED by the A/B: on 4 min of pink
     # noise it wrote 5.25 MB against 4.75 MB (+11 % of exactly the IO op this
     # DM accuses) and saved 0.05 s of wall time. Cheaper bytes, not cheaper CPU,
@@ -6631,8 +6864,19 @@ def _finalize_fetch_parts(outdir: Path, out_audio: Path, expected_s: float = 0.0
              str(out_audio)],
             capture_output=True, timeout=3600,
         )
+    # A CLEAN rc=0 close means the FLAC muxer rewrote STREAMINFO total_samples,
+    # so the length is in the file's head and no decode can say anything the
+    # header did not (`_clean_part_seconds`'s own contract). MEASURED
+    # 2026-11-15 on this box, the 1 618.9 MB join of the 8-part 171 341 s row:
+    # `_flac_seconds_probe` decoded it for 76.46 s to answer 96 255.216 s;
+    # `_clean_part_seconds` read the head for 0.16 s and answered the SAME
+    # 96 255.216 s — 476.7x, and the 76 s was pure repeat work on bytes the
+    # encoder had just written. The decode stays the authority everywhere the
+    # close was not clean: a killed part keeps STREAMINFO at 0, which is why
+    # `_clean_part_seconds` fails CLOSED through to the probe whenever the
+    # header answers nothing.
     produced, answered = (
-        _flac_seconds_probe(out_audio) if proc.returncode == 0 else (0.0, True)
+        _clean_part_seconds(out_audio) if proc.returncode == 0 else (0.0, True)
     )
     if not answered:
         raise RuntimeError(
@@ -6832,6 +7076,17 @@ def _fetch_into_parts(
     total_sec = _video_duration_sec(platform, video_id)
     offset_in = _fetch_offset_read(outdir)
     if out_audio.is_file():
+        # NOT `_clean_part_seconds`: `audio.flac` can be truncated AFTER a clean
+        # close by an outside sweeper, and that shape keeps a full header
+        # (`test_a_killed_part_has_no_header_and_still_decodes`'s docstring
+        # records the measurement). Trusting the head there would call a
+        # chopped file complete and hand a truncated transcript to the ASR —
+        # a quality loss, which this change may not buy.
+        # The 76 s decode is still gone where it actually repeated:
+        # `_finalize_fetch_parts` now writes this file's length into
+        # `_flac_seconds_sidecar` on the clean close, so this probe is a
+        # (size, mtime_ns) HIT — and an outside truncation changes the size,
+        # which misses the cache and forces the decode. Cheap AND safe.
         done, answered = _flac_seconds_probe(out_audio)
         if not answered:
             # A finished file is 460 MB of audio. A probe that could not run is
@@ -7648,7 +7903,26 @@ def _transcribe_audio_source(
         "words": words,
         "resumed_chunks": len(chunks) - len(missing),
         "wall_sec": round(wall, 3),
-        "speed_x": round(speech_sec / wall, 2) if wall > 0 else 0.0,
+        # THROUGHPUT OF THE WORK THIS RUN ACTUALLY DID, NOT OF THE JOB.
+        #
+        # MEASURED 2026-11-15 (audit D7): `speed_x` was `speech_sec / wall`, where
+        # `wall` starts at the job's own start and the chunks already done are
+        # skipped — so a resumed job reported `179.84x realtime` (`worker.log:8095`)
+        # after transcribing 61 of 317 chunks. Any cost claim read off that line was
+        # inflated, and the honest first-pass number is 4-13x.
+        #
+        # The fix divides the speech THIS RUN transcribed by the wall THIS RUN
+        # spent. `speech_done` is the counter both the sequential and the hybrid
+        # paths advance per completed chunk; when a run resumed everything there is
+        # no work at all, and the number honestly becomes 0 rather than infinite.
+        "speed_x": (
+            round(speech_done / wall, 2)
+            if wall > 0 and speech_done > 0
+            else 0.0
+        ),
+        # The whole-job rate is kept as its own field so a reader can still see
+        # "this VOD is 6.2x its own duration" without mistaking it for throughput.
+        "job_speed_x": round(speech_sec / wall, 2) if wall > 0 else 0.0,
         # Parakeet has no language DETECTION: the stored rows carry the
         # explicit job language, and lang stays None for auto-detect runs
         # (the done-time channel-language correction stamps the family).
@@ -9090,6 +9364,72 @@ def _park_stalled_attempt(job_id: str, message: str) -> bool:
     return moved
 
 
+_PARTIAL_PARK_AFTER = 6
+_PARTIAL_PARK_S = 6 * 3600.0
+
+
+def _park_partial_resume(job_id: str, platform: str, video_id: str, message: str) -> bool:
+    """Park a job that FAILED while holding resumable progress, don't spend it.
+
+    THE DEFECT THIS CLOSES (measured by the transcription audit, 2026-11-15):
+    fifteen rows sat at `attempts = max_attempts` with a manifest on disk and
+    transcripts already in the database. They were not unfixable — their next
+    run would have resumed. They were unreachable: `_process_job`'s generic
+    handler wrote `status='failed'` and charged the last attempt, `queue_policy`
+    then excluded the video forever, and pass 2's `NOT EXISTS` cannot see a row
+    that exists. The progress was on disk the whole time and nothing would ever
+    read it again.
+
+    The rule: a failure is a verdict about the VIDEO only when there is nothing
+    to resume. When a manifest exists AND the video already holds transcript
+    rows, the work is PARTIAL and the retry is the whole point — so the row is
+    parked `queued` with a backoff and `attempts` is left exactly as it was.
+
+    Bounded by `_PARTIAL_PARK_AFTER` parks (counted in `stall_count`, which the
+    UI already renders), so a genuinely broken row still dies instead of
+    cycling forever. Returns True when the row moved; False means the caller
+    must take the ordinary failure path.
+    """
+    try:
+        manifest = _manifest_path(platform, video_id)
+        if manifest is None or not Path(manifest).is_file():
+            return False
+        rows = archive_db.query(
+            "SELECT COUNT(*) AS n FROM transcripts WHERE platform=? AND video_id=?",
+            (platform, video_id),
+        )
+        if not rows or int(rows[0]["n"] or 0) <= 0:
+            # A manifest with zero committed rows is not resumable progress: the
+            # work has produced nothing, so the ordinary failure path is honest.
+            return False
+        cur = archive_db.execute(
+            "SELECT COALESCE(stall_count, 0) AS n FROM archive_jobs WHERE id=?",
+            (job_id,),
+        )
+        parks = int(cur[0]["n"] or 0) + 1 if cur else 1
+        if parks > _PARTIAL_PARK_AFTER:
+            return False
+        now = _now_iso()
+        moved = bool(getattr(archive_db.execute(
+            "UPDATE archive_jobs SET status='queued', stall_count=?, "
+            "next_retry_at=?, error=?, updated_at=?, heartbeat=?, "
+            "work_heartbeat=?, worker_pid=NULL "
+            "WHERE id=? AND status='running'",
+            (parks, archive_db._now_iso_plus(_PARTIAL_PARK_S),
+             f"partial resume parked ({parks}/{_PARTIAL_PARK_AFTER}): "
+             f"{message}"[:400], now, now, now, job_id),
+        ), "rowcount", 0))
+    except Exception:
+        logger.debug("partial park failed for %s — falling back", job_id, exc_info=True)
+        return False
+    if moved:
+        logger.warning(
+            "transcribe job %s PARTIAL-PARKED (%d/%d), progress kept: %s",
+            job_id, parks, _PARTIAL_PARK_AFTER, message[:200],
+        )
+    return moved
+
+
 def _merge_transcript_fts() -> None:
     """Merge the transcript FTS index ONE job just wrote — bounded, own index only.
 
@@ -9402,8 +9742,9 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                     # each fresh child re-stamping the tag for the ~4 s it
                     # lived, which is why "another consumer owns the queue"
                     # and "spawn:" alternate — a self-sustaining loop that
-                    # re-pays CHILD_FIRST_INFERENCE_READ_MB (1 653.6 MB) per
-                    # spawn and leaves the running row to be requeued as
+                    # re-pays CHILD_FIRST_INFERENCE_READ_MB (1 653.6 MB of
+                    # import + weights) per spawn and leaves the running row
+                    # to be requeued as
                     # "owning process is gone" (job transcribe-twitch-
                     # 2913431098: claimed 12:26:58Z, requeued 12:28:38Z,
                     # attempts 1 -> 2, fetch abandoned at 85%).
@@ -9688,6 +10029,16 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             logger.warning("transcribe job %s failed (yt-dlp): %s", job_id, exc)
         else:
             logger.exception("transcribe job %s failed", job_id)
+        # PARTIAL PROGRESS OUTRANKS THE FAILURE VERDICT (see _park_partial_resume).
+        # A job that failed while holding a manifest and committed rows is
+        # resumable; writing `failed` here would spend its last attempt and make
+        # it permanently unreachable.
+        if _park_partial_resume(job_id, platform, video_id, f"{type(exc).__name__}: {exc}"):
+            return {
+                "job_id": job_id,
+                "parked": "partial",
+                "error": str(exc)[:400],
+            }
         archive_db.update_job(job_id, status="failed",
                               error=f"{type(exc).__name__}: {exc}"[:400])
         return {"job_id": job_id, "error": str(exc)}
@@ -10130,7 +10481,8 @@ def run_worker(
     # THE GATE IS READ BEFORE THE MODEL IS LOADED. MEASURED 2026-11-11
     # (stutter DMs dm-332455be / dm-0748946d, `python.exe(20780)` tree at 8-9 %
     # of the machine, 3 episodes in 60 min): every `--once` pass loaded
-    # torch+panns+parakeet (CHILD_FIRST_INFERENCE_READ_MB = 1 653.6 MB) and then
+    # torch+panns+parakeet (CHILD_FIRST_INFERENCE_READ_MB = 1 653.6 MB, of which
+    # ~1.1 GB is the import and 416.5 MB the weights) and then
     # found the gate closed — `claim_gate_reason()` answering "user focus on
     # <channel>" or "no queued row is due" — ran for its hour claiming nothing,
     # and the supervisor respawned it: 1.65 GB of model re-reads per hour for
@@ -10327,8 +10679,8 @@ def _run_worker(
         once_deadline = time.monotonic() + _once_max_seconds() if once else None
         # When this pass last HELD work. A pass that has loaded the ASR graph
         # must not give that up because of a momentary gap (a requeued row in
-        # its backoff, a gate cooldown): the next spawn re-reads
-        # CHILD_FIRST_INFERENCE_READ_MB all over again. A pass that never
+        # its backoff, a gate cooldown): the next spawn re-reads that import
+        # bill (CHILD_FIRST_INFERENCE_READ_MB) all over again. A pass that never
         # claimed anything keeps the old behaviour (exit at once) — it has no
         # model to keep, and _has_any_job_row already filtered the empty queue.
         once_grace = _once_grace_seconds() if once else 0.0

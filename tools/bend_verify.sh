@@ -373,6 +373,8 @@ NEGATIVE_DASH.bend=a_dash_only_row_is_never_skipped
 NEGATIVE_CLIP.bend=a_non_clip_row_never_enters_the_clip_leg
 NEGATIVE_CLIPHOLD.bend=a_clip_is_never_held_back
 NEGATIVE_PARKED.bend=an_interactive_resolve_is_never_parked
+NEGATIVE_ARRIVAL.bend=a_pending_earlier_chunk_holds_every_later_one
+NEGATIVE_TERMINAL.bend=resumable_work_is_never_terminal
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -497,6 +499,12 @@ the_still_recording_decision_is_the_long_row_without_a_playlist
 an_interactive_resolve_is_never_parked
 a_dry_budget_parks_background_work
 the_parking_decision_is_an_auto_request_with_a_dry_budget
+a_pending_earlier_chunk_holds_every_later_one
+a_chunk_whose_turn_has_come_is_emitted
+the_emit_decision_is_rows_and_no_waiting_chunk
+resumable_work_is_never_terminal
+work_with_nothing_to_resume_is_terminal
+the_terminal_verdict_is_the_absence_of_a_resume
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \

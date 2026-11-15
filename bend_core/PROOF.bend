@@ -929,3 +929,40 @@ def Laws.the_parking_decision_is_an_auto_request_with_a_dry_budget(is_user, budg
           {==}
         case False{}:
           {==}
+
+# ---------------------------------------------------------------------------
+# LAW FAMILY 19 -- emit order, and the partial-work verdict (see LAWS.bend)
+
+def Laws.a_pending_earlier_chunk_holds_every_later_one():
+  {==}
+
+def Laws.a_chunk_whose_turn_has_come_is_emitted():
+  {==}
+
+def Laws.the_emit_decision_is_rows_and_no_waiting_chunk(has_rows, waiting):
+  match has_rows:
+    case True{}:
+      match waiting:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match waiting:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+def Laws.resumable_work_is_never_terminal():
+  {==}
+
+def Laws.work_with_nothing_to_resume_is_terminal():
+  {==}
+
+def Laws.the_terminal_verdict_is_the_absence_of_a_resume(is_resumable):
+  match is_resumable:
+    case True{}:
+      {==}
+    case False{}:
+      {==}

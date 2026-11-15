@@ -2,9 +2,9 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 94,
+  "section": 95,
   "commit": "uncommitted (§94)",
-  "verdict": "§94: the clip latency class CLOSED at the source. Two real defects found, both proven by measurement and fixed: (1) the preview's clip resolve called the GQL helper with the DEFAULT `source='auto'`, so the rate governor parked the owner's click for up to MAX_AUTO_WAIT_S whenever the learned budget was dry — four clips through the falsifier alternated 3141/305/3120/314 ms of `ready` while the identical API calls answered 15-16 ms and the log read `session_resolved server_ms=15`; now `get_clip_signed_variants_sync` declares `source='user'` and the two interactive `get_vod_playback_sync` call sites (preview/hls.py refresh, session.py master rebuild) pin `origin='user'`. (2) a warmed CLIP was counted as 'still recording' (a clip has no playlist, `playlist_age_sec` answers None, the VOD-only branch read that as a running broadcast) and the head it had just written was discarded — one 120 s pass counted 49 such rows and only 4 of 127 planned clips ever had a head. Falsifier after both fixes: rc=0, 11 arms, 0 failed — clips 361/399/353/551 ms with ready 262-307 ms (was 3141/3120). Warm-pass ordering now emits clips before long-form rows so a truncated pass cannot starve the rows that break 3000 ms. Bend gate green: 63 laws, 17 negative controls, 56 mirror files; new families 17 (clip_is_never_still_recording / still_recording_decision) and 18 (interactive_resolve_is_never_parked / parking_decision). Touched suite: 116 passed (rate_budget_pool_law, clip_warm_law, warm_list_refresh, warm_batch_law, rl_counter).",
+  "verdict": "§94: the clip latency class CLOSED at the source. Two real defects found, both proven by measurement and fixed: (1) the preview's clip resolve called the GQL helper with the DEFAULT `source='auto'`, so the rate governor parked the owner's click for up to MAX_AUTO_WAIT_S whenever the learned budget was dry — four clips through the falsifier alternated 3141/305/3120/314 ms of `ready` while the identical API calls answered 15-16 ms and the log read `session_resolved server_ms=15`; now `get_clip_signed_variants_sync` declares `source='user'` and the two interactive `get_vod_playback_sync` call sites (preview/hls.py refresh, session.py master rebuild) pin `origin='user'`. (2) a warmed CLIP was counted as 'still recording' (a clip has no playlist, `playlist_age_sec` answers None, the VOD-only branch read that as a running broadcast) and the head it had just written was discarded — one 120 s pass counted 49 such rows and only 4 of 127 planned clips ever had a head. Falsifier after both fixes: rc=0, 11 arms, 0 failed — clips 361/399/353/551 ms with ready 262-307 ms (was 3141/3120). Warm-pass ordering now emits clips before long-form rows so a truncated pass cannot starve the rows that break 3000 ms. Bend gate green: 63 laws, 17 negative controls, 56 mirror files; new families 17 (clip_is_never_still_recording / still_recording_decision) and 18 (interactive_resolve_is_never_parked / parking_decision). Touched suite: 116 passed (rate_budget_pool_law, clip_warm_law, warm_list_refresh, warm_batch_law, rl_counter). | §95: the transcript pipeline's two audit findings closed with red/green arms. (1) `seg_idx` was allocated in chunk-ARRIVAL order — 441 867 of 8 382 937 live rows (5.3%) had it disagreeing with `start_sec`; `_ChunkTranscribeState` now carries `chunk_order` + a `pending` buffer and `_drain_in_order_locked` assigns the index at emission, with a `final` drain so a chunk that produced nothing cannot strand the tail. (2) a partial transcription was written `failed` and charged its last attempt, making 15 manifest-bearing rows unreachable; `_park_partial_resume` now parks them `queued` with `attempts` untouched, bounded at 6 parks. Bend gate green: 69 laws, 19 controls, 58 mirrors.",
   "claimed_at": "2026-11-15T00:00Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "measure-everything",
@@ -20,7 +20,7 @@
     "frontend_full_after": "1371 passed / 93 files",
     "falsifier_after": "7/7 arms green, limit 3000 ms, 0 failed",
     "click_timeline": "live click 1.1-1.25 s end to end (real Chromium, built bundle)",
-    "bend_gate": "63 laws, 17 controls, 56 mirror files, gate green",
+    "bend_gate": "69 laws, 19 controls, 58 mirror files, gate green",
     "frontend_full_after_paste": "1342/1342 (91 files, 49.7 s), tsc --noEmit clean",
     "backend_three_chunks": "A 1020 passed / B 1056 passed / C 772 passed (2848 total, 8 failed)",
     "backend_failures_remaining": "all pre-existing and outside the §77 diff: 3 need a GPU or model cache this box does not have free (test_gpu_batching, test_photon_asr_weights, test_preview_asr_worker), 2 pin App.tsx strings that no longer exist (test_sync_ceiling_is_measured_not_guessed, test_telemetry_does_not_spend_the_click_connections), 1 is order-dependent (test_ytdlp_download_opts passes alone), 2 are network-dependent (test_original_titles, and the asr fetch-ceiling timing assertion)",
@@ -157,7 +157,8 @@
     "slide_restore_tests": "src/previewPlayerUtils.test.ts 59 passed, incl. 'a failed slide restores, never dies at 0'",
     "gate_after_100_26": "578 passed / 1 failed (pre-existing prefetch arm, proven on e27a9e39^) in 291 s, ceiling 20%",
     "clip_class": "rc=0 11 arms 0 failed; clips 361/399/353/551 ms",
-    "touched_suite_94": "116 passed"
+    "touched_suite_94": "116 passed",
+    "transcript_fixes": "169 passed (1 known parakeet flake, green isolated)"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
