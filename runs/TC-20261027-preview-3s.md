@@ -19353,3 +19353,64 @@ its own words. The `--allow-busy` runs against the owner's Chrome (§100.25) are
 | `pytest backend/tests/test_preview_selection_law.py` | **11 passed** |
 | `pytest backend/tests/test_transcribe_stall_law.py` | (same run, 11 passed, 5.23 s) |
 | `npx vitest run src/previewRetryLaw.test.ts` | **12 passed** |
+
+### §100.27 — The transcription queue was enqueue-only: 50 jobs, zero consumers
+
+Audit of the transcription pipeline, 2026-11-15, found the pipeline **silently dead** on this box while
+its UI reported work in progress.
+
+**The measurement.** `GET /api/archive/jobs` → 50 rows, `{"queued": 50}`, every one `attempts: 0`,
+`worker_pid: null`, `heartbeat` 30 minutes stale, `error: null`. Nothing was ever going to run them.
+
+**Root cause — two gates that disagreed.** `app.py` boots the archive worker only when
+`features["transcribe-vod"]` OR `["chat-live"]` is on; both were **false**, so boot logged
+`Archive worker boot skipped (transcribe-vod and chat-live disabled)` and started no consumer.
+`queue_policy.auto_transcribe_enabled()` — the function that decides whether to CREATE work — read only
+the `archive_auto_transcribe` **setting**, which was **true**, and never consulted the flag. 50 jobs
+were created in 45 minutes for a consumer that had refused to start.
+
+**Why the owner's own configuration made this a defect, not a preference.** His settings say
+`archive_auto_transcribe: true`, `archive_transcribe_latest_per_channel: 5`,
+`archive_transcribe_concurrency: 1`, `download_transcript_sidecar: true` (SRT),
+`asr_language: "pt"`. He asked for transcription in four separate settings while one flag he never saw
+switched the consumer off.
+
+**Three fixes, all in the same pass:**
+
+1. `queue_policy.auto_transcribe_enabled()` now returns `False` when the feature is off — enqueue and
+   consume read the same flag. Proven both arms without a server:
+   `with transcribe-vod OFF -> False` / `with transcribe-vod ON -> True`.
+2. `/api/archive/jobs` stamps `blocked: "feature transcribe-vod is off, so no worker consumes this
+   queue"` on queued rows, so the QueueTab can never render an orphan queue as progress again.
+3. `PUT /api/settings/features` now calls the new `ensure_worker_running()` when the flag turns on.
+   The boot gate is the only starter in an unfrozen build and it runs once at startup, so enabling the
+   feature previously required a restart — and a restart re-reads 1.65 GB of models.
+
+`ensure_worker_running()`'s contract, proven in isolation before the server was touched:
+
+```
+worker thread before: None -> ensure_worker_running() -> True -> alive: True
+second call -> True, same thread: True        (idempotent: never two workers)
+still alive after 4 s: True -> stop_worker() -> stopped cleanly: True
+```
+
+**End to end, on the live server after a controlled restart:**
+
+| | before | after |
+|---|---|---|
+| features | `transcribe-vod: false` | `transcribe-vod: true` |
+| queue | `{"queued": 50}`, no worker | `{"running": 1, "queued": 49}` |
+| `worker_pid` | none | **22388** |
+| worker's children | — | `ffmpeg.exe(34372)`, `ffmpeg.exe(41000)` |
+
+The worker is decoding, not idling: two ffmpeg children, 23 threads, 111 MB RSS, claiming jobs in
+order. A job whose VOD is subscriber-only fails with the platform's own words
+(`subscriber-only Twitch VOD: no rendition is playable without a channel-subscription cookie`) and
+moves on — a real refusal, correctly surfaced.
+
+**What already worked, measured the same pass:** a real transcript carries 2 528 segments with
+`start_sec`, `end_sec` and `words_json` per-word timings
+(`twitch/2912990723`, first segment `28.6–29.4 s "Eu troquei!"`), and search returns
+`offset_sec: 17983.76`, `score`, `lang`, `partial: false` in **619 / 903 / 1460 ms** for
+`gol` / `jogo` / `league of legends`. The 5 603 ms first reading was cold start, not the query.
+A one-character query is rejected with HTTP 400 — validation, not a failure.
