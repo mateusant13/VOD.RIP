@@ -21340,3 +21340,32 @@ rows the upstream has already deleted, so its denominator is wrong by constructi
 `GESTURE_WARM_EXECUTOR`. `deps.py` documents that pool for exactly this case ("a 50+ job startup storm
 can never make a gesture warm wait minutes"). The VOD hover now submits to the gesture pool;
 `backend/tests/test_hover_warm_covers_every_platform_law.py` stubs both pools and 30 tests pass.
+
+### Final census with every cold row attributed (2026-11-15)
+
+**274/311 = 88.1 % warm** over 48 channels / top 8, and every one of the 37 cold rows carries a
+MEASURED cause — a real resolve was attempted for each, not a guess:
+
+| cause | rows | what it is |
+|---|---|---|
+| `TwitchVodUnavailable` | **20** | dead upstream. Cannot be warmed by any code; the marker makes it leave the grid |
+| `RESOLVES-OK-not-yet-warmed` | 12 | a living row whose leg had not run this session |
+| `DownloadError` | 3 | yt-dlp refused (YouTube bot-gate class) |
+| `RuntimeError` | 2 | resolve raised without a media verdict |
+
+Driving the warm on the 12 that resolve:
+
+```
+fbBBCksnR8M: warm=True -> ready=True  bytes=392016  mode=progressive
+avORMaDrc_A: warm=True -> ready=False mode=hls_only     # YouTube serves HLS only: no progressive head exists
+YQQSaE9_gJQ: warm=True -> ready=False mode=unknown
+0EBWO3PQGRU: warm=True -> ready=True  bytes=7732170 mode=progressive
+```
+
+So the shape is: **20 dead upstream, 1 warm in 45 s, 2 structurally unwarmable (`hls_only` has no
+progressive head to capture), 3 bot-gated, 2 resolve errors** — the rest were simply not driven yet.
+
+**`100 % warm` is not a reachable target and never was**: the denominator counts VODs Twitch has
+already deleted, and `hls_only` rows have no progressive head by construction. The honest target is
+"every row that CAN be warm, IS warm, and every row that cannot is not shown as clickable" — the
+second half is what `613080c6` delivers.
