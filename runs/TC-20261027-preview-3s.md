@@ -21560,3 +21560,45 @@ soon as the picture moves; the card simply refuses to pay 900 KB before the firs
 the same tab — see the numbers in §79. `npx tsc --noEmit` reports one error, in
 `src/components/LivePlayerPopup.test.tsx(2745,39)`, which reproduces on a stashed tree and is
 therefore pre-existing, not this change.
+
+## §79 — THE LEVEL FIX, MEASURED (2026-11-15)
+
+Same arm, same tab, same limit. Five consecutive isolated runs of `url:card` pinned to
+`https://www.youtube.com/@LofiGirl/live`:
+
+| before (§78) | after |
+|---|---|
+| 2 024 / 2 461 / 2 555 / 2 924 / 3 171 / 3 738 / 4 378 ms | 2 075 / 2 085 / 2 504 / 3 556 ms |
+| median 2 924, worst 13 668 | median 2 295, worst 3 556 |
+
+The full 6-pin matrix on the same tab, `EXIT=0`:
+
+| arm | ms |
+|---|---|
+| `url:card` (Twitch VOD) | 1 042 |
+| `url:card:2` (Kick VOD) | 321 |
+| `url:card:3` (YouTube video) | 191 |
+| `url:card:4` (Twitch clip) | 1 027 |
+| `url:card:5` (Kick clip) | 1 822 |
+| `url:card:6` (YouTube live) | **2 407** |
+| `live#1` / `live#2` | 777 / 2 341 |
+| `vod` | 696 |
+| `live#1:hold 20 000 ms` | PLAYED THROUGH, buffering overlay 0 ms |
+| `vod:hold 20 000 ms` | PLAYED THROUGH (warm handed over to cold), buffering overlay 0 ms |
+
+**The honest caveat, and it is the instrument's own words**: the run reported
+`measurement class: passed-in-stalled-window` — the governor was in a crit stall window
+(26 stall windows, peak_gap 18 316 ms, 3 independent stutter signals over line). The budget
+held at that load; product latency on a quiet box is therefore not what this run proves. The
+number below the limit is real; the headroom is not measured.
+
+**What remains, named rather than hidden.** After the level fix the remaining cost of the live
+card is the FIRST FRAGMENT's production: `startLevel: 0` now requests the 360p variant (13
+`resource?id=e4d145af…` in the API log, the id the master lists for 640x360), and the server
+answers it in 515 ms / ttfb 421 ms on a cold session. The prefetch cache cannot help — its own
+log says `prefetch not used: reason=no-video-id` for a live URL, which is correct: a live
+segment is ephemeral and keying it would serve stale bytes. The server-side rung keepwarm was
+implemented and refuted on 2026-10-27 (§31) because the live rung URL is re-minted per master
+response, so a keeper refresh never matches the next click's URL. A further cut there needs a
+different mechanism (warming the VARIANT the master will mint for the next click), not a
+re-run of the refuted one.

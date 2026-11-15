@@ -2,7 +2,7 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 77,
+  "section": 79,
   "commit": "862821d4",
   "verdict": "PASSED — family 19 (5 laws, 80 total) and the dead-row marker are proven end to end",
   "claimed_at": "2026-11-15T00:00Z",
@@ -384,22 +384,30 @@
   "platform_matrix": {
     "surface": "owner Chrome tab, VODRIP_ATTACH=127.0.0.1:9222",
     "arms": {
-      "twitch_vod": 527,
-      "kick_vod": 523,
-      "youtube_video": 246,
-      "twitch_clip": 655,
-      "kick_clip": 886,
-      "youtube_live_url": 2700,
-      "twitch_live": 713,
-      "twitch_live_2": 739
+      "twitch_vod": 1042,
+      "kick_vod": 321,
+      "youtube_video": 191,
+      "twitch_clip": 1027,
+      "kick_clip": 1822,
+      "youtube_live_url": 2407,
+      "twitch_live": 777,
+      "twitch_live_2": 2341
     },
-    "worst_ms": 2700,
+    "worst_ms": 2407,
     "limit_ms": 3000,
-    "verdict": "pass"
+    "verdict": "pass",
+    "exit_code": 0,
+    "caveat": "passed-in-stalled-window: governor crit, peak_gap 18316ms; budget held at that load"
   },
   "warm_window": {
     "hold_ms": 20000,
     "result": "PLAYED THROUGH (warm body handed over to cold)",
     "buffering_overlay_ms": 0
+  },
+  "live_card_before_after": {
+    "before_p50": 2924,
+    "after_p50": 2295,
+    "before_worst": 13668,
+    "after_worst": 3556
   }
 }
