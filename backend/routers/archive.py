@@ -1347,6 +1347,23 @@ def archive_jobs(limit: int = Query(50, ge=1, le=500)):
         }
         for j in jobs:
             j["title"] = titles.get((j["platform"], j["video_id"]), "")
+    # A QUEUE WITH NO CONSUMER MUST SAY SO. Measured 2026-11-15: with
+    # `features["transcribe-vod"]` false the boot gate starts no worker, yet
+    # search enrichment and the scheduler kept enqueueing — `/api/archive/jobs`
+    # then returned 50 rows as `queued` with `error: null`, `attempts: 0` and a
+    # heartbeat 30 minutes old. The QueueTab polls this every 3 s and rendered
+    # them as work in progress; nothing would ever pick them up. `blocked`
+    # names the reason on the rows themselves, where the reader already looks.
+    if jobs and any(j.get("status") == "queued" for j in jobs):
+        try:
+            from services.feature_registry import is_enabled as _fe_on
+
+            if not _fe_on("transcribe-vod") and not _fe_on("chat-live"):
+                for j in jobs:
+                    if j.get("status") == "queued":
+                        j["blocked"] = "feature transcribe-vod is off, so no worker consumes this queue"
+        except Exception:  # noqa: BLE001 - reporting must never fail the list
+            pass
     return {"jobs": jobs}
 
 

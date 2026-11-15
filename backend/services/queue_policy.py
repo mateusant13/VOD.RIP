@@ -130,7 +130,23 @@ def auto_transcribe_enabled() -> bool:
     storm, which is a BUDGET problem, not a permission problem — the
     per-pass budget and the priority ordering already bound the storm, so
     the gate is now a user-visible setting that defaults to the behaviour
-    that actually does the job."""
+    that actually does the job.
+
+    THE FEATURE FLAG IS THE PERMISSION, AND THIS FUNCTION USED TO IGNORE IT.
+    Measured 2026-11-15: `features["transcribe-vod"]` was false, so the boot
+    gate in app.py answered "Archive worker boot skipped (transcribe-vod and
+    chat-live disabled)" and started NO consumer -- while this function read
+    only `archive_auto_transcribe` (true) and kept enqueueing. Fifty jobs
+    accumulated in 45 minutes with `attempts: 0`, `worker_pid: null` and a
+    heartbeat 30 minutes stale: work the user could see queued and nothing
+    that would ever run it. A queue nobody consumes is worse than a feature
+    that refuses, because it looks like progress. The two gates now read the
+    SAME flag, so "enqueue" and "consume" cannot disagree again.
+    """
+    from services.feature_registry import is_enabled as _feature_on
+
+    if not _feature_on("transcribe-vod"):
+        return False
     return _env_bool(
         ENV_AUTO_TRANSCRIBE, bool(_setting("archive_auto_transcribe", True))
     )

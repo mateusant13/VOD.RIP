@@ -10637,6 +10637,37 @@ def start_worker(**kwargs: Any) -> threading.Thread:
     return thread
 
 
+def ensure_worker_running() -> bool:
+    """Start the in-process worker if the queue has no consumer. True when one runs.
+
+    ENABLING THE FEATURE MUST START THE CONSUMER, NOT ONLY ALLOW IT. Measured
+    2026-11-15: `features["transcribe-vod"]` was turned on through
+    `PUT /api/settings/features`, the flags showed true, and the queue stayed at
+    `{"queued": 50}` with `running: 0` and no `worker_pid` -- because the boot
+    gate in app.py is the ONLY caller of `start_worker()` for an unfrozen build,
+    and it runs once at startup. The user's own setting (`archive_auto_transcribe:
+    true`, sidecar SRT on, 50 jobs queued by the scheduler) therefore described
+    work that could never start without restarting the app, and a restart costs a
+    1.65 GB model re-read. Callers that flip the flag call this instead.
+
+    Idempotent: a live thread is left alone, so polling it is cheap.
+    """
+    with _worker_lock:
+        thread = _worker_thread
+    if thread is not None and thread.is_alive():
+        return True
+    try:
+        start_worker()
+        return True
+    except Exception:  # noqa: BLE001 - never fail the setting write
+        import logging
+
+        logging.getLogger(__name__).debug(
+            "ensure_worker_running could not start the worker", exc_info=True
+        )
+        return False
+
+
 def stop_worker(*, timeout: float = 6.0) -> None:
     """Signal the in-process worker loop to exit and wait for it.
 
