@@ -21166,3 +21166,24 @@ POST /api/preview/warm {"url": "https://www.twitch.tv/videos/2929689664"}
 after ~2 s: {'ready': True, 'bytes': 482220, 'seconds': 12.78,
              'playlist_cached': True, 'session_available': True}
 ```
+
+### Falsifier after both fixes
+
+`node scripts/verify-live-preview-3s.mjs` -> **exit 0**, attempted 7 / failed 0 / skipped 0 / invalid 0.
+
+| Arm | ms |
+|---|---|
+| startup | 1 858 |
+| live#1 | 1 172 |
+| live#2 | 802 |
+| live:hover | 560 |
+| vod | 542 |
+| live#1:hold (20 s) | PLAYED THROUGH, 0 ms buffering |
+| vod:hold (20 s) | PLAYED THROUGH (warm body handed over to cold), 0 ms buffering |
+
+Host at measurement: cpu 66 % of 20 (13 busy), gate GREEN, disk latency 0.6 ms. Class:
+`passed-in-stalled-window` (governor reported a crit stall window; the budget held anyway).
+
+**Surface caveat, unchanged:** the verdict belongs to the guest-headless surface. The guest path
+proves the code; the owner's own tab still needs one arm with `VODRIP_ATTACH`. That is not a claim I
+can make from here.
