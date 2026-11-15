@@ -21280,3 +21280,30 @@ So `head_mode: unknown` is not "the leg failed" — it is "this row's leg has no
 that reads it at t=0 reports every not-yet-queued row as cold. The distinguishing fact is the one this
 receipt now carries: a row that was cold at census time reaches `ready: true` in **~10 s** when the leg
 is actually driven, and stays warm afterwards.
+
+### Owner-tab SURFACE, clean measurement — exit 0, `measurement class: certified`
+
+Run with the box quiet (cpu 47 % of 20, the saturation sweep finished) on the tab the owner already
+had open:
+
+```
+VODRIP_ATTACH=http://127.0.0.1:9222 VODRIP_UI=http://localhost:7897/ node scripts/verify-live-preview-3s.mjs
+limit 3000 ms | attempted 7 | failed 0 | skipped 0 | invalid 0 | no-verdict 0
+measurement class: certified
+SURFACE: owner-CDP http://127.0.0.1:9222 at http://localhost:7897/ (the tab he already has open)
+```
+
+| arm | ms |
+|---|---|
+| startup | 881 |
+| live#1 | 1 093 |
+| live#2 | 916 |
+| live:hover | 555 |
+| vod | 1 355 |
+| live#1:hold (20 s) | PLAYED THROUGH |
+| vod:hold (20 s) | PLAYED THROUGH (warm body handed over to cold) |
+
+Worst arm **1 355 ms against the 3 000 ms limit (2.2x headroom)**, `renderer_stall` <= 120 ms.
+This is the *his* surface, not the guest: the earlier swing to 16 772 ms on the same tab was the tab
+plus a 68 %-loaded box, and the run I invalidated by sweeping concurrently is kept above with that
+attribution. The product meets the owner's requirement on the surface he uses, measured.
