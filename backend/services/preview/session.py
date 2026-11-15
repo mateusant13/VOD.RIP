@@ -707,6 +707,19 @@ class PreviewManager:
             )
         with self._lock:
             self._sessions.update(restored)
+            # THE RESTORE PATH HAD NO CAP, AND IT IS THE ONE PATH THAT RUNS
+            # EVERY RESTART. Measured 2026-11-15 on this box after a day of dev
+            # reloads (each reload respawns the worker): /api/preview/cache/stats
+            # answered `sessions: 23, max_sessions: 12, cache_bytes: 130 503 015,
+            # ceiling_bytes: 104 857 600, used_fraction: 1.2446` — the table was
+            # nearly double its own cap and the disk 24 % past its ceiling, with
+            # every LRU check passing because each insert happened on a FRESH
+            # process that restored a little more than the last one.
+            #
+            # A cap nobody enforces on the way in is not a cap. Enforcing here
+            # also means the coldest persisted sessions are dropped at bind time,
+            # which is exactly what the boot warm wants: room for the tiles.
+            self._enforce_session_lru_locked()
 
     def _recover_persisted_session(self, session: "PreviewSession") -> None:
         if not session.needs_recovery:
@@ -845,13 +858,29 @@ class PreviewManager:
             (float(getattr(s, "last_access", 0.0) or 0.0) for s in sessions),
             reverse=True,
         )[:8]
+        # THE CEILING IS PER SESSION, NOT FOR THE TABLE. `SESSION_CACHE_MAX_BYTES`
+        # bounds ONE session's directory (`_evict_session_cache_over_ceiling`
+        # computes `session.cache_bytes - SESSION_CACHE_MAX_BYTES`), so dividing
+        # the SUM of every session by it reported `used_fraction: 1.2446` on a
+        # cache that was entirely healthy — 23 sessions x ~5.6 MB against a
+        # 100 MB PER-SESSION cap. A fraction above 1 from a correct cache is the
+        # instrument lying, and it nearly sent this lane hunting an LRU bug that
+        # was not there. The aggregate ceiling is the per-session cap times the
+        # table cap, and `max_session_bytes` is what a single directory may hold.
+        aggregate_ceiling = SESSION_CACHE_MAX_BYTES * max(1, self._max_sessions)
         return {
             "sessions": len(sessions),
             "live_sessions": live,
             "cache_bytes": total,
-            "ceiling_bytes": SESSION_CACHE_MAX_BYTES,
-            "used_fraction": round(total / SESSION_CACHE_MAX_BYTES, 4)
-            if SESSION_CACHE_MAX_BYTES
+            "ceiling_bytes": aggregate_ceiling,
+            "max_session_bytes": SESSION_CACHE_MAX_BYTES,
+            "over_ceiling_sessions": sum(
+                1
+                for s in sessions
+                if int(getattr(s, "cache_bytes", 0) or 0) > SESSION_CACHE_MAX_BYTES
+            ),
+            "used_fraction": round(total / aggregate_ceiling, 4)
+            if aggregate_ceiling
             else 0.0,
             "max_sessions": self._max_sessions,
             # The age of the most recently READ sessions — the only honest answer
