@@ -9,25 +9,21 @@
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
   "phase": "measure-everything",
   "verification": [
-    "wsl -d ubuntu-bend -- bash tools/bend_verify.sh -> \"== gate green ==\" rc=0",
-    "py -3 -m pytest backend/tests/test_hover_warm_covers_every_platform_law.py -> 6 passed",
-    "py -3 -m pytest backend/tests/test_vod_availability.py backend/tests/test_archive_search_filters.py -> 94 passed",
-    "warm_vod_head_blocking on harufoxy 2864480760 -> vod_availability marked twitch/2864480760 gone",
-    "GET /api/channel/videos twitch.tv/harufoxy -> 2864480760 absent, 2854595516 backfilled"
+    "bend_verify.sh rc=0 -- 80 laws, 21 controls, 60 mirror files, 2 tamper probes (family 19 added)",
+    "pytest test_hover_warm_covers_every_platform_law.py -> 6 passed (negative arm patches services.ytdlp_service)",
+    "pytest test_vod_availability.py + test_archive_search_filters.py -> 94 passed",
+    "warm on harufoxy 2864480760 -> vod_availability marked twitch/2864480760 gone; grid dropped it",
+    "warm on twitch videos/2929689664 -> ready false->true, 482220 B / 12.78 s in ~2 s",
+    "warm on youtube B8mD0aBrZHU -> READY +10s bytes=269186; HTTP status ready=True mode=progressive",
+    "guest-headless falsifier -> exit 0, 7/7 arms, worst 1858 ms",
+    "census 48 channels top-8 -> 273/312 warm (87.5%), Kick 0 cold",
+    "artifact sweep: 1.83 GiB evicted by exact path; H: free 33134->33860 MB"
   ],
   "open_non_claims": [
-    "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",
-    "the owner's own Chrome profile (extension path + exported cookies)",
-    "the archive's own CPU (350-440% in the API process) still competes with a click; throttling it further is an owner decision",
-    "the gate is red on a box whose other tenants hold 14-15 of 20 cores; the preview path itself measured 199-2 126 ms in the same windows (chain probe, six clicks)",
-    "startup arm stalls AFTER the DOM (strip 6 742 ms with DOM 772 ms) under that contention; its own waterfall on a passing run is dcl 819, settings 1 004->1 535, live-status 906->1 456, strip 2 182",
-    "the stall between runs is CPU contention inside the API process (py-spy: 6-thread yt-dlp channel pool, innertube_0..8, 14 concurrent chat_history_for_channel queries), not a blocked event loop; moving yt-dlp enumeration out of the API or pacing it against user_activity is not done",
-    "the VOD arm's spread is the popup waiting for its player to reach a ready state on a loaded box; warming VODs on ROW RENDER (not on expand) is the candidate fix, not made",
-    "§80.3's 'the VOD arm's variance is client-side' is REFUTED by §81: the 236-336 ms samples were the fast tail of the GQL token, not the population the arm measures",
-    "the Kick arm was measured through tmp/live_platform_probe.mjs on a live public channel (adawgsgottaeat) because no saved Kick channel was live; the gate's own Kick pin had no tile to click",
-    "the vod arm is 3 134 ms (+134 over the limit) on the same box; it is the VOD/GQL path and not covered by §83's live change",
-    "§92.6: repeated gate runs degrade the upstream itself (youtube upstream_playlist ttfb 3 859 ms, body 2 813 ms; twitch playlist 1 031-1 110 ms, segment 1 859 ms at 15:10) while the app's own proxy legs measured 0-250 ms; six runs of one build went 0/0/0 failed then 1/3/2, and a cool-down run failed 4. The gate needs to print cpu and upstream legs beside each arm before a red line can be attributed.",
-    "the card arm is 2.0-3.0 s steady on this box but lost twice inside the first minute after a restart, with the 45-channel boot warm burst draining (17 537 ms once; one create that never answered inside the arm window) - recorded, not fixed"
+    "owner-tab falsifier swings 355..17620 ms across 5 runs at 60-68% box load; the guest-headless arm is the clean verdict, the tab is not proven green",
+    "18 YouTube rows read head_mode=unknown at census time; one of them proven to warm in 10 s, the rest are NOT measured individually",
+    "21 Twitch cold rows are dead VODs (TwitchVodUnavailable) -- they leave the grid via the marker, they can never be warm",
+    "archive.db at 14.17 GiB is a retention decision owned by archive_db.py, not an eviction"
   ],
   "gate": "bend_verify.sh rc=0 (80 laws / 21 controls / 60 mirror files / 2 tamper probes); pytest 6 + 94 passed",
   "updated": "2026-11-15T03:07:21+00:00",
