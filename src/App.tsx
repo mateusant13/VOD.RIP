@@ -2931,6 +2931,23 @@ export default function App() {
         // Window-HLS keeps a larger buffer because the chunk is muxed.
         maxBufferLength: dashSegTimeline ? 60 : 3,
         maxMaxBufferLength: dashSegTimeline ? 180 : 6,
+        // THE FIRST FRAGMENT MUST BE THE CHEAPEST ONE. Measured 2026-11-15 on
+        // the owner's tab (`tmp/probe_gap.mjs`, timeline of one press): the
+        // server produced a 360p segment in 238 ms p50 (130-987 ms over 15
+        // samples), yet the card spent 2 300-3 700 ms to its first frame. The
+        // gap was the LEVEL: without `startLevel` hls.js picks by ABR from its
+        // own bandwidth estimate, and the YouTube master lists 1080p FIRST
+        // (4.5 Mbit, ~900 KB fragments) - the first fragment alone cost
+        // 1 065 ms of that window. `LivePlayerPopup` already starts at level 0
+        // (the LOWEST manifest level, hls.js 1.6.2 sorts ascending) and its
+        // first frame is cheap; the card never got the same rule. ABR climbs
+        // back to source quality on its own once the picture is moving, so this
+        // trades nothing the viewer keeps - it only refuses to pay 900 KB
+        // before the first frame.
+        startLevel: 0,
+        // The level's FIRST fragment is fetched with the playlist instead of
+        // after it: one round-trip saved on the slowest hop of a cold press.
+        startFragPrefetch: true,
         // FAST-FAIL LOADERS (2026-10-30). hls.js 1.6 deprecated
         // fragLoadingTimeOut/manifestLoadingTimeOut in favour of the policy
         // objects; the old pair left a STALLED master or media playlist holding

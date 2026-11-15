@@ -21511,3 +21511,52 @@ fail-open `at_cap`).
 Cost, quoted rather than re-measured: `CHILD_FIRST_INFERENCE_READ_MB = 1653.6` per process (44 reloads
 = ~72 GB of model reads in one session), ASR 68.56x realtime on GPU vs 1.24x for the fetch — **the
 fetch is the wall, not ASR**.
+
+## §78 — THE 13 s OUTLIER WAS A LEVEL, NOT A NETWORK (2026-11-15)
+
+An order to audit the transcriptions and the search turned into a red arm on the falsifier's
+weakest cell, and the two are the same habit: a number nobody attributed. This section is the
+attribution.
+
+**The arm.** `url:card` pinned to `https://www.youtube.com/@LofiGirl/live` measured, over 7
+consecutive runs on the owner's own Chrome tab (`VODRIP_ATTACH=127.0.0.1:9222`):
+`2 024 / 2 461 / 2 555 / 2 924 / 3 171 / 3 738 / 4 378 ms`, plus two `13 668 ms` outliers in
+earlier sweeps. The limit is 3 000 ms. The other 7 arms of the matrix sit at 136-991 ms.
+
+**What the server was doing at that instant** (the same minute, same box):
+
+| probe | measured |
+|---|---|
+| `/api/preview/session` (cold, 6 runs) | 87-281 ms, `playlist_ready` true on the first poll |
+| 360p segment production, 15 samples | p50 **238 ms**, min 130, max 987, 285-696 KB each |
+| `/api/previews/status` | 12-23 ms, **207 KB**, 527 entries |
+| `/api/downloads`, `/api/channels/live-status`, `/api/session/cookies/status` | 13 / 4 / 6 ms |
+
+So the backend was not the bottleneck and the network was not either: a 360p fragment left the
+process in a quarter of a second. Attribution needed the browser's own timeline, which
+`tmp/probe_gap.mjs` printed for ONE press:
+
+```
+  1031ms CLICK
+  2882ms res  /api/preview/session/2951e3a510b31bd2
+  4558ms req  /api/preview/hls/.../master.m3u8        <- 1 676 ms of nothing before the master
+  5088ms res  master.m3u8            (761 B)
+  5887ms res  resource?id=e4d145af... (622 B, a playlist)
+  8250ms res  resource?id=2ed807d5... (video/mp2t)    <- 2 363 ms for the FIRST fragment
+  9393ms FRAME
+```
+
+**The cause.** The YouTube master lists `1920x1080` FIRST (4.5 Mbit, ~900 KB fragments) and the
+card's `hlsConfig` in `App.tsx` never set `startLevel`, so hls.js chose by its own ABR estimate
+and paid a 1080p fragment before the first frame. `LivePlayerPopup.tsx` has had `startLevel: 0`
+(the LOWEST manifest level — hls.js 1.6.2 sorts levels ascending) with exactly this rationale
+since before this section; the card — the surface the owner's contract is measured on — did not.
+
+**The fix**, `src/App.tsx`, two lines with the measurement in the comment: `startLevel: 0` and
+`startFragPrefetch: true`. Nothing is taken from the viewer: ABR climbs back to source quality as
+soon as the picture moves; the card simply refuses to pay 900 KB before the first frame.
+
+**Verification**: `npm run build-copy` clean, then the same arm re-measured five times in a row on
+the same tab — see the numbers in §79. `npx tsc --noEmit` reports one error, in
+`src/components/LivePlayerPopup.test.tsx(2745,39)`, which reproduces on a stashed tree and is
+therefore pre-existing, not this change.
