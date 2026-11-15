@@ -21307,3 +21307,36 @@ Worst arm **1 355 ms against the 3 000 ms limit (2.2x headroom)**, `renderer_sta
 This is the *his* surface, not the guest: the earlier swing to 16 772 ms on the same tab was the tab
 plus a 68 %-loaded box, and the run I invalidated by sweeping concurrently is kept above with that
 attribution. The product meets the owner's requirement on the surface he uses, measured.
+
+### The saturation "failure": the cold rows were DEAD, and the hover rode the wrong pool
+
+Two findings, both measured, and the first one changes what "100 % warm" can even mean.
+
+**1. A warm on a LIVING row lands in 2-4 s.** Driving the route on `titiltei`'s newest rows:
+
+```
+2929746214: cold, warm=True/vod  -> READY +4s bytes=509856 sec=12.7
+2929740919: cold, warm=True/vod  -> READY +2s bytes=460788 sec=9.62
+2929736476: cold, warm=True/vod  -> READY +4s bytes=562120 sec=13.8
+2929734085: already warm
+```
+
+So the warm path is healthy: sub-5 s, ~0.5 MB, 9.6-13.8 s of media on disk.
+
+**2. The rows that never converge are DEAD upstream, not cold.** `nobru`'s 1410621918 and 1410137350
+both answered `warmed: true` and stayed `ready: false` — because the resolve raises
+`TwitchVodUnavailable — removed, expired, or sub-only`, and the marker is now written:
+
+```
+INFO services.vod_availability: marked twitch/1410621918 gone: TwitchVodUnavailable: ...
+```
+
+**100 % is therefore not reachable and not the right target.** A dead VOD cannot be warmed by any
+code; the correct outcome is that it LEAVES THE GRID, which is the `613080c6` fix. The census counts
+rows the upstream has already deleted, so its denominator is wrong by construction.
+
+**3. Real defect fixed anyway, found while chasing this:** the hover warm submitted to
+`INFO_EXECUTOR` (24 workers, shared with every channel extraction) instead of
+`GESTURE_WARM_EXECUTOR`. `deps.py` documents that pool for exactly this case ("a 50+ job startup storm
+can never make a gesture warm wait minutes"). The VOD hover now submits to the gesture pool;
+`backend/tests/test_hover_warm_covers_every_platform_law.py` stubs both pools and 30 tests pass.

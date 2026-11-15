@@ -47,6 +47,11 @@ def queued(monkeypatch):
     import deps
 
     monkeypatch.setattr(deps, "INFO_EXECUTOR", _Exec(), raising=False)
+    # THE HOVER WARM RUNS ON THE GESTURE POOL (2026-11-15): the route submits
+    # `_warm_vod` to `GESTURE_WARM_EXECUTOR`, not `INFO_EXECUTOR`, because a
+    # startup wave on the shared pool queued hover warms for minutes. Both are
+    # stubbed so this mirror keeps testing the DECISION and not a pool choice.
+    monkeypatch.setattr(deps, "GESTURE_WARM_EXECUTOR", _Exec(), raising=False)
     # The route builds a strong reference to the disk fact; a stub keeps this
     # test off the filesystem (the law is about the DECISION, not the disk).
     monkeypatch.setattr(

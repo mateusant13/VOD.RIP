@@ -631,7 +631,16 @@ async def preview_warm(req: PreviewWarmRequest):
         # both platforms, which is the 5-8 s the owner asked for. Nothing here is
         # platform-specific, so the guard was the only thing in the way.
         if plat_name in ("Twitch", "Kick"):
-            from deps import INFO_EXECUTOR
+            # THE HOVER IS A GESTURE, SO IT GOES ON THE GESTURE POOL. Measured
+            # 2026-11-15: `POST /api/preview/warm` answered `{warmed: true, reason:
+            # "vod"}` for two `nobru` rows and NEITHER had a byte on disk 60 s
+            # later, while the API log showed a continuous stream of
+            # `YouTube session snapshot ready` — the job was fine, it was QUEUED
+            # behind a startup wave on `INFO_EXECUTOR` (24 workers, shared with
+            # every channel extraction). `GESTURE_WARM_EXECUTOR` exists for
+            # exactly this (deps.py: "user-intent warms... a 50+ job startup storm
+            # can never make a gesture warm wait minutes").
+            from deps import GESTURE_WARM_EXECUTOR
 
             def _warm_vod() -> None:
                 try:
@@ -642,7 +651,7 @@ async def preview_warm(req: PreviewWarmRequest):
                     logger.debug("vod hover warm failed url=%s", url[:80], exc_info=True)
 
             try:
-                INFO_EXECUTOR.submit(_warm_vod)
+                GESTURE_WARM_EXECUTOR.submit(_warm_vod)
                 return {"warmed": True, "reason": "vod", "session_available": _avail}
             except Exception:  # noqa: BLE001 - pool shut down: answer the disk fact only
                 logger.debug("vod hover warm not queued", exc_info=True)
