@@ -12,6 +12,14 @@ the disk-only warm probe for each of them:
 Cost: one HTTP GET per row, all disk-only on the server (stat + small JSON
 read, no network, no resolve). No video is fetched, so this is safe to run
 against the live app while the owner uses it.
+
+READ THE PAIR COUNT, NOT THE PERCENTAGE. `/api/settings` re-fetches every
+saved channel's rows live, so the probed population changes between runs:
+MEASURED 2026-11-14, three consecutive runs on an unchanged box reported
+441 probed / YouTube 108, then 366 warmable / YouTube 108, then 441 / YouTube
+72 - because rows ended, a live channel went off air, and the top-8 window
+slid. Percentages from different runs are not comparable; "N pairs below 8/8"
+is, because a pair only appears there when a row in its top 8 is cold.
 """
 from __future__ import annotations
 
@@ -113,6 +121,15 @@ def main() -> int:
                 # click), so they are classified here instead of being folded
                 # into the VOD contract.
                 if (v.get("content_kind") or "").strip().lower() in ("stream", "live"):
+                    continue
+                # A SHORT IS NOT A VOD MISS EITHER. MEASURED 2026-11-14: surtepi's
+                # three "cold VOD" rows were `content_kind='short'` YouTube
+                # Shorts, and their warm probe answered `head_mode='unknown'`
+                # until the batch warm ran - the same row, same URL, just not
+                # warmed yet. The contract above is the TOP 8 of each channel/
+                # platform's VODs; folding shorts into it makes a coverage gap
+                # read as a warm failure.
+                if (v.get("content_kind") or "").strip().lower() == "short":
                     continue
                 if plat and url:
                     by_platform[plat].append(v)

@@ -1,0 +1,12 @@
+cobalt-canon: ok
+TOP 8 per (channel, platform, kind) - 834 rows probed
+WARM 362/366 warmable rows  98.9%   (of 441 probed; 75 past platform retention)
+  Kick      48/48  100.0%
+  Twitch    210/285  73.7%
+  YouTube   104/108  96.3%
+
+2 pair(s) below 8/8:
+  surtepi            YouTube  vod  5/8  cold modes=['unknown']
+  zackrawrr          Twitch   vod  6/8  cold modes=['None', 'upstream_unavailable']
+
+clips (not part of the contract above): 4/393 warm - excluded by design, cold click measured 0.18-1.4 s (§189.2)
