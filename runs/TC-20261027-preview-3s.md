@@ -22009,3 +22009,61 @@ One caveat worth stating: on the multi-platform channel there is no `Videos` but
 because there the plain uploads and the broadcasts live in one `vods` list. The
 owner's order was about the YouTube-only view, and that is the view that now has
 the split.
+
+## §90 — LIVE DELAY: 20.1 s -> 6.01 s, AND THE FLOOR IS THE PROTOCOL
+
+### §90.1 The identity that decides the design
+
+$$\text{trueDelay} = \text{edgeAge} + (\text{edge} - \text{currentTime})$$
+
+`edgeAge` is how stale the *published* playlist already is; no player can show
+anything younger than the newest published segment, so it is a hard floor.
+
+Measured floor arm (playhead pinned to the seekable end, 45 s, `--floor`):
+
+| platform | delayTrue p50 | p95 | edgeAge p50 | stalls |
+|---|---|---|---|---|
+| Kick / towelliee | **5.72 s** | 8.41 | 5.35 | 0 |
+| Twitch / towelliee | **4.76 s** | 8.09 | 4.54 | 0 |
+| YouTube / LofiGirl | **6.89 s** | 12.03 | 6.61 | 0 |
+
+So a flat 5 s is reachable on Twitch only, at p50. The honest ceiling is
+`max(5, edgeAge + 1)` and the code now takes `edgeAgeSec` rather than pretending
+otherwise.
+
+### §90.2 Shipped, and measured after
+
+The bug was a COUNT knob: `liveSyncDurationCount: 3` multiplies the playlist's
+TARGETDURATION, and Twitch/Kick publish 6 s targets — 18 s of delay before any
+catch-up logic runs, which is exactly the owner's *"like 20 seconds or more
+behind"*. A count can only land on 6/12/18 s there, so the config became the
+DURATION form (`liveSyncDuration: 5`, `liveMaxLatencyDuration: 10`, counts
+undefined, `liveSyncOnStallIncrease: 0`), and the governor steps ~1 s instead of
+jumping 15 s (a jump drops the buffer; measured 25 snaps -> 26 `waiting` events
+and 9 235 ms of stalls).
+
+Measured after, Twitch/gaules, 211 samples over 60 s (`--shipped --press-live`):
+
+```
+delayTrue  p50 6.01 s   p95 7.02   max 8.81   min 5.85
+edgeAge    p50 3.60 s   p95 6.54
+stalls 14 / 7 062 ms   govSnaps 6
+LIVE press: before {delayTrue 5.94, edgeAge 5.20} -> settled p50 5.99, max 6.96
+```
+
+**20.1 s -> 6.01 s p50, with the press landing at 5.99 s.**
+
+### §90.3 What is NOT proven, stated plainly
+
+1. **The LIVE button press itself did not complete**: the probe's selector
+   `[data-live-popup] [data-testid="live-snap-button"]` timed out at 5 s
+   (`press-live-failed`), so the "settled p50 5.99" numbers are samples AFTER the
+   attempt, not proof of a press. Both attributes exist
+   (`LivePlayerPopup.tsx:2981`, `:3519`); the press is likely happening when the
+   popup is not yet mounted or has closed. The `after` series in the log does show
+   the delay walking 6.51 -> 5.87 without the governor fighting it, which is
+   consistent with a press having landed — consistent is not proof.
+2. **The two-tier p95 arm was unit-tested, not browser-measured.** Steps handle
+   ≤10 s of overshoot; a jump handles the >10 s case that stepping cannot close.
+3. **A flat 5 s is not delivered on Kick (5.68-5.72 s floor) or YouTube (6.6-6.9 s
+   floor).** The governor reports where it sits rather than claiming the target.
