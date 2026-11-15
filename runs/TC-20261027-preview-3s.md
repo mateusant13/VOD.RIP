@@ -19561,3 +19561,48 @@ and 3.3 MB of text (`transcripts_fts MATCH` prefilter 6 ms, join +122 ms).
 `python -m watcher run --cpu 40 --io very-low -- …`, and it asks the FTS index (`MATCH`) instead of
 `LIKE`. The app's own paths already do this; my one-off probes did not, and that is the defect this DM
 is charging me for.
+
+### §100.32 — The span pass was 71.8 s of the stutter: pool ceiling, measured both ways
+
+The stutter DM charged `python.exe(43932)` (this app) with io 188 MB/s. Re-measured minutes later the
+tree was at 0.08 MB/s, so the number was a spike — but a spike has a cause, and `cProfile` under the
+cage found it in ONE function:
+
+```
+1 call  8.473 s tottime  71.767 s cumulative  archive_db.py:7653(_phrase_span_rows)
+770 714 calls 1.435 s    1.717 s cumulative   archive_db.py:7763(<genexpr>)
+exact search "virada do segundo tempo que nunca aparece assim": 76 004 ms, rows=0
+```
+
+`_phrase_span_rows` recovers a phrase SPLIT across two adjacent transcript segments. Its prefilter is
+`token1* OR token2* OR …`, so a sentence of common words admits any row holding ANY of them — measured
+through the live 8 270 336-row archive:
+
+| query | prefilter pool | result |
+|---|---|---|
+| `gol do neymar` | 1 101 | 5 ms |
+| `virada do segundo tempo` | 54 348 | 210 ms, **produced hits** |
+| `virada … nunca aparece assim` | **196 822** | 8.47 s tottime / **71.8 s cumulative**, **ZERO hits** |
+
+The loop costs ~43 µs per candidate and the pathological query paid it 770 714 times for nothing. The
+pass has no ceiling — only a call-site gate that fires when the page is already filled.
+
+**Fix — `_SPAN_MAX_POOL = 60000`, one COUNT probe before materialising** (`archive_db.py:7713-7741`).
+The probe answers in ~37 ms against those 196 822 rows and materialises no text, so the pass refuses an
+unpayable pool for a rounding error instead of paying for it in full. 60 000 sits ABOVE the measured
+cheap-and-productive pool (54 348) and well BELOW the pathological one (196 822).
+
+**Proof, same command before and after, on the live archive:**
+
+| | before | after |
+|---|---|---|
+| the pathological query | **76 004 ms**, 0 rows | **1 362 ms**, 0 rows |
+| `tudo isso muda quando` (pool 325 549) | — | 913 ms, **3 rows** |
+| `vale da estranheza` (pool 25 766, real split) | — | 1 009 ms, **20 rows** |
+
+55× on the defect, and recall is intact: the skipped pools still answer through the phrase/AND/fuzzy
+passes (3 rows), while the pool under the ceiling still finds the genuine split (20 rows).
+
+Regression test: `backend/tests/test_span_pass_pool_gate.py`, **4 passed** — the positive arm (a real
+split phrase seeded across two adjacent segments is still found), the negative arm (an over-cap pool
+returns `[]` and the only statement that ran was the COUNT), the cheap-pool arm, and the pinned number.

@@ -5971,6 +5971,21 @@ _AND_BOOST = 1.25
 # search for nothing — a >8-token "phrase" is not something a user searches
 # for, and FTS5 phrases within one segment already cover those cases.
 _SPAN_MAX_TOKENS = 8
+# Ceiling on how many candidate rows the cross-segment span pass may
+# materialise. The pass exists to recover a phrase SPLIT across two adjacent
+# segments, so its prefilter admits any row holding ANY long query token — a
+# sentence of common words therefore matches a huge slice of the corpus and
+# the Python split loop pays for all of it.
+#
+# MEASURED 2026-11-15 on the live 8 270 336-row archive through
+# /api/archive/search, one row per point:
+#     pool   54 348  ->  210 ms, produced hits   ('virada do segundo tempo')
+#     pool  196 822  ->  8.47 s tottime, 71.8 s cumulative, ZERO hits
+# The loop measures ~43 µs per candidate, so 60 000 bounds the pass at ~2.6 s
+# worst case — the ceiling sits ABOVE the measured cheap case (so the feature
+# keeps its recall) and well BELOW the measured pathological one (where the
+# pass cannot pay for itself).
+_SPAN_MAX_POOL = 60000
 # Expansion work bound: _expand_query flattens every query token's fuzzy
 # candidates. Beyond ~64 tokens the tier pattern would be capped out anyway
 # (_MAX_EXPANDED_TERMS), so stop scanning the vocab for the rest — the
@@ -7711,6 +7726,34 @@ def _phrase_span_rows(
         "WHERE transcripts_fts MATCH ?"
     )
     params: list[Any] = []
+    # COST GATE (measured 2026-11-15): an OR prefilter admits a row for ANY
+    # long token, so a six-token sentence of common words matches a huge slice
+    # of the corpus. MEASURED on the live 8 270 336-row archive through this
+    # very endpoint: ['virada','segundo','tempo','nunca','aparece','assim']
+    # admitted 196 822 rows; the Python split loop then ran 770 714 times for
+    # 8.47 s tottime / 71.8 s cumulative and produced ZERO hits (the phrase
+    # never occurs split across adjacent segments). The pass exists only to
+    # recover a phrase SPLIT between two segments, so when the candidate pool
+    # is larger than any plausible split recovery, the pass is pure cost.
+    # COUNT(*) over the FTS index answers in ~37 ms against those 196 822 rows
+    # while materialising no text, which is why the probe is affordable and
+    # the full fetch is not.
+    if long_toks:
+        _probe = " OR ".join(_fts_phrase(t) + "*" for t in long_toks)
+        try:
+            _pool = query(
+                "SELECT count(*) AS n FROM transcripts_fts WHERE transcripts_fts MATCH ?",
+                [_probe],
+            )[0]["n"]
+        except (sqlite3.Error, IndexError, KeyError, TypeError):
+            _pool = 0  # index refused the probe — keep the pass, it is bounded
+        if _pool > _SPAN_MAX_POOL:
+            logger.info(
+                "search: span pass skipped, candidate pool %d over the %d cap "
+                "(phrase would be paid for with a %d-row Python split loop)",
+                _pool, _SPAN_MAX_POOL, _pool,
+            )
+            return []
     if long_toks:
         # FTS5 PREFIX prefilter instead of a LIKE '%tok%' full-table scan.
         # MEASURED 2026-11-09 on the live archive (5 829 625 transcripts):

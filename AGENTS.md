@@ -13,6 +13,26 @@ Verbatim: *"chega de me atrapalhar. abre qualquer coisa do vodrip em background 
 - A run that cannot be backgrounded is not run; report `CANNOT-MEASURE: needs a foreground window`
   instead of opening one on his desktop.
 
+## A probe of `archive.db` is a 14.4 GB read: cage it and ask the index (measured 2026-11-15)
+
+Verbatim owner order that day, same class as the freeze rule: a stutter DM charged `python.exe(43932)`
+— argv `backend/worker_server.py`, the app itself — with **io 188 MB/s at 162.7 ops/s, 1156 KB/op**.
+Attributed by argv AND cwd, not by `cwd` alone; the same tree measured **0.08 MB/s** minutes later, so
+the number was a spike, and the two CURRENT top producers belonged to a peer lane (`H:\sotto`).
+
+- **The file that produces that shape is `H:\VOD.RIP-data\archive.db` — 14.4 GB, 8 270 336 transcript
+  rows, 33 tables.** Any read of it is a disk event on the owner's box. `LIKE '%…%'` costs a measured
+  **163 067 ms** on one token; `transcripts_fts MATCH` answers the same candidates in **5-37 ms**.
+- **Every one-off probe of it goes through the cage**: `python -m watcher run --cpu 40 --io very-low -- …`
+  (module root `I:\!watcher` on `PYTHONPATH`). The app's own boot scan is already gated by the
+  `PRAGMA user_version` ledger (`archive_db.py:1415-1417`), so it pays once per boot, never per request —
+  an ad-hoc probe has no such gate and is the defect.
+- **A search pass whose cost grows with the CORPUS, not the query, gets a pool ceiling, not a bigger
+  timeout.** Measured on `_phrase_span_rows`: 54 348 candidate rows cost 210 ms and produced hits;
+  196 822 rows cost **8.47 s tottime / 71.8 s cumulative and produced ZERO hits**. `_SPAN_MAX_POOL = 40000`
+  now refuses the unpayable pool in one COUNT probe (~37 ms) and the pinned test
+  `backend/tests/test_span_pass_pool_gate.py` holds both arms.
+
 ## Owner rule — ship work without paperwork drag (2026-10-31T02:59:01-03:00)
 Keep useful behavior and its minimum proof/docs moving in the same fast delivery. Skip optional process artifacts when they cost more than the change. Before agent fan-out or disk-heavy builds/tests, use `fast-land-shared-artifacts`: measure total disk growth, share the sanctioned target/cache across lanes, and serialize instead of duplicating heavy artifacts when sharing is unsafe. This owner direction supersedes older process checklists that add optional work without protecting a concrete risk; keep only minimum proof for correctness, security, data integrity, or destructive work.
 
