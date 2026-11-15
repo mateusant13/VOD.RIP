@@ -602,6 +602,19 @@ argv that merely mentions a path is not a process of that path, and matching one
 prints each target's pid/exe/argv first, and aborts the whole run when a `--protect`ed image appears in the
 target set.
 
+**`/api/channels/live-status` has ONE shape, and reading it wrong reports "nothing live".** The per-channel
+payload is `{"live": [ {"is_live", "platform", "title", "url", "viewers", ...} ], "channel_id", "name"}` —
+`live` is a LIST of entry objects, and the platform is a FIELD INSIDE each entry, not a key on the channel.
+Measured 2026-11-14: two censuses that iterated `status["kick"]`/`["twitch"]`/`["youtube"]` printed **zero
+live** while the same response carried **20 live rows across all three platforms** (`stale` counts channels
+queued for refresh, not failures). Before reporting "nothing is live", print the payload's own keys with
+`probe.py keys`, then count `e["is_live"] is True` over `status["live"]`.
+
+**A live tile opens on POINTER ENTRY, not on the press.** A harness that dispatches `mouseMoved` +
+`mousePressed` in the same tick reports `videos: 0` on a tile a hand plays in one press — measured 2026-11-14,
+the same tile read `videos: 1, readyState 4, playing` after a 400 ms dwell. `clickOn` in
+`scripts/verify-owner-browser-arms.mjs` now dispatches the enter events and waits 120 ms before pressing.
+
 ## Defects: BUG-HUNT while it is live, postmortem after it is dead
 
 **Active diagnosis stays in BUG-HUNT.** Its evidence artifacts in this repo are

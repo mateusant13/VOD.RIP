@@ -408,6 +408,27 @@ const clickOn = async (sel) => {
     at = (await centreOf(sel)) || at;
   }
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y, button: 'none' });
+  if (sel.includes('live-now-strip')) {
+    // THE TILE OPENS ON POINTER ENTRY, NOT ON THE PRESS (measured 2026-11-14).
+    // `mouseMoved` alone is not an entry event here: the popup is mounted by the
+    // tile's React enter handler, and pressing in the same tick as the move gave
+    // `videos: 0` on a tile that a hand plays in one press -- the same tile,
+    // pressed after a 400 ms dwell, reported `videos: 1, readyState 4, playing`
+    // on the identical profile and build. The pin arms already hover first
+    // (`pointerover`/`pointerenter` dispatch + 120 ms); this arm did not, which
+    // is why it was the one that failed.
+    await evaluate(`(() => {
+      const t = document.elementFromPoint(${at.x}, ${at.y});
+      const tile = t && t.closest('button');
+      if (!tile) return false;
+      for (const type of ['pointerover', 'mouseover', 'pointerenter', 'mouseenter']) {
+        const Ctor = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+        tile.dispatchEvent(new Ctor(type, { bubbles: type !== 'pointerenter' && type !== 'mouseenter', view: window }));
+      }
+      return true;
+    })()`).catch(() => {});
+    await sleep(120);
+  }
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'left', clickCount: 1 });
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'left', clickCount: 1 });
   return true;
@@ -600,6 +621,13 @@ try {
       const label = await evaluate(
         `(() => { const b = document.querySelector(${JSON.stringify(sel)}); return b ? (b.innerText||'').replace(/\\s+/g,' ').trim().slice(0,40) : ''; })()`,
       );
+      // t0 IS THE POINTER ENTRY, NOT THE PRESS. A strip tile mounts its popup on
+      // the ENTER event, so `mouseMoved` is the user's first action and the
+      // popup may already be playing before any press -- measured 2026-11-14 in
+      // a focus-emulated background tab: `mouseMoved` + 400 ms dwell + press
+      // gave `videos: 1, readyState 4, currentTime 14.63`, while this arm timimg
+      // from the press reported `videos: 0`. The number a person experiences is
+      // pointer-to-playing; the press is not separable from it on this tile.
       const t0 = Date.now();
       await clickOn(sel);
       let ms = await playingSince(t0, 6000);
