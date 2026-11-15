@@ -21258,3 +21258,25 @@ at the same time as the browser falsifier. Two heavy jobs at once is exactly wha
 AGENTS.md forbids, and the governor's `stutter.machine=crit` is the receipt. The number is kept here
 with that attribution instead of being deleted, so a later reader does not treat 9 300 ms as a
 regression and go hunting for a code cause that is not there.
+
+### The YouTube cold rows: the warm works, the census read too early (proven 2026-11-15)
+
+A census reported 18 cold YouTube rows with `head_mode: unknown`, which reads like a broken warm leg.
+Driving the leg directly on one of them (`B8mD0aBrZHU`) shows the whole chain completing:
+
+```
+YouTube gesture warm start: B8mD0aBrZHU
+extract ok source=innertube_live_head ... heights=[144]
+extract ok source=ytdlp_cookies ... formats=5 hls=2
+YouTube session snapshot ready: B8mD0aBrZHU h=360 sid=84953950
+prog head warm: B8mD0aBrZHU h=144 bytes=269186 seconds=6.00 (leading moov ends at 75058)
+READY +10s bytes=269186 sec=6.0
+```
+
+and the HTTP reader agrees: `GET /api/preview/warm/status` -> `ready: True, bytes: 269 186,
+seconds: 6.0, head_mode: progressive`.
+
+So `head_mode: unknown` is not "the leg failed" — it is "this row's leg has not RUN yet", and a census
+that reads it at t=0 reports every not-yet-queued row as cold. The distinguishing fact is the one this
+receipt now carries: a row that was cold at census time reaches `ready: true` in **~10 s** when the leg
+is actually driven, and stays warm afterwards.
