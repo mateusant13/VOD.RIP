@@ -77,8 +77,16 @@ def _load_gate(allow_busy: bool) -> bool:
     """False when a latency verdict must not be taken from this box state."""
     load = _box_load_pct()
     if load is None:
-        print("box load: UNMEASURABLE (psutil absent) - verdict is provisional")
-        return True
+        # A MISSING INSTRUMENT IS NOT A QUIET BOX (review finding 6): returning
+        # True here took a full latency verdict with the guard silently absent.
+        # It now behaves exactly like a busy box -- no claim, exit 3 -- unless
+        # the caller says load is not the subject.
+        if allow_busy:
+            print("box load: UNMEASURABLE (psutil absent) - --allow-busy given, proceeding")
+            return True
+        print("box load: UNMEASURABLE (psutil absent) - VOID")
+        print("Install psutil, or pass --allow-busy when load is not the subject.")
+        return False
     n = os.cpu_count() or 1
     if load > QUIET_CEILING_PCT and not allow_busy:
         print(f"box load: {load:.1f}% > quiet ceiling {QUIET_CEILING_PCT:.0f}% "
@@ -94,7 +102,7 @@ def _load_gate(allow_busy: bool) -> bool:
 # HTTP with the failure named, never guessed at
 # --------------------------------------------------------------------------
 def _req(path: str, *, data: dict | None = None, method: str | None = None,
-         headers: dict | None = None, timeout: int = _TIMEOUT):
+         headers: dict | None = None, timeout: int = _TIMEOUT, limit: int = 1 << 20):
     url = path if path.startswith("http") else BASE + path
     body = json.dumps(data).encode() if data is not None else None
     hdrs = {"Content-Type": "application/json"} if body else {}
@@ -103,14 +111,24 @@ def _req(path: str, *, data: dict | None = None, method: str | None = None,
     t0 = time.perf_counter()
     try:
         r = urllib.request.urlopen(req, timeout=timeout)
-        raw = r.read()
+        # BOUNDED, ALWAYS (review finding 5): `get`/`keys` can name any path,
+        # including a media one, and an unbounded read there is the same 90 MB
+        # swallow `_probe_body` exists to prevent. A cap this size holds every
+        # JSON payload these commands read and refuses to crawl a stream.
+        raw = r.read(limit)
+        # A TRUNCATED BODY IS NOT MALFORMED JSON, IT IS A BODY WE CHOSE NOT TO
+        # READ. Parsing it anyway lands in the decode-error branch and reports
+        # "invalid JSON", which is a lie about the server.
+        if len(raw) >= limit:
+            return r.status, f"[probe: body truncated at {limit} bytes; not parsed]", \
+                (time.perf_counter() - t0) * 1000, dict(r.headers)
         ms = (time.perf_counter() - t0) * 1000
         try:
             return r.status, json.loads(raw), ms, dict(r.headers)
         except json.JSONDecodeError:
             return r.status, raw[:400], ms, dict(r.headers)
     except urllib.error.HTTPError as e:
-        raw = e.read()
+        raw = e.read(limit)
         ms = (time.perf_counter() - t0) * 1000
         try:
             return e.code, json.loads(raw), ms, dict(e.headers or {})
@@ -217,6 +235,12 @@ def cmd_get(args) -> int:
 # --------------------------------------------------------------------------
 # The session lifecycle: ONE session, polled by its own id, branched by kind
 # --------------------------------------------------------------------------
+# THREE OUTCOMES, and the exit code must distinguish them (review finding 3):
+#   PLAYABLE     the body's SHAPE was checked (EXTM3U / ftyp), not just its code
+#   NOT-PLAYABLE the session answered, the body is not media          -> exit 2
+#   CANT-ASK     the instrument could not get an answer               -> exit 3
+# Collapsing the last two is how "the product never produced media" got printed
+# for a session whose status poll had simply failed.
 def _probe_body(url: str, *, limit: int = 2048, timeout: int = 45):
     """Status + the FIRST `limit` bytes of a (possibly huge) body.
 
@@ -238,12 +262,31 @@ def _probe_body(url: str, *, limit: int = 2048, timeout: int = 45):
         return None, f"{type(e).__name__}: {e}".encode(), (time.perf_counter() - t0) * 1000, ""
 
 
-def _media_ready(sid: str, kind: str, deadline_s: float = 30.0):
-    """Time until the session's OWN media endpoint serves a playable body.
+def _playable(kind: str, st: int, blob: bytes, ct: str) -> tuple[bool, str]:
+    """Is this body actually the media the caller needs? (review finding 1)
 
-    Branching on `kind` is the whole point: a progressive session has no
-    master playlist (asking for one is a designed 409, not a timeout), and an
-    HLS session's proof is `#EXTM3U`.
+    The shape verdict used to be computed and then thrown away, so `-> OK` and
+    exit 0 meant "some HTTP 200 arrived". An HLS session serving an HTML error
+    page, or a progressive session serving a 200-byte JSON, passed. The proof
+    string is now the DECISION, not a label printed beside it.
+    """
+    if kind == "hls":
+        if b"#EXTM3U" in blob:
+            return True, "EXTM3U"
+        return False, f"http={st} NO-EXTM3U ct={ct or '?'} head={blob[:24]!r}"
+    hit = any(m in blob[:64] for m in (b"ftyp", b"styp")) or b"moov" in blob or b"mdat" in blob
+    if hit:
+        return True, f"http={st} bytes={len(blob)} mp4 ct={ct}"
+    return False, f"http={st} bytes={len(blob)} NOT-MP4 ct={ct or '?'} head={blob[:24]!r}"
+
+
+def _media_ready(sid: str, kind: str, deadline_s: float = 30.0):
+    """(ms, proof, outcome) until the session's OWN media endpoint serves MEDIA.
+
+    outcome is "playable" / "not-playable" / "cant-ask". Branching on `kind` is
+    the whole point: a progressive session has no master playlist (asking for
+    one is a designed 409, not a timeout), and an HLS session's proof is
+    `#EXTM3U` -- the body, never the status code alone.
     """
     path = "master.m3u8" if kind == "hls" else "stream.mp4"
     url = f"{BASE}/api/preview/hls/{sid}/{path}"
@@ -251,18 +294,22 @@ def _media_ready(sid: str, kind: str, deadline_s: float = 30.0):
     last = ""
     while time.perf_counter() - t0 < deadline_s:
         st, blob, _ms, ct = _probe_body(url)
+        if st is None:
+            # The transport failed: this is NOT a media verdict.
+            return None, f"transport: {blob[:80].decode('utf-8', 'replace')}", "cant-ask"
         if st in (200, 206):
             el = (time.perf_counter() - t0) * 1000
-            if kind == "hls":
-                ok = b"#EXTM3U" in blob
-                return el, ("EXTM3U" if ok else f"http={st} no-EXTM3U ct={ct}")
-            ok = any(m in blob[:64] for m in (b"ftyp", b"styp")) or b"moov" in blob or b"mdat" in blob
-            return el, f"http={st} bytes={len(blob)} mp4={'ok' if ok else 'shape?'} ct={ct}"
+            ok, proof = _playable(kind, st, blob, ct)
+            return (el, proof, "playable") if ok else (None, proof, "not-playable")
         last = f"http={st}"
         if st == 409:  # kind disagreement: re-read the session, do not spin
-            return None, "409 kind mismatch - re-read the session body"
-        time.sleep(0.2)
-    return None, f"TIMEOUT after {deadline_s:.0f}s last={last}"
+            return None, "409 kind mismatch - re-read the session body", "kind-mismatch"
+        if st >= 500:
+            time.sleep(0.2)
+            continue
+        # A 4xx that is not the kind race is the app refusing: terminal.
+        return None, f"http={st} refused", "not-playable"
+    return None, f"TIMEOUT after {deadline_s:.0f}s last={last}", "not-playable"
 
 
 def _media_for(sid: str, kind: str, deadline_s: float = 30.0):
@@ -273,15 +320,22 @@ def _media_for(sid: str, kind: str, deadline_s: float = 30.0):
     progressive MP4 -- measured 2026-11-14: POST answered `kind=hls` and every
     later read said `progressive`). Re-reading it turns a designed 409 into one
     extra request instead of a false "MEDIA FAIL".
+
+    A status read that FAILS stays `cant-ask` (review finding 4): the 409 is
+    documented both as the settled progressive truth and as a race, so a
+    transient read failure must never be reported as a product defect.
     """
-    ms, proof = _media_ready(sid, kind)
-    if ms is None and "kind mismatch" in proof:
-        _st, fresh, _m, _h = _req(f"/api/preview/session/{sid}/status", timeout=30)
-        actual = (fresh.get("kind") if isinstance(fresh, dict) else None) or kind
-        if actual != kind:
-            ms, proof = _media_ready(sid, actual, deadline_s)
-            return ms, f"{proof} (kind={actual})", actual
-    return ms, proof, kind
+    ms, proof, outcome = _media_ready(sid, kind, deadline_s)
+    if outcome != "kind-mismatch":
+        return ms, proof, kind, outcome
+    st, fresh, _m, _h = _req(f"/api/preview/session/{sid}/status", timeout=30)
+    if st is None or not isinstance(fresh, dict):
+        return None, f"409 and the status read failed (http={st}) - cannot ask", kind, "cant-ask"
+    actual = fresh.get("kind") or kind
+    if actual == kind:
+        return None, f"409 but the session still says kind={kind}", kind, "not-playable"
+    ms, proof, outcome = _media_ready(sid, actual, deadline_s)
+    return ms, f"{proof} (kind={actual})", actual, outcome
 
 
 def cmd_session(args) -> int:
@@ -298,9 +352,14 @@ def cmd_session(args) -> int:
         payload["prefer_height"] = int(args[args.index("--height") + 1])
 
     st, body, post_ms, _h = _req("/api/preview/session", data=payload, method="POST")
-    if st is None or st >= 400:
-        detail = body.get("detail") if isinstance(body, dict) else body
-        print(f"POST {st} in {post_ms:.0f} ms: {str(detail)[:200]}")
+    if st is None:
+        print(f"POST could not be made: {str(body)[:200]}")
+        return 3
+    if not isinstance(body, dict):
+        print(f"POST {st} answered a non-JSON body: {str(body)[:200]}")
+        return 3
+    if st >= 400:
+        print(f"POST {st} in {post_ms:.0f} ms: {str(body.get('detail'))[:200]}")
         return 2 if st in (400, 403, 404, 410) else 3
     sid = body.get("session_id") or body.get("id")
     if not sid:
@@ -318,20 +377,27 @@ def cmd_session(args) -> int:
         polled += 1
         pst, sbody, _ms, _h = _req(f"/api/preview/session/{sid}/status", timeout=30)
         if pst is None or pst >= 400:
-            break
+            print(f"  STATUS POLL FAILED (http={pst}) after {polled}s - cannot ask")
+            return 3
+        if not isinstance(sbody, dict):
+            print(f"  status poll answered non-JSON: {str(sbody)[:120]}")
+            return 3
         if not sbody.get("resolving"):
             print(f"  resolve settled after {polled}s: "
                   f"ready={sbody.get('playlist_ready')} err={str(sbody.get('resolve_error'))[:90]}")
             kind = sbody.get("kind") or kind
             break
 
-    media_ms, proof, kind = _media_for(sid, kind)
-    total = post_ms + (media_ms or 0)
+    media_ms, proof, kind, outcome = _media_for(sid, kind)
+    if outcome == "cant-ask":
+        print(f"CANNOT ASK: {proof}")
+        return 3
     if media_ms is None:
         print(f"MEDIA NOT SERVED: {proof}")
-        print(f"INSTRUMENT VERDICT: the session never produced playable media "
+        print(f"INSTRUMENT VERDICT: the session answered and the body is not playable "
               f"(resolve_error={str(sbody.get('resolve_error') or '')[:120]!r})")
         return 2
+    total = post_ms + media_ms
     flag = "OK" if total <= budget else f"OVER BUDGET by {total - budget:.0f} ms"
     print(f"media={media_ms:.0f} ms total={total:.0f} ms budget={budget} -> {flag} [{proof}]")
     return 0 if total <= budget else 2
@@ -351,27 +417,47 @@ def cmd_matrix(args) -> int:
         return 3
     worst = 0
     rows = 0
+    served = 0      # rows whose body was PROVEN playable (review finding 2)
+    cant_ask = 0
     for u in urls:
         st, body, post_ms, _h = _req("/api/preview/session", data={"url": u}, method="POST")
-        sid = body.get("session_id") if isinstance(body, dict) else None
-        if not sid:
-            detail = body.get("detail") if isinstance(body, dict) else str(body)[:80]
-            print(f"{u[-46:]:46s} POST={st} {post_ms:6.0f} ms  NO SESSION {str(detail)[:60]}")
-            continue
-        kind = body.get("kind") or "hls"
-        media_ms, proof, kind = _media_for(sid, kind)
-        if media_ms is None:
-            print(f"{u[-46:]:46s} kind={kind:12s} POST={post_ms:6.0f} ms  MEDIA FAIL: {proof[:50]}")
+        if not isinstance(body, dict):
+            print(f"{u[-46:]:46s} POST={st} {post_ms:6.0f} ms  CANNOT ASK (non-JSON body)")
+            cant_ask += 1
             rows += 1
             continue
+        sid = body.get("session_id")
+        if not sid:
+            detail = body.get("detail")
+            print(f"{u[-46:]:46s} POST={st} {post_ms:6.0f} ms  NO SESSION {str(detail)[:60]}")
+            rows += 1
+            continue
+        kind = body.get("kind") or "hls"
+        media_ms, proof, kind, outcome = _media_for(sid, kind)
+        rows += 1
+        if outcome == "cant-ask":
+            print(f"{u[-46:]:46s} kind={kind:12s} CANNOT ASK: {proof[:46]}")
+            cant_ask += 1
+            continue
+        if media_ms is None:
+            print(f"{u[-46:]:46s} kind={kind:12s} POST={post_ms:6.0f} ms  NOT PLAYABLE: {proof[:46]}")
+            continue
+        served += 1
         total = post_ms + media_ms
         worst = max(worst, total)
-        rows += 1
         mark = "ok" if total <= budget else "OVER"
         print(f"{u[-46:]:46s} kind={kind:12s} POST={post_ms:6.0f} media={media_ms:7.0f} "
               f"total={total:7.0f} ms {mark:4s} [{proof[:36]}]")
-    print(f"\n{rows} arm(s), worst={worst:.0f} ms, budget={budget} ms")
-    return 0 if rows and worst <= budget else 2
+    print(f"\n{rows} arm(s), {served} served playable media, worst={worst:.0f} ms, "
+          f"budget={budget} ms, cannot-ask={cant_ask}")
+    if cant_ask:
+        # A run that could not ask permits no claim, in either direction.
+        print("VERDICT: VOID - at least one arm could not be asked.")
+        return 3
+    if served != rows or served == 0:
+        print(f"VERDICT: FAIL - {rows - served} of {rows} arm(s) served no playable media.")
+        return 2
+    return 0 if worst <= budget else 2
 
 
 COMMANDS = {

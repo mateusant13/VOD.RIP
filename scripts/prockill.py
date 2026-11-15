@@ -51,6 +51,28 @@ def _real(p: str | None) -> str:
         return ""
 
 
+def _under_prefix(under: str) -> str:
+    """`under` as a CONTAINMENT prefix, with its separator.
+
+    Review finding 8, measured: `realpath("I:/Vendor")` is `i:/vendor` and
+    `i:/vendor2/app.exe`.startswith("i:/vendor")` is True -- so `--under I:/Vendor`
+    selected `I:/Vendor2\app.exe` and `I:/Vendor-old\app.exe` and would have
+    terminated them. Requiring the trailing separator makes the sibling
+    directory its own, which is the whole point of naming a directory.
+    """
+    p = _real(under)
+    if not p:
+        return ""
+    return p if p.endswith("/") else p + "/"
+
+
+def _exe_under(exe: str, prefix: str) -> bool:
+    """True when the executable is INSIDE `prefix`, not merely spelled like it."""
+    if not prefix:
+        return True
+    return exe == prefix.rstrip("/") or exe.startswith(prefix)
+
+
 def _rows():
     for p in psutil.process_iter(["pid", "name", "exe", "cmdline"]):
         try:
@@ -81,7 +103,7 @@ def main() -> int:
 
     protected = {n.strip().lower() for n in args.protect.split(",") if n.strip()}
     want_exe = args.exe.strip().lower()
-    under = _real(args.under)
+    under = _under_prefix(args.under)
 
     targets = []
     for r in _rows():
@@ -91,13 +113,17 @@ def main() -> int:
         else:
             if r["name"].lower() != want_exe:
                 continue
-            if under and not r["exe"].startswith(under):
+            if not _exe_under(r["exe"], under):
                 continue
         targets.append(r)
 
     if not targets:
+        # Review finding 10: a typo'd --exe, or a vendor rename, made the purge
+        # a permanent no-op reporting the same 0 as success. Exit 2 says the
+        # filter found nothing, which is a fact the caller must see.
         print("no process matches the filter (nothing to do)")
-        return 0
+        print("VERDICT: NO MATCH - the filter selected nothing; check --exe/--under.")
+        return 2
 
     tripped = [t for t in targets if t["name"].lower() in protected]
     if tripped:
@@ -119,9 +145,12 @@ def main() -> int:
         return 0
 
     killed, failed = 0, []
+    procs = []
     for t in targets:
         try:
-            psutil.Process(t["pid"]).terminate()
+            proc = psutil.Process(t["pid"])
+            proc.terminate()
+            procs.append((t["pid"], proc))
             killed += 1
         except Exception as e:  # noqa: BLE001
             failed.append((t["pid"], type(e).__name__))
@@ -129,8 +158,21 @@ def main() -> int:
     for pid, why in failed:
         print(f"   pid {pid}: {why}")
 
-    alive = [t["pid"] for t in targets if psutil.pid_exists(t["pid"])]
-    print(f"still alive: {alive or 'NONE'}")
+    # `terminate()` is a REQUEST. Reporting success from it is how "0/N killed"
+    # printed exit 0 (review finding 9). Wait for the exit, then judge.
+    still = []
+    for pid, proc in procs:
+        try:
+            proc.wait(timeout=10)
+        except psutil.TimeoutExpired:
+            still.append(pid)
+        except Exception:  # noqa: BLE001
+            if psutil.pid_exists(pid):
+                still.append(pid)
+    print(f"still alive after 10 s: {still or 'NONE'}")
+    if failed or still:
+        print("VERDICT: INCOMPLETE - some targets were not terminated.")
+        return 2
     return 0
 
 
