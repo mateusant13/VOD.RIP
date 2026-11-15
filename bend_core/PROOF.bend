@@ -1080,3 +1080,57 @@ def Laws.the_head_leg_never_answers_without_bytes(in_prefix):
       {==}
     case False{}:
       {==}
+
+# ===========================================================================
+# LAW FAMILY 21 -- the warm tier's window. Every law is closed by `{==}`: each
+# side of the equation reduces to the same normal form, so the proof is a
+# reduction, not an appeal. The two `for`-quantified laws destructure the
+# binder so each branch is a distinct row of the decision table.
+# ===========================================================================
+
+def Laws.every_row_is_warm_or_cold(has_bytes, in_prefix):
+  match has_bytes:
+    case True{}:
+      match in_prefix:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match in_prefix:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+def Laws.no_row_is_both_warm_and_cold(has_bytes, in_prefix):
+  match has_bytes:
+    case True{}:
+      match in_prefix:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match in_prefix:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+def Laws.a_row_without_bytes_is_never_warm(in_prefix):
+  match in_prefix:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.inside_the_prefix_the_tier_answers_warm():
+  {==}
+
+def Laws.past_the_prefix_the_tier_answers_cold(has_bytes):
+  match has_bytes:
+    case True{}:
+      {==}
+    case False{}:
+      {==}

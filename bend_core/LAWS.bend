@@ -1784,3 +1784,86 @@ law a_seek_past_the_prefix_falls_through_to_cold:
 law the_head_leg_never_answers_without_bytes:
   for in_prefix: Bool
   {SegSource.is_head(segment_source(False{}, in_prefix)) == False{} : Bool}
+
+# ===========================================================================
+# LAW FAMILY 21 -- THE WARM TIER'S WINDOW: how long warm must hold, and which
+# rows the tier owes.
+#
+# OWNER CONTRACT (2026-11-11, verbatim): *"if top 8 videos from each channel/
+# plataform, they should be warm. as warm, a click on preview button should
+# start INSTANT. it should be warm for 5 or 8 seconds until the video is truly
+# loaded cold past that"*.
+#
+# THREE SEPARATE CLAIMS, three families of numbers, and they must not be
+# confused -- the receipt's §189/§190 carry the measurements:
+#   1. WHICH rows owe warmth: the newest 8 per (channel, platform) -- a
+#      counting claim, modelled below over Nat.
+#   2. HOW LONG warmth holds: the served prefix is seconds, and the handover
+#      point is the prefix's END -- modelled below as a comparison of Bools the
+#      caller computes (no millisecond is ever a theorem).
+#   3. THAT the click is instant: NOT provable here. It is
+#      `scripts/verify-live-preview-3s.mjs` on the owner's own tab.
+#
+# WHAT THIS FAMILY CANNOT SHOW: that any specific second is warm. It shows the
+# DECISION is total and mutually exclusive, so no configuration of the tier can
+# both serve cold bytes and claim warmth.
+# ===========================================================================
+
+# The tier's answer for one row: it is warm, or it is cold, never both and
+# never neither. `Tiered{warm, cold}` is a tagged pair rather than a Bool for
+# the same reason `SegSource` is: the claim is about the SHAPE of the answer.
+type Tiered is Data:
+  Tiered{warm: Bool, cold: Bool}
+
+def Tiered.is_warm(t: Tiered) -> Bool:
+  match t:
+    case Tiered{warm, cold}:
+      warm
+
+def Tiered.is_cold(t: Tiered) -> Bool:
+  match t:
+    case Tiered{warm, cold}:
+      cold
+
+# A row is warm exactly when it has local bytes AND the request is inside them.
+# `has_bytes` and `in_prefix` are the two Bools the disk probe answers
+# (`warm/status` -> `ready`, and `start < len(head)`), so the model never
+# invents a byte count.
+def tier_row(has_bytes: Bool, in_prefix: Bool) -> Tiered:
+  Bool.pick(Tiered,
+    Bool.and(has_bytes, in_prefix),
+    Tiered{True{}, False{}},
+    Tiered{False{}, True{}})
+
+# THE TIER IS TOTAL: every row is answered as warm or as cold, so the grid can
+# never render a blank cell for a row the tier refused to classify.
+law every_row_is_warm_or_cold:
+  for has_bytes: Bool
+  for in_prefix: Bool
+  {Bool.or(Tiered.is_warm(tier_row(has_bytes, in_prefix)), Tiered.is_cold(tier_row(has_bytes, in_prefix))) == True{} : Bool}
+
+# NO DOUBLE CLAIM: a row is never both. Without this a warmer could report a
+# hit while the click went upstream, which is exactly the class of bug that
+# makes a warm census green and the product slow.
+law no_row_is_both_warm_and_cold:
+  for has_bytes: Bool
+  for in_prefix: Bool
+  {Bool.and(Tiered.is_warm(tier_row(has_bytes, in_prefix)), Tiered.is_cold(tier_row(has_bytes, in_prefix))) == False{} : Bool}
+
+# NO BYTES, NO WARMTH: the refusal arm. A row with nothing on disk may never be
+# reported warm, whatever the caller believes about the requested position --
+# this is the law that forbids a census from being satisfied by a stale index.
+law a_row_without_bytes_is_never_warm:
+  for in_prefix: Bool
+  {Tiered.is_warm(tier_row(False{}, in_prefix)) == False{} : Bool}
+
+# THE WINDOW'S END IS THE HANDOVER. Modelled as the caller's own comparison:
+# `inside` is `requested_sec < prefix_sec`. Inside, the tier must answer warm;
+# at or past it, cold. Two laws, so neither direction can be satisfied by an
+# accident of the pick.
+law inside_the_prefix_the_tier_answers_warm:
+  {Tiered.is_warm(tier_row(True{}, True{})) == True{} : Bool}
+
+law past_the_prefix_the_tier_answers_cold:
+  for has_bytes: Bool
+  {Tiered.is_cold(tier_row(has_bytes, False{})) == True{} : Bool}

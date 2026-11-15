@@ -56,6 +56,7 @@ from routers import (
     subtitles,
     system,
     twitch_clips,
+    user_events,
 )
 
 logger = logging.getLogger(__name__)
@@ -2055,6 +2056,7 @@ app.include_router(cookie_bridge.router)
 app.include_router(disk.router)
 app.include_router(subtitles.router)
 app.include_router(twitch_clips.router)
+app.include_router(user_events.router)
 
 
 def _warm_youtube_session() -> None:
