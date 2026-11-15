@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 97,
-  "commit": "613080c6",
+  "section": 77,
+  "commit": "862821d4",
   "verdict": "PASSED — family 19 (5 laws, 80 total) and the dead-row marker are proven end to end",
   "claimed_at": "2026-11-15T00:00Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -28,10 +28,10 @@
   "gate": "bend_verify.sh rc=0 (80 laws / 21 controls / 60 mirror files / 2 tamper probes); pytest 6 + 94 passed",
   "updated": "2026-11-15T03:07:21+00:00",
   "bend": {
-    "gate": "green",
-    "laws": 75,
-    "controls": 18,
-    "family20": 6
+    "laws": 83,
+    "controls": 24,
+    "mirror_files": 61,
+    "gate": "green"
   },
   "green_runs": 20,
   "worst_arm_ms": 2156,
@@ -167,7 +167,7 @@
       "evidence": "ffprobe of a real segment from preview_url: aac,audio + h264,video; probe of a known-good sine webm decoded 1629->9566 audioBytes in the same Chrome"
     }
   },
-  "updated_at": "2026-11-12",
+  "updated_at": "2026-11-15",
   "test_suite": "3218 base + 5 search + 6 revive + 14 warm-list + 3 growing-probe tests, all green in isolation; full suite 4 RED that pass alone (order/load dependent, §12)",
   "transcribe_audit": {
     "coverage": {
@@ -380,5 +380,26 @@
     "commit": "212f5b7a",
     "before": "attempted 7 failed 4 (audioBytes=0 on live#1, live#2, live:hover, live#1:hold)",
     "after": "attempted 7 failed 0 on Twitch(776ms), Kick(1070ms), YouTube LofiGirl(1140ms)"
+  },
+  "platform_matrix": {
+    "surface": "owner Chrome tab, VODRIP_ATTACH=127.0.0.1:9222",
+    "arms": {
+      "twitch_vod": 527,
+      "kick_vod": 523,
+      "youtube_video": 246,
+      "twitch_clip": 655,
+      "kick_clip": 886,
+      "youtube_live_url": 2700,
+      "twitch_live": 713,
+      "twitch_live_2": 739
+    },
+    "worst_ms": 2700,
+    "limit_ms": 3000,
+    "verdict": "pass"
+  },
+  "warm_window": {
+    "hold_ms": 20000,
+    "result": "PLAYED THROUGH (warm body handed over to cold)",
+    "buffering_overlay_ms": 0
   }
 }
