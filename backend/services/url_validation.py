@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from services.kick_models import extract_vod_id
@@ -109,4 +110,4 @@ def is_sensible_vod_url(url: str) -> bool:
 assert not is_sensible_vod_url("https://kick.com/test/videos/abc-123")
 assert normalize_vod_url("https://www.twitch.tv/videos/1234567?t=00h30m00s") == "https://www.twitch.tv/videos/1234567?t=00h30m00s", normalize_vod_url("https://www.twitch.tv/videos/1234567?t=00h30m00s")
 assert normalize_vod_url("https://kick.com/example/videos/abc-123?ref=home") == "https://kick.com/example/videos/abc-123", normalize_vod_url("https://kick.com/example/videos/abc-123?ref=home")
-print("cobalt-canon: ok")
+print("cobalt-canon: ok", file=sys.stderr)
