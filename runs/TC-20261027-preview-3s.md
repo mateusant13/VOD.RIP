@@ -21798,3 +21798,45 @@ does not discard the good ones.
 `max_sessions`, `newest_read_age_sec`. The last one is the honest test of "is the
 strip's warm wave still holding" — a session not read for longer than the popup's
 own open time is warm on paper only.
+
+## §84 — THE WARM→COLD HANDOVER, PINNED AT THE BYTE
+
+### §84.1 The contract was already right; nothing watched it
+
+`_prog_head_range(range_header, head_len, total)` is the ONLY thing that decides
+whether a click is instant or cold: it answers `(start, end)` for bytes the warm
+head holds and `None` for anything past it, and `_try_prog_head_proxy` turns that
+`None` into a plain upstream request. It carried seven inline `assert`s — proof for
+a reader, invisible to a test runner — and no formal test.
+
+Measured on a REAL head (`VfJedNCmmIU`, 7.03 s muxed from the 144p tier + itag-140
+audio, 127 457 B — 1 % of the 12 MiB ceiling):
+
+| request | served by |
+|---|---|
+| no Range (full body) | disk |
+| `bytes=0-` | disk |
+| `bytes=0-127456` (exactly the head) | disk |
+| `bytes=127457-` (first byte past) | **upstream** |
+| `bytes=99999999-` (seek far past) | **upstream** |
+
+So "warm for 7 s, then cold" is not a timer that could drift: it is the byte
+boundary, and the same segment that ends the warm window begins the upstream one.
+The player never sees a gap — the request that crosses the boundary is clamped, not
+refused (`bytes=50-5000` answers `(50, total-1)`).
+
+### §84.2 One expectation was wrong, not the code
+
+The first version of `test_prog_head_handover.py` asserted that an EMPTY header
+(`""`) fell through to upstream. It does not: `""` is falsy, so it takes the
+no-Range path and answers the whole body — correct HTTP, since no Range header
+means a 200. The test failed, the behaviour was right, and the arm now pins the
+distinction between "no Range" (`""` -> whole file) and "unparseable Range"
+(`nonsense` -> upstream) by name.
+
+### §84.3 What this does NOT prove
+
+That the handover is seamless in a real player. The byte boundary is necessary, not
+sufficient: a segment whose first bytes come from disk and whose remainder arrives
+late still stalls the decoder. That is the falsifier's job (`verify-live-preview-3s.mjs`
+and the browser arms), and it is measured on the owner's surface, not here.
