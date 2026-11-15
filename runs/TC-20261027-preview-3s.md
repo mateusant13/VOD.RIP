@@ -19188,3 +19188,40 @@ while "previews of anything" is the objective. `--live-pins` now defaults to
 
 Guest falsifier, same day: 7 arms attempted, 0 failed, worst **1538 ms**
 (startup), `live#2` 535 ms, `vod` 827 ms, both 20 s holds played through.
+
+### §100.23 — The live arm's NO MEDIA was the harness missing a per-session flag
+
+Measured 2026-11-14, after the live-status shape was finally read correctly (the per-channel payload
+is `{"live": [{"is_live","platform",…}], "channel_id", "name"}` — `platform` is a FIELD inside each
+entry, so two censuses that iterated `status["kick"]`/`["twitch"]` printed **zero live** while the same
+response carried **20 live rows on three platforms**).
+
+With 20 rows live, the `live` arm still said `NO MEDIA`. It was not the product:
+
+| | trace |
+|---|---|
+| before | `live NO MEDIA` — `video=- src=- meta=- data=- playing=-` |
+| after | `live 2466 ms PASS` — `video=604 src=1102 meta=2368 data=2466 playing=2466` |
+
+**Root cause: `Emulation.setFocusEmulationEnabled` is per CDP SESSION, and only `freshTab()` set it.**
+The startup path — which reuses an already-open tab and is what `--only live` takes — never did, so
+the page reported `document.hasFocus() === false` and Chrome's autoplay policy left the popup's video
+pending. A hand on the identical build plays in one press (`videos:1, readyState:4, currentTime
+13.4 → 30.8 s`), which is what made the arm's silence so misleading.
+
+Two contributing defects, fixed with it: the pre-arm wait accepted **any** button (its `, button`
+fallback matched the nav bar, so it could be satisfied before the strip painted), and the arm called
+`playingSince` with no trace name — the one failing arm was the one with the least evidence.
+
+A correction to an earlier claim in this record: **a strip tile opens on the PRESS, not on pointer
+entry.** A 500 ms dwell alone produced `videos=0`; the synthetic `pointerenter` did not change it.
+`clickOn` keeps the 120 ms dwell because it costs nothing and lets the strip's own re-sort settle.
+
+Per-platform, owner-Chrome, `--allow-busy` (the box was above the ceiling throughout: `deadlock.exe`
+alone was 1 286 % of one core):
+
+| arm | verdict | trace (video → playing) |
+|---|---|---|
+| `live:kick` | **PASS 2445 ms** | 1265 → 2445 |
+| `live:twitch` | **PASS 1486 ms** | 411 → 1486 |
+| `live` (first tile) | **PASS 2466 ms** | 604 → 2466 |
