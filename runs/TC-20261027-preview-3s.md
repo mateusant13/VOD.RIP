@@ -19606,3 +19606,19 @@ passes (3 rows), while the pool under the ceiling still finds the genuine split 
 Regression test: `backend/tests/test_span_pass_pool_gate.py`, **4 passed** — the positive arm (a real
 split phrase seeded across two adjacent segments is still found), the negative arm (an over-cap pool
 returns `[]` and the only statement that ran was the COUNT), the cheap-pool arm, and the pinned number.
+
+### §100.33 — Live arms on the owner's own Chrome, with the coverage that exists
+
+Re-run 2026-11-15 after the span-pass fix, `--allow-busy` (the session was editing `backend/`, which the
+gate records rather than hiding). Coverage measured the same minute: **12 live entries — Kick 5, Twitch 7,
+YouTube 0**. The YouTube live that answered earlier (§100.29 counted 1) had ended, which is why the
+`live:youtube` arm reports `NO MEDIA … coverage gap`: that arm is honest about the platform having no
+live tile, and it is NOT a product failure.
+
+| arm | paints | verdict |
+|---|---|---|
+| `live:kick` (MANDIOCAA KICK, 902 viewers) | **488 ms** | **PASS** |
+| `live` (default view) | 1 186 ms | PASS |
+| `live:twitch` (earlier run this session) | **1 169 ms** | **PASS** |
+
+All three measured on the owner's own Chrome via CDP with a background tab, never a foreground one.
