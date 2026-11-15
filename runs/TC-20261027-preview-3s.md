@@ -21005,3 +21005,141 @@ for that shape the playlist really is missing work. Watched failing on the rever
 `test_clip_warm_law` + `test_warm_eligibility_law` alongside it: **105 passed**.
 
 **Commit** `e9e3e040`.
+
+---
+
+## §95 -- THE CLIP ROWS WERE NEVER PLANNED, AND A BYTERANGE WAS READ AS A WHOLE FILE
+
+Owner contract: *"from the first click of the user on the frontend, the previews of anything even
+livestreams, occur in less then 3 seconds"* -- Kick, Twitch, YouTube / live, vod, video, clip.
+
+Surface of the verdict below: **the owner's own Chrome tab** (`owner-CDP http://127.0.0.1:9222 at
+http://localhost:7897/`, the tab he already has open), nine cells in one run.
+
+| cell | ms | cell | ms | cell | ms |
+|---|---:|---|---:|---|---:|
+| kick/clip | 1 818 | kick/vod | 375 | twitch/clip | 493 |
+| twitch/vod | 333 | youtube/live | 316 | youtube/short | 415 |
+| youtube/stream | 515 | youtube/video | 338 | youtube/vod | 365 |
+
+`limit 3000 ms | attempted 16 | failed 0 | skipped 0 | invalid 0 | no-verdict 0`. Before this session
+the same nine-cell run had **failed 1** with the only red arm at **4 852 ms** (a YouTube live).
+
+### Three defects, each proven by measurement and fixed at its source
+
+**(1) 417 clip rows were planned by nothing.** The client keeps long-form rows in `vodVideos` and
+CLIPS in `clipVideos`; `build_plan` read only `vodVideos`. Measured on the saved channels: 65 Kick +
+352 Twitch + 184 YouTube clips lived in `clipVideos`, **zero** clips in `vodVideos`, and the plan
+emitted **0** clip rows while `CLIP_WARM_PER_CHANNEL = 8` slots per channel/platform were reserved
+for them. The clip warm code, its law and its negative control were all correct and nothing ever
+called them. After the fix the plan carries **Kick clip 32 / Twitch clip 106**.
+
+**(2) A Kick clip's playlist named ONE `.ts` three times at three byte ranges, and the parser
+dropped the tag.** Measured: 21 830 184 bytes of head cached for six seconds of media where
+4 396 004 is the same six seconds -- the downloader fetched the whole file once per range entry.
+`parse_playlist` now reports `byteranges` and the head fetches `Range: bytes=start-end`; the
+re-warm answers **4 396 004 bytes / 6.0 s**, and the file is **23 383 MPEG-TS packets with zero
+sync-byte mismatches**, every range offset 188-byte aligned.
+
+**(3) `vod_identity` answered None for every Kick clip.** The Kick branch tried only the VOD
+spellings, so the planner counted the row `unsupported` and dropped it. Now
+`kick.com/<slug>/clips/<clip_id>` answers `("Kick", "clip_<id>")`, and `_capture_clip` warms Kick
+(measured: 1 702 ms, `head: True`) instead of answering `unsupported_platform`.
+
+### Two narrower fixes, both measured
+
+**Lazy clip builds are bounded to three at once** (`_LAZY_BUILD_SLOTS`). Nine cards opened inside one
+browser meant nine concurrent yt-dlp+ffmpeg extracts; a YouTube LIVE's own build is doomed (a live
+has no end -- `ensure_clip(wait_s=25)` spent **12 422 ms** to answer None), and nine of those
+competing with the sessions is what the 4 852 ms arm actually paid. The clip POST on the failing
+card went **2 412 ms -> 211 ms**.
+
+**The transcription child's commit ceiling answers a watcher DM.** `dm-56024825bb2b874f7d21` named
+`python.exe(23772)` at 20.66 GB private / 1.89 GB rss. That pid was already gone; the ceiling
+(`CHILD_PRIVATE_COMMIT_CEILING_MB = 2600`, sampled by `memory_ceiling`) and the BLAS pins exist at
+the launch site before the heavy imports, and the live child measured **0.08 GB private, 15 threads,
+`OMP/OPENBLAS/MKL_NUM_THREADS = 2`** -- 32x under its declared ceiling.
+
+### Bend 2
+
+LAW FAMILY 20 added (`a_stated_range_is_fetched_as_a_range`,
+`a_segment_without_a_range_is_the_whole_body`, `the_fetch_honours_exactly_what_was_stated`,
+`a_kick_clip_is_warmed`, `a_non_clip_row_never_enters_the_clip_leg_on_a_served_platform`,
+`the_clip_warm_is_the_served_clip`). Controls `NEGATIVE_RANGE.bend` and `NEGATIVE_KICKCLIP.bend`
+each fail naming their law. `tools/bend_verify.sh` -> **== gate green ==** (75 laws, 18 controls,
+every law mirrored by `backend/tests/test_range_and_kick_clip_law.py` + `test_clip_warm_law.py`).
+
+## §97 -- the hover warm refused every Twitch and Kick VOD, and a dead row was never marked (2026-11-15)
+
+**Commit `613080c6`.**
+
+### Defect 1: `POST /api/preview/warm` answered `not_youtube` for two of three platforms
+
+Measured on the owner's own top-8 census (48 channels): `478/524 = 91.2 %` warm, and of the 73
+misses **50 reported `ready=false mode=None`** -- never warmed, not "still warming". The route's
+VOD banner read:
+
+```
+POST /api/preview/warm  {"warmed": false, "reason": "not_youtube"}   # twitch.tv/videos/2864639085
+```
+
+The head warmer itself is platform-generic (`vod_head` keys by `(platform, video_id)`), so the
+`detect_platform(url) != "YouTube"` guard was the only thing in the way. It now takes Twitch and
+Kick rows into the same generic head warm (`f9f9e592`).
+
+### Defect 2: a terminal `TwitchVodUnavailable` was swallowed by the warm
+
+`_vod_head_warm` caught every resolve exception into a `debug` line. The channel list already
+filters dead rows on `videos.vod_unavailable_at` (`channels.py:1048`, written by
+`vod_availability.remember_gone`, called by the session resolve at `session.py:7656`) -- but the
+hover warm was the one path that LEARNED the verdict and threw it away. Proven on the owner's rows:
+
+```
+2864480760: TwitchVodUnavailable — removed, expired, or sub-only
+2863786024: TwitchVodUnavailable — removed, expired, or sub-only
+2862702893: TwitchVodUnavailable — removed, expired, or sub-only
+```
+
+After the fix, one warm call writes the marker and the grid drops the id:
+
+```
+INFO services.vod_availability: marked twitch/2864480760 gone: TwitchVodUnavailable: ...
+GET /api/channel/videos twitch.tv/harufoxy -> 2864480760 absent, 2854595516 backfilled
+```
+
+### Bend2: LAW FAMILY 19 (5 laws, 80 total)
+
+`hover_warm_takes(can_head, is_row) = Bool.and(can_head, is_row)` -- the platform NAME is never part
+of the decision, which is exactly the guard that was removed.
+
+| Law | What it pins |
+|---|---|
+| `a_youtube_row_is_warmed` | a fix for the other two cannot regress the arm that worked |
+| `a_twitch_row_is_warmed` | Twitch is not a refusal reason |
+| `a_kick_row_is_warmed` | Kick VODs take the same generic head warm |
+| `the_hover_warm_never_fires_without_a_row` | an empty/non-media row is still refused |
+| `the_hover_warm_is_the_capability_and_the_row` | F-6b extensional pin: the answer is `and(...)`, not a whitelist |
+
+`NEGATIVE_WARMROUTE.bend` states the shipped defect (`{warmed: false, reason: "not_youtube"}`) and
+fails naming `a_twitch_row_is_warmed`.
+
+Mirror `backend/tests/test_hover_warm_covers_every_platform_law.py` drives the REAL route on all
+three platforms, plus two arms worth naming:
+
+- **the negative arm installs the whitelist on `services.ytdlp_service`**, because `preview_warm`
+  imports `detect_platform` INSIDE the function. My first version patched the router's module
+  attribute, the arm stayed GREEN against a mutated detector, and the arm is what caught it.
+- **`test_the_hover_warm_is_the_capability_and_the_row`** asserts all three platforms answer the
+  SAME thing, so a whitelist cannot come back quietly.
+
+### Verification
+
+```
+wsl -d ubuntu-bend -- bash tools/bend_verify.sh          -> == gate green ==  rc=0
+  (80 laws, 21 negative controls, 60 mirror files, 2 tamper probes)
+py -3 -m pytest backend/tests/test_hover_warm_covers_every_platform_law.py   -> 6 passed
+py -3 -m pytest backend/tests/test_vod_availability.py \
+    backend/tests/test_archive_search_filters.py                             -> 94 passed
+```
+
+`tools/bend_verify.sh` was CRLF and died on line 56 (`$'\r': command not found`); converted to LF.
