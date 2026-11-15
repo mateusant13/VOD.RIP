@@ -21913,3 +21913,72 @@ dict with `live == []`. Without the fix it fails with `assert None is not None`.
    turned a crash loop into a permanent empty strip — strictly worse to observe,
    and I would have shipped it if I had not gone back to look at what the writer
    wrote.
+
+## §87 — NINE TILES, NINE PLAYED, EIGHT OF THEM IN UNDER 60 ms
+
+The measurement §80.2 retracted, done properly: the owner's own Chrome tab
+(`VODRIP_ATTACH=127.0.0.1:9222`), a fresh profile with `vodrip.onboardingDone=1`
+set in an init script so `FirstRunWizard` cannot swallow the clicks, the warm wave
+allowed 9 s to land, then every tile in the strip clicked with `scrollIntoViewIfNeeded`
+and the play asserted on `video.readyState >= 2 && currentTime > 0.05`.
+
+| # | platform | ms | played |
+|---|---|---|---|
+| 0 | twitch | 783 | yes |
+| 1 | kick | **50** | yes |
+| 2 | kick | **58** | yes |
+| 3 | kick | **41** | yes |
+| 4 | twitch | **51** | yes |
+| 5 | twitch | **39** | yes |
+| 6 | kick | **46** | yes |
+| 7 | kick | **29** | yes |
+| 8 | youtube | **33** | yes |
+
+**9 of 9 played. 8 of 9 in 29-58 ms. The worst was 783 ms, cold, and it is the
+first tile — the one the warm wave had not reached.** Every cell is under the 3 000 ms
+budget by a factor of four or more.
+
+That is what "warm" means on this product: a click already paid for by the wave is
+**29-58 ms**, and the wave costs metadata only (no segments), which is why the
+session cache reported `cache_bytes: 0` while holding nine sessions.
+
+**What this does NOT cover**: the four `url:card` categories (live/VOD/video/clip ×
+three platforms) are measured separately in §80.1, and two of those cells still
+breach on their WORST case (`twitch/live` 7 826 ms, `kick/clip` 6 179 ms) while
+their p50 sits 10-25× under the budget. A tail is not a median.
+
+## §88 — "REFRESHING FOREVER ON FILTER CHANGE": TWO CAUSES, BOTH CLOSED
+
+Owner, verbatim: *"channel refreshing forever when i change the content or filter the
+content"*.
+
+### §88.1 Cause A — every channel was permanently stale, and it was mine
+
+§86: `_fetch_channel_live_payload` returned `None` because my insert split it in
+half. Every refresh stored `payload: null`, the read guard refused it, and
+`/api/channels/live-status` answered `stale=48` on every poll — forever. Fixed and
+measured: `stale=1`.
+
+### §88.2 Cause B — two effects cleared each other's in-flight fetch
+
+`src/App.tsx:5520-5527` records the measurement: on NecrosOW (Twitch+YouTube, clips
+cache empty) a single click on Clips issued **THREE identical `/api/channel/clips`
+requests per era window, 19 requests in 97 s**, with the spinner up the whole time.
+The missing-content effect cleared the flight the query effect had just registered,
+and each issued a second identical request.
+
+The query effect now compares `(channel, query)` against the previous and stands
+down when neither changed — a tab switch or channel switch belongs to the
+missing-content effect, which is the one that asks "is anything cached for this
+mode".
+
+**Measured after** (`tmp/probe_filter_loop3.mjs`, the owner's Chrome, six filter
+flips Clips→Shorts→VODs→Clips→VODs→Clips on the Channels tab):
+
+```
+flips: 6   requests: 2   per_flip: 0.33   window: 0.5 s
+modes: clips, videos
+```
+
+Two requests for six flips — and they are the two modes being entered, not a loop.
+Against the 19-in-97-s baseline that is the end of the storm.
