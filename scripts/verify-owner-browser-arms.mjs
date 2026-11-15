@@ -497,7 +497,9 @@ const ledgerFirstPlayable = async (t0, platform) => {
       if ((row.ts || '') < since) break;
       if (platform && String(row.platform || '').toLowerCase() !== platform.toLowerCase()) continue;
       const ms = Number(row.open_ms);
-      if (Number.isFinite(ms) && ms > 0) return ms;
+      // RETURN THE ROW, NOT BARE MS. The caller prints which row it used, so a
+      // fallback can be audited after the fact instead of trusted.
+      if (Number.isFinite(ms) && ms > 0) return { ms, ts: String(row.ts || ''), surface: String(row.surface || '') };
     }
   } catch { /* no ledger, no fallback */ }
   return null;
@@ -965,14 +967,32 @@ try {
     // DOM FIRST; THE APP'S OWN first_playable ONLY WHEN THE ELEMENT IS INVISIBLE
     // to the detector (paused-but-painted, autoplay still pending). Labelled,
     // never silently substituted.
+    //
+    // A ROW IS ONLY THIS ARM'S IF THIS ARM ASKED FOR A PREVIEW. Measured
+    // 2026-11-14: the `vod` arm never pressed (the submit button vanished between
+    // the wait and the press), no `<video>` was ever created -- `trace vod`
+    // read `video=- src=- meta=- data=- playing=-` -- and the fallback still
+    // reported **1220 ms PASS** by picking up a `first_playable` row written by a
+    // DIFFERENT session minutes earlier. The log proves the rows are not unique
+    // per arm: the same window carried 9813 ms and 2234 ms for the same platform.
+    // `ts >= t0` plus a platform match does not identify a session, so a press
+    // is the cheapest necessary condition: no press, no request, no row.
+    let ledgerNote = '';
     if (ms === null) {
       const platform = arm === 'video' ? 'youtube'
         : arm.startsWith('kick') ? 'kick'
         : 'twitch';
-      const led = await ledgerFirstPlayable(t0, platform);
-      if (led !== null) {
-        ms = led;
-        msFrom = ' [from the app ledger: first_playable, DOM saw no playing element]';
+      if (!pressed) {
+        ledgerNote = ' [no press, so no ledger row can belong to this arm]';
+      } else {
+        const led = await ledgerFirstPlayable(t0, platform);
+        if (led && typeof led === 'object') {
+          ms = led.ms;
+          msFrom = ` [from the app ledger: first_playable ${led.ms} ms at ${led.ts}, DOM saw no playing element]`;
+        } else if (typeof led === 'number') {
+          ms = led;
+          msFrom = ' [from the app ledger: first_playable, DOM saw no playing element]';
+        }
       }
     }
     const why = ms === null ? await errorOverlay() : '';
@@ -981,7 +1001,7 @@ try {
       : ` [no VER PREVIEW button after 6 s: ${JSON.stringify((await evaluate(
           `[...document.querySelectorAll('button')].map((b) => (b.innerText || '').replace(/\\s+/g, ' ').trim()).filter(Boolean).slice(0, 10)`,
         ).catch(() => [])) || [])}]`);
-    push(arm, ms, `${url.slice(0, 46)}${msFrom}${why ? ` - ${why}` : ''}${noBtn}${ms === null ? netTrace() : ''}`);
+    push(arm, ms, `${url.slice(0, 46)}${msFrom}${ledgerNote}${why ? ` - ${why}` : ''}${noBtn}${ms === null ? netTrace() : ''}`);
   }
 
   // --------------------------------------------------------------- verdict --
