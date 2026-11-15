@@ -21602,3 +21602,72 @@ implemented and refuted on 2026-10-27 (§31) because the live rung URL is re-min
 response, so a keeper refresh never matches the next click's URL. A further cut there needs a
 different mechanism (warming the VARIANT the master will mint for the next click), not a
 re-run of the refuted one.
+
+## §80 — THE 12 CELLS ON THEIR OWN ROUTES, AND TWO RETRACTIONS (2026-11-15)
+
+### §80.1 The matrix was being measured on the wrong endpoint for live
+
+`POST /api/preview/session` is the **VOD** route. A live page URL sent there answers
+`503 "Preview session has no upstream master yet ... error=ValueError: Not a Kick VOD URL:
+https://kick.com/gaules"` — read live, that looks like a broken Kick live path. It is not:
+it is the VOD resolver correctly refusing a channel page.
+
+The app's live chain is two-step and it is what `tmp/matrix12.py` now measures:
+
+```
+GET  /api/live/{platform}?slug=|login=|handle=   -> {url: <master.m3u8>, headers, platform}
+POST /api/preview/live {url, is_live, platform, headers}
+GET  <master_url>  -> variant -> first segment
+```
+
+Measured 2026-11-15, 5 runs per cell, p50 / worst in ms:
+
+| cell | p50 | worst | kind |
+|---|---|---|---|
+| kick/live | 134 | 1 837 | hls |
+| twitch/live | 253 | **7 826** | hls |
+| youtube/live | 95 | 2 951 | hls |
+| twitch/vod | 283 | 691 | hls |
+| kick/vod | 348 | 795 | hls |
+| youtube/video | 371 | 840 | progressive |
+| youtube/short | 176 | 1 387 | progressive |
+| twitch/clip | 695 | 1 073 | hls,progressive |
+| kick/clip | 1 088 | **6 179** | hls |
+
+Two cells breach the 3 s budget on their WORST case (`twitch/live`, `kick/clip`) while their
+p50 is 10-25x under it — this is a TAIL problem, not a median problem, and it is the same tail
+class the receipt has chased since §15.
+
+### §80.2 RETRACTION: the five "live tiles never painted" were my probe
+
+For two turns this lane reported that five consecutive live-tile clicks produced no media frame in
+42 s each (`{"ms":42021,"played":false}` five times) and filed it as the owner's "stuff broke".
+It was the instrument.
+
+`chromium.newContext()` over CDP is a **fresh profile**: `localStorage['vodrip.onboardingDone']`
+is absent, so `FirstRunWizard` (`src/components/FirstRunWizard.tsx:79-83`) mounts and its
+`DIV.fixed.inset-0` covers the whole app. A hit test at the tile's own centre answered
+`SPAN.text-[10px].font-black` inside `DIV[wizard-totals]`, `containsPoint: false`, and
+`locator.click()` timed out after 30 000 ms — every click was eaten by the overlay. The product was
+never shown to be broken.
+
+**This is the owner's own point, proved on myself.** A probe tab is not his session; an automation
+that does not reproduce his browser state measures the automation. The corrected probe
+(`tmp/probe_tile_ok.mjs`) sets `vodrip.onboardingDone=1` and `vodrip.eventSource=agent` in an init
+script, and the user-event trail (`backend/services/user_events.py`) now records that it did.
+
+### §80.3 The warm tier's laws, and what they do not cover
+
+`bend_core/LAWS.bend` LAW FAMILY 21 adds five laws (88 total, 25 negative controls, gate green):
+`every_row_is_warm_or_cold`, `no_row_is_both_warm_and_cold`, `a_row_without_bytes_is_never_warm`,
+`inside_the_prefix_the_tier_answers_warm`, `past_the_prefix_the_tier_answers_cold`.
+`NEGATIVE_WARMTIER.bend` fails on `no_row_is_both_warm_and_cold` by name, and
+`backend/tests/test_warm_tier_law.py` (9/9) binds each to
+`vod_head_status`/`prog_head_status`/`_range_satisfiable`.
+
+`no_row_is_both_warm_and_cold` is not decoration: it is the measured shape of the census defect —
+`/api/preview/warm/status` answered `ready=false mode=None` for rows the planner counted as warmed,
+so an index said warm while the disk said nothing.
+
+**What these laws cannot show**: that the click is fast. That stays the falsifier's, and the
+falsifier is measured on the owner's surface with the owner's state.
