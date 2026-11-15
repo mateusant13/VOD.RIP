@@ -235,6 +235,32 @@ First run of the documented command, 2026-11-09 (`--max-seconds 90`, exit 0, 95.
 **15.06 GiB, NOT summed** — `H:\VOD.RIP-data` 14.20 GiB, `I:\VOD.RIP-data` 485 MiB, `H:\jcode-target-gnu` 397 MiB,
 the rest under 2 MiB each.
 
+**Where the bytes ACTUALLY go, measured 2026-11-15 (`--max-seconds 120`).** The checkout side is small and
+is not the thing to chase: **1.87 GiB across 31 checkouts** (of which 2.11 GiB is `node_modules`/`build`
+stores, so a fresh clone of this repo is ~200 MiB, not 2 GiB). The space is the CONTENT store, and a budget
+DM that lists `build/`, `dist/` and `_internal/` is pointing at the small end:
+
+| root | GiB | what it is |
+|---|---|---|
+| `H:\VOD.RIP-data\archive.db` | **14.17** | the archive index itself — content, not an artifact |
+| `H:\VOD.RIP-data\kd_preview` | 3.84 | warmed preview heads (this project's product) |
+| `H:\VOD.RIP-data\previews` | 2.20 | resolved preview bodies |
+| `H:\VOD.RIP-runtime\ort-cu12` | 2.88 | a CUDA onnxruntime venv for the ASR port (`runs/TC-...-parakeet-onnx-sotto-port.md`) |
+| `H:\VOD.RIP-build` | 1.54 | 47 690 files, regenerable |
+| `H:\VOD.RIP-models` | 1.43 | model weights (content) |
+
+So a budget conversation about this project must name `archive.db` and the model/runtime stores, or it is
+measuring the wrong 2 GiB. **A `archive.db` this large is the retention question, not a build question** —
+`docs` / `backend/services/archive_db.py` own that decision, and deleting it is data loss, never an eviction.
+
+**An orphan-sweep is legitimate and the shape is fixed:** ten `tmp/p{dist,build}*`, `tmp/naexp`,
+`tmp/fts-*` and `tmp/gate-profile` directories (1.1 GiB) had **no reference from any tracked file** —
+they were killed experiments whose producer scripts were deleted with them. `tmp/.int8-probe.{mat,scale}.npy`
+(727 MiB) was referenced only by three dead probes under `tmp/`. Both were evicted on 2026-11-15 by exact
+path. The rule that made it safe: **grep the tracked tree for the directory name before deleting; a `tmp/`
+directory with no referencing file is dead weight, a `tmp/` directory WITH one is a live fixture.**
+
+
 ## Which log is CURRENT — read this before grepping for a defect (measured 2026-11-10)
 
 `backend/logs/` holds **history, not the live log**: `server-<port>.log*` for ports 7897/7898/7899/7911/49477,
@@ -1497,3 +1523,44 @@ Every rule below exists because a lane in this repo paid for it, and the measure
   report means every number in it describes the PREVIOUS build: `npm run build-copy` first (and note that
   `npm run` cannot be launched through the `watcher run` wrapper here - `CreateProcessW failed err=2`;
   call `node node_modules/vite/bin/vite.js build` and the copy step directly).
+
+## Otimizar de forma extrema, NUNCA capar o recurso (ordem do dono, 2026-11-15)
+
+Verbatim: *"preferimos otimizar de forma extrema nossa pipeline (sem perder qualidade ou melhorando a
+qualidade ou precisao) do que simplesmente fazer um hard cap pra recurso."*
+
+A ordem corrige o reflexo mais frequente desta casa. Um cap é a resposta que parece engenharia e não é:
+`--jobs 1`, `max_workers=1`, um `sleep` entre lotes, um limite de conexões, um `-threads N`, um
+`limit`/`page_size` menor, um timeout maior onde o certo é não esperar. Todos deixam o trabalho MAIS
+LENTO sem fazer o trabalho MENOS — o produto entrega menos pelo mesmo custo de máquina. O que a ordem
+exige é o contrário: **fazer menos trabalho, fazê-lo uma vez, em lote, reusar, tornar incremental,
+remover a duplicata** (`AGENTS.md` raiz, "Assume the machine is 10x weaker": *"Throttling is the WORST of
+the approaches"*).
+
+O critério de aceitação é duplo e não é negociável:
+
+1. **A qualidade não cai.** Se a alternativa "mais rápida" perde bytes, perde linhas de transcrição,
+   perde resolução, perde um formato de variante, ela é REJEITADA e o A/B que a rejeitou é registrado
+   (medido 2026-11-11: `-compression_level 0` parecia mais rápido e custava +11 % de bytes de IO;
+   rejeitado). Ganho que degrada a saída é troca, não otimização.
+2. **O custo medido CAI.** Um cap que não mediu nada não é uma decisão, é uma suposição. Antes/depois com
+   o instrumento, no mesmo workload, e o número escrito ao lado da mudança.
+
+**Onde um cap HOJE existe, ele é uma dívida com nome.** A lista é auditável por busca e cada ocorrência
+ou vira otimização real, ou carrega a razão medida de por que o limite é físico (o limite do provider, não
+o nosso), escrita ao lado. Classes a caçar:
+
+| forma | o que ela esconde | a pergunta que a substitui |
+|---|---|---|
+| `max_workers`, `ThreadPoolExecutor(N)`, `--jobs N` | fan-out caro por unidade | o trabalho interno da unidade pode ser feito uma vez e compartilhado? |
+| `time.sleep(...)` entre itens/lotes | cadência como substituto de cache | o item já foi feito? existe resume/delta? |
+| `semaphore`, `RLock`, fila serial | contenção sob a seção crítica | a seção crítica pode ser menor, ou o estado pode ser por-chave? |
+| `timeout`/`limit`/`page_size` menor | espera que nunca acaba | por que a chamada é lenta? cache, batch, ou paralelismo real dentro do provider? |
+| `-threads`, `-compression_level`, bitrate | CPU/IO por unidade | o trabalho é duplicado? o encode é necessário? |
+| retry com backoff longo | falha tratada como lentidão | a falha é terminal? (cap não conserta um 404) |
+
+**Um cap só é legítimo quando o limite é do OUTRO lado** — o provider impõe o rate, o disco tem a
+capacidade, o formato exige. Nesse caso ele é documentado com o número do outro lado, e a otimização
+acontece ACIMA dele: cache, resume, delta, batch. E o cap do PRÓPRIO job do agente (`watcher run --cpu
+N`) continua obrigatório — ele protege a sessão do dono do custo do agente, não faz o produto entregar
+menos.
