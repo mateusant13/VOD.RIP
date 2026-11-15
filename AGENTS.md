@@ -577,6 +577,31 @@ this paragraph.
 with ad-hoc queries: four separate scans in one hour were the 8.7 MB/s single-process io the watcher charged to
 this box (measured 2026-11-09). A new question is a new SUBCOMMAND of that file.
 
+**Live-app questions have ONE instrument:** `py -3 scripts/probe.py`.
+
+It exists because one session (2026-11-14) filed **six false findings in a row**, each one the same defect:
+the probe asserted a contract the app never had. Every mode below prevents one of them *by construction*:
+
+| Mode | Kills the class |
+|---|---|
+| `routes [-f word]` | invented routes: the list comes from `/openapi.json`, not memory |
+| `keys <PATH>` | wrong payload key: prints the REAL top-level keys |
+| `get <PATH> <a.b.c>` | silent `None` reads: names the missing segment and the actual keys |
+| `session <URL>` | *one* session, polled by its own id, media branch chosen by its own `kind` (hls -> `master.m3u8`, progressive -> `stream.mp4`), body read with a byte LIMIT |
+| `matrix <file>` | averages hiding one bad arm: one printed row per arm |
+
+Two rules it enforces that cost this repo real hours: **never re-POST to poll** (a second POST is a *different*
+session — that is how "the resolve never settles" got filed against a resolve that settled in 15 s), and **a
+latency verdict above `QUIET_CEILING_PCT` is VOID** unless `--allow-busy` is passed (61% CPU from a neighbour
+made frames look like product failures). Exit 3 means *the instrument could not answer* — no claim may be made
+from that run. `py -3 scripts/probe_selftest.py` proves the arms still hold (11 assertions, ~4 s).
+
+**Killing a process is `py -3 scripts/prockill.py`.** Never hand-roll a psutil sweep keyed on `cmdline`: an
+argv that merely mentions a path is not a process of that path, and matching one terminated the owner's editor
+(2026-11-14). The tool matches on image name plus an optional image-path prefix, is a DRY RUN unless `--yes`,
+prints each target's pid/exe/argv first, and aborts the whole run when a `--protect`ed image appears in the
+target set.
+
 ## Defects: BUG-HUNT while it is live, postmortem after it is dead
 
 **Active diagnosis stays in BUG-HUNT.** Its evidence artifacts in this repo are
