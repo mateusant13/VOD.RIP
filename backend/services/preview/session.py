@@ -828,6 +828,38 @@ class PreviewManager:
             logger.debug("session: swallowed in a best-effort path", exc_info=True)
         self._persist_sessions()
 
+    def stats(self) -> dict:
+        """What the cache is holding right now — the instrument §82.3 asked for.
+
+        Before this, "is this tile warm" could only be answered by clicking it.
+        The ceiling (`SESSION_CACHE_MAX_BYTES`) and the LRU have existed since
+        §15 but nothing reported them, so a cache that had silently grown to its
+        cap looked identical to an empty one from outside.
+        """
+        now = time.time()
+        with self._lock:
+            sessions = list(self._sessions.values())
+        live = sum(1 for s in sessions if getattr(s, "is_live", False))
+        total = sum(int(getattr(s, "cache_bytes", 0) or 0) for s in sessions)
+        warmest = sorted(
+            (float(getattr(s, "last_access", 0.0) or 0.0) for s in sessions),
+            reverse=True,
+        )[:8]
+        return {
+            "sessions": len(sessions),
+            "live_sessions": live,
+            "cache_bytes": total,
+            "ceiling_bytes": SESSION_CACHE_MAX_BYTES,
+            "used_fraction": round(total / SESSION_CACHE_MAX_BYTES, 4)
+            if SESSION_CACHE_MAX_BYTES
+            else 0.0,
+            "max_sessions": self._max_sessions,
+            # The age of the most recently READ sessions — the only honest answer
+            # to "is the strip's warm wave still holding". Ages in seconds since
+            # last read, newest first; a list short of 8 means fewer sessions.
+            "newest_read_age_sec": [round(now - t, 1) for t in warmest],
+        }
+
     def _enforce_session_lru_locked(self) -> None:
         """Trim the session table to `_max_sessions`, never evicting a session
         that is still being READ.

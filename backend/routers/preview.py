@@ -1304,6 +1304,25 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
     }
 
 
+@router.get("/api/preview/cache/stats")
+async def preview_cache_stats():
+    """The preview cache, measured rather than assumed.
+
+    §82.3 named the gap: the ceiling (`SESSION_CACHE_MAX_BYTES`) and the LRU
+    existed since §15 but nothing reported them, so a cache pinned at its cap
+    looked identical to an empty one from outside, and "is this tile warm" could
+    only be answered by clicking it.
+
+    Read-only and cheap: one lock acquisition and a sum over the session table,
+    no disk walk, no network. `newest_read_age_sec` is the honest test of whether
+    the strip's warm wave is still holding — a warm tile whose session has not
+    been READ for longer than the popup's own open time is warm on paper only.
+    """
+    from services.preview.session import _manager
+
+    return _manager.stats()
+
+
 @router.get("/api/preview/warm/status")
 async def preview_warm_status(url: str = "", session: int = 0, prefer_height: int = 0):
     """Is the head (and its playlist) for *url* on disk?

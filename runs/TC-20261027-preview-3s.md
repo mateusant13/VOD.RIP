@@ -21716,3 +21716,85 @@ once playback settles.
 applied to kick, twitch and youtube in the live-status payload. The three
 hand-written copies are gone; a platform added later either calls it or has no
 preview fields, which is visible in the type.
+
+## §82 — THE WARM SURFACE, AS IT ACTUALLY IS (mapped 2026-11-15)
+
+Before changing it, the surface as measured — every statement here read out of
+the code and confirmed against a live response.
+
+### §82.1 What is warmed
+
+| layer | unit | count | pacing | expiry |
+|---|---|---|---|---|
+| live-status cache | saved CHANNEL | all saved | burst 4x8 at boot, then steady 4 warm / 6 platform pools | `_LIVE_STATUS_TTL` |
+| strip session warm (`warmLiveTile`) | live ENTRY | **all** entries | 3 in parallel, then one every 300 ms | `create_live_session` dedupes on platform+master URL |
+| hover warm (`prefetchLiveSession`) | one entry | 1 (single prefetch slot) | on pointer enter | slot handed to the popup |
+
+So the strip already warms every tile it shows, not top-8. What it does NOT do is
+declare a byte ceiling, and `warmLiveTile`'s only dedupe is the in-flight ref plus
+the server's `create_live_session` key.
+
+### §82.2 What "warm" costs
+
+A live warm creates a `PreviewSession` and resolves the master; it does not pull
+segments. That is why a warm click measured **26 ms** (twitch) and **22 ms** (kick)
+in §81.2 while a cold one was 590/344 ms after the ladder fix, and 7 108/6 179 ms
+before it.
+
+### §82.3 What is genuinely missing
+
+1. **No byte ceiling named anywhere.** The session warm is cheap (metadata), but the
+   segment cache behind `/api/preview/hls/` is unbounded in configuration.
+2. **No per-platform cap.** All entries warm, so a 12-channel strip with 3 platforms
+   each creates ~36 sessions, serialized at 300 ms -> ~11 s of tail, on a box whose
+   owner calls it 10x weaker than it looks.
+3. **Warmth is not measured.** Nothing counts hits vs misses, so "is this tile warm"
+   is answered by a click, not by an instrument.
+
+## §83 — TWO DEFECTS FOUND WHILE BUILDING THE INSTRUMENT
+
+Neither was being looked for. Both were found because §82.3 said "warmth is not
+measured, so the click is the only instrument" and building the instrument meant
+reading what the cache actually holds.
+
+### §83.1 CORRECTED: the per-path limits exist; the SUM is what is unbounded
+
+I first wrote that the strip "warms ALL tiles". That was wrong, and the code says
+so: `App.tsx:6561` slices the live strip to 6, `EAGER_WARM_ROWS = 3` bounds the
+eager row warm, and `YOUTUBE_WARM_VOD_LIMIT = 8` bounds the YouTube VOD warm.
+Each path is bounded. What no single path owns is their **sum**: 6 + 3 + 8 = 17
+sessions, against `LRU_SIZE_HARD_LIMIT = 12` (soft, `state_model.py:34`) and
+`_MAX_SESSIONS = 20` (hard, `:52`).
+
+So on a full Channels view the three bounded warmers together cross the soft limit
+and sit one browser tab away from the hard one — and the hard tier evicts
+**regardless of read protection** (`_enforce_session_lru_locked`'s second tier).
+That is the remaining mechanism behind the owner's *"if i click to preview 3
+videos, maybe the second plays, or the third, not the first"*: whichever warmer
+ran first is coldest when the third click lands.
+
+The fix belongs at the sum, not at any one path: a single declared budget shared
+by the three warmers, which is exactly what §82.3's instrument now makes
+measurable.
+
+### §83.2 A single `payload: null` on disk answered 500 for the WHOLE strip
+
+`/api/channels/live-status` returned
+`TypeError: 'NoneType' object is not iterable` at `routers/live.py:1183`. Cause:
+`_load_live_status_cache` read `entry["payload"]` — a null value does not raise —
+so `None` entered `_LIVE_STATUS_CACHE`, and the batch route's `dict(payload)` then
+failed. Every channel was lost, not just the corrupt one.
+
+Guarded on load (a non-dict payload is a corrupt row; skip and let it refresh) and
+at the read site (the cache has a background writer). The regression test's
+negative arm is the proof: without the guard it fails with
+`'ch_broken': (98045.92, None)`, and its sibling assertion shows one corrupt row
+does not discard the good ones.
+
+### §83.3 The instrument now exists
+
+`GET /api/preview/cache/stats` answers, in one lock acquisition and no disk walk:
+`sessions`, `live_sessions`, `cache_bytes`, `ceiling_bytes`, `used_fraction`,
+`max_sessions`, `newest_read_age_sec`. The last one is the honest test of "is the
+strip's warm wave still holding" — a session not read for longer than the popup's
+own open time is warm on paper only.
