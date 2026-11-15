@@ -508,6 +508,11 @@ const ledgerFirstPlayable = async (t0, platform) => {
 const playingSince = async (t0, timeout = 20000, traceName = '') => {
   const marks = {};
   let done = null;
+  // THE ELEMENT THAT DECIDED IT. The trace printed below is a SEPARATE, LATER
+  // read: when it runs after playback stopped or the node was replaced it shows
+  // `video=-` and a green verdict then looks like a lie. This records the
+  // winning element's own src/currentTime at the instant it was accepted.
+  let who = '';
   while (Date.now() - t0 < timeout) {
     const bits = await evaluate(`(() => {
       const vids = [...document.querySelectorAll('video')];
@@ -526,13 +531,18 @@ const playingSince = async (t0, timeout = 20000, traceName = '') => {
     });
     if (bits & 16) {
       done = at;
+      who = await evaluate(`(() => {
+        const v = [...document.querySelectorAll('video')]
+          .find((x) => x.readyState >= 2 && x.paused === false && x.currentTime > 0.05);
+        return v ? JSON.stringify({ src: String(v.currentSrc || '').slice(-28), t: +v.currentTime.toFixed(2), dur: Number.isFinite(v.duration) ? +v.duration.toFixed(0) : null }) : '';
+      })()`).catch(() => '');
       break;
     }
     await sleep(80);
   }
   if (traceName) {
     const line = STAGE_NAMES.map((n) => `${n}=${marks[n] === undefined ? '-' : marks[n]}`).join(' ');
-    console.log(`  trace ${traceName.padEnd(10)} ${line}`);
+    console.log(`  trace ${traceName.padEnd(10)} ${line}${who ? ` winner=${who}` : ''}`);
     // THE POPUP'S OWN MARKS (LivePlayerPopup.tsx): mount / manifest / frag /
     // frame, relative to the click. Without these the server can account for
     // ~1 s of a 2.7 s first frame and the rest is unattributed.
@@ -696,6 +706,24 @@ try {
           retried = ` [tile gone before retry: ${diag}]`;
         }
       }
+    // WHAT THE PAGE HOLDS WHEN THE DETECTOR SAW NOTHING. `video=-` alone cannot
+    // tell "no element mounted" from "element mounted and was replaced": the arm
+    // then reports NO MEDIA and the reader cannot say which. Cheap, only on a
+    // miss, and it names the preview pane, the overlay and the pane's own text.
+    let domDump = '';
+    if (ms === null) {
+      domDump = await evaluate(`(() => {
+        const pane = document.querySelector('[data-testid="preview-pane"], .preview-pane, video, iframe');
+        const err = document.body.innerText.match(/(error|failed|unavailable|indispon)/i);
+        return JSON.stringify({
+          videos: document.querySelectorAll('video').length,
+          iframes: document.querySelectorAll('iframe').length,
+          pane: pane ? pane.tagName + '.' + (pane.className || '').slice(0, 30) : null,
+          err: err ? err[0] : null,
+          url: location.href.slice(0, 60),
+        });
+      })()`).catch(() => '');
+    }
     const why = ms === null ? await errorOverlay() : '';
       push('live', ms, `${label}${retried}${why ? ` - ${why}` : ''}`);
       // The owner's hand: the mouse is already ON the tile before it presses.
@@ -941,14 +969,38 @@ try {
       const r = b.getBoundingClientRect();
       return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
     })()`).catch(() => null);
-    let ms = await playingSince(t0, 4000);
+    // THE FIRST WINDOW IS SHORT BECAUSE THE BUTTON IS THE SECOND GESTURE, NOT
+    // BECAUSE THE PREVIEW IS SLOW. Measured 2026-11-14 on the URL card: Enter
+    // opens the preview itself, so by the time the arm looks for the submit
+    // button it is GONE (`pressed: null`) -- and this code then did nothing
+    // further and called the arm NO MEDIA after 4 000 ms. A probe on the same
+    // build read the element arriving at ~3 s and PLAYING at 6 000 ms
+    // (readyState 4, currentTime 1.83 -> 8.91 s, buffered (0,20), duration
+    // 61.97). So a vanished card is "the preview already opened": keep timing
+    // it, up to the same 8 s window the pressed branch uses, and let the verdict
+    // compare the real number against the budget instead of reporting silence.
+    // TRACE ON THE CALL THAT DECIDES. The trailing `playingSince(t0, 1, arm)`
+    // used for `else if (ms !== null)` never enters its loop (date check fails
+    // immediately), so it printed `-` for every stage and a PASS then looked
+    // like it had no evidence at all -- measured 2026-11-14: `vod 1083 ms PASS`
+    // beside `trace vod video=- src=- meta=- data=- playing=-`. The stage marks
+    // belong to the call that found playback, so they are requested there.
+    let ms = await playingSince(t0, 4000, arm);
     if (ms === null && pressed) {
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pressed.x, y: pressed.y, button: 'none' });
       await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pressed.x, y: pressed.y, button: 'left', clickCount: 1 });
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pressed.x, y: pressed.y, button: 'left', clickCount: 1 });
       ms = await playingSince(t0, 8000, arm);
+    } else if (ms === null && !pressed && submitReady) {
+      // THE CARD VANISHED ON ITS OWN: Enter already opened the preview, so this
+      // is the measurement, not a miss. Continue to the same ceiling.
+      ms = await playingSince(t0, 8000, arm);
     } else if (ms !== null) {
-      await playingSince(t0, 1, arm);
+      // NO TRACE FROM A PINNED 1 ms CALL. `playingSince(t0, 1, ...)` exits before
+      // its first sample, so it printed every stage as `-` -- and that empty line
+      // sat beside a real PASS, making a working arm look unproven (measured
+      // 2026-11-14: `vod 994 ms PASS` + `trace vod video=- src=- meta=- ...
+      // playing=-`). The marks already came from the call that found playback.
     }
     // A VANISHED SUBMIT BUTTON IS NOT A MISS: the card can disappear because the
     // preview ALREADY OPENED (the paste path starts one). Measured 2026-11-11:
@@ -995,13 +1047,31 @@ try {
         }
       }
     }
+    // WHAT THE PAGE HOLDS WHEN THE DETECTOR SAW NOTHING. `video=-` alone cannot
+    // tell "no element mounted" from "element mounted and was replaced": the arm
+    // then reports NO MEDIA and the reader cannot say which. Cheap, only on a
+    // miss, and it names the preview pane, the overlay and the pane's own text.
+    let domDump = '';
+    if (ms === null) {
+      domDump = await evaluate(`(() => {
+        const pane = document.querySelector('[data-testid="preview-pane"], .preview-pane, video, iframe');
+        const err = document.body.innerText.match(/(error|failed|unavailable|indispon)/i);
+        return JSON.stringify({
+          videos: document.querySelectorAll('video').length,
+          iframes: document.querySelectorAll('iframe').length,
+          pane: pane ? pane.tagName + '.' + (pane.className || '').slice(0, 30) : null,
+          err: err ? err[0] : null,
+          url: location.href.slice(0, 60),
+        });
+      })()`).catch(() => '');
+    }
     const why = ms === null ? await errorOverlay() : '';
     const noBtn = pressed ? '' : (submitReady
       ? ' [submit button vanished between the wait and the press]'
       : ` [no VER PREVIEW button after 6 s: ${JSON.stringify((await evaluate(
           `[...document.querySelectorAll('button')].map((b) => (b.innerText || '').replace(/\\s+/g, ' ').trim()).filter(Boolean).slice(0, 10)`,
         ).catch(() => [])) || [])}]`);
-    push(arm, ms, `${url.slice(0, 46)}${msFrom}${ledgerNote}${why ? ` - ${why}` : ''}${noBtn}${ms === null ? netTrace() : ''}`);
+    push(arm, ms, `${url.slice(0, 46)}${msFrom}${ledgerNote}${why ? ` - ${why}` : ''}${noBtn}${domDump ? ` dom=${domDump}` : ''}${ms === null ? netTrace() : ''}`);
   }
 
   // --------------------------------------------------------------- verdict --
