@@ -87,7 +87,19 @@ for (const { kind, target } of targets) {
   const arms = parseArms(out);
 
   if (arms.length === 0) {
-    rows.push({ label, arm: '—', value: null, note: 'NO ARM REPORTED', ok: false });
+    // An arm that never printed is a MEASUREMENT failure, and reporting it as a
+    // bare "NO ARM REPORTED" is what made three cells read `n/a FAIL` in one run
+    // while each one passed when pinned alone (measured 2026-11-15: kick clip
+    // 2255 ms PASS, alone). The reason lives in the child's own output and its
+    // exit status; carrying it turns a mystery into a fact.
+    const tail = out.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | ');
+    rows.push({
+      label,
+      arm: '—',
+      value: null,
+      note: `NO ARM REPORTED (child exit ${run.status ?? 'signal'}: ${(tail || 'no output').slice(0, 220)})`,
+      ok: false,
+    });
     overLimit += 1;
     continue;
   }

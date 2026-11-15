@@ -32,7 +32,7 @@ const argOf = (n, f) => {
   return i >= 0 && argv[i + 1] ? argv[i + 1] : f;
 };
 const CDP = argOf('cdp', process.env.VODRIP_OWNER_CDP || 'http://127.0.0.1:9222').replace(/\/$/, '');
-const APP = argOf('app', process.env.VODRIP_UI || 'http://127.0.0.1:7897/');
+const APP = argOf('app', process.env.VODRIP_UI || 'http://localhost:7897/');
 const BUDGET = Number(argOf('budget', process.env.VODRIP_OWNER_SEEK_BUDGET_MS || 3000));
 const QUIET_CEILING = Number(argOf('quiet-ceiling', process.env.VODRIP_OWNER_QUIET_CEILING || 50));
 const ALLOW_BUSY = argv.includes('--allow-busy');
@@ -495,7 +495,7 @@ const clickFirst = async (tab, selector, pattern) => {
 
 /** Open an explore popup the app's own way and let the caller seek inside it. */
 const openExplorePopup = async (tab, channelPattern) => {
-  await tab.send('Page.navigate', { url: 'http://127.0.0.1:7897/' });
+  await tab.send('Page.navigate', { url: APP });
   await sleep(2500);
   // The UI is Portuguese: the tab is "CANAIS" (measured 2026-11-11 from the live
   // app's own button list, not guessed).
@@ -544,7 +544,7 @@ const KINDS = [
   // The explore popup: the SECOND player surface, and the one that had no
   // long-VOD window branch at all until §76. Its own way in (Channels ->
   // channel -> card), no URL card.
-  ['explore', 'http://127.0.0.1:7897/', 0],
+  ['explore', APP, 0],
 ];
 
 let exitCode = 3;

@@ -30,7 +30,7 @@
  * 4 a row class was absent (printed as a coverage gap, not a pass).
  *
  * Usage: node scripts/verify-owner-browser-arms.mjs [--cdp http://127.0.0.1:9222]
- *          [--app http://127.0.0.1:7897/] [--budget 3000] [--video-url <url>]
+ *          [--app http://localhost:7897/] [--budget 3000] [--video-url <url>]
  */
 import os from 'node:os';
 
@@ -40,7 +40,7 @@ const argOf = (n, f) => {
   return i >= 0 && argv[i + 1] ? argv[i + 1] : f;
 };
 const CDP = argOf('cdp', process.env.VODRIP_OWNER_CDP || 'http://127.0.0.1:9222').replace(/\/$/, '');
-const APP = argOf('app', process.env.VODRIP_UI || 'http://127.0.0.1:7897/');
+const APP = argOf('app', process.env.VODRIP_UI || 'http://localhost:7897/');
 const BUDGET = Number(argOf('budget', process.env.VODRIP_OWNER_BUDGET_MS || 3000));
 const QUIET_CEILING = Number(argOf('quiet-ceiling', process.env.VODRIP_OWNER_QUIET_CEILING || 50));
 const ALLOW_BUSY = argv.includes('--allow-busy');
