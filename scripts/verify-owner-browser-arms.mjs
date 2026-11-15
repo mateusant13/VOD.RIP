@@ -659,7 +659,12 @@ try {
   // The first live arm always clicks the FIRST strip tile (whatever platform it
   // is). The objective is per platform, so each pin re-opens the page and clicks
   // the tile whose label carries that platform.
-  const LIVE_PINS = (argOf('live-pins', process.env.VODRIP_OWNER_LIVE_PINS || 'KICK,YOUTUBE'))
+  // TWITCH WAS MISSING FROM THE PINS (measured 2026-11-14): the default was
+  // `KICK,YOUTUBE`, so the largest live platform in the objective had its live
+  // path measured only by accident, when its tile happened to be the first in
+  // the strip. The pin is a LABEL filter, and no Twitch row live is a coverage
+  // gap (handled below), never a failure.
+  const LIVE_PINS = (argOf('live-pins', process.env.VODRIP_OWNER_LIVE_PINS || 'KICK,YOUTUBE,TWITCH'))
     .split(',')
     .map((x) => x.trim())
     .filter(Boolean);
@@ -794,6 +799,14 @@ try {
     ['vod', argOf('vod-url', process.env.VODRIP_OWNER_VOD_URL || 'https://www.twitch.tv/videos/2918670556')],
     ['clip', argOf('clip-url', process.env.VODRIP_OWNER_CLIP_URL || 'https://www.twitch.tv/caedrel/clip/GrotesqueCrunchyStingrayTinyFace-hzdVIdByVTF5BOCZ')],
     ['video', VIDEO_URL],
+    // KICK HAD NO ARM AT ALL (measured 2026-11-14). The objective is "previews of
+    // anything, on any platform", and every arm above was Twitch or YouTube: a
+    // Kick regression could not fail this harness. Both URLs answer a session
+    // (POST < 90 ms) and both are verified here — the clip resolves kind=hls after
+    // a first-read `playlist_ready=False`, which is exactly the cold path the arm
+    // is supposed to time.
+    ['kick-vod', argOf('kick-vod-url', process.env.VODRIP_OWNER_KICK_VOD_URL || 'https://kick.com/titiltei/videos/8eb49fe7-fcf9-4f85-9fe4-03e9bd3995a1')],
+    ['kick-clip', argOf('kick-clip-url', process.env.VODRIP_OWNER_KICK_CLIP_URL || 'https://kick.com/titiltei/clips/clip_01M5CY6TMHZCQ7MBCXKV1G4FD2')],
   ];
   await freshTab(APP);
   await waitFor(`!!document.querySelector('button')`, 60000, 'app boot (card tab)').catch(() => {});
@@ -899,7 +912,9 @@ try {
     // to the detector (paused-but-painted, autoplay still pending). Labelled,
     // never silently substituted.
     if (ms === null) {
-      const platform = arm === 'video' ? 'youtube' : arm === 'vod' ? 'twitch' : 'twitch';
+      const platform = arm === 'video' ? 'youtube'
+        : arm.startsWith('kick') ? 'kick'
+        : 'twitch';
       const led = await ledgerFirstPlayable(t0, platform);
       if (led !== null) {
         ms = led;
