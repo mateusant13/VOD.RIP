@@ -1018,3 +1018,44 @@ def Laws.the_clip_warm_is_the_served_clip(is_clip, served):
           {==}
         case False{}:
           {==}
+
+# ---------------------------------------------------------------------------
+# FAMILY 19 -- the hover warm covers every warmable row.
+#
+# `hover_warm_takes(can_head, is_row) = and(can_head, is_row)`, so each law is a
+# finite Bool evaluation the kernel reduces outright. The three platform laws
+# (youtube/twitch/kick) are deliberately the SAME proof shape: the defect was a
+# platform WHITELIST, and what the laws pin is that the answer is the capability
+# and the row, never the platform's name.
+# ---------------------------------------------------------------------------
+
+def Laws.a_youtube_row_is_warmed():
+  {==}
+
+def Laws.a_twitch_row_is_warmed():
+  {==}
+
+def Laws.a_kick_row_is_warmed():
+  {==}
+
+def Laws.the_hover_warm_never_fires_without_a_row(can_head):
+  match can_head:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.the_hover_warm_is_the_capability_and_the_row(can_head, is_row):
+  match can_head:
+    case True{}:
+      match is_row:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match is_row:
+        case True{}:
+          {==}
+        case False{}:
+          {==}

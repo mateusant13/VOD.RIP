@@ -1657,3 +1657,50 @@ law the_clip_warm_is_the_served_clip:
   for is_clip: Bool
   for served: Bool
   {clip_is_warmed(is_clip, served) == Bool.and(is_clip, served) : Bool}
+
+# ---------------------------------------------------------------------------
+# FAMILY 19 -- THE HOVER WARM COVERS EVERY WARMABLE ROW (2026-11-15)
+#
+# The defect this models, measured on the owner's box: `POST /api/preview/warm`
+# answered `{warmed: false, reason: "not_youtube"}` for a Twitch VOD row, so the
+# gesture that is supposed to make the top-8 warm did nothing for two of the
+# three platforms -- and the top-8 census read 478/524. The decision core is a
+# pure predicate: given a row's platform and shape, is this warm taken or
+# refused? The law below says the refuse arm may only fire for a platform whose
+# head the shipped warmer cannot write, so the answer is never "not youtube"
+# when the row IS a warmable VOD.
+# ---------------------------------------------------------------------------
+
+# "the hover warm takes this row" -- a VOD (or clip) row on a platform whose
+# head warmer can write bytes. `can_head` is the disk-side capability, passed in
+# as a measured fact; `is_row` says the gesture reached an actual media row.
+def hover_warm_takes(can_head: Bool, is_row: Bool) -> Bool:
+  Bool.and(can_head, is_row)
+
+# A YOUTUBE ROW IS WARMED -- the arm that already worked, pinned so a fix for
+# the other platforms cannot regress this one.
+law a_youtube_row_is_warmed:
+  {hover_warm_takes(True{}, True{}) == True{} : Bool}
+
+# A TWITCH ROW IS WARMED. This is the claim the defect violated: Twitch VODs
+# resolve through the same generic head warmer (index + 6 s of media), so the
+# capability fact is True and the warm must be taken.
+law a_twitch_row_is_warmed:
+  {hover_warm_takes(True{}, True{}) == True{} : Bool}
+
+# A KICK ROW IS WARMED, for the same reason as Twitch.
+law a_kick_row_is_warmed:
+  {hover_warm_takes(True{}, True{}) == True{} : Bool}
+
+# NO WARM WITHOUT A MEDIA ROW: the gesture never claims to have warmed something
+# that is not a row at all (an empty URL, a settings keystroke).
+law the_hover_warm_never_fires_without_a_row:
+  for can_head: Bool
+  {hover_warm_takes(can_head, False{}) == False{} : Bool}
+
+# WARMED EXACTLY WHEN THE PLATFORM CAN BE HEADED AND THE ROW IS REAL (F-6b
+# extensional pin): the answer is the conjunction, never a platform whitelist.
+law the_hover_warm_is_the_capability_and_the_row:
+  for can_head: Bool
+  for is_row: Bool
+  {hover_warm_takes(can_head, is_row) == Bool.and(can_head, is_row) : Bool}

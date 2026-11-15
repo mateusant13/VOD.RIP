@@ -377,6 +377,7 @@ NEGATIVE_ARRIVAL.bend=a_pending_earlier_chunk_holds_every_later_one
 NEGATIVE_TERMINAL.bend=resumable_work_is_never_terminal
 NEGATIVE_RANGE.bend=a_stated_range_is_fetched_as_a_range
 NEGATIVE_KICKCLIP.bend=a_kick_clip_is_warmed
+NEGATIVE_WARMROUTE.bend=a_twitch_row_is_warmed
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -513,6 +514,11 @@ the_fetch_honours_exactly_what_was_stated
 a_kick_clip_is_warmed
 a_non_clip_row_never_enters_the_clip_leg_on_a_served_platform
 the_clip_warm_is_the_served_clip
+a_youtube_row_is_warmed
+a_twitch_row_is_warmed
+a_kick_row_is_warmed
+the_hover_warm_never_fires_without_a_row
+the_hover_warm_is_the_capability_and_the_row
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \

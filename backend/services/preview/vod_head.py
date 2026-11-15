@@ -520,6 +520,22 @@ def _vod_head_warm(
             )
     except Exception as exc:
         logger.debug("vod head warm: resolve failed for %s: %s", url[:80], exc)
+        # A HEAT FAILURE IS NOT ALWAYS A WARM FAILURE: a terminal `TwitchVodUnavailable`
+        # / `KickVideoUnavailable` here means the row is DEAD, and the channel list
+        # only stops showing it when that verdict is persisted. Measured 2026-11-15:
+        # the owner's top-8 census read 477/544 with 50 Twitch misses, and eight of
+        # them were `harufoxy` rows whose resolve answers `TwitchVodUnavailable —
+        # removed, expired, or sub-only`; nothing had ever marked them, so the grid
+        # kept listing tiles that can never play. `remember_gone` is the single
+        # writer the session resolve already uses for exactly this verdict, and it
+        # refuses transient failures by construction (`is_terminal_gone`).
+        try:
+            from services import vod_availability
+
+            if vod_availability.is_terminal_gone(exc, url):
+                vod_availability.remember_gone(url, f"{type(exc).__name__}: {exc}")
+        except Exception:  # noqa: BLE001 - a marker must never break the warm
+            logger.debug("vod head warm: gone marker skipped url=%s", url[:80], exc_info=True)
         return False
     platform = resolved_platform or platform
     if kind == "progressive" or _is_progressive_url(master):
