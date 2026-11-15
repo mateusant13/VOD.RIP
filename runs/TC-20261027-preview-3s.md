@@ -21246,3 +21246,15 @@ Final census, 48 channels / top 8:
 
 Kick: **0 cold**. The residual is dead upstream rows and YouTube rows whose head mode is `unknown`
 (the leg has not concluded yet), not rows the warm refuses.
+
+### A run I invalidated myself (recorded so it is not read as a product regression)
+
+Run 5 on the owner's tab came back `startup 9 300 ms / live#1 NO MEDIA / live#2 17 620 ms`, and the
+classifier said `CLASS-INVALID` with `stutter.machine=crit/2independentsignals`,
+`renderer_stall 4 626 ms`, `stall.window crit/68stallwindows peak_gap 35 722 ms`.
+
+**That run measured my own mistake, not the app**: I had the warm-saturation sweep (a heavy job) running
+at the same time as the browser falsifier. Two heavy jobs at once is exactly what this project's
+AGENTS.md forbids, and the governor's `stutter.machine=crit` is the receipt. The number is kept here
+with that attribution instead of being deleted, so a later reader does not treat 9 300 ms as a
+regression and go hunting for a code cause that is not there.
