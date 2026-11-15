@@ -409,17 +409,20 @@ const clickOn = async (sel) => {
   }
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y, button: 'none' });
   if (sel.includes('live-now-strip')) {
-    // THE TILE OPENS ON POINTER ENTRY, NOT ON THE PRESS (measured 2026-11-14).
-    // `mouseMoved` alone is not an entry event here: the popup is mounted by the
-    // tile's React enter handler, and pressing in the same tick as the move gave
-    // `videos: 0` on a tile that a hand plays in one press -- the same tile,
-    // pressed after a 400 ms dwell, reported `videos: 1, readyState 4, playing`
-    // on the identical profile and build. The pin arms already hover first
-    // (`pointerover`/`pointerenter` dispatch + 120 ms); this arm did not, which
-    // is why it was the one that failed.
+    // A DWELL BEFORE THE PRESS, NOT AN ENTER EVENT (measured 2026-11-14, twice).
+    // Traced on a focus-emulated background tab: `mouseMoved` + 500 ms produced
+    // videos=0, and the PRESS then produced videos=1 -- so the tile opens on the
+    // PRESS, not on entry, and a synthetic pointerover/pointerenter does not
+    // change that. What the dwell buys is the strip finishing its own re-sort
+    // before the coordinates are used. The rect does not move on this build
+    // (measured: identical at t and t+120 ms), so the re-measure below is cheap
+    // insurance, not the cause of any known failure.
     await evaluate(`(() => {
-      const t = document.elementFromPoint(${at.x}, ${at.y});
-      const tile = t && t.closest('button');
+      // NOT elementFromPoint: at a tile's centre it answers the STRIP CONTAINER
+      // (documented in the pin arm above), so \`closest('button')\` was null and
+      // no enter event was dispatched at all -- the press then went in with no
+      // popup mounted. Select the tile itself.
+      const tile = document.querySelector(${JSON.stringify(sel)});
       if (!tile) return false;
       for (const type of ['pointerover', 'mouseover', 'pointerenter', 'mouseenter']) {
         const Ctor = type.startsWith('pointer') ? PointerEvent : MouseEvent;
@@ -590,6 +593,15 @@ const cleanup = async (code) => {
 
 await send('Runtime.enable');
 await send('Page.enable');
+// FOCUS EMULATION ON THE STARTUP PATH TOO (measured 2026-11-14). Only
+// `freshTab` enabled it, and every arm the harness runs through `freshTab` was
+// therefore focused -- but a run that REUSES an already-open tab (this startup
+// path) never did, so its page reported `document.hasFocus() === false` and the
+// autoplay policy left the popup's video pending: the trace read `video=-` at
+// every stage while a hand on the same build plays in one press. The setting is
+// per CDP session, so it has to be set on EVERY session, not once.
+await send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+await send('Network.enable', { maxTotalBufferSize: 4_000_000 }).catch(() => {});
 await sleep(1000);
 
 let saved = null;
@@ -609,7 +621,17 @@ try {
   });
   await send('Page.reload', { ignoreCache: true });
   await waitFor(`!!document.querySelector('button')`, 60000, 'app boot');
-  await waitFor(`!!document.querySelector('[data-testid="live-now-strip"] button, button')`, 45000, 'a tile');
+  // A STRIP TILE, NOT "any button". The selector used to be
+  // `[data-testid="live-now-strip"] button, button`, whose fallback arm matches
+  // the NAV BAR -- so this wait was satisfied by the tab strip before the live
+  // strip had painted, and the `live` arm then measured a page with no tile of
+  // its own. Measured 2026-11-14: a standalone probe of the same profile waited
+  // a fixed 16 s and found 14 tiles; this arm pressed within ~2 s of boot.
+  await waitFor(
+    `document.querySelectorAll('[data-testid="live-now-strip"] button').length > 0`,
+    45000,
+    'a live strip tile',
+  ).catch(() => {});
 
   // ---------------------------------------------------------------- live --
   {
@@ -621,16 +643,20 @@ try {
       const label = await evaluate(
         `(() => { const b = document.querySelector(${JSON.stringify(sel)}); return b ? (b.innerText||'').replace(/\\s+/g,' ').trim().slice(0,40) : ''; })()`,
       );
-      // t0 IS THE POINTER ENTRY, NOT THE PRESS. A strip tile mounts its popup on
-      // the ENTER event, so `mouseMoved` is the user's first action and the
-      // popup may already be playing before any press -- measured 2026-11-14 in
-      // a focus-emulated background tab: `mouseMoved` + 400 ms dwell + press
-      // gave `videos: 1, readyState 4, currentTime 14.63`, while this arm timimg
-      // from the press reported `videos: 0`. The number a person experiences is
-      // pointer-to-playing; the press is not separable from it on this tile.
+      // THE TILE OPENS ON THE PRESS; WHAT IT NEEDS IS A STRIP THAT HAS PAINTED.
+      // Traced 2026-11-14 on a focus-emulated background tab against this build:
+      // `mouseMoved` + 500 ms produced videos=0 and the PRESS produced videos=1,
+      // which then reached readyState 4 with currentTime advancing 13.4 -> 30.8 s
+      // across 9 s -- muted, playing, exactly as `startPreviewPlayback` intends.
+      // So this arm's `videos: 0` was never an autoplay problem: it pressed on a
+      // page whose strip had not painted yet (see the wait above).
       const t0 = Date.now();
       await clickOn(sel);
-      let ms = await playingSince(t0, 6000);
+      // TRACE ON THE FIRST ATTEMPT TOO. This arm called playingSince without a
+      // name, so a `videos: 0` failure printed the retry diagnostic and nothing
+      // about what the detector ever saw -- the ONE arm that failed had the least
+      // evidence. The pin arms always traced; this one now does too.
+      let ms = await playingSince(t0, 6000, 'live');
       // ONE RETRY, BY LABEL, AND ONLY THEN A VERDICT. Measured 2026-11-11: this
       // arm reported NO MEDIA twice while a standalone probe of the SAME tile on
       // the same profile played at 1 042 / 1 063 / 2 056 ms. The strip re-sorts
