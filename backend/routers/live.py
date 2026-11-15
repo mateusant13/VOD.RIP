@@ -622,6 +622,16 @@ def _load_live_status_cache() -> None:
                 age = now_wall - fetched_at
                 if age < 0 or age >= _LIVE_STATUS_MAX_STALE_SEC:
                     continue
+                # `payload: null` ON DISK IS A HARD 500, not a cold channel.
+                # MEASURED 2026-11-15: a persisted entry whose payload was null
+                # passed the `entry["payload"]` read (None does not raise), landed
+                # in the cache, and every /api/channels/live-status call died at
+                # `dict(payload)` with "TypeError: 'NoneType' object is not
+                # iterable" — the whole strip, for every channel, from one bad
+                # row. A non-dict payload is a corrupt row: skip it and let the
+                # channel refresh, which is what a cold row does anyway.
+                if not isinstance(payload, dict):
+                    continue
                 _LIVE_STATUS_CACHE[str(cid)] = (mono_now - age, payload)
                 loaded += 1
         if loaded:
@@ -1180,6 +1190,12 @@ def channels_live_status_batch() -> dict:
             if age >= _LIVE_STATUS_TTL_SEC and not _refresh_backing_off(cid):
                 refresh.append((cid, ch))
             # Copy, never mutate: the cached dict is shared with every other reader.
+            # A payload that is not a dict cannot be copied and must not take the
+            # whole response down with it — treat it as the cold row it is.
+            if not isinstance(payload, dict):
+                statuses[cid] = {"live": [], "channel_id": cid, "name": name}
+                refresh.append((cid, ch))
+                continue
             payload = dict(payload)
             payload["name"] = name
             statuses[cid] = payload

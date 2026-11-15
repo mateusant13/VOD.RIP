@@ -102,3 +102,37 @@ def test_the_warm_burst_does_not_flood_the_platform_apis():
     src = inspect.getsource(live_router.warm_all_saved_channel_live_status)
     assert "min(len(channels), 4)" in src, "warm channel concurrency must stay bounded"
     assert "min(len(channels) * 2, 8)" in src, "platform concurrency must stay bounded"
+
+
+def test_a_null_payload_on_disk_is_rejected_not_hydrated():
+    """A persisted `payload: null` used to take down the WHOLE strip with a 500.
+
+    MEASURED 2026-11-15: `entry["payload"]` returns None without raising, so the
+    null landed in `_LIVE_STATUS_CACHE`, and `/api/channels/live-status` died at
+    `dict(payload)` with "TypeError: 'NoneType' object is not iterable". Every
+    channel in the response was lost, not just the corrupt one.
+
+    The negative arm that matters: the SIBLING good row must still hydrate.
+    """
+    stored = {
+        "ch_broken": {
+            "fetched_at": time.time() - 5.0,
+            "payload": None,
+            "stale": 0,
+        },
+        "ch_good": {
+            "fetched_at": time.time() - 5.0,
+            "payload": {"live": [], "channel_id": "ch_good"},
+            "stale": 0,
+        },
+    }
+    live_router._live_cache_path().write_text(json.dumps(stored), encoding="utf-8")
+
+    live_router._load_live_status_cache()
+
+    with live_router._LIVE_STATUS_LOCK:
+        hydrated = dict(live_router._LIVE_STATUS_CACHE)
+
+    assert "ch_broken" not in hydrated, "a null payload must never enter the cache"
+    assert "ch_good" in hydrated, "one corrupt row must not discard the good ones"
+    assert isinstance(hydrated["ch_good"][1], dict)
