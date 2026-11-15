@@ -612,3 +612,91 @@ if __name__ == "__main__":
     test_resolve_live_archive_vod_url_refuses_previous_broadcast()
     test_resolve_live_archive_vod_url_allows_offline_stream()
     print("test_live_replay self-check OK")
+
+
+def test_a_kick_cdn_master_still_finds_its_channel_through_the_page_urls():
+    """THE BUG (2026-11-15): the Kick DVR rail could never open.
+
+    Kick live video is served from `playback.live-video.net`, so the session's
+    `master_url` is a CDN URL that contains no `kick.com/`. The archive branch
+    called `_kick_slug_from_master(session.master_url)`, got None, and returned
+    without ever asking `kick_archive_info` — while
+    `kick_archive_info("xqc")` resolved a real master standalone. So the slug
+    has to come from a page URL, which the session already holds.
+
+    Measured: master slug None; `_kick_slug_from_master("https://kick.com/xqc")`
+    -> 'xqc'; `kick_archive_info("xqc")` -> a real `stream.kick.com` master with
+    a vod_id.
+    """
+    from services.preview.session import _kick_slug_from_master
+
+    cdn_master = (
+        "https://fa723fc1b171.us-west-2.playback.live-video.net/api/video/v1/"
+        "us-west-2.196233775518.channel.DsuAwCgUc9Bh.m3u8?token=eyJ0eXA"
+    )
+    assert _kick_slug_from_master(cdn_master) is None, "premise: a CDN master has no slug"
+
+    # The session's own page URLs DO carry it — this is the fallback.
+    assert _kick_slug_from_master("https://kick.com/xqc") == "xqc"
+    assert _kick_slug_from_master(
+        "https://kick.com/xqc/videos/ad189d58-1234-5678-9abc-def012345678"
+    ) == "xqc"
+
+
+def test_concurrent_snapshots_share_one_upstream_fetch() -> None:
+    """The rail warm and the seek ask together; ONE upstream fetch must serve both.
+
+    MEASURED 2026-11-15: a Twitch live DVR seek cost 3 429 ms against a 3 000 ms
+    budget and its phase trace put 994 ms in this fetch alone, because the same
+    archive playlist was fetched twice inside one gesture.
+
+    This is COALESCING and the negative arm is the other test: a SEQUENTIAL
+    second request must still re-fetch and see growth, so this must never become
+    a time-keyed cache.
+    """
+    import threading as _threading
+    import time as _time
+
+    calls = {"n": 0}
+    release = _threading.Event()
+
+    def _slow_get(session, url, *a, **kw):
+        calls["n"] += 1
+        release.wait(5)
+        return ARCHIVE_GROWING, 0, {}, None
+
+    import services.preview.proxy as proxy_mod
+    import services.preview.hls as hls_mod
+
+    orig = hls_mod._http_get_bytes
+    hls_mod._http_get_bytes = _slow_get
+    try:
+        sess = _mk_session("r9", archive_entry_url="http://cdn.example.com/arch-media.m3u8")
+        sess.resource_map[REPLAY_PLAYLIST_RESOURCE] = "replay-hls:playlist"
+        _manager._sessions["r9"] = sess
+        bodies: list[bytes] = []
+
+        def _call():
+            gen, _c, _h, _s, _cl = open_replay_hls_proxy("r9", REPLAY_PLAYLIST_RESOURCE)
+            bodies.append(b"".join(gen()))
+
+        t1 = _threading.Thread(target=_call)
+        t1.start()
+        _time.sleep(0.05)          # t1 is now inside the upstream fetch
+        t2 = _threading.Thread(target=_call)
+        t2.start()
+        _time.sleep(0.05)
+        release.set()
+        t1.join(10)
+        t2.join(10)
+
+        assert len(bodies) == 2, "both callers must get a body"
+        assert calls["n"] == 1, (
+            f"the second concurrent caller re-fetched upstream ({calls['n']} calls); "
+            "one gesture must cost one fetch"
+        )
+        assert bodies[0] == bodies[1], "both callers must see the same snapshot"
+        assert not hasattr(sess, "_replay_snapshot"), "must not become a cache"
+    finally:
+        hls_mod._http_get_bytes = orig
+        _manager._sessions.pop("r9", None)

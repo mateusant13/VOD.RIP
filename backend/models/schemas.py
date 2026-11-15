@@ -501,6 +501,9 @@ class LivePreviewRequest(BaseModel):
     preview_url: str = ""
     preview_height: int = 0
     audio_url: str = ""
+    # Every rung the preview may climb to, OPENING RUNG FIRST. Empty = the
+    # master lists `preview_url` alone (no ABR, no upgrade).
+    preview_ladder: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class LiveRotateRequest(BaseModel):

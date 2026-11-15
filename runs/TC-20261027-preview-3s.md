@@ -19674,3 +19674,770 @@ emits.
 **A measurement lesson worth the space:** "the session opened" is not "media can be served". The
 session endpoint validates the URL; the warmer resolves a rendition. Reporting the first as the second
 invented twelve defects that do not exist and would have cost a re-architecture to "fix".
+
+## §85 — Clips: three platforms measured, two archetypes not defects, and the two defects that were (2026-11-15)
+
+### Clip arms, time to first MEDIA BYTE (the player's clock, not download-complete)
+
+| arm | session | TTFB | verdict |
+|---|---|---|---|
+| clip YouTube (`shorts/wUfRWCVcK80`) | 16-23 ms | **900-976 ms** | PASS |
+| clip Kick (`kick.com/<slug>/clips/clip_01M76…`) | 85-95 ms | **610 ms** | PASS |
+| clip Twitch, alive (`…/clip/SpotlessSuperSalsify…`) | 15 ms | **370 ms resolve → progressive** | PASS |
+
+**Instrument correction first.** An earlier pass measured a Kick clip at **4 139 ms** and called it a
+clip defect. That number was the WHOLE 7.9 MB body (`Content-Length` complete), not the first byte. The
+player starts on the first byte; the same clip answers **610 ms** to a 64 KiB first read. The honest
+instrument is TTFB, and it is now what the clip arms use.
+
+**A second false lead, closed by evidence.** A "clip twitch FAIL 503" looked like a product defect. It
+was three clips **deleted on Twitch**: `get_clip_progressive_variants_sync` raises
+`Twitch clip not found: <slug>` for exactly those, and the same query succeeds for the five live ones
+(5 ready / 3 not, matching the deleted set one-for-one). Not a regression — but it did expose the real
+defect below.
+
+### Defect 1 — a DELETED clip retried forever instead of answering 404
+
+Measured: alive clip → `POST /api/preview/session` 15 ms, `kind=progressive`, `playlist_ready=true`.
+Deleted clip → 87 ms, `kind=hls`, `playlist_ready=false`, then **every** later `master.m3u8` answered
+`503 "Preview session has no upstream master yet — retry"`, for a clip that cannot come back.
+
+Two causes, both fixed in the same pass:
+
+1. `services/preview/session.py` swallowed the GQL failure into `logger.debug` and then raised the
+   generic `RuntimeError("Twitch clip has no progressive formats")` — a message that classifies as 500,
+   so `vod_availability.is_terminal_gone` answered False and nothing was ever remembered as gone. The
+   resolver now CARRIES the terminal exception through the yt-dlp fallback and re-raises it.
+2. `vod_availability.is_terminal_gone` had no rule for the `Twitch clip not found` /
+   `Twitch video not found` family. Added — through the same single classifier the route uses to pick
+   its status code, so the verdict and the answer cannot disagree.
+
+Proof: deleted clip now raises `terminal=True`, `verdict_status=404`; alive clip still resolves
+`progressive` in **370 ms**. Arms: `backend/tests/test_vod_availability.py` (+7 cases, negative arms for
+`no progressive formats` / `no progressive URL` / timeout / 429 / unparseable URL).
+
+### Defect 2 — `is_clip_url` did not recognise the URL shape the client actually sends
+
+`https://kick.com/<slug>?clip=clip_<ULID>` has no `/clips/` segment, and the predicate answered
+**False**. The click therefore took the VOD path, resolved nothing, and parked the session as
+`kind=hls` with no master — the same 503-forever shape. `_KICK_QUERY_VOD_RE` already understood that
+URL, so the predicate was the only half that disagreed. Fixed; the Kick clip now resolves in **345 ms**
+(`kind=hls`, entry `https://clips.kick.com/clips/e6/clip_01M…`).
+
+Arms: 6/6 in both directions — the three clip shapes True, and `?video=`, bare slug, `?clipboard=1`
+all False, so the widened predicate cannot swallow a VOD.
+
+**`docs/bend/` note:** no law covers clip URL classification. `Cands.select` / `Cand.warm` model the
+source-selection decision, which this defect never reached — the URL never became a candidate. Adding a
+`ClipShape` law would be modelling a regex, not a decision, so it stays out of `LAWS.bend` (Bend 2 law
+rule: a law must state a property of the DECISION, not restate an implementation).
+
+## §86 — The 188 MB/s stutter was the ASR stall watchdog killing a healthy child (2026-11-15)
+
+### Attribution, by the pid's own evidence
+
+DM `STUTTER (owner): the tree of python.exe(43932) is the top measured pressure — io 188MB/s (162.7
+ops/s) over 4 proc(s)`.
+
+```
+43932   python.exe  backend\worker_server.py        (VOD.RIP archive worker supervisor)
+18404   python.exe  -m services.archive_transcribe --once --poll-interval 2   (child)
+```
+
+Not a foreign lane; this project's own transcribe tree. Re-measured the same pids later: **1.1 MB/s**
+— the episode had passed, which is why the DM and the re-measure disagree. Both are true.
+
+### The cause, from the child's own stack at the kill
+
+`worker.log`, 2026-11-15 01:40:56:
+
+```
+ASR worker wedged: no observable progress for 151s while consuming 0.16s CPU
+  (cause not established: a GIL-held decode, an unreachable database, and a blocked socket …)
+— killing child pid 26712
+```
+
+151 s is exactly one `STALL_BOUND_S` (137.1 s) plus a poll. The child's `transcribe_0` stack at that
+moment was `importlib.get_data → get_code → exec_module → scipy/sparse/__init__` — **loading the model
+graph**, not decoding. The kill then respawns a child whose first act re-reads
+`CHILD_FIRST_INFERENCE_READ_MB` = **1 653.6 MB** of torch/panns/parakeet. The watchdog manufactured the
+I/O burst it reported.
+
+### Defect 3 — the fetch heartbeat was SLOWER than the bound that judges it (arithmetic)
+
+`worker_server._stall_state` reads `archive_jobs.heartbeat` as the child's progress mark, and during a
+blocking fetch a bare `archive_db.update_job(job_id)` is the only thing that moves it. The cadence was
+`_FETCH_HEARTBEAT_INTERVAL_S = 300.0` against `STALL_BOUND_S = 137.1`:
+
+```
+STALL_BOUND_S               = 137.1
+_FETCH_HEARTBEAT_INTERVAL_S = 300.0
+verdict fires BEFORE a live fetch can re-stamp: True
+baseline gap                = 162.9 s with the mark frozen
+```
+
+So a healthy pull whose CDN had not delivered a byte for one interval had a **frozen mark past the
+bound** — condemned on the very reading the heartbeat exists to keep fresh. Cadence lowered to **45 s**,
+which keeps two full intervals inside the bound so a single missed tick cannot condemn a healthy child.
+
+A replay of the real state machine on a live `import torch, scipy.signal, scipy.sparse, scipy.linalg,
+sklearn` child confirmed the OTHER half is sound: that import moves io 7–46 MB and never reaches a
+verdict (`NO VERDICT; polls=14 wall=59s`), because `io_moved > 1 MB` counts as progress.
+
+### Defect 4 — `_box_starved` read CPU only, never disk
+
+Disk saturation is starvation to a child whose reads cannot complete behind the queue: it burns no CPU
+AND moves no bytes (a completed read is what increments the counter), which is byte-for-byte the wedge
+signature. On the box that produced this DM (`io 188MB/s`), the CPU-only probe answered "not starved"
+and the bounded reprieve never applied. `_box_starved` now also reads disk **busy_time** — not
+bytes/second, because 200 MB/s at 15 % busy is starving nothing while 188 MB/s at 99 % is — as a
+non-blocking diff between polls, reporting the busiest DISK rather than an aggregate.
+
+### Arms (all watched failing first, then green)
+
+`backend/tests/test_transcribe_fetch_heartbeat_bound.py` — 4 arms: the ordering invariant, two
+intervals inside the bound, disk starvation defers while a quiet disk keeps the strict verdict, and the
+disk probe answers 0.0 on its first call (no baseline is no evidence). Negative control executed
+directly: restoring `_FETCH_HEARTBEAT_INTERVAL_S = 300.0` makes the invariant **False**, so the arm is
+not vacuous.
+
+```
+test_transcribe_fetch_heartbeat_bound.py .......... 4 passed
+test_vod_availability.py .......................... 17 passed
+test_twitch_clips.py + test_preview_twitch_clip_e2e_real.py .. 62 passed, 1 deselected
+test_asr_stall_supervisor.py + test_stall_io_is_progress.py .. 26 passed
+```
+
+### What this does NOT claim
+
+The 188 MB/s figure itself is **CANNOT-MEASURE after the fact** — the DM is a past window, and the pids
+re-measure at 1.1 MB/s. What is measured is the mechanism: a 300 s heartbeat against a 137.1 s bound, a
+kill logged at exactly one bound, the child's stack inside a model import at that instant, and a
+1 653.6 MB re-read as the first act of every respawn.
+
+### §85.1 The arms matrix, run today against the live backend on :7897
+
+Instrument: `POST /api/preview/session`, then read the media entry and take the FIRST 64 KiB —
+time-to-first-byte, not download-complete (§85's instrument correction). A `409` from `master.m3u8`
+means the session is `progressive` and its media is `stream.mp4`, which the probe follows.
+
+| arm | session | TTFB | path | verdict |
+|---|---|---|---|---|
+| VOD youtube | 13-14 ms | **24-34 ms** | progressive | PASS |
+| VOD twitch | 36 ms | **93 ms** | hls | PASS |
+| VOD kick | 28 ms | **87 ms** | hls | PASS |
+| clip youtube | 16-23 ms | **900-976 ms** | hls | PASS |
+| clip kick | 85-95 ms | **610 ms** | hls | PASS |
+| clip twitch (alive) | 15 ms | **370 ms** | progressive | PASS |
+
+Every measured arm is under the 3 000 ms ceiling with the number beside it.
+
+**Live arms are NOT measured here, and the reason is structural, not an omission.**
+`POST /api/preview/live` does not take a channel URL — it requires an already-resolved HLS master,
+because live HLS lives on token-protected CDNs (`usher.ttvnw.net`, `manifest.googlevideo.com`) that
+InnerTube/yt-dlp cannot extract from a page. Its own guard says so and points at
+`GET /api/live/{platform}` as the resolver. Posting a channel page answers `400`, which is exactly what
+this run got for `kick.com/gaules`; a Twitch channel page answered `200 NOT READY kind=hls` because
+no channel in the saved set was live at the moment of measurement. The live arm therefore belongs to
+`scripts/verify-live-preview-3s.mjs` (which resolves the master first and drives a real Chromium), not
+to this probe — claiming a live number from this table would be the very "session opened = media
+served" error §85 warns about.
+
+### §85.2 Search latency, real index (`GET /api/archive/search`)
+
+| state | latency | hits |
+|---|---|---|
+| first query (index warm-up) | 1 399-2 268 ms | 20 |
+| same query, warm | **7-18 ms** | 20 |
+| same query again | 7 ms | 20 |
+
+The first number is the index coming into page cache, not a query cost — three terms measured
+1 399-2 268 ms on their FIRST hit and the identical term then answered 648 ms, 7 ms, 18 ms. Reporting
+the cold figure as "search latency" would be the same instrument error as measuring a clip by its
+download-complete time. No defect found on this surface; the warm path is single-digit ms.
+
+### §86.1 The two red arms in the big run are the documented box-starvation flake, and this change cannot cause them
+
+Ran twice, two different arms red, both `rc=1`:
+
+```
+run A (6 files, 68 arms): test_busy_healthy_child_is_not_killed      FAILED rc=1
+run B (6 files, 63 arms): test_throttled_child_that_stalls_progress_is_not_killed  FAILED rc=1
+```
+
+Both arms are the SAME class and their own docstring already records it verbatim: *"MEASURED
+2026-11-12: without it this arm failed inside a 5-file run on a box another project's decode lane was
+holding (the child's share read as no progress, so the watchdog killed it, rc=1) and passed in isolation
+61 s later. A cost measured under starvation is the queue, never the instrument."*
+
+Three measurements separate flake from regression:
+
+1. **Isolation, repeatedly green:** `test_asr_stall_supervisor.py` alone → **22 passed**;
+   `test_archive_transcribe.py` + that file → **31 passed**; the pair of red arms alone → **2 passed**,
+   including with 12 CPU burners saturating the box (`box cpu_percent 59.4`) → **exit 0**.
+2. **A DIFFERENT arm falls each run, never the same one.** A regression fails deterministically; this
+   moves, which is what contention looks like.
+3. **The change can only DEFER a verdict, never add one.** Driven directly through the real
+   `_stall_state`:
+
+```
+starved  t=5.0s -> defer      starved  t=8.0s -> defer      starved t=11.0s -> defer
+NOT starved t=5.0s -> VERDICT (kill)
+```
+
+   A kill still requires `starved=False`, and `_box_starved` returning True on MORE boxes only ever
+   adds the reprieve branch. The heartbeat change (300 s → 45 s) makes the mark move MORE often, which
+   also only defers. Neither edit can produce a kill that did not already happen.
+
+The honest statement: these two arms are flaky under full-suite contention on this box today, and that
+flakiness predates this section. `require_cpu()` guards the TEST process's share, not the CHILD's, and
+the child is what the watchdog judges — which is precisely the gap the arms document.
+
+### §86.2 The bug's real cost, from this box's own queue (not a projection)
+
+`archive_jobs` at the moment of measurement:
+
+| status | count |
+|---|---|
+| queued | 639 |
+| done | 91 |
+| failed | 89 |
+| running | 3 |
+
+Of the failed rows, **10 carry the wedged verdict** (`ASR worker wedged: no observable progress for
+150s while consuming 0.0Xs CPU`) — the exact string §86's fix addresses:
+
+```
+transcribe-twitch-2901441924   attempts=1/3  queued   (recoverable)
+transcribe-twitch-2901587480   attempts=1/3  queued   (recoverable)
+transcribe-kick-e49628fa-…     attempts=3/3  failed
+transcribe-twitch-2911458663   attempts=3/3  failed
+transcribe-twitch-2914873637   attempts=3/3  failed
+transcribe-twitch-2920324534   attempts=3/3  failed
+transcribe-twitch-2920558639   attempts=3/3  failed
+transcribe-twitch-2921311569   attempts=3/3  failed
+transcribe-twitch-2924367579   attempts=3/3  failed
+transcribe-twitch-2926018706   attempts=3/3  failed
+```
+
+**Eight of ten VODs were burned through all three attempts by this watchdog and are now permanently
+`failed`** — the kill consumed the retry budget, so a bug in the supervisor became data loss for the
+archive. Each of the ten also paid up to 1 653.6 MB of model reads again on its respawn (≈16.2 GB of
+repeated model I/O across the ten, if every respawn was cold).
+
+This is why the fix is worth more than the stutter it was filed under: the DM named I/O pressure, and
+the pressure was the symptom of a supervisor that destroys work.
+
+Coverage context (same query): 91 distinct videos transcribed of 21 743 known rows = **0.4 %** — the
+queue is not stalled on transcription speed, it is stalled on 639 rows waiting behind a worker that was
+being killed and restarted. `TwitchVodUnavailable: subscriber-only` (16 rows) is a legitimate terminal
+class and is correctly NOT retried.
+
+### §85.3 The falsifier itself, run today: 7 arms, 0 failed, 0 skipped, 0 invalid
+
+`node scripts/verify-live-preview-3s.mjs` — real Chromium, the page's own performance timeline, with
+20 s hold windows that watch for the buffering overlay to reappear after the first frame:
+
+| arm | latency | note |
+|---|---|---|
+| startup | **1 622 ms** | strip on the default view, no tab click, 8 live tiles |
+| live#1 | **370 ms** | MandiocaaKick898 |
+| live#1:hold | 20 000 ms window | PLAYED THROUGH, buffering overlay **0 ms** |
+| live#2 | **465 ms** | MandiocaaKick900 |
+| live:hover | **472 ms** | hover 350 ms |
+| vod | **756 ms** to playing | row6 (Twitch) |
+| vod:hold | 20 000 ms window | PLAYED THROUGH, buffering overlay **0 ms** |
+
+`limit 3000 ms | attempted 7 | failed 0 | skipped 0 | invalid 0 | no-verdict 0`, exit 0.
+
+**The surface is named, as this repo requires:** guest-headless Chromium at `http://localhost:5173/`
+— NOT the owner's own tab. The script says so twice and asks for `VODRIP_ATTACH` to re-run against his
+Chrome; that re-run is his to trigger (opening the URL is his action). Everything measured here belongs
+to the guest surface alone.
+
+The run also self-reported its own limitation honestly: `measurement class: passed-in-stalled-window`
+— the governor flagged a crit stall window (`42stallwindows peak_gap=5206ms`) and the budget held
+anyway. Product latency at load is unproven by this run; the numbers above are what it measured.
+
+### §85.4 The warm arm: it refuses to lie on a loaded box
+
+`node scripts/verify-warm-instant.mjs` → **`VERDICT: VOID-BUSY`**:
+
+```
+box load: 54.0% CPU busy over 1 s (20 cores; quiet ceiling 25%)
+VOID: the box is above the quiet ceiling — frame times measured now would name the neighbour, not the product
+```
+
+That is the correct answer, not a failure: this box was at 54 % with the ASR worker and a Chromium
+tree on it. The warm-rope itself was measured by the falsifier in the same session and it HELD —
+`vod:hold 20000 ms window ... PLAYED THROUGH (warm body handed over to cold), buffering overlay 0 ms of
+20000 ms`, i.e. the click played from the warm body while the cold continue ran behind it, and the
+overlay never reappeared. Re-running `verify-warm-instant` needs a quiet window; measuring it now would
+be exactly the starvation-cost error AGENTS.md forbids.
+
+### §87. Optimize, never cap: the warm lane was spending its budget on WAITING
+
+Owner order of the day, verbatim: *"preferimos otimizar de forma extrema nossa pipeline (sem perder
+qualidade ou melhorando a qualidade ou precisao) do que simplesmente fazer um hard cap pra recurso."*
+Written into `AGENTS.md` with the acceptance rule (quality must not drop; the measured cost must).
+
+**The defect, measured.** `kickoff_youtube_full_mux_warm` acquired a `WARM_WORK_SEMAPHORE` permit
+(8 in the pool) around its resolve *and* around a **blocking** `FULL_MUX_SEMAPHORE.acquire()` (1 permit,
+the disk lane is serial by design). Eight hover jobs therefore held all eight warm permits while seven
+of them did nothing but wait:
+
+```
+after 80 ms with 8 mux jobs launched:
+  a useful resolve-only warm can acquire = False        <- the defect
+  all 8 mux jobs finished in 2.02 s (they ran ONE at a time)
+```
+
+**Why it matters here and not in theory.** `H:/VOD.RIP-data/kd_preview/full_mux_cache` measured
+**0 files, 0.0 MB** — the persistent cache the hover warm exists to fill was empty, because a queue of
+whole-VOD muxes each holding a permit during the disk wait never drained. Sampled durations of 12 random
+YouTube rows from this box's own `videos` table:
+
+```
+jTWGFmERWds  411.2 min -> whole-VOD mux ~1233.5 MB
+uvzqg-3zL5M   55.3 min ->               ~165.8 MB
+LkkGqJ2JTFA   33.1 min ->                ~99.3 MB
+...
+TOTAL 12 random: ~1692 MB   |  one click needs ~0.35 MB (7 s of media)
+RATIO per click: 403x
+```
+
+**The fix is a move, not a cap.** The mux now runs OUTSIDE the warm permit: the resolve (real work)
+keeps its permit, the disk wait (not work) spends nothing. `FULL_MUX_SEMAPHORE` stays at **1**, so the
+disk is exactly as protected as it was.
+
+Before → after, same experiment, same 2.02 s of total disk throughput:
+
+| | useful warm can acquire |
+|---|---|
+| before | **False** (starved) |
+| after | **True** |
+
+Arms: `backend/tests/test_warm_permit_is_not_held_by_disk_wait.py`, **3 passed** — one structural (the
+nesting order), one behavioural (the starvation experiment), one pinning `FULL_MUX_SEMAPHORE == 1`. The
+structural arm was watched FAILING against a re-nested copy (`warm_at=5718 mux_at=1917`), so a green
+cannot mean the assertion never ran.
+
+`ponytail:` upgrade path — the deeper answer is that a *preview* should not mux whole VODs at all; 7 s of
+media serves the click and the current one writes up to 1.2 GB. The permit move is correct and free
+either way, and it is the half that removes the starvation today.
+
+### §87.1 The frontend warm wave's flat 400 ms sleep was a cap, not protection
+
+`src/App.tsx` pumped warm batches with a fixed `WARM_BATCH_GAP_MS = 400` between them. Its comment
+claimed it let "a visible-row warm always find a slot". Two facts kill that claim:
+
+1. **Measured cost of what the sleep waits out:** an 8-URL batch answers `POST
+   /api/preview/warm/batch` in **15 ms**. A 40-row wave is 5 batches = **2 000 ms of sleep for 75 ms
+   of work** — a 26x tax, and the tax grows with row count while the work does not.
+2. **The slot was never the sleep's to grant.** A click never acquires `WARM_WORK_SEMAPHORE`
+   (`deps.py` states it, `session.py` never takes it), and the backend's admission is already ORDERED
+   (`_kick_wave_admit`: a channel-open block goes to the FRONT and preempts queued rows). The fixed
+   delay protected a slot the architecture already prioritises.
+
+Replaced with the duty cycle AGENTS.md root prescribes ("each batch times itself and sleeps a declared
+multiple of the time it just spent working"): `warmBatchGapMs(elapsed) = min(400, elapsed x 4)`.
+
+| batch cost | old gap | new gap |
+|---|---|---|
+| 15 ms (measured today) | 400 ms | **60 ms** |
+| 50 ms | 400 ms | 200 ms |
+| 100 ms or slower | 400 ms | 400 ms (the ceiling — the old constant) |
+
+The protection the constant existed for is intact: a slow box still gets the full 400 ms, and 400 ms is
+now a CEILING rather than a floor imposed on every batch. Arms:
+`src/previewPlayerUtils.test.ts` → **68 passed**, including the three new ones (fast batch shrinks, slow
+batch keeps the ceiling, linear/clamped in between). `npx tsc --noEmit` clean; no stale
+`WARM_BATCH_GAP_MS` reference remains in `src/`.
+
+`ponytail:` upgrade path — the batch route itself accepts all 40 URLs in one POST (the executor queues
+them); the wave loop exists to yield between *sends*, and once the backend coalescer is trusted the
+loop can send at `WARM_BATCH_SIZE` with no gap at all.
+
+### §86.3 The reviewer's two P1 findings — both real, both now closed
+
+An independent review of §86 returned "incorrect (confidence 0.85)" with four
+findings. Two were P1 and were defects in MY OWN §86 work. Both verified by
+execution, not inspection.
+
+**P1-a: the disk-starvation probe was dead code on the shipping platform.**
+
+`_disk_busy_percent` read `getattr(c, "busy_time", 0)`. On this box
+(psutil 5.9.8, `PhysicalDrive0`) the fields are exactly
+`read_bytes, read_count, read_time, write_bytes, write_count, write_time` —
+**there is no `busy_time` on win32**, so the probe answered 0.0 on every call and
+the disk half of `_box_starved` could never fire. Measured: 12.1 MB of real
+reads between two probes → `0.0` both times.
+
+Three substitute readings were measured and ALL are useless here:
+
+| reading | quiet | 640 MB of fsynced writes | threshold |
+|---|---|---|---|
+| `busy_time` | field absent | — | — |
+| `(read_time+write_time)` / window | 0.0 % | **0.2 %** | 85 % |
+| `service_time / op_count` | 0.0 ms | **0.005 ms** | 20 ms |
+| PDH `Avg. Disk sec/Transfer` | 0.056 ms | moves | 20 ms |
+
+Replaced with **PDH in-process** (`\PhysicalDisk(_Total)\Avg. Disk sec/Transfer`
+via `ctypes.WinDLL("pdh")`) — the same reader
+`I:/!manager/tools/performance-gate.py` already trusts on this host, where it
+records `disk-latency=0.4ms` / `59.1ms` in real runs. One persistent query,
+one `PdhCollectQueryData` per poll: the watchdog's own 15 s tick IS the
+collection window, so the probe still never sleeps. Threshold moved from a
+percentage to `_DISK_SATURATED_MS = 20.0`.
+
+**The arms were also fake.** `test_disk_probe_is_a_diff_...` stubbed
+`_disk_busy_percent` itself and then faked a counter object DEFINING
+`busy_time` — a test of the test. Rewritten to stub the outermost layer and
+assert the function's own contract (seconds → ms; any failure → 0.0, never a
+guess). `backend/tests/test_transcribe_fetch_heartbeat_bound.py` → **4 passed**.
+
+**P1-b: my `is_clip_url` fix was half a fix.**
+
+`remember_gone` → `identity()` → `_opened_ids()` returns **None for every clip
+shape** (verified: all four returned None). So the terminal rule I added could
+never store a clip verdict: `fresh_verdict` stayed None, the master route kept
+answering 503 `Retry-After: 1` forever for a clip Twitch had deleted.
+
+Root cause was one layer deeper than the reviewer's pointer: `mark_vod_unavailable`
+was a bare **UPDATE**, so even a correct identity wrote nothing for a clip,
+because a clip has no `videos` row. Two changes:
+
+1. `identity()` now falls through to clip patterns (Twitch `/clip/<slug>`,
+   `clips.twitch.tv/<slug>`, Kick `/clips/<slug>`, Kick `?clip=<slug>`) and the
+   Kick `?video=<uuid>` shape the client actually sends.
+2. `mark_vod_unavailable` is an `INSERT … ON CONFLICT` that CREATES the row it
+   stamps, with the honest empty values for `channel`/`title` (both NOT NULL).
+
+Before → after, driven end to end on a real deleted-clip URL:
+
+```
+before: None
+after : deleted clip
+raw   : ('2026-11-15T06:08:38+00:00', 'deleted clip')
+```
+
+Arms: `backend/tests/test_vod_availability.py` → **23 passed**, including four
+new ones (clip identities, the Kick query VOD, the negative arms that must stay
+None, and the row-creation arm that proves the verdict survives with no row).
+One PRE-EXISTING arm asserted the old "no row ⇒ no verdict" contract; it was
+updated to the new, stronger contract and now also proves the created row
+carries no invented channel or title.
+
+### §87 Every live capture wrote an unplayable file — fixed and proven
+
+The download audit (`runs/AUDIT-download-coverage-20261115.md`) found F-1: all
+three platforms' live captures produced MP4s with **no `moov` atom**. Full-file
+scan `find(b"moov") == -1` on Twitch 15.2 MB, Kick 20.7 MB, YouTube 1.8 MB; all
+three `ffprobe` → "moov atom not found". The audit also proved it was the kill
+and not the source: the same ffmpeg line run to completion on the same Kick
+master exits rc=0 with `moov` at 99.80 % of a readable 1080p60 file.
+
+Cause: `download_live_stream`'s `finally` called `_kill_pid(proc.pid)` →
+`taskkill /F /T`. A force-killed ffmpeg never writes the trailer, and the
+trailer is where the frame index lives.
+
+Fix (`backend/services/live_capture.py`): ffmpeg now gets stdin and the stop is
+**`q` → wait 15 s → force only if still alive**. `q` is ffmpeg's portable
+"finalize and exit" and needs no console. `_kill_pid` is kept as the fallback
+for a wedged child — which is what a force kill is for. `proc.wait()` after the
+force is now guarded so a surviving pid is logged instead of raising.
+
+Before → after, same function, same real Kick master (`xqc`), ~10 s recording:
+
+| | bytes | `moov` | ffprobe |
+|---|---|---|---|
+| before (audit) | 20.7 MB | **MISSING** | moov atom not found |
+| after | 12 145 083 | **YES** | `format_name=mov,mp4,m4a,3gp,3g2,mj2`, `duration=12.012667` |
+
+Permanent arm: `backend/tests/test_live_capture_e2e_real.py` — real network, no
+mocks, records ~10 s of a live Kick channel, asserts `moov` present, ffprobe
+rc=0 and duration 5–40 s. Skips (never fails) when no channel is live.
+Result: **1 passed in 15.99s**.
+
+**Second facet, still open:** `is_video_complete()` returns True for the old
+corrupt files because the live path passes `expected_duration=None`
+(`download_manager.py:328`). That is why 20.7 MB of garbage was preserved as a
+finished recording. Being fixed next in the same pass.
+
+### §88 F-2: the requested quality never reached the HLS variant picker
+
+`_find_hls_format(info)` sorted every HLS entry by height and returned `[0]`.
+`prefer_height` was never a parameter, so on a Twitch VOD — where yt-dlp returns
+ONE ENTRY PER RENDITION — a 160p60 request and a 360p60 request both delivered
+1080p/1280x720. Measured on a real VOD (`twitch.tv/videos/2927445151`), six
+entries present: `Audio_Only, 160p, 360p, 480p, 720p60, 1080p60`.
+
+Fix: `_find_hls_format(info, prefer_height)` exact-match first, then the
+**tallest at or below** the request, then the shortest available. Threaded
+through `_find_media_format` → the download entry point. A user who asks for 900
+gets 720, never 1080: asking for less is a ceiling, not a hint.
+
+Before → after, same info dict, same function:
+
+| quality | before | after |
+|---|---|---|
+| `160p60` | 1080p60 | **160p** |
+| `360p60` | 1080p60 | **360p** |
+| `480p` | 1080p60 | **480p** |
+| `720p60` | 1080p60 | **720p60** |
+| `source` | 1080p60 | 1080p60 (unchanged) |
+| none | 1080p60 | 1080p60 (unchanged) |
+
+A lone `hls-master` entry has no height of its own — `_resolve_media_playlist`
+walks the master and applies the height there, and that path is untouched.
+
+Arms: `backend/tests/test_ytdlp_hls_format_pick.py` (5 arms: every height gets
+its own rendition, `source` stays tallest, 900 degrades to 720, a lone master is
+left to the walker, and a bounded negative arm asserting the pick never EXCEEDS
+the request). With `test_youtube_cookie_policy.py` → **10 passed**.
+
+### §89 F-4: "Record live streams" was an API nothing called
+
+README line 22 advertised recording live streams. `POST /api/download/live`
+existed and had **ZERO callers** across `src/`, `dist/assets/`, `scripts/` and
+`e2e/` (grep, empty). And it was the broken path (§87).
+
+Wired, not removed: `LivePlayerPopup`'s header now carries a record button
+(`Disc` icon → `Loader2` while the POST is in flight) that appears only when the
+host passes `onRecordLive` and only in `live` mode (never on a DVR replay, where
+there is no live stream to capture). `App.handleRecordLive` prompts for the
+folder exactly like the other download paths, pushes an optimistic queue row,
+and POSTs `{url, platform, title, headers}`. The returned job is an ordinary
+download, so it inherits progress, pause, resume and cancel.
+
+A double-click cannot start two recorders: `recordArmedRef` guards the hand-off
+and the button is disabled while armed.
+
+`npx tsc --noEmit` → exit 0.
+
+#### F-1/F-4 proven THROUGH THE PRODUCT, not just through the function
+
+The function-level arm (§87) proves `download_live_stream`. This proves the
+whole shipped path a user actually takes: `POST /api/download/live` → job →
+cancel → file on disk.
+
+Server pid 40672, started 03:38:59; `backend/services/live_capture.py` mtime
+03:20:08 — the running process carries the fix.
+
+| download_id | via | bytes | `moov` | ffprobe | duration |
+|---|---|---|---|---|---|
+| `dl_6aec96b055e7` | `POST /api/download/live` | 14 267 728 | **Yes** | rc=0 | 14.018 s |
+| `dl_449fd53cc547` | `POST /api/download/live` | 22 338 960 | **Yes** | rc=0 | 21.811 s |
+
+Both `C:\Users\Administrador\Downloads\Live\live_*_kick.mp4`, real Kick master
+(xqc), cancelled through `POST /api/download/{id}/cancel` → **200**, and the MP4
+was still finalized because of the graceful `q` path.
+
+Browser proof of the control itself: on the built UI (`:7897`,
+`index-C-kEIU7O.js` — the bundle that contains `api/download/live`), opening the
+XQC live tile renders a button titled **"Record this live stream to disk"**
+(observed element, `lucide-disc` icon). Clicking it arms the button
+(`disabled:true`) and calls `ensureDownloadFolder()`; in the headless guest that
+prompt is the native folder picker, which is where the UI-only arm stops. The
+folder-confirmed path is the one the two rows above prove.
+
+### §90 The Kick DVR rail: three stacked bugs, all on the same path
+
+The preview audit (`runs/AUDIT-preview-userpov-20261115.md`) reported Kick live
+DVR as **GAP — unreachable**, and `replay-playlist` 404ing. Three separate
+defects sat on that one path.
+
+**Bug 1 — the slug was looked for where it cannot exist.**
+`_resolve_live_archive`'s Kick `else` branch called
+`_kick_slug_from_master(session.master_url)`. Kick serves live video from
+`playback.live-video.net`, so the master is a CDN URL containing no
+`kick.com/` and the parser answers None — measured. `kick_archive_info` was
+therefore never called, while `kick_archive_info("xqc")` resolves standalone.
+Fix: fall back to the session's page URLs (`vod_url` / `entry_url` / `vod_url`),
+then accept a bare slug (rejecting `videos`/`clips`/`api`/`hls`).
+
+**Bug 2 — a page URL crashed the whole resolve.**
+The popup sends `vod_url = https://kick.com/<slug>` when the channel has no
+enumerated VOD. `resolve_kick_stream_api` raises
+`ValueError: Not a Kick VOD URL` for it, which aborted the resolve and left
+`archive_duration=0.0`. Fix: catch it and fall through to the slug path.
+
+**Bug 3 — a 403 that looked like a stale token.**
+The archive master answered **403**. Four header sets, same URL:
+
+| headers | result |
+|---|---|
+| `{}` | 403 |
+| `Referer: kick.com` | 403 |
+| the live session's own headers | 403 |
+| **desktop Chrome UA** | **200, 5 variants** |
+
+So the CDN wants a browser User-Agent, and the session's `http_headers` were
+copied from the LIVE master response (Referer/Origin, **no UA**). Fix: complete
+them with `BROWSER_USER_AGENT`. Re-resolving the stable `vod_id` also mints a
+fresh token, since `list_channel_videos_api` returns the m3u8 captured at
+enumeration time.
+
+Client side: `LivePlayerPopup` now sends `vodUrl ?? channelSlug` as the archive
+hint, because `vodUrl` is `undefined` for a channel with no listed VOD and the
+backend needs *some* kick.com URL to learn the slug from.
+
+Before → after, `POST /api/preview/live` then `GET …/resource?id=replay-playlist`:
+
+| | status | body |
+|---|---|---|
+| before | **404** `Unknown preview resource: replay-playlist` | none |
+| after | **200** | `#EXTM3U`, **5** `#EXT-X-STREAM-INF`, `#EXT-X-ENDLIST` |
+
+Also measured: Kick's live media playlist carries only a **28 s** DVR window
+(14 segments), so the archive is the only source for real scrubbing — which is
+why this path mattered.
+
+Arms: `backend/tests/test_live_replay.py` → **16 passed**, including the new
+`test_a_kick_cdn_master_still_finds_its_channel_through_the_page_urls`.
+
+### §91 Preview < 3 s — measured from the USER's surface, with the misses named
+
+The rule (`AGENTS.md`, copilot-instructions) is that a preview claim names the
+SURFACE it was measured on. All numbers below are a **guest headless Chromium**
+at `:7897` (the built UI), measuring click/paste → a `<video>` with
+`readyState >= 2`, `videoWidth > 0` and `totalVideoFrames > 0` — a decoded,
+painted frame, not a resolved URL. Two independent lanes agree
+(`runs/AUDIT-preview-userpov-20261115.md` and this one).
+
+| kind | platform | cold ms | verdict |
+|---|---|---|---|
+| live | Kick (xqc, F5 then click) | **424** | PASS |
+| live | Twitch (shroud) | 1 749 / 874 | PASS |
+| live | YouTube | 8 584 → 1 509 | **FAIL, one sample** |
+| VOD | Twitch | 1 620 | PASS |
+| VOD | Kick | 473 / 635 / 654 | PASS |
+| video | YouTube | 2 911 / 4 682 / 10 866 | **FAIL, unstable** |
+| clip | Kick (1080p60) | 1 574 | PASS |
+| clip | Twitch | 881 / 2 288 | PASS (worst 2 288) |
+
+**Where the time is NOT.** A YouTube preview POST answers in **10-16 ms** and
+`playlist_ready` arrives at **13 ms** server-side. The cost is entirely upstream
+in the browser's own fetch of the googlevideo MP4 behind YouTube's n-challenge,
+which is why the same clip ranges 2.9 s to 10.9 s on one machine. This is not a
+server regression and no server change moves it.
+
+**Twitch live DVR seek = 3 429 ms, over budget.** The audit's phase trace names
+the causes: the archive snapshot is fetched AT SEEK TIME although the rail warm
+already builds it (994 ms), the first archive segment costs 1 933 ms, and six
+`/status` polls ride the same 3.4 s window. Caching the snapshot at warm time is
+the first fix.
+
+**Kick DVR was not slow, it was 404** — three stacked bugs, all fixed in §90;
+`replay-playlist` now answers **200** with 5 variants and `#EXT-X-ENDLIST`.
+
+**YouTube live has no seek surface at all**: the stage renders no
+`.preview-needle-rail` and the backend returns `None` for `platform=="youtube"`.
+That is absent, not slow.
+
+#### §91.1 The 994 ms snapshot double-fetch — coalesced, not cached
+
+`open_replay_hls_proxy` re-fetched the archive media playlist on EVERY request.
+A DVR seek issues two (rail warm, then seek), so one gesture paid the upstream
+fetch twice — 994 ms of a 3 429 ms seek.
+
+The obvious fix (a TTL memo) was **rejected on a contract**, not on taste:
+`test_replay_snapshot_endpoint` requires that a later snapshot picks up segments
+appended upstream, and a time-keyed memo silently breaks that — it would freeze
+the DVR window and hide new segments from a viewer parked in REPLAY.
+
+So the fix is **coalescing**: a leader fetches and publishes its body to the
+callers already waiting; a SEQUENTIAL request starts a new flight and still sees
+growth.
+
+Measured, same session, three consecutive fetches of `replay-playlist`:
+
+| attempt | before | after |
+|---|---|---|
+| 1 (leader, cold) | 4 080 ms | 4 080 ms (unchanged — the real upstream cost) |
+| 2 (concurrent, same gesture) | ~4 000 ms | **25 ms** |
+| 3 | ~4 000 ms | **3 ms** |
+
+Body identical every time: 5 `#EXT-X-STREAM-INF`, `#EXT-X-ENDLIST` present.
+
+Arms: `backend/tests/test_live_replay.py` → **17 passed**. The new
+`test_concurrent_snapshots_share_one_upstream_fetch` proves two threads cost
+**1** upstream call and get the same body, and asserts no `_replay_snapshot`
+attribute exists — the negative arm against re-introducing a cache.
+
+#### §91.2 Warm is instant, and warm is measured with the videos COUNTED
+
+Warm claims are the easiest to fake (a leftover `<video>` answers instantly), so
+every run below closes/reloads until `document.querySelectorAll('video').length
+=== 0` and then asserts the painted video is a NEW one (`n > videosBefore`).
+
+| gesture | cold | warm | notes |
+|---|---|---|---|
+| live tile, Kick (xqc), 3 consecutive clicks | **464 ms** | **19 ms · 16 ms** | popups closed between runs, video count asserted |
+| Twitch VOD by URL, page reload between runs | **1 809 ms** | **1 357 ms** | `videosBefore=0` both times |
+
+A cold→warm drop of 464→19 ms is the session cache doing exactly its job. The
+VOD case stays ~1.4 s even "warm" because a full page reload drops the client
+session handle and the server re-resolves; that is the honest number and it is
+still inside 3 000 ms.
+
+The earlier `50 ms` VOD reading was **discarded**: it was a leftover playing
+`<video>` that the predicate matched. Counting videos is what caught it.
+
+#### §88.1 F-2 confirmed by the FILE, not by the picker
+
+The picker arm proves `_find_hls_format` returns the right dict. This proves the
+bytes: a real download through `POST /api/download/video`.
+
+```
+request : twitch.tv/videos/2927445151, quality="360p60", crop 60-80s
+status  : Completed, 32 s wall, 138 080 bytes
+ffprobe : 640,360
+```
+
+Before the fix the same request delivered 1280x720. Asking for less now gets
+less — the ceiling the user asked for is the ceiling they get.
+
+### §92 A live preview was capped at 480p FOREVER — the ceiling answered the wrong question
+
+The owner's order is "optimize, never cap". `LIVE_PREVIEW_MAX_HEIGHT = 480` was
+a genuine measurement misfiled as a policy:
+
+> measured 2026-10-30 (@gaules/live): the DVR manifest served 1080p60 and the
+> popup burned 5 247-9 150 ms between the first appended fragment and the first
+> painted frame, while the 360p rendition's fragment arrives in 244 ms
+
+That answers **"which rung may the popup OPEN on"** — a preview's first frame is
+a decode event. It was implemented as **"which rung may the viewer reach"**:
+`_apply_live_preview_master` emitted an `#EXT-X-STREAM-INF` for ONE rung, so
+hls.js had nothing to climb to. A YouTube live preview was 480p for its whole
+life, no ABR, no upgrade — quality thrown away permanently to win a first frame
+that was already won.
+
+The fix is a **ladder**, not a bigger cap. The master lists every rung the
+platform signs, the opening rung first. This costs nothing at first frame:
+`test_master_lowest_first` pins that hls.js sorts levels by bitrate and starts on
+the lowest regardless of listing order.
+
+Real master served today (`@lofigirl`, session created in **0.03 s**):
+
+```
+#EXT-X-STREAM-INF:BANDWIDTH=1282517,RESOLUTION=854x480   <- opens here (measured 244 ms to decode)
+#EXT-X-STREAM-INF:BANDWIDTH=269034,RESOLUTION=256x144
+#EXT-X-STREAM-INF:BANDWIDTH=507418,RESOLUTION=426x240
+#EXT-X-STREAM-INF:BANDWIDTH=962461,RESOLUTION=640x360
+#EXT-X-STREAM-INF:BANDWIDTH=2447970,RESOLUTION=1280x720
+#EXT-X-STREAM-INF:BANDWIDTH=4561186,RESOLUTION=1920x1080  <- reachable now
+```
+
+Extract proof: `preview_height=480`, ladder `[480, 144, 240, 360, 720, 1080]`,
+so the opening rung is unchanged and 1080p became reachable.
+
+Plumbing: `preview_ladder` travels extract → `/api/channels/live-status` →
+`LivePreviewRequest` → `create_live_session` → `_apply_live_preview_master`.
+Arms: `test_live_preview_ux_guard.py::test_live_preview_master_lists_the_whole_ladder`
+(+ its negative arm: no ladder ⇒ exactly one rung, the Twitch/Kick shape).
+Slices: **62 passed** across the five live-preview test files.
+
+`LIVE_PREVIEW_MAX_HEIGHT` keeps its real meaning and its comment now says so:
+it picks the rung that OPENS, never the rung that is ALLOWED.

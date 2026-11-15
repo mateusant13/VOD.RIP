@@ -41,6 +41,7 @@ export interface ChannelLiveStatus {
     preview_url?: string;
     preview_height?: number;
     audio_url?: string;
+    preview_ladder?: Array<{ height: number; url: string; width?: number; tbr?: number; muxed?: boolean }>;
   }>;
   /** Platforms that answered "refused", not "offline" (the Kick Cloudflare/
    *  rate-limit gate). Present only while a platform refuses; an entry here is

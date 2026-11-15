@@ -253,3 +253,60 @@ async def test_status_drops_a_hard_403_once_a_local_master_exists(client):
     body = resp.json()
     assert body["live_upstream_error"] == "", body["live_upstream_error"]
     assert not (session.live_upstream_error or "")
+
+
+def test_live_preview_master_lists_the_whole_ladder() -> None:
+    """A live preview must be able to CLIMB, not just open small.
+
+    ``LIVE_PREVIEW_MAX_HEIGHT = 480`` answers "which rung does the popup open
+    on" — the first frame is a decode event, and the 1080p rung burned 5-9 s to
+    first paint against 244 ms for 360p (measured 2026-10-30, @gaules/live).
+    It was implemented as if it also answered "what quality may the viewer
+    reach": the master listed the small rung ALONE, so a live preview was
+    permanently 480p with no ABR and no upgrade.
+
+    The contract this pins: the master carries EVERY rung, the opening one
+    first. The rest cost nothing at first frame because hls.js sorts by bitrate
+    and starts on the lowest level (`test_master_lowest_first`).
+
+    The negative arm is the second half: with NO ladder the master must still
+    list exactly one rung — that is the Twitch/Kick path, which serves a real
+    upstream master rather than a synthetic one.
+    """
+    import tempfile
+    from pathlib import Path
+
+    from services.preview.session import PreviewSession, _apply_live_preview_master
+
+    ladder = [
+        {"height": 360, "url": "https://cdn.example/360.m3u8", "width": 640,
+         "tbr": 800.0, "muxed": False},
+        {"height": 720, "url": "https://cdn.example/720.m3u8", "width": 1280,
+         "tbr": 2500.0, "muxed": False},
+        {"height": 1080, "url": "https://cdn.example/1080.m3u8", "width": 1920,
+         "tbr": 6000.0, "muxed": False},
+    ]
+    sess = PreviewSession(
+        session_id="ladder01", vod_url="", platform="YouTube", master_url="",
+        entry_url="https://cdn.example/360.m3u8",
+        cache_dir=Path(tempfile.mkdtemp()), crop_start=0, crop_end=60,
+    )
+    _apply_live_preview_master(
+        sess, "https://cdn.example/360.m3u8", "https://cdn.example/a.m4a", 360, ladder
+    )
+    assert [h for h, _u in sess.variant_entries] == [360, 720, 1080], sess.variant_entries
+    assert sess.custom_master.count("#EXT-X-STREAM-INF") == 3
+    # The OPENING rung is the one the caller named, and it comes first.
+    assert sess.entry_url.endswith("360.m3u8")
+    assert sess.custom_master.index("640x360") < sess.custom_master.index("1920x1080")
+    # Every rung points at the proxy, never at the CDN.
+    assert "cdn.example" not in sess.custom_master
+
+    # NEGATIVE ARM: no ladder -> exactly one rung, exactly as before.
+    solo = PreviewSession(
+        session_id="ladder02", vod_url="", platform="Twitch", master_url="",
+        entry_url="https://cdn.example/x.m3u8",
+        cache_dir=Path(tempfile.mkdtemp()), crop_start=0, crop_end=60,
+    )
+    _apply_live_preview_master(solo, "https://cdn.example/x.m3u8", None, 0)
+    assert solo.custom_master.count("#EXT-X-STREAM-INF") == 1

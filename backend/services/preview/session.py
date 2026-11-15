@@ -1488,6 +1488,7 @@ class PreviewManager:
         preview_url: str = "",
         audio_url: str = "",
         preview_height: int = 0,
+        preview_ladder: Optional[List[dict]] = None,
     ) -> "PreviewSession":
         self._cleanup_stale_sessions()
         from services.preview.hls import proxy_playlist
@@ -1525,7 +1526,8 @@ class PreviewManager:
                 return
             try:
                 _apply_live_preview_master(
-                    target, preview_url, audio_url or None, preview_height
+                    target, preview_url, audio_url or None, preview_height,
+                    preview_ladder,
                 )
             except Exception as exc:  # noqa: BLE001 - a ceiling must never fail a create
                 logger.debug("live preview master failed: %s", exc)
@@ -1812,13 +1814,89 @@ class PreviewManager:
                 # origin='user': this is the on-demand preview the user
                 # is watching, so a rate-limit row for it must not be
                 # labelled background work a policy lane would throttle.
-                info = resolve_kick_stream_api(vod_url, origin="user")
-                master = info.m3u8_url
-            else:
+                #
+                # A `vod_url` that is NOT a VOD URL must fall through, not
+                # fail. The popup sends the channel page (`https://kick.com/
+                # <slug>`) when it has no VOD id, and `resolve_kick_stream_api`
+                # raises `ValueError: Not a Kick VOD URL` for it — measured
+                # 2026-11-15 — which aborted the whole archive resolve and left
+                # `archive_duration=0.0` / no rail. The slug fallback below
+                # recovers the channel from that same URL.
+                try:
+                    info = resolve_kick_stream_api(vod_url, origin="user")
+                    master = info.m3u8_url
+                except ValueError:
+                    master = None
+            if not master:
                 from services.live_capture import kick_archive_info
 
-                info = kick_archive_info(_kick_slug_from_master(session.master_url))
+                # THE MASTER CANNOT CARRY A SLUG. Kick serves live video from
+                # `playback.live-video.net`, so `session.master_url` is a CDN
+                # URL with no `kick.com/` in it and `_kick_slug_from_master`
+                # answers None — measured 2026-11-15:
+                #   _kick_slug_from_master("https://fa723fc1b171.us-west-2.
+                #     playback.live-video.net/api/...channel.XQc...m3u8")
+                #   -> None
+                # so `kick_archive_info` was never called and the Kick DVR
+                # `replay-playlist` route 404'd on every channel. The slug is
+                # in the SESSION's page URLs (`vod_url`/`entry_url`), which is
+                # exactly what the branch above already uses.
+                slug = _kick_slug_from_master(session.master_url)
+                if not slug:
+                    for candidate in (vod_url, session.entry_url, session.vod_url):
+                        slug = _kick_slug_from_master(candidate or "")
+                        if slug:
+                            break
+                        # The popup may send the BARE slug or the channel page
+                        # (`kick.com/<slug>`), because a Kick master carries
+                        # none. A bare, sane slug is a valid answer — the
+                        # page-URL parser rejects `videos`/`clips`/`api`, which
+                        # is the only set that would mislead it.
+                        bare = (candidate or "").strip().strip("/")
+                        if bare and "/" not in bare and "." not in bare and bare.lower() not in (
+                            "videos", "clips", "api", "hls",
+                        ):
+                            slug = bare
+                            break
+                info = kick_archive_info(slug) if slug else None
                 master = (info or {}).get("url")
+                # kick_archive_info is missing two things, both measured against
+                # a real `stream.kick.com` archive on 2026-11-15:
+                #
+                #  1. NO USER-AGENT. The archive CDN answers **403** to a
+                #     request without a desktop Chrome UA and **200** with one —
+                #     same URL, same referer, four header sets tried:
+                #       {} -> 403 · Referer only -> 403 · live headers -> 403
+                #       · browser UA -> 200 (#EXT-X-STREAM-INF x5)
+                #     So the rail got a master it could never read a segment
+                #     from. The session's `http_headers` come from the LIVE
+                #     master response (Referer/Origin, no UA), so they must be
+                #     completed here rather than reused.
+                #  2. A STALE TOKEN: `list_channel_videos_api` returns the m3u8
+                #     captured at enumeration time. The VOD ID is stable, so
+                #     re-resolving it mints a fresh one (the `vod_url` branch
+                #     above does exactly this).
+                vod_id = (info or {}).get("vod_id")
+                if vod_id:
+                    try:
+                        from services.kick_api_service import resolve_kick_stream_api
+
+                        fresh = resolve_kick_stream_api(
+                            f"https://kick.com/{slug}/videos/{vod_id}", origin="user"
+                        )
+                        master = fresh.m3u8_url or master
+                    except Exception as exc:  # noqa: BLE001 - keep the listed URL
+                        logger.debug(
+                            "live session %s: fresh kick archive token failed: %s",
+                            session.session_id[:8],
+                            exc,
+                        )
+                if master:
+                    from services.http_fingerprint import BROWSER_USER_AGENT
+
+                    session.http_headers.setdefault("Referer", "https://kick.com/")
+                    session.http_headers.setdefault("Origin", "https://kick.com/")
+                    session.http_headers.setdefault("User-Agent", BROWSER_USER_AGENT)
         elif platform == "youtube":
             # YouTube live has no DVR archive in this app — rail stays disabled.
             return None
@@ -4616,6 +4694,26 @@ def _url_looks_like_master(url: str) -> bool:
     return "master" in lower or "multivariant" in lower
 
 
+def _clip_error_is_terminal(exc: BaseException) -> bool:
+    """True when the clip resolve failed because upstream says it is GONE.
+
+    Delegates to `vod_availability.is_terminal_gone`, the single classifier the
+    route already uses to choose its status code, so a clip the resolver calls
+    terminal can never disagree with the answer the user is given.
+
+    A clip is IMMUTABLE: unlike a live channel or a re-resolved VOD, a clip that
+    Twitch reports as missing never reappears, so there is nothing to retry and
+    the honest verdict is the terminal one (measured 2026-11-15: a saved clip
+    answered `resolving=true` and then 503 for every later master request).
+    """
+    try:
+        from services import vod_availability
+
+        return vod_availability.is_terminal_gone(exc, "")
+    except Exception:  # noqa: BLE001 - an unclassifiable failure is not terminal
+        return False
+
+
 def _pick_variant_by_height(
     entries: List[Tuple[int, str]], prefer_height: int
 ) -> Optional[str]:
@@ -4776,6 +4874,7 @@ def _apply_live_preview_master(
     video_url: str,
     audio_url: Optional[str],
     height: int,
+    ladder: Optional[List[dict]] = None,
 ) -> None:
     """Point a live preview at a SMALL rendition (+ its audio) instead of the DVR manifest.
 
@@ -4787,6 +4886,15 @@ def _apply_live_preview_master(
     quality and they are video-only, so the audio comes beside it as an
     ``#EXT-X-MEDIA`` group — the same shape this module already builds for
     YouTube VOD DASH previews.
+
+    ``ladder`` is the FULL set of rungs the viewer may reach. Omitting it — or
+    passing a single rung — is what made a live preview permanently 480p: the
+    master listed the small rung alone, so hls.js had nothing to climb to and
+    no ABR ever ran. The opening rung is still the one named by ``video_url`` /
+    ``height``, and hls.js starts on the lowest level regardless of listing
+    order (`test_master_lowest_first` pins that), so carrying the whole ladder
+    costs nothing at first frame and restores full quality once playback
+    settles.
     """
     group = "live-audio"
     lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-INDEPENDENT-SEGMENTS"]
@@ -4796,25 +4904,51 @@ def _apply_live_preview_master(
             f'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="{group}",NAME="main",'
             f'DEFAULT=YES,AUTOSELECT=YES,URI="{_proxy_url(session, audio_url)}"'
         )
-    session.allowed_hosts.update(_hosts_for_url(video_url))
-    h = int(height or 0)
-    w = int(round(h * 16 / 9)) if h else 0
-    res = f",RESOLUTION={w}x{h}" if h else ""
-    audio_attr = f',AUDIO="{group}"' if audio_url else ""
-    codecs = "avc1.4d401e,mp4a.40.2" if audio_url else "avc1.4d401e"
-    lines.append(
-        f'#EXT-X-STREAM-INF:BANDWIDTH=1200000{res},CODECS="{codecs}"{audio_attr}'
-    )
-    lines.append(_proxy_url(session, video_url))
+
+    rungs = [r for r in (ladder or []) if r.get("url") and int(r.get("height") or 0) > 0]
+    if not rungs:
+        # NO LADDER: one rung that may legitimately carry no height at all — the
+        # caller knows the URL and nothing else (a platform whose master is not
+        # a per-quality list). Skipping it would emit a master with zero
+        # variants, which is a hard player error, not a degraded preview.
+        rungs = [{"height": int(height or 0), "url": video_url,
+                  "width": 0, "tbr": 0.0, "muxed": not audio_url}]
+    entries: List[tuple] = []
+    for rung in rungs:
+        h = int(rung.get("height") or 0)
+        upstream = rung["url"]
+        if not upstream:
+            continue
+        session.allowed_hosts.update(_hosts_for_url(upstream))
+        w = int(rung.get("width") or 0) or (int(round(h * 16 / 9)) if h else 0)
+        bandwidth = int(float(rung.get("tbr") or 0) * 1000) or 1_200_000
+        res = f",RESOLUTION={w}x{h}" if h else ""
+        # A muxed rung brings its own audio; a video-only one needs the group.
+        needs_group = audio_url and not rung.get("muxed", not audio_url)
+        audio_attr = f',AUDIO="{group}"' if needs_group else ""
+        codecs = "avc1.4d401e,mp4a.40.2" if not needs_group else "avc1.4d401e"
+        lines.append(
+            f'#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}{res},CODECS="{codecs}"{audio_attr}'
+        )
+        lines.append(_proxy_url(session, upstream))
+        entries.append((h, upstream))
+
     session.custom_master = "\n".join(lines) + "\n"
-    session.variant_entries = [(h, video_url)]
-    session.variant_muxed = {h: not audio_url}
+    session.variant_entries = entries
+    session.variant_muxed = {
+        h: bool(next((r.get("muxed") for r in rungs
+                      if int(r.get("height") or 0) == h), False))
+        if ladder else (not audio_url)
+        for h, _u in entries
+    }
+    opening = int(height or 0) or (entries[0][0] if entries else 0)
     session.preview_audio_url = audio_url or None
     session.entry_url = video_url
     logger.info(
-        "live preview master id=%s height=%s audio=%s",
+        "live preview master id=%s opening=%s rungs=%d audio=%s",
         session.session_id[:8],
-        h or "?",
+        opening or "?",
+        len(entries),
         "yes" if audio_url else "no",
     )
 
@@ -5443,20 +5577,30 @@ def _youtube_signed_muxed_tiers(
 
 
 _TWITCH_VOD_INFLIGHT: Dict[str, threading.Event] = {}
+# (answer, published_at) — a JOINED answer only, valid for the seconds a click
+# and its paste-warm can be in flight together, never as a general cache.
+_TWITCH_VOD_INFLIGHT_RESULT: Dict[str, tuple] = {}
+_TWITCH_VOD_RESULT_TTL_SEC = 10.0
 _TWITCH_VOD_INFLIGHT_LOCK = threading.Lock()
 
 
 def _twitch_vod_playback_sync_once(
     url: str, *, origin: str, cache_key: Optional[str], prefer_height: int
 ):
-    """The serial GQL -> Usher chain, resolved ONCE per URL at a time.
+    """The serial GQL -> Usher chain, resolved ONCE per URL for all waiters.
 
     Measured 2026-10-31 (Twitch VOD 2913537299, this box): the URL card's
     paste-warm and the user's click both resolved the same VOD, and the click
     logged ``gql_ms=3203`` while the warm's answer landed 2.6 s in and sat in
-    the cache BEHIND it. A second waiter now joins the first instead of paying a
-    second round trip; when the leader's answer is not cached (a failure) the
-    waiter simply resolves itself, so a dead VOD cannot wedge the click.
+    the cache BEHIND it.
+
+    The leader's ANSWER is published, not just its completion: the first shape
+    of this waited on the event and then re-ran the whole chain whenever the
+    answer was not in `_get_resolved_stream_cached` (any failure, or a caller
+    with no cache_key — the click path's own case). That is a shared
+    computation in name only: every waiter still paid the GQL round trip. Now
+    the leader stores its tuple in `_TWITCH_VOD_INFLIGHT_RESULT` and every
+    waiter returns it, so N concurrent opens cost ONE chain.
     """
     from services.twitch_gql_service import get_vod_playback_sync
 
@@ -5468,7 +5612,22 @@ def _twitch_vod_playback_sync_once(
             inflight = threading.Event()
             _TWITCH_VOD_INFLIGHT[key] = inflight
     if not leader:
+        # Bounded by the leader's own budget, not a cap of our own: the leader
+        # is one GQL+Usher round trip (measured 3.2 s worst case), and a waiter
+        # that gives up must still be able to answer itself.
         inflight.wait(timeout=8.0)
+        # Read WITHOUT popping: 3 concurrent opens means 1 leader + 2 waiters,
+        # and a pop would send the second waiter back down the chain. The entry
+        # is short-lived (`_TWITCH_VOD_RESULT_TTL_SEC`) so a later, unrelated
+        # request cannot be served an answer that has since expired.
+        with _TWITCH_VOD_INFLIGHT_LOCK:
+            held = _TWITCH_VOD_INFLIGHT_RESULT.get(key)
+            shared = held[0] if held and (time.time() - held[1]) < _TWITCH_VOD_RESULT_TTL_SEC else None
+            if held is not None and shared is None:
+                _TWITCH_VOD_INFLIGHT_RESULT.pop(key, None)
+        if shared is not None:
+            logger.info("twitch resolve joined an in-flight resolve vid-key=%s", key)
+            return shared
         if cache_key:
             cached = _get_resolved_stream_cached(cache_key)
             if cached is not None:
@@ -5476,11 +5635,22 @@ def _twitch_vod_playback_sync_once(
                 return cached[0], cached[1], cached[3]
         return get_vod_playback_sync(url, origin=origin)
     try:
-        return get_vod_playback_sync(url, origin=origin)
-    finally:
+        answer = get_vod_playback_sync(url, origin=origin)
+    except BaseException:
+        # A failed leader must not hand waiters a poisoned answer, and it must
+        # not leave them with nothing either: they resolve themselves.
         with _TWITCH_VOD_INFLIGHT_LOCK:
             _TWITCH_VOD_INFLIGHT.pop(key, None)
         inflight.set()
+        raise
+    with _TWITCH_VOD_INFLIGHT_LOCK:
+        _TWITCH_VOD_INFLIGHT.pop(key, None)
+        now = time.time()
+        if len(_TWITCH_VOD_INFLIGHT_RESULT) > 64:
+            _TWITCH_VOD_INFLIGHT_RESULT.clear()
+        _TWITCH_VOD_INFLIGHT_RESULT[key] = (answer, now)
+    inflight.set()
+    return answer
 
 
 def resolve_stream_info(
@@ -5574,10 +5744,21 @@ def resolve_stream_info(
             if cached is not None:
                 return cached
 
+        terminal_error: Optional[BaseException] = None
         try:
             variants = get_clip_signed_variants_sync(url)
         except Exception as exc:
+            # A DELETED CLIP SAYS SO, and that verdict must survive the
+            # fallback chain (measured 2026-11-15). This used to be a bare
+            # debug log, so `RuntimeError("Twitch clip not found: <slug>")` from
+            # GQL was discarded and replaced by the generic "no progressive
+            # formats" below — a message that classifies as 500, is never
+            # remembered as gone, and left the click retrying a deleted clip
+            # forever. Keep the terminal one and raise it when nothing else
+            # serves the media.
             logger.debug("Twitch clip signed GQL resolve failed: %s", exc)
+            if _clip_error_is_terminal(exc):
+                terminal_error = exc
 
         # yt-dlp fallback — slower, may provide working URLs if GQL/auth fails.
         if not variants:
@@ -5597,6 +5778,8 @@ def resolve_stream_info(
                 logger.debug("Twitch clip yt-dlp fallback failed: %s", exc)
 
         if not variants:
+            if terminal_error is not None:
+                raise terminal_error
             raise RuntimeError("Twitch clip has no progressive formats")
         chosen_url = _pick_variant_by_height(
             [(int(v.get("height") or 0), v.get("url") or "") for v in variants],
@@ -7466,6 +7649,17 @@ def _resolve_pending_session(
 
             if vod_availability.is_terminal_gone(exc, url):
                 vod_availability.remember_gone(url, shell.resolve_error)
+            elif vod_availability.is_age_gated(exc, url):
+                # NOT "gone": the video is public and playable with an
+                # age-verified session. Remembered so the click stops paying a
+                # 15 s resolve to relearn it (measured 2026-11-14: 9Lf_n7Lc5O8
+                # answered `resolving=true` for the whole ceiling, then failed
+                # generically, forever).
+                from services.youtube_diag import age_gate_actionable_message
+
+                vod_availability.remember_gone(
+                    url, age_gate_actionable_message(preview=True)
+                )
         except Exception:  # noqa: BLE001 - never let the marker break the failure path
             logger.debug("preview: vod marker write skipped url=%s", url[:100], exc_info=True)
         return

@@ -75,7 +75,7 @@ import {
   publishWarmScope,
   postWarmBatch,
   WARM_BATCH_SIZE,
-  WARM_BATCH_GAP_MS,
+  warmBatchGapMs,
   PREVIEW_FAST_START_HEIGHT,
   clampPreviewTimeToVodTrim,
   PREVIEW_SEEK_DEBOUNCE_MS,
@@ -5699,6 +5699,7 @@ export default function App() {
         // time it runs, so the guard is asked again right before the send.
         if (previewOpenRef.current || livePopupCountRef.current > 0) return;
         const slice = queue.slice(i, i + WARM_BATCH_SIZE);
+        const batchStartedAt = performance.now();
         const { sent, skipped } = await postWarmBatch(slice, {
           preferHeight: PREVIEW_FAST_START_HEIGHT,
           shouldSend: () => !previewOpenRef.current && livePopupCountRef.current === 0,
@@ -5714,9 +5715,16 @@ export default function App() {
           const refused = new Set(skipped);
           for (const u of slice) if (!refused.has(u)) warmedUrlsRef.current.add(u);
         }
-        // Yield between batches so a scroll/hover warm always finds a free slot.
-        // executor form — tsconfig lib predates ES2024 Promise.withResolvers
-        await new Promise<void>((resolve) => window.setTimeout(resolve, WARM_BATCH_GAP_MS));
+        // Yield between batches for a DUTY CYCLE of what the batch JUST cost,
+        // not a flat 400 ms (see `warmBatchGapMs`). The flat value made a
+        // 40-row wave pay 2 000 ms of sleep for 75 ms of route work, and it
+        // protected nothing: a click never queues behind this lane and the
+        // backend's admission is already order-aware. A slow box still rests
+        // generously, because the gap follows its own measured cost.
+        const gapMs = warmBatchGapMs(performance.now() - batchStartedAt);
+        if (gapMs > 0) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, gapMs));
+        }
       }
       if (!cancelled) publishWarmScope();
     };
@@ -6048,11 +6056,12 @@ export default function App() {
     if (liveStripWarmInFlightRef.current.has(entry.url)) return;
     liveStripWarmInFlightRef.current.add(entry.url);
     try {
-      const body: { url: string; is_live: boolean; platform?: string; preview_url?: string; preview_height?: number; audio_url?: string } = { url: entry.url, is_live: true };
+      const body: { url: string; is_live: boolean; platform?: string; preview_url?: string; preview_height?: number; audio_url?: string; preview_ladder?: Array<{ height: number; url: string; width?: number; tbr?: number; muxed?: boolean }> } = { url: entry.url, is_live: true };
       if (entry.platform) body.platform = entry.platform;
       if (entry.preview_url) body.preview_url = entry.preview_url;
       if (entry.preview_height) body.preview_height = entry.preview_height;
       if (entry.audio_url) body.audio_url = entry.audio_url;
+      if (entry.preview_ladder && entry.preview_ladder.length > 1) body.preview_ladder = entry.preview_ladder;
       await apiPost<PreviewSessionResponse>('/api/preview/live', body, { signal: backgroundSignal() });
     } catch {
       // Best effort: a failed warm must not affect the tile or the strip.
@@ -6081,11 +6090,12 @@ export default function App() {
     liveSessionPrefetchRef.current = null;
     livePrefetchInFlightRef.current = entry.url;
     try {
-      const body: { url: string; is_live: boolean; platform?: string; preview_url?: string; preview_height?: number; audio_url?: string } = { url: entry.url, is_live: true };
+      const body: { url: string; is_live: boolean; platform?: string; preview_url?: string; preview_height?: number; audio_url?: string; preview_ladder?: Array<{ height: number; url: string; width?: number; tbr?: number; muxed?: boolean }> } = { url: entry.url, is_live: true };
       if (entry.platform) body.platform = entry.platform;
       if (entry.preview_url) body.preview_url = entry.preview_url;
       if (entry.preview_height) body.preview_height = entry.preview_height;
       if (entry.audio_url) body.audio_url = entry.audio_url;
+      if (entry.preview_ladder && entry.preview_ladder.length > 1) body.preview_ladder = entry.preview_ladder;
       const res = await apiPost<PreviewSessionResponse>('/api/preview/live', body);
       if (res?.session_id) {
         liveSessionPrefetchRef.current = { url: entry.url, session: res };
@@ -6137,6 +6147,50 @@ export default function App() {
     bringPopupToFront(String(item.id));
     setLivePopups(res.items);
   }, [bringPopupToFront]);
+
+  /** Record a live stream to disk — POST /api/download/live.
+   *
+   *  Added 2026-11-15 because the endpoint had ZERO callers while README line
+   *  22 advertised "Record live streams": the feature existed only as an API.
+   *  The job it returns is an ordinary download, so it appears in the queue
+   *  with progress, pause, resume and cancel like any other.
+   */
+  const handleRecordLive = useCallback(async (entry: { url: string; title?: string; platform?: string; headers?: Record<string, string> }) => {
+    if (!(await ensureDownloadFolder())) {
+      setError('Choose a download folder to continue.');
+      return;
+    }
+    const platform = entry.platform ?? detectUrlPlatform(entry.url) ?? 'Unknown';
+    const pendingId = `pending_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    setQueueDownloads((prev) => [...prev, {
+      download_id: pendingId,
+      url: entry.url,
+      type: 'live',
+      platform: String(platform),
+      status: 'Starting...',
+      progress: 0,
+      output_file: '',
+      error: null,
+      started_at: new Date().toISOString(),
+      title: entry.title ?? null,
+      channel: null,
+      thumbnail: null,
+    }]);
+    try {
+      await apiPost<{ download_id: string }>('/api/download/live', {
+        url: entry.url,
+        platform: String(platform),
+        title: entry.title ?? 'live',
+        headers: entry.headers ?? {},
+      });
+    } catch (err: unknown) {
+      setQueueDownloads((prev) => prev.filter((d) => d.download_id !== pendingId));
+      setError(err instanceof Error ? err.message : t('Failed to start recording'));
+      throw err;
+    } finally {
+      void refreshDownloads();
+    }
+  }, [ensureDownloadFolder, refreshDownloads, t]);
 
   const closeLivePopup = useCallback((id: number) => {
     dropPopupZ(String(id));
@@ -7641,6 +7695,7 @@ export default function App() {
             onOpenHit={openArchiveHit}
             savedChannels={savedChannels}
             liveSessionPrefetchRef={liveSessionPrefetchRef}
+            onRecordLive={handleRecordLive}
             onNotFoundChannel={(name) => {
               openChannelFromName(name);
               closeLivePopup(popup.id);

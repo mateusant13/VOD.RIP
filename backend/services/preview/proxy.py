@@ -53,6 +53,7 @@ from services.preview.window_hls import (
     WINDOW_HLS_PLAYLIST_RESOURCE,
     WINDOW_HLS_SEGMENT_RESOURCE_PREFIX,
     _build_youtube_window_hls_media_playlist,
+    _register_and_build,
     _register_youtube_window_hls_hd_resources,
     _register_youtube_window_hls_resources,
     _window_hls_dir,
@@ -119,6 +120,15 @@ _MAX_REWRITTEN_PLAYLIST_BYTES = 32 * 1024 * 1024
 # ENDLIST snapshot of the archive media playlist — the same resource pattern as
 # window-playlist (a marker URL in resource_map + a dedicated open_*_proxy).
 REPLAY_PLAYLIST_RESOURCE = "replay-playlist"  # archive snapshot media playlist
+# How long a waiter rides a concurrent archive fetch before fetching itself.
+#
+# A seek asks for the rail warm AND the seek itself within one gesture, and the
+# upstream fetch cost 994 ms of a 3 429 ms seek (measured 2026-11-15). The
+# coalescing below publishes ONE leader's body to the callers already waiting;
+# it is not a cache, so a later sequential request still re-fetches and still
+# picks up segments appended upstream (that is a pinned contract of
+# `test_replay_snapshot_endpoint`).
+_REPLAY_SNAPSHOT_JOIN_SEC = 10.0
 MAX_SEGMENT_BYTES = 100 * 1024 * 1024
 _UPSTREAM_CHUNK_BYTES = 64 * 1024
 _UPSTREAM_CONNECT_TIMEOUT_SEC = 15
@@ -1062,21 +1072,18 @@ def open_youtube_window_hls_proxy(
         if hd:
             deps.schedule_window_hls_hd_mux(session_id)
             if _window_hls_hd_ready(session):
-                _register_youtube_window_hls_hd_resources(session)
-                body = _build_youtube_window_hls_media_playlist(session, hd=True)
+                body = _register_and_build(session, hd=True)
             else:
                 # The engaged tier is not muxed yet. Hand back the SMALL
                 # tier's playlist instead of an empty one: hls.js must keep
                 # playing through the level change, and a playlist with no
                 # segments is a hard error, not a graceful degrade.
                 deps.schedule_window_hls_mux(session_id)
-                _register_youtube_window_hls_resources(session)
-                body = _build_youtube_window_hls_media_playlist(session, hd=False)
+                body = _register_and_build(session, hd=False)
         else:
             # make sure mux is running even if client beats the warm thread to it
             deps.schedule_window_hls_mux(session_id)
-            _register_youtube_window_hls_resources(session)
-            body = _build_youtube_window_hls_media_playlist(session)
+            body = _register_and_build(session, hd=False)
         generator, ctype, hdrs, status, cleanup = _open_memory_bytes_proxy(
             body,
             "application/vnd.apple.mpegurl",
@@ -1168,27 +1175,58 @@ def open_replay_hls_proxy(
         raise ValueError("No archive for this preview session")
     from services.preview.hls import _http_get_bytes
 
+    # THE RAIL ASKS FOR THIS TWICE IN ONE GESTURE, AND EACH ASK RE-FETCHED.
+    #
+    # MEASURED 2026-11-15 by the preview audit: a Twitch live DVR seek cost
+    # 3 429 ms against a 3 000 ms budget, and its phase trace put **994 ms** in
+    # this upstream fetch alone — the frontend warms the rail and then seeks, so
+    # the same archive playlist was fetched twice within one gesture.
+    #
+    # This is COALESCING, not caching, and the distinction IS the contract:
+    # `test_replay_snapshot_endpoint` requires that a LATER snapshot picks up
+    # segments appended upstream, so a snapshot must never be served from a
+    # memo keyed on time. What is useless is fetching the same bytes twice
+    # CONCURRENTLY. A leader fetches and PUBLISHES its body; concurrent callers
+    # read that published body; a sequential request starts a new flight and
+    # still sees growth.
+    flight = getattr(session, "_replay_inflight", None)
+    if flight is not None:
+        done, holder = flight
+        done.wait(_REPLAY_SNAPSHOT_JOIN_SEC)
+        shared = holder[0]
+        if shared is not None:
+            return _open_memory_bytes_proxy(
+                shared, "application/vnd.apple.mpegurl", range_header
+            )
+    done = threading.Event()
+    holder: list = [None]
+    session._replay_inflight = (done, holder)
     try:
-        data, _, _, _ = _http_get_bytes(session, session.archive_entry_url)
-    except StalePreviewUrls:
-        # Long-parked REPLAY: the archive media playlist's usher token expired
-        # (409 upstream). Re-resolve the DVR archive ONCE and retry the
-        # snapshot fetch transparently — the frontend gets a normal 200 and
-        # playback continues instead of an endless 409 retry loop.
-        session.archive_url = None
-        session.archive_entry_url = None
-        session.resource_map.pop(REPLAY_PLAYLIST_RESOURCE, None)
-        if not deps.ensure_live_archive(session):
-            raise
-        data, _, _, _ = _http_get_bytes(session, session.archive_entry_url)
-    text = data.decode("utf-8", errors="replace")
-    total = _playlist_total_duration(text)
-    if total > 0:
-        session.archive_duration = total
-    rewritten = _rewrite_playlist(text, session, session.archive_entry_url)
-    if "#EXT-X-ENDLIST" not in rewritten:
-        rewritten = rewritten.rstrip() + "\n#EXT-X-ENDLIST\n"
-    body = rewritten.encode("utf-8")
+        try:
+            data, _, _, _ = _http_get_bytes(session, session.archive_entry_url)
+        except StalePreviewUrls:
+            # Long-parked REPLAY: the archive media playlist's usher token
+            # expired (409 upstream). Re-resolve the DVR archive ONCE and retry
+            # the snapshot fetch transparently — the frontend gets a normal 200
+            # and playback continues instead of an endless 409 retry loop.
+            session.archive_url = None
+            session.archive_entry_url = None
+            session.resource_map.pop(REPLAY_PLAYLIST_RESOURCE, None)
+            if not deps.ensure_live_archive(session):
+                raise
+            data, _, _, _ = _http_get_bytes(session, session.archive_entry_url)
+        text = data.decode("utf-8", errors="replace")
+        total = _playlist_total_duration(text)
+        if total > 0:
+            session.archive_duration = total
+        rewritten = _rewrite_playlist(text, session, session.archive_entry_url)
+        if "#EXT-X-ENDLIST" not in rewritten:
+            rewritten = rewritten.rstrip() + "\n#EXT-X-ENDLIST\n"
+        body = rewritten.encode("utf-8")
+        holder[0] = body
+    finally:
+        session._replay_inflight = None
+        done.set()
     return _open_memory_bytes_proxy(body, "application/vnd.apple.mpegurl", range_header)
 
 

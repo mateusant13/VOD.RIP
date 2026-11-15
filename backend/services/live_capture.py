@@ -787,6 +787,56 @@ def _live_preview_renditions(
     return low, (audio[0] if audio else None)
 
 
+def _live_preview_ladder(formats: list, opening: Optional[dict]) -> list:
+    """Every rendition the preview may climb to, the OPENING rung first.
+
+    The ceiling in `LIVE_PREVIEW_MAX_HEIGHT` answers "which rung does the popup
+    OPEN on" — a preview's first frame is a decode event, and measured on this
+    box 2026-10-30 (@gaules/live) the 1080p60 rung burned 5 247-9 150 ms to
+    first paint while 360p took 244 ms. It was never an answer to "what quality
+    may the viewer reach", but the code treated it as one: the master listed
+    the small rung ALONE, so a live preview was permanently 480p — no ABR, no
+    upgrade, no way for hls.js to climb once the stream settled.
+
+    This is the ladder. The opening rung stays first because hls.js sorts by
+    bitrate and starts on the lowest level regardless (`test_master_lowest_first`
+    pins that), so listing the rest costs nothing at first frame and restores
+    the quality the user actually asked for. `LIVE_PREVIEW_MAX_HEIGHT` keeps its
+    meaning: it picks the rung that opens, never the rung that is allowed.
+    """
+    videos = [
+        f for f in formats
+        if f.get("url")
+        and int(f.get("height") or 0) > 0
+        and f.get("vcodec") not in ("none",)
+    ]
+    if not videos:
+        return []
+    by_height: dict = {}
+    for f in videos:
+        by_height.setdefault(int(f.get("height") or 0), f)
+    opening_h = int((opening or {}).get("height") or 0)
+    ordered = sorted(by_height.values(), key=lambda f: int(f.get("height") or 0))
+    if opening_h:
+        ordered.sort(key=lambda f: (int(f.get("height") or 0) != opening_h,
+                                    int(f.get("height") or 0)))
+    out = []
+    for f in ordered:
+        h = int(f.get("height") or 0)
+        if not h:
+            continue
+        out.append({
+            "height": h,
+            "url": f["url"],
+            "width": int(f.get("width") or 0) or int(h * 16 / 9),
+            "tbr": float(f.get("tbr") or f.get("vbr") or 0),
+            # A muxed rung carries its own audio; a video-only one needs the
+            # EXT-X-MEDIA group, exactly as the single-rung master already did.
+            "muxed": f.get("acodec") not in ("none", None),
+        })
+    return out
+
+
 def _yt_live_probe(vid: str) -> Optional[dict]:
     """Ask InnerTube about the VIDEO, on the narrow live path.
 
@@ -849,6 +899,9 @@ def _yt_live_payload(info: dict, vid: str, handle: str) -> Optional[dict]:
         "videoId": vid,
     }
     _attach_preview_renditions(payload, low, audio_fmt)
+    ladder = _live_preview_ladder(formats, low)
+    if len(ladder) > 1:
+        payload["preview_ladder"] = ladder
     return payload
 
 
@@ -1143,10 +1196,15 @@ def download_live_stream(
     if header_lines:
         cmd.extend(["-headers", header_lines])
 
+    # `-movflags +frag_keyframe+empty_moov` WOULD MAKE EVERY FRAME PLAYABLE
+    # WITHOUT A TRAILER, but the capture path's own contract is a normal MP4, so
+    # the graceful stop below is the fix (changing the container would change
+    # what every reader of the file expects).
     cmd.extend(["-i", url, "-c", "copy", "-f", "mp4", output_path])
 
     proc = hidden_spawn.Popen(
         cmd,
+        stdin=sp.PIPE,
         stdout=sp.PIPE,
         stderr=sp.PIPE,
     )
@@ -1171,8 +1229,44 @@ def download_live_stream(
             if proc.poll() is not None:
                 break
     finally:
-        _kill_pid(proc.pid)
-        proc.wait(timeout=10)
+        # AN MP4 WITH NO TRAILER IS NOT A FILE, IT IS A PREFIX.
+        #
+        # MEASURED 2026-11-15 by the download audit: every live capture on all
+        # three platforms produced an unplayable file. `find(b"moov") == -1` on
+        # Twitch (15.2 MB), Kick (20.7 MB) and YouTube (1.8 MB); `ffprobe` said
+        # "moov atom not found" on all three. The cause is THIS line: ffmpeg was
+        # killed with `taskkill /F /T`, so it never wrote the `moov` atom that
+        # only lands on a clean exit. Proven it is the kill and not the source:
+        # the identical command line run to completion on the same Kick master
+        # exits rc=0 with `moov` at 99.80 % of a readable 1080p60 file.
+        #
+        # ffmpeg reads both `q` and SIGINT as "finalize and exit"; `q` on stdin
+        # is the portable one and needs no console. So: ask, wait, and only then
+        # force. `_kill_pid` stays as the fallback for a wedged child, which is
+        # what a force-kill is actually for.
+        if proc.poll() is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(b"q")
+                    proc.stdin.flush()
+            except (OSError, ValueError):
+                logger.debug("live-capture: could not ask ffmpeg to stop cleanly", exc_info=True)
+            try:
+                proc.wait(timeout=15)
+            except sp.TimeoutExpired:
+                logger.info(
+                    "live-capture: ffmpeg did not finalize in 15 s, forcing pid=%d",
+                    proc.pid,
+                )
+        # Only force what is still alive: an exited child has no PID worth
+        # killing, and `_kill_pid`'s identity guard logs "not ffmpeg" for a
+        # recycled PID, which reads like a failure on a clean stop.
+        if proc.poll() is None:
+            _kill_pid(proc.pid)
+        try:
+            proc.wait(timeout=10)
+        except sp.TimeoutExpired:
+            logger.warning("live-capture: pid=%d survived the force kill", proc.pid)
         unregister_child_pid(proc.pid)
 
     # Log any stderr diagnostics

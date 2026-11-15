@@ -58,6 +58,7 @@ export interface LiveEntry {
   preview_url?: string;
   preview_height?: number;
   audio_url?: string;
+  preview_ladder?: Array<{ height: number; url: string; width?: number; tbr?: number; muxed?: boolean }>;
 }
 
 /** Metadata carried straight into the preview/trim panel, so a list click does

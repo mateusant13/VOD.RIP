@@ -1594,7 +1594,12 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             "preview session refused from the persisted verdict url=%s: %s",
             preview_url[:100], _gone[:200],
         )
-        raise HTTPException(status_code=404, detail=_gone)
+        # THE STATUS SAYS WHICH KIND OF NO THIS IS. Both are "do not retry", so
+        # the client behaves the same, but 403 (needs a signed-in, age-verified
+        # account) and 404 (gone) are different facts and the UI reads them.
+        # `youtube_diag.youtube_http_status` is the same table that produced the
+        # verdict, so the stamp and the answer cannot disagree.
+        raise HTTPException(status_code=_vodavail.verdict_status(_gone), detail=_gone)
     # Twitch clips used to be REFUSED here (a 400 added 2026-10-11, when the
     # clip URL drained into the Twitch VOD chain and answered 500 after 8,034
     # ms). That refusal outlived its reason: resolve_stream_info has resolved
@@ -1940,6 +1945,7 @@ async def preview_live(req: LivePreviewRequest):
                 preview_url=req.preview_url or "",
                 audio_url=req.audio_url or "",
                 preview_height=int(req.preview_height or 0),
+                preview_ladder=req.preview_ladder or None,
             )
 
         session = await asyncio.get_running_loop().run_in_executor(
