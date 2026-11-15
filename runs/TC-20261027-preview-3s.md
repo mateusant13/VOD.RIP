@@ -19461,3 +19461,37 @@ A live broadcast has no file to prefix, so `prog_head` declines by name instead 
 
 **Warming moved the number**, same instrument, after passing the cold playable rows through their own
 cache: **441/494** (kick 107/110, twitch 236/279, youtube 98/105).
+
+### §100.29 — Coverage census: what exists on this box right now
+
+Measured 2026-11-15 against the live app, not from a plan file.
+
+| surface | count | source |
+|---|---|---|
+| saved channels | 47 | `GET /api/settings` |
+| VODs | **788** | `saved_channels[].vodVideos` |
+| clips | **140** | `saved_channels[].clips` |
+| live entries | **15** (Kick 5, Twitch 9, YouTube 1) | `GET /api/channels/live-status` |
+| videos indexed for search | **21 716** | `GET /api/archive/videos` |
+| VODs by platform | YouTube 467, Twitch 334, Kick 127 | |
+
+**Two payload shapes that cost me a wrong "zero live" census twice** (the first in §100.23, the second
+here): `/api/channels/live-status` answers `{"statuses": {channel_id: {"live": [ … ], "name": …}}}` — an
+empty list per channel is the NORMAL answer, and the live rows are the entries INSIDE those lists, each
+carrying `platform`, `viewers`, `is_live`. Two censuses that iterated `statuses[cid]["is_live"]` or
+`status["kick"]` printed 0 live while the same response carried 15 rows on three platforms. The
+instrument that reads this must walk `statuses.values() → ["live"]`, which is what the count above does.
+
+**Only 7 rows in the whole archive are warm-defects.** Classifying all 53 cold rows by what the platform
+itself answers on `POST /api/preview/session`:
+
+| classification | rows | verdict |
+|---|---|---|
+| **PLAYABLE but cold** | **7** | the only real warm defects |
+| subscriber-only | 16 | impossible without a channel-subscription cookie |
+| VOD unavailable | 29 | the platform no longer serves it |
+| HTTP 403 | 1 | rate/geo refusal |
+
+The 7 playable-but-cold rows are 6 YouTube (`lubu / lubumr`, `Mandiocaa`, `seeelbr`) and 1 Twitch
+(`seederson`). The YouTube ones are the ones whose `prog_head` capture answers `is LIVE - no file to
+prefix` (a live broadcast has no file to prefix) or that raced a 24 s bot-gate wait.
