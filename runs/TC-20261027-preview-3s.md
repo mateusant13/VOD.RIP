@@ -19638,3 +19638,39 @@ GET /api/archive/search?q=vale+da+estranheza+<random>&mode=exact                
 The `+<random>` suffix makes each query uncacheable, so none of these is a memo hit. Before the change the
 same first query measured **76 004 ms** in-process; the endpoint now answers it in **1 631 ms**, and the
 reload-free comparison holds because the span gate lives in code the running process already imported.
+
+### §100.35 — VOD click-to-play on all three platforms, and the 12 "playable-cold" rows that are not defects
+
+Measured 2026-11-15 against the running app, strict content asserts (master must start `#EXTM3U`, the
+first media segment must be MPEG-TS `0x47` or fMP4 `ftyp`/`moof`):
+
+| platform | session | master → first media byte | bytes | verdict |
+|---|---|---|---|---|
+| **Twitch** (`2925952983`) | 24 ms | **46 ms** | 356 072 | **PASS** |
+| **Kick** (`titiltei/10ee5cf6…`) | 40 ms | **78 ms** | 353 816 | **PASS** |
+| **YouTube** (`9XEMyrHFC1s`) | 24 ms | **1 171 ms** | 238 008 | **PASS** |
+
+**The instrument was wrong before the product was.** A classifier that asked
+`POST /api/preview/session` and read `kind` reported **12 rows as "PLAYABLE but cold"** — every one of
+them a warm defect. Asking the WARMER instead, which needs an actual playable rendition, answers:
+
+```
+vod head warm: resolve failed …: subscriber-only Twitch VOD: no rendition is playable
+                                  without a channel-subscription cookie
+prog head warm resolve failed nh_5-x3FE6U: Join this channel to get access to members-only content
+```
+
+All four InnerTube clients (`ANDROID`, `TVHTML5`, `WEB`, `ANDROID_VR`) answer `UNPLAYABLE` with the
+members-only reason, and the yt-dlp path that follows says the same. So the 12 are **3 subscriber-only
+Twitch VODs + 9 members-only YouTube videos**: a session may open on the URL while no rendition exists,
+and no warm pass can produce media for content the account is not entitled to.
+
+**Fresh census after the reclassification:** 243 probes, **212 warm (87 %)**, 31 cold — and the 31 split
+as **11 unavailable + 7 subscriber + 1 HTTP 403 + 12 entitled-gated**, i.e. **zero fixable cold rows**.
+The earlier census also carried a phantom row (`seederson` → `videos/v1`, an id that never existed:
+that channel has **0 VODs** and all 47 channels have empty `liveVideos`), which the fresh run no longer
+emits.
+
+**A measurement lesson worth the space:** "the session opened" is not "media can be served". The
+session endpoint validates the URL; the warmer resolves a rendition. Reporting the first as the second
+invented twelve defects that do not exist and would have cost a re-architecture to "fix".
