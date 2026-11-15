@@ -115,7 +115,7 @@ import {
 import { PreviewTiming, waitVideoPlayable, notePreviewGesture } from './previewTiming';
 import { noteDiag } from './previewDiag';
 import { createPlaybackStallWatchdog } from './playbackStallWatchdog';
-import { pauseOtherPreviews, autoPauseOtherPreviews, noteUserUnpause, registerPreviewPlayback } from './previewPlaybackBus';
+import { claimAudioFocus, claimAudioFocusIfNewest, noteUserUnpause, registerPreviewPlayback } from './previewPlaybackBus';
 import DownloadConfirmDialog from './components/DownloadConfirmDialog';
 import { formatHmsFull } from './utils';
 import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGate';
@@ -471,6 +471,10 @@ export default function App() {
   /** Load start of the current preview session — any user unpause at/after
    *  this timestamp suppresses the load-complete auto-pause. */
   const previewLoadSinceRef = useRef(0);
+  /** The main preview's audio-focus callback: MUTES it, never pauses it (see
+   *  previewPlaybackBus). Declared with the other refs because the playback
+   *  effect's canplay handler claims focus through it. */
+  const previewSilenceRef = useRef<() => void>(() => {});
   const previewVideoRef = useRef<HTMLVideoElement>(null);
   const previewPlayheadRef = useRef<HTMLDivElement>(null);
   const previewCurrentTimeRef = useRef(0);
@@ -785,7 +789,9 @@ export default function App() {
    *  local-file). zIndex = EXPLORE_POPUP_Z + rank — the last pointer-down
    *  wins across types, so any player can be dragged above any other. */
   const [popupZOrder, setPopupZOrder] = useState<Record<string, number>>({});
-  const explorePauseMapRef = useRef(new Map<string, () => void>());
+  /** Per-explore-pane SILENCE callbacks (see previewPlaybackBus): calling one
+   *  mutes that pane, it never pauses it. */
+  const exploreSilenceMapRef = useRef(new Map<string, () => void>());
   const popupZCounterRef = useRef(0);
   // User focus (the owner's "pause the others when the user interacts with
   // one"): the worker restricts transcribe claims to the VOD the user is
@@ -1105,7 +1111,24 @@ export default function App() {
   const effectiveKickEnabled = effectiveFlags.kick;
   const effectiveTwitchEnabled = effectiveFlags.twitch;
   const effectiveYoutubeEnabled = effectiveFlags.youtube;
-  const youtubePlatformOnly = effectiveYoutubeEnabled && !effectiveKickEnabled && !effectiveTwitchEnabled;
+  const channelHasKick = Boolean(selectedChannel?.kickSlug?.trim());
+  const channelHasTwitch = Boolean(selectedChannel?.twitchSlug?.trim());
+  const channelHasYoutube = Boolean(selectedChannel?.youtubeSlug?.trim());
+
+  // "YouTube-only" is a property of the CHANNEL'S VISIBLE SET, not of the global
+  // toggles alone. Measured 2026-11-15 against the owner's report
+  // ("when ONLY youtube selected, should not have a section of 'clips'"):
+  // a channel with Twitch+YouTube slugs kept `youtubePlatformOnly` false while
+  // Twitch was toggled off, so the panel still offered Clips — a Kick/Twitch
+  // concept — on a view where the only rows that can appear are YouTube's, and
+  // the VODs tab kept PLAIN UPLOADS under a heading that also held broadcasts.
+  // Per-channel flags (`effectivePlatformFlags`) already keep a single-platform
+  // channel's own platform ON, so this reads as "every platform this channel
+  // could show is YouTube".
+  const youtubePlatformOnly = effectiveYoutubeEnabled
+    && channelHasYoutube
+    && !(effectiveKickEnabled && channelHasKick)
+    && !(effectiveTwitchEnabled && channelHasTwitch);
 
   const allChannelVideos = useMemo(() => {
     if (!selectedChannel) return [];
@@ -1140,10 +1163,6 @@ export default function App() {
     () => allChannelVideos.filter((v) => v.platform === 'YouTube'),
     [allChannelVideos],
   );
-
-  const channelHasKick = Boolean(selectedChannel?.kickSlug?.trim());
-  const channelHasTwitch = Boolean(selectedChannel?.twitchSlug?.trim());
-  const channelHasYoutube = Boolean(selectedChannel?.youtubeSlug?.trim());
 
   const visibleChannelVideos = useMemo(() => {
     const clips = channelContentFilter === 'clips';
@@ -1233,6 +1252,13 @@ export default function App() {
   // step to the next wider window. The pending flag blocks advancing BEFORE
   // the current range's fetch settles — otherwise an empty cache would skip
   // Hoje/1–7d on first paint even when the server has clips there.
+  //
+  // THE LADDER IS BOUNDED BY SUCCESS, NOT BY THE ERA LIST. A fetch that came
+  // back with an ERROR says nothing about whether the era held clips, so
+  // walking the remaining windows re-asks six times and (on the clipped
+  // 30 s-per-request path measured 2026-11-15) pins the spinner for ~3 min —
+  // exactly the owner's "refreshing forever". An error ends the walk; the user
+  // can click another Range once the cause is fixed.
   const channelsLoading = selectedChannel?.loading ?? false;
   const clipRangeFetchPendingRef = useRef(false);
   useEffect(() => {
@@ -1251,8 +1277,10 @@ export default function App() {
     }
     if (!clipRangeFetchPendingRef.current) return;
     clipRangeFetchPendingRef.current = false;
+    // An errored fetch is not evidence of an empty era — see the comment above.
+    if (Object.keys(selectedChannel?.clipErrors ?? {}).length > 0) return;
     if (next !== clipRangeDays) setClipRangeDays(next);
-  }, [channelContentFilter, clipRangeDays, visibleChannelVideos.length, channelsLoading]);
+  }, [channelContentFilter, clipRangeDays, visibleChannelVideos.length, channelsLoading, selectedChannel?.clipErrors]);
 
   const bulkDownloadPlatforms = useMemo(() => {
     const platforms = new Set<PlatformStyleKey>();
@@ -2519,12 +2547,21 @@ export default function App() {
 
     const youtubeUrls = visibleChannelVideos
       // Host-anchored via isShortsVideo, the same rule the Shorts/Clips split
-      // uses, instead of a bare substring. And the clip-like check covers the
-      // Shorts tab too: this list must never take the long-VOD warm path for a
-      // Short, which is the stall openExplorePlayer already guards against.
+      // uses, instead of a bare substring.
+      //
+      // THE TAB-LEVEL CLIP FILTER IS GONE, AND IT WAS THE SHORTS TAB'S WHOLE
+      // PROBLEM: `isClipLikeFilter` is true for `shorts` as well as `clips`, so
+      // on the Shorts tab this list was empty and the tab got no batch warm at
+      // all — the one tab the owner browses was the one tab guaranteed cold.
+      // Measured 2026-11-15 (`tmp/probe_shorts_vs_watch.py`, 5 runs per shape):
+      // a cold Short answered `POST /api/preview/session` in p50 17 625 ms, the
+      // same id as `/watch?v=` in 20 726 ms, and both ~100 ms warm. The rows
+      // still carry the per-row refusal below, and what this batch posts is a
+      // RESOLVE-only warm (`/api/preview/warm/batch` -> `kickoff_youtube_batch_warm`,
+      // no full mux), so the "long-VOD path" the old comment feared is not
+      // what this call would have taken.
       .filter((v) => isYoutubePlatformLabel(v.platform) && isPublicVideo(v)
-        && v.content_kind !== 'clip' && !isShortsVideo(v)
-        && !isClipLikeFilter(channelContentFilter))
+        && v.content_kind !== 'clip')
       .filter((v) => !warmedUrlsRef.current.has(buildVodUrl(v)))
       .slice(0, YOUTUBE_WARM_VOD_LIMIT)
       .map((v) => buildVodUrl(v));
@@ -2677,7 +2714,9 @@ export default function App() {
       performInitialSeek();
       if (!previewInitialPlayDoneRef.current && video.paused) {
         previewInitialPlayDoneRef.current = true;
-        autoPauseOtherPreviews(previewLoadSinceRef.current);
+        // Take the SOUND only if no preview opened/resumed since this load
+        // began. The other previews keep playing, muted - they are never paused.
+        claimAudioFocusIfNewest(previewSilenceRef.current, previewLoadSinceRef.current);
         // MARKS for the canplay -> playing gap. Measured 2026-10-30 on a vod arm
         // that reported 5 618 ms while every server leg had answered by +760 ms:
         // the video sat ready and paused. Without these two marks the gap can
@@ -3511,6 +3550,7 @@ export default function App() {
         postYoutubePreviewCommand('playVideo');
         setPreviewPlaying(true);
         noteUserUnpause();
+        claimAudioFocus(previewSilenceRef.current);
       } else {
         postYoutubePreviewCommand('pauseVideo');
         setPreviewPlaying(false);
@@ -3536,6 +3576,7 @@ export default function App() {
       void video.play();
       setPreviewPlaying(true);
       noteUserUnpause();
+      claimAudioFocus(previewSilenceRef.current);
     } else {
       video.pause();
       setPreviewPlaying(false);
@@ -3855,6 +3896,10 @@ export default function App() {
       setPreviewVolume(v);
       postYoutubePreviewCommand(v <= 0 ? 'mute' : 'unMute');
       setPreviewMuted(v <= 0);
+      if (v > 0) {
+        noteUserUnpause();
+        claimAudioFocus(previewSilenceRef.current);
+      }
       return;
     }
     const video = previewVideoRef.current;
@@ -3868,6 +3913,11 @@ export default function App() {
     } else {
       video.muted = false;
       setPreviewMuted(false);
+      // An explicit unmute picks this preview as the audible one: every other
+      // preview goes quiet and KEEPS PLAYING (see previewPlaybackBus).
+      setPreviewAudible(true);
+      noteUserUnpause();
+      claimAudioFocus(previewSilenceRef.current);
     }
   }, [previewYoutubeEmbedUrl, postYoutubePreviewCommand]);
 
@@ -4102,16 +4152,21 @@ export default function App() {
 
   // ── Channel explore players ──
 
-  const pauseAllExplorePopups = useCallback(() => {
-    explorePauseMapRef.current.forEach((pause) => pause());
+  /**
+   * Silence every open explore pane. NOT pause: opening another preview takes
+   * the sound from the panes already on screen, and they keep playing (muted).
+   * The map is fed by each popup's silence callback (see previewPlaybackBus).
+   */
+  const silenceAllExplorePopups = useCallback(() => {
+    exploreSilenceMapRef.current.forEach((silence) => silence());
   }, []);
 
-  const registerExplorePause = useCallback((id: string, pause: () => void) => {
-    explorePauseMapRef.current.set(id, pause);
+  const registerExploreSilence = useCallback((id: string, silence: () => void) => {
+    exploreSilenceMapRef.current.set(id, silence);
   }, []);
 
-  const unregisterExplorePause = useCallback((id: string) => {
-    explorePauseMapRef.current.delete(id);
+  const unregisterExploreSilence = useCallback((id: string) => {
+    exploreSilenceMapRef.current.delete(id);
   }, []);
 
 
@@ -4142,7 +4197,7 @@ export default function App() {
   }, []);
 
   const closeExplorePopup = useCallback((id: string) => {
-    explorePauseMapRef.current.delete(id);
+    exploreSilenceMapRef.current.delete(id);
     dropPopupZ(id);
     setFrameCellContents((prev) => prev.map((cell) => (cell?.kind === 'explore' && cell.id === id ? null : cell)));
     setExplorePopups((prev) => prev.filter((p) => p.id !== id));
@@ -4152,7 +4207,7 @@ export default function App() {
     // (platform arrives capitalized as 'YouTube'; compare case-insensitively.)
     if ((v.platform || '').toLowerCase() === 'youtube' && isSyntheticArchiveId(v.id)) return;
     notePreviewGesture();
-    pauseAllExplorePopups();
+    silenceAllExplorePopups();
     const vodUrl = buildVodUrl(v);
     if (isYoutubePlatformLabel(v.platform)) {
       warmYoutubePreview(vodUrl);
@@ -4195,7 +4250,7 @@ export default function App() {
       if (next.length > MAX_EXPLORE_POPUPS) {
         const dropped = next.slice(0, next.length - MAX_EXPLORE_POPUPS);
         dropped.forEach((entry) => {
-          explorePauseMapRef.current.delete(entry.id);
+          exploreSilenceMapRef.current.delete(entry.id);
         });
         setPopupZOrder((zPrev) => {
           const zNext = { ...zPrev };
@@ -4206,7 +4261,7 @@ export default function App() {
       }
       return next;
     });
-  }, [pauseAllExplorePopups, bringPopupToFront, channelContentFilter]);
+  }, [silenceAllExplorePopups, bringPopupToFront, channelContentFilter]);
 
   const handleDropCell = useCallback((index: number, raw: string) => {
     const parsed = decodeFrameDragPayload(raw);
@@ -4267,7 +4322,7 @@ export default function App() {
    */
   const openArchiveHit = useCallback((hit: ArchiveSearchHit, video: ArchiveVideoRow | undefined, targets?: ArchiveOpenTarget[]) => {
     notePreviewGesture();
-    pauseAllExplorePopups();
+    silenceAllExplorePopups();
     const candidates = targets && targets.length > 0 ? targets : [{ platform: hit.platform, video }];
     const chosen = pickLeastOpenedTarget(candidates, searchOpenCounts);
     setSearchOpenCounts((prev) => ({ ...prev, [chosen.platform]: (prev[chosen.platform] ?? 0) + 1 }));
@@ -4299,7 +4354,7 @@ export default function App() {
       if (after.length > MAX_EXPLORE_POPUPS) {
         const dropped = after.slice(0, after.length - MAX_EXPLORE_POPUPS);
         dropped.forEach((entry) => {
-          explorePauseMapRef.current.delete(entry.id);
+          exploreSilenceMapRef.current.delete(entry.id);
         });
         setPopupZOrder((zPrev) => {
           const zNext = { ...zPrev };
@@ -4310,7 +4365,7 @@ export default function App() {
       }
       return after;
     });
-  }, [pauseAllExplorePopups, bringPopupToFront, searchOpenCounts]);
+  }, [silenceAllExplorePopups, bringPopupToFront, searchOpenCounts]);
 
   const layoutBoundsInput = useCallback((): LayoutPanelBoundsInput => {
     const aside = previewOpen || channelVodPanelOpen;
@@ -5386,7 +5441,7 @@ export default function App() {
   // called HERE — where the fetch refs and `refreshChannel` used to be
   // declared — so the three refetch effects below keep operating on the same
   // state and no effect above them changed position.
-  const { refreshChannel, clearChannelRefreshFlight } = useChannelRefresh({
+  const { refreshChannel, clearChannelRefreshFlight, isChannelRefreshInFlight } = useChannelRefresh({
     savedChannelsRef,
     updateChannel,
     channelContentFilter,
@@ -5398,6 +5453,10 @@ export default function App() {
 
   const refreshChannelRef = useRef(refreshChannel);
   refreshChannelRef.current = refreshChannel;
+  // Effect-time view of the hook's flight set: an effect callback captured at
+  // an earlier render must not answer with a stale closure.
+  const isChannelRefreshInFlightRef = useRef(isChannelRefreshInFlight);
+  isChannelRefreshInFlightRef.current = isChannelRefreshInFlight;
 
   // Whenever the user clicks any of the four filter surfaces (channel
   // selection, VODs/Clips toggle, Kick toggle, Twitch toggle) we
@@ -5437,6 +5496,13 @@ export default function App() {
     // yt-dlp work and lock wait for a brand-new channel. The add path sets
     // loading:true and clears it once its fetch lands.
     if (ch.loading) return;
+    // Same reason, generalised: `force: !hasCache` CLEARS the flight key, so a
+    // request already running for this channel+mode is silently duplicated
+    // instead of joined. Measured 2026-11-15 (NecrosOW): two byte-identical
+    // `/api/channel/clips` requests 13 ms apart on one filter click. Joining the
+    // in-flight one is what a missing-cache re-check wants anyway — its answer
+    // is what will populate the cache this effect is asking about.
+    if (isChannelRefreshInFlightRef.current(selectedChannelId, mode)) return;
 
     const hasCache = channelHasCachedContent(ch, mode, effectiveKickEnabled, effectiveTwitchEnabled, effectiveYoutubeEnabled);
     void refreshChannelRef.current(selectedChannelId, undefined, mode, {
@@ -5447,9 +5513,27 @@ export default function App() {
   }, [channelContentFilter, effectiveKickEnabled, effectiveTwitchEnabled, effectiveYoutubeEnabled, selectedChannelId]);
 
   // Re-fetch when the user picks a new clip range or sort — only on the Clips tab.
+  //
+  // Keyed on what the user actually CHANGED (the era window + sort), not on the
+  // tab: this effect used to fire on every `channelContentFilter` change as well
+  // as the missing-content effect above, and since it passes `force: true` it
+  // cleared the flight the other one had just registered and issued a SECOND
+  // identical request. Measured 2026-11-15 on NecrosOW (Twitch+YouTube, clips
+  // cache empty): THREE identical `/api/channel/clips` requests per era window,
+  // 19 requests in 97 s for one click on Clips, spinner up for the whole window
+  // — the owner's "channel refreshing forever when I change the content or
+  // filter". The era ladder still steps because `clipRangeDays` is in the key.
+  const lastClipQueryRef = useRef<{ channel: string; query: string } | null>(null);
   useEffect(() => {
     if (channelContentFilter !== 'clips') return;
     if (!channelUiPersistReadyRef.current || !selectedChannelId) return;
+    const query = `${clipRangeDays}:${clipRangeMinDays}:${clipSort}`;
+    const prev = lastClipQueryRef.current;
+    lastClipQueryRef.current = { channel: selectedChannelId, query };
+    // A NEW CHANNEL or a tab switch is the missing-content effect's job (it asks
+    // "is anything cached for this mode" and joins an in-flight fetch). Firing
+    // here too would `force`-clear that fetch and duplicate it.
+    if (!prev || prev.channel !== selectedChannelId || prev.query === query) return;
     const ch = savedChannelsRef.current.find((c) => c.id === selectedChannelId);
     if (!ch) return;
     void refreshChannelRef.current(selectedChannelId, undefined, 'clips', {
@@ -5468,11 +5552,18 @@ export default function App() {
   }, [selectedChannelId]);
 
   useEffect(() => {
-    // Only `streams` is YouTube-only, so only `streams` is reset when YouTube
-    // is not the sole platform. `shorts` is deliberately NOT reset: separating
-    // Shorts from Clips in multi-platform mode is the whole point of the
-    // filter, and falling back to `vods` here would undo it.
+    // Two filters are platform-bound:
+    //  - `streams` exists only on a YouTube view, so it is reset when YouTube is
+    //    not the sole visible platform;
+    //  - `clips` is a Kick/Twitch concept ("that one is for twitch and kick",
+    //    2026-11-15) and its tab is not rendered on a YouTube-only view, so a
+    //    persisted `clips` would leave the panel showing a filter with no
+    //    button and no rows. It falls back to Videos.
+    // `shorts` is deliberately NOT reset: separating Shorts from Clips in
+    // multi-platform mode is the whole point of the filter.
     if (channelContentFilter === 'streams' && !youtubePlatformOnly) {
+      setChannelContentFilter('vods');
+    } else if (channelContentFilter === 'clips' && youtubePlatformOnly) {
       setChannelContentFilter('vods');
     }
   }, [channelContentFilter, youtubePlatformOnly]);
@@ -6994,14 +7085,16 @@ export default function App() {
   }, [previewOpen, vodDurationSec, previewTrimView, bumpPreviewFsControls]);
 
   useEffect(() => {
-    const pause = () => {
+    const silence = () => {
       const video = previewVideoRef.current;
-      if (video && !video.paused) {
-        video.pause();
-        setPreviewPlaying(false);
-      }
+      if (!video || video.muted) return;
+      video.muted = true;
+      // React owns `muted` through `previewAudible`/`previewMuted`; without this
+      // the next commit would write `muted={false}` straight back.
+      setPreviewAudible(false);
     };
-    return registerPreviewPlayback(pause);
+    previewSilenceRef.current = silence;
+    return registerPreviewPlayback(silence);
   }, []);
 
   const showClipOpenNotice = useCallback((kind: 'error' | 'ok', text: string) => {
@@ -7030,8 +7123,9 @@ export default function App() {
       showClipOpenNotice('error', t('Not a Twitch VOD URL'));
       return;
     }
+    // This preview stops (the user is leaving it for the clip editor); the other
+    // previews keep playing and the clip popup claims the sound when it mounts.
     try { previewVideoRef.current?.pause(); } catch { /* ignore */ }
-    pauseOtherPreviews();
     setTwitchClipPopup({
       url: url.trim(),
       broadcasterLogin: login,
@@ -7091,6 +7185,12 @@ export default function App() {
             const next = !m;
             const video = previewVideoRef.current;
             if (video) video.muted = next;
+            if (!next) {
+              // Unmuting is the user choosing this preview as the audible one.
+              setPreviewAudible(true);
+              noteUserUnpause();
+              claimAudioFocus(previewSilenceRef.current);
+            }
             return next;
           });
         },
@@ -7676,8 +7776,8 @@ export default function App() {
               onUnsnap={() => unsnapFrameWindow(frameWindowKey('explore', entry.id))}
               onClose={() => closeExplorePopup(entry.id)}
               onHandoffToMain={(vod: ExplorePopupVod, timeSec: number, trim?: { start: number; end: number } | null, chat?: ChatMarkers | null) => carryExploreToUrl(vod, timeSec, trim, chat)}
-              onRegisterPause={registerExplorePause}
-              onUnregisterPause={unregisterExplorePause}
+              onRegisterSilence={registerExploreSilence}
+              onUnregisterSilence={unregisterExploreSilence}
               onBringToFront={() => bringPopupToFront(entry.id)}
               onOpenHit={openArchiveHit}
             />

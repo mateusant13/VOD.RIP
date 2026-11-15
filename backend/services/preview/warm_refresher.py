@@ -1889,7 +1889,16 @@ def _youtube_head_unwarmable(url: str) -> bool:
 # (`kind='live'`, id `twitch-live-<slug>-<ms>`): those have no video url and no
 # head, so a population that counts them invents cold rows no click can reach.
 # `videos.kind` is the only spelling that separates them.
-ARCHIVE_RENDERABLE_KINDS = ("vod", "video", "highlight", "clip")
+#
+# `short` IS RENDERABLE AND BELONGS IN THE POPULATION, measured 2026-11-15: this
+# box's archive holds 2 664 YouTube shorts across 14 channels, and none of them
+# was ever planned, so the one tab the owner browses was the one tab guaranteed
+# cold. A cold Short answers `POST /api/preview/session` in p50 17 625 ms and the
+# same id as `/watch?v=` in 20 726 ms (`tmp/probe_shorts_vs_watch.py`) — the row
+# was never slower, it was never warmed. `youtube_rendered_rows` caps the shorts
+# at half of each channel's slots so a shorts-heavy channel (`whindersson` holds
+# 932) cannot starve its own videos.
+ARCHIVE_RENDERABLE_KINDS = ("vod", "video", "highlight", "clip", "short")
 
 
 def _archive_youtube_rows() -> List[Dict[str, Any]]:
@@ -1907,7 +1916,7 @@ def _archive_youtube_rows() -> List[Dict[str, Any]]:
         conn = sqlite3.connect(db_path.as_posix(), timeout=5)
         try:
             rows = conn.execute(
-                "select channel, video_id, title, started_at from videos "
+                "select channel, video_id, title, started_at, kind from videos "
                 "where platform='youtube' and kind in (" +
                 ",".join("?" for _ in ARCHIVE_RENDERABLE_KINDS) + ") "
                 "and video_id is not null and video_id != '' "
@@ -1919,7 +1928,7 @@ def _archive_youtube_rows() -> List[Dict[str, Any]]:
     except Exception:  # noqa: BLE001 - a planner must never die on an archive
         return []
     out: List[Dict[str, Any]] = []
-    for channel, vid, title, started in rows:
+    for channel, vid, title, started, kind in rows:
         ident = str(vid).strip()
         if not ident:
             continue
@@ -1930,6 +1939,11 @@ def _archive_youtube_rows() -> List[Dict[str, Any]]:
                 "vid": ident,
                 "url": f"https://www.youtube.com/watch?v={ident}",
                 "title": title,
+                # The KIND travels with the row: `youtube_rendered_rows` splits
+                # the Shorts budget on it, and a row that arrives without it is
+                # indistinguishable from a video (which is what made every Short
+                # look like a long-form row nobody planned).
+                "kind": str(kind or "").strip().lower(),
                 "started_at": started,
             }
         )
@@ -1958,6 +1972,44 @@ def _youtube_identity(saved_channels: Optional[Sequence[dict]]) -> Dict[str, boo
         )
         out[name] = bool(str(chan.get("youtubeSlug") or "").strip()) or has_rows
     return out
+
+
+# A channel's slots, split so Shorts are admitted without starving the videos.
+# At most half the slots go to Shorts and unused Shorts slots fall back to
+# long-form, the same fairness rule the clip budget states
+# (`CLIP_WARM_PER_CHANNEL`: "a separate budget per kind keeps both promises").
+# MEASURED 2026-11-15: this box's archive holds 2 664 YouTube shorts over 14
+# channels and `whindersson` alone holds 932 — a plain newest-N walk would have
+# given that channel eight shorts and zero videos, and its videos are the rows
+# with the larger cold cost per click.
+YOUTUBE_SHORTS_SLOT_SHARE = 2
+
+
+def _youtube_row_is_short(row: Dict[str, Any]) -> bool:
+    """True for a Short, by the same rule the client uses (`isShortsVideo`)."""
+    if str((row or {}).get("kind") or "").strip().lower() == "short":
+        return True
+    if str((row or {}).get("content_kind") or "").strip().lower() == "short":
+        return True
+    return "/shorts/" in str((row or {}).get("url") or "").strip().lower()
+
+
+def _youtube_per_channel_slots(
+    group: Sequence[Dict[str, Any]], per_limit: int
+) -> List[Dict[str, Any]]:
+    """The newest `per_limit` rows of ONE channel, Shorts capped at half.
+
+    `group` MUST be newest-first; each half keeps that order.
+    """
+    if per_limit <= 0:
+        return []
+    shorts = [row for row in group if _youtube_row_is_short(row)]
+    long_form = [row for row in group if not _youtube_row_is_short(row)]
+    if not shorts:
+        return long_form[:per_limit]
+    short_slots = min(len(shorts), per_limit // YOUTUBE_SHORTS_SLOT_SHARE)
+    kept_shorts = shorts[:short_slots]
+    return long_form[: per_limit - len(kept_shorts)] + kept_shorts
 
 
 def youtube_rendered_rows(
@@ -1999,6 +2051,7 @@ def youtube_rendered_rows(
                     "url": url,
                     "channel": str(row.get("channel") or "").strip(),
                     "title": row.get("title"),
+                    "kind": str((row or {}).get("kind") or "").strip().lower(),
                 }
             )
     else:
@@ -2020,6 +2073,7 @@ def youtube_rendered_rows(
                         "url": row.get("url"),
                         "channel": name,
                         "title": row.get("title"),
+                        "kind": str((row or {}).get("content_kind") or "").strip().lower(),
                     }
                 )
     rows: List[Dict[str, Any]] = []
@@ -2030,7 +2084,7 @@ def youtube_rendered_rows(
             for row in group:
                 unwarmable.append({**row, "reason": "no_youtube_identity"})
             continue
-        per_channel_rows.append(group[:per_limit])
+        per_channel_rows.append(_youtube_per_channel_slots(group, per_limit))
     # Rank-major (see `plan_youtube_rows`): every channel's newest, then seconds.
     rank = 0
     while True:

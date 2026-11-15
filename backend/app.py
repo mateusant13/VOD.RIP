@@ -694,9 +694,12 @@ async def _app_lifespan(_app: FastAPI):
                     url = v.get("url") or ""
                     if "youtube.com" not in url and "youtu.be" not in url:
                         continue
-                    ckind = v.get("content_kind") or ""
-                    if ckind == "short" or "/shorts/" in url:
-                        continue  # skip shorts, only warm VODs
+                    # MEASURED 2026-11-15: a cold Short costs exactly what a cold
+                    # `/watch?v=` costs, so it is no longer discarded here. This
+                    # wave warms one URL per channel of kind `vods`, which is the
+                    # long-form pick; the Shorts rows are admitted to the periodic
+                    # tier (`services/preview/warm.py select_youtube_warm_urls`)
+                    # and the archive plan, both of which walk them per channel.
                     videos.append(v)
             videos.sort(
                 key=lambda v: (
@@ -835,30 +838,6 @@ async def _app_lifespan(_app: FastAPI):
                 logger.warning("STARTUP_SYNC_WARM: stopping after a slow extract")
                 break
 
-    def _collect_saved_youtube_urls(saved_channels) -> list:
-        """Pull YouTube URLs out of the saved channel list (any field that
-        looks like a YouTube link is a candidate)."""
-        import re
-
-        urls = []
-        seen = set()
-        yt_re = re.compile(r"youtube\.com|youtu\.be")
-        for ch in saved_channels or []:
-            if not isinstance(ch, dict):
-                continue
-            for key in ("vodVideos", "clipVideos", "videos"):
-                for v in ch.get(key) or []:
-                    if not isinstance(v, dict):
-                        continue
-                    url = v.get("url") or ""
-                    if url and yt_re.search(url) and url not in seen:
-                        ckind = v.get("content_kind") or ""
-                        if ckind == "short" or "/shorts/" in url:
-                            continue
-                        seen.add(url)
-                        urls.append(url)
-        return urls
-
     def _startup_wave_warm(saved_channels) -> None:
         """Wave-based warm sorted by recency, 5-per-channel per wave.
 
@@ -876,6 +855,7 @@ async def _app_lifespan(_app: FastAPI):
 
         wait_until_idle(max_wait_s=30.0)
 
+        from services.preview.warm import _newest_with_shorts
         from services.preview_service import (
             kickoff_youtube_warm,
             kickoff_youtube_batch_warm,
@@ -883,6 +863,10 @@ async def _app_lifespan(_app: FastAPI):
         )
 
         # Collect per-channel YouTube video lists, sorted newest-first by date.
+        # SHORTS ARE COLLECTED (measured 2026-11-15: a cold Short costs the same
+        # as a cold `/watch?v=` and was never warmed), and `_newest_with_shorts`
+        # keeps them to half the channel's slots so a shorts-heavy channel still
+        # gets its videos warmed.
         sorted_channels: list[tuple[str, list[dict]]] = []
         for ch in saved_channels or []:
             if not isinstance(ch, dict):
@@ -895,9 +879,6 @@ async def _app_lifespan(_app: FastAPI):
                     url = v.get("url") or ""
                     if "youtube.com" not in url and "youtu.be" not in url:
                         continue
-                    ckind = v.get("content_kind") or ""
-                    if ckind == "short" or "/shorts/" in url:
-                        continue  # skip shorts, only warm VODs
                     videos.append(v)
             # Sort newest-first by date
             videos.sort(
@@ -906,6 +887,7 @@ async def _app_lifespan(_app: FastAPI):
                 ),
                 reverse=True,
             )
+            videos = _newest_with_shorts(videos, 8)
             if videos:
                 ch_id = ch.get("id") or ""
                 sorted_channels.append((ch_id, videos))

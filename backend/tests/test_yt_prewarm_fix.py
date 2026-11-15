@@ -89,12 +89,24 @@ def _mark_dead(vid: str) -> None:
 # ── warm selection ─────────────────────────────────────────────────────
 
 def test_select_recent_per_channel():
-    """Recent-first, per-channel cap, shorts + non-YouTube excluded, deduped."""
+    """Recent-first, per-channel cap, shorts INCLUDED, non-YouTube excluded.
+
+    The old contract excluded shorts and that is exactly the defect: a Short's
+    cold cost equals a `/watch?v=`'s (measured 2026-11-15, p50 17 625 ms vs
+    20 726 ms), so a per-channel population that dropped them warmed the one
+    tab the owner browses at zero. The half-slot budget in
+    `_newest_with_shorts` is what keeps a shorts-heavy channel from starving
+    its videos.
+    """
     sel = _w.select_youtube_warm_urls(_channels(), per_channel=5)
     urls = [u for u, _ in sel]
-    assert len(urls) == 5, urls  # 3 from c1 (newest 3 yt vods) + 2 from c2
+    # c1: 3 long-form + 1 short (shorts take at most half the slots, unused
+    # ones fall back), c2: 2. The old expectation of 5 was the short the old
+    # contract threw away.
+    assert len(urls) == 6, urls
     assert urls[0] == _vid_url("newestvid11")  # newest first
-    assert all("shorts" not in u and "kick.com" not in u for u in urls)
+    assert any("/shorts/" in u for u in urls), urls
+    assert all("kick.com" not in u for u in urls)
     assert all("youtube.com" in u or "youtu.be" in u for u in urls)
     # per-channel cap
     sel2 = _w.select_youtube_warm_urls(_channels(), per_channel=2)

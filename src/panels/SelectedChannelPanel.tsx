@@ -301,52 +301,42 @@ export default function SelectedChannelPanel({
       })()}
       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] uppercase w-full min-w-0 pt-0.5">
         <span className="text-zinc-500 shrink-0">Show:</span>
-        <button
-          type="button"
-          onClick={() => setChannelContentFilter('vods')}
-          className={`px-2 py-0.5 border font-bold ${
-            channelContentFilter === 'vods'
-              ? 'border-white text-white bg-zinc-900'
-              : 'border-zinc-700 text-zinc-500 hover:text-white'
-          }`}
-        >
-          {youtubePlatformOnly ? t('Videos') : t('VODs')}
-        </button>
-        <button
-          type="button"
-          onClick={() => setChannelContentFilter('shorts')}
-          className={`px-2 py-0.5 border font-bold ${
-            channelContentFilter === 'shorts'
-              ? 'border-white text-white bg-zinc-900'
-              : 'border-zinc-700 text-zinc-500 hover:text-white'
-          }`}
-        >
-          {t('Shorts')}
-        </button>
-        <button
-          type="button"
-          onClick={() => setChannelContentFilter('clips')}
-          className={`px-2 py-0.5 border font-bold ${
-            channelContentFilter === 'clips'
-              ? 'border-white text-white bg-zinc-900'
-              : 'border-zinc-700 text-zinc-500 hover:text-white'
-          }`}
-        >
-          {t('Clips')}
-        </button>
-        {youtubePlatformOnly && (
-          <button
-            type="button"
-            onClick={() => setChannelContentFilter('streams')}
-            className={`px-2 py-0.5 border font-bold ${
-              channelContentFilter === 'streams'
-                ? 'border-white text-white bg-zinc-900'
-                : 'border-zinc-700 text-zinc-500 hover:text-white'
-            }`}
-          >
-            VODs
-          </button>
-        )}
+        {/* SECTION ORDER IS THE OWNER'S, verbatim (2026-11-15): "should have
+            section for REAL vods from youtube, and section for videos. with
+            videos being the left most one, since its the most searched by
+            users." So on a YouTube-only view the first button is Videos (plain
+            uploads, `vods`), the second is VODs (past broadcasts, `streams`),
+            and Clips is not offered at all — "that one is for twitch and kick".
+            Multi-platform keeps its order (VODs, Shorts, Clips) and gains no
+            streams button, because there the streams rows are merged into VODs
+            (see selectChannelContent). */}
+        {(() => {
+          const tabs: { key: ChannelContentFilter; label: string }[] = youtubePlatformOnly
+            ? [
+                { key: 'vods', label: t('Videos') },
+                { key: 'streams', label: t('VODs') },
+                { key: 'shorts', label: t('Shorts') },
+              ]
+            : [
+                { key: 'vods', label: t('VODs') },
+                { key: 'shorts', label: t('Shorts') },
+                { key: 'clips', label: t('Clips') },
+              ];
+          return tabs.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setChannelContentFilter(key)}
+              className={`px-2 py-0.5 border font-bold ${
+                channelContentFilter === key
+                  ? 'border-white text-white bg-zinc-900'
+                  : 'border-zinc-700 text-zinc-500 hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ));
+        })()}
       </div>
       {channelContentFilter === 'clips' && !youtubePlatformOnly && (
         <div className="flex flex-wrap items-center gap-1 font-mono text-[9px] uppercase w-full min-w-0 pt-0.5">
@@ -540,7 +530,12 @@ export default function SelectedChannelPanel({
                 // chose a finished file and the soak blamed the player for it.
                 data-vod-duration={durSec ?? undefined}
                 data-vod-clip={isClipItem ? 'true' : undefined}
-                data-youtube-warm={isYoutubePlatformLabel(v.platform) && !isMembersOnly && !isClipItem && !isShortItem ? fullUrl : undefined}
+                // A SHORT IS WARMABLE AND USED TO BE THE ONE ROW EXCLUDED HERE.
+                // `isShortItem` no longer vetoes: measured 2026-11-15, a cold
+                // Short answered `POST /api/preview/session` in p50 17 625 ms
+                // and the same id as `/watch?v=` in 20 726 ms — the row was
+                // never slower, it was never warmed.
+                data-youtube-warm={isYoutubePlatformLabel(v.platform) && !isMembersOnly && !isClipItem ? fullUrl : undefined}
                 // THE ROW IS WHAT THE USER PRESSES. `onClick` (selectVod →
                 // popup mount) runs a state update + render + effect later;
                 // `pointerdown` precedes it on Windows by design, so the
@@ -688,8 +683,13 @@ export default function SelectedChannelPanel({
                   onFocus={earlyPreviewSession}
                   onMouseEnter={() => {
                     // Same decision as the row body - one helper, one
-                    // spelling rule (the platform is the UI LABEL).
-                    const warmKind = channelRowWarmKind(v.platform, { clip: isClipItem });
+                    // spelling rule (the platform is the UI LABEL). `short`
+                    // is passed because the two flags disagree on a Short row
+                    // (`isClipItem` is true for one, see `isLikelyClip`).
+                    const warmKind = channelRowWarmKind(v.platform, {
+                      clip: isClipItem,
+                      short: isShortItem,
+                    });
                     if (warmKind === 'youtube') {
                       warmYoutubePreview(fullUrl);
                       warmYoutubePreviewFull(fullUrl, 1000);
