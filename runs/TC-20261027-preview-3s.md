@@ -19135,3 +19135,56 @@ Still unexplained from the same baseline: startup 42.9 s with only 2.5 s of
 long tasks — the strip waits on the network, not on JS. `/api/archive/videos`
 was one of those waits (4.6 s) and is now scoped at the caller; the strip's own
 fan-out has not been attributed yet.
+
+### §100.22 — Six false findings, one class: the probe asserted a contract the app never had
+
+Measured 2026-11-14. The session that produced this section filed **six
+findings in a row**, and every one was the same defect wearing a different hat:
+the instrument asserted a contract the running app never had, then reported the
+disagreement as a product fault.
+
+| what the probe assumed | what was true | what it reported |
+|---|---|---|
+| route `/api/live/status` | only `/api/live/{platform}` | "live detection is broken" |
+| payload key `live` | the route answers `statuses` | "0 channels live" (there were 14) |
+| every session has `master.m3u8` | progressive sessions have none **by design** | "25 s timeout" (a 409 in 2 ms) |
+| poll by re-POSTing | a second POST is a **different** session | "the resolve never settles" |
+| `r.read()` on a media endpoint | an MP4 body is tens of MB | "no media" (first byte in 3 ms) |
+| a latency verdict at 61 % CPU | that was a neighbour's game | frames "failing" |
+
+**The fix is the instrument, not the product:** `scripts/probe.py`. `routes`
+comes from `/openapi.json` (139 paths); `keys` prints the payload's REAL keys;
+`session` keeps one session, polls it by its own id and branches the media path
+on that session's own `kind`; `matrix` prints one row per arm. Exit 3 means *the
+instrument could not ask*, and no claim may be made from that run. A latency
+verdict above `QUIET_CEILING_PCT` is VOID unless `--allow-busy`.
+
+**The first version of it lied too, in exactly the same ways** — an independent
+review found 15 defects, three of them breaks-the-claim: the media-shape verdict
+was computed and then discarded (an HTML error page from an HLS endpoint exited
+0), `matrix` exited 0 when every arm served no media, and a failed status poll
+became "the product never produced media". All 15 are closed (`8282a79d`); the
+tool now has three outcomes (playable / not-playable / cant-ask) and 26 self-test
+arms that call the real functions.
+
+`scripts/prockill.py` replaces the psutil sweep keyed on `cmdline` text: an argv
+that merely *mentions* a path is not a process of that path, and matching one
+terminated the owner's editor. Image name plus an optional separator-aware path
+prefix, dry-run by default, `--protect` aborts the whole run, exit 2 when nothing
+matched or the kill was incomplete.
+
+**The same class then caught the warm measurement.** `measure-top8-warmth.py
+--json` failed `json.load` because `backend/services/url_validation.py` printed
+`cobalt-canon: ok` to stdout at import (`2ce8c7dd`). With the banner on stderr
+and the warm batch actually enqueued, the contract reads **384/448 warmable rows
+warm, 100.0 %, 0 short pairs** — the six "cold" rows were rows nothing had ever
+asked the warm wave for, and they settled in under 10 s once asked.
+
+**Owner-Chrome coverage, measured on his own browser over raw CDP** (one fresh
+tab, closed at exit): `kick-vod` 1038 ms and `kick-clip` 1418 ms, both PASS. Every
+prior arm was Twitch or YouTube, so a Kick regression could not fail the harness
+while "previews of anything" is the objective. `--live-pins` now defaults to
+`KICK,YOUTUBE,TWITCH`; Twitch was labeled but never pinned.
+
+Guest falsifier, same day: 7 arms attempted, 0 failed, worst **1538 ms**
+(startup), `live#2` 535 ms, `vod` 827 ms, both 20 s holds played through.
