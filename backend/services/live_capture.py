@@ -88,16 +88,36 @@ def kick_live_info(slug: str, *, origin: str = "auto") -> Optional[dict]:
     if not ch.is_live or not ch.playback_url:
         return None
 
-    return {
+    headers = {"Referer": "https://kick.com/", "Origin": "https://kick.com/"}
+    info = {
         "url": ch.playback_url,
-        "headers": {
-            "Referer": "https://kick.com/",
-            "Origin": "https://kick.com/",
-        },
+        "headers": headers,
         "title": ch.live_title or slug,
         "viewers": ch.viewers or 0,
         "platform": "Kick",
     }
+    # KICK HAD THE SAME GAP AS TWITCH, AND ITS MASTER IS NOT SINGLE-VARIANT.
+    # Measured 2026-11-15 against sorrisolol: the playback_url body carries FOUR
+    # `#EXT-X-STREAM-INF` rungs, and the clicked Kick tile was the slowest cell
+    # in the 12-cell matrix (p50 1 088 ms, worst 6 179 ms) because the popup
+    # opened whichever rung the master listed first. Kick's variants are MUXED
+    # (they carry their own audio), so the ladder needs no EXT-X-MEDIA group.
+    try:
+        from services.twitch_gql_service import _parse_hls_master_variants
+
+        master = _LIVE_HTTP.get(ch.playback_url, headers=headers, timeout=6.0)
+        master.raise_for_status()
+        variants = _parse_hls_master_variants(ch.playback_url, body_text(master))
+    except Exception as exc:  # noqa: BLE001 - a ladder must never fail a tile
+        logger.debug("kick_live_info(%r): ladder parse failed: %s", slug, exc)
+        variants = []
+    if variants:
+        low, _audio = _live_preview_renditions(variants)
+        _attach_preview_renditions(info, low, None)
+        ladder = _live_preview_ladder(variants, low)
+        if len(ladder) > 1:
+            info["preview_ladder"] = ladder
+    return info
 
 
 # ---------------------------------------------------------------------------
