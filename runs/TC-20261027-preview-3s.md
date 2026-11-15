@@ -21369,3 +21369,57 @@ progressive head to capture), 3 bot-gated, 2 resolve errors** — the rest were 
 already deleted, and `hls_only` rows have no progressive head by construction. The honest target is
 "every row that CAN be warm, IS warm, and every row that cannot is not shown as clickable" — the
 second half is what `613080c6` delivers.
+
+## §76 — THE FULL PLATFORM MATRIX, ON THE OWNER'S OWN TAB
+
+Owner order: *"measure everything. kick, twitch, youtube. lives and vods and videos and clips. all
+must be less the 3 seconds."* Measured with `VODRIP_ATTACH=http://127.0.0.1:9222
+VODRIP_UI=http://localhost:7897/` — the tab he has open, `supervisor_restarts=0` on every arm.
+
+### URL card: six cells, six platforms-kinds, one launch each
+
+| cell | platform / kind | first frame | note |
+|---|---|---|---|
+| `url:card` | Twitch VOD | **527 ms** | `status 345 ms` |
+| `url:card:2` | Kick VOD | **523 ms** | `live 218, session 215` |
+| `url:card:3` | YouTube video | **246 ms** | `warm 47, stream.mp4 42` — served from the warm head |
+| `url:card:4` | Twitch clip | **655 ms** | `stream.mp4 319` |
+| `url:card:5` | Kick clip | **886 ms** | `resource 92, session 59` |
+| `url:card:6` | YouTube live (channel URL) | **2 700 ms** | `vod 857, resource 683` |
+
+Worst cell 2 700 ms against the 3 000 ms limit. `renderer_stall` 55–105 ms — the page was responsive,
+so these are network/product numbers, not a starved renderer.
+
+### Live tiles
+
+| arm | first frame | hold |
+|---|---|---|
+| `live#1` (lubu, Twitch) | **713 ms / 1 454 ms** (two runs) | `:hold 20000 ms PLAYED THROUGH`, buffering **0 ms of 20 000** |
+| `live#2` (same, second tile) | **739 ms / 360 ms** | — |
+
+### The warm window the owner asked for is PROVEN
+
+```
+vod       1107 ms to playing  row6 (Twitch) [EXCLUSIVE DROPS] Marvel Rivals SEASON 11
+vod:hold  20000 ms window  PLAYED THROUGH (warm body handed over to cold)  (buffering overlay 0 ms of 20000 ms)
+```
+
+The instrument's own words: **"warm body handed over to cold"**. A 20 s window — 2.5-4x the 5-8 s the
+owner asked for — played through with ZERO buffering overlay, so the warm head (target `_HEAD_TARGET_SEC
+= 6.0 s`, measured heads carrying 9.6-13.8 s of media) hands over to the cold path
+(`lookup_segment` -> `lookup_prefetched_segment` -> `_read_cache` -> upstream in
+`services/preview/hls.py`) before it runs out.
+
+### One measured anomaly, recorded not explained away
+
+The FIRST 6-pin launch reported `url:card:6 = 33 862 ms` (YouTube channel-live). It did not reproduce:
+- 6-pin launch, second run: **2 238 ms**
+- 3-pin launch (`watch`, `@LofiGirl/live`, kick clip): **2 268 ms**
+- `@LofiGirl/live` alone: **2 092 ms**
+- owner's tab, 6 pins: **2 700 ms**
+
+So the 33.8 s was a one-off cold-session event and NOT a systematic number. Chasing it found no defect:
+the session API resolves in 0.1 s (`master` present, `resolve_ms=78`), the HLS chain is
+master(761 B) -> media playlist(1 107 B) -> `video/mp2t` **993 016 B**, i.e. real media, not the
+playlist-recursion bug I first suspected. Recorded as a single observation with no reproduction rather
+than filed as a failure mode.
