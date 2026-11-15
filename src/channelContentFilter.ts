@@ -251,3 +251,35 @@ export function isFullArchive(row: {
   if (type === 'HIGHLIGHT' || type === 'UPLOAD') return false;
   return (row.platform ?? '').trim().toLowerCase() !== 'twitch';
 }
+
+/**
+ * The content tabs a channel panel offers, in the order it offers them.
+ *
+ * OWNER, verbatim (2026-11-15): *"should have section for REAL vods from
+ * youtube, and section for videos. with videos being the left most one, since
+ * its the most searched by users"* and *"when ONLY youtube selected, should not
+ * have a section of 'clips'"* — clips are a Twitch/Kick concept.
+ *
+ * So a YouTube-only view offers Videos (plain uploads, `vods`) FIRST, then VODs
+ * (past broadcasts, `streams`), then Shorts — and never Clips. A multi-platform
+ * view keeps the original order and gains no streams button, because there the
+ * streams rows are merged into VODs (see `selectChannelContent`).
+ *
+ * This lives here rather than inline in the panel so the ORDER is an assertion
+ * under test instead of a comment nobody can fail.
+ */
+export function channelContentTabs(
+  youtubePlatformOnly: boolean,
+): readonly { key: ChannelContentFilter; label: string }[] {
+  return youtubePlatformOnly
+    ? [
+        { key: 'vods', label: 'Videos' },
+        { key: 'streams', label: 'VODs' },
+        { key: 'shorts', label: 'Shorts' },
+      ]
+    : [
+        { key: 'vods', label: 'VODs' },
+        { key: 'shorts', label: 'Shorts' },
+        { key: 'clips', label: 'Clips' },
+      ];
+}

@@ -11,7 +11,7 @@ import {
   isSyntheticArchiveId,
   isYoutubePlatformLabel,
 } from '../channelUtils';
-import { isClipLikeFilter, isShortsVideo, type ChannelContentFilter } from '../channelContentFilter';
+import { isClipLikeFilter, isShortsVideo, channelContentTabs, type ChannelContentFilter } from '../channelContentFilter';
 import { YOUTUBE_COLOR, platformAccentColor, platformActiveBorder, vodCheckboxStyle } from '../platformColors';
 import { platformBulkDownloadBtn, type PlatformStyleKey } from '../platformStyles';
 import {
@@ -311,17 +311,10 @@ export default function SelectedChannelPanel({
             streams button, because there the streams rows are merged into VODs
             (see selectChannelContent). */}
         {(() => {
-          const tabs: { key: ChannelContentFilter; label: string }[] = youtubePlatformOnly
-            ? [
-                { key: 'vods', label: t('Videos') },
-                { key: 'streams', label: t('VODs') },
-                { key: 'shorts', label: t('Shorts') },
-              ]
-            : [
-                { key: 'vods', label: t('VODs') },
-                { key: 'shorts', label: t('Shorts') },
-                { key: 'clips', label: t('Clips') },
-              ];
+          // The ORDER is the owner's and it is asserted in
+          // src/channelContentTabs.test.ts, not tucked into this JSX: a tab
+          // order that only exists as markup cannot fail.
+          const tabs = channelContentTabs(youtubePlatformOnly);
           return tabs.map(({ key, label }) => (
             <button
               key={key}
@@ -333,7 +326,7 @@ export default function SelectedChannelPanel({
                   : 'border-zinc-700 text-zinc-500 hover:text-white'
               }`}
             >
-              {label}
+              {t(label)}
             </button>
           ));
         })()}
