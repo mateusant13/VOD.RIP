@@ -22087,3 +22087,119 @@ headroom to recover, its after-number would be a measurement of nothing.
    ≤10 s of overshoot; a jump handles the >10 s case that stepping cannot close.
 3. **A flat 5 s is not delivered on Kick (5.68-5.72 s floor) or YouTube (6.6-6.9 s
    floor).** The governor reports where it sits rather than claiming the target.
+
+
+## §98 — THE OWNER'S OWN TAB: startup 1 365 ms, and the two defects the session table was hiding (2026-11-15)
+
+### §98.1 The measurement is now on HIS tab, and the surface line says so
+
+`VODRIP_ATTACH=http://127.0.0.1:9222 VODRIP_UI=http://localhost:7897/ node
+scripts/verify-live-preview-3s.mjs` reuses the tab he already has open and never
+creates or closes one. Verdict line:
+
+```
+SURFACE: owner-CDP http://127.0.0.1:9222 at http://localhost:7897/ (the tab he already has open)
+  startup   1365 ms  supervisor_restarts=0  valid=true  renderer_stall=56ms
+```
+
+`startup` — the strip painting with 8 live tiles — is **1 365 ms**, inside the
+3 000 ms budget, on the surface he actually clicks.
+
+The handshake itself was the first defect: `connectOverCDP` timed out at 20 s
+while `GET /json/version` answered in 2 ms and a bare WebSocket to the same
+endpoint opened instantly. The cost is Playwright walking 24 targets over a
+loaded box; the same call with a 60 s budget connected in **17 299 ms**. The
+timeout is now `VODRIP_ATTACH_TIMEOUT_MS` (default 90 s), because a timeout
+shorter than the real handshake turns a measurable tab into NO-VERDICT — the one
+failure that hides a measurement instead of reporting it.
+
+`G:\Temp` was at 98 % (5.3 GB free) and Chromium could not write its profile;
+5 235 MB of this project's own transcription and shard scratch was removed by
+exact path (never a glob), taking the volume to 9.8 GB free.
+
+### §98.2 The session table was past its own cap, and the instrument was lying about by how much
+
+`GET /api/preview/cache/stats` before the fix:
+
+```
+sessions: 23, max_sessions: 12,
+cache_bytes: 130 503 015, ceiling_bytes: 104 857 600, used_fraction: 1.2446
+```
+
+Two separate defects behind one line:
+
+1. **`_load_persisted_sessions` never called `_enforce_session_lru_locked`.** All
+   three CREATE paths did. So the table grew past its declared cap one dev
+   reload at a time — 44 reloads in this session — and no LRU check ever fired,
+   because each fresh process only added a few rows to a table it had just read
+   from disk. It now enforces at bind time, which is also what the boot warm
+   wants: room for the tiles.
+2. **`stats()` divided the SUM of every session by `SESSION_CACHE_MAX_BYTES`,
+   but that constant bounds ONE session's directory**
+   (`_evict_session_cache_over_ceiling` computes `session.cache_bytes - the
+   cap`). A healthy 23 × ~5.6 MB cache read as 124 % over. The denominator is
+   now the per-session cap times the table cap, and the payload names
+   `max_session_bytes` and `over_ceiling_sessions` so a single directory that
+   does breach its cap is visible by name.
+
+After, live, on the same endpoint:
+
+```
+sessions 18 | cap 12 | live 11 | cache 3 497 251 bytes | over-ceiling dirs 0
+ceiling_bytes 1 258 291 200 | max_session_bytes 104 857 600 | used 0.0028
+```
+
+130 MB → 3.5 MB, `used_fraction` 1.2446 → 0.0028. The 18 rows are the 11 live
+sessions plus creates inside the 15 s read-protect window; the hard cap is 20.
+
+`tests/test_preview_session_restore_cap.py` pins both, and was **watched
+failing**: with the `_enforce` call removed the first arm reports *"restore left
+20 sessions against a cap of 12"*. The second arm asserts the cap drops the
+COLDEST — a restore that evicts the warm ones makes the first click after a
+reload cold again. The fixture ages rows past the 15 s protect window, because a
+fixture inside that window measures the protection, not the cap.
+
+### §98.3 A live tile whose channel has gone offline costs 30 s of spinner, not a fail-fast
+
+`live#1` reported NO MEDIA within 30 s on `lubumr`. Measured at the backend:
+
+```
+GET /api/live/twitch?login=lubumr -> 464 ms, live=False
+GET /api/live/twitch?login=gaules -> 847 ms, live=True
+session .../status -> resolve_error: "ERROR: [twitch:stream] lubumr: The channel is not currently live"
+```
+
+**The server knows in 464 ms and the click waited 30 s.** The strip had served a
+tile from a live-status cache that reported `stale: 33` of 48 channels
+(`_LIVE_STATUS_MAX_STALE_SEC` is 600 s, so a badge may be ten minutes old). The
+row went offline inside that window.
+
+The correct path, measured end to end on a channel the API confirms live:
+
+```
+GET  /api/live/twitch?login=gaules       ->  775 ms  is_live=true
+POST /api/preview/live  (master.m3u8)    ->    6 ms  playlist_ready=true
+playlist ready                           ->   15 ms after POST  (796 ms total)
+
+in his tab: tLive 1 419 ms, tPost 14 ms, total 1 433 ms, ready=true
+```
+
+So the **live preview path is 796-1 433 ms**, inside budget. What is *not* fixed
+here is the stale-badge window: a row that went offline inside
+`_LIVE_STATUS_MAX_STALE_SEC` still gets clicked, and the click pays the upstream
+resolve before the `resolve_error` arrives. The popup already fails fast *once
+the error exists* (`LivePlayerPopup.tsx`, the 500 ms status poll). The gap is
+that the error takes the length of one yt-dlp run to appear. Stated as an open
+defect, with the numbers, rather than claimed fixed.
+
+### §98.4 What this section does NOT claim
+
+- The 12-cell matrix was not re-run to completion in attach mode; only
+  `startup` (1 365 ms) and the live path (796-1 433 ms) carry a number measured
+  **on his tab** this round.
+- Both attach runs were `CLASS-INVALID` by the governor's own line
+  (`stall.window=crit`), because other projects on this box held 13-17 of 20
+  cores (`ffmpeg` 218 %, three unrelated `python` trees). A cost measured under
+  starvation is the queue, not the instrument; the numbers above survived one
+  run each and are reported with that caveat instead of being presented as
+  quiet-box figures.
