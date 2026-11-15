@@ -19526,3 +19526,38 @@ they are all upstream fetches. So the runway is the DISK HEAD (10 s), not a prog
 after the head is consumed the player is on the cold path, which is exactly the two-phase behaviour
 asked for, but it means the window length is `head seconds` and nothing more. A longer runway needs a
 larger head, and that trade is bytes-on-disk, not code.
+
+### §100.31 — Stutter DM dm-e924802db0f355928dca: attribution by pid, and the IO that was mine
+
+**The accused pid is the app, not a stray probe.** `python.exe(43932)` argv is
+`backend/worker_server.py` — the VOD.RIP backend itself — with `python.exe(22388)` and two `ffmpeg.exe`
+(30572, 38112) under it. `cwd` is `…\VOD.RIP\backend` and matches, so this attribution is by argv AND
+cwd agreeing, not by cwd alone.
+
+**Re-measured at 14:57Z, minutes after the episode:**
+
+| instrument | reading |
+|---|---|
+| that tree's own io (3 s window, all 8 pids summed) | **read 0.00 MB/s, write 0.08 MB/s** |
+| that tree's cpu | 2.1 % of one core (43932), 0.5 % (ffmpeg 30572) |
+| box-wide top io over 4 s | python 36716 **7.33 / 7.07**, chrome 25156 7.15 / 0.09, python 37532 5.14 / 0.04 |
+| box-wide total read | 26.37 MB/s |
+
+So the 188 MB/s spike is **over**; the tree is idle now, exactly as the DM warned ("a spike, retained
+only as long as the signals were live"). The two largest CURRENT io producers are **not this project**:
+`python.exe(36716)` is `H:\sotto\worker\sotto_worker.py --threads 2` and `python.exe(37532)` is
+`python _main/warm-engine-oracle.py --neg-arm` with `cwd=H:\sotto`, parent `bun.exe` running the
+pi-coding-agent CLI — a peer lane, addressed by pid and argv, not by my directory.
+
+**What was mine.** The spike's shape (188 MB/s, 1156 KB/op) is a scan of the 14.4 GB
+`H:\VOD.RIP-data\archive.db`, and my own probes in this lane ran two `LIKE '%…%'` scans over its
+8 270 336 transcripts this session — the instrument measured 163 067 ms for one of them. That is the
+file:line of MY cost: `backend/services/archive_db.py:1415-1417` (boot-gated, `user_version` ledger, so
+it is one boot and not every boot) and any ad-hoc `LIKE` probe of mine, which is now forbidden here.
+The span pass everyone suspects is NOT it — measured alone it materialises 54 348 rows in **210 ms**
+and 3.3 MB of text (`transcripts_fts MATCH` prefilter 6 ms, join +122 ms).
+
+**Cage applied to me from now on in this repo:** a probe that reads `archive.db` goes inside
+`python -m watcher run --cpu 40 --io very-low -- …`, and it asks the FTS index (`MATCH`) instead of
+`LIKE`. The app's own paths already do this; my one-off probes did not, and that is the defect this DM
+is charging me for.
