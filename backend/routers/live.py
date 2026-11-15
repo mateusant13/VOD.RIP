@@ -5,6 +5,7 @@ import copy
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -973,6 +974,102 @@ def _refresh_channel_live_cache(
         _LIVE_RECENTLY_ADDED.pop(channel_id, None)  # fast-path consumed
     _save_live_status_cache()
     return payload
+
+
+# Upstream sentences that mean "this channel is NOT live right now". yt-dlp
+# words it per extractor; the Twitch one is the measured string.
+_NOT_LIVE_MARKERS = (
+    "not currently live",
+    "is offline",
+    "channel is offline",
+    "no live stream",
+    "user is not live",
+)
+
+
+def invalidate_live_status_for_url(url: str, reason: str) -> bool:
+    """Drop a channel's LIVE badge the moment the server PROVES it is offline.
+
+    Measured 2026-11-15 on the owner's tab: a live tile for `lubumr` painted
+    from a cache entry inside `_LIVE_STATUS_MAX_STALE_SEC` (600 s), the channel
+    had gone offline, and the click then waited the full upstream resolve before
+    `/status` answered `resolve_error: "ERROR: [twitch:stream] lubumr: The
+    channel is not currently live"`. `GET /api/live/twitch?login=lubumr`
+    answered `live=False` in 464 ms — the fact was known in half a second and
+    the popup spent 30 s on it.
+
+    A resolve error is BETTER evidence than the cached badge: it came from the
+    platform, not from a poll that predates the stream ending. So the entry is
+    rewritten to "not live" and the backoff is cleared, which makes the next
+    poll re-probe instead of re-serving a badge the server just refuted.
+
+    Returns True when an entry was changed. Never raises: this runs on the
+    response path and a cache fix must not fail a preview.
+    """
+    text = (reason or "").strip().lower()
+    if not text or not any(m in text for m in _NOT_LIVE_MARKERS):
+        return False
+    slug = _login_from_live_url(url)
+    if not slug:
+        return False
+    try:
+        with _LIVE_STATUS_LOCK:
+            changed = False
+            for cid, (ts, payload) in list(_LIVE_STATUS_CACHE.items()):
+                live = payload.get("live") or []
+                if not live:
+                    continue
+                still_live = [
+                    row
+                    for row in live
+                    if _row_login(row).lower() != slug
+                ]
+                if len(still_live) == len(live):
+                    continue
+                _LIVE_STATUS_CACHE[cid] = (
+                    ts,
+                    {**payload, "live": still_live},
+                )
+                _LIVE_REFRESH_BACKOFF.pop(cid, None)
+                changed = True
+        if changed:
+            _save_live_status_cache()
+            logger.info(
+                "live status invalidated by a resolve error: slug=%s reason=%.80s",
+                slug,
+                reason,
+            )
+        return changed
+    except Exception:  # noqa: BLE001 - a cache fix must never fail a preview
+        logger.debug("invalidate_live_status_for_url failed", exc_info=True)
+        return False
+
+
+def _login_from_live_url(url: str) -> str:
+    """The channel login a live HLS URL names, lowercased; "" when it names none.
+
+    Twitch masters live at `/api/channel/hls/<login>.m3u8`; Kick at
+    `/stream/<slug>/...` or `/<slug>/playlist.m3u8`.
+    """
+    low = (url or "").lower()
+    m = re.search(r"/api/channel/hls/([a-z0-9_]+)\.m3u8", low)
+    if m:
+        return m.group(1)
+    m = re.search(r"kick\.com/stream/([a-z0-9_]+)", low)
+    if m:
+        return m.group(1)
+    m = re.search(r"/([a-z0-9_]+)/playlist\.m3u8", low)
+    if m:
+        return m.group(1)
+    return ""
+
+
+def _row_login(row: dict) -> str:
+    for key in ("login", "slug", "channel", "name"):
+        val = str((row or {}).get(key) or "").strip()
+        if val:
+            return val
+    return ""
 
 
 def warm_channel_live_status(channel_id: str) -> None:

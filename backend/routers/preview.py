@@ -382,8 +382,38 @@ def _preview_session_response(session, resolve_ms: float = 0.0) -> PreviewSessio
         channel_language=channel_language,
         resolve_ms=resolve_ms,
         resolving=bool(getattr(session, "resolving", False)),
-        resolve_error=str(getattr(session, "resolve_error", "") or ""),
+        resolve_error=_resolve_error_and_evict_stale_live_badge(session),
     )
+
+
+def _resolve_error_and_evict_stale_live_badge(session) -> str:
+    """The session's resolve error, and the live badge it refutes.
+
+    Measured 2026-11-15 on the owner's tab: the strip painted a LIVE tile for
+    `lubumr` from a `_LIVE_STATUS_CACHE` entry still inside its 600 s
+    max-stale window. The channel had gone offline; the click paid the whole
+    upstream resolve before `/status` answered
+    `ERROR: [twitch:stream] lubumr: The channel is not currently live`, i.e.
+    30 s of spinner for a fact `GET /api/live/twitch?login=lubumr` had answered
+    in 464 ms.
+
+    A resolve error is better evidence than the cached badge — it came from the
+    platform, after the stream ended. Rewriting the cache here makes the next
+    strip poll drop the tile, so the next person does not click a dead row.
+    Best-effort by construction: a badge fix must never fail a status read.
+    """
+    err = str(getattr(session, "resolve_error", "") or "")
+    if err and bool(getattr(session, "is_live", False)):
+        try:
+            from routers.live import invalidate_live_status_for_url
+
+            invalidate_live_status_for_url(
+                str(getattr(session, "master_url", "") or getattr(session, "vod_url", "")),
+                err,
+            )
+        except Exception:  # noqa: BLE001 - never fail a status read
+            logger.debug("live badge invalidation skipped", exc_info=True)
+    return err
 
 
 def _parse_prefer_height_query(request: Request) -> Optional[int]:
