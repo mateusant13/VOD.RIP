@@ -187,6 +187,34 @@ if __name__ == "__main__" and "--once" in sys.argv:
                 )
                 raise SystemExit(0)
 
+# The child's DECLARED private-commit ceiling, and the number is a measurement.
+# MEASURED 2026-11-15 (watcher commit dm-56024825bb2b874f7d21 reported this pid at
+# 20.66 GB private / 1.89 GB rss, 10.9x its resident set): four arms launched from
+# this repo with the BLAS pins already in force read 0.85 GB (imports), 1.59 GB
+# (`_load_parakeet(provider="cuda")`), 2.40 GB (cpu recognizer -> cuda recognizer ->
+# ONNX VAD) and 2.46 GB with the pins DELIBERATELY removed - so the reservation the
+# DM measured is not reproducible after the pins landed, and 2.6 GB is the ceiling
+# with the measured worst arm under it. Anything above it on this cmdline is a leak,
+# not a pool. Before this, the "~2.5 GB RSS" lived only in the comment below and
+# nothing could be wrong: the same defect `memory_ceiling` was built to fix for the
+# dev API. Sampling is that module's own daemon (60 s, reads own counters, ~0.2 ms),
+# never a walk, and `--once` children are short-lived so the thread dies with them.
+CHILD_PRIVATE_COMMIT_CEILING_MB = 2600
+
+# The child's own commit ceiling, sampled — the number above is a MEASUREMENT, and
+# this is what makes it falsifiable. Started only past the two preflights: a pass
+# that answers "already running" or "nothing queued" never loads a model and must
+# not pay a sampler thread. `memory_ceiling` owns the daemon (60 s, own counters).
+try:
+    from services import memory_ceiling as _memory_ceiling
+
+    _memory_ceiling.start(CHILD_PRIVATE_COMMIT_CEILING_MB)
+except Exception:  # noqa: BLE001 - a probe must never fail the pass
+    _memory_ceiling = None
+    logging.getLogger(__name__).debug(
+        "commit ceiling sampler unavailable", exc_info=True
+    )
+
 from services import archive_db, photon_asr, transcript_fix, transcript_structure
 try:
     from services.resource_governor import get_governor, _GOVERNOR_TARGET, _GOVERNOR_BACKOFF, _GOVERNOR_CLAMP

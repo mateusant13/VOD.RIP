@@ -2573,15 +2573,34 @@ def run_pass(
                 continue
             wait_s = rate_budget.backoff_seconds(platform, "auto")
             if wait_s > 0 and not _nap(wait_s, stop):
+                # A NAP THAT RAN OUT IS NOT THE END OF THE PASS (measured
+                # 2026-11-15). This used to `break`, and the effect was total:
+                # five days of passes read `yielded=2 captured=0 cursor=0/367`
+                # while the disk held 77 of 392 heads — the walk abandoned its
+                # whole plan after two rows every 300 s, so the 44 channel/
+                # platform pairs whose top-8 were cold had never been reached
+                # even once. The wait is a pacifier, not a verdict: move to the
+                # NEXT row and let the deadline end the pass, which is what the
+                # 420 s budget and the `deadline` check at the top of the loop
+                # already do. Only `stop` (shutdown) ends a pass early.
                 stats["yielded"] += 1
-                cursor -= 1
-                break
+                if stop is not None and stop.is_set():
+                    cursor -= 1
+                    break
+                continue
             if not wait_until_idle(
                 quiet_sec=IDLE_QUIET_SEC, max_wait_s=IDLE_WAIT_SEC, stop=stop
             ):
+                # Same correction as the nap above: `wait_until_idle` returning
+                # False means the owner stayed busy for IDLE_WAIT_SEC (60 s), not
+                # that the remaining rows stop mattering. Skipping the row keeps
+                # the pass alive for the ones behind it, and the loop's own
+                # deadline check still bounds the pass.
                 stats["yielded"] += 1
-                cursor -= 1
-                break
+                if stop is not None and stop.is_set():
+                    cursor -= 1
+                    break
+                continue
 
             stats["network_calls"] += 1
             result = _capture(row)
