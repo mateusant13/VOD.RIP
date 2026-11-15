@@ -19225,3 +19225,38 @@ alone was 1 286 % of one core):
 | `live:kick` | **PASS 2445 ms** | 1265 → 2445 |
 | `live:twitch` | **PASS 1486 ms** | 411 → 1486 |
 | `live` (first tile) | **PASS 2466 ms** | 604 → 2466 |
+
+### §100.24 — The ledger fallback was handing arms another session's number (false PASS)
+
+Found while re-running the URL arms. The `vod` arm's note said
+`[submit button vanished between the wait and the press]`, its trace read `video=- src=- meta=- data=- playing=-`
+— no `<video>` was ever created — and the arm still printed **1220 ms PASS**.
+
+`ledgerFirstPlayable()` matched on `event === 'first_playable'`, `ts >= t0` and a platform string. The
+ledger is not partitioned per arm: the same window carried `twitch open_ms=9813` and `twitch open_ms=2234`
+for the same platform, so `ts` + platform identifies no session. The 1220 ms belonged to a different run.
+
+| | verdict |
+|---|---|
+| before | `vod 1220 ms PASS` — from another session's row |
+| after | `vod NO MEDIA FAIL` — `[no press, so no ledger row can belong to this arm]` |
+
+The fallback now requires a press (no press → no request → no row) and returns the row it used (`ts`, ms)
+so a fallback is auditable instead of trusted.
+
+**What the honest arm then measured:** `trace vod video=14109` — the `<video>` appeared 14.1 s after the
+Enter. That is a real number, and it is NOT yet a verdict: the box was at **58–93 % of 20 cores** throughout
+(`--allow-busy` was in force, with the owner's game running). Per the project's own rule, a latency read
+under that load names the neighbour. The same URL on a quiet box is the measurement to run.
+
+URL arms under the same load, for the record, all `--allow-busy`:
+
+| arm | trace (video → playing) | verdict |
+|---|---|---|
+| `clip` | `video=10860` → — | NO MEDIA |
+| `video` | `4161 → 4161` | FAIL (4161 > 3000) |
+| `kick-clip` | `4071 → 8061` | FAIL (8061 > 3000) |
+| `kick-vod` | no trace line | not attempted |
+
+These are queue numbers, not product numbers: `live`/`live:kick`/`live:twitch`/`live:hover` passed at
+797–2445 ms on the SAME box minutes earlier, which is what a loaded box does to the heavier paths.
