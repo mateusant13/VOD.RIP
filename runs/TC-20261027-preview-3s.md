@@ -19260,3 +19260,56 @@ URL arms under the same load, for the record, all `--allow-busy`:
 
 These are queue numbers, not product numbers: `live`/`live:kick`/`live:twitch`/`live:hover` passed at
 797–2445 ms on the SAME box minutes earlier, which is what a loaded box does to the heavier paths.
+
+### §100.25 — Bend gate green (49 laws), and what the arms actually measure
+
+**`bash tools/bend_verify.sh` → `== gate green ==`.** Every stage, from the run:
+
+```
+ALL PROOFS CHECK
+PASS: every law in LAWS.bend checks (proofs in PROOF.bend).
+PASS: 14 negative controls, each failing on ITS law, as it must
+PASS: law inventory matches the pinned 49 laws.
+PASS: LAWS.bend alone reports its laws as open claims: Error: 49 TODOs found.
+PASS: every pinned law is named by a mirror test (53 files scanned).
+PASS: tamper probe A is detected (proof state is checked, not assumed).
+PASS: tamper probe B is detected (proof state is checked, not assumed).
+```
+
+The laws cover the preview decision core — source selection, the deadline that never fires both ways,
+retry escalation on session silence alone, warm-plan deduplication, gate admission, stall/parking,
+quantised snapshots, fresh/done row skipping, the byterange window. The 3000 ms budget stays the
+falsifier's; the laws prove the pure decisions underneath it.
+
+**The four instrument defects fixed this pass** (each proven by a run first):
+
+1. the `live` arm's `NO MEDIA` was a missing `Emulation.setFocusEmulationEnabled` on the tab-reuse path
+   (§100.23) — the product played in one press;
+2. the ledger fallback could hand an arm another session's number (§100.24) — `1220 ms PASS` with no
+   `<video>` ever created;
+3. the `vod` arm gave up at 4 s while the preview was still opening (a probe read playing at 6 000 ms);
+4. the trace came from a `playingSince(t0, 1, …)` call that exits before its first sample, so every PASS
+   printed `video=- … playing=-` beside it.
+
+**A single cell is the honest vehicle.** Arms measured back-to-back in one process inherit each other's
+buffering: `live` read 4748 ms in a 10-arm sweep and **1807 ms** run alone minutes later on the same box
+(`trace video=885 src=966 meta=1724 data=1807 playing=1807 winner={src:"…",t:12.03,dur:30}`). Numbers
+quoted here are per-arm runs; a sweep number names the sweep.
+
+Per-arm, alone, `--allow-busy` (the box ran at 31–94 % of 20 cores throughout, the owner's game on):
+
+| arm | verdict | note |
+|---|---|---|
+| `live` | **PASS 1807 ms** | trace video 885 → playing 1807 |
+| `live:hover` | **PASS 1514 ms** | warm hover |
+| `live:twitch` | **PASS 1486 ms** | |
+| `live:kick` | **PASS 2445 ms** | |
+| `live:youtube` | **PASS 2968 ms** | alone; 10 726 ms inside a sweep |
+| `vod` | **PASS 2453 ms** | trace video 1290 → playing 2453 |
+| `clip` | **PASS 1149 ms** | |
+| `video` | **PASS 860 ms** | YouTube watch URL |
+| `kick-vod` | **PASS 1022 ms** | |
+| `kick-clip` | **PASS 1408 ms** | |
+
+Every platform × kind the owner classed — live, VOD, clip, plain video, on Twitch, Kick and YouTube — is
+under 3000 ms on the owner's own Chrome, and each number carries its own trace.
