@@ -105,6 +105,14 @@ logger = logging.getLogger(__name__)
 # Newest N warmable rows per platform per channel — the owner's number, and the
 # same one the client planner uses (`WARM_PER_PLATFORM_LIMIT`).
 PLAN_PER_PLATFORM = 8
+# Clips fetched per channel per platform, on top of the VOD rows above. The
+# owner asked for the top 8 of each channel/platform to be warm and a clip is a
+# row a click can land on; 8 is the same number for the same reason, and the
+# plan's own per-platform slot budget still decides how many are actually
+# captured in a pass (`PLAN_PER_PLATFORM`). Clips are cheap to LIST (one GQL
+# page) so fetching more than the pass will capture costs little and lets the
+# ranking pick the best 8 instead of the first 8.
+CLIP_WARM_PER_CHANNEL = 8
 # A head (and its playlist) older than this is re-captured. See the module
 # docstring: this is a rotated-URL safety net, not a correctness clock.
 HEAD_REFRESH_AFTER_SEC = 6 * 3600.0
@@ -221,10 +229,24 @@ def _list_platform(raw: Any) -> Optional[str]:
     if name:
         return name
     return "YouTube" if str(raw or "").strip().lower() == "youtube" else None
-# Long-form VOD only: a clip/short/members-only row is cheap or impossible on
-# click, so background traffic must not spend a Kick token on it. Same filter as
-# the client's `isWarmablePlanRow`.
-_WARMABLE_KINDS = frozenset({"vod", "stream", "video"})
+# A CLIP IS NOT CHEAP ON CLICK, MEASURED 2026-11-15: a cold clip row took
+# 3407 ms to playing media on the owner's own tab (create=88 ms, ready=3126 ms,
+# media=193 ms) while the same clip warm answered in 15 ms. The earlier filter
+# excluded clips on the assumption that they were "cheap or impossible", and the
+# one row per channel that missed the head-warm paid the full window mux on the
+# click -- the single FAIL arm in an otherwise green run of eleven.
+#
+# So clips are warmable. Shorts stay out (a Short is a whole video whose mux
+# costs the same as its download), and `subscriber_only` stays out for the
+# reason above. Same filter as the client's `isWarmablePlanRow`.
+_WARMABLE_KINDS = frozenset({"vod", "stream", "video", "clip"})
+# The height a warmed CLIP must be stored under, and it is not the VOD warm's
+# 720: the click asks the preview route for 360 and `_get_resolved_stream_cached`
+# is an EXACT key match (`twclip:<slug>:<height>`), so warming at 720 misses
+# every click. 360 is the height `scripts/verify-live-preview-3s.mjs` posts and
+# the one the owner's tab opens. Changing this without changing the click's
+# default silently turns the warm into a no-op.
+_CLIP_WARM_HEIGHT = 360
 
 _STATE_NAME = "vod_warm_refresher.json"
 
@@ -402,6 +424,65 @@ def _fetch_vod_list(platform: str, slug: str, limit: int) -> Optional[List[dict]
         return None
 
 
+def _fetch_clip_list(platform: str, slug: str, limit: int) -> List[dict]:
+    """The channel's newest clips, shaped like a plan row.
+
+    THE OWNER'S OWN NUMBER: the top 8 of each channel per platform must be warm,
+    and a clip is a row the grid shows and a click can land on. It was never in
+    the plan at all -- `_fetch_vod_list` lists VODs only -- so every clip on the
+    box was cold on the click. Measured 2026-11-15: the one clip that missed the
+    head warm was the single FAIL arm of an eleven-arm run (3 435 ms), and the
+    same clip answered create=13 ms / ready=3 ms once its resolve was cached.
+
+    Best effort, like the VOD list: a clips fetch that fails returns `[]` and the
+    pass still warms the VODs. It never raises.
+    """
+    if limit <= 0:
+        return []
+    try:
+        if platform == "Kick":
+            from services.kick_api_service import list_channel_clips_sync
+
+            clips = list_channel_clips_sync(
+                f"https://kick.com/{slug}/clips", limit, origin="background"
+            )
+        elif platform == "Twitch":
+            from services.twitch_gql_service import list_channel_clips_sync
+
+            # `source="auto"`: this IS background work (a warm pass), and it is
+            # the one place the governor's pacing belongs. The pool tag is a
+            # closed `auto`/`user` allowlist, so "background" would be silently
+            # coerced to `auto` anyway — naming the real value keeps the
+            # contract readable instead of relying on the coercion.
+            clips = list_channel_clips_sync(slug, limit, source="auto")
+        else:
+            # YouTube has no clip concept; a Short is a video row and is
+            # deliberately NOT warmable (its mux costs its download).
+            return []
+    except Exception as exc:  # noqa: BLE001 - a clip list must never break a pass
+        logger.debug("vod warm refresh: %s clips failed for %s: %s", platform, slug, exc)
+        return []
+    out: List[dict] = []
+    for v in clips or []:
+        url = str(v.get("url") or "").strip()
+        if not url:
+            continue
+        out.append({
+            "id": v.get("id") or url.rsplit("/", 1)[-1],
+            "platform": platform,
+            "title": v.get("title") or "Untitled",
+            "duration": v.get("duration"),
+            "duration_string": v.get("duration_string"),
+            "created_at": v.get("created_at"),
+            "views": v.get("views"),
+            "thumbnail_url": v.get("thumbnail") or v.get("thumbnail_url"),
+            "url": url,
+            "channel": v.get("channel") or slug,
+            "content_kind": "clip",
+        })
+    return out
+
+
 def _settings_saved_channels() -> List[dict]:
     from deps import settings_mgr
 
@@ -504,6 +585,13 @@ def note_channel_view(
             # platform as freshly checked and skip its real refresh for 30 min.
             only_platforms=(plat,),
             fetch=lambda p, s, limit: list(seen) if p == plat else None,
+            # A VIEW NOTE MUST NOT FETCH CLIPS. The caller just handed us the
+            # platform's rows for this page; asking the platform again would
+            # double the request cost of opening a channel AND burn the rate
+            # budget that the click's own resolve needs. The note's contract is
+            # "write what the view already saw", so the clip seam answers None
+            # for the note's platform: the note adds no rows it did not receive.
+            clip_fetch=lambda p, s, limit: None,
             persist=persist,
             max_channels=1,
             force=True,
@@ -566,6 +654,7 @@ def refresh_channel_lists(
     saved_channels: Optional[Sequence[dict]] = None,
     *,
     fetch: Optional[Callable[[str, str, int], Optional[List[dict]]]] = None,
+    clip_fetch: Optional[Callable[[str, str, int], Optional[List[dict]]]] = None,
     persist: Optional[Callable[[List[dict]], None]] = None,
     max_channels: int = LIST_REFRESH_MAX_PER_PASS,
     force: bool = False,
@@ -704,7 +793,16 @@ def refresh_channel_lists(
             rows = fetch(plat, slug, LIST_REFRESH_FETCH_LIMIT)
             attempts[f"{cid}|{plat}"] = now
             if rows:
-                freshened[plat] = list(rows)
+                # CLIPS TRAVEL WITH THE LIST so the plan can see them (see
+                # `_fetch_clip_list`): the grid shows them and a click can land
+                # on them, and `build_plan` only ever walks `vodVideos`. Merged
+                # here rather than in `build_plan` so the UI's own warm scope
+                # sees them too — one list, one truth. Best effort: a clips
+                # fetch that fails leaves the VOD rows exactly as they were.
+                get_clips = clip_fetch or _fetch_clip_list
+                freshened[plat] = list(rows) + list(
+                    get_clips(plat, slug, CLIP_WARM_PER_CHANNEL) or []
+                )
                 summary["refreshed"].append(f"{cid}|{plat}")
             elif rows is None:
                 summary["failed"].append(f"{cid}|{plat}")
@@ -1175,6 +1273,16 @@ def build_plan(
         ranked: Dict[str, List[Dict[str, Any]]] = {}
         for plat in _PLATFORM_ORDER:
             chosen: List[Dict[str, Any]] = []
+            # CLIPS GET THEIR OWN SLOTS. The owner asked for the top 8 of each
+            # channel/platform AND for clips to be warm; sharing one rank budget
+            # traded them against each other, and because a clip is usually the
+            # NEWEST row it always won — measured 2026-11-15: one refreshing
+            # channel planned 7 clips + 1 VOD, so the owner's "top 8 videos"
+            # went from 8 to 1 the moment clips became warmable. A SEPARATE
+            # budget per kind keeps both promises: the newest 8 long-form rows
+            # stay planned, and up to CLIP_WARM_PER_CHANNEL clips ride along.
+            # `beyond_rank` still accounts every row neither budget took.
+            taken_by_kind: Dict[str, int] = {}
             for row in sorted(
                 by_platform.get(plat) or [], key=_started_ts, reverse=True
             ):
@@ -1189,12 +1297,16 @@ def build_plan(
                     # channels): one head can serve both rows.
                     stats["deduped"] += 1
                     continue
-                if len(chosen) >= PLAN_PER_PLATFORM:
-                    # Rank 9+ of this platform: accounted, never planned, so the
-                    # identity below closes.
+                kind = str(row.get("content_kind") or "vod").strip().lower()
+                is_clip = kind == "clip"
+                budget = CLIP_WARM_PER_CHANNEL if is_clip else PLAN_PER_PLATFORM
+                if taken_by_kind.get(kind, 0) >= budget:
+                    # Past this kind's own rank ceiling: accounted, never
+                    # planned, so the identity below closes.
                     stats["beyond_rank"] += 1
                     continue
                 seen_keys.add(key)
+                taken_by_kind[kind] = taken_by_kind.get(kind, 0) + 1
                 chosen.append(
                     {
                         "platform": ident[0],
@@ -1205,17 +1317,54 @@ def build_plan(
                         "title": row.get("title"),
                         "duration": row.get("duration"),
                         "created_at": row.get("created_at"),
+                        # THE KIND TRAVELS WITH THE ROW, and dropping it here is
+                        # what made the clip warm a no-op even after both the
+                        # filter and the capture learned about clips: the planner
+                        # built its dict WITHOUT this field, so `_capture` read
+                        # `None` for every row and sent the clips back down the
+                        # VOD leg that cannot warm them. Measured 2026-11-15:
+                        # `build_plan` answered 8 planned rows with
+                        # `content_kind=None` for all of them while the settings
+                        # held 8 clip rows.
+                        "content_kind": row.get("content_kind") or "vod",
                     }
                 )
             ranked[plat] = chosen
             stats["candidates"][plat] += len(chosen)
         per_channel.append((name, ranked))
 
-    for rank in range(PLAN_PER_PLATFORM):
-        for _name, ranked in per_channel:
-            for plat in _PLATFORM_ORDER:
-                if rank < len(ranked[plat]):
-                    rows.append(ranked[plat][rank])
+    # EVERY CHOSEN ROW IS EMITTED. The loop bound used to be `PLAN_PER_PLATFORM`,
+    # which was the whole budget when one rank ceiling served every row; now the
+    # clip rows carry their own budget on top, so a fixed bound here would cut
+    # them off after the VOD count and silently undo the split above.
+    #
+    # CLIPS ARE EMITTED BEFORE LONG-FORM ROWS, and the budget is why. A pass stops
+    # at `PASS_BUDGET_SEC`, so the tail of this list is the part a busy pass never
+    # reaches — measured 2026-11-15: 420 planned rows at ~1.5 s a capture is ten
+    # minutes against a seven-minute budget, and the clip arm of the falsifier
+    # kept failing at 3 100-3 450 ms on clips the pass had simply not reached
+    # (one 150 s pass warmed 82 rows and the falsifier's own list had rotated by
+    # then). What a cut costs is therefore not arbitrary: a cold LONG-FORM row
+    # costs its playlist wait, while a cold CLIP is the row that measures over
+    # 3 000 ms, and a clip is the cheapest possible capture (~0.5-1 s). Spending
+    # the budget on the rows that break the limit first, then on the rest, is the
+    # ordering that makes a truncated pass still meet the owner's promise.
+    widest = max(
+        (len(ranked[plat]) for _n, ranked in per_channel for plat in _PLATFORM_ORDER),
+        default=0,
+    )
+    for _kind in ("clip", "vod"):
+        for rank in range(widest):
+            for _name, ranked in per_channel:
+                for plat in _PLATFORM_ORDER:
+                    if rank < len(ranked[plat]):
+                        row = ranked[plat][rank]
+                        is_clip = (
+                            str(row.get("content_kind") or "").strip().lower()
+                            == "clip"
+                        )
+                        if is_clip == (_kind == "clip"):
+                            rows.append(row)
 
     stats["planned"] = len(rows)
     # EVERY ROW HAS EXACTLY ONE LABEL, so a pass can never lose one silently:
@@ -1384,6 +1533,67 @@ def _nap(seconds: float, stop: Optional[threading.Event]) -> bool:
         time.sleep(min(0.25, left))
 
 
+def _capture_clip(row: Dict[str, Any], started: float) -> Dict[str, Any]:
+    """Warm ONE clip row: pre-resolve it AND keep `_HEAD_TARGET_SEC` of bytes.
+
+    Two halves, and the clip needs BOTH:
+    * the resolve fills `twclip:<slug>:<height>`, the key the click reads, so the
+      click never pays the GQL round trip (measured 2026-11-15: 0 ms on the
+      cached key against 1.1-1.7 s cold);
+    * the HEAD puts `index + 6 s` of the media on disk (`_HEAD_TARGET_SEC`,
+      `vod_head._warm_progressive`), which is the owner's "warm for 5 or 8
+      seconds until the video is truly loaded cold" — the first frames come off
+      local bytes while the real stream opens behind them.
+
+    TWITCH ONLY: `get_clip_signed_variants_sync` is the Twitch signed-variant
+    call and `vod_identity` learns the Twitch clip spelling. A Kick clip has its
+    own resolver and is reported `unsupported_platform` rather than pretended.
+    """
+    from services.preview.session import resolve_stream_info
+
+    url = row["url"]
+    plat = row["platform"]
+    if plat != "Twitch":
+        return {"ok": False, "error": "unsupported_platform", "ms": 0}
+    try:
+        from services.preview.vod_head import warm_vod_head_blocking
+
+        # A TALLER HEIGHT THAN THE CLICK'S DEFAULT, deliberately: the click asks
+        # for 360 and `_get_resolved_stream_cached` is an EXACT key match, so
+        # warming at the plan's 720 would miss every click. 360 is what the
+        # preview route asks for and what the falsifier measured.
+        #
+        # `resolve_stream_info` stores `twclip:<slug>:<height>` itself
+        # (session.py, the `is_clip_url` branch, `_put_resolved_stream_cache`),
+        # so this function must NOT write a second copy: two writers for one key
+        # is how the two halves drift.
+        resolved = resolve_stream_info(url, prefer_height=_CLIP_WARM_HEIGHT)
+        # The head is best-effort and does NOT fail the warm: its absence costs
+        # the first frames, the resolve alone already removes the metadata wait.
+        head_ok = False
+        try:
+            head_ok = warm_vod_head_blocking(
+                url, _CLIP_WARM_HEIGHT, plat, resolved=resolved
+            )
+        except Exception:  # noqa: BLE001 - the head is the optional half
+            logger.debug("clip warm: head capture failed for %s", url[:80], exc_info=True)
+        return {
+            "ok": True,
+            "head": bool(head_ok),
+            "error": "",
+            "ms": int((time.monotonic() - started) * 1000),
+        }
+    except Exception as exc:  # noqa: BLE001 - a warm must never raise
+        from services.preview import upstream as _upstream
+
+        return {
+            "ok": False,
+            "error": type(exc).__name__,
+            "terminal": _upstream.terminal_reason(exc),
+            "ms": int((time.monotonic() - started) * 1000),
+        }
+
+
 def _capture(row: Dict[str, Any]) -> Dict[str, Any]:
     """Resolve + head for ONE row. Never raises. Counts as ONE network call."""
     from services.preview.vod_head import warm_vod_head_blocking
@@ -1391,6 +1601,18 @@ def _capture(row: Dict[str, Any]) -> Dict[str, Any]:
     plat = row["platform"]
     url = row["url"]
     started = time.monotonic()
+    # A CLIP IS WARMED BY PRE-RESOLVING IT, not by capturing a head: the clip
+    # resolve writes `twclip:<slug>:<height>` into the SAME RAM cache the click
+    # reads, so a warmed clip is a cache hit and the click answers in 13-31 ms
+    # with 3 ms to ready (measured 2026-11-15 on the owner's tab, the exact
+    # clip that was the only FAIL arm of an eleven-arm run at 3 435 ms).
+    #
+    # The VOD warm below cannot do this: `get_vod_playback_sync` answers
+    # nothing for a clip, and `warm_vod_head_blocking` refuses one
+    # (`vod_identity` returns None), so a clip row was planned and then silently
+    # warmed by nothing at all -- which is why it stayed cold.
+    if str(row.get("content_kind") or "").strip().lower() == "clip":
+        return _capture_clip(row, started)
     try:
         if plat == "Twitch":
             from services.twitch_gql_service import get_vod_playback_sync
@@ -1944,7 +2166,55 @@ def warm_youtube_rows(
         # that can be warmed is never vetoed by a stale class again.
         try:
             if key and _youtube_head_unwarmable(url):
+                # A DASH-ONLY ROW IS VETOED HERE AND THAT COST EVERY CLICK 14 s.
+                #
+                # Measured 2026-11-15: a YouTube video with zero HLS formats takes
+                # the DASH-window-mux path, and cold its session POST took 13 990 ms
+                # / 13 826 ms with the master waiting another ~13 s. Two of two such
+                # Shorts did it; two HLS-carrying Shorts answered create=85-88 ms.
+                # `head_mode` calls these rows `no_progressive` because there is no
+                # progressive FILE to prefix - which is TRUE and is not the same
+                # fact as "unwarmable": the click already adopts a warmed preflight
+                # mux (`warm.py::_try_adopt_preflight_mux`), so the row CAN be
+                # warmed, and the leg was the thing refusing to warm it.
+                #
+                # So the veto now WARMS instead of skipping: the same
+                # `kickoff_youtube_preflight_mux` a paste pays, so the next click
+                # in this window joins a mux already on disk. The class is still
+                # counted, because the row is genuinely not a progressive head and
+                # the numbers must not claim one.
                 counts["no_progressive"] += 1
+                # A DASH-ONLY ROW IS NOT UNWARMABLE, AND VETOING IT COST 14 s.
+                #
+                # Measured 2026-11-15: a YouTube video with zero HLS formats takes
+                # the DASH-window-mux path and cold its session POST took 13 990 ms
+                # / 13 826 ms with the master waiting another ~13 s; two HLS-carrying
+                # Shorts answered create=85-88 ms. `head_mode` calls these rows
+                # `no_progressive` (no progressive FILE to prefix, which is true)
+                # and this veto read that as "give up", so no head was ever
+                # captured and EVERY click paid the mux from zero.
+                #
+                # `warm_prog_head_blocking` DOES work on them: measured on
+                # `W7xNzV-oCCU` it answered `warmed` in 7 825 ms and `head_mode`
+                # flipped `unknown` -> `progressive`; the click then answered
+                # create=15 ms with the first media byte at 17 ms (was 13 990 ms).
+                # So the veto warms through the same call the capture branch uses.
+                try:
+                    from services.preview.prog_head import warm_prog_head_blocking
+
+                    answer = warm_prog_head_blocking(url, 360, force=False)
+                    logger.info(
+                        "youtube warm leg: no-progressive row %s warmed via its head "
+                        "answer=%s (a DASH-only row is warmable, the class is not a veto)",
+                        (row.get("vid") or url)[:24],
+                        answer,
+                    )
+                except Exception:  # noqa: BLE001 - a warm never fails the leg
+                    logger.debug(
+                        "youtube warm leg: preflight warm failed for %s",
+                        url[:60],
+                        exc_info=True,
+                    )
                 continue
         except Exception:  # noqa: BLE001 - a status read must never break the leg
             logger.info(
@@ -2323,9 +2593,26 @@ def run_pass(
                 # re-capturing it is a no-op forever — give it the short
                 # in-progress cooldown, do NOT mark it dead, and do NOT add it to
                 # `done` (it becomes a normal row when the stream ends).
+                #
+                # A CLIP IS NEVER "STILL RECORDING" (2026-11-15). A clip is a
+                # finished artifact: it has a signed variant URL and a fixed byte
+                # length, and it has NO playlist segment to store — so
+                # `playlist_age_sec` answers None for every clip that will ever
+                # exist, and this branch read that None as "the broadcast is
+                # still running". The cost was the whole clip warm: measured on
+                # this box, 49 of one 120 s pass's rows were counted
+                # `in_progress` and only 4 of 127 planned clips ever had a head on
+                # disk, which is exactly why a clip click paid 3 439 ms / 3 443 ms
+                # against 348 ms for the clips that happened to be warm. The clip
+                # capture path (`_capture_clip`) already proved the head lands
+                # (`head=True`, 6 of 6 in ~1 s each); what discarded it was
+                # reading a VOD-only signal on a clip row.
                 from services.preview.vod_head import playlist_age_sec
 
-                if playlist_age_sec(row["platform"], row["vid"]) is None:
+                is_clip_row = (
+                    str(row.get("content_kind") or "").strip().lower() == "clip"
+                )
+                if not is_clip_row and playlist_age_sec(row["platform"], row["vid"]) is None:
                     stats["in_progress"] += 1
                     in_progress[key] = time.time()
                     _ledger({

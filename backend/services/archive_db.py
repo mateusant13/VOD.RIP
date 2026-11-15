@@ -5590,11 +5590,41 @@ def mark_vod_unavailable(platform: str, video_id: str, reason: str) -> None:
     TwitchVodUnavailable / KickVideoUnavailable / KickNotFound for this exact
     row. A transient failure (gate freeze, 429, network blip) must never
     reach this function -- a false marker hides a playable VOD for the whole
-    freshness window. No row writes nothing: the marker rides an existing row."""
+    freshness window.
+
+    THE ROW IS CREATED WHEN ABSENT (measured 2026-11-15). The stamp used to be
+    a bare UPDATE, so a CLIP — which has no `videos` row until a channel list
+    happens to enumerate it, and often never does — wrote nothing at all.
+    Proven by execution: `remember_gone` on a deleted Kick clip reached this
+    function, the UPDATE matched zero rows, and `fresh_verdict` still answered
+    None, so the master route kept replying 503 "retry" for a clip that will
+    never come back. An INSERT ... ON CONFLICT makes the stamp survive on the
+    object it describes, which is what the caller already believes it did.
+    """
     execute(
-        "UPDATE videos SET vod_unavailable_at = ?, vod_unavailable_reason = ? "
-        "WHERE platform = ? AND video_id = ?",
-        (_now_iso(), str(reason)[:400], platform, video_id),
+        "INSERT INTO videos (platform, video_id, channel, title, kind, "
+        "  vod_unavailable_at, vod_unavailable_reason, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(platform, video_id) DO UPDATE SET "
+        "  vod_unavailable_at = excluded.vod_unavailable_at, "
+        "  vod_unavailable_reason = excluded.vod_unavailable_reason, "
+        "  updated_at = excluded.updated_at",
+        (
+            platform,
+            video_id,
+            # `channel` and `title` are NOT NULL. This row is created ONLY to
+            # carry the gone-verdict; nothing knows a clip's channel or title,
+            # and inventing either would be a lie the channel browser renders.
+            # The empty string is the honest value, and `status` defaults to
+            # 'known' like every other row.
+            "",
+            "",
+            "clip",
+            _now_iso(),
+            str(reason)[:400],
+            _now_iso(),
+            _now_iso(),
+        ),
     )
 
 
@@ -5624,6 +5654,37 @@ def vod_unavailable(platform: str, video_id: str) -> Optional[tuple[Optional[str
     if not row:
         return None
     return row[0]["vod_unavailable_at"], row[0]["vod_unavailable_reason"]
+
+
+def vod_unavailable_many(keys: "list[tuple[str, str]]") -> "dict[tuple[str, str], tuple[Optional[str], Optional[str]]]":
+    """Bulk form of `vod_unavailable` for one page of a channel list.
+
+    A list of 200 rows cannot afford 200 SELECTs on one request, and the
+    per-row helper opens the read connection each time. One statement over the
+    page's keys, exactly like the single-row read: raw stamps only, the
+    freshness decision stays with the caller."""
+    if not keys:
+        return {}
+    out: dict[tuple[str, str], tuple[Optional[str], Optional[str]]] = {}
+    # Chunked so a very deep page cannot overflow SQLite's variable limit
+    # (32766 on this build: 2 binds per key).
+    for start in range(0, len(keys), 400):
+        chunk = keys[start:start + 400]
+        placeholders = ",".join("(?,?)" for _ in chunk)
+        params: list[str] = []
+        for platform, video_id in chunk:
+            params.extend((platform, video_id))
+        rows = query(
+            "SELECT platform, video_id, vod_unavailable_at, vod_unavailable_reason FROM videos "
+            f"WHERE (platform, video_id) IN (VALUES {placeholders})",
+            tuple(params),
+        )
+        for row in rows:
+            if row["vod_unavailable_at"]:
+                out[(row["platform"], row["video_id"])] = (
+                    row["vod_unavailable_at"], row["vod_unavailable_reason"]
+                )
+    return out
 
 
 def captions_unavailable_kind(platform: str, video_id: str) -> Optional[str]:
@@ -5959,6 +6020,26 @@ _HITS_PER_VIDEO_CAP = 3  # dedupe ceiling: never let one video flood a result pa
 # and the user wants a bounded, varied page, not one video's whole timeline.
 # 60 rows per video keeps the top of a 300-row literal page to ~5 videos.
 _LITERAL_PER_VIDEO_CAP = 60
+
+
+def hits_per_video_cap(limit: int) -> int:
+    """How many hits of one video a page of `limit` rows may carry.
+
+    A SHARE OF THE PAGE, NOT A CONSTANT (2026-11-15, search audit D2). The cap
+    used to be a flat `_HITS_PER_VIDEO_CAP` whenever `limit <= 30`, and 30 is the
+    documented client default — so a caller could never see more than three
+    mentions of a word in one video even when the index held fifteen. Measured on
+    the live archive: two videos with 15 and 9 hits were absent from the page
+    entirely and two more were truncated to three, which defeats the counting use
+    case `routers/ai.py` already works around by asking for 60.
+
+    Pure and total: one monotone curve from the tight floor to the bounded
+    ceiling, so no `limit` value can invert it or reach an unbounded count.
+    """
+    page = max(1, int(limit))
+    return min(_LITERAL_PER_VIDEO_CAP, max(_HITS_PER_VIDEO_CAP, page // 4))
+
+
 _PHRASE_BOOST = 1.5      # exact-phrase matches get +50% before the cross-table merge
 # All-query-tokens-present (any order/position) matches rank between exact
 # phrase (1.5) and the tier-0 OR noise floor (1.0). This is FTS5's implicit
@@ -6829,16 +6910,21 @@ def _search_uncached(
     # flood the default result page. A caller asking for a big batch (the
     # FE's "infinite literal results" mode sends ~2000) wants every match
     # of a targeted word — the cap lifts but stays bounded so one video's
-    # chat can't take the whole page; small/default limits keep the tight
-    # cap (the multi-token relevance floor above already culled
-    # single-token noise for multi-word queries).
-    # Never unlimited: a >=10k export lifts the cap to _LITERAL_PER_VIDEO_CAP
-    # exactly like any other big batch (10**9 once let one video flood it).
-    cap = (
-        _HITS_PER_VIDEO_CAP
-        if int(limit) <= _HITS_PER_VIDEO_CAP * 10
-        else _LITERAL_PER_VIDEO_CAP
-    )
+    # chat can't take the whole page.
+    #
+    # THE CAP IS A SHARE OF THE PAGE, NOT A CONSTANT (2026-11-15, audit D2).
+    # It was a flat 3 whenever `limit <= 30`, and 30 IS the documented client
+    # default — so a caller could never see more than three mentions of a word
+    # in a video even when the index held fifteen. Measured on the live archive:
+    # `6xK0oVBaV0Q` (15 hits) and `S4ZB3xTaFDc` (9) were absent from the page
+    # entirely and two more videos were truncated to three, which defeats the
+    # counting use case `routers/ai.py` already works around by asking for 60.
+    #
+    # A quarter of the requested page lets a video lead without owning it: at
+    # `limit=10` that is the old tight 3, at 30 it is 7, at 2000 it is the
+    # bounded 60. Never below `_HITS_PER_VIDEO_CAP`, never above
+    # `_LITERAL_PER_VIDEO_CAP` (10**9 once let one video flood a page).
+    cap = hits_per_video_cap(limit)
     per_video: dict[tuple[str, str], int] = {}
     out: list[dict] = []
     for h in sorted(
@@ -7264,6 +7350,13 @@ def _table_search(
     if channel:
         slugs = [c.strip() for c in channel.split(",") if c.strip()]
         if slugs:
+            # `lower(v.channel)` is checked after the FTS match. A
+            # `(t.platform, t.video_id) IN (SELECT … FROM videos)` prefilter
+            # through idx_videos_channel_lower was tried and is NOT faster:
+            # MEASURED 2026-11-15 warm on the live archive, 'gaveta' (29 745
+            # message rows) + channel=gaules: join 204 ms vs pair-subquery
+            # 287 ms (identical 12 hits); transcripts 252 ms vs 226 ms. The
+            # two forms trade wins per table, so the simpler join stays.
             sql += f" AND lower(v.channel) IN ({','.join('?' * len(slugs))})"
             params.extend(s.lower() for s in slugs)
     kind_sql, kind_params = _kind_match_sql(kinds, want_yt_video, "v")
@@ -7395,7 +7488,16 @@ def _username_only_search(
     then newest message within it. No per-video cap: the point is the
     author's whole history, so every row counts toward `fetch` (callers
     slice to their limit). Shared filters (platform/video/channel/kind/
-    dates) apply; hits carry the same keys as _table_search message rows."""
+    dates) apply; hits carry the same keys as _table_search message rows.
+
+    ORDER BY shape: `started_at` lives on `videos`, so this materialises the
+    author's rows into a temp b-tree. MEASURED 2026-11-15 on the live archive,
+    'gaules' (81 676 chat rows, 254 videos): 255 ms warm for a 60-row page
+    (3 312 ms on the FIRST run — cold page-cache reads on the H: volume, not
+    the sort). A bounded rewrite that first counts rows per video and then
+    sorts only the videos needed to fill the page returned byte-identical rows
+    but cost 419 ms warm, so the simple shape is both correct and faster.
+    """
     tokens = _username_tokens(username)
     if not tokens:
         return []
@@ -7433,7 +7535,7 @@ def _username_only_search(
         sql += " AND date(v.started_at) <= date(?)"
         params.append(date_to)
     sql += " ORDER BY v.started_at DESC, m.offset_sec DESC LIMIT ?"
-    params.append(fetch)
+    params.append(int(fetch))
     return [
         {
             "kind": "message",
@@ -9267,7 +9369,33 @@ def _semantic_search(
     # 30-49 s. Above this threshold the paced background loop
     # (`app.py` -> `_embed_backfill_guarded`, 150 ms per 128 segments, 20k per
     # boot) is the only writer and an interactive query is a pure read.
-    backlog = max(0, mx_tr - mx_emb)
+    #
+    # THE PROXY UNDERCOUNTS, SO IT IS NO LONGER THE GATE (2026-11-15). `mx_tr -
+    # mx_emb` is a LOWER BOUND: it only counts rows whose id exceeds the highest
+    # embedded id, so a corpus with mid-range gaps reports less than it has —
+    # measured on this archive as 5 513 956 against a true `NOT EXISTS` count of
+    # 6 089 141, a 575 410 shortfall. Over the threshold the answer is unchanged
+    # (both are far above 5 000), but under it a real backlog could read as small
+    # and pay the 7.3 s scan on an interactive query, which is the very failure
+    # this gate exists to prevent. The gate now asks the question it means: the
+    # EXACT missing count, when the cheap lower bound is small enough for the
+    # answer to matter. `count(*)` is 75 ms and `count(id > emb_head)` is 749 ms
+    # on this archive, so the exact probe runs only in the regime where a wrong
+    # answer is expensive and a right one is affordable.
+    backlog_lower_bound = max(0, mx_tr - mx_emb)
+    backlog = backlog_lower_bound
+    if backlog_lower_bound <= _EMBED_INLINE_MAX_BACKLOG:
+        # The cheap bound says "small", so a MISS here is a real cost: pay one
+        # exact count instead of trusting an estimate that can only be low.
+        try:
+            backlog = int(query(
+                "SELECT COUNT(*) AS n FROM transcripts t "
+                "WHERE NOT EXISTS (SELECT 1 FROM transcript_embeddings e "
+                "WHERE e.rowid = t.id)"
+            )[0]["n"])
+        except Exception:  # noqa: BLE001 - a count must never break a search
+            logger.debug("semantic backlog count failed", exc_info=True)
+            backlog = backlog_lower_bound
     if 0 < backlog <= _EMBED_INLINE_MAX_BACKLOG:
         missing = missing_embedding_segments(_EMBED_LAZY_CAP)
         if missing:
@@ -9902,7 +10030,24 @@ def _bump_content_ref(table: str) -> None:
     call in sequence here."""
     with _rowcount_lock:
         _watermark_cache.pop(table, None)
-    _bump_search_gen()
+    # PASS THE TABLE, or every chat flush retires the whole result cache.
+    #
+    # `_bump_search_gen(None)` clears `_search_cache` outright, and this hook
+    # runs on EVERY content write — the batched chat insert fires it per flush
+    # on a live archive, so the cache was empty whenever a keystroke landed and
+    # every search paid the full FTS walk. Measured 2026-11-15 on the live
+    # server: five distinct queries answered 842-2 547 ms and four repetitions
+    # of one query answered 383/365/880/999 ms — no hit pattern at all.
+    # `_bump_search_gen(table)` retires only the entries that named that table
+    # and advances only its generation, which is what the docstring on
+    # `_bump_search_gen` already promised.
+    #
+    # Callers come in two spellings — `messages` and `messages_fts` (both are
+    # bumped by insert_messages) — but a search result depends on the CONTENT
+    # table, so the index alias maps onto it. Passing `messages_fts` through
+    # unnormalised would miss `_search_gen`, fall into the whole-cache clear,
+    # and leave the defect in place for the hottest writer in the app.
+    _bump_search_gen(table[:-4] if table.endswith("_fts") else table)
 
 
 # Material-growth gate for the vocab rebuild. The vocab freshness probe is the

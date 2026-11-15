@@ -1272,3 +1272,246 @@ law the_plan_outcome_is_the_warm_row:
   for dead: Bool
   for expired: Bool
   {PlanOutcome.is_warm(plan_outcome(fresh, dead, expired)) == Bool.and(Bool.not(fresh), Bool.and(Bool.not(dead), Bool.not(expired))) : Bool}
+
+# ---- LAW FAMILY 15: WHICH ROWS THE WARM LEG MAY SKIP ------------------------
+#
+# The leg walks a plan and, before warming, asks one question: "can this row be
+# warmed at all?". It used to answer that from the row's HEAD CLASS ALONE, and a
+# `no_progressive` class (a YouTube video with no progressive file to prefix)
+# read as "nobody can warm it" -- so the row was vetoed and never captured.
+#
+# MEASURED 2026-11-15 on this box: such a row is warmable. A YouTube Short with
+# ZERO HLS formats takes the DASH-window-mux path, and cold its preview session
+# POST took 13 990 ms / 13 826 ms with the master waiting another ~13 s, while
+# two HLS-carrying Shorts answered create=85-88 ms. The head warm DOES work on
+# them: `warm_prog_head_blocking` answered `warmed` in 7 825 ms and flipped the
+# class `unknown` -> `progressive`; the click then answered create=15 ms with the
+# first media byte at 17 ms.
+#
+# So the veto is a decision over three facts the walk can answer from disk: does
+# the row carry a progressive file (`has_progressive`), does it carry a DASH pair
+# the click's window mux can adopt (`has_dash_pair`), and has its head already
+# been captured (`captured`). A row is SKIPPED only when there is genuinely
+# nothing to capture; anything else is WARMED, whichever class its head wears.
+#
+# The 7 825 ms cold head warm and the 17 ms warm click are the falsifier's
+# (scripts/verify-live-preview-3s.mjs `VODRIP_CLIPS` / the warm arms); no second
+# is asserted here.
+
+def warm_is_possible(has_progressive: Bool, has_dash_pair: Bool) -> Bool:
+  Bool.or(has_progressive, has_dash_pair)
+
+def warm_is_skip(has_progressive: Bool, has_dash_pair: Bool, captured: Bool) -> Bool:
+  Bool.or(captured, Bool.not(warm_is_possible(has_progressive, has_dash_pair)))
+
+# A ROW WITH A DASH PAIR IS NEVER SKIPPED.
+#
+# REJECTS: the veto measured 2026-11-15 -- a row classified `no_progressive` was
+# read as unwarmable, so a DASH-only row was skipped on every pass and every
+# click paid its window mux from zero (13 990 ms cold against 15 ms warm).
+law a_dash_only_row_is_never_skipped:
+  for has_progressive: Bool
+  for captured: Bool
+  {Bool.and(warm_is_skip(has_progressive, True{}, captured), Bool.not(captured)) == False{} : Bool}
+
+# A CAPTURED ROW IS NEVER WARMED AGAIN.
+#
+# REJECTS: re-capturing bytes already on disk -- the waste that starves the rows
+# which really need the pass.
+law a_captured_row_is_never_warmed:
+  for has_progressive: Bool
+  for has_dash_pair: Bool
+  {Bool.and(Bool.not(warm_is_skip(has_progressive, has_dash_pair, True{})), True{}) == False{} : Bool}
+
+# A ROW WITH NEITHER SOURCE IS ALWAYS SKIPPED.
+#
+# REJECTS: warming a row that has no progressive file AND no DASH pair -- a
+# capture that can only fail, counted as work.
+law a_row_with_no_source_is_always_skipped:
+  for captured: Bool
+  {warm_is_skip(False{}, False{}, captured) == True{} : Bool}
+
+# SKIPPED EXACTLY WHEN CAPTURED OR NOTHING IS WARMABLE (F-6b).
+# The extensional pin: the whole table reduces to this one equation.
+law the_skip_decision_is_the_captured_or_unwarmable_row:
+  for has_progressive: Bool
+  for has_dash_pair: Bool
+  for captured: Bool
+  {warm_is_skip(has_progressive, has_dash_pair, captured) == Bool.or(captured, Bool.not(warm_is_possible(has_progressive, has_dash_pair))) : Bool}
+
+# ---------------------------------------------------------------------------
+# LAW FAMILY 16 -- a CLIP ROW is warmed, and both halves of its warm are its own
+#
+# THE DEFECT THIS FAMILY QUANTIFIES (measured 2026-11-15 on the owner's tab, an
+# eleven-arm run with ten green): the only FAIL was a clip at 3 435 ms
+# (create=159, ready=3 099, media=177) while three sibling clips answered
+# 569-623 ms. Measured cause, one level down: the warm leg planned a clip row and
+# then warmed it with NOTHING.
+#
+#   * `_capture` sent every row through `get_vod_playback_sync` plus
+#     `warm_vod_head_blocking`, and `vod_identity` answered None for a clip URL,
+#     so the head leg returned False in 0 ms without looking;
+#   * `prog_head.warm_prog_head_blocking` is YouTube-only by construction
+#     (`youtube_innertube.extract_video_id`), so the other leg could not cover it;
+#   * `_fetch_vod_list` lists VODs ONLY, so no clip was ever in the plan at all.
+#
+# The fix gives a clip its own capture: pre-resolve into `twclip:<slug>:<height>`
+# (the key the click reads) AND keep `index + _HEAD_TARGET_SEC` of bytes
+# (`vod_head._warm_progressive`, its documented "Direct MP4 (Twitch clip)" path).
+# Measured after: a cold clip warms in 934-1 005 ms with head=True, and the click
+# that follows answers 0 ms.
+#
+# THE DECISION CORE, and it is a table over three Booleans: is this row a clip,
+# is the warm's platform one this leg can actually serve, and is the row already
+# captured. `_HEAD_TARGET_SEC` (6.0 s), the millisecond numbers and the 3 000 ms
+# budget are the falsifier's; no second is asserted here.
+type ClipVerdict is Data:
+  ClipVerdict{warm: Bool, skip: Bool}
+
+def ClipVerdict.is_warm(c: ClipVerdict) -> Bool:
+  match c:
+    case ClipVerdict{warm, skip}:
+      warm
+
+def ClipVerdict.is_skip(c: ClipVerdict) -> Bool:
+  match c:
+    case ClipVerdict{warm, skip}:
+      skip
+
+# A row is warmed by the clip leg when it IS a clip, the platform is one the leg
+# serves, and it is not already captured. Every other row leaves it to the VOD
+# path -- which is why `is_clip` enters the table at all instead of the leg
+# claiming every row.
+def clip_verdict(is_clip: Bool, is_served_platform: Bool, captured: Bool) -> ClipVerdict:
+  Bool.pick(ClipVerdict,
+    Bool.and(is_clip, Bool.and(is_served_platform, Bool.not(captured))),
+    ClipVerdict{True{}, False{}},
+    ClipVerdict{False{}, True{}})
+
+# AN UNCAPTURED CLIP ON A SERVED PLATFORM IS NEVER SKIPPED.
+#
+# REJECTS: the measured defect in its pure form -- a clip row reaching the VOD
+# leg's "nothing to capture" verdict. That is exactly what produced the 3 435 ms
+# arm: the row was planned, skipped, and the click paid GQL + yt-dlp every time.
+#
+# THE PLATFORM IS PINNED TO True{}, AND THAT IS THE LAW, NOT A SIMPLIFICATION:
+# a clip on a platform this leg does NOT serve is deliberately skipped here
+# because another leg owns it (`a_non_clip_row_never_enters_the_clip_leg` covers
+# the other direction). Writing the binder loose makes the claim false, which is
+# how this law was caught the first time it was checked.
+law a_served_clip_row_is_never_skipped_uncaptured:
+  for captured: Bool
+  {Bool.and(ClipVerdict.is_skip(clip_verdict(True{}, True{}, captured)), Bool.not(captured)) == False{} : Bool}
+
+# A CAPTURED CLIP IS NEVER WARMED AGAIN.
+#
+# REJECTS: re-capturing a clip whose bytes are already on disk, which starves
+# the clips that really need the pass.
+law a_captured_clip_is_never_warmed:
+  for is_clip: Bool
+  for is_served_platform: Bool
+  {Bool.and(ClipVerdict.is_warm(clip_verdict(is_clip, is_served_platform, True{})), True{}) == False{} : Bool}
+
+# A ROW THAT IS NOT A CLIP NEVER ENTERS THIS LEG.
+#
+# REJECTS: the clip leg swallowing a VOD row -- the mutation that would take every
+# long-form row off the head-warm path while the suite stayed green.
+law a_non_clip_row_never_enters_the_clip_leg:
+  for is_served_platform: Bool
+  for captured: Bool
+  {Bool.and(ClipVerdict.is_warm(clip_verdict(False{}, is_served_platform, captured)), True{}) == False{} : Bool}
+
+# WARMED EXACTLY WHEN A CAPTURED-LESS CLIP ON A SERVED PLATFORM (F-6b).
+# The extensional pin: the whole table is this one equation, so a proof of the
+# three siblings above cannot be a proof of three shapes of one wrong table.
+law the_clip_decision_is_the_uncaptured_clip_on_a_served_platform:
+  for is_clip: Bool
+  for is_served_platform: Bool
+  for captured: Bool
+  {ClipVerdict.is_warm(clip_verdict(is_clip, is_served_platform, captured)) == Bool.and(is_clip, Bool.and(is_served_platform, Bool.not(captured))) : Bool}
+
+# ---------------------------------------------------------------------------
+# LAW FAMILY 17 -- a clip is a FINISHED artifact, and it is warmed first
+#
+# THE DEFECT THIS FAMILY REJECTS (measured 2026-11-15): the pass counted a
+# warmed clip as "still recording". A clip has no playlist to store, so
+# `playlist_age_sec` answers None for every clip that will ever exist, and the
+# VOD-only branch read that None as "the broadcast is still running" -- which
+# parked the row in a 30 min cooldown and DISCARDED the head the capture had
+# just written. One 120 s pass counted 49 such rows; only 4 of 127 planned clips
+# ever had a head on disk, and the falsifier's clip arm stayed at 3 100-3 450 ms
+# against 348 ms for the clips that happened to be warm.
+#
+# The second law is the ordering one: a pass stops at its budget, so what is
+# emitted first is what a truncated pass warms. A cold clip is the row that
+# measures over 3 000 ms and the cheapest capture in the plan, so it must be
+# ahead of every long-form row.
+
+# "this row is held back as still recording" -- the VOD-only predicate, written
+# so the clip exemption is part of the model instead of a branch in a loop.
+def is_still_recording(is_clip: Bool, has_playlist: Bool) -> Bool:
+  Bool.and(Bool.not(is_clip), Bool.not(has_playlist))
+
+# A CLIP IS NEVER HELD BACK AS STILL RECORDING.
+#
+# REJECTS: parking a warmed clip in the in-progress cooldown. Naming the planet
+# that is the defect: the answer must be False for a clip whatever its playlist
+# says, because a clip's playlist does not exist and never will.
+law a_clip_is_never_still_recording:
+  for has_playlist: Bool
+  {is_still_recording(True{}, has_playlist) == False{} : Bool}
+
+# A LONG-FORM ROW WITHOUT ITS PLAYLIST IS HELD BACK, and that half is unchanged:
+# a VOD still recording can never satisfy the freshness predicate.
+law a_playlistless_long_row_is_still_recording:
+  {is_still_recording(False{}, False{}) == True{} : Bool}
+
+# HELD BACK EXACTLY WHEN IT IS A LONG-FORM ROW WITH NO PLAYLIST (F-6b).
+# The extensional pin: the whole table reduces to this one equation.
+law the_still_recording_decision_is_the_long_row_without_a_playlist:
+  for is_clip: Bool
+  for has_playlist: Bool
+  {is_still_recording(is_clip, has_playlist) == Bool.and(Bool.not(is_clip), Bool.not(has_playlist)) : Bool}
+
+# ---------------------------------------------------------------------------
+# LAW FAMILY 18 -- an interactive resolve never sleeps on a background budget
+#
+# THE DEFECT THIS FAMILY REJECTS (measured 2026-11-15): the preview's clip
+# resolve called the GQL helper without pinning the rate-budget pool, so it
+# inherited `auto` and the governor was free to PARK it for up to
+# MAX_AUTO_WAIT_S when the learned budget was dry. Four clips measured through
+# the falsifier alternated 3 141 / 305 / 3 120 / 314 ms of `ready`, while the
+# same calls answered 15-16 ms and the API log said `session_resolved
+# server_ms=15` — the resolve thread was parked, not slow. The alternating
+# pattern is the governor's own token bucket: the sleep landed on every second
+# request.
+#
+# The predicate is small on purpose: the DECISION is "who is waiting", and the
+# arithmetic of the bucket is what `rate_budget.acquire` measures, not this law.
+
+# "this request may be parked until the background budget refills"
+# A user request is never parkable; an auto request is parkable exactly when
+# the budget says so.
+def may_park(is_user: Bool, budget_dry: Bool) -> Bool:
+  Bool.and(Bool.not(is_user), budget_dry)
+
+# A USER REQUEST IS NEVER PARKED, whatever the budget says.
+#
+# REJECTS: pinning the click to the background pool. The extrapolation-half
+# eighth is not a tuning question — a human is staring at a spinner, so no
+# measured budget state can justify a sleep.
+law an_interactive_resolve_is_never_parked:
+  for budget_dry: Bool
+  {may_park(True{}, budget_dry) == False{} : Bool}
+
+# A DRY BACKGROUND BUDGET DOES PARK BACKGROUND WORK: the other half, so a
+# repair cannot "fix" the click by deleting the pacing the crawler needs.
+law a_dry_budget_parks_background_work:
+  {may_park(False{}, True{}) == True{} : Bool}
+
+# A WET BUDGET PARKS NOBODY (F-6b): the extensional pin, the whole table in
+# one equation over both binders.
+law the_parking_decision_is_an_auto_request_with_a_dry_budget:
+  for is_user: Bool
+  for budget_dry: Bool
+  {may_park(is_user, budget_dry) == Bool.and(Bool.not(is_user), budget_dry) : Bool}

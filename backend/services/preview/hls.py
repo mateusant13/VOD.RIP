@@ -116,8 +116,14 @@ def _twitch_refresh_and_remap(session, expired_url: str):
     try:
         from services.twitch_gql_service import get_vod_playback_sync
 
+        # `origin="user"`: this runs while a player is attached and its signed
+        # URL just expired — somebody is watching. The default `auto` pool
+        # would let the governor sleep this refresh for up to MAX_AUTO_WAIT_S
+        # and the player would stall on the expired signature meanwhile.
         master_url, headers, variants = get_vod_playback_sync(
-            getattr(session, "vod_url", "") or "", force_refresh=True
+            getattr(session, "vod_url", "") or "",
+            origin="user",
+            force_refresh=True,
         )
         target_h = int(getattr(session, "prefer_height", 0) or 720) or 720
         best = min(
@@ -2080,16 +2086,13 @@ def _long_vod_window_body(session, upstream_url: str, body: bytes) -> bytes:
     """
     if not long_vod_window.windowable(session, upstream_url):
         return body
-    text = body.decode("utf-8", "replace")
-    window = long_vod_window.window_playlist(
-        text, long_vod_window.window_position(session)
-    )
-    if window is None:
+    position = long_vod_window.window_position(session)
+    served = long_vod_window.window_body(body, position)
+    if served is None:
         return body
-    windowed, windowed_start = window
+    windowed_bytes, windowed_start, upstream_entries, served_entries = served
     long_vod_window.mark_served(session)
-    _prefetch_window_head(session, windowed)
-    windowed_bytes = windowed.encode("utf-8")
+    _prefetch_window_head(session, windowed_bytes.decode("utf-8", "replace"))
     try:
         from services.preview_timing import log_preview_timing
 
@@ -2100,10 +2103,10 @@ def _long_vod_window_body(session, upstream_url: str, body: bytes) -> bytes:
             server_ms=0.0,
             session_id=getattr(session, "session_id", "") or "",
             detail=(
-                f"pos={long_vod_window.window_position(session):.1f} "
+                f"pos={position:.1f} "
                 f"window_start={windowed_start:.1f} "
-                f"upstream_entries={long_vod_window.entry_count(text)} "
-                f"served_entries={long_vod_window.entry_count(windowed)} "
+                f"upstream_entries={upstream_entries} "
+                f"served_entries={served_entries} "
                 f"upstream_bytes={len(body)} served_bytes={len(windowed_bytes)}"
             ),
         )

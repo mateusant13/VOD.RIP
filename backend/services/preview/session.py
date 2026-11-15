@@ -1801,7 +1801,12 @@ class PreviewManager:
                         vod_url,
                     )
                     return None
-                master, _hdrs, _variants = get_vod_playback_sync(vod_url)
+                # Interactive: this is the master-rebuild path a preview
+                # needs to attach. Pin the user pool so the governor never
+                # parks it (see get_vod_playback_sync's own docstring).
+                master, _hdrs, _variants = get_vod_playback_sync(
+                    vod_url, origin="user"
+                )
             else:
                 from services.live_capture import twitch_archive_info
 

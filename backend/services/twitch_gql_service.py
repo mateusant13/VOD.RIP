@@ -331,7 +331,30 @@ def _fetch_clip_node(url_or_slug: str, source: str = "user") -> Dict[str, Any]:
     data = _gql_request(CLIP_INFO_QUERY, {"slug": slug}, source=source)
     node = data.get("clip")
     if not node:
-        raise RuntimeError(f"Twitch clip not found: {slug}")
+        # `data: {}` IS NOT THE SAME FACT AS "the clip does not exist", AND
+        # CONFLATING THEM MARKED A LIVE CLIP AS DELETED (measured 2026-11-15).
+        #
+        # The GQL answer can carry no `clip` key at all: `_gql_request` returns
+        # `body.get("data") or {}`, so a NULL data payload — a soft throttle, a
+        # persisted-query miss, anything that answers 200 without the field —
+        # arrives here as `{}`, and the line below then raised
+        # `RuntimeError("Twitch clip not found: <slug>")`. `vod_availability`
+        # classifies that exact string as TERMINAL, so the verdict was written to
+        # `videos.vod_unavailable_at` and the product answered 404 from then on.
+        # Measured on a real saved clip: POST answered 404 while
+        # `https://clips.twitch.tv/<slug>` answered 200, and no code path could
+        # ever clear it.
+        #
+        # A CLIP IS TREATED AS GONE ONLY WHEN THE GQL NAMES IT. The response's
+        # own `clip` field answered null is Twitch saying "no such clip"; an
+        # absent FIELD is this transport not being able to say. So: an explicit
+        # `"clip" in data` with a falsey value is terminal; a missing key is a
+        # transient failure the caller may retry.
+        if "clip" in data:
+            raise RuntimeError(f"Twitch clip not found: {slug}")
+        raise RuntimeError(
+            f"Twitch GQL answered no clip field for {slug} (transient, not a verdict)"
+        )
     return node
 
 
@@ -413,11 +436,27 @@ def _signed_clip_progressive_formats(
     return out
 
 
-def get_clip_signed_variants_sync(url_or_slug: str) -> List[Dict[str, Any]]:
+def get_clip_signed_variants_sync(
+    url_or_slug: str, *, source: str = "user"
+) -> List[Dict[str, Any]]:
     """Fast, signed progressive MP4 variants for a Twitch clip.
 
     Uses the public ``VideoAccessToken_Clip`` persisted query so the returned
     URLs include the ``sig``/``token`` query params required by CloudFront.
+
+    ``source`` DEFAULTS TO ``"user"``, AND THAT IS THE CALLER'S CONTRACT, NOT A
+    RANKING. This function has three callers and all of them sit on a human's
+    critical path: the preview resolve that answers the owner's click, the
+    hover warm, and the clip-list warm. The rate governor's ``auto`` pool makes
+    a caller SLEEP up to `MAX_AUTO_WAIT_S` when the learned budget is dry
+    (`rate_budget.acquire` -> `_governor_admit`), and measured 2026-11-15 the
+    default ``auto`` here put that sleep inside the click: four clips measured
+    through the falsifier alternated 3 141 / 305 / 3 120 / 314 ms of
+    `ready` while the identical API calls answered in 15-16 ms, and the API log
+    showed `session_resolved server_ms=15` beside a 3 s client-side wait — the
+    resolve thread was parked in the governor, not slow. A background crawl
+    that reuses this helper must pass ``source="auto"`` explicitly and keep the
+    pacing; an interactive resolve must never inherit it.
     """
     slug = _extract_clip_slug(url_or_slug)
     if not slug:
@@ -427,10 +466,19 @@ def get_clip_signed_variants_sync(url_or_slug: str) -> List[Dict[str, Any]]:
         CLIP_ACCESS_TOKEN_HASH,
         CLIP_ACCESS_TOKEN_HASH_COBALT,
         {"slug": slug, "platform": "web"},
+        source=source,
     )
     clip = data.get("clip")
     if not clip:
-        raise RuntimeError(f"Twitch clip not found: {slug}")
+        # Same distinction as `_fetch_clip_node`: an ABSENT field is a transport
+        # answer, not a verdict about the clip. Only an explicit null `clip` is
+        # Twitch saying the clip does not exist (measured 2026-11-15: the two
+        # conflated forms marked a live clip as deleted and answered 404 forever).
+        if "clip" in data:
+            raise RuntimeError(f"Twitch clip not found: {slug}")
+        raise RuntimeError(
+            f"Twitch GQL answered no clip field for {slug} (transient, not a verdict)"
+        )
     token_data = clip.get("playbackAccessToken") or {}
     sig = token_data.get("signature")
     token = token_data.get("value")
@@ -1525,7 +1573,15 @@ def get_video_info_sync(url_or_id: str, source: str = "user") -> Dict[str, Any]:
     data = _gql_request(VIDEO_INFO_QUERY, {"id": vid}, source=source)
     node = data.get("video")
     if not node:
-        raise RuntimeError(f"Twitch video not found: {vid}")
+        # An ABSENT `video` field is this transport failing to answer; an explicit
+        # null is Twitch saying the VOD is gone. Conflating them wrote a terminal
+        # verdict for a row the platform still served (measured 2026-11-15 on the
+        # clip sibling, where the product answered 404 for a live clip).
+        if "video" in data:
+            raise RuntimeError(f"Twitch video not found: {vid}")
+        raise RuntimeError(
+            f"Twitch GQL answered no video field for {vid} (transient, not a verdict)"
+        )
 
     owner = node.get("owner") or {}
     game = node.get("game") or {}

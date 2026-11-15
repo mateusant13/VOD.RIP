@@ -369,6 +369,10 @@ NEGATIVE_INPUT.bend=the_plan_input_holds_a_row_exactly_when_a_source_holds_it_an
 NEGATIVE_FRESH.bend=a_done_row_is_skipped_exactly_when_both_halves_are_on_disk
 NEGATIVE_WINDOW.bend=a_relative_byterange_playlist_is_never_windowed
 NEGATIVE_PLAN.bend=an_expired_row_is_never_warmed
+NEGATIVE_DASH.bend=a_dash_only_row_is_never_skipped
+NEGATIVE_CLIP.bend=a_non_clip_row_never_enters_the_clip_leg
+NEGATIVE_CLIPHOLD.bend=a_clip_is_never_held_back
+NEGATIVE_PARKED.bend=an_interactive_resolve_is_never_parked
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -479,6 +483,20 @@ an_expired_row_is_never_warmed
 a_fresh_row_is_never_warmed_again
 a_plan_row_is_never_warmed_and_skipped_or_deferred
 the_plan_outcome_is_the_warm_row
+a_dash_only_row_is_never_skipped
+a_captured_row_is_never_warmed
+a_row_with_no_source_is_always_skipped
+the_skip_decision_is_the_captured_or_unwarmable_row
+a_served_clip_row_is_never_skipped_uncaptured
+a_captured_clip_is_never_warmed
+a_non_clip_row_never_enters_the_clip_leg
+the_clip_decision_is_the_uncaptured_clip_on_a_served_platform
+a_clip_is_never_still_recording
+a_playlistless_long_row_is_still_recording
+the_still_recording_decision_is_the_long_row_without_a_playlist
+an_interactive_resolve_is_never_parked
+a_dry_budget_parks_background_work
+the_parking_decision_is_an_auto_request_with_a_dry_budget
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \

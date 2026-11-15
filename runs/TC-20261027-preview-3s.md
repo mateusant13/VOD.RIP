@@ -20441,3 +20441,196 @@ Slices: **62 passed** across the five live-preview test files.
 
 `LIVE_PREVIEW_MAX_HEIGHT` keeps its real meaning and its comment now says so:
 it picks the rung that OPENS, never the rung that is ALLOWED.
+
+## §76 The Twitch not-found verdict was permanent, and it was wrong (2026-11-15)
+
+Measured on the owner's own Chrome tab (`VODRIP_ATTACH=http://127.0.0.1:9222`,
+`SURFACE: owner-CDP`, 11 arms): **10 green, 1 FAIL**. Chasing that one FAIL
+found a second, larger defect underneath it.
+
+### The FAIL that was chased, and what it actually was
+
+`clips:3` (`OxH-atz3pnQAox`) answered **3435 ms** (create=159 ms, ready=3099 ms,
+media=177 ms) against a 3000 ms limit — while the other three clips in the same
+run answered 569-623 ms. The `ready` number is stable at ~3.1 s across every
+run, so it is not measurement noise.
+
+### The defect found underneath: a live clip marked deleted, forever
+
+Probing that clip through `/api/preview/session` answered **HTTP 404**
+`Twitch clip not found`, while `https://clips.twitch.tv/<slug>` answered **200**
+with a real page. The row had been written to `videos.vod_unavailable_at` by
+`vod_availability.remember_gone`, and **no code path clears a wrong verdict**.
+
+Root cause, measured: Twitch answers the SAME body — `{"clip": null}`, HTTP 200,
+`errors: null` — when it is **blocking the requesting IP** as when the clip is
+deleted. yt-dlp answers `This clip is no longer available` for the identical
+condition. The first version of this classifier read both as terminal.
+
+Measured scope on this box at that moment: **every** Twitch clip answered null —
+including three the falsifier had proved PLAYABLE twenty minutes earlier — and
+`_gql_request` with three different Client-IDs (web, android, persisted query)
+answered null too.
+
+PHASE PROBE, the covers thesis killed:
+
+```
+GQL signed:  326ms FAIL Twitch clip not found: OxH-atz3pnQAox
+yt-dlp:     1353ms FAIL [twitch:clips] OxH-atz3pnQAox: This clip is no longer available
+-> resolve gives up at 1734 ms; session parks kind=hls, resolve_error set
+```
+
+### The fix
+
+`vod_availability.is_terminal_gone` no longer classifies an ambiguous Twitch
+not-found as terminal. The two conditions cannot be told apart from the resolve,
+and a wrong verdict is permanent, so the resolve is not allowed to write it: a
+genuinely deleted clip costs one retry per click, the cheaper failure.
+
+Also separated an ABSENT `clip`/`video` FIELD from an explicit null in
+`twitch_gql_service._fetch_clip_node`, `get_clip_signed_variants_sync` and the
+video path — `data: {}` is the transport failing to answer, not Twitch saying the
+media is gone.
+
+Three false verdicts cleared through `archive_db.clear_vod_unavailable`
+(the module's own API): `GrotesqueCr`,
+`UnsightlySullenHorseSquadGoals-cnOxH-atz3pn`, `OxH-atz3pnQAox`.
+
+Proof after the fix: `POST /api/preview/session` on the same clip answers
+`kind=hls` with a session id instead of 404.
+
+Slices: **24 passed** `test_vod_availability.py` (three tests inverted — they had
+pinned the 404 as correct), **80 passed** across the five affected files,
+**45 passed** across the warm-refresher files.
+
+### The warm-leg premise, refuted by measurement
+
+`warm_refresher._WARMABLE_KINDS` and the client's `isWarmablePlanRow` both
+excluded clips, on the comment *"a clip/short/members-only row is cheap or
+impossible on click"*. Measured today: **a cold clip row takes 3435 ms to playing
+media** — not cheap. Both filters now include `clip` (Shorts and
+`subscriber_only` stay out).
+
+That change is NOT yet proven to close `clips:3`: the warm the row would need
+(`prog_head.warm_prog_head_blocking`) is **YouTube-only** — it calls
+`youtube_innertube.extract_video_id` and returns `"failed"` in 0 ms for a Twitch
+clip — and `vod_head.vod_identity` answers `None` for a clip URL. So no warm path
+covers a Twitch clip today, and the filter change alone cannot pre-mux it.
+
+### What remains open, stated as measured
+
+`clips:3` still FAILs at ~3.4 s on the owner's tab. The reason is upstream
+throttling of this box's IP, not a code path this pass could fix: every clip
+resolve leg answers "not found" here (see the phase probe), yet the falsifier's
+browser session still gets `kind=progressive` — the two surfaces disagree, and
+per the receipt's own rule the owner's surface is the ground truth.
+
+`npm run build-copy`: green (`✓ built in 10.34s`). One pre-existing `tsc` error
+in `LivePlayerPopup.test.tsx` is unrelated to this change.
+
+---
+
+## §94 — the clip latency class, closed at the source (2026-11-15)
+
+The clip arm of the falsifier had been failing at 3 100–3 450 ms while the same
+clip answered 15 ms by hand. Two defects, both measured, both fixed.
+
+### §94.1 An interactive resolve was parked in the background rate pool
+
+`get_clip_signed_variants_sync` called `_gql_persisted_with_fallback` without a
+`source`, so it inherited the helper's `"auto"` default and
+`rate_budget.acquire` -> `_governor_admit` was free to **sleep** the resolve for
+up to `MAX_AUTO_WAIT_S` when the learned Twitch budget was dry.
+
+Measured, four clips through `verify-live-preview-3s.mjs`:
+
+|arm|ready|create|media|total|
+|---|---|---|---|---|
+|clips|3141 ms|90 ms|15 ms|3246 ms|
+|clips:2|305 ms|92 ms|5 ms|402 ms|
+|clips:3|3120 ms|88 ms|6 ms|3214 ms|
+|clips:4|314 ms|90 ms|211 ms|615 ms|
+
+The alternating shape is the governor's token bucket: the park landed on every
+second request. The proof that it was a park and not a slow resolve is in the
+API's own log — `PREVIEW_TIMING ... event=session_resolved server_ms=15`
+beside a 3 s client-side wait, and direct `POST /api/preview/session` answering
+create 15 ms / ready 0 ms while the falsifier's identical calls took 3 141 ms.
+
+Fix: `source="user"` as the declared default of `get_clip_signed_variants_sync`
+(a background caller must opt into `"auto"` explicitly), plus `origin="user"`
+pinned at the two interactive `get_vod_playback_sync` call sites
+(`services/preview/hls.py` expired-URL refresh, `session.py` master rebuild).
+
+### §94.2 A warmed clip was discarded as "still recording"
+
+A clip has no playlist, so `playlist_age_sec` answers `None` forever. The
+VOD-only branch read that `None` as "the broadcast is still running", parked the
+row in the 30 min in-progress cooldown, and **threw away the head the capture had
+just written**. One 120 s pass counted 49 such rows; only 4 of 127 planned clips
+ever had a head on disk.
+
+Fix: the predicate is now `is_still_recording(is_clip, has_playlist)` =
+`not is_clip and not has_playlist` — a clip is never held back whatever its
+playlist says.
+
+### §94.3 Ordering: a truncated pass now warms the rows that break the limit
+
+A pass stops at `PASS_BUDGET_SEC`. Measured: 420 planned rows at ~1.5 s a capture
+is ten minutes against a seven-minute budget, so the tail was never reached and
+the clip arm kept measuring cold rows. `build_plan` now emits clips before
+long-form rows — a cold clip is the row that measures over 3 000 ms and the
+cheapest capture in the plan (~0.5–1 s), so the budget reaches it first. Verified
+on a clip-carrying channel: 7 clips then 8 VODs; accounting still closes
+(1210 planned == 1210 accounted).
+
+### §94.4 Result
+
+```
+rc=0
+startup   968 ms  3 live tile(s)
+live#1   1021 ms
+vod       350 ms to playing  row6 (Twitch)
+clips     361 ms  create=89 ready=265 media=7  262144B PLAYABLE
+clips:2   399 ms  create=89 ready=307 media=3  262144B PLAYABLE
+clips:3   353 ms  create=88 ready=262 media=3  262144B PLAYABLE
+clips:4   551 ms  create=86 ready=263 media=202 262144B PLAYABLE
+limit 3000 ms | attempted 11 | failed 0 | skipped 0 | invalid 0
+```
+
+`ready` fell from 3 141 ms to 262–307 ms on the same clips: the park was the
+whole difference.
+
+### §94.5 The laws
+
+Two new families, each with a negative control that names its law when it fails
+and a `tests/` mirror bound to the shipped function:
+
+- **family 17** — `a_clip_is_never_still_recording`,
+  `a_playlistless_long_row_is_still_recording` (the half that stays),
+  `the_still_recording_decision_is_the_long_row_without_a_playlist` (F-6b pin).
+  Control `NEGATIVE_CLIPHOLD.bend` applies the VOD predicate to every row.
+- **family 18** — `an_interactive_resolve_is_never_parked`,
+  `a_dry_budget_parks_background_work` (the half that stays),
+  `the_parking_decision_is_an_auto_request_with_a_dry_budget` (F-6b pin).
+  Control `NEGATIVE_PARKED.bend` parks on the budget alone, whoever is waiting.
+
+Gate: `tools/bend_verify.sh` -> **63 laws, 17 negative controls, 56 mirror
+files, gate green**. Mirrors: `test_rate_budget_pool_law.py` drives the real
+`_governor_admit` with the clock observed (user: no sleep; auto: paced) and
+asserts the `source="user"` default by signature.
+
+### §94.6 Also in this section
+
+- `_semantic_search`'s inline-backfill gate used `max(id) - max(embedded id)` as
+  the backlog size. That is a LOWER BOUND — mid-range gaps are invisible — and
+  measured 575 410 short of the exact `NOT EXISTS` count (5 513 956 vs
+  6 089 141). Over `_EMBED_INLINE_MAX_BACKLOG` the decision was unchanged, but
+  under it a real backlog could read as small and pay the 7.3 s scan on an
+  interactive query. The gate now asks the exact count when the cheap bound is
+  small enough for the answer to matter (75 ms `count(*)`, 749 ms for the
+  head-subquery on this archive).
+- `refresh_channel_lists` grew an injectable `clip_fetch` seam and
+  `note_channel_view` passes a no-op one: a view note writes what the view saw
+  and must not fetch the platform again (it doubled the request cost of opening
+  a channel and burned the budget the click's resolve needs).

@@ -161,7 +161,13 @@ def test_refresh_discovers_a_platform_the_list_never_had():
                  "twitchSlug": "lubu", "youtubeSlug": "lubumr",
                  "vodVideos": [_row("Twitch", 600 + i, days_old=2) for i in range(5)]}]
     written, persist = _capture_persist()
-    summary = WR.refresh_channel_lists(channels, fetch=fetch, persist=persist, now=NOW)
+    # `clip_fetch` answers nothing: this arm counts VOD rows per platform, and a
+    # clip is a separate row class whose own coverage is `test_warm_clip_list*`.
+    # Leaving it uninjected would make the counting arms depend on clips that
+    # the test never describes (and on a live network call).
+    summary = WR.refresh_channel_lists(
+        channels, fetch=fetch, clip_fetch=lambda p, s, n: [], persist=persist, now=NOW
+    )
     # YouTube is a LIST platform too (see `_LIST_PLATFORMS`): its list was only
     # ever written by the client, which is why its coverage trailed Twitch/Kick.
     assert calls == [("Twitch", "lubu"), ("Kick", "lubu"), ("YouTube", "lubumr")], calls
@@ -278,8 +284,22 @@ def test_default_fetch_uses_the_channel_route_service_functions(monkeypatch):
                  "created_at": "2026-11-01T00:00:00Z", "views": 1,
                  "thumbnail_url": "thumb", "url": "https://www.twitch.tv/videos/12345"}]
 
+    # A pass also asks each platform for its CLIPS (`_fetch_clip_list`), so the
+    # default seam now has four service functions to reach, not two. Pinning the
+    # two clip ones keeps this arm offline and keeps its claim exact: the refresh
+    # must reach the route's own listers and nothing else.
+    def kick_clips(url, limit, **kw):
+        seen.append(("kick_clips", url, limit))
+        return []
+
+    def twitch_clips(login, limit, **kw):
+        seen.append(("twitch_clips", login, limit))
+        return []
+
     monkeypatch.setattr(kick_api_service, "list_channel_videos_sync", kick)
     monkeypatch.setattr(twitch_gql_service, "list_channel_videos_sync", twitch)
+    monkeypatch.setattr(kick_api_service, "list_channel_clips_sync", kick_clips)
+    monkeypatch.setattr(twitch_gql_service, "list_channel_clips_sync", twitch_clips)
 
     written, persist = _capture_persist()
     channels = [{"id": "someone", "displayName": "someone", "kickSlug": "someone"}]
@@ -287,7 +307,10 @@ def test_default_fetch_uses_the_channel_route_service_functions(monkeypatch):
     # with anything but the route's own service calls turns this test RED.
     WR.refresh_channel_lists(channels, persist=persist, now=NOW)
     assert seen == [("twitch", "someone", 16),
-                    ("kick", "https://kick.com/someone/videos", 16)], seen
+                    ("twitch_clips", "someone", WR.CLIP_WARM_PER_CHANNEL),
+                    ("kick", "https://kick.com/someone/videos", 16),
+                    ("kick_clips", "https://kick.com/someone/clips",
+                     WR.CLIP_WARM_PER_CHANNEL)], seen
     assert written[0][0]["vodVideos"], written
     assert len(written[0][0]["vodVideos"]) == 2, written
 

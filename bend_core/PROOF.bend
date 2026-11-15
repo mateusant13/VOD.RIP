@@ -717,3 +717,215 @@ def Laws.the_plan_outcome_is_the_warm_row(fresh, dead, expired):
               {==}
             case False{}:
               {==}
+
+# ---------------------------------------------------------------------------
+# LAW FAMILY 15 -- which rows the warm leg may skip (see LAWS.bend)
+#
+# Each of these is an equality over Bool binders, so the kernel closes it by
+# case-splitting and computing both sides. The DASH-only law is the one that
+# carries the measured defect: `has_dash_pair` is the literal `True{}`, because
+# that law only speaks about rows which HAVE a pair.
+# ---------------------------------------------------------------------------
+
+def Laws.a_dash_only_row_is_never_skipped(has_progressive, captured):
+  match has_progressive:
+    case True{}:
+      match captured:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match captured:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+def Laws.a_captured_row_is_never_warmed(has_progressive, has_dash_pair):
+  match has_progressive:
+    case True{}:
+      match has_dash_pair:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match has_dash_pair:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+def Laws.a_row_with_no_source_is_always_skipped(captured):
+  match captured:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.the_skip_decision_is_the_captured_or_unwarmable_row(has_progressive, has_dash_pair, captured):
+  match has_progressive:
+    case True{}:
+      match has_dash_pair:
+        case True{}:
+          match captured:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match captured:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+    case False{}:
+      match has_dash_pair:
+        case True{}:
+          match captured:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match captured:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+
+# ---------------------------------------------------------------------------
+# LAW FAMILY 16 -- the clip warm leg (see LAWS.bend)
+#
+# Each is a decidable equality over three Bool binders, so the kernel closes it
+# by case-splitting and reducing both sides to the same normal form.
+# ---------------------------------------------------------------------------
+def Laws.a_served_clip_row_is_never_skipped_uncaptured(captured):
+  match captured:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.a_captured_clip_is_never_warmed(is_clip, is_served_platform):
+  match is_clip:
+    case True{}:
+      match is_served_platform:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match is_served_platform:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+def Laws.a_non_clip_row_never_enters_the_clip_leg(is_served_platform, captured):
+  match is_served_platform:
+    case True{}:
+      match captured:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match captured:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+def Laws.the_clip_decision_is_the_uncaptured_clip_on_a_served_platform(is_clip, is_served_platform, captured):
+  match is_clip:
+    case True{}:
+      match is_served_platform:
+        case True{}:
+          match captured:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match captured:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+    case False{}:
+      match is_served_platform:
+        case True{}:
+          match captured:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match captured:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+
+# ---------------------------------------------------------------------------
+# LAW FAMILY 17 -- a clip is never "still recording" (see LAWS.bend)
+#
+# Each is a decidable equality over one or two Bool binders, so the proof is the
+# row split: every case reduces to `{==}` on a literal.
+
+def Laws.a_clip_is_never_still_recording(has_playlist):
+  match has_playlist:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.a_playlistless_long_row_is_still_recording():
+  {==}
+
+def Laws.the_still_recording_decision_is_the_long_row_without_a_playlist(is_clip, has_playlist):
+  match is_clip:
+    case True{}:
+      match has_playlist:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match has_playlist:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+
+# ---------------------------------------------------------------------------
+# LAW FAMILY 18 -- an interactive resolve never sleeps on a background budget
+#
+# See LAWS.bend. Each law is a decidable equality over one or two Bool binders.
+
+def Laws.an_interactive_resolve_is_never_parked(budget_dry):
+  match budget_dry:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.a_dry_budget_parks_background_work():
+  {==}
+
+def Laws.the_parking_decision_is_an_auto_request_with_a_dry_budget(is_user, budget_dry):
+  match is_user:
+    case True{}:
+      match budget_dry:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      match budget_dry:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
