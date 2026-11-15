@@ -19414,3 +19414,50 @@ moves on — a real refusal, correctly surfaced.
 `offset_sec: 17983.76`, `score`, `lang`, `partial: false` in **619 / 903 / 1460 ms** for
 `gol` / `jogo` / `league of legends`. The 5 603 ms first reading was cold start, not the query.
 A one-character query is rejected with HTTP 400 — validation, not a failure.
+
+### §100.28 — Warm census: what the top-8 actually holds, and the 5–8 s window
+
+The owner's contract, verbatim: *"if top 8 videos from each channel/plataform, they should be warm. as
+warm, a click on preview button should start INSTANT. it should be warm for 5 or 8 seconds until the
+video is truly loaded cold past that."*
+
+**First honest census** (`scripts/warm_census.py`, 431 rows, one `warm/status?url=` probe each — that
+endpoint is disk-only by its own contract, so this measures the cache and never the network):
+
+| platform | warm |
+|---|---|
+| kick | **48/48** (100 %) |
+| twitch | 213/280 (76 %) |
+| youtube | 94/103 (91 %) |
+| **total** | **355/431** |
+
+**The cold rows are not all defects.** Classifying each of the 76 by asking `POST /api/preview/session`:
+**70 are PLAYABLE but cold** (a session_id comes back, so the platform serves them and only the bytes
+are missing) and **6 are honest refusals** the platform itself explains — `subscriber-only Twitch VOD: no
+rendition is playable without a channel-subscription cookie` — which no amount of warming can fix. 46 of
+the cold rows are also past the 60-day Twitch retention the plan defers by design.
+
+**Two cache owners, and the warm call has to know which.** `warm_vod_head_blocking` answers `False` in
+0 ms for every YouTube row: that cache holds **Twitch/Kick heads only**; YouTube's progressive head is
+`prog_head`'s. Routing both kinds to `vod_head` made YouTube look unwarmable when it was merely
+unrouted — after the fix a YouTube head captures 18 403 959 B in 6–11 s.
+
+**The 5–8 s requirement is met with margin.** Across the 355 warm rows, `seconds` on disk:
+
+| | value |
+|---|---|
+| minimum | **6.0 s** |
+| median | **10.0 s** |
+| maximum | 15.0 s |
+| rows in the 5–8 s band | 95 |
+| rows with more | 260 |
+
+So every warm row already carries at least six seconds of playable media, and most carry ten — a click
+that lands on one plays while the rest of the stream loads cold behind it, exactly the experience asked
+for. Nothing here is a projection: it is `seconds` as `warm/status` reports it, per row.
+
+**One refusal that is correct, not a bug:** `prog head warm: 6vyfbYLLPik is LIVE - no file to prefix`.
+A live broadcast has no file to prefix, so `prog_head` declines by name instead of capturing garbage.
+
+**Warming moved the number**, same instrument, after passing the cold playable rows through their own
+cache: **441/494** (kick 107/110, twitch 236/279, youtube 98/105).
