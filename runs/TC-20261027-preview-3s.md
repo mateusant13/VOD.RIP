@@ -20941,3 +20941,67 @@ rss**, parked 3 391 s at 78.4 % commit charge.
   present, `ceiling_mb: 2600.0`, `over: False`, reads this process's own counters.
 
 **Commit** `818542cf`.
+
+## §77 — the warm loop that never converged: a progressive head has no playlist (2026-11-15)
+
+**The defect.** `warm_refresher.head_is_fresh` demanded BOTH halves for every row:
+
+```python
+age = head_age_sec(platform, vid)          # head bytes on disk
+pl_age = playlist_age_sec(platform, vid)   # stored playlist text
+if pl_age is None or pl_age >= HEAD_REFRESH_AFTER_SEC:
+    return False, age                      # "the head alone is not enough"
+```
+
+That rule is right for an **HLS** row: without the stored playlist the click still pays the
+250-437 ms upstream fetch. It is **wrong for a progressive row**, and Twitch resolves to one.
+
+Measured, on one real row (`kingsman265_twitch`, `JoyousElated…-YhP_2VkAbC2qjHoq`):
+
+```
+vod head warm: Twitch JoyousElated… h=360 bytes=270000 seconds=6.00 (progressive)
+capture result: {'ok': True, 'ms': 891, 'head': True, 'playlist': None, 'error': ''}
+after : head_age= 0.024s   pl_age= None
+head_is_fresh: (False, 0.025)
+```
+
+The tier's own meta names the shape — `{"segments": [], "source": ".../landscape/h264/360/
+index.mp4?sig=…", "bytes": 270000, "head_seconds": 6.0}`. `_warm_progressive` writes it and
+**never calls `_store_playlist`**, because there is no master to follow. So the row answered
+`(False, 0.02)` one millisecond after a successful capture, and every pass re-captured it
+while counting it `captured`. The 449 MB head directory and the `captured=143/185/238` passes
+were this loop, not progress.
+
+**The fix.** `vod_head.head_is_progressive(platform, vid)` reads the tier's own `source` —
+the same disk fact `head_age_sec` already reads, no network, no resolve — and `head_is_fresh`
+returns early for that shape. The HLS arm is untouched.
+
+**The measurement, on the owner's top-8 contract** (8 newest rows per channel/platform,
+`head_is_fresh` on each):
+
+| reading | cold pairs | fresh top-8 rows |
+|---|---|---|
+| start of session | 44 / 45 | — |
+| after the yield fix (§76) | 18 / 45 | — |
+| mid (partial warm) | 25 / 45 | — |
+| **after this fix** | **3 / 45** | **339 / 344** |
+
+The 3 pairs left are 5 rows with no head at all (`baiano`, `cellbit` ×4) plus heads past the
+6 h `HEAD_REFRESH_AFTER_SEC` bound — normal warm work, not a stale-forever class.
+
+**Idempotence, proved by a later pass:**
+
+```
+captured=90 net=90 done_skipped=369 fresh_skipped=17 done_stale=3 cursor=477/500
+```
+
+`done_stale` fell from 177 to 3: a row the state claimed warm but the disk did not is now the
+exception instead of the majority.
+
+**Tests.** `backend/tests/test_progressive_head_needs_no_playlist.py` — three arms, and the
+negative arm is the contract: an HLS head with **no** playlist must still read stale, because
+for that shape the playlist really is missing work. Watched failing on the reverted code
+(2 failed) and green after (3 passed); `test_warm_batch_law` + `test_warm_list_refresh` +
+`test_clip_warm_law` + `test_warm_eligibility_law` alongside it: **105 passed**.
+
+**Commit** `e9e3e040`.
