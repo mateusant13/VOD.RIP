@@ -20868,3 +20868,76 @@ today.
 **Remaining gap, stated as a fact:** Kick **live** has no measurement in this
 round because no Kick channel was live anywhere I could reach. The arm exists in
 the falsifier and will measure it the moment `live-status` reports one.
+
+## §76 — the warm pass was abandoning its own plan after two rows (2026-11-15)
+
+**The defect.** `warm_refresher.run_pass` had a `break` at BOTH the owner-idle gate
+(`wait_until_idle` returning False after IDLE_WAIT_SEC = 60 s) and the rate-budget nap
+running out. A `break` there does not pause the pass, it ENDS it: the remaining rows of a
+431-row plan were never looked at.
+
+**The evidence, before.** Five days of passes on this box logged the same shape:
+
+```
+vod warm refresh: 133.5s plan=367 ... expired=202 deferred=202 beyond_rank=519
+                  captured=0 failed=0 yielded=2 ... cursor=0/367
+```
+
+`pass_started` was 7 392 min old with `done` at 187 of 392 rows. The warm executor read
+`busy 3/3` the whole time, so nothing looked stuck — the pass was simply re-abandoning two
+rows in every time. Cold top-8 pairs: **44 of 45**.
+
+**The fix.** Both sites now `continue` (skip this row, keep the plan) and only an actual
+`stop` (shutdown) ends the pass early. The 420 s `budget_s` deadline and the loop's own
+`time.monotonic() >= deadline` check still bound it — the waits were never the bound, the
+deadline is.
+
+**The evidence, after** — one real 120 s run of `run_pass` with `user_activity` reset:
+
+| counter | before | after |
+|---|---|---|
+| `captured` | 0 | **70** |
+| `network_calls` | 0 | **70** |
+| `bytes` | 0 | **18 900 000** |
+| `yielded` | 2 | **0** |
+| `cursor` | 0/367 | **71/367** |
+| cold-top-8 channel/platform pairs | 44/45 | **18/45** |
+
+109 of the 431 planned rows are retention-expired (`_past_retention`: Twitch 60 d, Kick
+90 d) and correctly never warmed, which is why one pass cannot reach every pair.
+
+**YouTube is a separate leg and was already healthy**: 85 planned rows, 77 with both a
+`prog_head` head and a warm session (Measured with `prog_head_status` +
+`warm_session_available`, the same two predicates the leg's `already` branch uses). The 8
+that are not are all `Mandiocaa`, whose rows answer `head_mode = unknown` — the leg's own
+3-failure line, not a cold-cache miss.
+
+**Tests.** `test_warm_batch_law` + `test_warm_list_refresh` + `test_clip_warm_law` +
+`test_warm_eligibility_law`: **102 passed**.
+
+## §76.1 — the transcribe child's commit ceiling is a sample now (2026-11-15)
+
+Watcher commit DM `dm-56024825bb2b874f7d21` reported `python.exe(23772)` (this repo's
+`services.archive_transcribe --once --poll-interval 2`) holding **20.66 GB private / 1.89 GB
+rss**, parked 3 391 s at 78.4 % commit charge.
+
+- The pid had already exited when the DM was read (`NoSuchProcess`), and no python process
+  on the box held >2 GB private at that moment — the reservation was released by the
+  process's own exit.
+- **Four measured arms**, `psutil` private commit, 20-50 ms sampling so a spike cannot hide:
+
+| arm | launch | peak private |
+|---|---|---|
+| imports (numpy/torch/sherpa/panns), pinned 2 threads | code's own pins | 0.85 GB |
+| `_load_parakeet(provider="cuda")`, pinned | `OMP/OPENBLAS/MKL/NUMEXPR/VECLIB=2` | 1.59 GB |
+| full `--once`: cpu rec -> cuda rec -> ONNX VAD, pinned | same | 2.40 GB |
+| same path, **pins removed** | nothing set | 2.46 GB |
+
+- So the pins buy 0.06 GB on the finished path, and **20.66 GB is not reproducible after
+  them**. `CANNOT-MEASURE` for that shape; the reply is in the watcher outbox.
+- The durable half landed instead: `CHILD_PRIVATE_COMMIT_CEILING_MB = 2600` with
+  `memory_ceiling.start()` called past both preflights, so the ceiling is falsifiable
+  (`private_mb`/`ceiling_mb`/`over`/`age_s`) instead of a comment. Proved live: thread
+  present, `ceiling_mb: 2600.0`, `over: False`, reads this process's own counters.
+
+**Commit** `818542cf`.

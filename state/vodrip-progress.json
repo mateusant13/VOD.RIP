@@ -2,8 +2,8 @@
   "lane": "vodrip",
   "harness": "pi",
   "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 95,
-  "commit": "uncommitted (§94)",
+  "section": 76,
+  "commit": "818542cf",
   "verdict": "§94: the clip latency class CLOSED at the source. Two real defects found, both proven by measurement and fixed: (1) the preview's clip resolve called the GQL helper with the DEFAULT `source='auto'`, so the rate governor parked the owner's click for up to MAX_AUTO_WAIT_S whenever the learned budget was dry — four clips through the falsifier alternated 3141/305/3120/314 ms of `ready` while the identical API calls answered 15-16 ms and the log read `session_resolved server_ms=15`; now `get_clip_signed_variants_sync` declares `source='user'` and the two interactive `get_vod_playback_sync` call sites (preview/hls.py refresh, session.py master rebuild) pin `origin='user'`. (2) a warmed CLIP was counted as 'still recording' (a clip has no playlist, `playlist_age_sec` answers None, the VOD-only branch read that as a running broadcast) and the head it had just written was discarded — one 120 s pass counted 49 such rows and only 4 of 127 planned clips ever had a head. Falsifier after both fixes: rc=0, 11 arms, 0 failed — clips 361/399/353/551 ms with ready 262-307 ms (was 3141/3120). Warm-pass ordering now emits clips before long-form rows so a truncated pass cannot starve the rows that break 3000 ms. Bend gate green: 63 laws, 17 negative controls, 56 mirror files; new families 17 (clip_is_never_still_recording / still_recording_decision) and 18 (interactive_resolve_is_never_parked / parking_decision). Touched suite: 116 passed (rate_budget_pool_law, clip_warm_law, warm_list_refresh, warm_batch_law, rl_counter). | §95: the transcript pipeline's two audit findings closed with red/green arms. (1) `seg_idx` was allocated in chunk-ARRIVAL order — 441 867 of 8 382 937 live rows (5.3%) had it disagreeing with `start_sec`; `_ChunkTranscribeState` now carries `chunk_order` + a `pending` buffer and `_drain_in_order_locked` assigns the index at emission, with a `final` drain so a chunk that produced nothing cannot strand the tail. (2) a partial transcription was written `failed` and charged its last attempt, making 15 manifest-bearing rows unreachable; `_park_partial_resume` now parks them `queued` with `attempts` untouched, bounded at 6 parks. Bend gate green: 69 laws, 19 controls, 58 mirrors.",
   "claimed_at": "2026-11-15T00:00Z",
   "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -383,7 +383,31 @@
     "90": "o clip do Kick volta a pintar (2 325 ms), o 'playlist_ready=true + master 404' fecha nas duas metades, o warm gate volta a MEDIR (dois defeitos de instrumento: overlay de primeira execucao e painel esvaziado entre reps), e a DM de stutter respondida com o produtor por file:line",
     "90.4": "as armas live eram o PLUGIN: a strip pintava sem gate e o popup recusava montar; o gate agora pergunta ao api/plugins antes de clicar (NO-VERDICT com o nome do plugin, medido nos dois sentidos) e o falsificador completo ficou 6/6 abaixo de 3000 ms a 96% de carga",
     "103": "a recusa de um VOD que o resolver ja provou morto custa 21 ms em vez de 9 s: as duas colunas, o escritor _resolve_pending_session (vale tambem para o resolve adiado, que nunca chega a rota), o leitor na rota antes da maquina warm/pending, so' veredicto TERMINAL (503/429/timeout/rede nao gravam), prova viva 0.304 s -> 404 0.021 s com a mensagem guardada e o controle negativo de uma linha saudavel a 200; 9 armas pytest verdes; commit a17fdb08",
-    "178": "dois defeitos no MESMO caminho de carga do ASR, os dois cortados na fonte: (1) _parakeet_model tinha DOIS cache (global da thread principal = resume scan, e por-dispositivo das threads do pool) e nenhum adotava o outro, entao UM trabalho pagava DUAS cargas do mesmo modelo no mesmo provider -- medido no worker.log 2026-11-10 (10 linhas 'Parakeet recognizer loaded' em 5 boots, 18:58:54 em 49.1 s e 18:59:00 em 5.0 s para o mesmo job, com o 'Resume: 1589/4192' entre elas); agora _parakeet_global_provider permite a adocao nos dois sentidos e so' provider DIFERENTE carrega segundo modelo (controle negativo nas armas); prova no caminho real: single-mode -> multi-mode devolveu SAME OBJECT: True com 0 ops extras. (2) a carga entrava como page fault de 4 KiB: o filho 41324 media 8.84 MB/s a 2152 ops/s e 4139 bytes/op; _prefault_model_files le os 4 arquivos em blocos de 4 MiB antes do from_transducer -- 416 MB em 1.19 s com 108 ops (3.86 MB/op, 351 MB/s), e o caminho inteiro sob watcher run --cpu 40 (frio) mede 871 MB, 3284 ops, 265186 B/op, 56 MB/s, 15.62 s; 4 139 -> 265 186 B/op = 64x menos operacoes pelos mesmos bytes. 4 armas em backend/tests/test_asr_one_model.py, 61 passed na fatia ASR sob teto de 40% de CPU."
+    "178": "dois defeitos no MESMO caminho de carga do ASR, os dois cortados na fonte: (1) _parakeet_model tinha DOIS cache (global da thread principal = resume scan, e por-dispositivo das threads do pool) e nenhum adotava o outro, entao UM trabalho pagava DUAS cargas do mesmo modelo no mesmo provider -- medido no worker.log 2026-11-10 (10 linhas 'Parakeet recognizer loaded' em 5 boots, 18:58:54 em 49.1 s e 18:59:00 em 5.0 s para o mesmo job, com o 'Resume: 1589/4192' entre elas); agora _parakeet_global_provider permite a adocao nos dois sentidos e so' provider DIFERENTE carrega segundo modelo (controle negativo nas armas); prova no caminho real: single-mode -> multi-mode devolveu SAME OBJECT: True com 0 ops extras. (2) a carga entrava como page fault de 4 KiB: o filho 41324 media 8.84 MB/s a 2152 ops/s e 4139 bytes/op; _prefault_model_files le os 4 arquivos em blocos de 4 MiB antes do from_transducer -- 416 MB em 1.19 s com 108 ops (3.86 MB/op, 351 MB/s), e o caminho inteiro sob watcher run --cpu 40 (frio) mede 871 MB, 3284 ops, 265186 B/op, 56 MB/s, 15.62 s; 4 139 -> 265 186 B/op = 64x menos operacoes pelos mesmos bytes. 4 armas em backend/tests/test_asr_one_model.py, 61 passed na fatia ASR sob teto de 40% de CPU.",
+    "76": {
+      "title": "warm pass no longer abandons its plan on a yield; transcribe commit ceiling sampled",
+      "commit": "818542cf",
+      "dated": "2026-11-15",
+      "measured": {
+        "warm_captured_before": 0,
+        "warm_captured_after": 70,
+        "warm_network_calls_after": 70,
+        "warm_bytes_after": 18900000,
+        "warm_yielded_before": 2,
+        "warm_yielded_after": 0,
+        "cold_top8_pairs_before": "44/45",
+        "cold_top8_pairs_after": "18/45",
+        "youtube_warm": "77/85 (8 unknown = Mandiocaa)",
+        "transcribe_peak_private_gb": {
+          "imports": 0.85,
+          "cuda_recognizer": 1.59,
+          "full_once_path": 2.4,
+          "full_once_path_unpinned": 2.46
+        },
+        "transcribe_ceiling_mb": 2600
+      },
+      "tests": "102 passed (warm batch/list/clip/eligibility law)"
+    }
   },
   "updated_at": "2026-11-12",
   "test_suite": "3218 base + 5 search + 6 revive + 14 warm-list + 3 growing-probe tests, all green in isolation; full suite 4 RED that pass alone (order/load dependent, §12)",
