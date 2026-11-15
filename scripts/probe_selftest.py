@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -115,9 +116,21 @@ def main() -> int:
     # 5. A BOUNDED READ (review finding 5): `_req` must never swallow a huge
     #    body, and the cap must announce itself.
     if up:
-        _st, body, _ms, _h = probe._req("/api/settings", limit=2048)
-        ann = isinstance(body, str) and "truncated at 2048" in body
-        check("_req: a small limit truncates and says so", ann, str(body)[-80:])
+        # N6 (review): the fixture must be MEASURED, and measured with a limit
+        # big enough to hold it. `/api/settings` is over 1 MiB on this box, so
+        # reading it at the default cap truncated it and the arm could not even
+        # see the size it was asserting about.
+        _full_st, full, _fms, _fh = probe._req("/api/settings", limit=8 << 20)
+        if not isinstance(full, dict):
+            skip("bounded read", f"settings unreadable at 8 MiB ({str(full)[:60]})")
+        else:
+            size = len(json.dumps(full))
+            _st, body, _ms, _h = probe._req("/api/settings", limit=2048)
+            check("_req: a small limit truncates and says so",
+                  probe._is_truncated(body) and size > 2048, f"size={size} {str(body)[:60]}")
+            _st2, body2, _ms2, _h2 = probe._req("/api/settings", limit=8 << 20)
+            check("_req: a big enough limit parses the whole payload",
+                  isinstance(body2, dict), str(body2)[:60])
         check("_req: the bound is a parameter, not a habit", probe._req.__defaults__ is not None
               or "limit" in probe._req.__code__.co_varnames)
     else:
@@ -136,11 +149,30 @@ def main() -> int:
     check("load gate: --allow-busy is the explicit escape", allowed is True)
 
     # 7. The kind reconciliation must not turn a failed status read into a
-    #    product defect (review finding 4).
-    import inspect
-    src = inspect.getsource(probe._media_for)
-    check("_media_for: a failed status read yields cant-ask",
-          'cant-ask' in src and 'return None' in src)
+    #    product defect (review finding 4). BEHAVIOURAL: the old arm grepped
+    #    the source for the literals 'cant-ask'/'return None', which passes for
+    #    any implementation that contains them.
+    real_probe_body, real_req = probe._probe_body, probe._req
+    try:
+        # (a) the media GET answers 409 -> the status read FAILS -> cant-ask
+        probe._probe_body = lambda *_a, **_k: (409, b"", 1.0, "")
+        probe._req = lambda *_a, **_k: (None, "ConnectionRefused: stub", 1.0, {})
+        _ms, _pf, _k, outcome = probe._media_for("deadbeef", "hls", 1.0)
+        check("_media_for: a failed status read yields cant-ask", outcome == "cant-ask", outcome)
+
+        # (b) 409 and the session still says the same kind -> a real verdict
+        probe._req = lambda *_a, **_k: (200, {"kind": "hls"}, 1.0, {})
+        _ms, _pf, _k, outcome = probe._media_for("deadbeef", "hls", 1.0)
+        check("_media_for: 409 with an unchanged kind is not-playable",
+              outcome == "not-playable", outcome)
+
+        # (c) 429 for the whole deadline is TRANSIENT, never a product verdict
+        probe._probe_body = lambda *_a, **_k: (429, b"", 1.0, "")
+        _ms, pf, _k, outcome = probe._media_for("deadbeef", "hls", 0.6)
+        check("_media_for: a 429 deadline is cant-ask, not a product failure",
+              outcome == "cant-ask", f"{outcome} / {pf}")
+    finally:
+        probe._probe_body, probe._req = real_probe_body, real_req
 
     # ================= prockill.py =================
     # 8. THE PREFIX BOUNDARY (review finding 8), the one that would have killed
@@ -172,6 +204,16 @@ def main() -> int:
         child.terminate()
         child.wait(timeout=10)
 
+    # 9b. N3: a path filter given WITH --pid must still be enforced. Our own
+    #     python lives outside I:/NoSuchVendor, so the run must match nothing
+    #     and say so rather than kill the pid it was handed.
+    out = subprocess.run([sys.executable, str(ROOT / "prockill.py"),
+                          "--pid", str(child.pid), "--under", "I:/NoSuchVendor"],
+                         capture_output=True, text=True, timeout=60)
+    check("prockill: --pid does not discard --under",
+          "no process matches" in out.stdout and out.returncode == 2,
+          f"exit={out.returncode} {out.stdout[:120]}")
+
     # 10. An empty filter is an instrument fault, not a purge.
     out = subprocess.run([sys.executable, str(ROOT / "prockill.py")],
                          capture_output=True, text=True, timeout=60)
@@ -184,14 +226,28 @@ def main() -> int:
           f"exit={out.returncode} {out.stdout[-120:]}")
 
     # 12. PROTECTION ABORTS BEFORE ANY TERMINATE (exit 2), driven for real.
-    out = subprocess.run([sys.executable, str(ROOT / "prockill.py"), "--exe", "python.exe",
-                          "--protect", "python.exe", "--yes"],
-                         capture_output=True, text=True, timeout=60)
-    check("prockill: --protect aborts the whole run, exit 2",
-          out.returncode == 2 and "PROTECTION TRIPPED" in out.stdout,
-          f"exit={out.returncode} {out.stdout[:120]}")
-    check("prockill: an aborted run killed nothing", "terminated" not in out.stdout.lower(),
-          out.stdout[:120])
+    # N5 (review): this used to protect `python.exe` and run `--yes`. It only
+    # survives because protection trips -- a regression there would have
+    # terminated EVERY python on the box, including the app and the agent
+    # runner. A safety test must not hold the thing it tests by the throat:
+    # it now spawns its own decoy and protects THAT.
+    victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    exe_name = os.path.basename(sys.executable)  # Popen has no `.name`
+    try:
+        out = subprocess.run([sys.executable, str(ROOT / "prockill.py"),
+                              "--pid", str(victim.pid), "--protect", exe_name,
+                              "--yes"],
+                             capture_output=True, text=True, timeout=60)
+        check("prockill: --protect aborts the whole run, exit 2",
+              out.returncode == 2 and "PROTECTION TRIPPED" in out.stdout,
+              f"exit={out.returncode} {out.stdout[:120]}")
+        check("prockill: the protected process SURVIVED the aborted run",
+              victim.poll() is None, "the decoy was terminated")
+    finally:
+        if victim.poll() is None:
+            victim.terminate()
+            victim.wait(timeout=10)
 
     # 13. THE KILL EXIT CODE (review finding 9): a target that cannot be
     #     terminated must not report success. PID 4 (System) is untouchable.
@@ -207,9 +263,11 @@ def main() -> int:
     if SKIPS:
         # A run where the arms that touch the real contract did not run must not
         # print an unqualified green (review finding 15).
-        print(f"ALL AVAILABLE ARMS PASS - {len(SKIPS)} SKIPPED (app down): {', '.join(SKIPS)}")
+        print(f"ALL AVAILABLE ARMS PASS - {len(SKIPS)} SKIPPED: {', '.join(SKIPS)}")
         print("VERDICT: PARTIAL - the skipped arms prove nothing about this build.")
-        return 0
+        # #15 (review): returning 0 here made a run where every contract arm was
+        # skipped indistinguishable from a clean run to CI. PARTIAL is not green.
+        return 3
     print("ALL INSTRUMENT ARMS PASS")
     return 0
 

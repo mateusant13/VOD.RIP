@@ -29,8 +29,10 @@ Usage:
   py -3 scripts/prockill.py --pid 1234 --yes
   py -3 scripts/prockill.py --exe Foo.exe --protect Code.exe,explorer.exe --yes
 
-Exit: 0 the plan ran (dry or real) - 2 protection tripped - 3 instrument fault
-(no filter given, psutil missing).
+Exit: 0 the plan ran AND (with --yes) every target is gone
+      2 no target matched, a protected image was in the set, or a kill did not
+        complete - in all three the purge did NOT happen as asked
+      3 instrument fault (no filter at all, psutil missing)
 """
 from __future__ import annotations
 
@@ -107,14 +109,16 @@ def main() -> int:
 
     targets = []
     for r in _rows():
-        if args.pid:
-            if r["pid"] != args.pid:
-                continue
-        else:
-            if r["name"].lower() != want_exe:
-                continue
-            if not _exe_under(r["exe"], under):
-                continue
+        if args.pid and r["pid"] != args.pid:
+            continue
+        # N3 (review): `--pid` used to DISCARD --exe/--under entirely, so
+        # `--pid N --under I:/Vendor --yes` killed pid N wherever it lived. A
+        # filter the operator typed is a guard, never a decoration: every
+        # filter given must agree, in every form.
+        if want_exe and r["name"].lower() != want_exe:
+            continue
+        if under and not _exe_under(r["exe"], under):
+            continue
         targets.append(r)
 
     if not targets:

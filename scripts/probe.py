@@ -138,6 +138,10 @@ def _req(path: str, *, data: dict | None = None, method: str | None = None,
         return None, f"{type(e).__name__}: {e}", (time.perf_counter() - t0) * 1000, {}
 
 
+def _is_truncated(body) -> bool:
+    return isinstance(body, str) and body.startswith("[probe: body truncated")
+
+
 def _openapi() -> dict:
     st, doc, _ms, _h = _req("/openapi.json", timeout=40)
     if st != 200 or not isinstance(doc, dict):
@@ -200,6 +204,13 @@ def cmd_keys(args) -> int:
         return 3
     st, body, ms, _h = _req(path, data={} if method != "GET" else None, method=method)
     print(f"{method} {path} -> {st} in {ms:.0f} ms")
+    if _is_truncated(body):
+        # N2 (review): the truncation string is truthy and non-dict, so this
+        # used to print a "shape" it never read and exit 0 -- a fresh false
+        # green of the class this tool exists to kill.
+        print(f"BODY TOO LARGE TO READ: {body}")
+        print("This command cannot describe a body it refused to read.")
+        return 3
     if isinstance(body, dict):
         print("top-level keys:")
         for k, v in body.items():
@@ -215,6 +226,12 @@ def cmd_get(args) -> int:
         sys.exit("usage: probe.py get <PATH> <dotted.key>")
     path, dotted = args[0], args[1]
     st, body, ms, _h = _req(path)
+    if _is_truncated(body):
+        # N1 (review): blaming the payload for a body we chose not to read is
+        # the "invented contract" flavour this tool exists to prevent.
+        print(f"{st} in {ms:.0f} ms, but the body was NOT READ: {body}")
+        print("Nothing can be said about its keys. Narrow the path, or read it with a limit.")
+        return 3
     missing: list[str] = []
     cur = body
     for seg in dotted.split("."):
@@ -292,6 +309,7 @@ def _media_ready(sid: str, kind: str, deadline_s: float = 30.0):
     url = f"{BASE}/api/preview/hls/{sid}/{path}"
     t0 = time.perf_counter()
     last = ""
+    transient = 0
     while time.perf_counter() - t0 < deadline_s:
         st, blob, _ms, ct = _probe_body(url)
         if st is None:
@@ -304,11 +322,23 @@ def _media_ready(sid: str, kind: str, deadline_s: float = 30.0):
         last = f"http={st}"
         if st == 409:  # kind disagreement: re-read the session, do not spin
             return None, "409 kind mismatch - re-read the session body", "kind-mismatch"
+        if st in (429, 503) or st == 502 or st == 504:
+            # N4 (review): the backend documents 429 as TRANSIENT and 503 as
+            # retryable (`Retry-After: 1`); a gate freeze or a slow DASH mux is
+            # not "the session never produced playable media". Keep waiting
+            # inside the deadline, and if it never clears, say the truth.
+            time.sleep(min(1.0, max(0.2, deadline_s / 30)))
+            transient = st
+            continue
         if st >= 500:
             time.sleep(0.2)
             continue
         # A 4xx that is not the kind race is the app refusing: terminal.
         return None, f"http={st} refused", "not-playable"
+    if last in ("http=429", "http=503", "http=502", "http=504"):
+        # The deadline expired while the app was still saying "retry later":
+        # that is NOT a measured product failure, it is an unanswerable one.
+        return None, f"TRANSIENT for {deadline_s:.0f}s (last={last}) - not a verdict", "cant-ask"
     return None, f"TIMEOUT after {deadline_s:.0f}s last={last}", "not-playable"
 
 
