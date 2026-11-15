@@ -21671,3 +21671,48 @@ so an index said warm while the disk said nothing.
 
 **What these laws cannot show**: that the click is fast. That stays the falsifier's, and the
 falsifier is measured on the owner's surface with the owner's state.
+
+## §81 — THE LIVE TILE'S LADDER: 7108 ms -> 590 ms, ONE DROP IN THE RESPONSE
+
+### §81.1 The defect was a missing key in a response, not a slow resolver
+
+The resolvers always had the rungs. `_parse_hls_master_variants` on the usher
+master for `gaules` returns six variants `[1080,720,480,360,160,0]`, and the Kick
+master for `sorrisolol` returns four. What the popup received was one rung.
+
+Two drops, both invisible:
+
+1. `twitch_live_info` / `kick_live_info` never called `_attach_preview_renditions`
+   or `_live_preview_ladder` at all — only the YouTube path did. So the resolver's
+   dict had no `preview_url` and no ladder to begin with.
+2. `/api/live/{platform}` built its payload by naming `preview_url`,
+   `preview_height` and `audio_url` per platform, and what it named for Kick/Twitch
+   was nothing; `preview_ladder` appeared in the model and in the YouTube branch
+   only. The route's own `LiveStatus` model declared the field, so the response
+   validated cleanly while carrying an empty list.
+
+The shape of the bug is worth keeping: a missing key in a response object is a
+single-rung master, and a single-rung master at SOURCE resolution is a 6-7 second
+first frame. Nothing errors, nothing logs, the tile simply opens at 1080p60.
+
+### §81.2 Measured, on this box, after the fix
+
+| measurement | before | after |
+|---|---|---|
+| twitch live click, cold | 7 108 ms | **590 ms** |
+| kick live click, cold | 6 179 ms | **344 ms** |
+| master rungs handed to the popup (twitch) | 1 | **5** `[480,160,360,720,1080]` |
+| master rungs handed to the popup (kick) | 1 | **4** `[480,160,360,720]` |
+| warm repeat | — | 26 ms / 22 ms |
+
+The opening rung is 480p (`LIVE_PREVIEW_MAX_HEIGHT`), and hls.js starts on the
+lowest level regardless of listing order (`test_master_lowest_first` pins that), so
+carrying the whole ladder costs nothing at first frame and restores full quality
+once playback settles.
+
+### §81.3 One helper now, so the fourth platform cannot repeat it
+
+`_live_preview_fields(info)` is the single definition of the preview shape and is
+applied to kick, twitch and youtube in the live-status payload. The three
+hand-written copies are gone; a platform added later either calls it or has no
+preview fields, which is visible in the type.
