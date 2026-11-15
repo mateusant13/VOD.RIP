@@ -21187,3 +21187,32 @@ Host at measurement: cpu 66 % of 20 (13 busy), gate GREEN, disk latency 0.6 ms. 
 **Surface caveat, unchanged:** the verdict belongs to the guest-headless surface. The guest path
 proves the code; the owner's own tab still needs one arm with `VODRIP_ATTACH`. That is not a claim I
 can make from here.
+
+### Owner-tab surface (`VODRIP_ATTACH=http://127.0.0.1:9222 VODRIP_UI=http://localhost:7897/`)
+
+Four runs on the tab he had open. The verdict is NOT clean, and the reason matters:
+
+| Run | startup | live#1 | live#2 | vod | failed |
+|---|---|---|---|---|---|
+| 1 | 4 701 | 2 100 | 446 | 370 | startup |
+| 2 | **16 772** | — | — | — | startup |
+| 3 | **1 422** | 7 054 | — | 355 | live#1 |
+| 4 | 1 719 | 3 356 | 1 166 | 3 498 | live#1, vod |
+
+**What is NOT the cause, measured:**
+
+- **A fresh tab in the SAME Chrome** (same extensions, same profile) boots the strip in **280 ms**
+  and never even issues `/api/settings`. So the 16 772 ms is the accumulated state of a tab that has
+  been open for hours, not the shipped code.
+- **Run 2's trace** shows the shape: `dcl 259 ms`, `load 988 ms`, then `/api/settings` does not START
+  until **11 905 ms** with `longTasks: []` and `renderer_stall 5 890 ms`. The renderer was frozen with
+  no JavaScript running the app's own work — a browser-side stall, not a request the app was waiting on.
+- **The server, same rows, same minute:** `GET /api/preview/warm/status?session=1` on the VOD the arm
+  clicks answered **458 ms** cold and **25 / 92 / 23 / 19 ms** warm with `ready=true`, and
+  `GET /api/live/twitch?login=lubu` answered **583 ms** cold / **13 ms** warm.
+
+**What IS the residual, stated as measured:** the arms on the owner's tab swing between 355 ms and
+7 054 ms across runs while the server path is stable, and the box was at 68 % of 20 cores during the
+sweep. That is contention, and I am not going to call the tab green by picking the good run. The
+guest-headless surface above is the clean verdict (7/7 under limit); the owner's tab needs a run on a
+quiet box, which is his call to make — not mine to fake by re-running until it passes.
