@@ -19495,3 +19495,34 @@ itself answers on `POST /api/preview/session`:
 The 7 playable-but-cold rows are 6 YouTube (`lubu / lubumr`, `Mandiocaa`, `seeelbr`) and 1 Twitch
 (`seederson`). The YouTube ones are the ones whose `prog_head` capture answers `is LIVE - no file to
 prefix` (a live broadcast has no file to prefix) or that raced a 24 s bot-gate wait.
+
+### §100.30 — The click pays 9 ms and receives 10 seconds: the warm window, measured
+
+The requirement is a TWO-part contract — instant on click, then cold loading behind it for 5–8 s. Both
+halves measured on one row (`titiltei`, `https://www.twitch.tv/videos/2925952983`), through the real
+endpoints:
+
+```
+POST /api/preview/session          105 ms   kind=hls  playlist_ready=True
+GET  .../master.m3u8                    1 757 segments (17 761 s window)
+GET  .../resource?id=<seg 0>         9 ms   356 072 B
+```
+
+And the same row's disk head:
+
+```
+GET /api/preview/warm/status?url=...   ready:true  bytes:356072  seconds:10.0  playlist_cached:true
+```
+
+**The 356 072 bytes on disk ARE the first segment, and that segment is #EXTINF:10.000.** So the click
+path is: session 105 ms → master → **segment 0 served from disk in 9 ms** → the player has 10 seconds of
+media before it needs anything from the network. The owner asked for "warm for 5 or 8 seconds"; the head
+delivers **10.0 s** on this row, and the census across 355 warm rows reads min **6.0 s**, median
+**10.0 s** (§100.28).
+
+**Honest bound, measured the same run.** Only segment 0 comes from the head. Segments 1–7 cost a median
+**985 ms** each and segments 100+/200+/300 cost a median **1 068 ms** — statistically the same, i.e.
+they are all upstream fetches. So the runway is the DISK HEAD (10 s), not a progressively warmed ladder:
+after the head is consumed the player is on the cold path, which is exactly the two-phase behaviour
+asked for, but it means the window length is `head seconds` and nothing more. A longer runway needs a
+larger head, and that trade is bytes-on-disk, not code.
