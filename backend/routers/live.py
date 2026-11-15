@@ -449,6 +449,13 @@ def check_live_status(
         preview_url=info.get("preview_url", "") or "",
         preview_height=int(info.get("preview_height") or 0),
         audio_url=info.get("audio_url", "") or "",
+        # THE LADDER WAS DROPPED HERE, and losing it is invisible: a response
+        # with `preview_url` and no ladder renders a single-rung master at the
+        # opening rendition with nothing to climb to. Measured 2026-11-15 — the
+        # resolver returned 5 rungs for gaules while this route answered
+        # `ladder: []`, so the popup could never ABR up and the tile stayed at
+        # the opening rung forever.
+        preview_ladder=info.get("preview_ladder") or [],
     )
 
 
@@ -692,6 +699,28 @@ def _fetch_channel_live_payload(
             f"all live fetches failed for channel {channel.get('id') or '?'}"
         )
 
+def _live_preview_fields(info: dict) -> dict:
+    """The preview shape every live platform now carries — one definition.
+
+    Measured 2026-11-15: YouTube tiles opened their small rendition with a
+    full ABR ladder and played in 93 ms while a cold Twitch tile took 7 108 ms
+    in the same warm wave, because only the YouTube branch of this response
+    named ``preview_url``/``preview_ladder``. The resolver had the rungs for all
+    three platforms; this response was dropping them.
+
+    ``preview_ladder`` carries ``muxed`` per rung: without it the popup asks the
+    backend for a master naming ``preview_url`` alone, which is one video-only
+    rendition, and the audio already inside a muxed m3u8 never reaches the
+    decoder (measured 2026-11-15, audioBytes=0).
+    """
+    return {
+        "preview_url": info.get("preview_url", "") or "",
+        "preview_height": int(info.get("preview_height") or 0),
+        "audio_url": info.get("audio_url", "") or "",
+        "preview_ladder": info.get("preview_ladder") or [],
+    }
+
+
     live: list[dict] = []
     kick_info = infos.get("kick")
     if kick_info and kick_info.get("url"):
@@ -703,6 +732,7 @@ def _fetch_channel_live_payload(
             "url": kick_info.get("url", ""),
             "headers": kick_info.get("headers", {}),
             "type": "hls",
+            **_live_preview_fields(kick_info),
         })
     tw_info = infos.get("twitch")
     if tw_info and tw_info.get("url"):
@@ -720,6 +750,7 @@ def _fetch_channel_live_payload(
             # ISO/epoch stream start — archive chat watchdog anchors
             # message offsets to it. Frontend ignores unknown keys.
             "started_at": tw_info.get("started_at"),
+            **_live_preview_fields(tw_info),
         })
     yt_info = infos.get("youtube")
     if yt_info and yt_info.get("url"):
@@ -734,15 +765,7 @@ def _fetch_channel_live_payload(
             # Real videoId — archive watchdog anchors chat-capture video
             # rows to it. Frontend ignores unknown keys.
             "videoId": yt_info.get("videoId"),
-            # Small rendition + audio for the popup (see LiveStatus).
-            "preview_url": yt_info.get("preview_url", "") or "",
-            "preview_height": int(yt_info.get("preview_height") or 0),
-            "audio_url": yt_info.get("audio_url", "") or "",
-            # Carries `muxed` per rung. Without it the popup asks the backend
-            # for a master naming `preview_url` alone, which is one video-only
-            # rendition — the audio that is already inside the muxed m3u8 never
-            # reaches the decoder (measured 2026-11-15, audioBytes=0).
-            "preview_ladder": yt_info.get("preview_ladder") or [],
+            **_live_preview_fields(yt_info),
         })
     # A platform that answered "refused" (see kick_live_info) is not live, so
     # it must not become a tile — but dropping the reason entirely is what made
