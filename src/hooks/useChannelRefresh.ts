@@ -89,6 +89,8 @@ export type UseChannelRefreshResult = {
    * a request whose result no longer applies.
    */
   clearChannelRefreshFlight: (channelId: string, mode?: ChannelContentFilter) => void;
+  /** True while a full (non-page) fetch for this channel+mode is outstanding. */
+  isChannelRefreshInFlight: (channelId: string, mode: ChannelContentFilter) => boolean;
 };
 
 export function useChannelRefresh({
@@ -125,6 +127,12 @@ export function useChannelRefresh({
         if (k.startsWith(`${prefix}:page:`)) channelRefreshPromisesRef.current.delete(k);
       }
     }
+  }, []);
+
+  const isChannelRefreshInFlight = useCallback((channelId: string, mode: ChannelContentFilter) => {
+    // Keyed by the BACKEND content, the same way `refreshChannel` keys it, so
+    // `shorts` and `clips` are recognised as ONE request in flight.
+    return channelRefreshInFlightRef.current.has(`${channelId}:${backendContentForFilter(mode)}`);
   }, []);
 
   const refreshChannel = useCallback(async (
@@ -295,7 +303,6 @@ export function useChannelRefresh({
             updatedAt: new Date().toISOString(),
           });
         } else {
-          const prevClipErrors = latest.clipErrors ?? {};
           const clipPlatformsFetched = mergeClipPlatformsFetched(
             latest.clipPlatformsFetched ?? {},
             ch,
@@ -305,7 +312,14 @@ export function useChannelRefresh({
           );
           updateChannel(channelId, {
             clipVideos,
-            clipErrors: { ...prevClipErrors, ...errs },
+            // NOT `{...prevClipErrors, ...errs}`: every platform with a slug is
+            // attempted on a full refresh, so a key absent from `errs` IS a
+            // platform that just answered. Spreading the previous map kept a
+            // transient failure forever, which disabled the era ladder (see the
+            // `clipErrors` guard in App.tsx) and painted an error strip on a
+            // channel that had since answered fine. The vods branch below
+            // already assigns `errs` wholesale for exactly this reason.
+            clipErrors: errs,
             clipsFetched: Object.values(clipPlatformsFetched).some(Boolean),
             clipPlatformsFetched,
             clipPage: clipsPage,
@@ -514,5 +528,5 @@ export function useChannelRefresh({
     return task;
   }, [updateChannel, channelContentFilter, clipRangeDays, clipRangeMinDays, clipSort, resetChannelListPaging, clearChannelRefreshFlight]);
 
-  return { refreshChannel, clearChannelRefreshFlight };
+  return { refreshChannel, clearChannelRefreshFlight, isChannelRefreshInFlight };
 }
