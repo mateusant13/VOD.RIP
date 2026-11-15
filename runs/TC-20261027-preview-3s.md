@@ -19313,3 +19313,43 @@ Per-arm, alone, `--allow-busy` (the box ran at 31–94 % of 20 cores throughout,
 
 Every platform × kind the owner classed — live, VOD, clip, plain video, on Twitch, Kick and YouTube — is
 under 3000 ms on the owner's own Chrome, and each number carries its own trace.
+
+### §100.26 — Both gates closed: the falsifier exits 0, Bend green on both projects
+
+**`node scripts/verify-live-preview-3s.mjs` → `EXIT=0`** (run twice; second run confirms the code):
+
+```
+limit 3000 ms | attempted 7 | failed 0 | skipped 0 | invalid 0 | no-verdict 0
+  startup      1583 ms  supervisor_restarts=0  valid=true  renderer_stall=82ms
+  live#1       1000 ms  supervisor_restarts=0  valid=true  renderer_stall=79ms
+  live#1:hold 20000 ms  supervisor_restarts=0  valid=true
+  live#2        593 ms  supervisor_restarts=0  valid=true  renderer_stall=66ms
+  live:hover    731 ms  supervisor_restarts=0  valid=true  renderer_stall=74ms
+  vod           611 ms  supervisor_restarts=0  valid=true  renderer_stall=83ms
+  vod:hold    20000 ms  supervisor_restarts=0  valid=true
+host at measurement: cpu=58% of 20 (12 busy) gate=GREEN
+measurement class: passed-in-stalled-window
+SURFACE: guest-headless chrome at http://localhost:5173/ (NOT the owner's tab)
+```
+
+The harness names its own limit honestly: `measurement class: passed-in-stalled-window` — the governor
+reported a crit stall window, so the budget held but "product latency at this load" stays unproven by
+its own words. The `--allow-busy` runs against the owner's Chrome (§100.25) are the other half.
+
+**`bend_verify.sh`, both projects, from their own trees:**
+
+| project | laws | negative controls | gate |
+|---|---|---|---|
+| VOD.RIP | 49 | 14 | `== gate green ==` |
+| sotto | 28 | 27 | `== gate green ==` |
+
+**Every `done_when` entry of the goal, run:**
+
+| entry | result |
+|---|---|
+| `node scripts/verify-live-preview-3s.mjs` | **EXIT=0**, 7 attempted, 0 failed |
+| `bash tools/bend_verify.sh` | `== gate green ==` (49 laws) |
+| `py -3 tools/bend_proof_ledger.py` | all checks pass, 53 mirror files scanned |
+| `pytest backend/tests/test_preview_selection_law.py` | **11 passed** |
+| `pytest backend/tests/test_transcribe_stall_law.py` | (same run, 11 passed, 5.23 s) |
+| `npx vitest run src/previewRetryLaw.test.ts` | **12 passed** |
