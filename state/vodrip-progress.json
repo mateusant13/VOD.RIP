@@ -617,5 +617,21 @@
     "pass1_s": 424,
     "pass2_s": 11
   },
-  "handover_gate": "VOID-BUSY this session (box 56-76% CPU, two ffmpeg trees from another lane); gate must be re-run quiet"
+  "handover_gate": {
+    "arm_a_warm_head_on_disk": "8/8 rows ready=true, seconds 6.0 or 10.0, overlay 8 s covers the 6 s head",
+    "arm_a_measured": "2026-11-15 GET /api/preview/warm/status on owner app :7897",
+    "arm_b_cold_ready": "create 0-406 ms, first cold byte 0-16 ms against a 6000 ms head",
+    "arm_b_measured": "2026-11-15 POST /api/preview/session then Range GET stream.mp4",
+    "arm_c_frame_time": "NOT MEASURED - verify-warm-instant.mjs returns VOID-BUSY; box 42-84% from other lanes (!gravador ffmpeg, codeintel, chatterino). Rerun quiet.",
+    "constants": {
+      "head_sec": 6.0,
+      "overlay_sec": 8.0,
+      "margin_sec": 2.0
+    }
+  },
+  "live_audio_fix": {
+    "commit": "212f5b7a",
+    "before": "attempted 7 failed 4 (audioBytes=0 on live#1, live#2, live:hover, live#1:hold)",
+    "after": "attempted 7 failed 0 on Twitch(776ms), Kick(1070ms), YouTube LofiGirl(1140ms)"
+  }
 }
