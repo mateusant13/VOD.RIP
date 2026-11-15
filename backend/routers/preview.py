@@ -585,11 +585,27 @@ async def preview_warm(req: PreviewWarmRequest):
             try:
                 from services.preview.session import resolve_stream_info
 
-                resolve_stream_info(
+                resolved = resolve_stream_info(
                     url,
                     prefer_height=int(req.prefer_height or 720),
                     priority="background",
                 )
+                # THE HEAD IS THE OTHER HALF, AND THE HOVER PAID ONLY THE RESOLVE.
+                # Measured 2026-11-15 on the owner's tab: the falsifier's own four
+                # clips answered 348-644 ms WITH a head on disk and 3 439-3 443 ms
+                # without one — the difference is the `ready` wait, not the
+                # resolve. `warm_refresher._capture_clip` proved the head lands in
+                # ~1 s (`head=True`, 6 of 6), and this is the same call at the
+                # moment the grid shows the row, so the click that follows has
+                # local bytes instead of a fresh variant fetch.
+                try:
+                    from services.preview.vod_head import warm_vod_head_blocking
+
+                    warm_vod_head_blocking(
+                        url, 360, detect_platform(url), resolved=resolved,
+                    )
+                except Exception:  # noqa: BLE001 - the head is the optional half
+                    logger.debug("clip hover head failed url=%s", url[:80], exc_info=True)
             except Exception:  # noqa: BLE001 - a warm never fails a hover
                 logger.debug("clip hover warm failed url=%s", url[:80], exc_info=True)
 
@@ -600,6 +616,37 @@ async def preview_warm(req: PreviewWarmRequest):
             logger.debug("clip hover warm not queued", exc_info=True)
             return {"warmed": False, "reason": "pool", "session_available": _avail}
     if detect_platform(url) != "YouTube":
+        # A NON-YOUTUBE VOD ROW IS WARMABLE, AND REFUSING IT IS WHAT LEFT 46 OF
+        # THE OWNER'S TOP-8 ROWS COLD. Measured 2026-11-15: `POST /api/preview/warm`
+        # on `twitch.tv/videos/2864639085` answered `{warmed: false, reason:
+        # "not_youtube"}` in 16 ms while the same row's `warm/status` said
+        # `bytes: 0`, and the top-8 census over 48 channels read 478/524 (91.2 %)
+        # with 50 of the 73 misses reporting `ready=false mode=None` — i.e. never
+        # warmed, not "still warming". Twitch and Kick VOD rows are exactly the
+        # rows the grid shows, so a warm that only serves clips and YouTube can
+        # never satisfy "the top 8 of every channel is warm".
+        #
+        # The head is the SAME generic one the clip branch uses: vod_head keys by
+        # `(platform, video_id)` and `_warm_progressive` writes `index + 6 s` for
+        # both platforms, which is the 5-8 s the owner asked for. Nothing here is
+        # platform-specific, so the guard was the only thing in the way.
+        if plat_name in ("Twitch", "Kick"):
+            from deps import INFO_EXECUTOR
+
+            def _warm_vod() -> None:
+                try:
+                    from services.preview.vod_head import warm_vod_head_blocking
+
+                    warm_vod_head_blocking(url, 360, plat_name)
+                except Exception:  # noqa: BLE001 - a warm never fails a hover
+                    logger.debug("vod hover warm failed url=%s", url[:80], exc_info=True)
+
+            try:
+                INFO_EXECUTOR.submit(_warm_vod)
+                return {"warmed": True, "reason": "vod", "session_available": _avail}
+            except Exception:  # noqa: BLE001 - pool shut down: answer the disk fact only
+                logger.debug("vod hover warm not queued", exc_info=True)
+                return {"warmed": False, "reason": "pool", "session_available": _avail}
         return {"warmed": False, "reason": "not_youtube", "session_available": _avail}
     # THE ROW'S WARM SUMMARY CARRIES THE DISK-LANE FACT. The client already
     # posts this on hover (mouseenter) and caches the answer, so its click can
