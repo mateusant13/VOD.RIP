@@ -74,6 +74,14 @@ zero CPU progress, and the per-test thread clock cannot interrupt that shape at 
 this tree spawns. Do not add another ceiling beside these two — a third one is a rule that will be forgotten,
 which is exactly what produced 62 stutter DMs. When a heavy job is launched by hand, still go through
 `py -3 -m watcher run --cpu 40 --` (I:/!watcher): the in-process cage cannot see a process it did not start.
+**Interpreter layout moved to H: (2026-11-15, w12:pG DM `dm-31452e2960cfe74fcfb0`).** Python 3.11 now
+lives at `H:\Python311`; `C:\Program Files\Python311` is a **directory junction** to it, so every
+absolute path written above still resolves (`py -3` reports `C:\Program Files\Python311\python.exe`,
+3.11.8). The rule that follows: **never install anything into `C:\Program Files\Python311`** — it is a
+pointer, and the owner wants installs on H. Use `H:\Python311` or a project venv. CUDA toolkit 13.5 is
+at `H:\CUDA\v13.5` with `CUDA_PATH` pointing there and `C:\Program Files\NVIDIA GPU Computing
+Toolkit\CUDA\v13.5` a junction beside it; `torch` stays 2.7.0+cu128 and still sees the RTX 5080.
+
 The one command for that is `"C:\Program Files\Python311\pythonw.exe" scripts/hidden-py.py --cpu 40 -m pytest
 <target>` (or `<script.py> [args]`): it adds the console suppression the bare `watcher run` does not, pins the
 BLAS thread env, and re-emits the child's output — measured 2026-11-09, `--cpu 10` returned the child's own
