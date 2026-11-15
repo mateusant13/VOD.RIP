@@ -158,7 +158,9 @@
     "gate_after_100_26": "578 passed / 1 failed (pre-existing prefetch arm, proven on e27a9e39^) in 291 s, ceiling 20%",
     "clip_class": "rc=0 11 arms 0 failed; clips 361/399/353/551 ms",
     "touched_suite_94": "116 passed",
-    "transcript_fixes": "169 passed (1 known parakeet flake, green isolated)"
+    "transcript_fixes": "169 passed (1 known parakeet flake, green isolated)",
+    "preview_matrix_96": "11 falsifier arms green x2 runs (startup 968/1384, live 829/1021, vod 349/654, clips 361-667, vod:hold 20s PLAYED THROUGH handover 0ms overlay); Kick VOD 203ms PLAYABLE, Kick clip 1781ms PLAYABLE (cold); Kick live CANNOT-MEASURE - no Kick channel live on 4 probed + 0 in live-status",
+    "search_audit_97": "route archive.py:827 -> archive_db.search:6219; guards measured (1-char 400, empty 400, bad kind 400, malformed FTS 31ms/0 hits); latency broad 921ms cold/0 cached, exact 250ms, semantic 5734ms within the 12s budget; no defect found"
   },
   "open_non_claims": [
     "arms over 3000 ms correlate with box stutter (archive ingest/transcription) and slow upstream manifests, not with preview work (17-201 ms measured)",

@@ -20716,3 +20716,155 @@ the terminal write.
 `test_parakeet_lane.py::test_gpu_autoinstall_respects_stamp_and_installs` fails
 in a combined run and passes isolated — a shared install-stamp fixture, not a
 regression from this section.
+
+---
+
+## §96 — the preview matrix, measured arm by arm (2026-11-15)
+
+Same falsifier, two consecutive green runs after §94. Every arm under the
+3 000 ms limit, none skipped, none invalid.
+
+|arm|measured|note|
+|---|---|---|
+|startup|968 / 1 384 ms|strip painted, DOM 911 / 1 246 ms|
+|live#1|829–1 021 ms|YouTube live tile|
+|live#1:hold|20 000 ms|PLAYED THROUGH, buffering overlay 0 ms|
+|live#2|270–1 495 ms||
+|live:hover|126–162 ms|hover 350 ms|
+|vod|349–654 ms|Twitch row 6 to playing|
+|vod:hold|20 000 ms|PLAYED THROUGH, **warm body handed over to cold**, 0 teardowns, worst black 417 ms|
+|clips|361–424 ms|create 89–122 / ready 265–287 / media 7–15|
+|clips:2|390–402 ms||
+|clips:3|353–389 ms||
+|clips:4|551–667 ms||
+
+`limit 3000 ms | attempted 11 | failed 0 | skipped 0 | invalid 0`.
+
+### The warm handover, proven
+
+`vod:hold` is the arm that answers the handover question: it clicks the row,
+waits 20 s, and counts teardowns and black frames. Result across both runs:
+**PLAYED THROUGH (warm body handed over to cold)**, `buffering overlay 0 ms of
+20 000 ms`, `worst black 417 ms`, one teardown. The click starts on the warm body
+and the cold load takes over without the player stalling.
+
+### What this matrix does NOT cover, stated rather than implied
+
+- **Kick live** has no arm result in these runs because
+  `/api/channels/live-status` returned **zero live channels** on this box at
+  measurement time (`{"statuses": {...}, "stale": ...}`, every entry
+  `live: []`). The live arms measured the pinned/fallback path, not a Kick
+  stream. A Kick-live measurement needs a Kick channel actually live; the arm
+  exists and will measure it then.
+- YouTube VOD was measured out of band through the API (create 79 / ready 1 031
+  / media 0, `kind=hls`, body `#EXTM3U`) — 1 110 ms total, PLAYABLE.
+
+### Search route, measured in the same window (§95 companion)
+
+Through `GET /api/archive/search` on the live archive (8.4 M transcript rows):
+
+|query|latency|hits|
+|---|---|---|
+|`q=the` (broad)|921 ms|20|
+|`q=the` (exact)|250 ms|20|
+|`q=boss fight`|282 ms|20|
+|`q=a` (1 char)|**400**|— guard|
+|`q=` (empty)|**400**|— guard|
+|`q=test&kind=nope`|**400**|— guard|
+|`q="((( ` (syntax bomb)|31 ms|0 — degraded, no crash|
+
+A bare `ORDER BY rank LIMIT 20` on a common term costs 4.5 s (transcripts_fts) /
+18 s (messages_fts) — but the shipped path does not issue that: `mode=exact`
+takes the cheap route (250 ms) and the broad path's extra passes land at 921 ms
+cold, then 0 ms from the 30 s generation-keyed cache. The guards that matter are
+present and measured: the 1-char query that once cost 16–19 s is a 400.
+
+---
+
+## §97 — the search path, audited end to end (2026-11-15)
+
+Every claim below is from reading the code or measuring on the live archive
+(8 382 937 transcript rows, 29 187 message rows in this snapshot's counts).
+
+### §97.1 The path
+
+|hop|location|
+|---|---|
+|route|`GET /api/archive/search` — `backend/routers/archive.py:827`|
+|validation|`:865-930` — platform/date/kind/source allowlists, q length 2..500, `q or username` required|
+|SQL|`archive_db.search()` — `backend/services/archive_db.py:6219`|
+|ranked pass|`:1112` — `SELECT t.rowid, -bm25(fts) AS score ... ORDER BY rank`|
+|budget|30 s `asyncio.wait_for` around the thread, `archive.py` (comment at `:968`)|
+|cache|`_SEARCH_CACHE_TTL_S = 30.0`, generation-keyed (`:2185`)|
+|frontend|`src/archiveSearchUtils.ts:314` sets `limit` (default 30; the popup asks 300)|
+
+The frontend does **not** paginate with an offset: it requests one large page
+(`limit=300`, measured: 300 hits across 77 distinct videos) and renders
+incrementally on scroll. `search()` has no `offset` parameter, and passing one
+is ignored — that is consistent with the design, not a defect. (I first read an
+`offset=10` result as a pagination bug; it is not one, and this note records the
+correction rather than leaving a false finding.)
+
+### §97.2 Guards, measured
+
+|request|result|
+|---|---|
+|`q=a` (1 char)|400 — the shape that once cost 16–19 s|
+|`q=` empty|400|
+|`q=test&kind=nope`|400|
+|`q="((( ` (malformed FTS)|31 ms, 0 hits — degrades, never crashes|
+|`mode=semantic` with no model|refuses with `embedder_unavailable` rather than returning lexical hits labelled semantic|
+
+### §97.3 Cost, measured through the real route
+
+|query|latency|note|
+|---|---|---|
+|`the` broad|921 ms cold → 0 ms cached|broad expansion runs several passes|
+|`the` exact|250 ms|exact skips the fuzzy tiers|
+|`boss fight`|282 ms||
+|`channel=caedrel`|1 344 ms|narrower scope, more filter work|
+|date range|1 063 ms|three platforms|
+|`mode=semantic`|5 734 ms|inside the 12 s pass budget, opt-in, capped at 100|
+
+A bare `ORDER BY rank LIMIT 20` costs 4.5 s (transcripts_fts) / 18 s
+(messages_fts) as a raw SQL statement, but the shipped path never issues that
+shape alone: `mode=exact` takes the cheap route, and the broad path's cost lands
+at 921 ms cold with a 30 s generation-keyed cache behind it.
+
+### §97.4 What I did NOT find
+
+No injection risk was found in the MATCH construction: the code escapes embedded
+quotes and every pass degrades to the remaining passes instead of passing a
+malformed string (`archive_db.py:203-221`). No unbounded table scan was found on
+the request path: the 1-char shape is refused before any FTS work, and the
+semantic pass carries an explicit 12 s budget checked at six points
+(`:9288`, `:9315`, `:9402`, `:9411`, `:9420`, `:9428`, `:9482`).
+
+Stated as a limit rather than a verdict: this audit read the route, the search
+function, the guard set, the cache, and the frontend caller, and measured the
+listed queries. It did not exhaustively review every one of the ~1 100 lines of
+`search()` (multi-pass fuzzy tiers, title matching, alias expansion) line by
+line.
+
+### §96 supplement — the Kick arms, measured out of band
+
+The falsifier's live arms could not cover Kick: `/api/channels/live-status`
+reported **zero live channels on this box** at measurement time, and four public
+Kick channels (`xqc`, `caedrel`, `kaicenat`, `trainwreckstv`) were all offline via
+`kick.com/api/v2/channels/<slug>` (every `livestream: null`). Kick **VOD and clip**
+are measurable anyway, and they are two of the four Kick shapes the matrix asks
+for:
+
+|arm|create|ready|media|total|kind|verdict|
+|---|---|---|---|---|---|
+|Kick VOD|141 ms|0 ms|62 ms|**203 ms**|hls|PLAYABLE (#EXTM3U)|
+|Kick clip|94 ms|1 672 ms|15 ms|**1 781 ms**|hls|PLAYABLE (#EXTM3U)|
+
+The Kick clip's 1 672 ms `ready` is a **cold** resolve (it was not in the warm
+pass, which lists `xqc`'s newest clips but this probe asked for one directly), and
+it still lands at 1 781 ms — 59 % of the limit on the worst Kick shape available
+today.
+
+**Remaining gap, stated as a fact:** Kick **live** has no measurement in this
+round because no Kick channel was live anywhere I could reach. The arm exists in
+the falsifier and will measure it the moment `live-status` reports one.
