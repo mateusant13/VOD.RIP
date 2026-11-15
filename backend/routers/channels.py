@@ -4,6 +4,7 @@ Channel browsing routes — VODs and clips for saved Kick/Twitch channels.
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import functools
 import logging
 import re
@@ -1043,6 +1044,52 @@ async def channel_videos(
             all_videos = [v for v in all_videos if (v.get("broadcast_type") or "").upper() == "ARCHIVE"]
 
         all_videos, days_eff = filter_videos_recent_or_all_by_platform(all_videos, days_norm)
+
+        # A ROW TWITCH ALREADY ANSWERED `TwitchVodUnavailable` FOR IS NOT A
+        # CLICKABLE PREVIEW. Measured 2026-11-15 on caedrel's Twitch list:
+        # row 4 of 8 (`videos/2925769369`, "OW MY GOD I HAVE A TWITTER
+        # VERIFIED ACCOUNT") sat in the list, its warm status already said
+        # `ready=False`, and pressing Preview answered 404 in 88 ms with
+        # "Twitch reports no playable source for it" — a dead tile the user
+        # had to discover by clicking it. The verdict is already stored in
+        # videos.vod_unavailable_at by the resolve path; the list simply never
+        # read it. One bulk SELECT for the page's keys, not one per row.
+        if all_videos:
+            from services import archive_db as _adb
+            from services.vod_availability import FRESH_S as _FRESH_S
+            _keys = []
+            _by_key: dict[tuple[str, str], list[dict]] = {}
+            for _v in all_videos:
+                _arch = _LABEL_TO_ARCHIVE.get(_v.get("platform") or "")
+                _vid = str(_v.get("id") or "")
+                if _arch and _vid:
+                    _keys.append((_arch, _vid))
+                    _by_key.setdefault((_arch, _vid), []).append(_v)
+            try:
+                _gone = _adb.vod_unavailable_many(_keys)
+            except Exception:  # noqa: BLE001 - a dead marker is not a list failure
+                _gone = {}
+            if _gone:
+                _fresh_cutoff = datetime.now(timezone.utc) - timedelta(seconds=_FRESH_S)
+                _dropped = 0
+                for _key, _stamp_reason in _gone.items():
+                    _stamp = _stamp_reason[0]
+                    try:
+                        _at = datetime.fromisoformat(_stamp)
+                    except (TypeError, ValueError):
+                        continue
+                    if _at.tzinfo is None:
+                        _at = _at.replace(tzinfo=timezone.utc)
+                    if _at < _fresh_cutoff:
+                        continue  # stale verdict: let the next resolve re-decide
+                    _dropped += len(_by_key.get(_key, ()))
+                    for _v in _by_key.get(_key, ()):
+                        all_videos.remove(_v)
+                if _dropped:
+                    logger.info(
+                        "channel list dropped %d unavailable row(s) channel=%s platform=%s",
+                        _dropped, channel, ",".join(wanted),
+                    )
 
         def _sort_key(v: dict) -> tuple:
             dt = parse_video_date(v.get("created_at"))

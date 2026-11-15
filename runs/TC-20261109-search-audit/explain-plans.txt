@@ -1,0 +1,63 @@
+### BEFORE _table_search: ORDER BY -bm25() DESC (score) LIMIT 60
+    SCAN f VIRTUAL TABLE INDEX 0:M1
+    SEARCH t USING INTEGER PRIMARY KEY (rowid=?)
+    SEARCH v USING INDEX sqlite_autoindex_videos_1 (platform=? AND video_id=?) LEFT-JOIN
+    CORRELATED SCALAR SUBQUERY 1
+    SEARCH s USING INDEX idx_transcripts_video (platform=? AND video_id=? AND start_sec>? AND start_sec<?)
+    USE TEMP B-TREE FOR ORDER BY
+
+### AFTER  _table_search: ORDER BY rank LIMIT 60
+    SCAN f VIRTUAL TABLE INDEX 32:M1
+    SEARCH t USING INTEGER PRIMARY KEY (rowid=?)
+    SEARCH v USING INDEX sqlite_autoindex_videos_1 (platform=? AND video_id=?) LEFT-JOIN
+    CORRELATED SCALAR SUBQUERY 1
+    SEARCH s USING INDEX idx_transcripts_video (platform=? AND video_id=? AND start_sec>? AND start_sec<?)
+
+### channel filter + ORDER BY score DESC (before)
+    SCAN f VIRTUAL TABLE INDEX 0:M1
+    SEARCH t USING INTEGER PRIMARY KEY (rowid=?)
+    SEARCH v USING INDEX sqlite_autoindex_videos_1 (platform=? AND video_id=?) LEFT-JOIN
+    CORRELATED SCALAR SUBQUERY 1
+    SEARCH s USING INDEX idx_transcripts_video (platform=? AND video_id=? AND start_sec>? AND start_sec<?)
+    USE TEMP B-TREE FOR ORDER BY
+
+### channel filter + ORDER BY rank (after)
+    SCAN f VIRTUAL TABLE INDEX 32:M1
+    SEARCH t USING INTEGER PRIMARY KEY (rowid=?)
+    SEARCH v USING INDEX sqlite_autoindex_videos_1 (platform=? AND video_id=?) LEFT-JOIN
+    CORRELATED SCALAR SUBQUERY 1
+    SEARCH s USING INDEX idx_transcripts_video (platform=? AND video_id=? AND start_sec>? AND start_sec<?)
+
+### messages BEFORE ORDER BY score DESC LIMIT 60
+    SCAN f VIRTUAL TABLE INDEX 0:M1
+    SEARCH t USING INTEGER PRIMARY KEY (rowid=?)
+    SEARCH v USING INDEX sqlite_autoindex_videos_1 (platform=? AND video_id=?) LEFT-JOIN
+    USE TEMP B-TREE FOR ORDER BY
+
+### messages AFTER  ORDER BY rank LIMIT 60
+    SCAN f VIRTUAL TABLE INDEX 32:M1
+    SEARCH t USING INTEGER PRIMARY KEY (rowid=?)
+    SEARCH v USING INDEX sqlite_autoindex_videos_1 (platform=? AND video_id=?) LEFT-JOIN
+
+### titles pass: full videos read (before and after)
+    SCAN videos
+
+### span pass candidate scan
+    SCAN f VIRTUAL TABLE INDEX 0:M1
+    SEARCH t USING INTEGER PRIMARY KEY (rowid=?)
+    SEARCH v USING INDEX sqlite_autoindex_videos_1 (platform=? AND video_id=?) LEFT-JOIN
+
+### sqlite_stat1 (stale planner stats)
+    ('messages', 'idx_messages_video', '323788 161894 2037 1')
+    ('messages_fts_idx', 'messages_fts_idx', '870 435 1')
+    ('transcripts_fts_idx', 'transcripts_fts_idx', '322 81 1')
+    ('transcripts', 'idx_transcripts_video', '750234 750234 3607 2')
+    ('archive_jobs', 'idx_jobs_status_priority', '2345 587 587 3')
+    ('archive_jobs', 'sqlite_autoindex_archive_jobs_1', '2345 1')
+    ('entity_hits', 'idx_entity_hits_recent', '7215 36')
+    ('entity_hits', 'idx_entity_hits_dedup', '7215 1443 1443 36 1')
+    ('videos', 'idx_videos_captions_unavailable_kind', '12715 4239 4239')
+    ('videos', 'idx_videos_content_sha', '12715 12715')
+    ('videos', 'idx_videos_canonical', '12715 3')
+    ('videos', 'idx_videos_channel', '12715 240')
+    ('videos', 'sqlite_autoindex_videos_1', '12715 4239 1')

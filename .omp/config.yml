@@ -7,39 +7,39 @@ modelRoles:
   # ROUTE CHANGE 2026-11-11 (owner order): the previous route's QUOTA IS
   # EXHAUSTED (`opencode-go-5` answered 429 on every dispatch, retry-after ~4.5
   # days). Every role and every task.agentModelOverrides entry in this project
-  # is pinned to `commandcode-4/deepseek/deepseek-v4.1-flash`, the same selector the
+  # is pinned to `commandcode-5/deepseek/deepseek-v4.1-flash`, the same selector the
   # pane's own session runs on, so a subagent inherits it. This PROJECT file
   # beat the two global surfaces (H:\pi-agent\config.yml and
   # ~/.omp/agent/config.yml) which had already been repointed - that is why two
   # dispatches still failed on `-5` after the pane was switched.
-  default: commandcode-4/deepseek/deepseek-v4.1-flash
-  task: commandcode-4/deepseek/deepseek-v4.1-flash
-  designer: commandcode-4/deepseek/deepseek-v4.1-flash
-  librarian: commandcode-4/deepseek/deepseek-v4.1-flash
-  reviewer: commandcode-4/deepseek/deepseek-v4.1-flash
-  scout: commandcode-4/deepseek/deepseek-v4.1-flash
-  security-reviewer: commandcode-4/deepseek/deepseek-v4.1-flash
-  sonic: commandcode-4/deepseek/deepseek-v4.1-flash
+  default: commandcode-5/deepseek/deepseek-v4.1-flash:low
+  task: commandcode-5/deepseek/deepseek-v4.1-flash:low
+  designer: commandcode-5/deepseek/deepseek-v4.1-flash:low
+  librarian: commandcode-5/deepseek/deepseek-v4.1-flash:low
+  reviewer: commandcode-5/deepseek/deepseek-v4.1-flash:low
+  scout: commandcode-5/deepseek/deepseek-v4.1-flash:low
+  security-reviewer: commandcode-5/deepseek/deepseek-v4.1-flash:low
+  sonic: commandcode-5/deepseek/deepseek-v4.1-flash:low
 task:
-  perCallModel: "off"
+  perCallModel: "on"
   agentModelOverrides:
-    worker_default: commandcode-4/deepseek/deepseek-v4.1-flash
-    worker_reasoning: commandcode-4/deepseek/deepseek-v4.1-flash
-    scout: commandcode-4/deepseek/deepseek-v4.1-flash
-    beam-explorer: commandcode-4/deepseek/deepseek-v4.1-flash
-    deepseek-worker: commandcode-4/deepseek/deepseek-v4.1-flash
-    director: commandcode-4/deepseek/deepseek-v4.1-flash
-    Explore: commandcode-4/deepseek/deepseek-v4.1-flash
-    general-purpose: commandcode-4/deepseek/deepseek-v4.1-flash
-    lead: commandcode-4/deepseek/deepseek-v4.1-flash
-    Plan: commandcode-4/deepseek/deepseek-v4.1-flash
-    planner: commandcode-4/deepseek/deepseek-v4.1-flash
-    retro: commandcode-4/deepseek/deepseek-v4.1-flash
-    reviewer: commandcode-4/deepseek/deepseek-v4.1-flash
-    subdirector: commandcode-4/deepseek/deepseek-v4.1-flash
-    worker: commandcode-4/deepseek/deepseek-v4.1-flash
-    designer: commandcode-4/deepseek/deepseek-v4.1-flash
-    librarian: commandcode-4/deepseek/deepseek-v4.1-flash
-    security-reviewer: commandcode-4/deepseek/deepseek-v4.1-flash
-    sonic: commandcode-4/deepseek/deepseek-v4.1-flash
-    task: commandcode-4/deepseek/deepseek-v4.1-flash
+    worker_default: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    worker_reasoning: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    scout: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    beam-explorer: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    deepseek-worker: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    director: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    Explore: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    general-purpose: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    lead: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    Plan: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    planner: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    retro: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    reviewer: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    subdirector: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    worker: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    designer: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    librarian: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    security-reviewer: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    sonic: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    task: commandcode-5/deepseek/deepseek-v4.1-flash:low

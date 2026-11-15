@@ -1225,7 +1225,11 @@ def _youtube_extract_with_retries(
         final=True,
         detail=_reasons_detail(reasons),
     )
-    raise RuntimeError("YouTube preview unavailable for this video")
+    # Same contract as the race raise below: the lanes are the only place the
+    # cause exists, and every classifier downstream reads the exception TEXT.
+    raise RuntimeError(
+        "YouTube preview unavailable for this video: " + _reasons_detail(reasons)
+    )
 
 
 def _youtube_extract_preview_with_retries(url: str, opts: dict) -> dict:
@@ -1386,7 +1390,19 @@ def _youtube_extract_preview_with_retries(url: str, opts: dict) -> dict:
         final=True,
         detail=f"wall_ms={int((time.monotonic() - t0) * 1000)} {_reasons_detail(reasons)}",
     )
-    raise RuntimeError("YouTube preview unavailable for this video")
+    # THE LANES ARE THE ONLY PLACE THE CAUSE EXISTS. A BARE message made every
+    # refusal look like a transient ("Preview failed - try again"), and the
+    # resolver's single writer therefore could not tell an age gate from a bot
+    # gate from a removed row. MEASURED 2026-11-14 on 9Lf_n7Lc5O8: yt-dlp
+    # answered `Sign in to confirm your age` and InnerTube `LOGIN_REQUIRED`, yet
+    # the only text that reached `vod_availability.is_terminal_gone` was
+    # "YouTube preview unavailable for this video" -> not terminal -> the row
+    # re-resolved for 15-25 s on every click, forever. Carrying the lanes keeps
+    # the same exception type for every existing caller while letting the
+    # classifiers (which read the TEXT) see what actually refused.
+    raise RuntimeError(
+        "YouTube preview unavailable for this video: " + _reasons_detail(reasons)
+    )
 
 
 assert (
@@ -1543,6 +1559,35 @@ def wait_cached_extract_info(url: str, opts: dict, timeout: float = 0.6) -> Opti
         event.wait(remaining)
 
 
+def _run_own_extract_outside_inflight(url: str, opts: dict) -> dict:
+    """Run this caller's OWN extract while another thread holds the inflight slot.
+
+    The inflight slot exists so N concurrent callers share ONE extract. It must
+    never become a lock that makes a person wait on the app's background work —
+    and that is what it was: a boot warm holds the slot for its whole extract
+    (measured up to 250 s), while a click waited 4 s and then got a 503.
+
+    Deliberately does NOT touch ``_EXTRACT_INFLIGHT``: the warm stays the leader
+    for its own callers, and this call's answer is cached separately. A second
+    extract of the same URL is the price of not making the user wait, and it is
+    the cheap half (InnerTube fast path) rather than the yt-dlp chain.
+    """
+    key = _extract_cache_key(url, opts)
+    if opts.get("_preview_fast") and _youtube_url_from_opts(url, opts):
+        info = _youtube_extract_preview_with_retries(url, opts)
+    elif _youtube_url_from_opts(url, opts):
+        info = _youtube_extract_with_retries(url, opts)
+    else:
+        info = _extract_hls_info(url, opts)
+    if info is None:
+        raise RuntimeError("Preview unavailable for this video — try again in a moment.")
+    if _youtube_url_from_opts(url, opts) and not _youtube_info_playable(info):
+        raise RuntimeError("YouTube extract returned no playable formats")
+    if _youtube_cache_ok(url, opts, info):
+        _cache_extract_result(key, info)
+    return info
+
+
 def cached_extract_info(url: str, opts: dict, *, priority: Optional[str] = None) -> dict:
     """yt-dlp extract_info with in-memory TTL cache (preview + /api/info share hits).
 
@@ -1642,10 +1687,33 @@ def cached_extract_info(url: str, opts: dict, *, priority: Optional[str] = None)
                 raise TimeoutError("YouTube metadata extract timed out")
             logger.info("extract inflight wait %ds elapsed for %s — waiting once more", int(wait_sec), url[:60])
         if _click_join and not event.is_set():
-            raise TimeoutError(
-                "YouTube extract still running after %ds — not queueing a click "
-                "behind a bulk warm" % int(wait_sec)
+            # A CLICK MUST NEVER LOSE TO A WARM. This used to raise, and the
+            # measured consequence was the exact opposite of the product goal:
+            # a boot warm holds `_EXTRACT_INFLIGHT` for its own long extract, a
+            # click that lands meanwhile waited 4 s and then got a 503 -
+            # "YouTube extract still running after 4s — not queueing a click
+            # behind a bulk warm" (measured 2026-11-15 against this box's own
+            # server: POST /api/preview/session answered 89 ms, then
+            # master.m3u8 answered 503 and the popup spun forever).
+            #
+            # Failing fast is not the goal; being FAST is. The click now runs
+            # its own extract BESIDE the warm's instead of waiting for it. The
+            # cost is one extra InnerTube call, which is exactly what the fast
+            # path is for, and the alternative is a user staring at a spinner
+            # because the app was busy warming the thing they did not click.
+            #
+            # The leader's result is still preferred when it is already there:
+            # the check below the join re-reads the cache, so a warm that
+            # landed during the race is used without a second extract.
+            with _EXTRACT_CACHE_LOCK:
+                hit = _EXTRACT_INFO_CACHE.get(key)
+            if hit and _youtube_cache_ok(url, opts, hit[1]):
+                return hit[1]
+            logger.info(
+                "click ran its own extract: a warm held the inflight slot for %ds url=%s",
+                int(wait_sec), url[:60],
             )
+            return _run_own_extract_outside_inflight(url, opts)
         with _EXTRACT_CACHE_LOCK:
             hit = _EXTRACT_INFO_CACHE.get(key)
             if hit and _youtube_cache_ok(url, opts, hit[1]):
@@ -2010,20 +2078,30 @@ def _find_progressive_format(info: dict) -> dict:
     return prog[0]
 
 
-def _find_media_format(info: dict) -> dict:
+def _find_media_format(info: dict, prefer_height: Optional[int] = None) -> dict:
     """HLS first; YouTube InnerTube often returns progressive-only."""
     try:
-        return _find_hls_format(info)
+        return _find_hls_format(info, prefer_height=prefer_height)
     except RuntimeError:
         return _find_progressive_format(info)
 
 
-def _find_hls_format(info: dict) -> dict:
-    """Pick the best HLS (m3u8) format matching the user's quality preference.
+def _find_hls_format(info: dict, prefer_height: Optional[int] = None) -> dict:
+    """Pick the HLS (m3u8) format the user asked for.
 
-    The *info* dict is expected to come from ``_extract_hls_info`` which
-    was called with a ``format`` opt that may contain a height constraint
-    such as ``[height<=720]``.  This function honours that constraint.
+    *prefer_height* is the height the client requested (``prefer_height_from_quality``).
+    When the extraction returned one entry PER rendition (Twitch's ``160p``/``360p``/
+    ``720p60``/``1080p60`` list), the requested height must be honoured HERE — this
+    is where the variant is chosen, and nothing downstream can undo it.
+
+    MEASURED 2026-11-15 by the download audit: sorting by height and taking ``[0]``
+    meant a 160p60 request and a 360p60 request both delivered 1280x720@60. The
+    height was reachable (six distinct heights in the list) and was simply not
+    consulted: ``prefer_height`` never reached this function.
+
+    A lone ``hls-master`` entry carries no height of its own, so there is nothing
+    to choose: ``_resolve_media_playlist`` walks the master and applies the height
+    there. That path is unchanged.
     """
     formats = info.get("formats") or []
     hls_formats = [
@@ -2035,9 +2113,21 @@ def _find_hls_format(info: dict) -> dict:
     if not hls_formats:
         raise RuntimeError("No HLS format found in video info")
 
-    # If the caller already passed a format string with height constraint,
-    # yt-dlp's extract_info will have already filtered the results.
-    # We just pick the tallest / highest-bitrate HLS entry from what's left.
+    if prefer_height and prefer_height > 0:
+        with_height = [f for f in hls_formats if int(f.get("height") or 0) > 0]
+        if with_height:
+            exact = [f for f in with_height if int(f["height"]) == prefer_height]
+            if exact:
+                return max(exact, key=lambda f: f.get("tbr") or 0)
+            at_or_below = [f for f in with_height if int(f["height"]) <= prefer_height]
+            if at_or_below:
+                # The TALLEST rendition that does not exceed the request: a user
+                # who asks for 720 must not silently get 480.
+                return max(at_or_below, key=lambda f: (int(f["height"]), f.get("tbr") or 0))
+            return min(with_height, key=lambda f: (int(f["height"]), f.get("tbr") or 0))
+
+    # No usable height anywhere (single master, or caller named no preference):
+    # the best available entry, as before.
     hls_formats.sort(
         key=lambda f: (f.get("height") or 0, f.get("tbr") or 0),
         reverse=True,
@@ -2227,8 +2317,28 @@ def _iter_response_chunks(response, chunk_size: int, stall_seconds: float):
 
 _SEGMENT_RETRIES = 3
 _SEGMENT_RETRY_BACKOFF_SEC = 1.0
+
+
+class SegmentTerminalError(RuntimeError):
+    """One segment URL answered a status no retry can change (404/410/403…)."""
+
+
 # Exceptions that must NOT be retried (user intent / cancellation).
 _SEGMENT_NO_RETRY = (CancelledError, PausedError)
+# HTTP statuses that are TERMINAL for one segment URL: retrying the SAME url
+# cannot change the answer, so the backoff below is pure wait.
+#
+# MEASURED 2026-11-15 against a real CDN (production.assets.clips.twitchcdn.net,
+# a deleted clip): `_download_one_segment` made 3 requests and burned 6 766 ms
+# of wall clock (1 s + 2 s backoff + 3 TLS round trips) to report a 404 that the
+# FIRST response already carried. Fixed: 1 request, 16 ms.
+#
+# 403 IS DELIBERATELY NOT HERE. A segment URL for a LONG VOD carries a SIGNED,
+# EXPIRING token and the CDN answers 403 once that token ages out — the retry
+# below is the only chance to catch a refreshed playlist, so killing it would
+# trade a 6 s wait for a permanently failed 4-hour download. 408/429 stay
+# retryable ("later" is exactly what they mean) and 5xx stays retryable too.
+_SEGMENT_TERMINAL_STATUSES = frozenset({400, 401, 404, 410, 451})
 
 
 def _note_segment_call(platform: str, source: str, *, limited: bool = False) -> None:
@@ -2436,6 +2546,15 @@ def _download_one_segment(
                     raise requests.HTTPError(
                         f"HTTP {r.status_code} for segment {index}"
                     )
+                if r.status_code in _SEGMENT_TERMINAL_STATUSES:
+                    # TERMINAL: the same URL cannot answer differently on a
+                    # second attempt, so the backoff would be a wait for
+                    # nothing. Measured on a real deleted clip: 6 766 ms of 3
+                    # attempts -> 14 ms of one attempt.
+                    raise SegmentTerminalError(
+                        f"HLS segment {index} is gone upstream: HTTP "
+                        f"{r.status_code} for {seg.get('url', '')[:120]}"
+                    )
                 r.raise_for_status()
                 append = _range_append_is_safe(r, have)
                 if not append and have:
@@ -2464,6 +2583,9 @@ def _download_one_segment(
             os.replace(part, path)
             return path
         except _SEGMENT_NO_RETRY:
+            raise
+        except SegmentTerminalError:
+            # Terminal 4xx: one attempt is the whole answer. Do not sleep.
             raise
         except (requests.RequestException, TimeoutError, OSError, RuntimeError) as exc:
             last_exc = exc
@@ -3763,11 +3885,37 @@ def _fetch_googlevideo_range(
     headers: Optional[dict],
     dest: str,
     cancel_event: Optional[threading.Event] = None,
-    max_workers: int = 1,
+    max_workers: int = _GOOGLEVIDEO_PARALLEL_MAX_WORKERS,
     *,
     ceiling: Optional[RateCeiling] = None,
 ) -> None:
-    """HTTP Range fetch of a googlevideo slice to a local file."""
+    """HTTP Range fetch of a googlevideo slice to a local file.
+
+    ``max_workers`` DEFAULTS TO PARALLEL. It used to default to 1, which made
+    the serial 1 MB loop below the path every caller except
+    ``_fetch_googlevideo_window_local`` took — including the deep-seek
+    (``_concat_googlevideo_init_media``) and prefix-cache paths, which pass no
+    width at all.
+
+    MEASURED 2026-11-15 against the real provider (itag 401, 2160p, same byte
+    window, sha256 of the output identical in every arm):
+
+        12 MB window   max_workers=1  2 235 ms  5.37 MB/s
+                       max_workers=4    734 ms 16.35 MB/s   3.04x
+         8 MB window   max_workers=1  1 391 ms
+                       max_workers=4    329 ms                4.23x
+                       max_workers=8    282 ms                4.93x
+                       max_workers=16   297 ms   (no further gain)
+         4 MB window   max_workers=1  1 093 ms
+                       max_workers=4    250 ms                4.37x
+         2 MB window   max_workers=1    485 ms   (below the parallel floor)
+
+    So googlevideo does NOT throttle per connection at these widths: the serial
+    loop was pure loss, and 4 is where the curve flattens (16 is *slower* than
+    8, so more sockets buy nothing). ``_GOOGLEVIDEO_PARALLEL_MIN_BYTES`` keeps
+    small slices serial because 2 MB measured worse parallel — that floor is the
+    provider's own handshake cost, not a cap on our work.
+    """
     b0, b1 = byte_range
     if b1 - b0 <= _GOOGLEVIDEO_RANGE_CHUNK_BYTES:
         _fetch_googlevideo_span_resilient(
@@ -3784,11 +3932,21 @@ def _fetch_googlevideo_range(
         # parallel chunk fetch uses more of the user's bandwidth/CPU for
         # large background jobs (full-VOD warm). Each worker still does resilient
         # 1MB sub-chunks so transient CDN errors are handled inside the slice.
+        #
+        # The worker workspace is DETERMINISTIC (keyed on the destination path
+        # and the window) instead of a fresh mkdtemp per call, and it is only
+        # removed on SUCCESS. mkdtemp here meant one failed worker threw away
+        # every byte the other workers had already fetched — a 3-of-4 failure
+        # cost a full re-download of the span. Each worker file now carries its
+        # own ``.span`` marker, so a re-entry with the SAME split resumes per
+        # worker and a DIFFERENT split is discarded by the marker rather than
+        # spliced.
+        par_dir = f"{dest}.par-{b0}-{b1}"
         try:
-            tmpdir = _tmpdir(prefix="gv_par_")
+            os.makedirs(par_dir, exist_ok=True)
             try:
                 per_worker = total // workers
-                part_files = [os.path.join(tmpdir, f"part_{i}") for i in range(workers)]
+                part_files = [os.path.join(par_dir, f"part_{i}") for i in range(workers)]
                 part_ranges: list[tuple[int, int]] = []
                 for i in range(workers):
                     start = b0 + i * per_worker
@@ -3815,7 +3973,14 @@ def _fetch_googlevideo_range(
                         with open(pf, "rb") as src:
                             shutil.copyfileobj(src, out)
             finally:
-                shutil.rmtree(tmpdir, ignore_errors=True)
+                # Only a COMPLETE span removes the workspace; a failure keeps it
+                # so the next attempt resumes instead of restarting. A stale dir
+                # is reaped by the cache-root scratch reaper.
+                if all(
+                    os.path.isfile(os.path.join(par_dir, f"part_{i}"))
+                    for i in range(workers)
+                ) and os.path.isfile(dest):
+                    shutil.rmtree(par_dir, ignore_errors=True)
             return
         except StaleGooglevideoUrl:
             # some googlevideo hosts reject concurrent ranges from one
@@ -3828,11 +3993,46 @@ def _fetch_googlevideo_range(
                 except OSError:
                     logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
 
-    with open(dest, "wb") as out:
-        pos = b0
+    # SEQUENTIAL PATH (small spans, and the fallback when a host 403s parallel
+    # ranges). It used to `open(dest, "wb")` and start at b0 every time, so a
+    # call that died at 90 % — a CDN blip, a cancelled preview, a bisect — threw
+    # the bytes away and the retry paid for them again. Now the bytes land in
+    # ``dest + ".part"`` beside a ``.span`` marker naming the window they belong
+    # to, and a re-entry with the SAME window resumes at the byte already on
+    # disk. The marker is what makes it safe: a ``.part`` from a DIFFERENT
+    # window (or none) is discarded instead of being spliced.
+    part_path = dest + ".part"
+    span_path = dest + ".span"
+    want_span = f"{b0}-{b1}"
+    resume_at = b0
+    try:
+        if (
+            os.path.isfile(part_path)
+            and os.path.isfile(span_path)
+            and open(span_path, encoding="utf-8").read().strip() == want_span
+        ):
+            on_disk = os.path.getsize(part_path)
+            if 0 <= on_disk <= total:
+                resume_at = b0 + on_disk
+    except OSError:
+        logger.debug("ytdlp_hls: swallowed in a best-effort path", exc_info=True)
+    if resume_at == b0:
+        # No usable partial: start clean and claim the window.
+        with open(span_path, "w", encoding="utf-8") as fh:
+            fh.write(want_span)
+        with open(part_path, "wb"):
+            pass
+    elif resume_at > b0:
+        logger.debug(
+            "googlevideo range resume %d-%d at byte %d (%d already on disk)",
+            b0, b1, resume_at, resume_at - b0,
+        )
+    done = False
+    try:
+        pos = resume_at
         while pos <= b1:
             end = min(pos + _GOOGLEVIDEO_RANGE_CHUNK_BYTES, b1)
-            part = f"{dest}.part"
+            part = f"{dest}.chunk"
             try:
                 _fetch_googlevideo_span_resilient(
                     url,
@@ -3842,10 +4042,14 @@ def _fetch_googlevideo_range(
                     cancel_event,
                     ceiling=ceiling,
                 )
-                with open(part, "rb") as src:
+                with open(part_path, "ab") as out, open(part, "rb") as src:
                     shutil.copyfileobj(src, out)
             except Exception as exc:
-                if out.tell() >= 65536 and end >= b1 - _GOOGLEVIDEO_RANGE_CHUNK_BYTES:
+                on_disk = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+                if (
+                    on_disk >= 65536
+                    and end >= b1 - _GOOGLEVIDEO_RANGE_CHUNK_BYTES
+                ):
                     logger.debug(
                         "googlevideo range tail skipped %d-%d: %s", pos, end, exc
                     )
@@ -3855,6 +4059,15 @@ def _fetch_googlevideo_range(
                 if os.path.isfile(part):
                     os.remove(part)
             pos = end + 1
+        done = True
+    finally:
+        if done:
+            os.replace(part_path, dest)
+            if os.path.isfile(span_path):
+                os.remove(span_path)
+        # On FAILURE the `.part` and its `.span` marker are KEPT on purpose —
+        # that is the whole point of the resume: the next call for the same
+        # window starts at the byte this one reached.
 
 
 def _grow_googlevideo_prefix_cache(
@@ -4986,7 +5199,7 @@ def _download_hls_clip(
             )
             return
 
-    fmt = _find_media_format(info)
+    fmt = _find_media_format(info, prefer_height=prefer_height)
     media_url = fmt["url"]
     headers = fmt.get("http_headers") or headers
     is_progressive = (fmt.get("protocol") or "").lower() in ("https", "http")

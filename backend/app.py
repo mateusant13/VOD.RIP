@@ -922,7 +922,7 @@ async def _app_lifespan(_app: FastAPI):
         # by the frontend when the owner actually scrolls to it.
         sorted_channels = sorted_channels[:2]
 
-        # 5/channel matches YOUTUBE_WARM_VOD_LIMIT; deeper scroll
+        # 8/channel matches YOUTUBE_WARM_VOD_LIMIT; deeper scroll
         # triggers the frontend per-scroll batch warm. 5 -> 1 on 2026-10-20,
         # see above: the bound belongs on how much the app does behind the
         # owner's back at boot, and 250s-per-URL means more coverage is not
@@ -1502,6 +1502,30 @@ async def _app_lifespan(_app: FastAPI):
     if _archive_worker_allowed():
         threading.Thread(target=_boot_archive_worker, daemon=True, name="archive-worker-boot").start()
     else:
+        # A DISABLED CONSUMER STILL LEAVES ORPHANS BEHIND. The dead-owner sweep
+        # lives inside `_boot_archive_worker`, so with the feature off nothing
+        # ever looked at a row its previous owner had claimed — and the row kept
+        # reporting `running` with a frozen progress forever.
+        # MEASURED 2026-11-14 on this box: `transcribe-vod` and `chat-live` both
+        # false, `archive_jobs` held 680 queued + 1 `running` whose
+        # `worker_pid=24584` was already dead, progress stuck at 0.2241 across a
+        # 25 s window, and NO process in the census owned it. The sweep is one
+        # CAS UPDATE and needs no consumer, so it runs here whether or not the
+        # feature is on; without it the queue can never be honest about itself.
+        try:
+            _reclaimed = __import__(
+                "services.archive_db", fromlist=["requeue_dead_owner_jobs"]
+            ).requeue_dead_owner_jobs()
+            if _reclaimed:
+                logging.getLogger(__name__).warning(
+                    "startup: released %d 'running' row(s) whose owning process is gone "
+                    "(worker disabled — the row would otherwise never move)",
+                    _reclaimed,
+                )
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "startup dead-owner sweep failed (worker disabled)", exc_info=True
+            )
         import logging as _lg4; _lg4.getLogger(__name__).info("Archive worker boot skipped (transcribe-vod and chat-live disabled)")
 
     # Entity watcher — scans new transcription segments for saved words /

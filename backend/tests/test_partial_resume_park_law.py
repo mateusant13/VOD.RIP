@@ -60,6 +60,11 @@ def test_a_manifest_with_rows_parks_and_keeps_the_attempt(monkeypatch, isolate_a
     answers = {"n": 7}
 
     def query(sql, *a, **k):
+        # `query` serves BOTH reads the park makes. The stall_count read used to
+        # go through `execute`, which returns a sqlite3.Cursor -- and this stub
+        # answered SELECT with a LIST, so the test exercised the intended shape
+        # instead of the shipped one and the park was broken in production while
+        # green here (measured 2026-11-15, transcription audit D1).
         if "COUNT(*)" in sql:
             return [{"n": answers["n"]}]
         return [{"n": 2}]  # stall_count
@@ -70,8 +75,11 @@ def test_a_manifest_with_rows_parks_and_keeps_the_attempt(monkeypatch, isolate_a
         rowcount = 1
 
     def execute(sql, params=(), **k):
-        if sql.strip().upper().startswith("SELECT"):
-            return [{"n": 2}]  # stall_count
+        # A SELECT reaching `execute` is a DEFECT in the caller (it returns a
+        # Cursor, not rows), so this stub refuses one instead of pretending.
+        assert not sql.strip().upper().startswith("SELECT"), (
+            "_park_partial_resume read through execute(); query() is the read API"
+        )
         written["sql"] = sql
         written["params"] = params
         return Cur()

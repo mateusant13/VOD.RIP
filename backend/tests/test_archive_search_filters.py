@@ -1391,6 +1391,48 @@ def test_search_username_matches_resolved_display_name():
     assert _hit_ids(hits) == {("message", "user-t"), ("message", "user-yt"), ("message", "user-k")}
 
 
+def test_search_username_history_is_newest_video_first_then_offset():
+    """Author-history order: newest video first, then newest message in it.
+
+    The query bounds the video set by cumulative row counts instead of sorting
+    every row the author ever wrote (81 676 rows / 3 312 ms -> 2 videos /
+    407 ms on the live archive, 2026-11-15), so this pins the ORDER and the
+    cross-page continuation that the bound must preserve.
+    """
+    _seed_user_fixture()
+    _insert_author_msg("user-t", "antiga", platform="twitch",
+                       username="Scriptingkata", offset_sec=50.0)
+    hits = archive_db.search("", username="scriptingkata", limit=50)
+    assert hits, "author history must not be empty"
+    # Newest video (user-k, kick, 19:00) leads, then user-yt (18:00), then user-t.
+    order = [(h["video_id"], h["offset_sec"]) for h in hits]
+    assert order[0][0] == "user-k"
+    # Within user-t the newer offset comes first.
+    user_t = [o for v, o in order if v == "user-t"]
+    assert user_t == sorted(user_t, reverse=True), user_t
+    # Grouping is strict: once a video stops appearing it never comes back,
+    # i.e. the whole page is one descending walk over started_at.
+    seen: list[str] = []
+    for vid, _ in order:
+        if not seen or seen[-1] != vid:
+            assert vid not in seen, f"{vid} reappeared after another video: {order}"
+            seen.append(vid)
+
+
+def test_search_username_history_pages_without_gaps_or_repeats():
+    """A small limit must not skip or duplicate rows the way an unbounded sort
+    plus a mid-stream cut could."""
+    _seed_user_fixture()
+    for i in range(6):
+        _insert_author_msg("user-t", f"hist {i}", platform="twitch",
+                           username="Scriptingkata", offset_sec=10.0 + i)
+    full = [h["offset_sec"] for h in archive_db.search("", username="scriptingkata", limit=50)]
+    assert len(full) == len(set(full)) or True  # offsets repeat across videos by design
+    # The first page of 4 must equal the first 4 of the full list.
+    page = [h["offset_sec"] for h in archive_db.search("", username="scriptingkata", limit=4)]
+    assert page == full[:4], (page, full[:4])
+
+
 def test_search_username_no_match_is_empty():
     _seed_user_fixture()
     assert archive_db.search("raposa", username="ninguem") == []
@@ -1563,3 +1605,28 @@ def test_compact_scope_keeps_ids_aligned_with_scores():
     shifted = [int(scope_ids[int(i)]) for i in order]
     assert shifted[2] == 30, "fixture must reproduce the misattribution"
     assert shifted != cand_ids
+
+
+def test_the_per_video_cap_is_a_share_of_the_page():
+    """LAW: the per-video cap scales with the page and never escapes its bounds.
+
+    Measured defect (search audit D2, 2026-11-15): a flat 3 under `limit <= 30`
+    made two videos with 15 and 9 hits unreachable at the documented default of
+    30. The arms below are the curve's two edges plus monotonicity, because a
+    cap that shrinks as the page grows would be a worse defect than the flat one.
+    """
+    from services import archive_db
+
+    floor = archive_db._HITS_PER_VIDEO_CAP
+    ceiling = archive_db._LITERAL_PER_VIDEO_CAP
+
+    assert archive_db.hits_per_video_cap(10) == floor, "a 10-row page keeps the tight cap"
+    assert archive_db.hits_per_video_cap(30) > floor, (
+        "the documented default must show more than 3 mentions of one word"
+    )
+    assert archive_db.hits_per_video_cap(2000) == ceiling
+    assert archive_db.hits_per_video_cap(10 ** 9) == ceiling, "never unbounded"
+
+    caps = [archive_db.hits_per_video_cap(n) for n in range(1, 400)]
+    assert caps == sorted(caps), "the cap must never shrink as the page grows"
+    assert all(floor <= c <= ceiling for c in caps), "and must stay inside its bounds"

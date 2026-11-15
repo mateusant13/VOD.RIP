@@ -33,6 +33,7 @@ from services.preview._state import (
     _ACTIVE_YOUTUBE_PREVIEW_LOCK,
     _CHANNEL_WARM_SLOTS,
     _CHANNEL_WARM_SLOTS_LOCK,
+    _CHANNEL_WARM_SLOTS_MAX,
     _full_warm_queued,
     _MAX_WARM_FAILURES,
     _PREFLIGHT_MUX_INFLIGHT,
@@ -1048,24 +1049,42 @@ def kickoff_youtube_full_mux_warm(
                     logger.info("full-mux warm no variant for h=%d (have %s)", prefer_height, [int(f.get("height") or 0) for f in (variant_formats or [])])
                     return
                 logger.info("full-mux warm starting MuxJob %s -> %s", variant_url[:80], cache_path)
-                # ONE MUX WRITES AT A TIME (deps.FULL_MUX_SEMAPHORE): the warm
-                # semaphore caps how MANY jobs run, not how hard they write, and
-                # eight concurrent full-VOD muxes is the disk burst the box's
-                # watcher named as the top stutter contestant (9.5 MB/s, queue
-                # >=8). Queued, not dropped: this is a background warm.
-                with FULL_MUX_SEMAPHORE:
-                    MuxJob(
-                        video_url=variant_url,
-                        audio_url=audio_url,
-                        output_path=cache_path,
-                        start_sec=0.0,
-                        end_sec=max(0.5, vod_dur),
-                        headers=headers or {},
-                        prefer_height=prefer_height,
-                        vod_url=url,
-                        job_kind="full",
-                        vod_duration=vod_dur,
-                    ).run()
+        except Exception as exc:
+            logger.warning("full-mux warm failed for %s: %s", url[:80], exc, exc_info=True)
+            return
+        # THE MUX DOES NOT HOLD A WARM PERMIT — the resolve above does.
+        #
+        # MEASURED 2026-11-15: `WARM_WORK_SEMAPHORE` (8 permits) was taken
+        # around the resolve AND the blocking `FULL_MUX_SEMAPHORE.acquire()`,
+        # so eight full-VOD mux jobs whose first seven waited on the disk lane
+        # held ALL EIGHT permits while doing nothing. Driven directly:
+        #
+        #   after 80 ms with 8 mux jobs launched:
+        #     a useful resolve-only warm can acquire = False
+        #     all 8 mux jobs finished in 2.02s (they ran ONE at a time)
+        #
+        # That is the whole warm lane spent by the lane that writes the most,
+        # and it is why the persistent mux cache measured EMPTY on this box
+        # while 639 transcribe rows and every hover warm queued behind it.
+        #
+        # The permit exists to bound CONCURRENT EXTRACT/MUX WORK, and the disk
+        # lane already serialises the writes on its own (`FULL_MUX_SEMAPHORE`,
+        # 1 permit). Waiting for the disk is not work, so waiting for it must
+        # not spend the budget of the work that is.
+        try:
+            with FULL_MUX_SEMAPHORE:
+                MuxJob(
+                    video_url=variant_url,
+                    audio_url=audio_url,
+                    output_path=cache_path,
+                    start_sec=0.0,
+                    end_sec=max(0.5, vod_dur),
+                    headers=headers or {},
+                    prefer_height=prefer_height,
+                    vod_url=url,
+                    job_kind="full",
+                    vod_duration=vod_dur,
+                ).run()
         except Exception as exc:
             logger.warning("full-mux warm failed for %s: %s", url[:80], exc, exc_info=True)
 
@@ -1477,7 +1496,7 @@ def warm_youtube_resolve_only(
 
     When ``channel_key`` is set, the warmed URL is tracked in a per-channel
     slot list. The oldest entry is evicted when the channel exceeds the max
-    of 5 warm slots, so the frontend's YOUTUBE_WARM_VOD_LIMIT is respected
+    of `_CHANNEL_WARM_SLOTS_MAX` (8) slots, so the frontend's YOUTUBE_WARM_VOD_LIMIT is respected
     on the backend side too.
     """
     from services.preview.prog_head import _prog_head_paths
@@ -1568,30 +1587,10 @@ def warm_youtube_resolve_only(
             "YouTube session snapshot ready: %s h=%d sid=%s",
             snap[0][:11], snap[1], snap[2]["session_id"][:8],
         )
-        # Track in warm cache + per-channel slots for eviction
-        key = _youtube_warm_inflight_key(url)
-        with _YOUTUBE_WARM_CACHE_LOCK:
-            _YOUTUBE_WARM_CACHE[key] = (time.time(), snap)
-        if channel_key:
-            with _CHANNEL_WARM_SLOTS_LOCK:
-                slots = _CHANNEL_WARM_SLOTS.setdefault(channel_key, [])
-                slots.append(key)
-                while len(slots) > 10:
-                    evict_key = slots.pop(0)
-                    with _YOUTUBE_WARM_CACHE_LOCK:
-                        _YOUTUBE_WARM_CACHE.pop(evict_key, None)
-                    import shutil
-                    # Delete on-disk prog head segments for the evicted video
-                    for h in (144, 240, 360, 480, 720, 1080):
-                        bin_p, meta_p = _prog_head_paths(evict_key, h)
-                        if bin_p.is_file():
-                            bin_p.unlink(missing_ok=True)
-                        if meta_p.is_file():
-                            meta_p.unlink(missing_ok=True)
     else:
         logger.debug("session snapshot skipped for %s (unsupported type)", url[:80])
     # Track in warm cache + per-channel slot eviction so the backend doesn't
-    # hold more warmed entries than the frontend YOUTUBE_WARM_VOD_LIMIT of 5.
+    # hold more warmed entries than the frontend YOUTUBE_WARM_VOD_LIMIT of 8.
     if snap:
         from services.youtube_innertube import youtube_watch_url_to_key
 
@@ -1603,10 +1602,16 @@ def warm_youtube_resolve_only(
             with _CHANNEL_WARM_SLOTS_LOCK:
                 slots = _CHANNEL_WARM_SLOTS.setdefault(channel_key, [])
                 slots.append(url[:200])
-                while len(slots) > 5:
+                # THE OWNER ASKED FOR THE TOP 8 PER CHANNEL, not 5. Eight is
+                # what the frontend warms (`YOUTUBE_WARM_VOD_LIMIT`); the two
+                # numbers must agree or the backend evicts an entry the
+                # frontend believes is warm, and that click pays a cold
+                # extract - the exact stall the warm tier exists to remove.
+                while len(slots) > _CHANNEL_WARM_SLOTS_MAX:
                     evicted = slots.pop(0)
                     evicted_key = youtube_watch_url_to_key(evicted)
                     if evicted_key:
-                        _YOUTUBE_WARM_CACHE.pop(evicted_key, None)
+                        with _YOUTUBE_WARM_CACHE_LOCK:
+                            _YOUTUBE_WARM_CACHE.pop(evicted_key, None)
     _warm_note_success()
     return True

@@ -24,6 +24,8 @@ import {
   LIVE_BUFFERING_PAINT_MS,
   __resetBufferingShieldForTests,
   bufferingPaintMsFor,
+  warmBatchGapMs,
+  WARM_BATCH_GAP_MAX_MS,
 } from './previewPlayerUtils';
 
 describe('youtubePreviewAllowHeights (quality policy)', () => {
@@ -872,5 +874,28 @@ describe('attachPreviewBufferingListeners paint threshold', () => {
     // stream painted "Buffering…" at 180 ms.
     expect(bufferingPaintMsFor(true)).toBe(LIVE_BUFFERING_PAINT_MS);
     expect(bufferingPaintMsFor(false)).toBe(DEFAULT_BUFFERING_PAINT_MS);
+  });
+});
+
+describe('warmBatchGapMs — the batch rests a duty cycle of what it cost', () => {
+  // MEASURED 2026-11-15: an 8-URL batch answers in 15 ms, so the old flat
+  // 400 ms made a 40-row wave pay 2 000 ms of sleep for 75 ms of work. The
+  // gap now follows the batch's own cost. Both directions matter: it must
+  // shrink for a fast batch (the optimization) and stay generous for a slow
+  // one (the protection the constant existed for).
+  it('a fast batch no longer pays the full 400 ms', () => {
+    expect(warmBatchGapMs(15)).toBe(60);
+  });
+
+  it('a slow batch still rests the full ceiling', () => {
+    expect(warmBatchGapMs(100)).toBe(400);
+    expect(warmBatchGapMs(5_000)).toBe(400);
+  });
+
+  it('linear in between, and never negative', () => {
+    expect(warmBatchGapMs(50)).toBe(200);
+    expect(warmBatchGapMs(0)).toBe(0);
+    expect(warmBatchGapMs(-5)).toBe(WARM_BATCH_GAP_MAX_MS);
+    expect(warmBatchGapMs(Number.NaN)).toBe(WARM_BATCH_GAP_MAX_MS);
   });
 });

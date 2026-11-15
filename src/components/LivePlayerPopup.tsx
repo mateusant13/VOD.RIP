@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Captions, ExternalLink, Languages, Loader2, Maximize2, Minimize2, MessageSquare, Pause, Play, Search, Type, Volume2, VolumeX, RefreshCw, X } from 'lucide-react';
+import { Captions, Disc, ExternalLink, Languages, Loader2, Maximize2, Minimize2, MessageSquare, Pause, Play, Search, Type, Volume2, VolumeX, RefreshCw, X } from 'lucide-react';
 import { apiDelete, apiGet, apiPost } from '../hooks/useApiClient';
 import { archiveVideoIdFromUrl } from '../archiveScope';
 import { buildVodUrl } from '../channelUtils';
@@ -116,6 +116,10 @@ interface LivePlayerPopupProps {
   frameSnapRect?: FrameRect | null;
   /** Release this popup from its frame cell (a drag started). */
   onUnsnap?: () => void;
+  /** Start recording the live stream to disk via POST /api/download/live.
+   *  Absent → the record button is not rendered (the popup stays usable in
+   *  hosts that have no download manager wired). */
+  onRecordLive?: (entry: LiveEntry) => void | Promise<void>;
 }
 
 interface LevelInfo {
@@ -341,7 +345,7 @@ export function LivePlayerPopup(props: LivePlayerPopupProps) {
   return <LivePlayerPopupBody {...props} />;
 }
 
-function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug, channel, vodUrl, onOpenHit, onNotFoundChannel, savedChannels, cascadeIndex = 0, zIndex, onBringToFront, liveSessionPrefetchRef, popupId, frameMode = false, frameSnapRect = null, onUnsnap }: LivePlayerPopupProps) {
+function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug, channel, vodUrl, onOpenHit, onNotFoundChannel, savedChannels, cascadeIndex = 0, zIndex, onBringToFront, liveSessionPrefetchRef, popupId, frameMode = false, frameSnapRect = null, onUnsnap, onRecordLive }: LivePlayerPopupProps) {
   const { t } = useI18n();
   // Plugin gates for the two surfaces INSIDE the player. Each one removes its
   // control from the screen when its plugin is off (the owner's "plugin
@@ -389,6 +393,28 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     [entries, entry],
   );
   const [entryIndex, setEntryIndex] = useState(0);
+  /** True while the POST is in flight OR a recording this popup started is
+   *  still running. The button is disabled meanwhile so a double-click cannot
+   *  start two recorders on one stream (that writes two files). */
+  const [recording, setRecording] = useState(false);
+  const recordArmedRef = useRef(false);
+
+  /** Ask App to start the recording. The App owns the folder prompt and the
+   *  queue, so this is a hand-off, not an API call from here. */
+  const handleRecord = useCallback(async () => {
+    if (!onRecordLive || recordArmedRef.current) return;
+    recordArmedRef.current = true;
+    setRecording(true);
+    try {
+      await onRecordLive(entry);
+    } finally {
+      // The recording itself runs server-side and outlives this popup; the
+      // button re-arms once the POST settled so a second recording can be
+      // started after the user cancels the first in the queue.
+      recordArmedRef.current = false;
+      setRecording(false);
+    }
+  }, [entry, onRecordLive]);
   const entryIndexRef = useRef(0);
   /** The entry this popup is currently playing (== `entry` until a fallback). */
   const activeEntry = allEntries[entryIndex] ?? entry;
@@ -1849,7 +1875,15 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       } = { url: activeEntry.url, is_live: true };
       if (activeEntry.headers) body.headers = activeEntry.headers;
       if (activeEntry.platform) body.platform = activeEntry.platform;
-      if (vodUrl) body.vod_url = vodUrl;
+      // The DVR rail needs a KICK.COM URL to learn the channel slug from: Kick
+      // serves live video from `playback.live-video.net`, so the master URL
+      // carries no slug and the backend answered "no archive" for every Kick
+      // channel (measured 2026-11-15). `vodUrl` is only present when the
+      // channel's list already enumerated a VOD; otherwise the channel page is
+      // the right thing to send — the backend treats a non-VOD URL as "resolve
+      // by slug" rather than failing.
+      const archiveHint = vodUrl ?? channelSlug ?? undefined;
+      if (archiveHint) body.vod_url = archiveHint;
 
       // Consume a pre-warmed session (from channel hover) if the URL matches.
       // skip the entire retry loop — the session is ready.
@@ -2910,6 +2944,26 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* RECORD: the only affordance that reaches POST /api/download/live.
+              Before this button the endpoint had ZERO callers while README
+              line 22 promised "Record live streams" — the feature was shipped
+              as an API nothing invoked (2026-11-15 audit, F-4). */}
+          {onRecordLive && mode === 'live' && (
+            <button
+              type="button"
+              className={`live-popup-record p-1 shrink-0 transition-colors ${
+                recording
+                  ? 'text-red-400 hover:text-red-300'
+                  : 'text-zinc-500 hover:text-white'
+              }`}
+              onClick={() => void handleRecord()}
+              disabled={recording}
+              title={t('Record this live stream to disk')}
+              aria-label={t('Record this live stream to disk')}
+            >
+              {recording ? <Loader2 size={13} className="animate-spin" /> : <Disc size={13} />}
+            </button>
+          )}
           {channelUrl && (
             <button
               className="live-popup-link text-zinc-500 hover:text-white p-1 shrink-0"

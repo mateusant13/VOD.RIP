@@ -880,8 +880,44 @@ export const WARM_REPEAT_WINDOW_MS = 90_000;
 export const WARM_BATCH_CONCURRENCY = 2;
 /** URLs per POST — one platform tail fits in one batch. */
 export const WARM_BATCH_SIZE = 8;
-/** Rest between background batches, so a visible-row warm always finds a slot. */
-export const WARM_BATCH_GAP_MS = 400;
+/**
+ * Rest between background batches, as a DUTY CYCLE of the batch's own cost.
+ *
+ * It used to be a flat `400` ms, which is the shape AGENTS.md forbids
+ * ("otimizar de forma extrema ... do que simplesmente fazer um hard cap pra
+ * recurso"): a fixed delay that bounds nothing, because the cost it is meant
+ * to yield to follows the box. MEASURED 2026-11-15 against this app's own
+ * route: an 8-URL batch answers in **15 ms**, so a 40-row wave paid
+ * `5 x 400 = 2000 ms` of pure sleep for `5 x 15 = 75 ms` of actual work — and
+ * the batch route is not what a click waits on either (a click never acquires
+ * `WARM_WORK_SEMAPHORE`; `deps.py` says so and `session.py` never takes it).
+ * The slot an empty row needs is already granted by the backend's ORDERED
+ * admission (`_kick_wave_admit`: a channel-open block goes to the FRONT of the
+ * lane), so the sleep was not the thing protecting it.
+ *
+ * A real duty cycle: wait `ratio x` what the batch just cost, clamped, so a
+ * slow box still yields generously and a fast one does not idle. Measured form
+ * of the same rule in AGENTS.md root ("each batch times itself and sleeps a
+ * declared multiple of the time it just spent working").
+ */
+export const WARM_BATCH_GAP_RATIO = 4;
+/** Floor/ceiling of the computed gap: never spin, never stall a wave. */
+export const WARM_BATCH_GAP_MIN_MS = 0;
+export const WARM_BATCH_GAP_MAX_MS = 400;
+
+/**
+ * How long to rest after a batch that cost `elapsedMs`.
+ *
+ * The old flat 400 ms is now the CEILING, not the constant: a batch that cost
+ * 15 ms rests 60 ms, and only a batch that genuinely took ~100 ms rests the
+ * full 400 ms. Bounded at both ends so an instrument glitch cannot spin or
+ * stall the wave.
+ */
+export function warmBatchGapMs(elapsedMs: number): number {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return WARM_BATCH_GAP_MAX_MS;
+  const want = elapsedMs * WARM_BATCH_GAP_RATIO;
+  return Math.min(WARM_BATCH_GAP_MAX_MS, Math.max(WARM_BATCH_GAP_MIN_MS, Math.round(want)));
+}
 /**
  * Same-stream duplicates arrive from three APIs whose clocks disagree. A title
  * match alone is not enough (a channel can stream "Ranked" every day), so the
@@ -961,15 +997,19 @@ function sameWarmVod(a: WarmPlanRow, b: WarmPlanRow): boolean {
   return Math.abs(sa - sb) <= spanMs;
 }
 
-/** Long-form VOD only: clips, Shorts and members-only rows are cheap or
- *  impossible on click, so background traffic must not spend a slot on them. */
+/** Rows worth a warm slot: everything whose click would otherwise pay a cold
+ *  resolve. Shorts and members-only rows stay out; CLIPS ARE IN, measured
+ *  2026-11-15 — a cold clip row took 3407 ms to playing media on the owner's tab
+ *  (create=88, ready=3126, media=193) while the same clip warm answered in 15 ms.
+ *  The old rule called clips "cheap on click" and excluded them, which is
+ *  exactly why the one clip that missed the head warm was the only FAIL arm. */
 function isWarmablePlanRow(v: WarmPlanRow): boolean {
   const url = (v.url ?? '').trim();
   if (!url) return false;
   if (v.availability === 'subscriber_only') return false;
-  if (v.content_kind === 'clip' || v.content_kind === 'short') return false;
+  if (v.content_kind === 'short') return false;
   if (isShortsVideo(v)) return false;
-  return !isClipUrl(url);
+  return true;
 }
 
 export type WarmPlatformPlan = {

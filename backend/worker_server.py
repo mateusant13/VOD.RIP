@@ -1115,6 +1115,113 @@ def _stall_state(
 
 
 _BOX_STARVED_PRIMED = False
+# Mean milliseconds per completed disk operation at which the disk counts as
+# saturated for the stall verdict. 20 ms is the amber threshold this tree's own
+# gate already uses (`scripts/verify-live-preview-3s.mjs`, `disk-latency=`,
+# measured rationale: "a busy disk slows every arm at once").
+_DISK_SATURATED_MS = 20.0
+# Lazily-opened PDH query for `\PhysicalDisk(_Total)\Avg. Disk sec/Transfer`.
+# A PERSISTENT query is what makes one non-blocking poll possible: PDH averages
+# over the interval since the previous `PdhCollectQueryData`, so the watchdog's
+# own 15 s tick IS the collection window and the probe never sleeps.
+_PDH_STATE: Optional[dict] = None
+_PDH_FMT_DOUBLE = 0x00000200
+_PDH_INVALID_DATA = {0xC0000BC6, 0xC0000BBA}   # no base yet / not computable
+
+
+def _pdh_disk_latency_ms() -> float:
+    """Mean disk transfer latency in ms from the live PDH counter, or 0.0.
+
+    WHY PDH AND NOT psutil (measured 2026-11-15 on this host):
+
+    | reading                          | quiet | 640 MB of fsynced writes |
+    |----------------------------------|-------|--------------------------|
+    | `busy_time`                      | absent on win32 (field does not exist) |
+    | `read_time + write_time` / window | 0.0 % | 0.2 % — vs an 85 % bar |
+    | `service_time / op_count`         | 0.0 ms | 0.005 ms — vs a 20 ms bar |
+    | PDH `Avg. Disk sec/Transfer`      | real  | real (the gate reads 0.3-59 ms on this box) |
+
+    The psutil families all measure *device* time, which Windows does not charge
+    the way POSIX `busy_time` does, so every one of them answers ~0 and the disk
+    half of `_box_starved` could never fire. PDH is the platform's own cooked
+    counter and is the instrument `I:/!manager/tools/performance-gate.py` already
+    trusts on this host (it records `disk-latency=0.4ms`, `59.1ms` in real runs).
+
+    Non-blocking: one `PdhCollectQueryData` per call, no sleep, no PowerShell.
+    A failure answers 0.0 (no evidence, no reprieve) and closes the query so the
+    next tick retries cleanly.
+    """
+    global _PDH_STATE
+    try:
+        import ctypes
+
+        class _COUNTERVALUE(ctypes.Structure):
+            class _U(ctypes.Union):
+                _fields_ = [
+                    ("longValue", ctypes.c_long),
+                    ("doubleValue", ctypes.c_double),
+                    ("largeValue", ctypes.c_longlong),
+                ]
+
+            _anonymous_ = ("u",)
+            _fields_ = [("CStatus", ctypes.c_ulong), ("u", _U)]
+
+        if _PDH_STATE is None:
+            pdh = ctypes.WinDLL("pdh", use_last_error=True)
+            pdh.PdhOpenQueryW.argtypes = [
+                ctypes.c_wchar_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)
+            ]
+            pdh.PdhOpenQueryW.restype = ctypes.c_long
+            pdh.PdhAddEnglishCounterW.argtypes = [
+                ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            pdh.PdhAddEnglishCounterW.restype = ctypes.c_long
+            pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+            pdh.PdhCollectQueryData.restype = ctypes.c_long
+            pdh.PdhGetFormattedCounterValue.argtypes = [
+                ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(_COUNTERVALUE),
+            ]
+            pdh.PdhGetFormattedCounterValue.restype = ctypes.c_long
+            pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
+            pdh.PdhCloseQuery.restype = ctypes.c_long
+            query = ctypes.c_void_p()
+            if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)) != 0:
+                return 0.0
+            handle = ctypes.c_void_p()
+            rc = pdh.PdhAddEnglishCounterW(
+                query, r"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer", 0,
+                ctypes.byref(handle),
+            )
+            if rc != 0:
+                pdh.PdhCloseQuery(query)
+                return 0.0
+            _PDH_STATE = {"pdh": pdh, "query": query, "handle": handle, "struct": _COUNTERVALUE}
+        st = _PDH_STATE
+        pdh = st["pdh"]
+        if pdh.PdhCollectQueryData(st["query"]) != 0:
+            return 0.0
+        value = st["struct"]()
+        ctype = ctypes.c_ulong()
+        rc = pdh.PdhGetFormattedCounterValue(
+            st["handle"], _PDH_FMT_DOUBLE, ctypes.byref(ctype), ctypes.byref(value)
+        ) & 0xFFFFFFFF
+        if rc != 0:
+            # PDH_INVALID_DATA on the very first collect means "no base yet" -
+            # the next tick has one. Any other code leaves the query broken, so
+            # drop it and reopen on the following tick.
+            if rc not in _PDH_INVALID_DATA:
+                try:
+                    pdh.PdhCloseQuery(st["query"])
+                except Exception:  # noqa: BLE001 - a diagnostic must never raise
+                    pass
+                _PDH_STATE = None
+            return 0.0
+        return float(value.doubleValue) * 1000.0
+    except Exception:
+        _PDH_STATE = None
+        return 0.0
 
 
 def _box_starved(threshold: float = 0.85) -> bool:
@@ -1135,6 +1242,18 @@ def _box_starved(threshold: float = 0.85) -> bool:
 
     A probe failure answers False: the caller then keeps its old, stricter
     behaviour instead of gaining a reprieve it cannot justify.
+
+    DISK SATURATION IS STARVATION TOO (measured 2026-11-15). The CPU reading
+    alone answers "not starved" on a box another lane is holding with disk
+    traffic, and that is the shape the owner's stutter DM reported: `io
+    188MB/s (162.7 ops/s)` on the volume the transcribe child loads its models
+    from. A child blocked behind that queue burns no CPU AND moves no bytes for
+    the whole wait — a completed read is what increments its io counter — so
+    the watchdog read "frozen marks + 0 CPU + 0 bytes" and killed a healthy
+    child at exactly one bound. Killing it then spawned a fresh child whose
+    first act is re-reading 1 653.6 MB of models, which is the burst that was
+    reported. The disk reading therefore belongs here, beside the CPU one, so
+    the same bounded reprieve (3x the bound) covers both pressure classes.
     """
     global _BOX_STARVED_PRIMED
     try:
@@ -1142,9 +1261,18 @@ def _box_starved(threshold: float = 0.85) -> bool:
 
         if not _BOX_STARVED_PRIMED:
             psutil.cpu_percent(interval=None)
+            _pdh_disk_latency_ms()  # opens the PDH query; answers 0.0 on the first collect
             _BOX_STARVED_PRIMED = True
             return False
-        return psutil.cpu_percent(interval=None) >= threshold * 100.0
+        if psutil.cpu_percent(interval=None) >= threshold * 100.0:
+            return True
+        # DISK ARM: mean transfer latency from the platform's own PDH counter.
+        # 20 ms is the amber threshold this tree's gate already uses
+        # (`scripts/verify-live-preview-3s.mjs`, `disk-latency=`: "a busy disk
+        # slows every arm at once"). psutil cannot answer this on Windows —
+        # `busy_time` does not exist on win32 and `read_time`/`write_time` stay
+        # at ~0 under 640 MB of fsynced writes; see `_pdh_disk_latency_ms`.
+        return _pdh_disk_latency_ms() >= _DISK_SATURATED_MS
     except Exception:
         return False
 
@@ -1751,6 +1879,13 @@ def _has_resumable_prefix(entry: Path) -> bool:
     Four videos repeated that cycle. Every row that finished its fetch and
     then hit any non-zero exit re-paid its whole download.
     """
+    try:
+        from services.archive_transcribe import _has_audio_to_resume
+
+        if _has_audio_to_resume(entry):
+            return True
+    except Exception:  # noqa: BLE001 - fall through to the local rule
+        pass
     try:
         for f in entry.iterdir():
             if f.name.endswith(".flac") and f.is_file() and f.stat().st_size > 0:

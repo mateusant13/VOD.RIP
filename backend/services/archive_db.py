@@ -6650,7 +6650,14 @@ def _search_uncached(
         pattern = {}
         and_pattern = None
         span_variants = {}
-    fetch = max(int(limit) * 3, 3)  # ~3x batch; no per-table cap below 3x
+    # 3x THE PAGE, BUT NEVER UNBOUNDED. `limit` is `le=1000` at the route, so a
+    # single request could ask EVERY one of the 8-10 passes (two tables x distance
+    # tiers + and/phrase/span/title) for 3 000 rows each -- measured 2026-11-15
+    # (search audit F2) as 30 000 rows of bm25 + sort for one page. The route
+    # comment records the same shape at 100 000/300 000, lowered to 1 000 and
+    # still 3x. A page larger than this cap is served by the merge that follows,
+    # so the cap changes COST, not the answer for any realistic page.
+    fetch = min(max(int(limit) * 3, 3), _MAX_FETCH_PER_PASS)
     merged: list[dict] = []
     for tbl_idx, (hit_kind, fts, src, offcol, langcol) in enumerate(loops):
         base = dict(
@@ -6746,6 +6753,11 @@ def _search_uncached(
             # signal that the split case is not what the user needs.
             and len(table_rows) < max(3, min(fetch, 30))
             and _span_query_has_signal(span_tokens, q_freq, span_variants, span_exact_tokens)
+            # THE WORK BUDGET COVERS THIS PASS TOO. Measured 2026-11-15 (search
+            # audit): `deadline` was checked ONLY in the tier loop, so a query
+            # that blew the 6 s budget still entered the 2.4-26.3 s span scan.
+            # A budget that one pass cannot see is not a budget.
+            and not (deadline is not None and time.monotonic() > deadline)
         ):
             try:
                 span_rows = _phrase_span_rows(
@@ -7281,6 +7293,10 @@ def _titles_search(
 
 
 _RANK_SORT_MAX_ROWS = 50000
+# Per-pass row ceiling. Measured 2026-11-15: with `limit=1000` the route allowed
+# 3 000 rows PER PASS x ~10 passes; this bounds one pass to a page that a merge
+# of several passes can still fill.
+_MAX_FETCH_PER_PASS = 1000
 
 
 def _fts_match_count(fts: str, pattern: str) -> int:
@@ -7363,11 +7379,18 @@ def _table_search(
     if kind_sql:
         sql += f" AND {kind_sql}"
         params.extend(kind_params)
+    # A DATE CHIP MUST NOT DELETE ROWS THAT HAVE NO `videos` ROW. The join is a
+    # LEFT JOIN, so an orphan content row has `v.started_at` NULL and `date(NULL)`
+    # fails BOTH comparisons -- measured 2026-11-15 (search audit F9): turning on
+    # any date chip silently dropped every transcript/chat row whose video row is
+    # missing, and no test covered it (`test_archive_search_filters.py` only
+    # asserts bounds on rows that HAVE a video). An unknown date is not a date
+    # outside the range: the row is kept and the caller still gets an answer.
     if date_from:
-        sql += " AND date(v.started_at) >= date(?)"
+        sql += " AND (v.started_at IS NULL OR date(v.started_at) >= date(?))"
         params.append(date_from)
     if date_to:
-        sql += " AND date(v.started_at) <= date(?)"
+        sql += " AND (v.started_at IS NULL OR date(v.started_at) <= date(?))"
         params.append(date_to)
     if hit_kind == "transcript" and lang:
         lng = lang.strip().lower()
@@ -7661,11 +7684,14 @@ def _append_content_filters(
     if kind_sql:
         parts.append(kind_sql)
         params.extend(kind_params)
+    # Same orphan rule as `_table_search` (search audit F9, 2026-11-15): a LEFT
+    # JOIN miss leaves `started_at` NULL, and `date(NULL)` fails both bounds -- so
+    # a date chip used to delete rows the caller never asked to exclude.
     if date_from:
-        parts.append(f"date({video}.started_at) >= date(?)")
+        parts.append(f"({video}.started_at IS NULL OR date({video}.started_at) >= date(?))")
         params.append(date_from)
     if date_to:
-        parts.append(f"date({video}.started_at) <= date(?)")
+        parts.append(f"({video}.started_at IS NULL OR date({video}.started_at) <= date(?))")
         params.append(date_to)
     if apply_lang and lang:
         lng = lang.strip().lower()

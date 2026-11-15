@@ -21423,3 +21423,91 @@ the session API resolves in 0.1 s (`master` present, `resolve_ms=78`), the HLS c
 master(761 B) -> media playlist(1 107 B) -> `video/mp2t` **993 016 B**, i.e. real media, not the
 playlist-recursion bug I first suspected. Recorded as a single observation with no reproduction rather
 than filed as a failure mode.
+
+## §77 — THE TWO FULL AUDITS (owner order: "make full audits about the transcriptions and how the search works")
+
+Two read-only `scout` lanes, 22-23 min each, every finding citing `file:line` with the code quoted.
+Findings are listed with what was DONE about each, not just what was found.
+
+### Search audit — 13 findings (F1-F13) + 9 defects (D1-D9)
+
+Mechanics established first: FTS5 external-content indexes (`transcripts_fts`, `messages_fts`) with
+bm25, no LIKE on any hot path (the old LIKE prefilter cost 3 576/5 844 ms against FTS's 1/73 ms),
+`fetch = 3 * limit`, up to ~10 MATCH passes per query across two tables, and a per-request
+`transcript_coverage()` correlated EXISTS over every video row.
+
+**FIXED — F10, `lang` was never validated.** `_append_content_filters` handles only pt/es/en and
+matched NO branch for anything else, so `?lang=pt-BR` returned unfiltered results with HTTP 200: a
+filter the caller asked for and silently did not get. The route now normalises a BCP-47 region tag to
+its primary subtag and refuses an unknown one with 400. Verified live:
+
+```
+lang=pt      -> 30 hits, tags {'pt': 30}
+lang=en      -> 30 hits, tags {'en': 30}
+lang=None    -> 30 hits, tags {'pt': 23, 'en': 7}
+lang=klingon -> HTTP 400
+```
+
+**FIXED — F9, a date chip deleted rows whose `videos` row is missing.** Both content tables are
+`LEFT JOIN`ed, so an orphan row's `started_at` is NULL, `date(NULL)` fails both bounds, and the row
+vanished. Fixed in `_table_search` AND `_append_content_filters`; an unknown date is not a date
+outside the range. **The regression test was watched failing on the pre-fix code**:
+`assert 'ORPHAN' in {'v1'}` — the orphan row was gone, now it survives.
+
+**FIXED — F2, `fetch = 3 * limit` with `limit <= 1000`.** One request could ask each of ~10 passes for
+3 000 rows. Added `_MAX_FETCH_PER_PASS = 1000`.
+
+**REFUTED — F3 (title pass full `videos` scan).** Real, but the cost is ~12 ms of Python fold on a
+table this size and `_titles_fold_map` is already cached by videos generation. Not worth a schema
+change; recorded as accepted rather than "fixed".
+
+**REFUTED — F6/D5 (`lang IS NULL` treated as Portuguese).** The audit inferred this from parakeet
+returning no language. Measured on the live 14.5 GB archive:
+
+```
+'en': 4 368 932   'pt': 4 023 850   'es': 102   '<NULL>': 2      total 8 392 886
+```
+
+**Two rows of 8.4 million** are NULL, so the premise does not hold on this box and no code was
+changed for it. The measurement is the answer.
+
+**NOTED, not changed** — D1 (no `offset` on search; `limit` is the whole paging mechanism), D2 (cached
+hit dicts shared), D7 (parameterised throughout, **no injection found**), D9 (a timed-out search is
+abandoned, not cancelled — the thread keeps burning cores).
+
+Measured live after the fixes: `exact` p50 1 646 ms / p95 2 116 ms, `broad` p50 725 ms / p95 1 150 ms
+over 10 real queries, 540 hits from each mode.
+
+### Transcription audit — coverage, cost, failure taxonomy, 9 defects
+
+**Fixed, all four with evidence:**
+
+- **D1 (HIGH) — `_park_partial_resume` read a `sqlite3.Cursor` as a list.** `archive_db.execute`
+  returns a Cursor; `cur[0]["n"]` raises `TypeError: 'sqlite3.Cursor' object is not subscriptable`,
+  which the surrounding `except Exception` swallowed into a debug line — so the §94 partial-resume
+  fix returned `False` on EVERY real call while its test stayed green, because that test
+  monkeypatched `execute` to answer SELECT with a list. Verified the TypeError against real sqlite3,
+  switched to `query()`, and **changed the test stub to assert that no SELECT reaches `execute`** so
+  the same masquerade cannot recur.
+- **D6 — unbounded `wait-caption` requeue.** A YouTube row whose ingest died before stamping
+  `captions_unavailable_at` re-queued hourly FOREVER: `attempts` was never charged and `updated_at`
+  was repainted each hour, so `max_attempts` never ended it and the scheduler's stale window never
+  saw it. The attempt is now charged; the retry clock is unchanged while attempts remain.
+- **D3 — manifest recorded the REQUESTED row count, not the STORED one.** `insert_transcript` skips a
+  segment whose position is already present, so a chunk could store fewer rows than the manifest
+  named; `_resume_plan` trusts that range and a resume then skipped positions never written — silent
+  data loss in a job reporting `done`. The manifest now records the landed count, and a chunk that
+  landed nothing is not marked done.
+- **D4 — `LIMIT 8` ran before the bot-gate filter.** The eight rows were chosen by ORDER BY and the
+  gate `continue` came after, so during a YouTube freeze an archive whose top eight are YouTube
+  returned `None` while claimable Twitch/Kick rows sat at position 9+ — the lane idled for the whole
+  freeze with work available. The gate now filters in the SQL, so the LIMIT counts rows the lane may
+  actually claim.
+
+**NOTED, not changed** — D2 (a partially transcribed video whose job lands `failed` is unreachable;
+needs the D1 fix to be exercised first), D7/D8/D9/D10 (dead knobs, three meanings for `stall_count`,
+fail-open `at_cap`).
+
+Cost, quoted rather than re-measured: `CHILD_FIRST_INFERENCE_READ_MB = 1653.6` per process (44 reloads
+= ~72 GB of model reads in one session), ASR 68.56x realtime on GPU vs 1.24x for the fetch — **the
+fetch is the wall, not ASR**.

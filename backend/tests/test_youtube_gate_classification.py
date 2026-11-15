@@ -56,7 +56,10 @@ def test_preview_retries_soft_verdict_falls_through_to_fallback():
         _retry_patches(stack, ("retry", "LOGIN_REQUIRED", "Video unavailable"))
         with pytest.raises(RuntimeError) as ei:
             _youtube_extract_preview_with_retries(YOUTUBE_URL, {})
-    assert str(ei.value) == "YouTube preview unavailable for this video"
+    # The PREFIX is the contract (every caller and the neg-cache markers match
+    # it); the suffix carries the LANE EVIDENCE that lets the terminal
+    # classifiers see why nothing played — see the raise site in ytdlp_hls.
+    assert str(ei.value).startswith("YouTube preview unavailable for this video")
 
 
 def test_preview_retries_fatal_verdict_aborts_with_reason():

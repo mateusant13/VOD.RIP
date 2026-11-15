@@ -51,6 +51,12 @@ _YOUTUBE_WARM_INFLIGHT: Dict[str, threading.Event] = {}
 _YOUTUBE_WARM_CACHE: dict[str, Any] = {}
 
 # --- Channel warm slots ---
+# How many videos per channel stay warm. The OWNER'S NUMBER: "if top 8 videos
+# from each channel/platform, they should be warm". The frontend's
+# YOUTUBE_WARM_VOD_LIMIT must equal this - when the two disagree the backend
+# evicts an entry the frontend still believes is warm, and that click pays a
+# cold extract.
+_CHANNEL_WARM_SLOTS_MAX: int = 8
 _CHANNEL_WARM_SLOTS: dict[str, list[str]] = {}
 
 # --- YouTube warm cooldown ---

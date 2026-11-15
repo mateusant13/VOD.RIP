@@ -1,0 +1,8499 @@
+{
+ "label": "before-clone-2jobs",
+ "cmd": [
+  "py",
+  "-3",
+  "C:/Users/Administrador/Desktop/Nova pasta (3)/TESTE/VOD.RIP/runs/TC-20261109-data/pass-once.py"
+ ],
+ "rc": 0,
+ "elapsed_s": 168.7,
+ "peak_read_mbs": 343.25,
+ "peak_disk_op_ms": 0.11,
+ "tree_total_read_mb": 1653.6,
+ "pid_read_mb": {
+  "39208": 0.0,
+  "38728": 1641.9,
+  "46224": 4.1,
+  "38076": 0.0,
+  "32936": 0.0,
+  "9732": 0.0,
+  "45676": 0.0,
+  "45168": 0.0,
+  "29172": 0.6,
+  "38868": 4.2,
+  "42508": 0.0,
+  "45924": 0.0,
+  "30132": 0.0,
+  "40716": 0.0,
+  "24752": 0.0,
+  "41136": 0.0,
+  "33912": 0.0,
+  "33908": 0.0,
+  "46428": 2.8,
+  "25660": 0.0
+ },
+ "pid_names": {
+  "39208": "py.exe",
+  "38728": "python.exe",
+  "46224": "powershell.exe",
+  "38076": "conhost.exe",
+  "32936": "ffmpeg.exe",
+  "9732": "conhost.exe",
+  "45676": "nvidia-smi.exe",
+  "45168": "conhost.exe",
+  "29172": "ffmpeg.exe",
+  "38868": "powershell.exe",
+  "42508": "conhost.exe",
+  "45924": "conhost.exe",
+  "30132": "ffmpeg.exe",
+  "40716": "conhost.exe",
+  "24752": "nvidia-smi.exe",
+  "41136": "conhost.exe",
+  "33912": "ffmpeg.exe",
+  "33908": "conhost.exe",
+  "46428": "powershell.exe",
+  "25660": "conhost.exe"
+ },
+ "phase_read_mb": {
+  "boot": 9.5,
+  "fetch": 1182.5,
+  "write": 461.6
+ },
+ "phase_secs": {
+  "boot": 2.0,
+  "fetch": 63.0,
+  "write": 94.0
+ },
+ "samples": [
+  {
+   "t": 1.016,
+   "phase": "boot",
+   "read_mbs": 9.236343503907376,
+   "write_mbs": 0.00030314960629824,
+   "cpu_pct": 2.3068405511737016,
+   "procs": {
+    "39208": {
+     "name": "py.exe",
+     "read_mbs": 0.001,
+     "write_mbs": 0.0,
+     "cpu_pct": 4.6
+    },
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 9.236,
+     "write_mbs": 0.0,
+     "cpu_pct": 41.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.518,
+     "write_mbs": 0.351,
+     "ops_s": 445.9,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 7.247,
+     "write_mbs": 0.359,
+     "ops_s": 595.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.069,
+     "write_mbs": 0.818,
+     "ops_s": 64.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 2.203,
+   "phase": "boot",
+   "read_mbs": 0.279152485257402,
+   "write_mbs": 5.728727885434713e-05,
+   "cpu_pct": 0.4607203032863395,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.279,
+     "write_mbs": 0.0,
+     "cpu_pct": 9.2
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.824,
+     "write_mbs": 0.801,
+     "ops_s": 280.5,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 2.779,
+     "write_mbs": 0.0,
+     "ops_s": 228.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.556,
+     "write_mbs": 0.914,
+     "ops_s": 207.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 3.328,
+   "phase": "fetch",
+   "read_mbs": 6.761552888888889,
+   "write_mbs": 0.0023564444444444444,
+   "cpu_pct": 2.4305555555555554,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 6.762,
+     "write_mbs": 0.002,
+     "cpu_pct": 48.6
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.333,
+     "write_mbs": 0.874,
+     "ops_s": 392.9,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 3.528,
+     "write_mbs": 0.313,
+     "ops_s": 317.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.077,
+     "write_mbs": 1.016,
+     "ops_s": 75.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 4.438,
+   "phase": "fetch",
+   "read_mbs": 4.038825225223108,
+   "write_mbs": 45.370795495471704,
+   "cpu_pct": 4.786036036033527,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 3.711,
+     "write_mbs": 45.371,
+     "cpu_pct": 38.0
+    },
+    "46224": {
+     "name": "powershell.exe",
+     "read_mbs": 0.327,
+     "write_mbs": 0.0,
+     "cpu_pct": 56.3
+    },
+    "38076": {
+     "name": "conhost.exe",
+     "read_mbs": 0.001,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.416,
+     "write_mbs": 2.742,
+     "ops_s": 634.2,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 7.172,
+     "write_mbs": 18.395,
+     "ops_s": 594.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.325,
+     "write_mbs": 0.266,
+     "ops_s": 66.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 5.531,
+   "phase": "fetch",
+   "read_mbs": 2.145228728269329,
+   "write_mbs": 0.00015553522415359772,
+   "cpu_pct": 3.7168344007293577,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 1.212,
+     "write_mbs": 0.0,
+     "cpu_pct": 10.0
+    },
+    "46224": {
+     "name": "powershell.exe",
+     "read_mbs": 0.932,
+     "write_mbs": 0.0,
+     "cpu_pct": 51.5
+    },
+    "32936": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.001,
+     "write_mbs": 0.0,
+     "cpu_pct": 11.4
+    },
+    "9732": {
+     "name": "conhost.exe",
+     "read_mbs": 0.001,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.102,
+     "write_mbs": 1.773,
+     "ops_s": 487.6,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 4.695,
+     "write_mbs": 28.286,
+     "ops_s": 656.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.799,
+     "write_mbs": 1.079,
+     "ops_s": 129.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 6.609,
+   "phase": "fetch",
+   "read_mbs": 0.2873766233762665,
+   "write_mbs": 0.003821892393316218,
+   "cpu_pct": 2.0292207792182593,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "46224": {
+     "name": "powershell.exe",
+     "read_mbs": 0.287,
+     "write_mbs": 0.0,
+     "cpu_pct": 40.6
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.277,
+     "write_mbs": 0.103,
+     "ops_s": 310.8,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 2.578,
+     "write_mbs": 0.365,
+     "ops_s": 326.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.626,
+     "write_mbs": 2.192,
+     "ops_s": 105.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 7.672,
+   "phase": "fetch",
+   "read_mbs": 0.4444120413945248,
+   "write_mbs": 0.0,
+   "cpu_pct": 2.5723189087617824,
+   "procs": {
+    "46224": {
+     "name": "powershell.exe",
+     "read_mbs": 0.444,
+     "write_mbs": 0.0,
+     "cpu_pct": 51.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.445,
+     "write_mbs": 0.482,
+     "ops_s": 377.2,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 2.277,
+     "write_mbs": 0.909,
+     "ops_s": 350.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.873,
+     "write_mbs": 4.212,
+     "ops_s": 99.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 8.734,
+   "phase": "fetch",
+   "read_mbs": 1.0373832391661437,
+   "write_mbs": 0.003879472693012453,
+   "cpu_pct": 1.4712806026291159,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "46224": {
+     "name": "powershell.exe",
+     "read_mbs": 1.037,
+     "write_mbs": 0.0,
+     "cpu_pct": 29.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.347,
+     "write_mbs": 0.528,
+     "ops_s": 351.2,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 3.239,
+     "write_mbs": 0.918,
+     "ops_s": 656.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.835,
+     "write_mbs": 0.806,
+     "ops_s": 68.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 9.813,
+   "phase": "fetch",
+   "read_mbs": 1.0241019462485135,
+   "write_mbs": 0.0038183503243818364,
+   "cpu_pct": 1.2308850787790355,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "46224": {
+     "name": "powershell.exe",
+     "read_mbs": 1.024,
+     "write_mbs": 0.0,
+     "cpu_pct": 24.6
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.433,
+     "write_mbs": 0.581,
+     "ops_s": 128.8,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 4.152,
+     "write_mbs": 5.675,
+     "ops_s": 1643.2,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.973,
+     "write_mbs": 1.416,
+     "ops_s": 255.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 10.891,
+   "phase": "fetch",
+   "read_mbs": 0.09097495361769778,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.1449443413727328,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.091,
+     "write_mbs": 0.0,
+     "cpu_pct": 2.9
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.343,
+     "write_mbs": 0.684,
+     "ops_s": 333.0,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 3.143,
+     "write_mbs": 3.37,
+     "ops_s": 1172.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.676,
+     "write_mbs": 1.501,
+     "ops_s": 64.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 11.953,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003879472693039032,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.667,
+     "write_mbs": 2.831,
+     "ops_s": 681.7,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 5.007,
+     "write_mbs": 6.549,
+     "ops_s": 1952.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.048,
+     "write_mbs": 1.053,
+     "ops_s": 72.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 13.016,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.07349482596411931,
+   "procs": {
+    "32936": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.393,
+     "write_mbs": 0.59,
+     "ops_s": 162.7,
+     "ms_op": 0.1
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 10.569,
+     "write_mbs": 0.362,
+     "ops_s": 638.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.058,
+     "write_mbs": 0.79,
+     "ops_s": 77.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 14.094,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003821892393316218,
+   "cpu_pct": 0.0724721706863664,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "32936": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.243,
+     "write_mbs": 0.768,
+     "ops_s": 118.7,
+     "ms_op": 0.09
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 7.824,
+     "write_mbs": 1.961,
+     "ops_s": 1074.2,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.114,
+     "write_mbs": 0.163,
+     "ops_s": 29.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 15.234,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.255,
+     "write_mbs": 2.497,
+     "ops_s": 577.2,
+     "ms_op": 0.1
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 2.962,
+     "write_mbs": 8.508,
+     "ops_s": 1710.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.179,
+     "write_mbs": 1.161,
+     "ops_s": 55.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 16.297,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003875823142070325,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.354,
+     "write_mbs": 2.085,
+     "ops_s": 234.2,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 4.3,
+     "write_mbs": 2.092,
+     "ops_s": 993.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.181,
+     "write_mbs": 0.79,
+     "ops_s": 45.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 17.344,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.269,
+     "write_mbs": 0.207,
+     "ops_s": 331.4,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 8.048,
+     "write_mbs": 2.582,
+     "ops_s": 1119.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.063,
+     "write_mbs": 1.635,
+     "ops_s": 65.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 18.391,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003935052531046101,
+   "cpu_pct": 0.07461795606504287,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.736,
+     "write_mbs": 0.423,
+     "ops_s": 456.5,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 9.291,
+     "write_mbs": 6.709,
+     "ops_s": 1885.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.817,
+     "write_mbs": 1.641,
+     "ops_s": 218.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 19.453,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.774,
+     "write_mbs": 0.548,
+     "ops_s": 457.6,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 4.182,
+     "write_mbs": 11.748,
+     "ops_s": 2752.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 89.567,
+     "write_mbs": 1.574,
+     "ops_s": 1397.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 20.547,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0037659963437020874,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.911,
+     "write_mbs": 0.509,
+     "ops_s": 190.1,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 11.466,
+     "write_mbs": 2.033,
+     "ops_s": 620.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 43.923,
+     "write_mbs": 2.711,
+     "ops_s": 1997.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 21.594,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.559,
+     "write_mbs": 0.0,
+     "ops_s": 136.6,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 7.78,
+     "write_mbs": 7.441,
+     "ops_s": 1745.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 7.811,
+     "write_mbs": 5.602,
+     "ops_s": 1466.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 22.656,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.25071939736391863,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "32936": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.247,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.428,
+     "write_mbs": 0.922,
+     "ops_s": 123.4,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 7.083,
+     "write_mbs": 0.559,
+     "ops_s": 585.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 7.076,
+     "write_mbs": 4.6,
+     "ops_s": 733.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 23.688,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.445,
+     "write_mbs": 4.556,
+     "ops_s": 1211.2,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 3.567,
+     "write_mbs": 5.37,
+     "ops_s": 1437.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.115,
+     "write_mbs": 0.432,
+     "ops_s": 200.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 24.75,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003879472693039032,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.078,
+     "write_mbs": 3.059,
+     "ops_s": 749.5,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 1.041,
+     "write_mbs": 0.444,
+     "ops_s": 60.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 9.245,
+     "write_mbs": 6.665,
+     "ops_s": 961.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 25.813,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003875823142043796,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.547,
+     "write_mbs": 0.443,
+     "ops_s": 140.2,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 2.539,
+     "write_mbs": 0.528,
+     "ops_s": 72.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.677,
+     "write_mbs": 2.979,
+     "ops_s": 494.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 26.859,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.33,
+     "write_mbs": 0.063,
+     "ops_s": 88.9,
+     "ms_op": 0.09
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 1.782,
+     "write_mbs": 0.082,
+     "ops_s": 168.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 22.502,
+     "write_mbs": 23.433,
+     "ops_s": 5450.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 27.891,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003992248062018431,
+   "cpu_pct": 0.07570251937990047,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "32936": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.608,
+     "write_mbs": 0.445,
+     "ops_s": 660.9,
+     "ms_op": 0.01
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.989,
+     "write_mbs": 3.874,
+     "ops_s": 740.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 5.98,
+     "write_mbs": 2.362,
+     "ops_s": 1212.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 28.938,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.404,
+     "write_mbs": 0.567,
+     "ops_s": 621.8,
+     "ms_op": 0.01
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 145.606,
+     "write_mbs": 0.235,
+     "ops_s": 213.9,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 10.038,
+     "write_mbs": 10.121,
+     "ops_s": 3180.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 30.0,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003879472693039032,
+   "cpu_pct": 0.0735640301319598,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "32936": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.954,
+     "write_mbs": 0.525,
+     "ops_s": 747.6,
+     "ms_op": 0.01
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 3.895,
+     "write_mbs": 0.154,
+     "ops_s": 84.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 5.925,
+     "write_mbs": 12.311,
+     "ops_s": 2729.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 31.031,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.674,
+     "write_mbs": 0.048,
+     "ops_s": 416.1,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 9.241,
+     "write_mbs": 0.151,
+     "ops_s": 185.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 4.974,
+     "write_mbs": 8.033,
+     "ops_s": 1420.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 32.063,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003992248062018431,
+   "cpu_pct": 0.07570251937990047,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.488,
+     "write_mbs": 0.52,
+     "ops_s": 403.1,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 7.62,
+     "write_mbs": 0.04,
+     "ops_s": 188.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 9.534,
+     "write_mbs": 8.005,
+     "ops_s": 2603.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 33.094,
+   "phase": "fetch",
+   "read_mbs": 0.0006517943743920997,
+   "write_mbs": 0.00019592628515953,
+   "cpu_pct": 0.5304316197852375,
+   "procs": {
+    "45676": {
+     "name": "nvidia-smi.exe",
+     "read_mbs": 0.001,
+     "write_mbs": 0.0,
+     "cpu_pct": 9.1
+    },
+    "45168": {
+     "name": "conhost.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.403,
+     "write_mbs": 0.588,
+     "ops_s": 352.1,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 1.36,
+     "write_mbs": 0.866,
+     "ops_s": 78.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 5.914,
+     "write_mbs": 2.872,
+     "ops_s": 1411.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 34.141,
+   "phase": "fetch",
+   "read_mbs": 0.00018815663801361214,
+   "write_mbs": 0.003935052531046101,
+   "cpu_pct": 0.14923591213008575,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 3.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.029,
+     "write_mbs": 0.575,
+     "ops_s": 263.6,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.505,
+     "write_mbs": 0.282,
+     "ops_s": 32.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.422,
+     "write_mbs": 9.209,
+     "ops_s": 2420.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 35.234,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.105,
+     "write_mbs": 0.0,
+     "ops_s": 268.1,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.824,
+     "write_mbs": 0.157,
+     "ops_s": 40.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.952,
+     "write_mbs": 2.132,
+     "ops_s": 848.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 36.297,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003875823142070325,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.79,
+     "write_mbs": 0.543,
+     "ops_s": 235.2,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.328,
+     "write_mbs": 0.0,
+     "ops_s": 7.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.366,
+     "write_mbs": 8.928,
+     "ops_s": 2422.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 37.359,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.933,
+     "write_mbs": 0.548,
+     "ops_s": 247.6,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.231,
+     "write_mbs": 0.116,
+     "ops_s": 13.2,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.944,
+     "write_mbs": 2.596,
+     "ops_s": 1151.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 38.438,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0038183503243818364,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.623,
+     "write_mbs": 0.634,
+     "ops_s": 193.7,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.065,
+     "write_mbs": 0.194,
+     "ops_s": 17.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.666,
+     "write_mbs": 3.151,
+     "ops_s": 834.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 39.516,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0724721706863664,
+   "procs": {
+    "32936": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.826,
+     "write_mbs": 0.429,
+     "ops_s": 205.0,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 7.679,
+     "write_mbs": 0.175,
+     "ops_s": 138.2,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.195,
+     "write_mbs": 4.872,
+     "ops_s": 1137.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 40.578,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003879472693039032,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.613,
+     "write_mbs": 0.247,
+     "ops_s": 185.5,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 8.516,
+     "write_mbs": 2.974,
+     "ops_s": 519.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.514,
+     "write_mbs": 3.737,
+     "ops_s": 998.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 41.625,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.07461795606504287,
+   "procs": {
+    "32936": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.249,
+     "write_mbs": 0.61,
+     "ops_s": 331.4,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 20.711,
+     "write_mbs": 0.082,
+     "ops_s": 168.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.923,
+     "write_mbs": 8.931,
+     "ops_s": 2106.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 42.781,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.23033217993026234,
+   "cpu_pct": 0.20274653979191792,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.4
+    },
+    "32936": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.227,
+     "cpu_pct": 2.7
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.4,
+     "write_mbs": 0.666,
+     "ops_s": 398.8,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.617,
+     "ops_s": 36.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 6.003,
+     "write_mbs": 1.414,
+     "ops_s": 1410.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 44.391,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.002559006211179199,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.003,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.639,
+     "write_mbs": 0.422,
+     "ops_s": 198.8,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.028,
+     "ops_s": 2.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.078,
+     "write_mbs": 6.233,
+     "ops_s": 1677.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 46.078,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0024422050978095385,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.002,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.859,
+     "write_mbs": 0.425,
+     "ops_s": 234.1,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.189,
+     "write_mbs": 0.347,
+     "ops_s": 56.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.668,
+     "write_mbs": 6.281,
+     "ops_s": 1503.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 47.813,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0023746397694516526,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.002,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.719,
+     "write_mbs": 0.833,
+     "ops_s": 262.8,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.087,
+     "ops_s": 5.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.341,
+     "write_mbs": 0.935,
+     "ops_s": 235.2,
+     "ms_op": 0.01
+    }
+   }
+  },
+  {
+   "t": 49.016,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.012,
+     "write_mbs": 0.579,
+     "ops_s": 300.1,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.313,
+     "write_mbs": 0.793,
+     "ops_s": 50.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 4.246,
+     "write_mbs": 8.298,
+     "ops_s": 1548.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 50.125,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0037150586113725067,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.383,
+     "write_mbs": 0.443,
+     "ops_s": 321.9,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.185,
+     "ops_s": 14.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.031,
+     "write_mbs": 1.385,
+     "ops_s": 257.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 51.438,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.645,
+     "write_mbs": 0.368,
+     "ops_s": 185.8,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.278,
+     "ops_s": 17.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.459,
+     "write_mbs": 1.7,
+     "ops_s": 274.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 52.547,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0037150586113725067,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.602,
+     "write_mbs": 0.65,
+     "ops_s": 206.5,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.31,
+     "write_mbs": 0.0,
+     "ops_s": 7.2,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 4.96,
+     "write_mbs": 4.218,
+     "ops_s": 991.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 53.688,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0036108676599370987,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.413,
+     "write_mbs": 0.653,
+     "ops_s": 155.1,
+     "ms_op": 0.09
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 3.613,
+     "write_mbs": 0.176,
+     "ops_s": 117.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.466,
+     "write_mbs": 0.639,
+     "ops_s": 381.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 55.188,
+   "phase": "fetch",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.05208333333333333,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.595,
+     "write_mbs": 0.464,
+     "ops_s": 188.0,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.133,
+     "write_mbs": 0.137,
+     "ops_s": 20.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.945,
+     "write_mbs": 3.086,
+     "ops_s": 222.7,
+     "ms_op": 0.01
+    }
+   }
+  },
+  {
+   "t": 56.406,
+   "phase": "fetch",
+   "read_mbs": 3.5812266009829967,
+   "write_mbs": 3.0187733990129026,
+   "cpu_pct": 0.6414203612475491,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 3.025,
+     "write_mbs": 0.003,
+     "cpu_pct": 6.4
+    },
+    "29172": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.557,
+     "write_mbs": 3.015,
+     "cpu_pct": 6.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.626,
+     "write_mbs": 0.525,
+     "ops_s": 206.1,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 2.875,
+     "write_mbs": 0.41,
+     "ops_s": 144.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 6.013,
+     "write_mbs": 6.985,
+     "ops_s": 1998.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 57.516,
+   "phase": "fetch",
+   "read_mbs": 1.006393693693166,
+   "write_mbs": 0.0,
+   "cpu_pct": 2.956081081079531,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 1.006,
+     "write_mbs": 0.0,
+     "cpu_pct": 59.1
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.354,
+     "write_mbs": 0.565,
+     "ops_s": 138.7,
+     "ms_op": 0.11
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 1.487,
+     "write_mbs": 0.9,
+     "ops_s": 108.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 8.373,
+     "write_mbs": 4.638,
+     "ops_s": 1118.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 58.563,
+   "phase": "fetch",
+   "read_mbs": 9.378798471836252,
+   "write_mbs": 0.003935052531046101,
+   "cpu_pct": 4.4770773639025725,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 9.379,
+     "write_mbs": 0.004,
+     "cpu_pct": 89.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.506,
+     "write_mbs": 0.575,
+     "ops_s": 128.0,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 2.027,
+     "write_mbs": 0.458,
+     "ops_s": 140.4,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 16.548,
+     "write_mbs": 10.391,
+     "ops_s": 3161.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 59.625,
+   "phase": "fetch",
+   "read_mbs": 5.213357815451991,
+   "write_mbs": 0.0,
+   "cpu_pct": 4.855225988709347,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 5.213,
+     "write_mbs": 0.0,
+     "cpu_pct": 97.1
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.497,
+     "write_mbs": 0.27,
+     "ops_s": 171.4,
+     "ms_op": 0.11
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.768,
+     "write_mbs": 0.687,
+     "ops_s": 134.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 15.643,
+     "write_mbs": 9.357,
+     "ops_s": 2164.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 60.703,
+   "phase": "fetch",
+   "read_mbs": 2.294728200368208,
+   "write_mbs": 0.003821892393316218,
+   "cpu_pct": 4.203385899809251,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 2.295,
+     "write_mbs": 0.004,
+     "cpu_pct": 84.1
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.403,
+     "write_mbs": 0.547,
+     "ops_s": 153.1,
+     "ms_op": 0.11
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.141,
+     "write_mbs": 0.0,
+     "ops_s": 4.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 15.35,
+     "write_mbs": 6.391,
+     "ops_s": 706.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 61.734,
+   "phase": "fetch",
+   "read_mbs": 2.222047526667362,
+   "write_mbs": 0.0,
+   "cpu_pct": 3.864573229863873,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 2.222,
+     "write_mbs": 0.0,
+     "cpu_pct": 77.3
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.527,
+     "write_mbs": 0.648,
+     "ops_s": 196.9,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 2.626,
+     "write_mbs": 0.723,
+     "ops_s": 165.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 11.177,
+     "write_mbs": 0.33,
+     "ops_s": 498.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 62.766,
+   "phase": "fetch",
+   "read_mbs": 343.24516279094934,
+   "write_mbs": 0.0040562015503905705,
+   "cpu_pct": 6.737524224811142,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 343.245,
+     "write_mbs": 0.004,
+     "cpu_pct": 134.8
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.434,
+     "write_mbs": 0.695,
+     "ops_s": 148.3,
+     "ms_op": 0.1
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 334.745,
+     "write_mbs": 0.742,
+     "ops_s": 324.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 31.834,
+     "write_mbs": 2.83,
+     "ops_s": 1102.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 63.797,
+   "phase": "fetch",
+   "read_mbs": 0.04086032977709786,
+   "write_mbs": 0.0,
+   "cpu_pct": 4.6223326867325465,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.041,
+     "write_mbs": 0.0,
+     "cpu_pct": 92.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.459,
+     "write_mbs": 0.064,
+     "ops_s": 121.2,
+     "ms_op": 0.1
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 3.859,
+     "write_mbs": 0.644,
+     "ops_s": 175.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 5.569,
+     "write_mbs": 1.605,
+     "ops_s": 492.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 64.828,
+   "phase": "fetch",
+   "read_mbs": 70.60885838972933,
+   "write_mbs": 0.004308438409300159,
+   "cpu_pct": 9.471993210450666,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 70.373,
+     "write_mbs": 0.004,
+     "cpu_pct": 165.2
+    },
+    "38868": {
+     "name": "powershell.exe",
+     "read_mbs": 0.236,
+     "write_mbs": 0.0,
+     "cpu_pct": 22.7
+    },
+    "42508": {
+     "name": "conhost.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.392,
+     "write_mbs": 0.667,
+     "ops_s": 146.5,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 74.2,
+     "write_mbs": 0.0,
+     "ops_s": 121.2,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.394,
+     "write_mbs": 4.974,
+     "ops_s": 771.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 65.859,
+   "phase": "fetch",
+   "read_mbs": 1.5114607177458321,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 4.773884578067136,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 3.0
+    },
+    "38868": {
+     "name": "powershell.exe",
+     "read_mbs": 1.511,
+     "write_mbs": 0.0,
+     "cpu_pct": 92.4
+    },
+    "42508": {
+     "name": "conhost.exe",
+     "read_mbs": 0.001,
+     "write_mbs": 0.0,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.517,
+     "write_mbs": 0.624,
+     "ops_s": 184.3,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 111.963,
+     "write_mbs": 0.636,
+     "ops_s": 220.2,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.594,
+     "write_mbs": 0.107,
+     "ops_s": 159.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 66.891,
+   "phase": "fetch",
+   "read_mbs": 2.490562015505702,
+   "write_mbs": 0.0,
+   "cpu_pct": 4.390746124034227,
+   "procs": {
+    "38868": {
+     "name": "powershell.exe",
+     "read_mbs": 2.491,
+     "write_mbs": 0.0,
+     "cpu_pct": 87.8
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.407,
+     "write_mbs": 0.615,
+     "ops_s": 145.3,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.841,
+     "write_mbs": 1.095,
+     "ops_s": 155.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.915,
+     "write_mbs": 4.219,
+     "ops_s": 144.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 67.938,
+   "phase": "fetch",
+   "read_mbs": 328.5087602678508,
+   "write_mbs": 0.004097421203443635,
+   "cpu_pct": 5.670964660943258,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 328.509,
+     "write_mbs": 0.004,
+     "cpu_pct": 113.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.476,
+     "write_mbs": 0.023,
+     "ops_s": 135.6,
+     "ms_op": 0.09
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 330.829,
+     "write_mbs": 0.728,
+     "ops_s": 264.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.798,
+     "write_mbs": 3.509,
+     "ops_s": 160.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 68.984,
+   "phase": "fetch",
+   "read_mbs": 0.009298279158681182,
+   "write_mbs": 0.0,
+   "cpu_pct": 4.854804015286641,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.009,
+     "write_mbs": 0.0,
+     "cpu_pct": 97.1
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.805,
+     "write_mbs": 0.67,
+     "ops_s": 218.0,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.53,
+     "write_mbs": 1.95,
+     "ops_s": 37.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.245,
+     "write_mbs": 4.625,
+     "ops_s": 292.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 70.031,
+   "phase": "fetch",
+   "read_mbs": 176.82802483308188,
+   "write_mbs": 0.003935052531046101,
+   "cpu_pct": 10.446513849106003,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 176.828,
+     "write_mbs": 0.004,
+     "cpu_pct": 208.9
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.418,
+     "write_mbs": 2.958,
+     "ops_s": 451.8,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 73.647,
+     "write_mbs": 6.158,
+     "ops_s": 767.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 129.666,
+     "write_mbs": 1.224,
+     "ops_s": 1650.4,
+     "ms_op": 0.02
+    }
+   }
+  },
+  {
+   "t": 71.063,
+   "phase": "fetch",
+   "read_mbs": 209.43304651178147,
+   "write_mbs": 0.08793120155045207,
+   "cpu_pct": 4.390746124034227,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 209.433,
+     "write_mbs": 0.088,
+     "cpu_pct": 87.8
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.448,
+     "write_mbs": 0.445,
+     "ops_s": 114.3,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.018,
+     "write_mbs": 19.043,
+     "ops_s": 1284.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 230.088,
+     "write_mbs": 4.672,
+     "ops_s": 1750.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 72.094,
+   "phase": "fetch",
+   "read_mbs": 10.301207565443665,
+   "write_mbs": 0.09201260911712282,
+   "cpu_pct": 4.470780795332715,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 10.301,
+     "write_mbs": 0.092,
+     "cpu_pct": 89.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.333,
+     "write_mbs": 0.0,
+     "ops_s": 81.5,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 6.003,
+     "ops_s": 227.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 13.733,
+     "write_mbs": 12.439,
+     "ops_s": 2667.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 73.125,
+   "phase": "write",
+   "read_mbs": 15.018567410348265,
+   "write_mbs": 8.147429679958743e-05,
+   "cpu_pct": 4.6981086324166865,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 15.019,
+     "write_mbs": 0.0,
+     "cpu_pct": 94.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.327,
+     "write_mbs": 0.675,
+     "ops_s": 95.1,
+     "ms_op": 0.09
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.008,
+     "write_mbs": 3.099,
+     "ops_s": 7.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 25.611,
+     "write_mbs": 3.234,
+     "ops_s": 872.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 74.141,
+   "phase": "write",
+   "read_mbs": 12.646929133817693,
+   "write_mbs": 0.004055118110223211,
+   "cpu_pct": 4.53678641730828,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 12.647,
+     "write_mbs": 0.004,
+     "cpu_pct": 90.7
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.089,
+     "ops_s": 3.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.373,
+     "write_mbs": 0.371,
+     "ops_s": 104.3,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.001,
+     "write_mbs": 13.058,
+     "ops_s": 1101.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 14.801,
+     "write_mbs": 2.036,
+     "ops_s": 999.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 75.172,
+   "phase": "write",
+   "read_mbs": 6.498819592657502,
+   "write_mbs": 0.0,
+   "cpu_pct": 3.713021338522865,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 6.499,
+     "write_mbs": 0.0,
+     "cpu_pct": 74.3
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.481,
+     "write_mbs": 0.509,
+     "ops_s": 120.3,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 15.621,
+     "write_mbs": 7.382,
+     "ops_s": 3617.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 31.43,
+     "write_mbs": 6.547,
+     "ops_s": 2162.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 76.203,
+   "phase": "write",
+   "read_mbs": 1.212944713866879,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 4.470780795332715,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 1.213,
+     "write_mbs": 0.004,
+     "cpu_pct": 89.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.079,
+     "ops_s": 19.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.343,
+     "write_mbs": 0.0,
+     "ops_s": 84.4,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 22.666,
+     "write_mbs": 0.366,
+     "ops_s": 4743.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 6.972,
+     "write_mbs": 1.144,
+     "ops_s": 608.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 77.219,
+   "phase": "write",
+   "read_mbs": 29.084383858174405,
+   "write_mbs": 0.0,
+   "cpu_pct": 3.6909448818779227,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 29.084,
+     "write_mbs": 0.0,
+     "cpu_pct": 73.8
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.33,
+     "write_mbs": 0.476,
+     "ops_s": 102.4,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 45.842,
+     "write_mbs": 0.004,
+     "ops_s": 1755.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 19.436,
+     "write_mbs": 4.604,
+     "ops_s": 3658.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 78.266,
+   "phase": "write",
+   "read_mbs": 284.599687679447,
+   "write_mbs": 0.003949379178610589,
+   "cpu_pct": 4.103987583577359,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 284.6,
+     "write_mbs": 0.004,
+     "cpu_pct": 82.1
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.34,
+     "write_mbs": 0.512,
+     "ops_s": 116.5,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 280.858,
+     "write_mbs": 0.501,
+     "ops_s": 1306.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 16.295,
+     "write_mbs": 0.814,
+     "ops_s": 3524.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 79.297,
+   "phase": "write",
+   "read_mbs": 15.501829292018703,
+   "write_mbs": 1.2642085354081605,
+   "cpu_pct": 4.6223326867325465,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 15.502,
+     "write_mbs": 1.264,
+     "cpu_pct": 92.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.083,
+     "ops_s": 2.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.342,
+     "write_mbs": 0.576,
+     "ops_s": 115.4,
+     "ms_op": 0.09
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.001,
+     "write_mbs": 0.413,
+     "ops_s": 37.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 53.788,
+     "write_mbs": 2.789,
+     "ops_s": 5345.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 80.328,
+   "phase": "write",
+   "read_mbs": 0.007945683802113215,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 4.6223326866999255,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.008,
+     "write_mbs": 0.004,
+     "cpu_pct": 92.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.255,
+     "write_mbs": 0.0,
+     "ops_s": 296.8,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.001,
+     "write_mbs": 0.624,
+     "ops_s": 53.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 57.635,
+     "write_mbs": 3.961,
+     "ops_s": 10736.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 81.359,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 3.3341416100786345,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 66.7
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.347,
+     "write_mbs": 0.56,
+     "ops_s": 369.5,
+     "ms_op": 0.01
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.001,
+     "write_mbs": 0.008,
+     "ops_s": 2.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 55.363,
+     "write_mbs": 2.638,
+     "ops_s": 8916.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 82.391,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003992248062018431,
+   "cpu_pct": 2.043968023257313,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 40.9
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.601,
+     "write_mbs": 2.441,
+     "ops_s": 513.6,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.002,
+     "write_mbs": 0.972,
+     "ops_s": 64.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 15.115,
+     "write_mbs": 32.185,
+     "ops_s": 2049.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 83.422,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 4.5465567410484065,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 90.9
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.787,
+     "write_mbs": 3.587,
+     "ops_s": 752.7,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.362,
+     "ops_s": 34.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 4.372,
+     "write_mbs": 9.9,
+     "ops_s": 559.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 84.453,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 4.6223326866999255,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 92.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.001,
+     "write_mbs": 0.52,
+     "ops_s": 221.1,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.001,
+     "write_mbs": 0.481,
+     "ops_s": 42.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.684,
+     "write_mbs": 3.218,
+     "ops_s": 645.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 85.469,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 4.767470472425649,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 95.3
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.332,
+     "write_mbs": 0.113,
+     "ops_s": 148.6,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 49.688,
+     "ops_s": 59.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 5.515,
+     "write_mbs": 3.612,
+     "ops_s": 1163.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 86.5,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271598813,
+   "cpu_pct": 5.001212415153247,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 100.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.559,
+     "write_mbs": 0.453,
+     "ops_s": 122.2,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.437,
+     "ops_s": 55.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 5.945,
+     "write_mbs": 0.52,
+     "ops_s": 1304.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 87.531,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 4.698108632383532,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 94.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.299,
+     "write_mbs": 1.601,
+     "ops_s": 267.7,
+     "ms_op": 0.11
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.003,
+     "write_mbs": 1.16,
+     "ops_s": 79.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.816,
+     "write_mbs": 1.78,
+     "ops_s": 374.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 88.547,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.004055118110252251,
+   "cpu_pct": 5.075049212618487,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 101.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.28,
+     "write_mbs": 0.826,
+     "ops_s": 135.8,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.048,
+     "write_mbs": 0.762,
+     "ops_s": 79.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.072,
+     "write_mbs": 1.766,
+     "ops_s": 86.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 89.594,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 4.924785100258606,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 98.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.403,
+     "write_mbs": 0.0,
+     "ops_s": 98.4,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.34,
+     "ops_s": 13.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.354,
+     "write_mbs": 2.113,
+     "ops_s": 109.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 90.609,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0040591133004949384,
+   "cpu_pct": 4.926108374387061,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 98.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.471,
+     "write_mbs": 0.444,
+     "ops_s": 121.2,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.004,
+     "write_mbs": 1.267,
+     "ops_s": 70.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.001,
+     "write_mbs": 1.388,
+     "ops_s": 128.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 91.641,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 4.9206637596935305,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 98.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.504,
+     "write_mbs": 0.5,
+     "ops_s": 142.4,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 1.294,
+     "ops_s": 66.9,
+     "ms_op": 0.01
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.475,
+     "write_mbs": 7.986,
+     "ops_s": 149.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 92.672,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271598813,
+   "cpu_pct": 4.849660523784967,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 97.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.445,
+     "write_mbs": 0.373,
+     "ops_s": 110.6,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.711,
+     "ops_s": 36.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.33,
+     "write_mbs": 2.169,
+     "ops_s": 77.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 93.688,
+   "phase": "write",
+   "read_mbs": 42.953827755767705,
+   "write_mbs": 48.42673917307298,
+   "cpu_pct": 4.075418307073539,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 42.954,
+     "write_mbs": 48.427,
+     "cpu_pct": 81.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.796,
+     "write_mbs": 0.077,
+     "ops_s": 212.6,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "ops_s": 1.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 50.658,
+     "write_mbs": 49.462,
+     "ops_s": 628.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 94.703,
+   "phase": "write",
+   "read_mbs": 45.447900492636904,
+   "write_mbs": 0.02435960591134402,
+   "cpu_pct": 2.84790640394252,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 45.448,
+     "write_mbs": 0.024,
+     "cpu_pct": 55.4
+    },
+    "45924": {
+     "name": "conhost.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.533,
+     "write_mbs": 0.5,
+     "ops_s": 185.2,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.803,
+     "ops_s": 57.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 52.743,
+     "write_mbs": 0.141,
+     "ops_s": 470.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 95.734,
+   "phase": "write",
+   "read_mbs": 0.0008399612027136285,
+   "write_mbs": 4.073714839950623e-05,
+   "cpu_pct": 0.7577594568360534,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 10.6
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.001,
+     "write_mbs": 0.0,
+     "cpu_pct": 3.0
+    },
+    "40716": {
+     "name": "conhost.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.583,
+     "write_mbs": 0.501,
+     "ops_s": 311.3,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.04,
+     "write_mbs": 1.879,
+     "ops_s": 114.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.725,
+     "write_mbs": 1.828,
+     "ops_s": 96.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 96.766,
+   "phase": "write",
+   "read_mbs": 0.0006511627906981519,
+   "write_mbs": 0.00411627906977046,
+   "cpu_pct": 0.37851259689950234,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 6.1
+    },
+    "40716": {
+     "name": "conhost.exe",
+     "read_mbs": 0.001,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 4.243,
+     "write_mbs": 0.321,
+     "ops_s": 476.7,
+     "ms_op": 0.01
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.976,
+     "ops_s": 100.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.377,
+     "write_mbs": 1.961,
+     "ops_s": 76.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 97.797,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.1515518913682802,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 4.001,
+     "write_mbs": 0.111,
+     "ops_s": 459.7,
+     "ms_op": 0.01
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.671,
+     "ops_s": 30.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.559,
+     "write_mbs": 2.427,
+     "ops_s": 186.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 98.813,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.004055118110223211,
+   "cpu_pct": 0.07689468503912338,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.322,
+     "write_mbs": 0.661,
+     "ops_s": 96.5,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.847,
+     "ops_s": 93.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.135,
+     "write_mbs": 1.528,
+     "ops_s": 258.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 99.844,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.591,
+     "write_mbs": 0.512,
+     "ops_s": 119.3,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.608,
+     "ops_s": 82.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.377,
+     "write_mbs": 2.936,
+     "ops_s": 119.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 100.875,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271598813,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.462,
+     "write_mbs": 0.469,
+     "ops_s": 166.8,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.679,
+     "ops_s": 76.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.739,
+     "write_mbs": 2.507,
+     "ops_s": 255.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 101.906,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.07577594568360534,
+   "procs": {
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.494,
+     "write_mbs": 0.075,
+     "ops_s": 213.4,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.23,
+     "ops_s": 3.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.167,
+     "write_mbs": 2.765,
+     "ops_s": 110.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 102.938,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003992248062018431,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.012,
+     "write_mbs": 0.675,
+     "ops_s": 312.0,
+     "ms_op": 0.01
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.001,
+     "write_mbs": 1.651,
+     "ops_s": 96.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.759,
+     "write_mbs": 1.933,
+     "ops_s": 338.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 103.953,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.353,
+     "write_mbs": 0.46,
+     "ops_s": 106.4,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 1.739,
+     "ops_s": 109.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 5.109,
+     "write_mbs": 6.324,
+     "ops_s": 2203.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 104.984,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.421,
+     "write_mbs": 0.485,
+     "ops_s": 130.0,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 1.422,
+     "ops_s": 119.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.733,
+     "write_mbs": 10.393,
+     "ops_s": 1968.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 106.0,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.27,
+     "write_mbs": 0.004,
+     "ops_s": 66.9,
+     "ms_op": 0.1
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.004,
+     "write_mbs": 0.012,
+     "ops_s": 3.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.51,
+     "write_mbs": 99.582,
+     "ops_s": 991.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 107.031,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.25825800193919346,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.254,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.905,
+     "write_mbs": 0.747,
+     "ops_s": 406.4,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 1.156,
+     "ops_s": 71.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.481,
+     "write_mbs": 43.511,
+     "ops_s": 141.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 108.094,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 3.72,
+     "write_mbs": 0.47,
+     "ops_s": 337.7,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 1.048,
+     "ops_s": 57.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.532,
+     "write_mbs": 1.483,
+     "ops_s": 52.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 109.125,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271598813,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.007,
+     "write_mbs": 0.552,
+     "ops_s": 109.6,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.644,
+     "ops_s": 58.2,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.596,
+     "write_mbs": 2.372,
+     "ops_s": 100.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 110.156,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.308,
+     "write_mbs": 0.0,
+     "ops_s": 110.6,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.064,
+     "write_mbs": 0.842,
+     "ops_s": 52.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.776,
+     "write_mbs": 2.471,
+     "ops_s": 102.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 111.188,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003992248062018431,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.109,
+     "write_mbs": 0.599,
+     "ops_s": 180.2,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.159,
+     "write_mbs": 1.151,
+     "ops_s": 72.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 112.219,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.07577594568360534,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.822,
+     "write_mbs": 0.437,
+     "ops_s": 220.2,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.056,
+     "write_mbs": 0.922,
+     "ops_s": 55.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.079,
+     "write_mbs": 0.115,
+     "ops_s": 25.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 113.25,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.934,
+     "write_mbs": 0.437,
+     "ops_s": 248.3,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.799,
+     "ops_s": 71.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.582,
+     "write_mbs": 3.997,
+     "ops_s": 187.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 114.281,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.07577594568360534,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.674,
+     "write_mbs": 0.0,
+     "ops_s": 153.2,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.942,
+     "ops_s": 77.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.362,
+     "write_mbs": 6.078,
+     "ops_s": 64.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 115.313,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.338,
+     "write_mbs": 0.52,
+     "ops_s": 95.0,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.159,
+     "ops_s": 7.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 4.816,
+     "write_mbs": 12.915,
+     "ops_s": 188.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 116.344,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.623,
+     "write_mbs": 0.564,
+     "ops_s": 171.7,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.127,
+     "write_mbs": 0.83,
+     "ops_s": 69.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.06,
+     "write_mbs": 0.703,
+     "ops_s": 44.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 117.375,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.25426188166941727,
+   "cpu_pct": 0.0,
+   "procs": {
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.254,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.456,
+     "write_mbs": 0.314,
+     "ops_s": 114.5,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.795,
+     "ops_s": 79.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.249,
+     "write_mbs": 2.316,
+     "ops_s": 125.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 118.391,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.004055118110223211,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.808,
+     "write_mbs": 0.177,
+     "ops_s": 104.3,
+     "ms_op": 0.11
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.004,
+     "write_mbs": 2.588,
+     "ops_s": 90.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.105,
+     "write_mbs": 1.818,
+     "ops_s": 81.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 119.422,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.379,
+     "write_mbs": 0.548,
+     "ops_s": 111.5,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.16,
+     "write_mbs": 0.036,
+     "ops_s": 3.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.049,
+     "write_mbs": 2.268,
+     "ops_s": 78.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 120.453,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.07577594568360534,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.405,
+     "write_mbs": 0.512,
+     "ops_s": 114.5,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.803,
+     "ops_s": 51.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.393,
+     "write_mbs": 0.119,
+     "ops_s": 23.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 121.484,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.07577594568360534,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.99,
+     "write_mbs": 0.616,
+     "ops_s": 141.6,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.516,
+     "ops_s": 42.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.229,
+     "write_mbs": 2.086,
+     "ops_s": 103.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 122.5,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.004055118110252251,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.422,
+     "write_mbs": 0.0,
+     "ops_s": 98.4,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.54,
+     "ops_s": 38.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.474,
+     "write_mbs": 1.637,
+     "ops_s": 151.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 123.531,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.355,
+     "write_mbs": 0.715,
+     "ops_s": 112.5,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.175,
+     "ops_s": 7.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.723,
+     "write_mbs": 2.249,
+     "ops_s": 119.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 124.563,
+   "phase": "write",
+   "read_mbs": 1.5503875969003615e-05,
+   "write_mbs": 0.003992248062018431,
+   "cpu_pct": 0.15140503875980094,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.404,
+     "write_mbs": 0.814,
+     "ops_s": 132.8,
+     "ms_op": 0.09
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.504,
+     "ops_s": 48.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 5.201,
+     "write_mbs": 0.703,
+     "ops_s": 255.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 125.578,
+   "phase": "write",
+   "read_mbs": 0.00019113300492621798,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.07697044334979783,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.422,
+     "write_mbs": 0.65,
+     "ops_s": 157.6,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.577,
+     "ops_s": 57.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.121,
+     "write_mbs": 5.835,
+     "ops_s": 75.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 126.609,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.009,
+     "write_mbs": 0.0,
+     "ops_s": 123.2,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.632,
+     "ops_s": 23.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 27.68,
+     "write_mbs": 3.544,
+     "ops_s": 528.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 127.625,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 3.08,
+     "write_mbs": 0.762,
+     "ops_s": 113.2,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.008,
+     "write_mbs": 0.149,
+     "ops_s": 6.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.973,
+     "write_mbs": 6.575,
+     "ops_s": 341.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 128.656,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.25825800193919346,
+   "cpu_pct": 0.07577594568360534,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.254,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 2.556,
+     "write_mbs": 0.509,
+     "ops_s": 190.1,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.016,
+     "write_mbs": 0.393,
+     "ops_s": 30.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.822,
+     "write_mbs": 1.839,
+     "ops_s": 147.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 129.688,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.07570251937990047,
+   "procs": {
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.094,
+     "write_mbs": 0.472,
+     "ops_s": 107.6,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 15.729,
+     "write_mbs": 0.71,
+     "ops_s": 3871.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.271,
+     "write_mbs": 0.897,
+     "ops_s": 77.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 130.719,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.359,
+     "write_mbs": 0.0,
+     "ops_s": 73.7,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 16.05,
+     "write_mbs": 0.997,
+     "ops_s": 4002.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.845,
+     "write_mbs": 0.159,
+     "ops_s": 151.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 131.75,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.359,
+     "write_mbs": 0.683,
+     "ops_s": 101.8,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 20.242,
+     "write_mbs": 0.262,
+     "ops_s": 4945.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.822,
+     "write_mbs": 0.31,
+     "ops_s": 99.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 132.766,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.004055118110223211,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.814,
+     "write_mbs": 0.456,
+     "ops_s": 105.3,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 20.004,
+     "write_mbs": 0.585,
+     "ops_s": 4955.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.419,
+     "write_mbs": 4.394,
+     "ops_s": 92.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 133.797,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.929,
+     "write_mbs": 0.417,
+     "ops_s": 105.7,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 25.279,
+     "write_mbs": 0.822,
+     "ops_s": 6229.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.081,
+     "write_mbs": 1.077,
+     "ops_s": 88.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 134.813,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.004055118110223211,
+   "cpu_pct": 0.07689468503912338,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.589,
+     "write_mbs": 0.0,
+     "ops_s": 77.8,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 13.247,
+     "write_mbs": 16.045,
+     "ops_s": 5683.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.65,
+     "write_mbs": 2.193,
+     "ops_s": 108.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 135.844,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.581,
+     "write_mbs": 0.596,
+     "ops_s": 138.7,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 20.917,
+     "write_mbs": 0.226,
+     "ops_s": 5115.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 5.391,
+     "write_mbs": 0.795,
+     "ops_s": 240.5,
+     "ms_op": 0.01
+    }
+   }
+  },
+  {
+   "t": 136.875,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271598813,
+   "cpu_pct": 0.0757759456841401,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 5.292,
+     "write_mbs": 0.373,
+     "ops_s": 161.0,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 21.318,
+     "write_mbs": 8.45,
+     "ops_s": 6466.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 3.81,
+     "write_mbs": 2.499,
+     "ops_s": 957.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 137.891,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 1.213,
+     "write_mbs": 0.532,
+     "ops_s": 122.0,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 17.98,
+     "write_mbs": 4.495,
+     "ops_s": 5129.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.525,
+     "write_mbs": 5.596,
+     "ops_s": 885.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 138.922,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271598813,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.952,
+     "write_mbs": 0.0,
+     "ops_s": 135.8,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 22.76,
+     "write_mbs": 0.544,
+     "ops_s": 5598.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.686,
+     "write_mbs": 2.483,
+     "ops_s": 453.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 139.953,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.756,
+     "write_mbs": 0.421,
+     "ops_s": 97.0,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 16.718,
+     "write_mbs": 0.02,
+     "ops_s": 4083.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.191,
+     "write_mbs": 0.703,
+     "ops_s": 545.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 140.984,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.25825800193919346,
+   "cpu_pct": 0.07577594568360534,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.254,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.628,
+     "write_mbs": 0.35,
+     "ops_s": 91.2,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 13.404,
+     "write_mbs": 1.351,
+     "ops_s": 3409.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 11.022,
+     "write_mbs": 7.509,
+     "ops_s": 2566.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 142.0,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 5.967,
+     "write_mbs": 0.383,
+     "ops_s": 123.0,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.066,
+     "write_mbs": 1.879,
+     "ops_s": 65.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 16.424,
+     "write_mbs": 15.993,
+     "ops_s": 4240.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 143.031,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 3.369,
+     "write_mbs": 0.004,
+     "ops_s": 101.8,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 1.061,
+     "ops_s": 42.7,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 33.326,
+     "write_mbs": 2.396,
+     "ops_s": 5737.1,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 144.063,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.476,
+     "write_mbs": 0.56,
+     "ops_s": 93.0,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.024,
+     "ops_s": 5.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 17.23,
+     "write_mbs": 14.467,
+     "ops_s": 5908.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 145.078,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0040591133004949384,
+   "cpu_pct": 0.07697044334979783,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 7.649,
+     "write_mbs": 0.605,
+     "ops_s": 141.9,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 1.408,
+     "ops_s": 46.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 15.198,
+     "write_mbs": 22.034,
+     "ops_s": 6913.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 146.109,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 3.971,
+     "write_mbs": 0.469,
+     "ops_s": 120.3,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 1.1,
+     "ops_s": 44.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 17.032,
+     "write_mbs": 21.259,
+     "ops_s": 7051.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 147.141,
+   "phase": "write",
+   "read_mbs": 0.0001337209302326562,
+   "write_mbs": 0.003992248062018431,
+   "cpu_pct": 0.07570251937990047,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.327,
+     "write_mbs": 0.0,
+     "ops_s": 81.4,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.655,
+     "ops_s": 45.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 26.382,
+     "write_mbs": 13.368,
+     "ops_s": 7271.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 148.172,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0757759456841401,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.345,
+     "write_mbs": 0.473,
+     "ops_s": 100.9,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.003,
+     "write_mbs": 0.469,
+     "ops_s": 13.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 15.073,
+     "write_mbs": 14.604,
+     "ops_s": 5279.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 149.203,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.405,
+     "write_mbs": 0.679,
+     "ops_s": 124.2,
+     "ms_op": 0.03
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.731,
+     "write_mbs": 0.516,
+     "ops_s": 228.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.898,
+     "write_mbs": 11.462,
+     "ops_s": 1484.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 150.219,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.004055118110223211,
+   "cpu_pct": 0.07689468503912338,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.391,
+     "write_mbs": 1.072,
+     "ops_s": 126.0,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.746,
+     "ops_s": 43.3,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.588,
+     "write_mbs": 13.356,
+     "ops_s": 490.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 151.25,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.25426188166941727,
+   "cpu_pct": 0.0,
+   "procs": {
+    "30132": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.254,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.457,
+     "write_mbs": 0.469,
+     "ops_s": 114.5,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.755,
+     "ops_s": 32.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.103,
+     "write_mbs": 0.322,
+     "ops_s": 43.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 152.281,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.298,
+     "write_mbs": 0.147,
+     "ops_s": 104.8,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.131,
+     "ops_s": 7.8,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.366,
+     "write_mbs": 10.488,
+     "ops_s": 115.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 153.297,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.625,
+     "write_mbs": 0.504,
+     "ops_s": 174.2,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.032,
+     "write_mbs": 0.447,
+     "ops_s": 63.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.859,
+     "write_mbs": 8.45,
+     "ops_s": 454.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 154.313,
+   "phase": "write",
+   "read_mbs": 0.00913090551178173,
+   "write_mbs": 0.004253937007860368,
+   "cpu_pct": 0.30757874015649356,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    },
+    "24752": {
+     "name": "nvidia-smi.exe",
+     "read_mbs": 0.009,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    },
+    "41136": {
+     "name": "conhost.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 4.6
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.435,
+     "write_mbs": 0.577,
+     "ops_s": 148.6,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 5.801,
+     "write_mbs": 0.722,
+     "ops_s": 1459.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.266,
+     "write_mbs": 7.458,
+     "ops_s": 45.3,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 155.344,
+   "phase": "write",
+   "read_mbs": 1.5518913676002372e-05,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.552,
+     "write_mbs": 0.405,
+     "ops_s": 133.9,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 5.232,
+     "write_mbs": 0.453,
+     "ops_s": 1327.8,
+     "ms_op": 0.02
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.028,
+     "write_mbs": 0.123,
+     "ops_s": 20.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 156.359,
+   "phase": "write",
+   "read_mbs": 0.00020492610837450175,
+   "write_mbs": 0.0040591133004949384,
+   "cpu_pct": 0.23091133004939352,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 4.6
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.311,
+     "write_mbs": 0.206,
+     "ops_s": 108.4,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 5.028,
+     "write_mbs": 0.0,
+     "ops_s": 1227.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.073,
+     "write_mbs": 13.095,
+     "ops_s": 282.8,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 157.375,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.1537893700793481,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 3.1
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.323,
+     "write_mbs": 0.548,
+     "ops_s": 96.5,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 7.285,
+     "write_mbs": 0.653,
+     "ops_s": 1820.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.205,
+     "write_mbs": 220.398,
+     "ops_s": 392.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 158.406,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.003996120271570611,
+   "cpu_pct": 0.0,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 0.0
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.377,
+     "write_mbs": 0.862,
+     "ops_s": 132.9,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 15.717,
+     "write_mbs": 0.509,
+     "ops_s": 3872.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.211,
+     "write_mbs": 6.817,
+     "ops_s": 58.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 159.438,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.397,
+     "write_mbs": 0.437,
+     "ops_s": 93.0,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 10.47,
+     "write_mbs": 0.405,
+     "ops_s": 2577.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.111,
+     "write_mbs": 0.822,
+     "ops_s": 25.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 160.453,
+   "phase": "write",
+   "read_mbs": 0.036055172413813785,
+   "write_mbs": 0.004226600985224098,
+   "cpu_pct": 0.46182266009878703,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.012,
+     "write_mbs": 0.004,
+     "cpu_pct": 4.6
+    },
+    "33912": {
+     "name": "ffmpeg.exe",
+     "read_mbs": 0.024,
+     "write_mbs": 0.0,
+     "cpu_pct": 3.1
+    },
+    "33908": {
+     "name": "conhost.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.331,
+     "write_mbs": 0.291,
+     "ops_s": 129.1,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 8.963,
+     "write_mbs": 0.25,
+     "ops_s": 2198.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.056,
+     "write_mbs": 6.328,
+     "ops_s": 38.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 161.469,
+   "phase": "write",
+   "read_mbs": 5.352484251951331,
+   "write_mbs": 0.0,
+   "cpu_pct": 2.7682086614084414,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 5.352,
+     "write_mbs": 0.0,
+     "cpu_pct": 55.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.435,
+     "write_mbs": 0.645,
+     "ops_s": 127.0,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 15.59,
+     "write_mbs": 0.488,
+     "ops_s": 3839.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.286,
+     "write_mbs": 8.849,
+     "ops_s": 50.2,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 162.5,
+   "phase": "write",
+   "read_mbs": 1.3269612027217284,
+   "write_mbs": 0.004308438409330565,
+   "cpu_pct": 4.925436469469107,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.0,
+     "write_mbs": 0.004,
+     "cpu_pct": 15.2
+    },
+    "46428": {
+     "name": "powershell.exe",
+     "read_mbs": 1.326,
+     "write_mbs": 0.0,
+     "cpu_pct": 81.8
+    },
+    "25660": {
+     "name": "conhost.exe",
+     "read_mbs": 0.001,
+     "write_mbs": 0.0,
+     "cpu_pct": 1.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.35,
+     "write_mbs": 0.612,
+     "ops_s": 116.4,
+     "ms_op": 0.07
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 16.046,
+     "write_mbs": 0.608,
+     "ops_s": 3965.1,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.135,
+     "write_mbs": 6.146,
+     "ops_s": 31.0,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 163.516,
+   "phase": "write",
+   "read_mbs": 1.475912401570068,
+   "write_mbs": 0.0,
+   "cpu_pct": 5.075049212582143,
+   "procs": {
+    "46428": {
+     "name": "powershell.exe",
+     "read_mbs": 1.476,
+     "write_mbs": 0.0,
+     "cpu_pct": 101.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.464,
+     "write_mbs": 0.452,
+     "ops_s": 119.1,
+     "ms_op": 0.05
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 3.451,
+     "write_mbs": 4.451,
+     "ops_s": 1378.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.166,
+     "write_mbs": 3.87,
+     "ops_s": 348.4,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 164.547,
+   "phase": "write",
+   "read_mbs": 0.10306789524779239,
+   "write_mbs": 0.004179437439397884,
+   "cpu_pct": 0.9093113482096813,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.103,
+     "write_mbs": 0.004,
+     "cpu_pct": 18.2
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.461,
+     "write_mbs": 0.238,
+     "ops_s": 129.0,
+     "ms_op": 0.08
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 3.826,
+     "write_mbs": 0.06,
+     "ops_s": 937.9,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 1.669,
+     "write_mbs": 8.494,
+     "ops_s": 202.7,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 165.563,
+   "phase": "write",
+   "read_mbs": 0.15742519684988862,
+   "write_mbs": 0.25571948818815593,
+   "cpu_pct": 6.84362696848198,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.157,
+     "write_mbs": 0.256,
+     "cpu_pct": 136.9
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.447,
+     "write_mbs": 0.564,
+     "ops_s": 139.8,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 4.156,
+     "write_mbs": 0.278,
+     "ops_s": 1036.4,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 0.145,
+     "write_mbs": 5.289,
+     "ops_s": 27.6,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 166.594,
+   "phase": "write",
+   "read_mbs": 0.06356547041690572,
+   "write_mbs": 0.007992240543141222,
+   "cpu_pct": 4.773884578067136,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.064,
+     "write_mbs": 0.008,
+     "cpu_pct": 95.5
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.505,
+     "write_mbs": 0.695,
+     "ops_s": 155.2,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 11.315,
+     "ops_s": 1316.2,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 2.931,
+     "write_mbs": 6.321,
+     "ops_s": 144.5,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 167.609,
+   "phase": "write",
+   "read_mbs": 0.07667389162565973,
+   "write_mbs": 0.07667389162565973,
+   "cpu_pct": 4.772167487687466,
+   "procs": {
+    "38728": {
+     "name": "python.exe",
+     "read_mbs": 0.077,
+     "write_mbs": 0.077,
+     "cpu_pct": 95.4
+    }
+   },
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.504,
+     "write_mbs": 0.412,
+     "ops_s": 128.1,
+     "ms_op": 0.06
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.404,
+     "ops_s": 30.5,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 6.348,
+     "write_mbs": 0.295,
+     "ops_s": 271.9,
+     "ms_op": 0.0
+    }
+   }
+  },
+  {
+   "t": 168.656,
+   "phase": "write",
+   "read_mbs": 0.0,
+   "write_mbs": 0.0,
+   "cpu_pct": 0.0,
+   "procs": {},
+   "disks": {
+    "PhysicalDrive0": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive1": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive2": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.0,
+     "ops_s": 0.0,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive3": {
+     "read_mbs": 0.556,
+     "write_mbs": 0.767,
+     "ops_s": 278.9,
+     "ms_op": 0.04
+    },
+    "PhysicalDrive4": {
+     "read_mbs": 0.0,
+     "write_mbs": 0.266,
+     "ops_s": 9.6,
+     "ms_op": 0.0
+    },
+    "PhysicalDrive5": {
+     "read_mbs": 24.832,
+     "write_mbs": 14.905,
+     "ops_s": 1630.4,
+     "ms_op": 0.0
+    }
+   }
+  }
+ ]
+}

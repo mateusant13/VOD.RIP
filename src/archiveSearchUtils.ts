@@ -289,11 +289,13 @@ export function buildSearchUrl(p: ArchiveSearchFilterParams): string {
   if (kinds.length > 0) params.set('kind', kinds.join(','));
   const sources = (p.source ?? []).filter(Boolean);
   // ONLY the complete triple (or an empty selection) collapses to the omitted
-  // param — omission is the backend's 'both', which re-adds the title pass.
-  // The UI default (transcript+chat, title OFF) is a proper subset and must
-  // therefore go on the wire explicitly, or "titles off by default" would be
-  // a no-op. Order is normalised to ARCHIVE_SOURCES so the URL depends on the
-  // selected SET, not the click sequence (the backend parses a set).
+  // param — omission is the backend's 'both', which is the same set. Any
+  // narrower selection must go on the wire explicitly, or turning a chip off
+  // would be a no-op. The opening default is the full triple
+  // (ARCHIVE_SOURCE_DEFAULTS: transcript+chat+title), so the first request
+  // omits the param. Order is normalised to ARCHIVE_SOURCES so the URL
+  // depends on the selected SET, not the click sequence (the backend parses
+  // a set).
   const selected = new Set<ArchiveSource>(sources);
   if (selected.size > 0 && ARCHIVE_SOURCES.some((s) => !selected.has(s))) {
     params.set('source', ARCHIVE_SOURCES.filter((s) => selected.has(s)).join(','));
@@ -410,26 +412,81 @@ export function formatArchiveOffset(sec: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${pad(m)}:${pad(rem)}`;
 }
 
+/** Combining marks, stripped after NFD so 'é' folds to 'e'. */
+const COMBINING_MARKS = /\p{M}+/gu;
+
 /**
- * Case-insensitive, word-boundary matches of every query word in `text`,
- * returned as `[start, end)` ranges (merged, sorted). Non-word chars inside
- * a query word (e.g. "part-1") still match literally — boundaries only apply
- * around the whole word, so "chat" never highlights inside "chatter".
+ * Lowercase + diacritic-folded copy of `text`, plus a map from every folded
+ * character index back to the ORIGINAL character index (with a sentinel at
+ * the end holding `text.length`).
+ *
+ * The archive's FTS5 index folds diacritics (unicode61 strips marks: ç→c,
+ * é→e), so the backend matches 'cesar' against the stored 'César' and
+ * 'transcricao' against 'transcrição'. Measured on the live archive
+ * 2026-11-15: `transcripts_fts MATCH '"cesar"'` returns 3 rows whose text
+ * reads 'Alexandre César'. A highlighter that only lowercases then finds no
+ * span in those rows — the hit list shows the segment with NO highlight and
+ * `snippetAroundMatch` falls back to the leading window, i.e. the user sees a
+ * snippet that does not contain the word they searched for.
+ *
+ * Folding per character (not the whole string) keeps the map exact even where
+ * casefolding or decomposition changes length (İ, ﬁ, Hangul syllables).
+ */
+export function foldForMatch(text: string): { folded: string; map: number[] } {
+  const parts: string[] = [];
+  const map: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const folded = text[i]
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(COMBINING_MARKS, '');
+    for (let k = 0; k < folded.length; k += 1) {
+      parts.push(folded[k]);
+      map.push(i);
+    }
+  }
+  map.push(text.length); // sentinel: an exclusive end maps to text.length
+  return { folded: parts.join(''), map };
+}
+
+/**
+ * Case-insensitive, diacritic-insensitive, word-boundary matches of every
+ * query word in `text`, returned as `[start, end)` ranges into the ORIGINAL
+ * text (merged, sorted). Non-word chars inside a query word (e.g. "part-1")
+ * still match literally — boundaries only apply around the whole word, so
+ * "chat" never highlights inside "chatter".
+ *
+ * The boundary class stays ASCII `[a-z0-9]`, and folding is what makes that
+ * correct for accented Latin: 'César' folds to 'cesar', so the letters around
+ * a match are real word characters. A Unicode class (`\p{L}\p{N}`) was tried
+ * and made CJK WORSE — scripts without spaces have a letter on both sides, so
+ * '映画' stopped matching inside '映画館' (measured 2026-11-15: ASCII class
+ * matched, Unicode class returned []). Leaving CJK as "any substring" is also
+ * what a CJK reader expects, since there is no word boundary to respect.
  */
 export function highlightQuerySpans(text: string, query: string): Array<{ start: number; end: number }> {
   if (!text) return [];
-  const words = (query || '').toLowerCase().split(/\s+/).filter((w) => w.length > 0);
+  const words = (query || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.normalize('NFD').replace(COMBINING_MARKS, ''))
+    .filter((w) => w.length > 0);
   if (words.length === 0) return [];
   const ranges: Array<{ start: number; end: number }> = [];
-  const lower = text.toLowerCase();
+  const { folded, map } = foldForMatch(text);
   for (const word of words) {
     const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(^|[^a-z0-9])(${esc})(?![a-z0-9])`, 'gi');
+    const re = new RegExp(`(^|[^a-z0-9])(${esc})(?![a-z0-9])`, 'g');
     let m: RegExpExecArray | null;
-    while ((m = re.exec(lower)) !== null) {
+    while ((m = re.exec(folded)) !== null) {
       // Group 2 start = match index + length of the boundary char (group 1).
-      const start = m.index + m[1].length;
-      ranges.push({ start, end: start + word.length });
+      const foldedStart = m.index + m[1].length;
+      // Folded indices translate back through `map`; the sentinel makes the
+      // exclusive end of a match that runs to the end of the text correct.
+      ranges.push({
+        start: map[foldedStart],
+        end: map[Math.min(foldedStart + word.length, map.length - 1)],
+      });
       if (m[0].length === 0) re.lastIndex += 1; // paranoid: never loop forever
     }
   }
@@ -457,15 +514,31 @@ export function firstMatchIndex(text: string, query: string): number {
 /**
  * Compact snippet around the first match: up to `radius` chars on each side.
  * Elides with '…' when text was cut. No match → leading window of the text.
+ *
+ * The window covers the whole CONTIGUOUS RUN of matched words starting at the
+ * first one, not just the first span and not `query.length` of raw text. A
+ * multi-word query ('vale da estranheza') is longer than its first word, so
+ * measuring with either the first span's end or the whole query's length
+ * clipped the tail of the phrase — measured 2026-11-15 with radius=6: the
+ * snippet read 'aaaa vale da estr…' and the word 'estranheza' the backend had
+ * matched was outside its own snippet. Words separated by real text (not just
+ * whitespace) are a different match, so the run stops there.
  */
 export function snippetAroundMatch(text: string, query: string, radius = 48): string {
   if (!text) return '';
-  const idx = firstMatchIndex(text, query);
-  if (idx < 0) {
+  const spans = highlightQuerySpans(text, query);
+  if (spans.length === 0) {
     return text.length > radius * 2 ? `${text.slice(0, radius * 2).trimEnd()}…` : text;
   }
+  const idx = spans[0].start;
+  let matchEnd = spans[0].end;
+  for (let i = 1; i < spans.length; i += 1) {
+    // Only whitespace between the words → same phrase, keep it in the window.
+    if (!/^\s*$/.test(text.slice(matchEnd, spans[i].start))) break;
+    matchEnd = spans[i].end;
+  }
   const start = Math.max(0, idx - radius);
-  const end = Math.min(text.length, idx + query.trim().length + radius);
+  const end = Math.min(text.length, matchEnd + radius);
   const prefix = start > 0 ? '…' : '';
   const suffix = end < text.length ? '…' : '';
   return `${prefix}${text.slice(start, end).trim()}${suffix}`;

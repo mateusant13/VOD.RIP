@@ -1059,3 +1059,24 @@ def Laws.the_hover_warm_is_the_capability_and_the_row(can_head, is_row):
           {==}
         case False{}:
           {==}
+
+# --- the warm-to-cold handover (2026-11-15) -------------------------------
+
+# Both measurements are bound, so each branch is a distinct case of the
+# decision table and no branch can hide behind another.
+def Laws.a_seek_inside_the_prefix_is_served_from_the_head():
+  {==}
+
+def Laws.a_seek_past_the_prefix_falls_through_to_cold(has_head):
+  match has_head:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.the_head_leg_never_answers_without_bytes(in_prefix):
+  match in_prefix:
+    case True{}:
+      {==}
+    case False{}:
+      {==}

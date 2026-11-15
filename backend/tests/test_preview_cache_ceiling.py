@@ -181,6 +181,37 @@ def test_list_previews_is_empty_on_a_missing_dir(tmp_path, monkeypatch):
     assert instant_preview.list_previews() == []
 
 
+def test_list_previews_drops_a_clip_whose_vod_the_platform_deleted(_previews, monkeypatch):
+    """A warm entry for a gone VOD handed the click a 404 with a clip attached.
+
+    Measured 2026-11-15 on the live server: of 28 Kick warm entries, 7 answered
+    `404 KickNotFound: Kick VOD not found` and 12 more never became ready. The
+    verdict was already recorded (`videos.vod_unavailable_at`) and this scan
+    never read it. The negative arm is what makes the test worth having: a row
+    with NO verdict must still be listed, or the fix would empty the tier.
+    """
+    from services import vod_availability
+
+    d = _previews
+    _write_pair(d, "chan__kick__dead")
+    _write_pair(d, "chan__kick__alive")
+    dead_url = "https://kick.com/chan/videos/dead-0000"
+    alive_url = "https://kick.com/chan/videos/alive-1111"
+    for stem, url in (("chan__kick__dead", dead_url), ("chan__kick__alive", alive_url)):
+        (d / f"{stem}.json").write_text(
+            json.dumps({"platform": "kick", "rank": 0, "vod_url": url}), encoding="utf-8"
+        )
+
+    monkeypatch.setattr(
+        vod_availability, "fresh_verdict",
+        lambda u: "KickNotFound: gone" if u == dead_url else None,
+        raising=False,
+    )
+    instant_preview._list_cache = None
+    rows = instant_preview.list_previews()
+    assert [r["clip_id"] for r in rows] == ["chan__kick__alive"], rows
+
+
 def test_list_previews_sees_a_sidecar_rewritten_in_place(_previews):
     """RED on a directory-mtime key: rewriting an existing sidecar does not
     move the directory's mtime, so a re-ranked clip (``_re_rank``) or a sidecar

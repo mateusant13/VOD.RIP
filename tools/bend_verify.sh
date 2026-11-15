@@ -378,6 +378,7 @@ NEGATIVE_TERMINAL.bend=resumable_work_is_never_terminal
 NEGATIVE_RANGE.bend=a_stated_range_is_fetched_as_a_range
 NEGATIVE_KICKCLIP.bend=a_kick_clip_is_warmed
 NEGATIVE_WARMROUTE.bend=a_twitch_row_is_warmed
+NEGATIVE_HANDOVER.bend=a_seek_past_the_prefix_falls_through_to_cold
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -519,6 +520,9 @@ a_twitch_row_is_warmed
 a_kick_row_is_warmed
 the_hover_warm_never_fires_without_a_row
 the_hover_warm_is_the_capability_and_the_row
+a_seek_inside_the_prefix_is_served_from_the_head
+a_seek_past_the_prefix_falls_through_to_cold
+the_head_leg_never_answers_without_bytes
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \

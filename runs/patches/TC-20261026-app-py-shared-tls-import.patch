@@ -1,0 +1,17 @@
+diff --git a/backend/app.py b/backend/app.py
+index 909dbbe..8572865 100644
+--- a/backend/app.py
++++ b/backend/app.py
+@@ -6,6 +6,12 @@
+ """
+ 
+ from services import ytdlp_env  # noqa: F401 ÔÇö import order before yt-dlp
++# Installs the process-wide shared TLS context: any urllib.request.urlopen /
++# http.client.HTTPSConnection in the app would otherwise build a fresh context
++# per call and re-enumerate the Windows certificate store with the GIL held
++# (measured 2026-10-26: a multi-second stall with no Python frame and no
++# faulthandler output). Import for the side effect, before anything can fetch.
++from services import http_opener  # noqa: F401
+ from services.ytdlp_guard import assert_ytdlp_safe
+ 
+ import logging

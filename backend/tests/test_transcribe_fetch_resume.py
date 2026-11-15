@@ -861,3 +861,79 @@ def test_suffix_decoded_shards_answer_absolute_windows_exactly(tmp_path):
     assert straddle.size == n(1.0)
     assert abs(float(straddle[0]) - 1000 / 32768) < 1e-6, "first half is shard 3"
     assert abs(float(straddle[-1]) - 2000 / 32768) < 1e-6, "last sample is shard 4"
+
+
+
+
+def test_the_join_stores_its_length_under_its_OWN_name(tmp_path, monkeypatch):
+    """A finished pull is measured ONCE, and never re-decoded on later attempts.
+
+    MEASURED 2026-11-15 on this box, the 1 618.9 MB join of the 8-part
+    171 341 s row: the full decode cost 76.46 s to answer 96 255.216 s, and
+    the (size, mtime_ns) sidecar answers the SAME number in 0.16 s (476.7x).
+    `_finalize_fetch_parts` runs once per completed pull; the reuse branch runs
+    on EVERY later attempt that finds it — 13 rows in `archive_jobs` were
+    sitting exactly there, queued, when this was measured.
+
+    RED before the fix: the single-part path renamed `part-0001.flac` to
+    `audio.flac`, and the sidecar — keyed on the NAME — stayed behind, so the
+    next attempt decoded the renamed file from zero.
+    """
+    # Captured ONCE, before any iteration patches it: re-reading it inside the
+    # loop wraps the wrapper and recurses.
+    real_run = at.hidden_spawn.run
+    for label, parts, expect in (("multi", (3.0, 2.0), 5.0), ("single", (4.0,), 4.0)):
+        outdir = tmp_path / label
+        outdir.mkdir()
+        for n, secs in enumerate(parts, start=1):
+            _make_flac(outdir / f"part-{n:04d}.flac", secs)
+        final = outdir / at._FETCH_FINAL_NAME
+        at._finalize_fetch_parts(outdir, final)
+
+        decodes = {"n": 0}
+
+        def _counting_run(argv, **kwargs):
+            if "-f" in argv and "null" in argv:
+                decodes["n"] += 1
+            return real_run(argv, **kwargs)
+
+        monkeypatch.setattr(at.hidden_spawn, "run", _counting_run)
+
+        seconds, answered = at._flac_seconds_probe(final)
+
+        assert answered is True
+        assert seconds == pytest.approx(expect, abs=0.5), (
+            f"{label}: the cache must hold the join's real length"
+        )
+        assert decodes["n"] == 0, (
+            f"{label}: the reuse path decoded the finished pull again — that is "
+            "the repeat work this change removes"
+        )
+
+
+def test_a_truncated_finished_pull_is_not_trusted_as_complete(tmp_path):
+    """Quality guard on the same branch: a chopped `audio.flac` is not reused.
+
+    A file truncated AFTER a clean close keeps its full `STREAMINFO`, so the
+    length must come from what is really on disk. The sidecar is keyed on
+    (size, mtime_ns), so the truncation MISSES the cache and forces a decode
+    that reports the real, shorter length — which is what stops a truncated
+    transcript reaching the ASR.
+    """
+    outdir = tmp_path / "chopped"
+    outdir.mkdir()
+    _make_flac(outdir / "part-0001.flac", 12.0)
+    final = outdir / at._FETCH_FINAL_NAME
+    at._finalize_fetch_parts(outdir, final)
+    good, _ = at._flac_seconds_probe(final)
+    assert good == pytest.approx(12.0, abs=0.3)
+
+    data = final.read_bytes()
+    final.write_bytes(data[: int(len(data) * 0.5)])
+
+    after, answered = at._flac_seconds_probe(final)
+    assert answered is True
+    assert after < good - 1.0, (
+        "a chopped finished pull must measure SHORTER — reading its header "
+        "would call it complete and lose the missing half of the transcript"
+    )

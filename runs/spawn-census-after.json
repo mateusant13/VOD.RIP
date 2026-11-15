@@ -1,0 +1,2337 @@
+{
+  "seconds_watched": 971.39,
+  "samples": 13807,
+  "total_creations": 239,
+  "mean_creations_per_s": 0.25,
+  "peak_creations_per_s": 14,
+  "busiest_second": 732,
+  "top_parents": [
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf --junitxml=G:\\Temp\\suite-gate-45796.xml",
+      "creations": 109
+    },
+    {
+      "parent": "System Idle Process",
+      "cmdline": "",
+      "creations": 37
+    },
+    {
+      "parent": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "creations": 15
+    },
+    {
+      "parent": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, Fri",
+      "creations": 7
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os",
+      "creations": 7
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\No",
+      "creations": 4
+    },
+    {
+      "parent": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "creations": 4
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\services\\photon_runner.py G:\\watcher-state\\cache\\tmp\\v",
+      "creations": 3
+    },
+    {
+      "parent": "py.exe",
+      "cmdline": "py -3 scripts/suite-gate.py backend/tests",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m watcher run --cpu 20 -- C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf --junitxml=G:\\",
+      "creations": 2
+    },
+    {
+      "parent": "powershell.exe",
+      "cmdline": "powershell -NoProfile -Command Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+      "creations": 2
+    },
+    {
+      "parent": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs 0.0.0-bigarchive",
+      "creations": 2
+    },
+    {
+      "parent": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\node_modules\\esbuild\\bin\\esbuild G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pyt",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import subprocess, os, sys\ncalls = []\ndef fake(*a, **k):\n    calls.append(a)\n    raise FileNotFoundError\nsubprocess.run",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest --impact tests/_impact_scratch/seed_clean.py tests/_impact_scratch/seed_aff.py tests/_impact_scratch/seed_db.py ",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_breaker_opens_after_repea",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_decode_batch_falls_back_o",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import time; time.sleep(120)",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe scripts/suite-gate.py backend/tests",
+      "creations": 1
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\tests\\search_publish_child.py",
+      "creations": 1
+    }
+  ],
+  "top_children_by_cmdline": [
+    {
+      "child": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "creations": 90
+    },
+    {
+      "child": "?",
+      "cmdline": "",
+      "creations": 37
+    },
+    {
+      "child": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "creations": 24
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "creations": 8
+    },
+    {
+      "child": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, FriendlyName, MediaType, BusType); partitio",
+      "creations": 7
+    },
+    {
+      "child": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits",
+      "creations": 6
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest --impact tests/_impact_scratch/seed_clean.py tests/_impact_scratch/seed_aff.py tests/_impact_scratch/seed_db.py -v",
+      "creations": 3
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\services\\photon_runner.py G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of",
+      "creations": 3
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import time; time.sleep(120)",
+      "creations": 3
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -u -m services.preview_asr_worker",
+      "creations": 3
+    },
+    {
+      "child": "powershell.exe",
+      "cmdline": "powershell -NoProfile -Command Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\servi",
+      "creations": 2
+    },
+    {
+      "child": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs 0.0.0-bigarchive",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import subprocess, os, sys\ncalls = []\ndef fake(*a, **k):\n    calls.append(a)\n    raise FileNotFoundError\nsubprocess.run = fake\nsys.path.insert(0, 'C:\\\\Users\\\\A",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\tests",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_breaker_opens_after_repea0\\crash.py G:\\VOD.RIP-models\\photon-asr\\",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe scripts/suite-gate.py backend/tests",
+      "creations": 1
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m watcher run --cpu 20 -- C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf --junitxml=G:\\Temp\\suite-gate-45796.xml",
+      "creations": 1
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf --junitxml=G:\\Temp\\suite-gate-45796.xml",
+      "creations": 1
+    },
+    {
+      "child": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=memory.total,memory.used,memory.free --format=csv,noheader,nounits",
+      "creations": 1
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\tests\\search_publish_child.py",
+      "creations": 1
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\lock-lint-muta",
+      "creations": 1
+    },
+    {
+      "child": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs 0.0.0-no-runtime",
+      "creations": 1
+    },
+    {
+      "child": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs",
+      "creations": 1
+    },
+    {
+      "child": "taskkill.exe",
+      "cmdline": "taskkill /PID 57104 /F /T",
+      "creations": 1
+    }
+  ],
+  "series": [
+    [
+      0,
+      6
+    ],
+    [
+      6,
+      2
+    ],
+    [
+      32,
+      5
+    ],
+    [
+      50,
+      2
+    ],
+    [
+      53,
+      4
+    ],
+    [
+      60,
+      4
+    ],
+    [
+      63,
+      2
+    ],
+    [
+      64,
+      2
+    ],
+    [
+      70,
+      1
+    ],
+    [
+      74,
+      1
+    ],
+    [
+      79,
+      1
+    ],
+    [
+      91,
+      2
+    ],
+    [
+      93,
+      2
+    ],
+    [
+      97,
+      2
+    ],
+    [
+      98,
+      2
+    ],
+    [
+      106,
+      4
+    ],
+    [
+      120,
+      2
+    ],
+    [
+      123,
+      2
+    ],
+    [
+      132,
+      2
+    ],
+    [
+      138,
+      2
+    ],
+    [
+      139,
+      2
+    ],
+    [
+      145,
+      4
+    ],
+    [
+      151,
+      2
+    ],
+    [
+      153,
+      2
+    ],
+    [
+      157,
+      1
+    ],
+    [
+      159,
+      1
+    ],
+    [
+      184,
+      2
+    ],
+    [
+      214,
+      2
+    ],
+    [
+      274,
+      2
+    ],
+    [
+      287,
+      2
+    ],
+    [
+      288,
+      1
+    ],
+    [
+      289,
+      2
+    ],
+    [
+      304,
+      2
+    ],
+    [
+      334,
+      2
+    ],
+    [
+      364,
+      2
+    ],
+    [
+      384,
+      2
+    ],
+    [
+      385,
+      2
+    ],
+    [
+      395,
+      2
+    ],
+    [
+      416,
+      2
+    ],
+    [
+      418,
+      2
+    ],
+    [
+      424,
+      1
+    ],
+    [
+      425,
+      2
+    ],
+    [
+      451,
+      1
+    ],
+    [
+      456,
+      2
+    ],
+    [
+      468,
+      2
+    ],
+    [
+      477,
+      2
+    ],
+    [
+      482,
+      2
+    ],
+    [
+      486,
+      2
+    ],
+    [
+      487,
+      2
+    ],
+    [
+      516,
+      2
+    ],
+    [
+      547,
+      2
+    ],
+    [
+      577,
+      2
+    ],
+    [
+      606,
+      2
+    ],
+    [
+      607,
+      2
+    ],
+    [
+      637,
+      1
+    ],
+    [
+      667,
+      2
+    ],
+    [
+      674,
+      6
+    ],
+    [
+      682,
+      2
+    ],
+    [
+      686,
+      2
+    ],
+    [
+      687,
+      3
+    ],
+    [
+      691,
+      2
+    ],
+    [
+      693,
+      4
+    ],
+    [
+      694,
+      9
+    ],
+    [
+      695,
+      2
+    ],
+    [
+      697,
+      4
+    ],
+    [
+      698,
+      2
+    ],
+    [
+      700,
+      7
+    ],
+    [
+      701,
+      4
+    ],
+    [
+      703,
+      2
+    ],
+    [
+      704,
+      7
+    ],
+    [
+      706,
+      2
+    ],
+    [
+      707,
+      4
+    ],
+    [
+      708,
+      2
+    ],
+    [
+      715,
+      1
+    ],
+    [
+      721,
+      2
+    ],
+    [
+      728,
+      2
+    ],
+    [
+      729,
+      2
+    ],
+    [
+      731,
+      3
+    ],
+    [
+      732,
+      14
+    ],
+    [
+      758,
+      1
+    ],
+    [
+      797,
+      2
+    ],
+    [
+      803,
+      2
+    ],
+    [
+      817,
+      1
+    ],
+    [
+      818,
+      2
+    ],
+    [
+      824,
+      2
+    ],
+    [
+      830,
+      2
+    ],
+    [
+      831,
+      6
+    ],
+    [
+      872,
+      2
+    ],
+    [
+      874,
+      2
+    ],
+    [
+      875,
+      2
+    ],
+    [
+      879,
+      1
+    ],
+    [
+      895,
+      2
+    ],
+    [
+      897,
+      2
+    ],
+    [
+      909,
+      2
+    ],
+    [
+      940,
+      2
+    ]
+  ],
+  "records": [
+    {
+      "t": 0,
+      "pid": 54776,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 29376
+    },
+    {
+      "t": 0,
+      "pid": 45796,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe scripts/suite-gate.py backend/tests",
+      "ppid": 29376
+    },
+    {
+      "t": 0,
+      "pid": 35708,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m watcher run --cpu 20 -- C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf --junitxml=G:\\Temp\\suite-gate-45796.xml",
+      "ppid": 45796
+    },
+    {
+      "t": 0,
+      "pid": 59140,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 35708
+    },
+    {
+      "t": 0,
+      "pid": 23140,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf --junitxml=G:\\Temp\\suite-gate-45796.xml",
+      "ppid": 35708
+    },
+    {
+      "t": 0,
+      "pid": 46912,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 23140
+    },
+    {
+      "t": 6,
+      "pid": 20612,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, FriendlyName, MediaType, BusType); partitio",
+      "ppid": 23140
+    },
+    {
+      "t": 6,
+      "pid": 5340,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 20612
+    },
+    {
+      "t": 32,
+      "pid": 59956,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=memory.total,memory.used,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 32,
+      "pid": 35792,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 32,
+      "pid": 24940,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 32,
+      "pid": 27396,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -Command Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+      "ppid": 23140
+    },
+    {
+      "t": 32,
+      "pid": 59436,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 27396
+    },
+    {
+      "t": 50,
+      "pid": 60928,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\tests\\search_publish_child.py",
+      "ppid": 23140
+    },
+    {
+      "t": 50,
+      "pid": 27164,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 60928
+    },
+    {
+      "t": 53,
+      "pid": 12816,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\servi",
+      "ppid": 23140
+    },
+    {
+      "t": 53,
+      "pid": 58392,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 12816
+    },
+    {
+      "t": 53,
+      "pid": 60304,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\lock-lint-muta",
+      "ppid": 23140
+    },
+    {
+      "t": 53,
+      "pid": 38848,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 60304
+    },
+    {
+      "t": 60,
+      "pid": 61836,
+      "name": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs 0.0.0-no-runtime",
+      "ppid": 23140
+    },
+    {
+      "t": 60,
+      "pid": 60932,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 61836
+    },
+    {
+      "t": 60,
+      "pid": 29296,
+      "name": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs",
+      "ppid": 23140
+    },
+    {
+      "t": 60,
+      "pid": 57348,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 63,
+      "pid": 20840,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 63,
+      "pid": 49028,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 20840
+    },
+    {
+      "t": 64,
+      "pid": 27152,
+      "name": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs 0.0.0-bigarchive",
+      "ppid": 23140
+    },
+    {
+      "t": 64,
+      "pid": 56592,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 27152
+    },
+    {
+      "t": 70,
+      "pid": 29740,
+      "name": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs 0.0.0-bigarchive",
+      "ppid": 23140
+    },
+    {
+      "t": 74,
+      "pid": 23760,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 29740
+    },
+    {
+      "t": 79,
+      "pid": 31232,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "ppid": 23140
+    },
+    {
+      "t": 91,
+      "pid": 57104,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "ppid": 23140
+    },
+    {
+      "t": 91,
+      "pid": 35788,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 57104
+    },
+    {
+      "t": 93,
+      "pid": 62404,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 93,
+      "pid": 45084,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 97,
+      "pid": 37192,
+      "name": "taskkill.exe",
+      "cmdline": "taskkill /PID 57104 /F /T",
+      "ppid": 23140
+    },
+    {
+      "t": 97,
+      "pid": 31076,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 37192
+    },
+    {
+      "t": 98,
+      "pid": 59512,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "ppid": 23140
+    },
+    {
+      "t": 98,
+      "pid": 48068,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 59512
+    },
+    {
+      "t": 106,
+      "pid": 47400,
+      "name": "taskkill.exe",
+      "cmdline": "taskkill /PID 59512 /F /T",
+      "ppid": 23140
+    },
+    {
+      "t": 106,
+      "pid": 46724,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 47400
+    },
+    {
+      "t": 106,
+      "pid": 54400,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "ppid": 23140
+    },
+    {
+      "t": 106,
+      "pid": 50704,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 54400
+    },
+    {
+      "t": 120,
+      "pid": 47504,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "ppid": 23140
+    },
+    {
+      "t": 120,
+      "pid": 45240,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 47504
+    },
+    {
+      "t": 123,
+      "pid": 19420,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 123,
+      "pid": 62072,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 19420
+    },
+    {
+      "t": 132,
+      "pid": 11472,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "ppid": 23140
+    },
+    {
+      "t": 132,
+      "pid": 25072,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 11472
+    },
+    {
+      "t": 138,
+      "pid": 39172,
+      "name": "taskkill.exe",
+      "cmdline": "taskkill /PID 11472 /F /T",
+      "ppid": 23140
+    },
+    {
+      "t": 138,
+      "pid": 57172,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 39172
+    },
+    {
+      "t": 139,
+      "pid": 55500,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "ppid": 23140
+    },
+    {
+      "t": 139,
+      "pid": 62232,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 55500
+    },
+    {
+      "t": 145,
+      "pid": 58516,
+      "name": "taskkill.exe",
+      "cmdline": "taskkill /PID 55500 /F /T",
+      "ppid": 23140
+    },
+    {
+      "t": 145,
+      "pid": 9712,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 58516
+    },
+    {
+      "t": 145,
+      "pid": 43124,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "ppid": 23140
+    },
+    {
+      "t": 145,
+      "pid": 40432,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 43124
+    },
+    {
+      "t": 151,
+      "pid": 35480,
+      "name": "taskkill.exe",
+      "cmdline": "taskkill /PID 43124 /F /T",
+      "ppid": 23140
+    },
+    {
+      "t": 151,
+      "pid": 59092,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 35480
+    },
+    {
+      "t": 153,
+      "pid": 53784,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 153,
+      "pid": 43340,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 157,
+      "pid": 45516,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, FriendlyName, MediaType, BusType); partitio",
+      "ppid": 23140
+    },
+    {
+      "t": 159,
+      "pid": 52620,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 45516
+    },
+    {
+      "t": 184,
+      "pid": 29096,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 184,
+      "pid": 22284,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 214,
+      "pid": 13920,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 214,
+      "pid": 63368,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 13920
+    },
+    {
+      "t": 274,
+      "pid": 41312,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 274,
+      "pid": 17772,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 41312
+    },
+    {
+      "t": 287,
+      "pid": 34116,
+      "name": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\node_modules\\esbuild\\bin\\esbuild G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_the_c",
+      "ppid": 23140
+    },
+    {
+      "t": 287,
+      "pid": 36684,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 34116
+    },
+    {
+      "t": 288,
+      "pid": 42288,
+      "name": "esbuild.exe",
+      "cmdline": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\node_modules\\@esbuild\\win32-x64\\esbuild.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test",
+      "ppid": 34116
+    },
+    {
+      "t": 289,
+      "pid": 14636,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c pass",
+      "ppid": 23140
+    },
+    {
+      "t": 289,
+      "pid": 38268,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 14636
+    },
+    {
+      "t": 304,
+      "pid": 17368,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 304,
+      "pid": 38756,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 334,
+      "pid": 44172,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 334,
+      "pid": 17800,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 44172
+    },
+    {
+      "t": 364,
+      "pid": 32796,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 364,
+      "pid": 38308,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 384,
+      "pid": 11108,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 384,
+      "pid": 53824,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 385,
+      "pid": 45656,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, FriendlyName, MediaType, BusType); partitio",
+      "ppid": 23140
+    },
+    {
+      "t": 385,
+      "pid": 10944,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 45656
+    },
+    {
+      "t": 395,
+      "pid": 58296,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 395,
+      "pid": 42896,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 58296
+    },
+    {
+      "t": 416,
+      "pid": 43356,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import subprocess, os, sys\ncalls = []\ndef fake(*a, **k):\n    calls.append(a)\n    raise FileNotFoundError\nsubprocess.run = fake\nsys.path.insert(0, 'C:\\\\Users\\\\A",
+      "ppid": 23140
+    },
+    {
+      "t": 416,
+      "pid": 19432,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 43356
+    },
+    {
+      "t": 418,
+      "pid": 25820,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import subprocess, os, sys\ncalls = []\ndef fake(*a, **k):\n    calls.append(a)\n    raise FileNotFoundError\nsubprocess.run = fake\nsys.path.insert(0, 'C:\\\\Users\\\\A",
+      "ppid": 23140
+    },
+    {
+      "t": 418,
+      "pid": 26524,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 25820
+    },
+    {
+      "t": 424,
+      "pid": 41656,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 425,
+      "pid": 41460,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 425,
+      "pid": 50788,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 41460
+    },
+    {
+      "t": 451,
+      "pid": 20772,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest --impact tests/_impact_scratch/seed_clean.py tests/_impact_scratch/seed_aff.py tests/_impact_scratch/seed_db.py -v",
+      "ppid": 23140
+    },
+    {
+      "t": 456,
+      "pid": 44184,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 456,
+      "pid": 27760,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 468,
+      "pid": 61280,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest --impact tests/_impact_scratch/seed_clean.py tests/_impact_scratch/seed_aff.py tests/_impact_scratch/seed_db.py -v",
+      "ppid": 23140
+    },
+    {
+      "t": 468,
+      "pid": 42472,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 61280
+    },
+    {
+      "t": 477,
+      "pid": 46960,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest tests/_impact_scratch/seed_clean.py tests/_impact_scratch/seed_aff.py tests/_impact_scratch/seed_db.py -v",
+      "ppid": 23140
+    },
+    {
+      "t": 477,
+      "pid": 46976,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 46960
+    },
+    {
+      "t": 482,
+      "pid": 11908,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest --impact tests/_impact_scratch/seed_clean.py tests/_impact_scratch/seed_aff.py tests/_impact_scratch/seed_db.py -v",
+      "ppid": 23140
+    },
+    {
+      "t": 482,
+      "pid": 8000,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 11908
+    },
+    {
+      "t": 486,
+      "pid": 57928,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 486,
+      "pid": 53544,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 57928
+    },
+    {
+      "t": 487,
+      "pid": 63336,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 487,
+      "pid": 60040,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 516,
+      "pid": 59616,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 516,
+      "pid": 4476,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 59616
+    },
+    {
+      "t": 547,
+      "pid": 26960,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 547,
+      "pid": 58604,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 26960
+    },
+    {
+      "t": 577,
+      "pid": 22276,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 577,
+      "pid": 55624,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 606,
+      "pid": 50200,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, FriendlyName, MediaType, BusType); partitio",
+      "ppid": 23140
+    },
+    {
+      "t": 606,
+      "pid": 2332,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 50200
+    },
+    {
+      "t": 607,
+      "pid": 8776,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 607,
+      "pid": 26224,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 8776
+    },
+    {
+      "t": 637,
+      "pid": 62588,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 667,
+      "pid": 6396,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 667,
+      "pid": 12804,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 6396
+    },
+    {
+      "t": 674,
+      "pid": 42596,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\servi",
+      "ppid": 23140
+    },
+    {
+      "t": 674,
+      "pid": 17324,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 42596
+    },
+    {
+      "t": 674,
+      "pid": 1548,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\tests",
+      "ppid": 23140
+    },
+    {
+      "t": 674,
+      "pid": 60420,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 1548
+    },
+    {
+      "t": 674,
+      "pid": 42992,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\tests",
+      "ppid": 23140
+    },
+    {
+      "t": 674,
+      "pid": 53844,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 42992
+    },
+    {
+      "t": 682,
+      "pid": 57020,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, FriendlyName, MediaType, BusType); partitio",
+      "ppid": 23140
+    },
+    {
+      "t": 682,
+      "pid": 63344,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 57020
+    },
+    {
+      "t": 686,
+      "pid": 47100,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 686,
+      "pid": 43368,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 687,
+      "pid": 58888,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\tools\\perf_offenders.py --selftest",
+      "ppid": 23140
+    },
+    {
+      "t": 687,
+      "pid": 35100,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 58888
+    },
+    {
+      "t": 687,
+      "pid": 29880,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 42896
+    },
+    {
+      "t": 691,
+      "pid": 62544,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\tools\\perf_offenders.py --root G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Ad",
+      "ppid": 23140
+    },
+    {
+      "t": 691,
+      "pid": 40548,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 62544
+    },
+    {
+      "t": 693,
+      "pid": 44532,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_sidecar_ok_returns_one_en0\\ok.py G:\\VOD.RIP-models\\photon-asr\\scr",
+      "ppid": 23140
+    },
+    {
+      "t": 693,
+      "pid": 29312,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 44532
+    },
+    {
+      "t": 693,
+      "pid": 3684,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\services\\photon_runner.py G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of",
+      "ppid": 23140
+    },
+    {
+      "t": 693,
+      "pid": 14444,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 3684
+    },
+    {
+      "t": 694,
+      "pid": 58488,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_crash_raises_unavailable0\\crash.py G:\\VOD.RIP-models\\photon-asr\\s",
+      "ppid": 23140
+    },
+    {
+      "t": 694,
+      "pid": 56404,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_empty_transcript_for_spee0\\empty.py G:\\VOD.RIP-models\\photon-asr\\",
+      "ppid": 23140
+    },
+    {
+      "t": 694,
+      "pid": 55292,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 56404
+    },
+    {
+      "t": 694,
+      "pid": 55992,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_clip_count_mismatch_raise0\\short.py G:\\VOD.RIP-models\\photon-asr\\",
+      "ppid": 23140
+    },
+    {
+      "t": 694,
+      "pid": 31144,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 55992
+    },
+    {
+      "t": 694,
+      "pid": 62924,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import time; time.sleep(60)",
+      "ppid": 23140
+    },
+    {
+      "t": 694,
+      "pid": 52180,
+      "name": "taskkill.exe",
+      "cmdline": "taskkill /PID 62924 /T /F",
+      "ppid": 23140
+    },
+    {
+      "t": 694,
+      "pid": 55924,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 52180
+    },
+    {
+      "t": 694,
+      "pid": 41900,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 62924
+    },
+    {
+      "t": 695,
+      "pid": 59604,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_hang_times_out_and_the_pr0\\hang.py G:\\VOD.RIP-models\\photon-asr\\s",
+      "ppid": 23140
+    },
+    {
+      "t": 695,
+      "pid": 43016,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 59604
+    },
+    {
+      "t": 697,
+      "pid": 8976,
+      "name": "taskkill.exe",
+      "cmdline": "taskkill /PID 59604 /T /F",
+      "ppid": 23140
+    },
+    {
+      "t": 697,
+      "pid": 33324,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 8976
+    },
+    {
+      "t": 697,
+      "pid": 33992,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 697,
+      "pid": 24408,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 698,
+      "pid": 60224,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_hang_does_not_leave_scrat0\\hang.py G:\\watcher-state\\cache\\tmp\\vod",
+      "ppid": 23140
+    },
+    {
+      "t": 698,
+      "pid": 55776,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 60224
+    },
+    {
+      "t": 700,
+      "pid": 58564,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 41312
+    },
+    {
+      "t": 700,
+      "pid": 62508,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_breaker_opens_after_repea0\\crash.py G:\\VOD.RIP-models\\photon-asr\\",
+      "ppid": 23140
+    },
+    {
+      "t": 700,
+      "pid": 30448,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 62508
+    },
+    {
+      "t": 700,
+      "pid": 23188,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_breaker_opens_after_repea0\\crash.py G:\\VOD.RIP-models\\photon-asr\\",
+      "ppid": 23140
+    },
+    {
+      "t": 700,
+      "pid": 61828,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 23188
+    },
+    {
+      "t": 700,
+      "pid": 39360,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_success_closes_the_breake0\\ok.py G:\\VOD.RIP-models\\photon-asr\\scr",
+      "ppid": 23140
+    },
+    {
+      "t": 700,
+      "pid": 42260,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 39360
+    },
+    {
+      "t": 701,
+      "pid": 57228,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_decode_batch_uses_photon_0\\ok.py G:\\watcher-state\\cache\\tmp\\vodri",
+      "ppid": 23140
+    },
+    {
+      "t": 701,
+      "pid": 52556,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 701,
+      "pid": 21976,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_decode_batch_falls_back_t0\\hang.py G:\\watcher-state\\cache\\tmp\\vod",
+      "ppid": 23140
+    },
+    {
+      "t": 701,
+      "pid": 34184,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 21976
+    },
+    {
+      "t": 703,
+      "pid": 19744,
+      "name": "taskkill.exe",
+      "cmdline": "taskkill /PID 21976 /T /F",
+      "ppid": 23140
+    },
+    {
+      "t": 703,
+      "pid": 884,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 19744
+    },
+    {
+      "t": 704,
+      "pid": 32616,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_decode_batch_falls_back_o0\\garbage.py G:\\watcher-state\\cache\\tmp\\",
+      "ppid": 23140
+    },
+    {
+      "t": 704,
+      "pid": 24356,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 32616
+    },
+    {
+      "t": 704,
+      "pid": 62092,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_decode_batch_falls_back_o1\\empty.py G:\\watcher-state\\cache\\tmp\\vo",
+      "ppid": 23140
+    },
+    {
+      "t": 704,
+      "pid": 51028,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 62092
+    },
+    {
+      "t": 704,
+      "pid": 60212,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 704,
+      "pid": 47052,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 704,
+      "pid": 41932,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 46724
+    },
+    {
+      "t": 706,
+      "pid": 54180,
+      "name": "taskkill.exe",
+      "cmdline": "taskkill /PID 46724 /T /F",
+      "ppid": 23140
+    },
+    {
+      "t": 706,
+      "pid": 30992,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 54180
+    },
+    {
+      "t": 707,
+      "pid": 56128,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\services\\photon_runner.py G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of",
+      "ppid": 23140
+    },
+    {
+      "t": 707,
+      "pid": 20676,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 56128
+    },
+    {
+      "t": 707,
+      "pid": 54168,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\services\\photon_runner.py G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of",
+      "ppid": 23140
+    },
+    {
+      "t": 707,
+      "pid": 60764,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 54168
+    },
+    {
+      "t": 708,
+      "pid": 42428,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 708,
+      "pid": 60884,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 715,
+      "pid": 26420,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import time; time.sleep(120)",
+      "ppid": 23140
+    },
+    {
+      "t": 721,
+      "pid": 62728,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import time; time.sleep(120)",
+      "ppid": 23140
+    },
+    {
+      "t": 721,
+      "pid": 35800,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 62728
+    },
+    {
+      "t": 728,
+      "pid": 29700,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 728,
+      "pid": 43244,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 29700
+    },
+    {
+      "t": 729,
+      "pid": 61232,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import time; time.sleep(120)",
+      "ppid": 23140
+    },
+    {
+      "t": 729,
+      "pid": 36460,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 61232
+    },
+    {
+      "t": 731,
+      "pid": 61648,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 35100
+    },
+    {
+      "t": 731,
+      "pid": 51888,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m services.archive_transcribe --once --poll-interval 0.2",
+      "ppid": 23140
+    },
+    {
+      "t": 731,
+      "pid": 53324,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 51888
+    },
+    {
+      "t": 732,
+      "pid": 38768,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -u -m services.preview_asr_worker",
+      "ppid": 23140
+    },
+    {
+      "t": 732,
+      "pid": 43144,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 732,
+      "pid": 49352,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 732,
+      "pid": 58312,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 732,
+      "pid": 59908,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 732,
+      "pid": 20668,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 732,
+      "pid": 55828,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 732,
+      "pid": 46684,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 732,
+      "pid": 13548,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 732,
+      "pid": 54668,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 732,
+      "pid": 16540,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -u -m services.preview_asr_worker",
+      "ppid": 23140
+    },
+    {
+      "t": 732,
+      "pid": 58040,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 16540
+    },
+    {
+      "t": 732,
+      "pid": 55676,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -u -m services.preview_asr_worker",
+      "ppid": 23140
+    },
+    {
+      "t": 732,
+      "pid": 61980,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 758,
+      "pid": 14064,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 797,
+      "pid": 59496,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-hhetaqsr\\pytest-of-Administrador\\pytest-0\\test_a_stopped_watchdog_cannot0\\leaked_watchdog_child.py",
+      "ppid": 23140
+    },
+    {
+      "t": 797,
+      "pid": 36080,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 59496
+    },
+    {
+      "t": 803,
+      "pid": 48760,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, FriendlyName, MediaType, BusType); partitio",
+      "ppid": 23140
+    },
+    {
+      "t": 803,
+      "pid": 41912,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 48760
+    },
+    {
+      "t": 817,
+      "pid": 60604,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 818,
+      "pid": 52544,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 818,
+      "pid": 39988,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 824,
+      "pid": 4056,
+      "name": "ffmpeg.exe",
+      "cmdline": "C:\\Users\\Administrador\\AppData\\Local\\Microsoft\\WinGet\\Links\\ffmpeg.exe -hide_banner -h full",
+      "ppid": 23140
+    },
+    {
+      "t": 824,
+      "pid": 13360,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 4056
+    },
+    {
+      "t": 830,
+      "pid": 4824,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import time; time.sleep(86400)",
+      "ppid": 23140
+    },
+    {
+      "t": 830,
+      "pid": 18464,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 4824
+    },
+    {
+      "t": 831,
+      "pid": 60976,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 831,
+      "pid": 39696,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 831,
+      "pid": 58136,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=name --format=csv,noheader",
+      "ppid": 23140
+    },
+    {
+      "t": 831,
+      "pid": 14988,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 831,
+      "pid": 60528,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -Command Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+      "ppid": 23140
+    },
+    {
+      "t": 831,
+      "pid": 39036,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 60528
+    },
+    {
+      "t": 872,
+      "pid": 48820,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -Command Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scop",
+      "ppid": 23140
+    },
+    {
+      "t": 872,
+      "pid": 30708,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 48820
+    },
+    {
+      "t": 874,
+      "pid": 38532,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 874,
+      "pid": 52280,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 875,
+      "pid": 23632,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 875,
+      "pid": 60468,
+      "name": "?",
+      "cmdline": "",
+      "ppid": 0
+    },
+    {
+      "t": 879,
+      "pid": 56356,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 60420
+    },
+    {
+      "t": 895,
+      "pid": 61336,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport json, socket\ncalls = []\n_orig = socket.socket.connect\ndef _spy(self, addr):\n    calls.append(addr)\n    return _orig(self, addr)\nsocket.socket.connect =",
+      "ppid": 23140
+    },
+    {
+      "t": 895,
+      "pid": 4904,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 61336
+    },
+    {
+      "t": 897,
+      "pid": 3768,
+      "name": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport json\nimport services.youtube_pot_service as pot\ntok = pot.fetch_video_po_token(\"dQw4w9WgXcQ\", base=\"http://127.0.0.1:1\", timeout=0.2)\nprint(json.dumps(",
+      "ppid": 23140
+    },
+    {
+      "t": 897,
+      "pid": 57240,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 3768
+    },
+    {
+      "t": 909,
+      "pid": 4516,
+      "name": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "ppid": 23140
+    },
+    {
+      "t": 909,
+      "pid": 21780,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 4516
+    },
+    {
+      "t": 940,
+      "pid": 55736,
+      "name": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, FriendlyName, MediaType, BusType); partitio",
+      "ppid": 23140
+    },
+    {
+      "t": 940,
+      "pid": 34612,
+      "name": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "ppid": 55736
+    }
+  ],
+  "families": {
+    "python.exe C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf": {
+      "python.exe": 51,
+      "nvidia-smi.exe": 32,
+      "powershell.exe": 10,
+      "taskkill.exe": 9,
+      "node.exe": 5
+    },
+    "System Idle Process ": {
+      "?": 37
+    },
+    "nvidia-smi.exe nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noh": {
+      "conhost.exe": 15
+    },
+    "python.exe C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtes": {
+      "conhost.exe": 12
+    },
+    "python.exe C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta ": {
+      "conhost.exe": 11
+    },
+    "powershell.exe powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks ": {
+      "conhost.exe": 7
+    },
+    "python.exe C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, tim": {
+      "conhost.exe": 7
+    },
+    "conhost.exe \\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4": {
+      "conhost.exe": 4
+    },
+    "node.exe node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-a": {
+      "conhost.exe": 3
+    },
+    "py.exe py -3 scripts/suite-gate.py backend/tests": {
+      "conhost.exe": 1,
+      "python.exe": 1
+    }
+  },
+  "root": {
+    "pid": 29376,
+    "name": "py",
+    "cmdline": "py -3 scripts/suite-gate.py backend/tests"
+  },
+  "workload_exit_code": 1
+}

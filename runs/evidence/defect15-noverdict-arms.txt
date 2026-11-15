@@ -1,0 +1,42 @@
+defect 15 — NO-VERDICT guard (scripts/verify-live-preview-3s.mjs:433, err.noVerdict at :105)
+command: node scripts/_gate_noverdict_repro.mjs
+dead url (both arms, identical): http://127.0.0.1:59998/
+guard anchor found exactly 1x in the shipped file: if (!e || !e.noVerdict) throw e;
+
+RED arm   file=C:/Users/Administrador/Desktop/Nova pasta (3)/TESTE/VOD.RIP/scripts/_gate-noverdict-mutant.mjs (derived from the shipped file, guard removed, deleted after run)
+  rc=1  summary=false  rawTrace=true
+GREEN arm file=C:/Users/Administrador/Desktop/Nova pasta (3)/TESTE/VOD.RIP/scripts/verify-live-preview-3s.mjs (shipped, unmodified)
+  rc=2  summary=true  rawTrace=false
+
+checks:
+  PASS  RED rc is 1  (rc=1)
+  PASS  RED has NO summary line  (hasSummary=false)
+  PASS  RED has a raw stack trace  (hasTrace=true)
+  PASS  GREEN rc is 2  (rc=2)
+  PASS  GREEN has the summary line  (hasSummary=true)
+  PASS  GREEN has NO raw stack trace  (hasTrace=false)
+
+VERDICT: the guard is load-bearing — remove it and defect 15 returns
+
+=== RED arm output (shipped file with the guard removed) ===
+file:///C:/Users/Administrador/Desktop/Nova%20pasta%20(3)/TESTE/VOD.RIP/scripts/_gate-noverdict-mutant.mjs:104
+    const err = new Error(`app unreachable at ${BASE} (${why})`);
+                ^
+
+Error: app unreachable at http://127.0.0.1:59998/ (page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:59998/)
+    at navigate (file:///C:/Users/Administrador/Desktop/Nova%20pasta%20(3)/TESTE/VOD.RIP/scripts/_gate-noverdict-mutant.mjs:104:17)
+    at async file:///C:/Users/Administrador/Desktop/Nova%20pasta%20(3)/TESTE/VOD.RIP/scripts/_gate-noverdict-mutant.mjs:211:5 {
+  noVerdict: true,
+  arm: 'startup'
+}
+
+Node.js v24.8.0
+
+=== GREEN arm output (shipped file, unmodified) ===
+startup   NO-VERDICT - app unreachable at http://127.0.0.1:59998/ (page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:59998/)
+
+limit 3000 ms | attempted 1 | failed 0 | skipped 0 | invalid 0 | restarts-unknown 0 | no-verdict 1
+  startup   NO-VERDICT (app unreachable - no measurement exists)
+  NO-VERDICT startup: app unreachable at http://127.0.0.1:59998/ (page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:59998/)
+
+NO-VERDICT: the app could not be reached - this run makes NO claim about preview speed.

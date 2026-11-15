@@ -272,19 +272,68 @@ def _sed_model_unlocked() -> Any:
 
 
 def _release_sed_on_idle() -> None:
-    """Drop the SED singleton when the calling thread is a CPU-pinned lane."""
+    """Drop the SED singleton from a CPU-pinned lane ONLY under real memory pressure.
+
+    MEASURED 2026-11-15 (audit D3): this used to drop the singleton on EVERY
+    `finally` of a CPU-lane job, so the next job paid a fresh
+    `SoundEventDetection` construction — 312.3 MiB of weight reads and 2.5-34.6 s
+    of wall (8.6 s for a 9.3 s job with zero events; `worker.log:473` 34.6 s,
+    `:2486` 26.9 s). The old rule existed so a CPU lane would not sit on a GPU
+    asset, but the asset it actually holds is RAM, not a device: the copy is only
+    worth dropping when the box is genuinely short of it.
+
+    So the release is now DEMAND-DRIVEN: `system_pressure.free_vram_mb()` below
+    its floor, or the process RSS above a declared ceiling, drops it; a quiet box
+    keeps it and the next job loads zero bytes. Getting it back is one load, so
+    the failure mode of keeping it too long is bounded by the same pressure the
+    guard already measures.
+    """
     global _sed, _sed_device
     with _sed_lock:
         if _sed is None:
             return
         try:
             from services.archive_transcribe import _thread_pin
-            if _thread_pin() == ("cpu", "int8"):
-                _sed = None
-                _sed_device = None
-                logger.info("PANNs SED released on idle (CPU lane)")
+            if _thread_pin() != ("cpu", "int8"):
+                return
         except Exception:
             logger.debug("archive_events: swallowed in a best-effort path", exc_info=True)
+            return
+        reason = _sed_release_pressure()
+        if reason is None:
+            return
+        _sed = None
+        _sed_device = None
+        logger.info("PANNs SED released on idle (CPU lane): %s", reason)
+
+
+# Process RSS above this is the ceiling at which the SED copy stops being free.
+# One PANNs model is 312.3 MiB, so a box already this deep only pays more by
+# holding it. Env-tunable like the other memory floors.
+_SED_RELEASE_RSS_MB = float(os.environ.get("VODRIP_SED_RELEASE_RSS_MB", "12000"))
+# Free VRAM below this mirrors `system_pressure`'s own transcription floor.
+_SED_RELEASE_VRAM_MB = float(os.environ.get("VODRIP_SED_RELEASE_VRAM_MB", "900"))
+
+
+def _sed_release_pressure() -> Optional[str]:
+    """Why the SED copy should be dropped right now, or None for "keep it"."""
+    try:
+        from services import system_pressure as _sp
+
+        free = _sp.free_vram_mb()
+        if free is not None and free <= _SED_RELEASE_VRAM_MB:
+            return f"free_vram_mb={free:.0f} <= {_SED_RELEASE_VRAM_MB:.0f}"
+    except Exception:
+        logger.debug("archive_events: pressure probe unavailable", exc_info=True)
+    try:
+        import psutil
+
+        rss_mb = psutil.Process().memory_info().rss / (1024.0 * 1024.0)
+        if rss_mb >= _SED_RELEASE_RSS_MB:
+            return f"process rss={rss_mb:.0f} MB >= {_SED_RELEASE_RSS_MB:.0f} MB"
+    except Exception:
+        logger.debug("archive_events: rss probe unavailable", exc_info=True)
+    return None
 
 
 # --- pure detection core (no model — unit-testable) ----------------------

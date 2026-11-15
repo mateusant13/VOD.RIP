@@ -1,0 +1,30 @@
+--- a/.agents/skills/bug-hunt/SKILL.md
++++ b/.agents/skills/bug-hunt/SKILL.md
+@@ -60,13 +60,21 @@
+   --cmd '["py","-3","tmp\repro.py","{case}"]' --timeout 20 --max-trials 200
+ ```
+ 
+-- The oracle is the reproduction itself: `FAIL` needs `--fail-rc` (default `1`) and,
+-  when given, `--fail-match`. Anything else is `UNKNOWN`.
++- The oracle is the reproduction itself: `FAIL` needs `--fail-rc` (default `1`,
++  must be > 0) and, when given, `--fail-match`. Anything else is `UNKNOWN`.
+ - Exit codes are verdicts: `0` MINIMIZED, `1` UNKNOWN, `2` NO-REPRO, `3` USAGE.
+-- Bounded by form — `--max-trials` executions, each capped by `--timeout`. A hang or
+-  a tool error fails closed; it never reads as "not reproducing".
+-- The finding is the **pair**: `minimal.txt` plus the passing `neighbor.txt`. A
+-  smaller case with no passing neighbour is not minimized, it is just smaller.
++- Bounded by form — at most `--max-trials` executions, and each is wall-clock
++  bounded as a process **tree**, not just the direct child. On Windows the tree is
++  killed at `--timeout` with `taskkill /T`; silence before
++  `min(--timeout, --first-output-timeout)` is killed as `first-output-timeout`.
++  Kill/drain cleanup adds a fixed margin, so the ceiling is
++  `max_trials * (--timeout + margin)`. A hang or a tool error fails closed; it
++  never reads as "not reproducing".
++- The finding is the **pair**: `minimal.txt` plus the passing `neighbor.txt`, valid
++  only for a `report.json` whose verdict is `MINIMIZED`. The report is atomically
++  replaced every run (`INCOMPLETE` at start); the pair is replaced only on success
++  and archived under `runs/<run_id>/`, so a failed rerun does not delete an earlier
++  verified pair or present it as current. Symlink/hardlink output paths are refused.
+ - Stop at 1-minimal, state the population (elements in → out) and the oracle, and
+   keep the original failing capture — the minimal case is a second artifact.
+ - Prove the reducer itself still answers: `py -3 tools/delta_minimize.py --selftest`

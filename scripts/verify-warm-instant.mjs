@@ -357,6 +357,29 @@ async function collectPhase() {
       overlay: window.__warmGatePhase.overlayFrame ?? null,
       resourceCount: entries.length,
       inflight: window.__warmGateInflight || null,
+      // WHICH SOURCE IS THE PLAYER ACTUALLY BOUND TO? Measured 2026-11-12 on a
+      // clip row: ten 409s on the master and `prog —`, and nothing in the dump
+      // said whether the player had switched to `stream.mp4` and failed, or had
+      // never switched at all. These three fields answer that in one run.
+      // THE 3.2 s GAP, AS THE BROWSER SAW IT. On a clip row the session resolves
+      // at ~0.5 s (probe) and the first media request lands at 3.6 s; only the
+      // resource timeline can say what occupied the middle.
+      timeline: entries.slice(0, 34).map((e) => `${(e.name.split('/').pop() || '').slice(0, 26)}@${Math.round(e.startTime - t0)}`),
+      dom: (() => {
+        const vids = [...document.querySelectorAll('video')].map((v) => ({
+          src: String(v.currentSrc || v.src || '').split('/').slice(-2).join('/').slice(0, 46),
+          rs: v.readyState,
+          t: Math.round(v.currentTime * 10) / 10,
+          paused: v.paused,
+          err: v.error ? `${v.error.code}` : null,
+        }));
+        const err = document.querySelector('[class*="text-rose"], [class*="text-red"]');
+        return {
+          videos: vids.slice(0, 3),
+          videoCount: vids.length,
+          panelText: err ? String(err.textContent || '').trim().slice(0, 60) : null,
+        };
+      })(),
     };
   });
 }
@@ -1253,6 +1276,8 @@ try {
         + ` | overlay ${msOrDash(ph?.overlay)}`
         + ` | before ${statusBrief(before)} after ${statusBrief(after)}`
         + ` | stalls=${stalls === null ? 'n/a' : stalls} | res=${ph?.resourceCount ?? 0}`
+        + ` | dom ${JSON.stringify(ph?.dom ?? null).slice(0, 220)}`
+        + ` | tl ${(ph?.timeline ?? []).join(' ')}`
         + ` | inflight ${ph?.inflight
           ? `img=${ph.inflight.pendingImgs}/${ph.inflight.imgs} fetch=${ph.inflight.fetch} xhr=${ph.inflight.xhr}${ph.inflight.sample?.length ? ` [${ph.inflight.sample.join(',')}]` : ''}`
           : '—'}`

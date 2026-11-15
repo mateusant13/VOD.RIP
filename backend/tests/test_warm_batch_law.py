@@ -21,6 +21,8 @@ import asyncio
 import pathlib
 import sys
 
+import pytest
+
 BACKEND = pathlib.Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
@@ -100,6 +102,24 @@ def test_a_warm_plan_claims_exactly_the_rows_it_did_not_skip(monkeypatch):
 # per channel. Law: a_frozen_platform_never_starts_a_youtube_warm.
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_real_archive(monkeypatch):
+    """THE PLAN MUST READ THE FIXTURE, NOT THIS BOX'S ARCHIVE.
+
+    `youtube_rendered_rows` prefers `_archive_youtube_rows()` (the real DB) and
+    only falls back to the list it was handed. That makes a test which passes
+    `saved_channels` GREEN on a box with no archive and RED on the owner's box,
+    which carries ~30 channels: measured 2026-11-15, three tests of this file
+    failed only because the real archive outranked their fixture (planned 0 rows
+    against `_channels(10)`), and they failed identically with the production
+    file stashed — so the defect was the test's isolation, not the code's
+    behaviour. Patching the archive READ is what makes the fixture the input.
+    """
+    from services.preview import warm_refresher
+
+    monkeypatch.setattr(warm_refresher, "_archive_youtube_rows", lambda: [])
+
+
 def _channels(n_rows: int = 10):
     return [
         {
@@ -135,23 +155,52 @@ def test_a_frozen_platform_never_starts_a_youtube_warm(monkeypatch):
 
 
 def test_an_open_platform_queues_the_newest_eight_per_channel(monkeypatch):
+    """The leg CAPTURES the newest 8 per channel — it does not queue them.
+
+    CONTRACT CHANGE, and the reason this test moved (2026-11-12, §91): the leg
+    used to hand every row to `kickoff_youtube_batch_warm` and report `queued`.
+    Across 40 minutes and eight passes it reported `queued=29..35` on every pass
+    while the head store gained no file at all — a queued row is work nobody
+    owns. The leg now captures inside its own ceiling and counts `captured` only
+    when the DISK reads back ready. This test asserted the retired `queued`
+    contract, so it stayed red against a correct leg; it asserts the LIVE one.
+    """
     from services.preview import warm_refresher
 
-    queued: list[str] = []
+    captured: list[str] = []
+
+    def _capture(url, prefer_height=360, force=False):
+        captured.append(url)
+        return "warmed"
+
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
     monkeypatch.setattr(
-        "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: _accept(queued, url),
+        "services.preview.prog_head.warm_prog_head_blocking", _capture
+    )
+    # The layout lands on disk: the post-capture read must answer ready, because
+    # `captured` is defined as "the disk reads back ready afterwards".
+    monkeypatch.setattr(
+        "services.preview.prog_head.prog_head_status",
+        # `age_sec` is part of the contract, not decoration: `captured` requires
+        # a FRESHLY WRITTEN file (age < 300 s), so a mock that answers `ready`
+        # alone counts zero captures.
+        lambda url: {"ready": url in captured, "age_sec": 1.0 if url in captured else None},
     )
     monkeypatch.setattr(
-        "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
+        "services.preview.warm._warm_vid_dead", lambda key: False
+    )
+    monkeypatch.setattr(
+        "services.preview.prog_head.head_mode", lambda url, h=360: "progressive"
+    )
+    monkeypatch.setattr(
+        "services.preview.session.warm_session_available", lambda url, h=360: False
     )
 
     rows = warm_refresher.plan_youtube_rows(_channels(10))
     assert len(rows) == warm_refresher.PLAN_PER_PLATFORM == 8, len(rows)
     counts = warm_refresher.warm_youtube_rows(rows)
 
-    assert counts["queued"] == 8 and len(queued) == 8, counts
+    assert counts["captured"] == 8 and len(captured) == 8, counts
 
 
 def test_a_head_already_on_disk_is_not_re_queued(monkeypatch):
@@ -205,6 +254,8 @@ def test_a_head_without_its_session_is_re_queued(monkeypatch):
     )
 
     counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
+    # `queued` IS the honest counter for exactly this row: the head is on disk
+    # and only the resolve is outstanding, so the leg queues the snapshot.
     assert counts["queued"] == 3 and counts["already"] == 0, counts
     assert len(queued) == 3, queued
 
@@ -245,26 +296,40 @@ def test_a_video_its_chain_already_failed_is_counted_dead_not_queued(monkeypatch
 
 
 def test_the_same_row_is_queued_when_its_dead_mark_expired(monkeypatch):
-    """Negative control: with no dead mark the row is queued, so the arm above
-    is proving the dead check and not an unconditional skip."""
+    """Negative control: with no dead mark the row is CAPTURED, so the arm above
+    is proving the dead check and not an unconditional skip.
+
+    `captured`, not `queued`: the leg owns the capture now (see
+    `test_an_open_platform_queues_the_newest_eight_per_channel`). The arm still
+    proves what it was written to prove — the row is not `dead` — which is the
+    whole difference from the arm above.
+    """
     from services.preview import warm_refresher
 
-    queued: list[str] = []
+    captured: list[str] = []
+
+    def _capture(url, prefer_height=360, force=False):
+        captured.append(url)
+        return "warmed"
+
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: False)
     monkeypatch.setattr(
-        "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: _accept(queued, url),
+        "services.preview.prog_head.warm_prog_head_blocking", _capture
     )
     monkeypatch.setattr(
-        "services.preview.prog_head.prog_head_status", lambda url: {"ready": False}
+        "services.preview.prog_head.prog_head_status",
+        lambda url: {"ready": url in captured, "age_sec": 1.0 if url in captured else None},
     )
     monkeypatch.setattr(
         "services.preview.session.warm_session_available", lambda url, h=360: False
     )
     monkeypatch.setattr("services.preview.warm._warm_vid_dead", lambda key: False)
+    monkeypatch.setattr(
+        "services.preview.prog_head.head_mode", lambda url, h=360: "progressive"
+    )
 
     counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
-    assert counts["queued"] == 3 and counts["dead"] == 0, counts
+    assert counts["captured"] == 3 and counts["dead"] == 0, counts
 
 
 def test_a_video_with_no_progressive_tier_is_a_class_not_a_queue(monkeypatch):
@@ -310,7 +375,7 @@ def test_a_video_with_no_progressive_tier_is_a_class_not_a_queue(monkeypatch):
 
 
 def test_the_same_row_is_queued_when_the_tier_verdict_is_absent(monkeypatch):
-    """Negative control for the arm above: with no recorded verdict the row is queued."""
+    """Negative control for the arm above: with no recorded verdict the row is captured."""
     from services.preview import warm_refresher
 
     queued: list[str] = []
@@ -330,8 +395,26 @@ def test_the_same_row_is_queued_when_the_tier_verdict_is_absent(monkeypatch):
         "services.preview.prog_head.head_mode", lambda url, h=360: "unknown"
     )
 
+    captured: list[str] = []
+
+    def _capture(url, prefer_height=360, force=False):
+        captured.append(url)
+        return "warmed"
+
+    monkeypatch.setattr(
+        "services.preview.prog_head.warm_prog_head_blocking", _capture
+    )
+    monkeypatch.setattr(
+        "services.preview.prog_head.prog_head_status",
+        lambda url: {"ready": url in captured, "age_sec": 1.0 if url in captured else None},
+    )
+
     counts = warm_refresher.warm_youtube_rows(warm_refresher.plan_youtube_rows(_channels(3)))
-    assert counts["queued"] == 3 and counts["no_progressive"] == 0, counts
+    # NO recorded verdict -> the row is WARMED (the leg captures), never vetoed.
+    # The negative arm of `test_an_unwarmable_row_is_not_queued`: the only
+    # difference is `head_mode`, so a green here and a green there pins the veto.
+    assert counts["no_progressive"] == 0, counts
+    assert counts["captured"] == 3, counts
 
 
 def _many_channels(n_channels: int, n_rows: int = 8):

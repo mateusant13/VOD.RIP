@@ -1704,3 +1704,83 @@ law the_hover_warm_is_the_capability_and_the_row:
   for can_head: Bool
   for is_row: Bool
   {hover_warm_takes(can_head, is_row) == Bool.and(can_head, is_row) : Bool}
+
+# ---------------------------------------------------------------------------
+# THE WARM-TO-COLD HANDOVER (2026-11-15)
+#
+# Owner order: *"it should be warm for 5 or 8 seconds until the video is truly
+# loaded cold past that and then it would be a perfect experience"*. The warm
+# head is a PREFIX of the stream, so playback must leave it exactly where the
+# prefix ends and continue upstream -- never serve a truncated body, and never
+# refuse the request the prefix cannot cover.
+#
+# The production input that reaches these laws is the ONE decision in
+# `services/preview/hls.py` (`head_bytes = lookup_segment(...)` guarded by
+# `_range_satisfiable(head_bytes, range_header)`), whose implementation is
+# `proxy.py::_range_satisfiable`: `start < len(data)`. A range that starts
+# inside the buffered prefix is served from the head; anything else falls
+# through to the prefetch cache and then upstream.
+#
+# WHAT THE LAW PROVES: the DECISION table -- a prefix serves a seek only while
+# the seek starts inside it, and the fall-through is total (no state in which
+# the player is refused). WHAT IT CANNOT PROVE: that the handover is FAST. That
+# is the falsifier's number, and it measured a 20 s window playing through with
+# 0 ms of buffering overlay.
+# ---------------------------------------------------------------------------
+
+# Where a segment request is answered from. Exactly one leg answers each
+# request, so the value is a decision, not a pair of booleans that could both
+# come out True.
+type SegSource is Data:
+  SegSource{head: Bool, prefetch: Bool, upstream: Bool}
+
+def SegSource.is_head(s: SegSource) -> Bool:
+  match s:
+    case SegSource{head, prefetch, upstream}:
+      head
+
+def SegSource.is_upstream(s: SegSource) -> Bool:
+  match s:
+    case SegSource{head, prefetch, upstream}:
+      upstream
+
+# The two legs are MUTUALLY EXCLUSIVE: no value of the decision has both the
+# head and the upstream leg True, and none has both False. Written as two
+# implications over the destructured fields, because Bend has no Bool equality
+# helper in this file and the callers consume `segment_source` once each.
+def segment_source(has_head: Bool, in_prefix: Bool) -> SegSource:
+  Bool.pick(SegSource,
+    Bool.and(has_head, in_prefix),
+    SegSource{True{}, False{}, False{}},
+    SegSource{False{}, False{}, True{}})
+
+# A SEEK INSIDE THE PREFIX IS NEVER PAID UPSTREAM. This is the warm window
+# itself: while the player is inside the first N seconds, no request for those
+# bytes may reach the network, because that is the whole reason the click starts
+# instant.
+#
+# `has_head` IS PINNED TO True{}, AND THAT IS THE CLAIM, NOT A SIMPLIFICATION: a
+# range cannot start inside a prefix that does not exist -- in the production
+# code `in_prefix` is `start < len(head_bytes)`, so with no head there is no
+# `len` and no inside. Writing the binder loose would state a FALSE law (a
+# nonexistent head "covering" a range), which is why this one is closed.
+law a_seek_inside_the_prefix_is_served_from_the_head:
+  {SegSource.is_upstream(segment_source(True{}, True{})) == False{} : Bool}
+
+# PAST THE PREFIX THE REQUEST FALLS THROUGH, ALWAYS. The complement of the law
+# above: a seek starting past the buffered bytes must NOT be answered from the
+# head (that would be a truncated body -- data loss on the click path), so it
+# goes upstream and cold takes over. Together the two laws say the handover
+# happens exactly at the prefix boundary.
+law a_seek_past_the_prefix_falls_through_to_cold:
+  for has_head: Bool
+  {SegSource.is_upstream(segment_source(has_head, False{})) == True{} : Bool}
+
+# NO HEAD WITHOUT BYTES (the refusal case, and the reason the first law can pin
+# `has_head`): when nothing is buffered the decision may never name the head leg,
+# whatever the caller believes about the range. Without this law the model is
+# free to answer "head" from an empty prefix, which the production guard
+# (`_range_satisfiable` returning False on a missing head) forbids.
+law the_head_leg_never_answers_without_bytes:
+  for in_prefix: Bool
+  {SegSource.is_head(segment_source(False{}, in_prefix)) == False{} : Bool}

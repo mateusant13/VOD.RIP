@@ -494,14 +494,22 @@ def test_job_level_routing_failures_are_terminal_and_clean(tmp_path, monkeypatch
 
 
 def test_thread_cap_refusal_does_not_poison_the_cuda_flag(monkeypatch):
-    """A plan/thread-cap refusal is NOT a CUDA failure.
+    """A thread-cap CONDITION is NOT a CUDA failure.
 
     Measured 2026-11-12: one load at 12:45 raised the CPU-thread-cap
     RuntimeError inside the CUDA try-block, `_parakeet_cuda_ok` latched to
     False for the whole process, and every later job in that child failed
     with the false message "no CUDA-enabled sherpa-onnx" — 8 of 14 transcribe
     rows in a 40-minute window. The limiter is now acquired OUTSIDE the CUDA
-    try, so the cap error propagates and the capability flag keeps the truth.
+    try, so any failure from it propagates without touching the capability
+    flag.
+
+    CONTRACT MOVED 2026-11-15: the limiter no longer RAISES at all — it
+    degrades to the width the box allows (owner order: "otimizar, nao parar";
+    fifteen jobs had already died to that raise). The guard this test exists
+    for is still real, so it is driven with a limiter that fails for its own
+    reason, and a second arm pins the width helper the degradation goes
+    through.
     """
     at._parakeet_ok = True
     at._parakeet_cuda_ok = True
@@ -525,8 +533,27 @@ def test_thread_cap_refusal_does_not_poison_the_cuda_flag(monkeypatch):
         at._load_parakeet("cuda")
 
     assert at._parakeet_cuda_ok is True, (
-        "a CPU-thread-cap refusal must not clear the CUDA capability flag"
+        "a failure from the limiter must not clear the CUDA capability flag"
     )
+
+
+def test_the_limiter_degrades_to_the_live_budget_instead_of_failing():
+    """THE OWNER'S RULE, as a test: a stage that cannot get its width RUNS SLOWER.
+
+    "E PRA TU MANDAR OTIMIZAR, NAO PARAR. NUNCA PARAR." Fifteen transcribe jobs
+    died to the old raise (see the audit's D1), so this arm drives the REAL
+    limiter with a request above the live cap and asserts it enters, exits and
+    leaves the counter clean — plus the helper's two edges: never above the
+    request, never below one thread.
+    """
+    with patch.object(at, "_cpu_thread_budget", lambda: 3):
+        with at.transcription_cpu_limiter(8):
+            pass
+        assert at._cpu_limiter_active == 0, "the slot must be released"
+
+    assert at._cpu_limiter_width(8, 3) == 3
+    assert at._cpu_limiter_width(2, 3) == 2, "a request under the cap is untouched"
+    assert at._cpu_limiter_width(8, 0) == 1, "a stage always gets one thread"
 
 
 def test_stale_plan_threads_are_reclamped_to_the_live_budget(monkeypatch):

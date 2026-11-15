@@ -93,15 +93,59 @@ def test_the_budget_still_evicts_legacy_ts_segments(tmp_path):
 
 
 def test_the_evictor_and_the_writer_agree_on_the_extension():
-    """The invariant itself, stated once: evictor suffix set contains the writer's."""
+    """The invariant itself, stated once: evictor suffix set contains the writer's.
+
+    The suffix filter lives in `_scan_segments` now (the one `os.scandir` pass
+    that both sums the budget and lists the segments), so that is where the
+    invariant is read from — asserting on `_enforce_window_hls_cache_budget`
+    would be asserting on a function that no longer parses extensions.
+    """
     import re
 
     src = Path(window_hls_mod.__file__).read_text(encoding="utf-8", errors="replace")
-    start = src.index("def _enforce_window_hls_cache_budget")
-    body = src[start : src.index("def _window_hls_seek_chunk_sec", start)]
-    m = re.search(r"p\.suffix in \(([^)]*)\)", body)
+    start = src.index("def _scan_segments")
+    body = src[start : src.index("def _segment_names", start)]
+    m = re.search(r"endswith\(\(([^)]*)\)\)", body)
     assert m, "the evictor no longer filters by suffix - re-derive this test"
     matched = {s.strip().strip('"') for s in m.group(1).split(",")}
     assert _writer_ext() in matched, (
         f"the writer emits {_writer_ext()} but the evictor only matches {matched}"
     )
+
+def test_the_serve_path_scans_the_directory_once(monkeypatch, tmp_path):
+    """The playlist serve must walk the segment dir ONCE, not once per stage.
+
+    It used to walk it four times per hls.js reload — `existing_segments`, the
+    budget (glob + a `Path.stat` per file), the resource registration and the
+    playlist body — which on a 400-segment tier measured 100+ ms of pure
+    directory I/O in front of a playlist the player reloads every few seconds.
+
+    Counted, not timed: the number of `os.scandir` calls IS the work, and a
+    timing arm on a shared box measures the other lanes.
+    """
+    import os as _os
+
+    calls = []
+    real_scandir = _os.scandir
+
+    def counting_scandir(path):
+        calls.append(str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(window_hls_mod.os, "scandir", counting_scandir)
+
+    class _Session:
+        session_id = "scanonce"
+        resource_map = {}
+        cache_dir = tmp_path
+
+    session = _Session()
+    d = window_hls_mod._window_hls_dir(session)
+    d.mkdir(parents=True, exist_ok=True)
+    ext = _writer_ext()
+    for i in range(12):
+        (d / f"seg_{i:03d}{ext}").write_bytes(b"x" * 2048)
+
+    window_hls_mod._register_and_build(session)
+
+    assert len(calls) == 1, f"the serve path walked the segment dir {len(calls)}x: {calls}"

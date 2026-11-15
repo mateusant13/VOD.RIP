@@ -193,18 +193,29 @@ def test_scan_is_idempotent_on_rerun(fresh_conn):
 
 
 def test_new_transcripts_after_cursor_are_scanned(fresh_conn):
+    """Rows written AFTER the cursor are scanned on the next pass.
+
+    THE SECOND WRITE MUST USE NEW START POSITIONS. `insert_transcript` enforces
+    one row per (platform, video_id, round(start_sec, 3)) — an invariant added
+    2026-11-09 for the 1 142 283 duplicated rows this archive had accumulated.
+    This arm used to re-seed the SAME starts (0.0 and 5.0, the first colliding
+    with the row already stored), so only ONE of its two segments was inserted
+    and the pass honestly scanned one row — measured 2026-11-15, the test read
+    as `1 == 2`. A real re-transcription writes the NEW positions it decoded,
+    which is what a later window of the same video looks like.
+    """
     eid = archive_db.upsert_watched_entity("guiven", kind="manual")
     _seed_transcript(fresh_conn, "kick", "v3", [
         {"seg_idx": 0, "start_sec": 0.0, "end_sec": 5.0, "text": "nada"},
     ])
     run_scan_once(entities=[archive_db.get_watched_entity(eid)])
-    # New transcription (re-transcription inserts new ids past the cursor).
+    # A LATER WINDOW of the same video: two rows past the cursor, new starts.
     _seed_transcript(fresh_conn, "kick", "v3", [
-        {"seg_idx": 0, "start_sec": 0.0, "end_sec": 5.0, "text": "guiven chegou"},
-        {"seg_idx": 1, "start_sec": 5.0, "end_sec": 9.0, "text": "guiven saiu"},
+        {"seg_idx": 1, "start_sec": 30.0, "end_sec": 35.0, "text": "guiven chegou"},
+        {"seg_idx": 2, "start_sec": 35.0, "end_sec": 39.0, "text": "guiven saiu"},
     ])
     stats = run_scan_once(entities=[archive_db.get_watched_entity(eid)])
-    assert stats["scanned"] == 2 and stats["hits"] == 2
+    assert stats["scanned"] == 2 and stats["hits"] == 2, stats
 
 
 def test_sync_auto_entities_from_channels(fresh_conn, monkeypatch):

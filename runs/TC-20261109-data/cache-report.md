@@ -1,0 +1,21 @@
+## CACHE/PRICE
+- task/agent: WarmClickNoRoundTrip
+- source: G:\env-data\superharness\usage_telemetry\model-usage.jsonl
+- cache: read=UNKNOWN — cache-read field absent or invalid on one or more matched usage rows write=UNKNOWN — cache-write field absent or invalid on one or more matched usage rows hit=UNKNOWN — input/cache-read denominator incomplete or zero; universe: 0 usage rows from G:\env-data\superharness\usage_telemetry\model-usage.jsonl; instrument: scripts/cache-task-report.sh
+- price: UNKNOWN — cost field absent or invalid on one or more matched usage rows; no complete total or rate card available; UNKNOWN — no usage rows matched, so there is no price to partition
+- when-failed: UNKNOWN — no ledger break row attributable to this task: 1831 provider-request (kind=call) prefix-break rows exist, 0 attributable to keys ['WarmClickNoRoundTrip']; this task's identity matches no ledger row; agent_id is present on 26538 of 105775 ledger rows and on every row written since 2026-09-21T20:45:15.452000+00:00 (state=KEY-ABSENT; population: 0 of 105775 ledger rows carry this identity; window: UNKNOWN — ts_unix_ms absent on the rows in scope; key: agent_id/session_id in the SH ledger)
+- where-failed: UNKNOWN — no ledger break row attributable to this task: 1831 provider-request (kind=call) prefix-break rows exist, 0 attributable to keys ['WarmClickNoRoundTrip']; this task's identity matches no ledger row; agent_id is present on 26538 of 105775 ledger rows and on every row written since 2026-09-21T20:45:15.452000+00:00 (state=KEY-ABSENT; population: 0 of 105775 ledger rows carry this identity; window: UNKNOWN — ts_unix_ms absent on the rows in scope; key: agent_id/session_id in the SH ledger)
+- report generated_at: 2026-11-09T17:10:26.367552+00:00
+- usage rows: 0
+- model + route: UNKNOWN — no provider usage rows matched
+- input tokens: UNKNOWN — input field absent or invalid on one or more matched usage rows
+- output tokens: UNKNOWN — output field absent or invalid on one or more matched usage rows
+- cache-read tokens: UNKNOWN — cache-read field absent or invalid on one or more matched usage rows
+- cache-write tokens: UNKNOWN — cache-write field absent or invalid on one or more matched usage rows
+- hit ratio: UNKNOWN — input/cache-read denominator incomplete or zero
+- cost: UNKNOWN — cost field absent or invalid on one or more matched usage rows; no complete total or rate card available
+- price partition: UNKNOWN — no usage rows matched, so there is no price to partition
+- prefix breaks: UNKNOWN — no ledger break row attributable to this task: 1831 provider-request (kind=call) prefix-break rows exist, 0 attributable to keys ['WarmClickNoRoundTrip']; this task's identity matches no ledger row; agent_id is present on 26538 of 105775 ledger rows and on every row written since 2026-09-21T20:45:15.452000+00:00 (state=KEY-ABSENT; population: 0 of 105775 ledger rows carry this identity; window: UNKNOWN — ts_unix_ms absent on the rows in scope; key: agent_id/session_id in the SH ledger)
+- WHEN / WHERE failed:
+UNKNOWN — no ledger break row attributable to this task: 1831 provider-request (kind=call) prefix-break rows exist, 0 attributable to keys ['WarmClickNoRoundTrip']; this task's identity matches no ledger row; agent_id is present on 26538 of 105775 ledger rows and on every row written since 2026-09-21T20:45:15.452000+00:00 (state=KEY-ABSENT; population: 0 of 105775 ledger rows carry this identity; window: UNKNOWN — ts_unix_ms absent on the rows in scope; key: agent_id/session_id in the SH ledger)
+- verdict: UNKNOWN — no task-level acceptance verdict is stored; ratio is descriptive, not a prefix-stability decision

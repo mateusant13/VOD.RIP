@@ -63,6 +63,44 @@ describe('highlightQuerySpans', () => {
     expect(highlightQuerySpans('gadgetzinho gadgets', 'gadget')).toEqual([]);
   });
 
+  // The backend's FTS5 index folds diacritics (unicode61 strips marks), so
+  // `transcripts_fts MATCH '"cesar"'` returns rows whose stored text reads
+  // 'Alexandre César' — measured on the live archive 2026-11-15 (3 rows).
+  // A highlighter that only lowercases finds no span in those rows, so the
+  // result list showed the segment with no highlight at all.
+  it('folds diacritics both ways — folded query meets accented text', () => {
+    expect(highlightQuerySpans('Alexandre César, né?', 'cesar')).toEqual([{ start: 10, end: 15 }]);
+    expect(highlightQuerySpans('ele vendia a transcrição', 'transcricao')).toEqual([
+      { start: 13, end: 24 },
+    ]);
+  });
+
+  it('folds diacritics both ways — accented query meets folded text', () => {
+    expect(highlightQuerySpans('ele vendia a transcricao', 'transcrição')).toEqual([
+      { start: 13, end: 24 },
+    ]);
+    expect(highlightQuerySpans('A derrota flexoes da semana', 'flexões')).toEqual([
+      { start: 10, end: 17 },
+    ]);
+  });
+
+  it('keeps spans aligned to the ORIGINAL text when folding changes length', () => {
+    // 'É' decomposes to 'E' + a combining mark: the folded index map must
+    // still point at the right character of the source string.
+    const text = 'É o César aqui';
+    expect(highlightQuerySpans(text, 'cesar')).toEqual([{ start: 4, end: 9 }]);
+    expect(text.slice(4, 9)).toBe('César');
+  });
+
+  // CJK has no spaces, so the ASCII boundary class treats it as one run —
+  // which is what a reader of a space-less script expects.
+  it('matches CJK substrings inside a run', () => {
+    expect(highlightQuerySpans('映画館で映画を見た', '映画')).toEqual([
+      { start: 0, end: 2 },
+      { start: 4, end: 6 },
+    ]);
+  });
+
   it('matches every query word and merges overlapping ranges', () => {
     // Adjacent words keep their gap unhighlighted (two ranges, space between).
     expect(highlightQuerySpans('the red red fox', 'red red')).toEqual([
@@ -125,6 +163,24 @@ describe('snippetAroundMatch', () => {
   it('handles empty inputs', () => {
     expect(snippetAroundMatch('', 'x')).toBe('');
     expect(snippetAroundMatch('abc', '')).toBe('abc');
+  });
+
+  it('windows on a diacritic-folded match (backend matches these)', () => {
+    const long = 'lorem '.repeat(20) + 'Alexandre César falou ' + 'ipsum '.repeat(20);
+    const snip = snippetAroundMatch(long, 'cesar');
+    expect(snip).toContain('César');
+    expect(snip.startsWith('…')).toBe(true);
+    // The snippet must contain the word: a leading-window fallback would not.
+    expect(highlightQuerySpans(snip, 'cesar')).not.toEqual([]);
+  });
+
+  it('keeps the whole matched span inside the window for a multi-word query', () => {
+    const long = 'aaaa '.repeat(40) + 'vale da estranheza aqui ' + 'bbbb '.repeat(40);
+    const snip = snippetAroundMatch(long, 'vale da estranheza', 6);
+    // The window ends after the matched span, not after the first word plus
+    // query.length — the old arithmetic clipped the tail of a multi-word hit.
+    // The whole phrase, not just its first word, must survive the window.
+    expect(snip).toContain('vale da estranheza');
   });
 });
 

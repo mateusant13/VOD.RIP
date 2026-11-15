@@ -1908,6 +1908,109 @@ try {
     }
     await ctx.close();
   }
+
+  // A CLIP IS A PREVIEW KIND NOTHING MEASURED.
+  //
+  // The owner's sentence covers clips ("previews of anything even livestreams"),
+  // and this file had no clip arm at all — every clip claim came from an ad-hoc
+  // probe. Measured 2026-11-15 by hand: Twitch create 10-22 ms + playlist_ready
+  // 2-14 ms + first MP4 191-221 ms (256 KB, ftyp present); Kick ~95 + ~340 + ~438
+  // ms (7 MB). A KIND WITH NO ARM IS A KIND WITH NO GATE, so the pin is measured
+  // here. Gated on `VODRIP_CLIPS=<url>` (a clip URL, or a channel URL whose clip
+  // list is fetched first) so the standing gate keeps its arms unchanged.
+  //
+  // The measurement is the API, not a paint: the clip overlay plays whatever
+  // /api/preview/session hands it, so `create + playlist_ready + first media
+  // byte` IS the latency the click pays. It is also the arm that can tell a
+  // progressive session (stream.mp4) from an HLS one without guessing.
+  const CLIP_PIN = (process.env.VODRIP_CLIPS || '').trim();
+  if (CLIP_PIN) {
+    const apiBase = new URL(BASE);
+    const clipUrls = [];
+    if (/\/(clip|clips)\//i.test(CLIP_PIN) || /clips\.twitch\.tv/i.test(CLIP_PIN)) {
+      clipUrls.push(CLIP_PIN);
+    } else {
+      const listUrl = new URL('api/channel/videos', apiBase);
+      listUrl.searchParams.set('url', CLIP_PIN);
+      listUrl.searchParams.set('limit', '4');
+      listUrl.searchParams.set('days', '0');
+      listUrl.searchParams.set('content', 'clips');
+      listUrl.searchParams.set('force', '1');
+      const plat = /kick\.com/i.test(CLIP_PIN) ? 'Kick'
+        : /youtube\.com|youtu\.be/i.test(CLIP_PIN) ? 'YouTube' : 'Twitch';
+      listUrl.searchParams.set('platforms', plat);
+      try {
+        const body = await (await fetch(listUrl, { signal: AbortSignal.timeout(300000) })).json();
+        for (const v of (body.videos || []).slice(0, 4)) if (v.url) clipUrls.push(v.url);
+      } catch (e) {
+        instrumentFaults.push(`clips: the clip list for ${CLIP_PIN} could not be read (${String(e).slice(0, 120)})`);
+      }
+    }
+    if (!clipUrls.length) {
+      line('clips', `NO CLIP ROW - ${CLIP_PIN} produced no clip URL, arm SKIPPED`);
+    }
+    for (const [i, clipUrl] of clipUrls.entries()) {
+      const armName = i === 0 ? 'clips' : `clips:${i + 1}`;
+      markArm();
+      const t0 = Date.now();
+      let verdict;
+      try {
+        const r = await fetch(new URL('api/preview/session', apiBase), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ url: clipUrl, prefer_height: 360 }),
+          signal: AbortSignal.timeout(180000),
+        });
+        if (!r.ok) throw new Error(`POST session answered ${r.status}`);
+        const sess = await r.json();
+        const createMs = Date.now() - t0;
+        const sid = sess.session_id;
+        let readyMs = null;
+        const tReady = Date.now();
+        while (Date.now() - tReady < 30000) {
+          const st = await (await fetch(new URL(`api/preview/session/${sid}/status`, apiBase),
+            { signal: AbortSignal.timeout(30000) })).json();
+          if (st.playlist_ready) { readyMs = Date.now() - tReady; break; }
+          if (st.resolve_error) throw new Error(String(st.resolve_error).slice(0, 120));
+          await new Promise((res) => setTimeout(res, 40));
+        }
+        // The route the session serves MEDIA on is decided by the resolve, not
+        // by the body the POST returned: a YouTube Short lands `hls` at create
+        // time and flips to `progressive` when its muxed window is ready
+        // (measured 2026-11-15: create=88 ms with kind=hls, then 11.6 s later
+        // the SAME session answered 409 "progressive - use stream.mp4" and served
+        // 256 KB of ftyp/mp42). Reading the kind once, at create time, made this
+        // arm call a session NOT PLAYABLE while its media was on disk. Re-read it
+        // after the wait, and treat the 409 as the instruction it is instead of a
+        // failure: the kind the session reports last is the one that answers.
+        const kindNow = await (await fetch(new URL(`api/preview/session/${sid}`, apiBase),
+          { signal: AbortSignal.timeout(30000) })).json()
+          .then((b) => (b && b.kind) || sess.kind).catch(() => sess.kind);
+        const mediaPath = kindNow === 'progressive'
+          ? `api/preview/hls/${sid}/stream.mp4`
+          : `api/preview/hls/${sid}/master.m3u8`;
+        const tMedia = Date.now();
+        const mr = await fetch(new URL(mediaPath, apiBase), {
+          headers: { Range: 'bytes=0-262143' }, signal: AbortSignal.timeout(60000),
+        });
+        const bytes = new Uint8Array(await mr.arrayBuffer());
+        const mediaMs = Date.now() - tMedia;
+        const isMp4 = bytes.length > 12 && String.fromCharCode(...bytes.subarray(4, 8)) === 'ftyp';
+        const isPlaylist = bytes.length > 0 && String.fromCharCode(...bytes.subarray(0, 7)) === '#EXTM3U';
+        const totalMs = createMs + (readyMs ?? 30000) + mediaMs;
+        const played = kindNow === 'progressive' ? isMp4 : isPlaylist;
+        verdict = {
+          ok: readyMs !== null && played && totalMs < LIMIT_MS,
+          value: totalMs,
+          note: `${clipUrl.slice(-14)} kind=${kindNow} create=${createMs}ms ready=${readyMs ?? 'NEVER'}ms media=${mediaMs}ms ${bytes.length}B ${played ? 'PLAYABLE' : 'NOT PLAYABLE'}`,
+        };
+      } catch (e) {
+        verdict = { ok: false, value: null, note: `${clipUrl.slice(-14)}: ${String(e).slice(0, 160)}` };
+      }
+      pushResult({ arm: armName, attempted: true, ...verdict });
+      line(armName, verdict.value === null ? verdict.note : `${verdict.value} ms  ${verdict.note}`);
+    }
+  }
 } catch (e) {
   // The only path that reaches here without a verdict is `navigate()`: the app
   // could not be reached at all. Record it as NO-VERDICT and let the summary

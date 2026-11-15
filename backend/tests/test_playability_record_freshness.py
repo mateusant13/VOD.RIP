@@ -34,7 +34,9 @@ from services.ytdlp_hls import _youtube_extract_preview_with_retries
 YOUTUBE_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 VID = "dQw4w9WgXcQ"
 # ytdlp_hls.py's generic transient message -- the honest one for a timed-out
-# extract (maps to 503 + "try again", which the client DOES retry).
+# extract (maps to 503 + "try again", which the client DOES retry). The PREFIX
+# is the stable contract; the real error appends `: lanes=...` evidence so the
+# terminal classifiers can see why nothing played.
 TRANSIENT = "YouTube preview unavailable for this video"
 # The ambiguous string the classifier warns about: a soft bot gate answers with
 # it too, so it must never be reached through an unvalidated record.
@@ -84,7 +86,7 @@ def test_a_stale_fatal_record_does_not_abort_the_ladder():
     transient message, and the user's retry never happens.
     """
     with _seeded(VID, "fatal", "ERROR", AMBIGUOUS, age_s=3600.0), _offline_ladder():
-        assert _ladder_message() == TRANSIENT
+        assert _ladder_message().startswith(TRANSIENT)
 
 
 def test_a_fresh_fatal_record_still_aborts_with_the_real_reason():
@@ -99,7 +101,7 @@ def test_a_fresh_soft_record_falls_through_to_the_ladder():
     """A bot/consent gate is never definitive, fresh or stale."""
     with _seeded(VID, "retry", "LOGIN_REQUIRED", "Video unavailable", age_s=1.0), \
          _offline_ladder():
-        assert _ladder_message() == TRANSIENT
+        assert _ladder_message().startswith(TRANSIENT)
 
 
 def test_the_two_readers_disagree_about_a_stale_record():

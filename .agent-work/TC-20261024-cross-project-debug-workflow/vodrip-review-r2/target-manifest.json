@@ -1,0 +1,11 @@
+{
+  "root": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP",
+  "target_head": "a83554fde6dffcb85b0193a8fdd269a208bc82bb",
+  "target_files": {
+    "AGENTS.md": "739f049ee9546f1d202e3e4564f174b294b7b71027b55d26db8656ed0cf5d5d6",
+    ".agents/skills/bug-hunt/SKILL.md": "fdd21acde968e1a71efbd4abf99f38f996cc74165cc4b37836954fbd7c5b7b46",
+    ".agents/skills/postmortem/SKILL.md": "97bab0c886cc5c0398ef00ce8647716b898b0aba0d9e0a14ada05df2fa5bd842",
+    "tools/delta_minimize.py": "7b459b6c424dcf70f8c8fee4f57c88352acbcb7f9e7336d9408acb8b813920dc",
+    "tests/test_delta_minimize.py": "0dea4b2b5cad82aadec13fd11e6fa577bfe709dfa4a714435862f3fbd9bfff33"
+  }
+}

@@ -88,6 +88,15 @@ def is_clip_url(url: str) -> bool:
         return True
     if host in ("kick.com", "www.kick.com") and "/clips/" in path:
         return True
+    # THE QUERY SHAPE TOO (measured 2026-11-15). The client sends a Kick clip as
+    # `https://kick.com/<slug>?clip=clip_<ULID>` — no `/clips/` segment — and
+    # this predicate answered False for it, so the click took the VOD path,
+    # resolved nothing, and parked the session as `kind=hls` with no upstream
+    # master: a 503 that never becomes a 404 and never becomes media. The same
+    # URL already resolves through `_KICK_QUERY_VOD_RE`, so the predicate was
+    # the only half that disagreed.
+    if host in ("kick.com", "www.kick.com") and re.search(r"[?&]clip=", path):
+        return True
     return False
 
 def detect_platform(url: str) -> str:
@@ -875,21 +884,24 @@ def note_socket_exhaustion(text: str) -> bool:
 
 
 def _fragment_concurrency() -> int:
-    """8 normally; 2 right after socket exhaustion or under memory pressure.
+    """8 normally; 2 right after REAL socket exhaustion.
 
-    Memory pressure is the same signal the archive governor already acts on
-    (physical >= 80 % clamps the lane count), read here so this module does not
-    need the governor. A probe failure keeps the fast path.
+    The memory-pressure leg is GONE. It used to force 2 fragments whenever
+    physical RAM read >= 80 %, which is this box's resting state: MEASURED
+    2026-11-15, 77.3 % used with 10.8 GB available and 47.7 GB total, so every
+    download was one background Chrome tab away from running at a quarter of
+    its width. The cost it was guarding against is nothing: yt-dlp's HttpFD
+    buffers ~1 MB per in-flight fragment, so 8 fragments is ~8 MB — 0.07 % of
+    available RAM. A cap sized to 4x the thing it protects is the forbidden
+    kind: it made work SLOWER without making it LESS.
+
+    The socket-exhaustion leg STAYS and is the opposite case — a measured,
+    dated OS failure (WinError 10055/10048/10024, dm-191ed7670f411c6e6fc on
+    2026-11-11) whose limit belongs to the box's non-paged pool, not to us. It
+    is triggered by evidence, not by a standing guess, and it expires.
     """
     if _socket_exhausted_at and time.monotonic() - _socket_exhausted_at < _SOCKET_EXHAUSTION_HOLD_S:
         return _FRAGMENT_CONCURRENCY_UNDER_PRESSURE
-    try:
-        import psutil
-
-        if psutil.virtual_memory().percent >= 80.0:
-            return _FRAGMENT_CONCURRENCY_UNDER_PRESSURE
-    except Exception:  # noqa: BLE001 - a probe must never fail a download
-        return FRAGMENT_CONCURRENCY
     return FRAGMENT_CONCURRENCY
 
 

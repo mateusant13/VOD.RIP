@@ -27,6 +27,7 @@ THE TAXONOMY IS THE PRODUCTION ONE, never a second copy:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -87,19 +88,60 @@ def _fresh(entry) -> bool:
         return False
 
 
+# CONTENT-KEYED PARSE CACHE. `_load()` used to read AND `json.loads` the whole
+# verdict file on every call, and it has two hot callers that call it in a LOOP:
+# the warm leg asks once per planned row (369 rows measured on this box) and the
+# coverage gate asks once per saved row. Measured 2026-11-15 on the real file
+# (30 141 B, 164 entries): **0.225 ms per call**, i.e. 83 ms of pure re-parsing
+# per warm pass, all of it for bytes that had not changed. The file only changes
+# when this module writes it (`note_unavailable` / `forget`), so the cache key is
+# the CONTENT hash, not the mtime: an mtime is 1 s coarse on some filesystems and
+# a same-second rewrite is exactly the case that would serve a stale verdict.
+# The hash is over the bytes actually parsed, so ANY change — a row added by this
+# module, a row removed by an operator's hand-edit — produces a different key and
+# a fresh parse. Negative arm: a changed file never serves the stored answer.
+_PARSE_CACHE: Dict[str, Dict[str, dict]] = {}
+_PARSE_CACHE_LOCK = threading.Lock()
+# One entry is all that is ever needed (the file has one path), but 2 keeps the
+# window in which the old body is still readable while the new one is written
+# from thrashing the parse cache. Bounded, so this is not a growth path.
+_PARSE_CACHE_MAX = 2
+
+
 def _load() -> Dict[str, dict]:
     """The verdict map, stale entries dropped IN MEMORY (the file is rewritten on
-    the next note, so a read never pays a write)."""
+    the next note, so a read never pays a write).
+
+    The parse is content-keyed (`_PARSE_CACHE`): the bytes are still read — one
+    stat-sized file — but `json.loads` and the freshness filter only run when the
+    content hash changes. The returned dict is the shared, already-filtered map,
+    so callers must not mutate it.
+    """
     try:
-        raw = json.loads(_path().read_text(encoding="utf-8"))
+        data = _path().read_bytes()
     except FileNotFoundError:
         return {}
     except Exception:  # noqa: BLE001 - a lost verdict map restarts classification
         logger.debug("upstream: verdict map unreadable", exc_info=True)
         return {}
+    key = hashlib.sha256(data).hexdigest()
+    with _PARSE_CACHE_LOCK:
+        cached = _PARSE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        raw = json.loads(data.decode("utf-8"))
+    except Exception:  # noqa: BLE001 - a lost verdict map restarts classification
+        logger.debug("upstream: verdict map unreadable", exc_info=True)
+        return {}
     if not isinstance(raw, dict):
         return {}
-    return {key: body for key, body in raw.items() if _fresh(body)}
+    parsed = {name: body for name, body in raw.items() if _fresh(body)}
+    with _PARSE_CACHE_LOCK:
+        if len(_PARSE_CACHE) >= _PARSE_CACHE_MAX:
+            _PARSE_CACHE.clear()
+        _PARSE_CACHE[key] = parsed
+    return parsed
 
 
 def note_unavailable(platform: str, vid: str, reason: str) -> None:
@@ -108,7 +150,9 @@ def note_unavailable(platform: str, vid: str, reason: str) -> None:
         return
     try:
         with _LOCK:
-            rows = _load()
+            # `dict(...)`: `_load()` hands back the shared parse-cache map, and a
+            # writer mutating it would make the cache disagree with the file.
+            rows = dict(_load())
             rows[_key(platform, vid)] = {"ts": time.time(), "reason": str(reason or "")}
             path = _path()
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,7 +185,7 @@ def forget(platform: str, vid: str) -> None:
     """Drop a verdict (a head landed, or an operator proved the row warmable)."""
     try:
         with _LOCK:
-            rows = _load()
+            rows = dict(_load())  # `_load()` returns the shared parse-cache map
             if rows.pop(_key(platform, vid), None) is not None:
                 path = _path()
                 tmp = path.with_suffix(".part")

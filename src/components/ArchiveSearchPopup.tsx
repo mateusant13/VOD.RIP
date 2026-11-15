@@ -1524,8 +1524,13 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
           {displayHits.slice(0, visibleCount).map((hit, idx) => {
             const video = videos[`${(hit.platform || '').toLowerCase()}:${hit.video_id}`];
             const relativeDate = formatRelativeDate(hit.date);
-            const spans = highlightQuerySpans(hit.text, query);
             const snippet = snippetAroundMatch(hit.text, query);
+            // Spans MUST be computed on the snippet, not on hit.text: the
+            // snippet is a window into the text (and is trimmed + prefixed
+            // with '…'), so text-relative indices sliced the wrong substring
+            // and every highlight sat at the window offset, painting the
+            // wrong words.
+            const spans = highlightQuerySpans(snippet, query);
             let cursor = 0;
             const nodes: React.ReactNode[] = [];
             for (const span of spans) {

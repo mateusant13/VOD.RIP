@@ -1,0 +1,3380 @@
+{
+ "label": "before",
+ "via": "local",
+ "repeat": 2,
+ "summary": {
+  "exact": {
+   "n": 20,
+   "errors": 0,
+   "p50": 262.8,
+   "p95": 5247.5,
+   "max": 16456.2,
+   "min": 0.0,
+   "over_200ms": 12
+  },
+  "broad": {
+   "n": 20,
+   "errors": 0,
+   "p50": 1328.2,
+   "p95": 9986.7,
+   "max": 11811.3,
+   "min": 0.0,
+   "over_200ms": 18
+  },
+  "semantic": {
+   "n": 20,
+   "errors": 0,
+   "p50": 877.9,
+   "p95": 6257.2,
+   "max": 7066.0,
+   "min": 0.0,
+   "over_200ms": 16
+  }
+ },
+ "verdicts": [
+  {
+   "id": "t1_title_domingao",
+   "mode": "exact",
+   "check": "rank1",
+   "want": [
+    "youtube",
+    "sVfLiVU8YD0"
+   ],
+   "got": [
+    "youtube",
+    "sVfLiVU8YD0"
+   ],
+   "ok": true
+  },
+  {
+   "id": "t1_title_domingao",
+   "mode": "broad",
+   "check": "rank1",
+   "want": [
+    "youtube",
+    "sVfLiVU8YD0"
+   ],
+   "got": [
+    "youtube",
+    "sVfLiVU8YD0"
+   ],
+   "ok": true
+  },
+  {
+   "id": "t1_title_domingao",
+   "mode": "semantic",
+   "check": "rank1",
+   "want": [
+    "youtube",
+    "sVfLiVU8YD0"
+   ],
+   "got": [
+    "youtube",
+    "sVfLiVU8YD0"
+   ],
+   "ok": true
+  },
+  {
+   "id": "t2_title_legends",
+   "mode": "exact",
+   "check": "rank1",
+   "want": [
+    "kick",
+    "kick-live-sorrisolol-1794188653696"
+   ],
+   "got": [
+    "kick",
+    "kick-live-sorrisolol-1794188653696"
+   ],
+   "ok": true
+  },
+  {
+   "id": "t2_title_legends",
+   "mode": "broad",
+   "check": "rank1",
+   "want": [
+    "kick",
+    "kick-live-sorrisolol-1794188653696"
+   ],
+   "got": [
+    "kick",
+    "kick-live-sorrisolol-1794188653696"
+   ],
+   "ok": true
+  },
+  {
+   "id": "t2_title_legends",
+   "mode": "semantic",
+   "check": "rank1",
+   "want": [
+    "kick",
+    "kick-live-sorrisolol-1794188653696"
+   ],
+   "got": [
+    "kick",
+    "kick-live-sorrisolol-1794188653696"
+   ],
+   "ok": true
+  },
+  {
+   "id": "t3_title_magik",
+   "mode": "exact",
+   "check": "rank1",
+   "want": [
+    "twitch",
+    "2923631744"
+   ],
+   "got": [
+    "twitch",
+    "twitch-live-kingsman265_twitch-1794096082000"
+   ],
+   "ok": false
+  },
+  {
+   "id": "t3_title_magik",
+   "mode": "broad",
+   "check": "rank1",
+   "want": [
+    "twitch",
+    "2923631744"
+   ],
+   "got": [
+    "twitch",
+    "twitch-live-kingsman265_twitch-1794096082000"
+   ],
+   "ok": false
+  },
+  {
+   "id": "t3_title_magik",
+   "mode": "semantic",
+   "check": "rank1",
+   "want": [
+    "twitch",
+    "2923631744"
+   ],
+   "got": [
+    "twitch",
+    "twitch-live-kingsman265_twitch-1794096082000"
+   ],
+   "ok": false
+  },
+  {
+   "id": "t4_title_precisamos",
+   "mode": "exact",
+   "check": "rank1",
+   "want": [
+    "youtube",
+    "I-7wAtgmTCc"
+   ],
+   "got": [
+    "youtube",
+    "I-7wAtgmTCc"
+   ],
+   "ok": true
+  },
+  {
+   "id": "t4_title_precisamos",
+   "mode": "broad",
+   "check": "rank1",
+   "want": [
+    "youtube",
+    "I-7wAtgmTCc"
+   ],
+   "got": [
+    "youtube",
+    "I-7wAtgmTCc"
+   ],
+   "ok": true
+  },
+  {
+   "id": "t4_title_precisamos",
+   "mode": "semantic",
+   "check": "rank1",
+   "want": [
+    "youtube",
+    "I-7wAtgmTCc"
+   ],
+   "got": [
+    "youtube",
+    "I-7wAtgmTCc"
+   ],
+   "ok": true
+  },
+  {
+   "id": "c1_channel_jynxzi",
+   "mode": "broad",
+   "check": "found",
+   "want": [
+    "youtube",
+    "jynxzi"
+   ],
+   "got": [
+    "twitch",
+    "twitch-live-jynxzi-1794078510000"
+   ],
+   "ok": false
+  },
+  {
+   "id": "c1_channel_jynxzi",
+   "mode": "semantic",
+   "check": "found",
+   "want": [
+    "youtube",
+    "jynxzi"
+   ],
+   "got": [
+    "twitch",
+    "twitch-live-jynxzi-1794078510000"
+   ],
+   "ok": false
+  },
+  {
+   "id": "x1_ingenavel",
+   "mode": "broad",
+   "check": "found",
+   "want": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "got": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "ok": true
+  },
+  {
+   "id": "x1_ingenavel",
+   "mode": "semantic",
+   "check": "found",
+   "want": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "got": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "ok": true
+  },
+  {
+   "id": "x2_titi_artur",
+   "mode": "broad",
+   "check": "found",
+   "want": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "got": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "ok": true
+  },
+  {
+   "id": "x2_titi_artur",
+   "mode": "semantic",
+   "check": "found",
+   "want": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "got": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "ok": true
+  },
+  {
+   "id": "x3_entro_na_live",
+   "mode": "broad",
+   "check": "found",
+   "want": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "got": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "ok": true
+  },
+  {
+   "id": "x3_entro_na_live",
+   "mode": "semantic",
+   "check": "found",
+   "want": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "got": [
+    "youtube",
+    "7lc1GxEEvhM"
+   ],
+   "ok": true
+  }
+ ],
+ "rows": [
+  {
+   "id": "t1_title_domingao",
+   "q": "DOMINGÃO COM O HOMEM DO CAMPO",
+   "mode": "exact",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 884.8,
+   "ms_min": 441.1,
+   "ms_max": 884.8,
+   "ms_median": 662.9,
+   "n_hits": 2,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "sVfLiVU8YD0",
+     "channel": "Mandiocaa",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "DOMINGÃO COM O HOMEM DO CAMPO 🔥 2 CONTAS CHALLENGER RUMO AO "
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "hAymb4iJ8G8",
+     "channel": "Mandiocaa",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "domingão com o homem do campo atualmente 2k pdl buscando o t"
+    }
+   ]
+  },
+  {
+   "id": "t1_title_domingao",
+   "q": "DOMINGÃO COM O HOMEM DO CAMPO",
+   "mode": "broad",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 1989.6,
+   "ms_min": 1989.6,
+   "ms_max": 2237.5,
+   "ms_median": 2113.5,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "sVfLiVU8YD0",
+     "channel": "Mandiocaa",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "DOMINGÃO COM O HOMEM DO CAMPO 🔥 2 CONTAS CHALLENGER RUMO AO "
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "hAymb4iJ8G8",
+     "channel": "Mandiocaa",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "domingão com o homem do campo atualmente 2k pdl buscando o t"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 0,
+     "score": 0.6667,
+     "partial": true,
+     "text": "SABADÃO COM O HOMEM DO CAMPO 🔥 2 CONTAS CHALLENGER RUMO AO T"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "2azkrtkCaQQ",
+     "channel": "mandiocaa",
+     "offset": 0,
+     "score": 0.6667,
+     "partial": true,
+     "text": "SEXTOU COM O HOMEM DO CAMPO 🔥 2 CONTAS CHALLENGER RUMO AO TO"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "DRWvy_YTX78",
+     "channel": "Mandiocaa",
+     "offset": 0,
+     "score": 0.6667,
+     "partial": true,
+     "text": "COMEÇANDO A SEMANA COM O HOMEM DO CAMPO 2 CONTAS CHALLENGER "
+    }
+   ]
+  },
+  {
+   "id": "t1_title_domingao",
+   "q": "DOMINGÃO COM O HOMEM DO CAMPO",
+   "mode": "semantic",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 1523.0,
+   "ms_min": 1460.4,
+   "ms_max": 1523.0,
+   "ms_median": 1491.7,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "sVfLiVU8YD0",
+     "channel": "Mandiocaa",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "DOMINGÃO COM O HOMEM DO CAMPO 🔥 2 CONTAS CHALLENGER RUMO AO "
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "hAymb4iJ8G8",
+     "channel": "Mandiocaa",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "domingão com o homem do campo atualmente 2k pdl buscando o t"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 0,
+     "score": 0.6667,
+     "partial": true,
+     "text": "SABADÃO COM O HOMEM DO CAMPO 🔥 2 CONTAS CHALLENGER RUMO AO T"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "2azkrtkCaQQ",
+     "channel": "mandiocaa",
+     "offset": 0,
+     "score": 0.6667,
+     "partial": true,
+     "text": "SEXTOU COM O HOMEM DO CAMPO 🔥 2 CONTAS CHALLENGER RUMO AO TO"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "DRWvy_YTX78",
+     "channel": "Mandiocaa",
+     "offset": 0,
+     "score": 0.6667,
+     "partial": true,
+     "text": "COMEÇANDO A SEMANA COM O HOMEM DO CAMPO 2 CONTAS CHALLENGER "
+    }
+   ]
+  },
+  {
+   "id": "t2_title_legends",
+   "q": "LEGENDS ALWAYS DIE",
+   "mode": "exact",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 425.6,
+   "ms_min": 367.1,
+   "ms_max": 425.6,
+   "ms_median": 396.3,
+   "n_hits": 4,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "kick-live-sorrisolol-1794188653696",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "kick-live-sorrisolol-1794188223541",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "kick-live-sorrisolol-1794187916425",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "87f48a31-6d93-4235-9748-d14ffbe43aa5",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    }
+   ]
+  },
+  {
+   "id": "t2_title_legends",
+   "q": "LEGENDS ALWAYS DIE",
+   "mode": "broad",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 1231.3,
+   "ms_min": 1209.3,
+   "ms_max": 1231.3,
+   "ms_median": 1220.3,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "kick-live-sorrisolol-1794188653696",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "kick-live-sorrisolol-1794188223541",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "kick-live-sorrisolol-1794187916425",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "87f48a31-6d93-4235-9748-d14ffbe43aa5",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-kingsman265_twitch-1788564577000",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "[DROPS ON] LEAGUE OF LEGENDS 5 STACK OF DOOM W XQC, DANTES, "
+    }
+   ]
+  },
+  {
+   "id": "t2_title_legends",
+   "q": "LEGENDS ALWAYS DIE",
+   "mode": "semantic",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 1183.0,
+   "ms_min": 1183.0,
+   "ms_max": 1375.4,
+   "ms_median": 1279.2,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "kick-live-sorrisolol-1794188653696",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "kick-live-sorrisolol-1794188223541",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "kick-live-sorrisolol-1794187916425",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "kick",
+     "video_id": "87f48a31-6d93-4235-9748-d14ffbe43aa5",
+     "channel": "sorrisolol",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "LEGENDS ALWAYS DIE? ❤️- !pix !discord !social !wow"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-kingsman265_twitch-1788564577000",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "[DROPS ON] LEAGUE OF LEGENDS 5 STACK OF DOOM W XQC, DANTES, "
+    }
+   ]
+  },
+  {
+   "id": "t3_title_magik",
+   "q": "Rank 1 MAGIK rolling OAA",
+   "mode": "exact",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 760.5,
+   "ms_min": 494.6,
+   "ms_max": 760.5,
+   "ms_median": 627.6,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-kingsman265_twitch-1794096082000",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] New INSANE video dropped... Rank 1 MAGIK r"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2921714936",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2920774478",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2919848196",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-kingsman265_twitch-1793841582000",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    }
+   ]
+  },
+  {
+   "id": "t3_title_magik",
+   "q": "Rank 1 MAGIK rolling OAA",
+   "mode": "broad",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 1786.9,
+   "ms_min": 1762.4,
+   "ms_max": 1786.9,
+   "ms_median": 1774.6,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-kingsman265_twitch-1794096082000",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] New INSANE video dropped... Rank 1 MAGIK r"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2921714936",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2920774478",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2919848196",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-kingsman265_twitch-1793841582000",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    }
+   ]
+  },
+  {
+   "id": "t3_title_magik",
+   "q": "Rank 1 MAGIK rolling OAA",
+   "mode": "semantic",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 1867.2,
+   "ms_min": 1759.6,
+   "ms_max": 1867.2,
+   "ms_median": 1813.4,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-kingsman265_twitch-1794096082000",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] New INSANE video dropped... Rank 1 MAGIK r"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2921714936",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2920774478",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2919848196",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-kingsman265_twitch-1793841582000",
+     "channel": "kingsman265_twitch",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "[EXCLUSIVE DROPS] RANK 1 MAGIK ROLLING OAA!! LETS GET ITT!! "
+    }
+   ]
+  },
+  {
+   "id": "t4_title_precisamos",
+   "q": "precisamos passar de ano",
+   "mode": "exact",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 457.9,
+   "ms_min": 303.4,
+   "ms_max": 457.9,
+   "ms_median": 380.7,
+   "n_hits": 1,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "I-7wAtgmTCc",
+     "channel": "lubumr",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "PRECISAMOS PASSAR DE ANO - Finals Week com amigos 2026-11-08"
+    }
+   ]
+  },
+  {
+   "id": "t4_title_precisamos",
+   "q": "precisamos passar de ano",
+   "mode": "broad",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 936.6,
+   "ms_min": 936.6,
+   "ms_max": 1300.3,
+   "ms_median": 1118.4,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "I-7wAtgmTCc",
+     "channel": "lubumr",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "PRECISAMOS PASSAR DE ANO - Finals Week com amigos 2026-11-08"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2881301515",
+     "channel": "cellbit",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "SAIU UM SILENT HILL NOVO E PELO JEITO É UM DOS MELHORES JOGO"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2856172863",
+     "channel": "cellbit",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "🔵MAIORES ANÚNCIOS DO ANO?🔵 GAMESCOM OPENING NIGHT LIVE 2026🔵"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2812731386",
+     "channel": "jb_sniper",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "!PIX - !PICK - Se banirem Locke = Zilean top - Esse ano o HE"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2812717242",
+     "channel": "jb_sniper",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "!PIX - !PICK - Se banirem Locke = Zilean top - Esse ano o HE"
+    }
+   ]
+  },
+  {
+   "id": "t4_title_precisamos",
+   "q": "precisamos passar de ano",
+   "mode": "semantic",
+   "filters": {
+    "source": "video"
+   },
+   "ms_first": 1066.2,
+   "ms_min": 973.7,
+   "ms_max": 1066.2,
+   "ms_median": 1020.0,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "I-7wAtgmTCc",
+     "channel": "lubumr",
+     "offset": 0,
+     "score": 1.0,
+     "partial": false,
+     "text": "PRECISAMOS PASSAR DE ANO - Finals Week com amigos 2026-11-08"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2881301515",
+     "channel": "cellbit",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "SAIU UM SILENT HILL NOVO E PELO JEITO É UM DOS MELHORES JOGO"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2856172863",
+     "channel": "cellbit",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "🔵MAIORES ANÚNCIOS DO ANO?🔵 GAMESCOM OPENING NIGHT LIVE 2026🔵"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2812731386",
+     "channel": "jb_sniper",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "!PIX - !PICK - Se banirem Locke = Zilean top - Esse ano o HE"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2812717242",
+     "channel": "jb_sniper",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "!PIX - !PICK - Se banirem Locke = Zilean top - Esse ano o HE"
+    }
+   ]
+  },
+  {
+   "id": "c1_channel_jynxzi",
+   "q": "jynxzi",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 16456.2,
+   "ms_min": 2375.6,
+   "ms_max": 16456.2,
+   "ms_median": 9415.9,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1794078510000",
+     "channel": "jynxzi",
+     "offset": 9696.793,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI DADDY TWERK PLEASE @Jynxzi @Jynxzi @Jynxzi JYNXZI DAD"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1794078510000",
+     "channel": "jynxzi",
+     "offset": 9687.594,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI DADDY TWERK PLEASE @Jynxzi @Jynxzi @Jynxzi"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1794078510000",
+     "channel": "jynxzi",
+     "offset": 9729.793,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI DADDY TWERK PLEASE @Jynxzi @Jynxzi @Jynxzi"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1792672806000",
+     "channel": "jynxzi",
+     "offset": 10046.509,
+     "score": 1.5,
+     "partial": false,
+     "text": "@Jynxzi @Jynxzi GREATSWORD"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1792522108000",
+     "channel": "jynxzi",
+     "offset": 70662.577,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI VS JYNXZI"
+    }
+   ]
+  },
+  {
+   "id": "c1_channel_jynxzi",
+   "q": "jynxzi",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 4366.8,
+   "ms_min": 4366.8,
+   "ms_max": 4757.9,
+   "ms_median": 4562.3,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1794078510000",
+     "channel": "jynxzi",
+     "offset": 9696.793,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI DADDY TWERK PLEASE @Jynxzi @Jynxzi @Jynxzi JYNXZI DAD"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1794078510000",
+     "channel": "jynxzi",
+     "offset": 9687.594,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI DADDY TWERK PLEASE @Jynxzi @Jynxzi @Jynxzi"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1794078510000",
+     "channel": "jynxzi",
+     "offset": 9729.793,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI DADDY TWERK PLEASE @Jynxzi @Jynxzi @Jynxzi"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1792672806000",
+     "channel": "jynxzi",
+     "offset": 10046.509,
+     "score": 1.5,
+     "partial": false,
+     "text": "@Jynxzi @Jynxzi GREATSWORD"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1792522108000",
+     "channel": "jynxzi",
+     "offset": 70662.577,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI VS JYNXZI"
+    }
+   ]
+  },
+  {
+   "id": "c1_channel_jynxzi",
+   "q": "jynxzi",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 6257.2,
+   "ms_min": 2538.2,
+   "ms_max": 6257.2,
+   "ms_median": 4397.7,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1794078510000",
+     "channel": "jynxzi",
+     "offset": 9696.793,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI DADDY TWERK PLEASE @Jynxzi @Jynxzi @Jynxzi JYNXZI DAD"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1794078510000",
+     "channel": "jynxzi",
+     "offset": 9687.594,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI DADDY TWERK PLEASE @Jynxzi @Jynxzi @Jynxzi"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1794078510000",
+     "channel": "jynxzi",
+     "offset": 9729.793,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI DADDY TWERK PLEASE @Jynxzi @Jynxzi @Jynxzi"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1792672806000",
+     "channel": "jynxzi",
+     "offset": 10046.509,
+     "score": 1.5,
+     "partial": false,
+     "text": "@Jynxzi @Jynxzi GREATSWORD"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-jynxzi-1792522108000",
+     "channel": "jynxzi",
+     "offset": 70662.577,
+     "score": 1.5,
+     "partial": false,
+     "text": "JYNXZI VS JYNXZI"
+    }
+   ]
+  },
+  {
+   "id": "c2_channel_caedrel",
+   "q": "caedrel",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 5247.5,
+   "ms_min": 412.8,
+   "ms_max": 5247.5,
+   "ms_median": 2830.2,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1794072948000",
+     "channel": "caedrel",
+     "offset": 17385.585,
+     "score": 1.5,
+     "partial": false,
+     "text": "JG DIFF @Caedrel @Caedrel @Caedrel @Caedrel @Caedrel @Caedre"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1794072948000",
+     "channel": "caedrel",
+     "offset": 13188.443,
+     "score": 1.5,
+     "partial": false,
+     "text": "CAEDREL @Caedrel"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1793022988000",
+     "channel": "caedrel",
+     "offset": 24633.381,
+     "score": 1.5,
+     "partial": false,
+     "text": "@Caedrel THE BALLONDOR WINNER TODAY @Caedrel @Caedrel @Caedr"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1793022988000",
+     "channel": "caedrel",
+     "offset": 27700.302,
+     "score": 1.5,
+     "partial": false,
+     "text": "the Caedrel files @Caedrel the Caedrel files @Caedrel the Ca"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1787211179957",
+     "channel": "caedrel",
+     "offset": 6873.535057617188,
+     "score": 1.5,
+     "partial": false,
+     "text": "CAEDREL LOL CAEDREL LOL CAEDREL LOL CAEDREL LOL CAEDREL LOL "
+    }
+   ]
+  },
+  {
+   "id": "c2_channel_caedrel",
+   "q": "caedrel",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 1132.1,
+   "ms_min": 723.4,
+   "ms_max": 1132.1,
+   "ms_median": 927.7,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1794072948000",
+     "channel": "caedrel",
+     "offset": 17385.585,
+     "score": 1.5,
+     "partial": false,
+     "text": "JG DIFF @Caedrel @Caedrel @Caedrel @Caedrel @Caedrel @Caedre"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1794072948000",
+     "channel": "caedrel",
+     "offset": 13188.443,
+     "score": 1.5,
+     "partial": false,
+     "text": "CAEDREL @Caedrel"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1793022988000",
+     "channel": "caedrel",
+     "offset": 24633.381,
+     "score": 1.5,
+     "partial": false,
+     "text": "@Caedrel THE BALLONDOR WINNER TODAY @Caedrel @Caedrel @Caedr"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1793022988000",
+     "channel": "caedrel",
+     "offset": 27700.302,
+     "score": 1.5,
+     "partial": false,
+     "text": "the Caedrel files @Caedrel the Caedrel files @Caedrel the Ca"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1787211179957",
+     "channel": "caedrel",
+     "offset": 6873.535057617188,
+     "score": 1.5,
+     "partial": false,
+     "text": "CAEDREL LOL CAEDREL LOL CAEDREL LOL CAEDREL LOL CAEDREL LOL "
+    }
+   ]
+  },
+  {
+   "id": "c2_channel_caedrel",
+   "q": "caedrel",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 920.1,
+   "ms_min": 771.1,
+   "ms_max": 920.1,
+   "ms_median": 845.6,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1794072948000",
+     "channel": "caedrel",
+     "offset": 17385.585,
+     "score": 1.5,
+     "partial": false,
+     "text": "JG DIFF @Caedrel @Caedrel @Caedrel @Caedrel @Caedrel @Caedre"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1794072948000",
+     "channel": "caedrel",
+     "offset": 13188.443,
+     "score": 1.5,
+     "partial": false,
+     "text": "CAEDREL @Caedrel"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1793022988000",
+     "channel": "caedrel",
+     "offset": 24633.381,
+     "score": 1.5,
+     "partial": false,
+     "text": "@Caedrel THE BALLONDOR WINNER TODAY @Caedrel @Caedrel @Caedr"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1793022988000",
+     "channel": "caedrel",
+     "offset": 27700.302,
+     "score": 1.5,
+     "partial": false,
+     "text": "the Caedrel files @Caedrel the Caedrel files @Caedrel the Ca"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-caedrel-1787211179957",
+     "channel": "caedrel",
+     "offset": 6873.535057617188,
+     "score": 1.5,
+     "partial": false,
+     "text": "CAEDREL LOL CAEDREL LOL CAEDREL LOL CAEDREL LOL CAEDREL LOL "
+    }
+   ]
+  },
+  {
+   "id": "c3_channel_mandiocaa",
+   "q": "Mandiocaa",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 57.3,
+   "ms_min": 49.5,
+   "ms_max": 57.3,
+   "ms_median": 53.4,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 8542.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "@Mandiocaa escuta essa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 5931.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 3237.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "DRWvy_YTX78",
+     "channel": "Mandiocaa",
+     "offset": 2295.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "DRWvy_YTX78",
+     "channel": "Mandiocaa",
+     "offset": 1970.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    }
+   ]
+  },
+  {
+   "id": "c3_channel_mandiocaa",
+   "q": "Mandiocaa",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 457.8,
+   "ms_min": 84.8,
+   "ms_max": 457.8,
+   "ms_median": 271.3,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 8542.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "@Mandiocaa escuta essa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 5931.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 3237.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "DRWvy_YTX78",
+     "channel": "Mandiocaa",
+     "offset": 2295.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "DRWvy_YTX78",
+     "channel": "Mandiocaa",
+     "offset": 1970.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    }
+   ]
+  },
+  {
+   "id": "c3_channel_mandiocaa",
+   "q": "Mandiocaa",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 73.6,
+   "ms_min": 73.6,
+   "ms_max": 110.1,
+   "ms_median": 91.8,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 8542.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "@Mandiocaa escuta essa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 5931.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "I59TBEdN-YA",
+     "channel": "mandiocaa",
+     "offset": 3237.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "DRWvy_YTX78",
+     "channel": "Mandiocaa",
+     "offset": 2295.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "DRWvy_YTX78",
+     "channel": "Mandiocaa",
+     "offset": 1970.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "https://livepix.gg/mandiocaa ou https://pixgg.com/Mandiocaa"
+    }
+   ]
+  },
+  {
+   "id": "x1_ingenavel",
+   "q": "Ingenável, embrochável",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 201.5,
+   "ms_min": 201.5,
+   "ms_max": 221.9,
+   "ms_median": 211.7,
+   "n_hits": 3,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 62.039,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 64.549,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 64.559,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu entro na live e "
+    }
+   ]
+  },
+  {
+   "id": "x1_ingenavel",
+   "q": "Ingenável, embrochável",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 1192.8,
+   "ms_min": 506.2,
+   "ms_max": 1192.8,
+   "ms_median": 849.5,
+   "n_hits": 8,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 62.039,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 64.549,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 64.559,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu entro na live e "
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "UK5KneqKgBE",
+     "channel": "titiltei",
+     "offset": 17236.92,
+     "score": 1.0,
+     "partial": true,
+     "text": "Embrochável. Embrochável. Bota fé, mano."
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "dTUHnbcHHls",
+     "channel": "titiltei",
+     "offset": 14775.399,
+     "score": 0.7817,
+     "partial": true,
+     "text": "melhore. Vou gancar o embrochável."
+    }
+   ]
+  },
+  {
+   "id": "x1_ingenavel",
+   "q": "Ingenável, embrochável",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 561.2,
+   "ms_min": 561.2,
+   "ms_max": 590.6,
+   "ms_median": 575.9,
+   "n_hits": 8,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 62.039,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 64.549,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 64.559,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu entro na live e "
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "UK5KneqKgBE",
+     "channel": "titiltei",
+     "offset": 17236.92,
+     "score": 1.0,
+     "partial": true,
+     "text": "Embrochável. Embrochável. Bota fé, mano."
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "dTUHnbcHHls",
+     "channel": "titiltei",
+     "offset": 14775.399,
+     "score": 0.7817,
+     "partial": true,
+     "text": "melhore. Vou gancar o embrochável."
+    }
+   ]
+  },
+  {
+   "id": "x2_titi_artur",
+   "q": "Titi Artur Lanches",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 302.8,
+   "ms_min": 273.3,
+   "ms_max": 302.8,
+   "ms_median": 288.1,
+   "n_hits": 4,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 79.23,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titi Artur Lanches, que tá faltando, né?"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "PngyEnB9lBQ",
+     "channel": "titiltei",
+     "offset": 14076.08,
+     "score": 1.5,
+     "partial": false,
+     "text": "O time está composto por Titi Artur Lanches,"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 79.24,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titi Artur Lanches, que tá faltando, né? Como sempre, o cara"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 77.2,
+     "score": 1.5,
+     "partial": false,
+     "text": "Como tá o teu time atualmente? Teu time Titi Artur Lanches, "
+    }
+   ]
+  },
+  {
+   "id": "x2_titi_artur",
+   "q": "Titi Artur Lanches",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 2221.0,
+   "ms_min": 1245.0,
+   "ms_max": 2221.0,
+   "ms_median": 1733.0,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 79.23,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titi Artur Lanches, que tá faltando, né?"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "PngyEnB9lBQ",
+     "channel": "titiltei",
+     "offset": 14076.08,
+     "score": 1.5,
+     "partial": false,
+     "text": "O time está composto por Titi Artur Lanches,"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 79.24,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titi Artur Lanches, que tá faltando, né? Como sempre, o cara"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 77.2,
+     "score": 1.5,
+     "partial": false,
+     "text": "Como tá o teu time atualmente? Teu time Titi Artur Lanches, "
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "EtMZKwhs9KU",
+     "channel": "TiTiltei",
+     "offset": 7122.119,
+     "score": 1.25,
+     "partial": false,
+     "text": "do Lord C é um lixo, velho. Ô, Titi. Bom, é o texto do Artur"
+    }
+   ]
+  },
+  {
+   "id": "x2_titi_artur",
+   "q": "Titi Artur Lanches",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 1421.7,
+   "ms_min": 1328.7,
+   "ms_max": 1421.7,
+   "ms_median": 1375.2,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 79.23,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titi Artur Lanches, que tá faltando, né?"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "PngyEnB9lBQ",
+     "channel": "titiltei",
+     "offset": 14076.08,
+     "score": 1.5,
+     "partial": false,
+     "text": "O time está composto por Titi Artur Lanches,"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 79.24,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titi Artur Lanches, que tá faltando, né? Como sempre, o cara"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 77.2,
+     "score": 1.5,
+     "partial": false,
+     "text": "Como tá o teu time atualmente? Teu time Titi Artur Lanches, "
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "EtMZKwhs9KU",
+     "channel": "TiTiltei",
+     "offset": 7122.119,
+     "score": 1.25,
+     "partial": false,
+     "text": "do Lord C é um lixo, velho. Ô, Titi. Bom, é o texto do Artur"
+    }
+   ]
+  },
+  {
+   "id": "x3_entro_na_live",
+   "q": "entro na live e já me identifico",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 270.9,
+   "ms_min": 270.9,
+   "ms_max": 274.1,
+   "ms_median": 272.5,
+   "n_hits": 3,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 66.03,
+     "score": 1.5,
+     "partial": false,
+     "text": "entro na live e já me identifico."
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 64.559,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu entro na live e "
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 66.04,
+     "score": 1.5,
+     "partial": false,
+     "text": "entro na live e já me identifico. Titico. Autistando hard. O"
+    }
+   ]
+  },
+  {
+   "id": "x3_entro_na_live",
+   "q": "entro na live e já me identifico",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 9986.7,
+   "ms_min": 3216.0,
+   "ms_max": 9986.7,
+   "ms_median": 6601.4,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 66.03,
+     "score": 1.5,
+     "partial": false,
+     "text": "entro na live e já me identifico."
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 64.559,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu entro na live e "
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 66.04,
+     "score": 1.5,
+     "partial": false,
+     "text": "entro na live e já me identifico. Titico. Autistando hard. O"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "tHucFNNWvew",
+     "channel": "lubumr",
+     "offset": 3736.48,
+     "score": 0.7866,
+     "partial": true,
+     "text": "identifico, pô."
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "F3sO6rE7Sng",
+     "channel": "JBSniperPRIME",
+     "offset": 212.519,
+     "score": 0.7394,
+     "partial": true,
+     "text": "identifico um pouco."
+    }
+   ]
+  },
+  {
+   "id": "x3_entro_na_live",
+   "q": "entro na live e já me identifico",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 1916.8,
+   "ms_min": 1807.1,
+   "ms_max": 1916.8,
+   "ms_median": 1862.0,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 66.03,
+     "score": 1.5,
+     "partial": false,
+     "text": "entro na live e já me identifico."
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 64.559,
+     "score": 1.5,
+     "partial": false,
+     "text": "Ingenável, embrochável. [&nbsp;__&nbsp;] eu entro na live e "
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 66.04,
+     "score": 1.5,
+     "partial": false,
+     "text": "entro na live e já me identifico. Titico. Autistando hard. O"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "tHucFNNWvew",
+     "channel": "lubumr",
+     "offset": 3736.48,
+     "score": 0.7866,
+     "partial": true,
+     "text": "identifico, pô."
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "F3sO6rE7Sng",
+     "channel": "JBSniperPRIME",
+     "offset": 212.519,
+     "score": 0.7394,
+     "partial": true,
+     "text": "identifico um pouco."
+    }
+   ]
+  },
+  {
+   "id": "x4_vale_estranheza",
+   "q": "vale da estranheza",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 254.7,
+   "ms_min": 210.9,
+   "ms_max": 254.7,
+   "ms_median": 232.8,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2910006257",
+     "channel": "kawahri",
+     "offset": 14.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "kawahri is now live! Streaming League of Legends: [+18] vale"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2882036554",
+     "channel": "mount",
+     "offset": 8917.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "@lumiguel_ tem um que de vale da estranheza"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2882036554",
+     "channel": "mount",
+     "offset": 17952.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "eles tem umas cara que cai no vale da estranheza demais"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2882036554",
+     "channel": "mount",
+     "offset": 21902.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "as caretas que os personagem fazia também era meio vale da e"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2868864059",
+     "channel": "alanzoka",
+     "offset": 429.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Caiu no vale da estranheza @alanzoka ?"
+    }
+   ]
+  },
+  {
+   "id": "x4_vale_estranheza",
+   "q": "vale da estranheza",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 1425.1,
+   "ms_min": 731.3,
+   "ms_max": 1425.1,
+   "ms_median": 1078.2,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2910006257",
+     "channel": "kawahri",
+     "offset": 14.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "kawahri is now live! Streaming League of Legends: [+18] vale"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2882036554",
+     "channel": "mount",
+     "offset": 8917.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "@lumiguel_ tem um que de vale da estranheza"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2882036554",
+     "channel": "mount",
+     "offset": 17952.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "eles tem umas cara que cai no vale da estranheza demais"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2882036554",
+     "channel": "mount",
+     "offset": 21902.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "as caretas que os personagem fazia também era meio vale da e"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2868864059",
+     "channel": "alanzoka",
+     "offset": 429.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Caiu no vale da estranheza @alanzoka ?"
+    }
+   ]
+  },
+  {
+   "id": "x4_vale_estranheza",
+   "q": "vale da estranheza",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 726.3,
+   "ms_min": 647.8,
+   "ms_max": 726.3,
+   "ms_median": 687.0,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2910006257",
+     "channel": "kawahri",
+     "offset": 14.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "kawahri is now live! Streaming League of Legends: [+18] vale"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2882036554",
+     "channel": "mount",
+     "offset": 8917.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "@lumiguel_ tem um que de vale da estranheza"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2882036554",
+     "channel": "mount",
+     "offset": 17952.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "eles tem umas cara que cai no vale da estranheza demais"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2882036554",
+     "channel": "mount",
+     "offset": 21902.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "as caretas que os personagem fazia também era meio vale da e"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2868864059",
+     "channel": "alanzoka",
+     "offset": 429.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Caiu no vale da estranheza @alanzoka ?"
+    }
+   ]
+  },
+  {
+   "id": "x5_tudo_isso_muda",
+   "q": "tudo isso muda quando",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 3244.4,
+   "ms_min": 2868.7,
+   "ms_max": 3244.4,
+   "ms_median": 3056.5,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "x5_tudo_isso_muda",
+   "q": "tudo isso muda quando",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 9975.7,
+   "ms_min": 2652.2,
+   "ms_max": 9975.7,
+   "ms_median": 6314.0,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2861653364",
+     "channel": "lubu",
+     "offset": 5094.0,
+     "score": 1.25,
+     "partial": false,
+     "text": "quando tu manja isso, tudo muda"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-cellbit-1793480181000",
+     "channel": "cellbit",
+     "offset": 4258.894,
+     "score": 1.0,
+     "partial": true,
+     "text": "ISSO MUDA TUDO"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-cellbit-1793480181000",
+     "channel": "cellbit",
+     "offset": 4259.097,
+     "score": 1.0,
+     "partial": true,
+     "text": "ISSO MUDA TUDO"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-cellbit-1793480181000",
+     "channel": "cellbit",
+     "offset": 4260.797,
+     "score": 1.0,
+     "partial": true,
+     "text": "ISSO MUDA TUDO"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-baiano-1793388211000",
+     "channel": "baiano",
+     "offset": 10492.947,
+     "score": 1.0,
+     "partial": true,
+     "text": "Isso muda tudo"
+    }
+   ]
+  },
+  {
+   "id": "x5_tudo_isso_muda",
+   "q": "tudo isso muda quando",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 2746.9,
+   "ms_min": 2347.1,
+   "ms_max": 2746.9,
+   "ms_median": 2547.0,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2861653364",
+     "channel": "lubu",
+     "offset": 5094.0,
+     "score": 1.25,
+     "partial": false,
+     "text": "quando tu manja isso, tudo muda"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-cellbit-1793480181000",
+     "channel": "cellbit",
+     "offset": 4258.894,
+     "score": 1.0,
+     "partial": true,
+     "text": "ISSO MUDA TUDO"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-cellbit-1793480181000",
+     "channel": "cellbit",
+     "offset": 4259.097,
+     "score": 1.0,
+     "partial": true,
+     "text": "ISSO MUDA TUDO"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-cellbit-1793480181000",
+     "channel": "cellbit",
+     "offset": 4260.797,
+     "score": 1.0,
+     "partial": true,
+     "text": "ISSO MUDA TUDO"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-baiano-1793388211000",
+     "channel": "baiano",
+     "offset": 10492.947,
+     "score": 1.0,
+     "partial": true,
+     "text": "Isso muda tudo"
+    }
+   ]
+  },
+  {
+   "id": "x6_autistando",
+   "q": "autistando hard",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 157.1,
+   "ms_min": 144.8,
+   "ms_max": 157.1,
+   "ms_median": 151.0,
+   "n_hits": 3,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 68.19,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titico. Autistando hard. O que que eu tô"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 68.2,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titico. Autistando hard. O que que eu tô estando aqui?"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 66.04,
+     "score": 1.5,
+     "partial": false,
+     "text": "entro na live e já me identifico. Titico. Autistando hard. O"
+    }
+   ]
+  },
+  {
+   "id": "x6_autistando",
+   "q": "autistando hard",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 4232.0,
+   "ms_min": 818.7,
+   "ms_max": 4232.0,
+   "ms_median": 2525.3,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 68.19,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titico. Autistando hard. O que que eu tô"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 68.2,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titico. Autistando hard. O que que eu tô estando aqui?"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 66.04,
+     "score": 1.5,
+     "partial": false,
+     "text": "entro na live e já me identifico. Titico. Autistando hard. O"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2919679592",
+     "channel": "lubu",
+     "offset": 0,
+     "score": 0.5,
+     "partial": true,
+     "text": "A LIVE SÓ TERMINA QUANDO EU ZERAR, DIFICULDADE : HARD"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1793465480000",
+     "channel": "lubu",
+     "offset": 0,
+     "score": 0.5,
+     "partial": true,
+     "text": "JOGANDO NO MODO HARD, JOGAÇO"
+    }
+   ]
+  },
+  {
+   "id": "x6_autistando",
+   "q": "autistando hard",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 791.8,
+   "ms_min": 791.8,
+   "ms_max": 955.0,
+   "ms_median": 873.4,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 68.19,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titico. Autistando hard. O que que eu tô"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 68.2,
+     "score": 1.5,
+     "partial": false,
+     "text": "Titico. Autistando hard. O que que eu tô estando aqui?"
+    },
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "7lc1GxEEvhM",
+     "channel": "titiltei",
+     "offset": 66.04,
+     "score": 1.5,
+     "partial": false,
+     "text": "entro na live e já me identifico. Titico. Autistando hard. O"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "2919679592",
+     "channel": "lubu",
+     "offset": 0,
+     "score": 0.5,
+     "partial": true,
+     "text": "A LIVE SÓ TERMINA QUANDO EU ZERAR, DIFICULDADE : HARD"
+    },
+    {
+     "kind": "title",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1793465480000",
+     "channel": "lubu",
+     "offset": 0,
+     "score": 0.5,
+     "partial": true,
+     "text": "JOGANDO NO MODO HARD, JOGAÇO"
+    }
+   ]
+  },
+  {
+   "id": "m1_miss",
+   "q": "zyzzxqvbnm",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 132.4,
+   "ms_min": 132.4,
+   "ms_max": 135.8,
+   "ms_median": 134.1,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "m1_miss",
+   "q": "zyzzxqvbnm",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 348.2,
+   "ms_min": 189.7,
+   "ms_max": 348.2,
+   "ms_median": 268.9,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "m1_miss",
+   "q": "zyzzxqvbnm",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 218.4,
+   "ms_min": 191.3,
+   "ms_max": 218.4,
+   "ms_median": 204.8,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "e1_empty",
+   "q": "",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 0.0,
+   "ms_min": 0.0,
+   "ms_max": 0.0,
+   "ms_median": 0.0,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "e1_empty",
+   "q": "",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 0.0,
+   "ms_min": 0.0,
+   "ms_max": 0.0,
+   "ms_median": 0.0,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "e1_empty",
+   "q": "",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 0.0,
+   "ms_min": 0.0,
+   "ms_max": 0.0,
+   "ms_median": 0.0,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "e2_long",
+   "q": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 112.4,
+   "ms_min": 112.4,
+   "ms_max": 144.4,
+   "ms_median": 128.4,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "e2_long",
+   "q": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 174.7,
+   "ms_min": 174.7,
+   "ms_max": 222.6,
+   "ms_median": 198.6,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "e2_long",
+   "q": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 174.5,
+   "ms_min": 172.0,
+   "ms_max": 174.5,
+   "ms_median": 173.2,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "h1_lubu",
+   "q": "lubu",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 756.4,
+   "ms_min": 157.8,
+   "ms_max": 756.4,
+   "ms_median": 457.1,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "twitch",
+     "video_id": "2904324391",
+     "channel": "lubu",
+     "offset": 7551.68,
+     "score": 1.5,
+     "partial": false,
+     "text": "Juro, por ser Lubu, 300 euros lá do Enche 2, que a gente com"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2889292288",
+     "channel": "lubu",
+     "offset": 6033.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu lubu"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2838239193",
+     "channel": "lubu",
+     "offset": 2157.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu***"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2838239193",
+     "channel": "lubu",
+     "offset": 6827.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu..."
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1785965882994",
+     "channel": "lubu",
+     "offset": 2166.7742536621095,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu***"
+    }
+   ]
+  },
+  {
+   "id": "h1_lubu",
+   "q": "lubu",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 421.8,
+   "ms_min": 305.8,
+   "ms_max": 421.8,
+   "ms_median": 363.8,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "twitch",
+     "video_id": "2904324391",
+     "channel": "lubu",
+     "offset": 7551.68,
+     "score": 1.5,
+     "partial": false,
+     "text": "Juro, por ser Lubu, 300 euros lá do Enche 2, que a gente com"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2889292288",
+     "channel": "lubu",
+     "offset": 6033.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu lubu"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2838239193",
+     "channel": "lubu",
+     "offset": 2157.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu***"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2838239193",
+     "channel": "lubu",
+     "offset": 6827.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu..."
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1785965882994",
+     "channel": "lubu",
+     "offset": 2166.7742536621095,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu***"
+    }
+   ]
+  },
+  {
+   "id": "h1_lubu",
+   "q": "lubu",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 260.4,
+   "ms_min": 260.4,
+   "ms_max": 277.0,
+   "ms_median": 268.7,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "twitch",
+     "video_id": "2904324391",
+     "channel": "lubu",
+     "offset": 7551.68,
+     "score": 1.5,
+     "partial": false,
+     "text": "Juro, por ser Lubu, 300 euros lá do Enche 2, que a gente com"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2889292288",
+     "channel": "lubu",
+     "offset": 6033.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu lubu"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2838239193",
+     "channel": "lubu",
+     "offset": 2157.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu***"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2838239193",
+     "channel": "lubu",
+     "offset": 6827.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu..."
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1785965882994",
+     "channel": "lubu",
+     "offset": 2166.7742536621095,
+     "score": 1.5,
+     "partial": false,
+     "text": "lubu***"
+    }
+   ]
+  },
+  {
+   "id": "h2_lubu_jogando",
+   "q": "lubu jogando",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 100.5,
+   "ms_min": 96.1,
+   "ms_max": 100.5,
+   "ms_median": 98.3,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2921245966",
+     "channel": "lubu",
+     "offset": 3127.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Lubu jogando de miranha? nao é possivel skkssksksk"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2917677671",
+     "channel": "lubu",
+     "offset": 5243.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Meu sonho ver o lubu jogando elden ring kakakaka"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1793465480000",
+     "channel": "lubu",
+     "offset": 4798.402,
+     "score": 1.5,
+     "partial": false,
+     "text": "eu não vi o lubu jogando, nem vi nada do game até então"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2909614122",
+     "channel": "lubu",
+     "offset": 6079.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "@lubu jogando no SA"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2907751088",
+     "channel": "lubu",
+     "offset": 14556.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Lubu jogando de boa: tático no eternidade, paz terrível / eu"
+    }
+   ]
+  },
+  {
+   "id": "h2_lubu_jogando",
+   "q": "lubu jogando",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 1152.9,
+   "ms_min": 207.7,
+   "ms_max": 1152.9,
+   "ms_median": 680.3,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2921245966",
+     "channel": "lubu",
+     "offset": 3127.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Lubu jogando de miranha? nao é possivel skkssksksk"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2917677671",
+     "channel": "lubu",
+     "offset": 5243.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Meu sonho ver o lubu jogando elden ring kakakaka"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1793465480000",
+     "channel": "lubu",
+     "offset": 4798.402,
+     "score": 1.5,
+     "partial": false,
+     "text": "eu não vi o lubu jogando, nem vi nada do game até então"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2909614122",
+     "channel": "lubu",
+     "offset": 6079.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "@lubu jogando no SA"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2907751088",
+     "channel": "lubu",
+     "offset": 14556.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Lubu jogando de boa: tático no eternidade, paz terrível / eu"
+    }
+   ]
+  },
+  {
+   "id": "h2_lubu_jogando",
+   "q": "lubu jogando",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 182.3,
+   "ms_min": 182.3,
+   "ms_max": 188.0,
+   "ms_median": 185.1,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2921245966",
+     "channel": "lubu",
+     "offset": 3127.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Lubu jogando de miranha? nao é possivel skkssksksk"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2917677671",
+     "channel": "lubu",
+     "offset": 5243.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Meu sonho ver o lubu jogando elden ring kakakaka"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1793465480000",
+     "channel": "lubu",
+     "offset": 4798.402,
+     "score": 1.5,
+     "partial": false,
+     "text": "eu não vi o lubu jogando, nem vi nada do game até então"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2909614122",
+     "channel": "lubu",
+     "offset": 6079.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "@lubu jogando no SA"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2907751088",
+     "channel": "lubu",
+     "offset": 14556.0,
+     "score": 1.5,
+     "partial": false,
+     "text": "Lubu jogando de boa: tático no eternidade, paz terrível / eu"
+    }
+   ]
+  },
+  {
+   "id": "d1_cesar",
+   "q": "dai a cesar o que é de cesares",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 90.6,
+   "ms_min": 90.6,
+   "ms_max": 110.3,
+   "ms_median": 100.4,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "d1_cesar",
+   "q": "dai a cesar o que é de cesares",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 11811.3,
+   "ms_min": 4271.5,
+   "ms_max": 11811.3,
+   "ms_median": 8041.4,
+   "n_hits": 3,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "twitch",
+     "video_id": "2906944891",
+     "channel": "arthurlanches",
+     "offset": 4758.9,
+     "score": 0.9984,
+     "partial": true,
+     "text": "Mata Soriana. Cesares para o Milio, eu quero muito a Soriana"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "AAhaO77Revw",
+     "channel": "whindersson",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "LOGO MAIS TEM LUIZ CÉSAR JR LUTANDO AO VIVO AQUI NO CANAL"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "SxwGyNREwuE",
+     "channel": "whindersson",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "Quer casar comigo? #whinderssonnunes #braziliancomedian"
+    }
+   ]
+  },
+  {
+   "id": "d1_cesar",
+   "q": "dai a cesar o que é de cesares",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 7066.0,
+   "ms_min": 5491.0,
+   "ms_max": 7066.0,
+   "ms_median": 6278.5,
+   "n_hits": 3,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "twitch",
+     "video_id": "2906944891",
+     "channel": "arthurlanches",
+     "offset": 4758.9,
+     "score": 0.9984,
+     "partial": true,
+     "text": "Mata Soriana. Cesares para o Milio, eu quero muito a Soriana"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "AAhaO77Revw",
+     "channel": "whindersson",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "LOGO MAIS TEM LUIZ CÉSAR JR LUTANDO AO VIVO AQUI NO CANAL"
+    },
+    {
+     "kind": "title",
+     "platform": "youtube",
+     "video_id": "SxwGyNREwuE",
+     "channel": "whindersson",
+     "offset": 0,
+     "score": 0.3333,
+     "partial": true,
+     "text": "Quer casar comigo? #whinderssonnunes #braziliancomedian"
+    }
+   ]
+  },
+  {
+   "id": "d2_diacritics",
+   "q": "flexões póstuma gráficos",
+   "mode": "exact",
+   "filters": {},
+   "ms_first": 196.3,
+   "ms_min": 196.3,
+   "ms_max": 286.2,
+   "ms_median": 241.3,
+   "n_hits": 0,
+   "error": null,
+   "top": []
+  },
+  {
+   "id": "d2_diacritics",
+   "q": "flexões póstuma gráficos",
+   "mode": "broad",
+   "filters": {},
+   "ms_first": 1594.8,
+   "ms_min": 977.6,
+   "ms_max": 1594.8,
+   "ms_median": 1286.2,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "MszZyVCq7-A",
+     "channel": "lubumr",
+     "offset": 24500.04,
+     "score": 1.0,
+     "partial": true,
+     "text": "gráficos. É gráficos."
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "TyEryX2Lh7U",
+     "channel": "titiltei",
+     "offset": 12373.785,
+     "score": 1.0,
+     "partial": true,
+     "text": "+10 flexões ?"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2920472349",
+     "channel": "lubu",
+     "offset": 11953.0,
+     "score": 0.989,
+     "partial": true,
+     "text": "!gráficos"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1793033983000",
+     "channel": "lubu",
+     "offset": 14567.527,
+     "score": 0.989,
+     "partial": true,
+     "text": "!gráficos"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2902398343",
+     "channel": "lubu",
+     "offset": 17897.0,
+     "score": 0.989,
+     "partial": true,
+     "text": "!gráficos"
+    }
+   ]
+  },
+  {
+   "id": "d2_diacritics",
+   "q": "flexões póstuma gráficos",
+   "mode": "semantic",
+   "filters": {},
+   "ms_first": 835.7,
+   "ms_min": 835.7,
+   "ms_max": 904.0,
+   "ms_median": 869.9,
+   "n_hits": 20,
+   "error": null,
+   "top": [
+    {
+     "kind": "transcript",
+     "platform": "youtube",
+     "video_id": "MszZyVCq7-A",
+     "channel": "lubumr",
+     "offset": 24500.04,
+     "score": 1.0,
+     "partial": true,
+     "text": "gráficos. É gráficos."
+    },
+    {
+     "kind": "message",
+     "platform": "youtube",
+     "video_id": "TyEryX2Lh7U",
+     "channel": "titiltei",
+     "offset": 12373.785,
+     "score": 1.0,
+     "partial": true,
+     "text": "+10 flexões ?"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2920472349",
+     "channel": "lubu",
+     "offset": 11953.0,
+     "score": 0.989,
+     "partial": true,
+     "text": "!gráficos"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "twitch-live-lubu-1793033983000",
+     "channel": "lubu",
+     "offset": 14567.527,
+     "score": 0.989,
+     "partial": true,
+     "text": "!gráficos"
+    },
+    {
+     "kind": "message",
+     "platform": "twitch",
+     "video_id": "2902398343",
+     "channel": "lubu",
+     "offset": 17897.0,
+     "score": 0.989,
+     "partial": true,
+     "text": "!gráficos"
+    }
+   ]
+  }
+ ]
+}

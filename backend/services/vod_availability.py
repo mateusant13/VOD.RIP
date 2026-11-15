@@ -25,6 +25,7 @@ refusal, and bounded for its own sake.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -40,19 +41,68 @@ _DEFAULT_REASON = "This video is gone upstream (removed, expired or restricted).
 
 
 def identity(url: str) -> Optional[tuple[str, str]]:
-    """(platform, video_id) for a VOD/VOD-shaped URL, or None for other shapes.
+    """(platform, media_id) for a VOD/clip URL, or None for other shapes.
 
     Reuses the ONE URL→ids regex set the preview clip path already uses, so a
-    second parser cannot disagree with it about what a URL points at. A Twitch
-    clip URL has no entry there and is deliberately not covered: clips are not
-    subject to the retention window this verdict exists for."""
+    second parser cannot disagree with it about what a URL points at.
+
+    CLIPS ARE COVERED TOO (measured 2026-11-15). The docstring used to say a
+    clip had no entry "deliberately: clips are not subject to the retention
+    window this verdict exists for" — but a DELETED clip is exactly the case
+    that motivated the terminal rule: Twitch raises a bare
+    `RuntimeError("Twitch clip not found: <slug>")`, which classified as a
+    transient 500, so the session parked as `kind=hls` with no upstream master
+    and every later `master.m3u8` answered 503 "retry" FOREVER for a clip that
+    will never come back. A clip is immutable, so its verdict is even safer to
+    remember than a VOD's.
+
+    `_opened_ids` returns None for every clip shape (it only knows the three
+    VOD regexes), which is why `remember_gone` silently did nothing for them —
+    verified by execution: it made zero `mark_vod_unavailable` calls. The clip
+    id is the SLUG (`clip_01M…`, `GrotesqueCr`), which is unique per clip on
+    its platform, so it keys the verdict exactly like a VOD id does.
+    """
     try:
         from services.instant_preview import _opened_ids
 
-        return _opened_ids(url or "")
+        ids = _opened_ids(url or "")
+        if ids is not None:
+            return ids
     except Exception:  # noqa: BLE001 - a lookup miss must never block a click
         logger.debug("vod_availability: identity lookup failed url=%s", (url or "")[:100], exc_info=True)
         return None
+    return _clip_identity(url or "")
+
+
+# The slug of a clip on each platform. Same shapes `ytdlp_download.is_clip_url`
+# accepts, kept here as the ONE place that turns them into a storage key.
+_CLIP_PATTERNS = (
+    ("twitch", re.compile(r"https?://(?:www\.|m\.)?(?:clips\.twitch\.tv|twitch\.tv/[^/?#]+/clip)/([A-Za-z0-9_-]+)", re.I)),
+    ("kick", re.compile(r"https?://(?:www\.)?kick\.com/[^/?#]+/clips/([A-Za-z0-9_-]+)", re.I)),
+    ("kick", re.compile(r"https?://(?:www\.)?kick\.com/[^/?#]+[^#]*[?&]clip=([A-Za-z0-9_-]+)", re.I)),
+)
+
+# The Kick VOD shape the CLIENT actually sends: `kick.com/<slug>?video=<uuid>`.
+# `_opened_ids`' `_KICK_VOD_RE` only knows `kick.com/videos/<uuid>` and
+# `kick.com/<slug>/videos/<uuid>`, so this shape answered None and reached
+# neither the gone-verdict nor the clip path — a dead Kick VOD therefore never
+# got remembered as gone. Measured 2026-11-15 (execution, not inspection).
+_KICK_QUERY_VOD_RE = re.compile(
+    r"kick\.com/[^/?#]+[^#]*[?&]video=([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})",
+    re.I,
+)
+
+
+def _clip_identity(url: str) -> Optional[tuple[str, str]]:
+    """(platform, media_id) for a clip URL, or None when the URL is not a clip."""
+    for platform, pattern in _CLIP_PATTERNS:
+        m = pattern.search(url)
+        if m:
+            return platform, m.group(1)
+    m = _KICK_QUERY_VOD_RE.search(url)
+    if m:
+        return "kick", m.group(1)
+    return None
 
 
 def fresh_verdict(url: str) -> Optional[str]:
@@ -111,17 +161,86 @@ def is_terminal_gone(exc: BaseException, url: str) -> bool:
             return True
     except Exception:  # noqa: BLE001
         pass
+    # A TWITCH NOT-FOUND MESSAGE IS NOT PROOF THAT THE MEDIA IS DELETED
+    # (measured 2026-11-15, twice in one hour, in opposite directions).
+    #
+    # Twitch answers the SAME shape - `{"clip": null}` with HTTP 200 and no
+    # `errors` - when it is BLOCKING the requesting IP as when the clip is
+    # genuinely gone, and yt-dlp says "This clip is no longer available" for the
+    # identical condition. The first version of this branch read both as
+    # terminal, so one throttled resolve wrote `videos.vod_unavailable_at` and
+    # the product answered 404 for a clip that answered 200 on its own page
+    # minutes later. Measured scope: EVERY clip on this box, including three the
+    # falsifier had proved PLAYABLE twenty minutes earlier, answered null on the
+    # same call. There is no code path that clears a wrong verdict, so the cost
+    # of guessing wrong is permanent.
+    #
+    # The two conditions are indistinguishable from the resolve alone, so the
+    # resolve is not allowed to write the permanent verdict: an ambiguous
+    # not-found is the TRANSIENT it may be. A genuinely deleted clip then costs
+    # one retry per click, which is the cheaper of the two failures.
+    #
+    # NO NETWORK PROBE HERE, deliberately: this runs on a resolve thread that
+    # already failed, and the note on `youtube_http_status` below records that a
+    # lookup on that thread can hang on a throttled box.
     try:
         # PURE message classification, no structured-playability probe: this runs
         # on a resolve thread that already failed, and a network lookup there
         # both delays the failure and (measured in the test slice) can hang on a
         # throttled box. 404 is the whole "removed / private / unavailable"
-        # family; anything else (500/503/403 gates) is not a gone-verdict.
+        # family, and 403 is the age/membership gate — see below.
         from services.youtube_diag import youtube_http_status
 
         return youtube_http_status(exc) == 404
     except Exception:  # noqa: BLE001 - an unclassifiable failure is not terminal
         return False
+
+
+def is_age_gated(exc: BaseException, url: str) -> bool:
+    """True when YouTube refused this video ONLY because no age-verified
+    session was presented.
+
+    A THIRD CLASS, and it is neither "gone" nor "retry". MEASURED 2026-11-14 on
+    this box: video 9Lf_n7Lc5O8 answered `Sign in to confirm your age` to
+    yt-dlp in 2.5 s while `/api/preview/session` kept answering
+    `resolving=true` for the full 15 s first-output ceiling and then failed with
+    the generic `PreviewNoOutput` — the row was never marked, so every warm pass
+    and every click re-burned the whole chain forever. `youtube_http_status`
+    already classifies this text as 403 (`age_gate`), but `is_terminal_gone`
+    only accepts 404, so the verdict was dropped on the floor.
+
+    It must NOT be remembered as "gone": the video is public and playable the
+    moment an age-verified session exists. It is remembered under its OWN
+    verdict so the click stops paying a 15 s resolve to learn a fact the
+    resolver already knew, and the UI can say "sign in" instead of "unavailable".
+    A successful resolve clears it exactly like the gone marker (one releasable
+    stamp, same 24 h window) because a rejected session can be re-captured.
+    """
+    try:
+        from services.youtube_diag import is_age_gate_error
+
+        return bool(is_age_gate_error(exc))
+    except Exception:  # noqa: BLE001 - an unclassifiable failure is not age-gated
+        return False
+
+
+def verdict_status(reason: str) -> int:
+    """The HTTP status for a stored verdict's own text.
+
+    A stored verdict is RELEASABLE and its text is the resolver's own message,
+    so the kind is recoverable from it — no second column, no second truth.
+    403 = needs a signed-in age-verified account (retrying cannot help, and the
+    UI must say "sign in"); 404 = gone. Both are terminal to the client's retry
+    loop, so the only cost of getting this right is a truthful label.
+    """
+    try:
+        from services.youtube_diag import is_age_gate_error
+
+        if is_age_gate_error(RuntimeError(reason or "")):
+            return 403
+    except Exception:  # noqa: BLE001
+        pass
+    return 404
 
 
 def remember_gone(url: str, reason: str) -> None:

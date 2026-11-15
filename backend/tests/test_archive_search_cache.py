@@ -221,3 +221,43 @@ def test_semantic_search_is_never_cached(seed, counted):
     archive_db.search(WORD, semantic=True)
     assert len(counted) == 2, "semantic results bypass the cache entirely"
     assert archive_db._search_cache == {}
+
+
+def test_a_chat_flush_does_not_retire_a_transcript_only_result(seed, counted):
+    """Invalidation is per CONTENT TABLE, not whole-cache.
+
+    Measured defect 2026-11-15 (`_bump_content_ref` at archive_db.py:9952):
+    the hook received the table name and then called `_bump_search_gen()` with
+    NO table, which takes the `_search_cache.clear()` branch. That hook runs on
+    every content write, and insert_messages bumps it on every batched chat
+    flush — so on a live archive the result cache was cleared continuously.
+    Measured on the running server the same day: five distinct queries answered
+    842-2 547 ms and four repetitions of ONE query answered 383/365/880/999 ms,
+    i.e. no hit pattern at all, while the code claimed a 30 s TTL.
+
+    The arm pins the precision, not just "some invalidation happened": a chat
+    write must retire the chat result and LEAVE the transcript-only one alone.
+    A whole-cache clear passes the sibling tests (`test_chat_insert_invalidates`
+    etc.) and fails only this one.
+    """
+    transcript_only = archive_db.search(WORD, source="transcript")
+    assert transcript_only, "seed must match the transcript tier"
+    assert len(counted) == 1
+
+    # A chat write. This is the hot path: one batched insert per flush.
+    archive_db.insert_messages("twitch", VID, [{
+        "offset_sec": 5.0, "username": "someone", "text": f"chat {WORD}",
+    }])
+
+    again = archive_db.search(WORD, source="transcript")
+    assert _texts(again) == _texts(transcript_only), (
+        "a chat flush changed no transcript row, so the transcript result must "
+        "still be served from the cache")
+    assert len(counted) == 1, (
+        "the transcript-only result was re-executed after a CHAT write: the "
+        "cache invalidation is whole-cache, not per-table (%d executions, "
+        "expected 1)" % len(counted))
+
+    # The chat tier itself must still see the new row: precision must not turn
+    # into a missed invalidation.
+    assert archive_db.search(WORD, source="chat"), "new chat row must be visible"

@@ -2485,7 +2485,13 @@ export default function App() {
   // ─── YouTube preview warm — per-channel VOD limit ────────────────
   // mergeVodLists sorts vodVideos by created_at desc (newest first; see channelUtils.ts:157-160),
   // so slice(0, limit) reliably selects the most recent entries.
-  const YOUTUBE_WARM_VOD_LIMIT = 5;
+  //
+  // 8 is the OWNER'S NUMBER ("if top 8 videos from each channel/platform, they
+  // should be warm") and MUST equal the backend's `_CHANNEL_WARM_SLOTS_MAX`.
+  // When the two disagree the backend evicts an entry the frontend still
+  // believes is warm, and that click pays a cold extract instead of opening
+  // instantly — the exact stall the warm tier exists to remove.
+  const YOUTUBE_WARM_VOD_LIMIT = 8;
 
   // Warm YouTube extract cache while user reads the page (no UI update until Extract Info).
   useEffect(() => {

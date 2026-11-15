@@ -2721,3 +2721,38 @@ describe('LivePlayerPopup plugin gates', () => {
     expect(document.querySelector('[data-live-chat-panel]')).toBeTruthy();
   });
 });
+
+describe('LivePlayerPopup record button (F-4)', () => {
+  it('renders a record control and hands the entry up exactly once', async () => {
+    const onRecordLive = vi.fn(() => new Promise<void>(() => {})); // never settles
+    render(
+      <LivePlayerPopup
+        entry={ENTRY}
+        channelName="srdogg / srdoglol"
+        onClose={vi.fn()}
+        channelSlug="srdoglol"
+        onOpenHit={vi.fn()}
+        savedChannels={[]}
+        onRecordLive={onRecordLive}
+      />,
+    );
+
+    const btn = await screen.findByTitle('Record this live stream to disk');
+    fireEvent.click(btn);
+
+    // The host owns the folder prompt and the POST — the popup only hands off.
+    await waitFor(() => expect(onRecordLive).toHaveBeenCalledTimes(1));
+    expect(onRecordLive.mock.calls[0][0]).toMatchObject({ url: ENTRY.url });
+
+    // A second click while the POST is in flight must NOT start a second
+    // recorder: that would write two files for one stream.
+    fireEvent.click(btn);
+    expect(onRecordLive).toHaveBeenCalledTimes(1);
+  });
+
+  it('is absent when the host wires no download manager', async () => {
+    renderPopup();
+    await screen.findByTitle('Fullscreen');
+    expect(screen.queryByTitle('Record this live stream to disk')).toBeNull();
+  });
+});

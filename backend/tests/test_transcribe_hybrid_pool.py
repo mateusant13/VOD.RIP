@@ -105,17 +105,26 @@ def test_shared_cpu_limiter_serializes_offpool_stages(monkeypatch):
     assert peak == 1
 
 
-def test_limiter_rejects_stage_from_stale_plan(monkeypatch):
+def test_limiter_degrades_a_nested_stage_from_a_stale_plan(monkeypatch):
+    """A nested stage from a stale plan RUNS instead of raising.
+
+    CONTRACT MOVED 2026-11-15 (audit D1): this used to assert a RuntimeError,
+    and every one of those raises was a FAILED TRANSCRIBE JOB — fifteen of them
+    in two `worker.log` files, because the live cap shrinks under interactive
+    load while the plan was snapshotted at boot. The owner's order is explicit:
+    "E PRA TU MANDAR OTIMIZAR, NAO PARAR. NUNCA PARAR." The stage now enters at
+    the width the box allows and the outer slot is untouched, which is precisely
+    what this arm asserts.
+    """
     monkeypatch.setattr("os.cpu_count", lambda: 20)
     monkeypatch.setenv(at.CPU_CAP_ENV, "0.4")
     with at.transcription_cpu_limiter(2):
         monkeypatch.setenv(at.CPU_CAP_ENV, "0.05")
-        try:
-            with at.transcription_cpu_limiter(2):
-                raise AssertionError("stale plan entered the limiter")
-        except RuntimeError:
-            pass
-        assert at._cpu_limiter_active == 2
+        entered = False
+        with at.transcription_cpu_limiter(2):
+            entered = True
+        assert entered, "a stale-plan stage must still run, just narrower"
+        assert at._cpu_limiter_active == 2, "a nested stage takes no second slot"
     assert at._cpu_limiter_active == 0
 
 # --- _worker_plan shapes ----------------------------------------------------

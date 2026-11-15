@@ -1,0 +1,592 @@
+[
+ {
+  "channel": "gaveta",
+  "platform": "YouTube",
+  "slug": "gaveta",
+  "rows": 8,
+  "ready": 5,
+  "warm5": 5,
+  "session": 3,
+  "errors": 0
+ },
+ {
+  "channel": "surtepi",
+  "platform": "Twitch",
+  "slug": "surtepi",
+  "rows": 5,
+  "ready": 4,
+  "warm5": 4,
+  "session": 4,
+  "errors": 0
+ },
+ {
+  "channel": "surtepi",
+  "platform": "YouTube",
+  "slug": "surtepi",
+  "rows": 3,
+  "ready": 3,
+  "warm5": 3,
+  "session": 3,
+  "errors": 0
+ },
+ {
+  "channel": "titiltei",
+  "platform": "Kick",
+  "slug": "titiltei",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "titiltei",
+  "platform": "Twitch",
+  "slug": "titiltei",
+  "rows": 5,
+  "ready": 4,
+  "warm5": 4,
+  "session": 4,
+  "errors": 0
+ },
+ {
+  "channel": "titiltei",
+  "platform": "YouTube",
+  "slug": "titiltei",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "lubu / lubumr",
+  "platform": "Twitch",
+  "slug": "lubu",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "lubu / lubumr",
+  "platform": "YouTube",
+  "slug": "lubumr",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "Mandiocaa",
+  "platform": "YouTube",
+  "slug": "Mandiocaa",
+  "rows": 8,
+  "ready": 2,
+  "warm5": 2,
+  "session": 2,
+  "errors": 0
+ },
+ {
+  "channel": "cellbit",
+  "platform": "Twitch",
+  "slug": "cellbit",
+  "rows": 4,
+  "ready": 3,
+  "warm5": 3,
+  "session": 3,
+  "errors": 0
+ },
+ {
+  "channel": "kingsman265_twitch",
+  "platform": "Twitch",
+  "slug": "kingsman265_twitch",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "midpeco",
+  "platform": "Twitch",
+  "slug": "midpeco",
+  "rows": 0,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "caedrel",
+  "platform": "Twitch",
+  "slug": "caedrel",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "caedrel",
+  "platform": "YouTube",
+  "slug": "caedrel",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "srdogg / srdoglol",
+  "platform": "Twitch",
+  "slug": "srdogg",
+  "rows": 8,
+  "ready": 7,
+  "warm5": 7,
+  "session": 7,
+  "errors": 0
+ },
+ {
+  "channel": "srdogg / srdoglol",
+  "platform": "YouTube",
+  "slug": "srdoglol",
+  "rows": 8,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "harufoxy",
+  "platform": "Twitch",
+  "slug": "harufoxy",
+  "rows": 1,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "arthurlanches",
+  "platform": "Twitch",
+  "slug": "arthurlanches",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "nicklink",
+  "platform": "Kick",
+  "slug": "nicklink",
+  "rows": 5,
+  "ready": 5,
+  "warm5": 5,
+  "session": 5,
+  "errors": 0
+ },
+ {
+  "channel": "nicklink",
+  "platform": "Twitch",
+  "slug": "nicklink",
+  "rows": 4,
+  "ready": 3,
+  "warm5": 3,
+  "session": 3,
+  "errors": 0
+ },
+ {
+  "channel": "nicklink",
+  "platform": "YouTube",
+  "slug": "nicklink",
+  "rows": 8,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "guiven",
+  "platform": "Twitch",
+  "slug": "guiven",
+  "rows": 3,
+  "ready": 2,
+  "warm5": 2,
+  "session": 2,
+  "errors": 0
+ },
+ {
+  "channel": "kawahri",
+  "platform": "Twitch",
+  "slug": "kawahri",
+  "rows": 8,
+  "ready": 6,
+  "warm5": 6,
+  "session": 6,
+  "errors": 0
+ },
+ {
+  "channel": "NecrosOW",
+  "platform": "YouTube",
+  "slug": "NecrosOW",
+  "rows": 8,
+  "ready": 1,
+  "warm5": 1,
+  "session": 1,
+  "errors": 0
+ },
+ {
+  "channel": "wahluana",
+  "platform": "Twitch",
+  "slug": "wahluana",
+  "rows": 5,
+  "ready": 4,
+  "warm5": 4,
+  "session": 4,
+  "errors": 0
+ },
+ {
+  "channel": "sorrisolol",
+  "platform": "Kick",
+  "slug": "sorrisolol",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "anabiasos",
+  "platform": "Twitch",
+  "slug": "anabiasos",
+  "rows": 1,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "jb_sniper / JBSniperPRIME",
+  "platform": "Kick",
+  "slug": "jb_sniper",
+  "rows": 8,
+  "ready": 2,
+  "warm5": 2,
+  "session": 2,
+  "errors": 0
+ },
+ {
+  "channel": "jb_sniper / JBSniperPRIME",
+  "platform": "Twitch",
+  "slug": "jb_sniper",
+  "rows": 8,
+  "ready": 7,
+  "warm5": 7,
+  "session": 7,
+  "errors": 0
+ },
+ {
+  "channel": "jb_sniper / JBSniperPRIME",
+  "platform": "YouTube",
+  "slug": "JBSniperPRIME",
+  "rows": 8,
+  "ready": 2,
+  "warm5": 2,
+  "session": 2,
+  "errors": 0
+ },
+ {
+  "channel": "craig_mammalton",
+  "platform": "Twitch",
+  "slug": "craig_mammalton",
+  "rows": 1,
+  "ready": 1,
+  "warm5": 1,
+  "session": 1,
+  "errors": 0
+ },
+ {
+  "channel": "alicekasuky",
+  "platform": "Twitch",
+  "slug": "alicekasuky",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "evyh_gepiak",
+  "platform": "Twitch",
+  "slug": "evyh_gepiak",
+  "rows": 8,
+  "ready": 6,
+  "warm5": 6,
+  "session": 6,
+  "errors": 0
+ },
+ {
+  "channel": "loraramos",
+  "platform": "Twitch",
+  "slug": "loraramos",
+  "rows": 8,
+  "ready": 3,
+  "warm5": 3,
+  "session": 3,
+  "errors": 0
+ },
+ {
+  "channel": "seeelbr",
+  "platform": "YouTube",
+  "slug": "seeelbr",
+  "rows": 8,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "seederson",
+  "platform": "Twitch",
+  "slug": "seederson",
+  "rows": 0,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "alanzoka",
+  "platform": "Twitch",
+  "slug": "alanzoka",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "baiano",
+  "platform": "Twitch",
+  "slug": "baiano",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "gaules",
+  "platform": "Twitch",
+  "slug": "gaules",
+  "rows": 8,
+  "ready": 7,
+  "warm5": 7,
+  "session": 6,
+  "errors": 0
+ },
+ {
+  "channel": "hasanabi",
+  "platform": "Twitch",
+  "slug": "hasanabi",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "ironmouse",
+  "platform": "Twitch",
+  "slug": "ironmouse",
+  "rows": 5,
+  "ready": 4,
+  "warm5": 4,
+  "session": 4,
+  "errors": 0
+ },
+ {
+  "channel": "jerma985",
+  "platform": "Twitch",
+  "slug": "jerma985",
+  "rows": 6,
+  "ready": 6,
+  "warm5": 6,
+  "session": 6,
+  "errors": 0
+ },
+ {
+  "channel": "pokimane",
+  "platform": "Twitch",
+  "slug": "pokimane",
+  "rows": 3,
+  "ready": 3,
+  "warm5": 3,
+  "session": 3,
+  "errors": 0
+ },
+ {
+  "channel": "shroud",
+  "platform": "Twitch",
+  "slug": "shroud",
+  "rows": 3,
+  "ready": 3,
+  "warm5": 3,
+  "session": 3,
+  "errors": 0
+ },
+ {
+  "channel": "xqc",
+  "platform": "Twitch",
+  "slug": "xqc",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "whindersson",
+  "platform": "YouTube",
+  "slug": "whindersson",
+  "rows": 8,
+  "ready": 3,
+  "warm5": 3,
+  "session": 3,
+  "errors": 0
+ },
+ {
+  "channel": "tarik",
+  "platform": "Twitch",
+  "slug": "tarik",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "trainwreckstv",
+  "platform": "Twitch",
+  "slug": "trainwreckstv",
+  "rows": 1,
+  "ready": 1,
+  "warm5": 1,
+  "session": 1,
+  "errors": 0
+ },
+ {
+  "channel": "jynxzi",
+  "platform": "Twitch",
+  "slug": "jynxzi",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "jynxzi",
+  "platform": "YouTube",
+  "slug": "jynxzi",
+  "rows": 8,
+  "ready": 2,
+  "warm5": 2,
+  "session": 2,
+  "errors": 0
+ },
+ {
+  "channel": "astrallixs",
+  "platform": "Kick",
+  "slug": "astrallixs",
+  "rows": 0,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "astrallixs",
+  "platform": "Twitch",
+  "slug": "astrallixs",
+  "rows": 4,
+  "ready": 4,
+  "warm5": 4,
+  "session": 4,
+  "errors": 0
+ },
+ {
+  "channel": "astrallixs",
+  "platform": "YouTube",
+  "slug": "astrallixs",
+  "rows": 1,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "casimito",
+  "platform": "Twitch",
+  "slug": "casimito",
+  "rows": 2,
+  "ready": 0,
+  "warm5": 0,
+  "session": 0,
+  "errors": 0
+ },
+ {
+  "channel": "mount",
+  "platform": "Twitch",
+  "slug": "mount",
+  "rows": 6,
+  "ready": 6,
+  "warm5": 6,
+  "session": 6,
+  "errors": 0
+ },
+ {
+  "channel": "zackrawrr",
+  "platform": "Twitch",
+  "slug": "zackrawrr",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ },
+ {
+  "channel": "adolfz",
+  "platform": "Kick",
+  "slug": "adolfz",
+  "rows": 6,
+  "ready": 6,
+  "warm5": 6,
+  "session": 6,
+  "errors": 0
+ },
+ {
+  "channel": "adolfz",
+  "platform": "YouTube",
+  "slug": "adolfz",
+  "rows": 3,
+  "ready": 3,
+  "warm5": 3,
+  "session": 1,
+  "errors": 0
+ },
+ {
+  "channel": "nobru",
+  "platform": "Twitch",
+  "slug": "nobru",
+  "rows": 8,
+  "ready": 8,
+  "warm5": 8,
+  "session": 8,
+  "errors": 0
+ }
+]

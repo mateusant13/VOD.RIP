@@ -1,0 +1,738 @@
+{
+  "seconds_watched": 1291.63,
+  "samples": 13006,
+  "total_creations": 253,
+  "mean_creations_per_s": 0.2,
+  "peak_creations_per_s": 10,
+  "busiest_second": 1030,
+  "top_parents": [
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf",
+      "creations": 107
+    },
+    {
+      "parent": "System Idle Process",
+      "cmdline": "",
+      "creations": 62
+    },
+    {
+      "parent": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, Fri",
+      "creations": 10
+    },
+    {
+      "parent": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "creations": 8
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os",
+      "creations": 7
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\No",
+      "creations": 4
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest --impact tests/_impact_scratch/seed_clean.py tests/_impact_scratch/seed_aff.py tests/_impact_scratch/seed_db.py ",
+      "creations": 4
+    },
+    {
+      "parent": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs 0.0.0-bigarchive",
+      "creations": 3
+    },
+    {
+      "parent": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits",
+      "creations": 3
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe scripts/suite-gate.py backend/tests",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m watcher run --cpu 20 -- C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf",
+      "creations": 2
+    },
+    {
+      "parent": "powershell.exe",
+      "cmdline": "powershell -NoProfile -Command Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c pass",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import subprocess, os, sys\ncalls = []\ndef fake(*a, **k):\n    calls.append(a)\n    raise FileNotFoundError\nsubprocess.run",
+      "creations": 2
+    },
+    {
+      "parent": "?",
+      "cmdline": "",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\services\\photon_runner.py G:\\watcher-state\\cache\\tmp\\v",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -u -m services.preview_asr_worker",
+      "creations": 2
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\tests\\search_publish_child.py",
+      "creations": 1
+    },
+    {
+      "parent": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py G:\\watcher-state\\cache\\tmp\\vodrip",
+      "creations": 1
+    },
+    {
+      "parent": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs",
+      "creations": 1
+    }
+  ],
+  "top_children_by_cmdline": [
+    {
+      "child": "conhost.exe",
+      "cmdline": "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4",
+      "creations": 81
+    },
+    {
+      "child": "?",
+      "cmdline": "",
+      "creations": 62
+    },
+    {
+      "child": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noheader,nounits",
+      "creations": 22
+    },
+    {
+      "child": "powershell.exe",
+      "cmdline": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object DeviceId, FriendlyName, MediaType, BusType); partitio",
+      "creations": 10
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, time\n\nmode = sys.argv[1]\ndb = os.environ[\"VODRIP_ARCHIVE_DB\"]\nsys.path.insert(0, os.environ[\"VODRIP_BACKEND_DIR\"])\nfrom ser",
+      "creations": 7
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -u -m services.preview_asr_worker",
+      "creations": 6
+    },
+    {
+      "child": "nvidia-smi.exe",
+      "cmdline": "nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits",
+      "creations": 5
+    },
+    {
+      "child": "ffmpeg.exe",
+      "cmdline": "C:\\Users\\Administrador\\AppData\\Local\\Microsoft\\WinGet\\Links\\ffmpeg.exe -hide_banner -encoders",
+      "creations": 4
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest --impact tests/_impact_scratch/seed_clean.py tests/_impact_scratch/seed_aff.py tests/_impact_scratch/seed_db.py -v",
+      "creations": 3
+    },
+    {
+      "child": "powershell.exe",
+      "cmdline": "powershell -NoProfile -Command Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\servi",
+      "creations": 2
+    },
+    {
+      "child": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs 0.0.0-bigarchive",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c pass",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -c import subprocess, os, sys\ncalls = []\ndef fake(*a, **k):\n    calls.append(a)\n    raise FileNotFoundError\nsubprocess.run = fake\nsys.path.insert(0, 'C:\\\\Users\\\\A",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\tests",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\services\\photon_runner.py G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-8uh9befr\\pytest-of",
+      "creations": 2
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m watcher run --cpu 20 -- C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf",
+      "creations": 1
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf",
+      "creations": 1
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\tests\\search_publish_child.py",
+      "creations": 1
+    },
+    {
+      "child": "python.exe",
+      "cmdline": "C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\scripts\\lock_lint.py G:\\watcher-state\\cache\\tmp\\vodrip-shardtest-scope-8uh9befr\\lock-lint-muta",
+      "creations": 1
+    },
+    {
+      "child": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs 0.0.0-no-runtime",
+      "creations": 1
+    },
+    {
+      "child": "node.exe",
+      "cmdline": "node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-asr-runtime-manifest.mjs",
+      "creations": 1
+    },
+    {
+      "child": "taskkill.exe",
+      "cmdline": "taskkill /PID 40120 /F /T",
+      "creations": 1
+    },
+    {
+      "child": "taskkill.exe",
+      "cmdline": "taskkill /PID 62228 /F /T",
+      "creations": 1
+    },
+    {
+      "child": "taskkill.exe",
+      "cmdline": "taskkill /PID 48724 /F /T",
+      "creations": 1
+    }
+  ],
+  "series": [
+    [
+      0,
+      3
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      17,
+      2
+    ],
+    [
+      86,
+      2
+    ],
+    [
+      87,
+      4
+    ],
+    [
+      88,
+      4
+    ],
+    [
+      89,
+      3
+    ],
+    [
+      110,
+      2
+    ],
+    [
+      118,
+      1
+    ],
+    [
+      140,
+      2
+    ],
+    [
+      147,
+      4
+    ],
+    [
+      148,
+      2
+    ],
+    [
+      158,
+      1
+    ],
+    [
+      159,
+      2
+    ],
+    [
+      165,
+      2
+    ],
+    [
+      174,
+      2
+    ],
+    [
+      178,
+      2
+    ],
+    [
+      181,
+      2
+    ],
+    [
+      193,
+      2
+    ],
+    [
+      199,
+      2
+    ],
+    [
+      202,
+      2
+    ],
+    [
+      207,
+      2
+    ],
+    [
+      208,
+      1
+    ],
+    [
+      209,
+      3
+    ],
+    [
+      226,
+      2
+    ],
+    [
+      231,
+      2
+    ],
+    [
+      233,
+      2
+    ],
+    [
+      239,
+      2
+    ],
+    [
+      242,
+      2
+    ],
+    [
+      243,
+      2
+    ],
+    [
+      249,
+      2
+    ],
+    [
+      269,
+      4
+    ],
+    [
+      330,
+      1
+    ],
+    [
+      360,
+      2
+    ],
+    [
+      375,
+      2
+    ],
+    [
+      382,
+      2
+    ],
+    [
+      391,
+      2
+    ],
+    [
+      422,
+      1
+    ],
+    [
+      443,
+      2
+    ],
+    [
+      448,
+      2
+    ],
+    [
+      452,
+      2
+    ],
+    [
+      482,
+      2
+    ],
+    [
+      483,
+      2
+    ],
+    [
+      485,
+      2
+    ],
+    [
+      498,
+      2
+    ],
+    [
+      513,
+      2
+    ],
+    [
+      544,
+      2
+    ],
+    [
+      552,
+      2
+    ],
+    [
+      574,
+      2
+    ],
+    [
+      629,
+      2
+    ],
+    [
+      635,
+      2
+    ],
+    [
+      666,
+      1
+    ],
+    [
+      691,
+      2
+    ],
+    [
+      696,
+      2
+    ],
+    [
+      701,
+      1
+    ],
+    [
+      702,
+      1
+    ],
+    [
+      718,
+      2
+    ],
+    [
+      726,
+      2
+    ],
+    [
+      756,
+      2
+    ],
+    [
+      786,
+      1
+    ],
+    [
+      817,
+      2
+    ],
+    [
+      844,
+      2
+    ],
+    [
+      847,
+      1
+    ],
+    [
+      907,
+      1
+    ],
+    [
+      923,
+      4
+    ],
+    [
+      924,
+      2
+    ],
+    [
+      934,
+      2
+    ],
+    [
+      937,
+      2
+    ],
+    [
+      964,
+      2
+    ],
+    [
+      966,
+      3
+    ],
+    [
+      967,
+      1
+    ],
+    [
+      974,
+      2
+    ],
+    [
+      978,
+      1
+    ],
+    [
+      979,
+      2
+    ],
+    [
+      983,
+      5
+    ],
+    [
+      984,
+      6
+    ],
+    [
+      985,
+      1
+    ],
+    [
+      988,
+      2
+    ],
+    [
+      991,
+      2
+    ],
+    [
+      993,
+      2
+    ],
+    [
+      994,
+      1
+    ],
+    [
+      995,
+      1
+    ],
+    [
+      998,
+      4
+    ],
+    [
+      999,
+      3
+    ],
+    [
+      1001,
+      2
+    ],
+    [
+      1003,
+      2
+    ],
+    [
+      1006,
+      3
+    ],
+    [
+      1007,
+      2
+    ],
+    [
+      1009,
+      2
+    ],
+    [
+      1011,
+      2
+    ],
+    [
+      1012,
+      4
+    ],
+    [
+      1029,
+      6
+    ],
+    [
+      1030,
+      10
+    ],
+    [
+      1059,
+      2
+    ],
+    [
+      1089,
+      2
+    ],
+    [
+      1101,
+      2
+    ],
+    [
+      1106,
+      2
+    ],
+    [
+      1108,
+      4
+    ],
+    [
+      1119,
+      2
+    ],
+    [
+      1122,
+      2
+    ],
+    [
+      1131,
+      1
+    ],
+    [
+      1133,
+      2
+    ],
+    [
+      1142,
+      5
+    ],
+    [
+      1149,
+      2
+    ],
+    [
+      1179,
+      2
+    ],
+    [
+      1187,
+      2
+    ],
+    [
+      1188,
+      1
+    ],
+    [
+      1189,
+      2
+    ],
+    [
+      1207,
+      2
+    ],
+    [
+      1208,
+      2
+    ],
+    [
+      1210,
+      1
+    ],
+    [
+      1240,
+      2
+    ],
+    [
+      1252,
+      2
+    ],
+    [
+      1270,
+      2
+    ]
+  ],
+  "families": {
+    "python.exe C:\\Program Files\\Python311\\python.exe -m pytest backend/tests -q --no-header -rf": {
+      "python.exe": 45,
+      "nvidia-smi.exe": 27,
+      "powershell.exe": 13,
+      "taskkill.exe": 10,
+      "ffmpeg.exe": 6
+    },
+    "System Idle Process ": {
+      "?": 62
+    },
+    "powershell.exe powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command @{ disks ": {
+      "conhost.exe": 10
+    },
+    "python.exe C:\\Program Files\\Python311\\python.exe C:\\Users\\Administrador\\Desktop\\Nova pasta ": {
+      "conhost.exe": 10
+    },
+    "nvidia-smi.exe nvidia-smi --query-gpu=utilization.gpu,memory.total,memory.free --format=csv,noh": {
+      "conhost.exe": 8
+    },
+    "python.exe C:\\Program Files\\Python311\\python.exe -c \nimport ctypes, os, sys, threading, tim": {
+      "conhost.exe": 7
+    },
+    "python.exe C:\\Program Files\\Python311\\python.exe G:\\watcher-state\\cache\\tmp\\vodrip-shardtes": {
+      "conhost.exe": 5
+    },
+    "node.exe node C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\scripts\\write-a": {
+      "conhost.exe": 4
+    },
+    "python.exe C:\\Program Files\\Python311\\python.exe -m pytest --impact tests/_impact_scratch/s": {
+      "conhost.exe": 3,
+      "git.exe": 1
+    },
+    "nvidia-smi.exe nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounit": {
+      "conhost.exe": 3
+    }
+  },
+  "root": {
+    "pid": 34536,
+    "name": "python.exe",
+    "cmdline": "C:\\Program Files\\Python311\\python.exe scripts/suite-gate.py backend/tests"
+  },
+  "workload_exit_code": 1
+}

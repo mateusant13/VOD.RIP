@@ -310,4 +310,21 @@ def is_video_complete(
             # cleaned up on cancel/failure.
             return False
         return abs(actual - expected_duration) <= duration_tolerance
+    # NO expected_duration is NOT "no opinion": a container ffprobe cannot
+    # read is not a video, whatever its byte count.
+    #
+    # MEASURED 2026-11-15: live captures were stopped with `taskkill /F`, so
+    # ffmpeg never wrote the `moov` atom. The files were 15-20 MB — far above
+    # the 100 KB floor — and this function answered True, so 20.7 MB of
+    # garbage was PRESERVED as a finished recording. The live path is exactly
+    # the caller that passes no duration (`download_manager.py:328` derives it
+    # from crop_start/crop_end only), so the missing-duration branch is the
+    # one that shipped the defect.
+    #
+    # The check costs one ffprobe per cancelled download and it is the only
+    # thing standing between a truncated file and the user's downloads folder.
+    # When ffprobe is absent the answer stays True (unchanged behavior): we
+    # cannot prove the file is bad, and deleting a good download is worse.
+    if _probe_duration_seconds(output_file) is None:
+        return False
     return True

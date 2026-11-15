@@ -898,6 +898,21 @@ async def archive_search(
         source = "both"
     if channel and any(not s.strip() for s in channel.split(",")):
         raise HTTPException(status_code=400, detail="channel must be non-empty slugs")
+    # `lang` IS VALIDATED HERE, NOT DOWNSTREAM. Measured 2026-11-15 (search
+    # audit F10): `_append_content_filters` handles ONLY pt/es/en and silently
+    # matches no branch for anything else, so `?lang=pt-BR` returned UNFILTERED
+    # results with HTTP 200 -- a filter the caller asked for and did not get,
+    # which reads as "no pt-BR rows exist" instead of "your parameter was
+    # ignored". BCP-47 region tags are the common spelling of the same language,
+    # so the primary subtag is what the filter means.
+    if lang:
+        _lang_primary = lang.strip().lower().split("-")[0].split("_")[0]
+        if _lang_primary not in ("pt", "es", "en"):
+            raise HTTPException(
+                status_code=400,
+                detail="lang must be one of pt, es, en (a region tag like pt-BR is accepted)",
+            )
+        lang = _lang_primary
     # username narrows to one or more chat authors — comma-separated
     # ("a,b" → OR set, '@' tolerated per token — YouTube stores the
     # @handle; Twitch/Kick store the displayed name). The chat-source

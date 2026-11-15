@@ -1,0 +1,29 @@
+{
+ "twitch": {
+  "url": "https://usher.ttvnw.net/api/channel/hls/gaules.m3u8?allow_source=true&allow_audio_only=true&playlist_include_framerate=true&supported_codecs=h264&platform=web&low_latency=false&p=2750844&sig=e9cd685a8a6f791f947c5b91f30af06cf6b347df&token=%7B%22adblock%22%3Afalse%2C%22authorization%22%3A%7B%22forbidden%22%3Afalse%2C%22reason%22%3A%22%22%7D%2C%22blackout_enabled%22%3Afalse%2C%22channel%22%3A%22gaules%22%2C%22channel_id%22%3A181077473%2C%22chansub%22%3A%7B%22restricted_bitrates%22%3A%5B%5D%2C%22view_until%22%3A1924905600%7D%2C%22ci_gb%22%3Afalse%2C%22geoblock_reason%22%3A%22%22%2C%22device_id%22%3Anull%2C%22expires%22%3A1794722929%2C%22extended_history_allowed%22%3Afalse%2C%22game%22%3A%22%22%2C%22hide_ads%22%3Afalse%2C%22https_required%22%3Atrue%2C%22mature%22%3Afalse%2C%22notification_id%22%3Anull%2C%22partner%22%3Afalse%2C%22platform%22%3A%22site%22%2C%22player_type%22%3A%22embed%22%2C%22private%22%3A%7B%22allowed_to_view%22%3Atrue%7D%2C%22privileged%22%3Afalse%2C%22role%22%3A%22%22%2C%22server_ads%22%3Atrue%2C%22show_ads%22%3Atrue%2C%22subscriber%22%3Afalse%2C%22turbo%22%3Afalse%2C%22user_id%22%3Anull%2C%22user_ip%22%3A%22191.179.132.153%22%2C%22version%22%3A3%2C%22maximum_resolution%22%3A%22FULL_HD%22%2C%22maximum_video_bitrate_kbps%22%3A12500%2C%22maximum_resolution_reasons%22%3A%7B%22QUAD_HD%22%3A%5B%22AUTHZ_NOT_LOGGED_IN%22%5D%2C%22ULTRA_HD%22%3A%5B%22AUTHZ_NOT_LOGGED_IN%22%5D%7D%2C%22maximum_video_bitrate_kbps_reasons%22%3A%5B%22AUTHZ_DISALLOWED_BITRATE%22%5D%7D",
+  "title": "RERUN: Lobby do Alastro! - Siga @Gaules nas redes sociais!",
+  "headers": {
+   "Referer": "https://www.twitch.tv/",
+   "Origin": "https://www.twitch.tv/",
+   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+  }
+ },
+ "kick": {
+  "url": "https://fa723fc1b171.us-west-2.playback.live-video.net/api/video/v1/us-west-2.196233775518.channel.p0mBRipm9p81.m3u8?token=eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzM4NCJ9.eyJhd3M6Y2hhbm5lbC1hcm4iOiJhcm46YXdzOml2czp1cy13ZXN0LTI6MTk2MjMzNzc1NTE4OmNoYW5uZWwvcDBtQlJpcG05cDgxIiwiYXdzOmFjY2Vzcy1jb250cm9sLWFsbG93LW9yaWdpbiI6Imh0dHBzOi8va2ljay5jb20saHR0cHM6Ly93d3cuZ3N0YXRpYy5jb20saHR0cHM6Ly8qLmtpY2subGl2ZSxodHRwczovL3BsYXllci5raWNrLmNvbSxodHRwczovL2FkbWluLmtpY2suY29tLGh0dHBzOi8vYmV0YS5raWNrLmNvbSxodHRwczovL25leHQua2ljay5jb20saHR0cHM6Ly9kYXNoYm9hcmQua2ljay5jb20saHR0cHM6Ly8qLnByZXZpZXcua2ljay5jb20saHR0cHM6Ly94Ym94LmtpY2suY29tLGh0dHBzOi8vcGxheXN0YXRpb24ua2ljay5jb20saHR0cHM6Ly90aXplbi5raWNrLmNvbSxodHRwczovL3dlYm9zLmtpY2suY29tLGh0dHBzOi8vKi5raWNrLXByZXByb2R1Y3Rpb24uY29tLGh0dHBzOi8vKi5raWNrLWRldmVsb3BtZW50LmNvbSIsImF3czpzdHJpY3Qtb3JpZ2luLWVuZm9yY2VtZW50IjpmYWxzZSwiYXdzOmFkcy1vcHQtb3V0Ijp0cnVlLCJleHAiOjE3OTQ3MjIzMzB9.UN_iqKjupa79Fbmd-nDqI6qPFg4cGO532dRywqlZnWRzGW-pqbpycwS64MErgFzZtSqJ4FC1EiGOMZmsjwAhMoHZVhEN83jYR7Jz_j6QnP0iXn2qqh5WdX9MAItwiUA-",
+  "title": "truly need a miracle of a session",
+  "headers": {
+   "Referer": "https://kick.com/",
+   "Origin": "https://kick.com/"
+  }
+ },
+ "youtube": {
+  "url": "https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1794743347/ei/00f5ateYDtOOg-UPx7fgiAo/ip/2804:14c:cc80:875b:6541:71e5:e7d8:4dcb/id/4t4AQ15yj1M.1/itag/95/source/yt_live_broadcast/requiressl/yes/ratebypass/yes/live/1/sgoap/gir%3Dyes%3Bitag%3D140/sgovp/gir%3Dyes%3Bitag%3D136/rqh/1/hls_chunk_host/rr2---sn-oxunxg8pjvn-o8ued.googlevideo.com/xpc/EgVo2aDSNQ%3D%3D/playlist_duration/30/manifest_duration/30/ss/1/ssa/1/bui/AZFAFb9-bRuDpVc9sYPH-XZaLqD_KLTJF6_IBF7XduqC-sXNjqz7nEybRFkMTOSLZtHvR50HIeCd63B8/spc/nfZ8Zv0OyalQeHCs9BOuvvVuQ_MJuL48gAGJ12S3-FENaWVJE8MrsSF9q1L_/vprv/1/reg/0/playlist_type/DVR/initcwndbps/2245000/met/1794721747,/mh/dP/mm/44/mn/sn-oxunxg8pjvn-o8ued/ms/lva/mv/m/mvi/2/pl/48/rms/lva,lva/dover/11/pacing/0/epbp/1/keepalive/yes/fexp/51565116/mt/1794721273/sparams/expire,ei,ip,id,itag,source,requiressl,ratebypass,live,sgoap,sgovp,rqh,xpc,playlist_duration,manifest_duration,ss,ssa,bui,spc,vprv,reg,playlist_type/sig/AE0s2JYwRQIgVnWwAOKK8bwpuQlqgcE0CnBifMTfggUAFXD0xKfREaYCIQDnXsSt_pfmUoxV9C3X9THGTNdqO9nrR2kWQzL6CiXFmg%3D%3D/lsparams/hls_chunk_host,initcwndbps,met,mh,mm,mn,ms,mv,mvi,pl,rms/lsig/APaTxxMwRQIhALbz7zLz2ofViV_AJI6WysRzeV0fUKDks1oXC543BIfJAiB_Rvam79Ni8lVNUu2HusUKAN9uAM00lrom0ZLyNPQYUA%3D%3D/playlist/index.m3u8",
+  "title": "christmas lofi radio \ud83c\udf84 cozy ambience to relax to",
+  "headers": {
+   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+   "Accept-Language": "*",
+   "Referer": "https://www.youtube.com/",
+   "Origin": "https://www.youtube.com"
+  }
+ }
+}

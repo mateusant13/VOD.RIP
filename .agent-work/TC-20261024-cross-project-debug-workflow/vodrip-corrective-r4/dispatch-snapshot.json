@@ -1,0 +1,93 @@
+{
+  "core_ids": [
+    "C-01",
+    "C-02",
+    "C-03",
+    "C-04",
+    "C-05",
+    "C-06",
+    "C-07",
+    "C-08",
+    "C-09",
+    "C-10",
+    "C-11",
+    "C-12",
+    "C-13",
+    "C-14",
+    "C-15"
+  ],
+  "creator": {
+    "path": "I:/!manager/tools/worklist-create.py",
+    "sha256": "b04197922593ddc4448c3f1533609cbe32bdfc6374a3b9350a4aa78efdcb1ac6"
+  },
+  "dispatch_snapshot_path": ".agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r4/dispatch-snapshot.json",
+  "lane_id": "vodrip-corrective-r4",
+  "optional_ids": [],
+  "receipt": ".agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r4/receipt-r4.md",
+  "replay": {
+    "argv": [
+      "C:\\Program Files\\Python311\\python.exe",
+      "I:\\!manager\\tools\\worklist-replay.py",
+      "--validate-header",
+      "--todo",
+      "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\.agent-work\\TC-20261024-cross-project-debug-workflow\\vodrip-corrective-r4\\todo.md",
+      "--repo-root",
+      "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP"
+    ],
+    "path": "I:/!manager/tools/worklist-replay.py",
+    "rc": 0,
+    "sha256": "9507d253b7e35c6b041b1a3b2fa505dc86ad5944f8629e18efcc2e486e4ef2ed",
+    "verdict": "PASS"
+  },
+  "repo_root": "C:/Users/Administrador/Desktop/Nova pasta (3)/TESTE/VOD.RIP",
+  "required_ids": [
+    "C-01..C-15",
+    "W-01..W-04",
+    "T-01",
+    "T-02",
+    "T-03",
+    "T-04",
+    "T-05",
+    "T-06",
+    "T-07",
+    "T-08"
+  ],
+  "role": "worker",
+  "role_ids": [
+    "W-01",
+    "W-02",
+    "W-03",
+    "W-04"
+  ],
+  "row_count": 27,
+  "schema": "manager-dispatch-snapshot/1",
+  "spec": {
+    "path": "I:/!manager/state/work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r4/spec.json",
+    "sha256": "b7410775baabe37a54c18a189398c370975741269f393e4e0635240c5352cb96"
+  },
+  "task": "TC-20261024-cross-project-debug-workflow",
+  "task_ids": [
+    "T-01",
+    "T-02",
+    "T-03",
+    "T-04",
+    "T-05",
+    "T-06",
+    "T-07",
+    "T-08"
+  ],
+  "template": {
+    "path": "I:/!manager/skills/subagent-worklist/TODO-template.md",
+    "sha256": "476c719ae9e85e38ccf1c2044a616e256fe8a85a5f28718a971cec7046f7413d"
+  },
+  "todo": {
+    "bytes": 8985,
+    "sha256": "1aad6331d53a917c02684bb4fe92d6adfe1535a44903ff555d7a2ec82c5c23ec"
+  },
+  "todo_path": ".agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r4/todo.md",
+  "todo_r0": {
+    "bytes": 8985,
+    "sha256": "1aad6331d53a917c02684bb4fe92d6adfe1535a44903ff555d7a2ec82c5c23ec"
+  },
+  "todo_r0_path": ".agent-work/TC-20261024-cross-project-debug-workflow/vodrip-corrective-r4/todo.r0.md"
+}

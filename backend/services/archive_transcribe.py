@@ -7867,13 +7867,28 @@ def _transcribe_audio_source(
                 # staged — crash-resume would then skip re-transcription and
                 # silently lose the data.
                 if _transcript_batch:
-                    archive_db.insert_transcript(
+                    # COUNT WHAT LANDED, NOT WHAT WE ASKED FOR. `insert_transcript`
+                    # enforces one row per (platform, video_id, round(start_sec,3))
+                    # and SKIPS a segment whose position is already stored -- so a
+                    # chunk whose segments collide with rows from an earlier attempt
+                    # stores fewer rows than `chunk_segs` names. Measured 2026-11-15
+                    # (transcription audit D3): the manifest recorded the REQUESTED
+                    # count, `_resume_plan` trusts that range, and a resume therefore
+                    # skipped re-transcribing positions that were never written --
+                    # silent data loss in a job that reports `done`.
+                    _landed = archive_db.insert_transcript(
                         platform, video_id, _transcript_batch, lang=_transcript_batch_lang,
                     )
                     _transcript_batch.clear()
                     _transcript_batch_lang = None
-                segments += len(batch_rows)
-                _append_manifest_entry(manifest, ci2, first_idx, len(chunk_segs))
+                    # Nothing landed => the chunk is not resumable progress, so it
+                    # must not be marked done in the manifest.
+                    _chunk_landed = int(_landed or 0)
+                else:
+                    _chunk_landed = 0
+                segments += _chunk_landed
+                if _chunk_landed:
+                    _append_manifest_entry(manifest, ci2, first_idx, _chunk_landed)
                 speech_done += chunks[ci2][1] - chunks[ci2][0]
                 if progress_cb:
                     progress_cb(speech_done, speech_sec, ci2 + 1, n_chunks)
@@ -8565,9 +8580,20 @@ def _claim_next_job(
         # this from the DB, and a quote in one must not become SQL.
         exclude_sql = " AND id NOT IN (%s)" % ",".join("?" * len(exclude))
         exclude_params = exclude
+    # THE GATE FILTER BELONGS IN THE SQL, BEFORE `LIMIT 8`. Measured 2026-11-15
+    # (transcription audit D4): the eight rows were chosen by the ORDER BY and the
+    # bot-gate `continue` ran afterwards, so during a YouTube freeze an archive
+    # whose top eight are YouTube (priority DESC puts 200-tier preview rows on
+    # top) returned `None` while claimable Twitch/Kick rows sat at position 9+ --
+    # the lane idled for the whole freeze with work available. Filtering in the
+    # query means the LIMIT counts ROWS THE LANE MAY ACTUALLY CLAIM.
+    gate_sql = ""
+    gate_params: list = []
+    if youtube_gate_active():
+        gate_sql = " AND NOT (platform = 'youtube' AND kind != 'events')"
     rows = archive_db.query(
         f"""SELECT * FROM archive_jobs
-           WHERE kind IN ({kinds_sql}){focus_sql}{exclude_sql}
+           WHERE kind IN ({kinds_sql}){focus_sql}{exclude_sql}{gate_sql}
              AND ((status = 'queued' AND (next_retry_at IS NULL OR next_retry_at <= ?))
                   OR (status = 'running' AND
                   COALESCE(work_heartbeat, heartbeat, updated_at) <
@@ -8597,7 +8623,7 @@ def _claim_next_job(
             (SELECT duration_sec FROM videos WHERE videos.platform = archive_jobs.platform AND videos.video_id = archive_jobs.video_id),
             99999) ASC, created_at ASC
            LIMIT 8""",
-        (focus_params + exclude_params
+        (focus_params + exclude_params + gate_params
          + [now_iso, twitch_chat_cutoff, yt_chat_cutoff, work_cutoff]),
     )
     for row in rows:
@@ -9430,11 +9456,20 @@ def _park_partial_resume(job_id: str, platform: str, video_id: str, message: str
             # A manifest with zero committed rows is not resumable progress: the
             # work has produced nothing, so the ordinary failure path is honest.
             return False
-        cur = archive_db.execute(
+        # READ WITH `query`, NOT `execute`. `archive_db.execute` returns a
+        # `sqlite3.Cursor` (it exists for writes, to bump the search generation),
+        # and `cur[0]["n"]` raises `TypeError: 'sqlite3.Cursor' object is not
+        # subscriptable` -- which the `except Exception` below swallowed into a
+        # debug line, so this park returned False on EVERY real call. Measured
+        # 2026-11-15 (transcription audit D1): the §94 partial-resume fix was
+        # inert in production while its test stayed green, because that test
+        # monkeypatched `execute` to return a LIST. Every other read in this
+        # function already uses `query`.
+        rows = archive_db.query(
             "SELECT COALESCE(stall_count, 0) AS n FROM archive_jobs WHERE id=?",
             (job_id,),
         )
-        parks = int(cur[0]["n"] or 0) + 1 if cur else 1
+        parks = int(rows[0]["n"] or 0) + 1 if rows else 1
         if parks > _PARTIAL_PARK_AFTER:
             return False
         now = _now_iso()
@@ -9559,13 +9594,32 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
                 # undetermined. Requeue with a delay — never run ASR (the
                 # download would fail identically) and never resolve done —
                 # the job re-checks once the ingest retry resolves.
+                # BOUNDED, BECAUSE AN UNDETERMINED CAPTION QUESTION IS NOT A
+                # PROMISE THAT ANYONE WILL EVER ANSWER IT. Measured 2026-11-15
+                # (transcription audit D6): this branch requeued hourly FOREVER
+                # -- `attempts` was never charged and `updated_at` was repainted
+                # every hour, so `max_attempts` never ended it and the scheduler's
+                # stale window never saw it. A video whose ingest leg died BEFORE
+                # stamping `captions_unavailable_at` therefore polled the DB for
+                # the life of the install.
+                #
+                # The attempt IS charged now, so the ordinary `max_attempts` path
+                # eventually lands a terminal verdict; the retry clock is unchanged
+                # while attempts remain, so the healthy case (ingest resolves in
+                # an hour or two) still waits exactly as before.
+                _wait_tries = int(archive_db.query(
+                    "SELECT COALESCE(attempts, 0) AS n FROM archive_jobs WHERE id=?",
+                    (job_id,),
+                )[0]["n"] or 0)
                 err = (
                     "waiting for caption decision — no captions and no "
-                    f"availability verdict (retry in {int(CAPTION_WAIT_RETRY_S)}s)"
+                    f"availability verdict (retry in {int(CAPTION_WAIT_RETRY_S)}s, "
+                    f"attempt {_wait_tries + 1})"
                 )
                 archive_db.execute(
                     "UPDATE archive_jobs SET status='queued', error=?, updated_at=?, "
-                    "heartbeat=?, next_retry_at=?, worker_pid=NULL WHERE id=?",
+                    "heartbeat=?, next_retry_at=?, attempts=COALESCE(attempts,0)+1, "
+                    "worker_pid=NULL WHERE id=?",
                     (
                         err,
                         _now_iso(),
