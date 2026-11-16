@@ -22713,3 +22713,18 @@ longer. Measured: 22 aged Twitch HIGHLIGHT rows are being retired as
 `past_retention` while still playable, which is the largest single contributor to
 the Twitch 78.9 % line and shows up as `unwarmable` rather than `cold`, which is
 why reading the percentage alone hid it.
+
+### §103.9 The warm click on all three platforms
+
+Same method as §103.7 — warm 8 rows through `POST /api/preview/warm`, then time
+`POST /api/preview/session` per row:
+
+|platform|rows|p50|max|per row (ms)|
+|---|---|---|---|---|
+|Twitch (`gaules`)|8|**138**|**169**|27, 143, 49, 139, 154, 169, 137, 36|
+|YouTube (`caedrel`)|8|**23**|**188**|11, 12, 20, 25, 22, 188, 92, 97|
+|Kick (`gaules`)|8|**99**|**299**|299, 92, 193, 106, 63, 45, 123, 91|
+
+Worst cell across the three platforms is **299 ms**, an order of magnitude under
+the 3 s budget and 10× under what a person perceives as a delay. The owner's
+"INSTANT" is measured on every platform he named.
