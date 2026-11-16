@@ -22829,3 +22829,56 @@ Fix (`channel_cache.py`, `channels.py`):
 
 Verified: `pytest backend/tests/test_channel_empty_cache.py` -> **1 passed**; live
 `limit=12&days=14` -> **12 rows in 0.01 s** (it answered 0 before).
+
+### §103.14 The falsifier, re-run on his tab, on the current build
+
+The two fixes above (§103.12 highlight exemption, §103.13 the cached crawl)
+changed the answer the product gives, so the falsifier was re-run rather than
+inherited from §102.
+
+`VODRIP_ATTACH=http://127.0.0.1:9222 VODRIP_UI=http://127.0.0.1:7897/ node scripts/verify-live-preview-3s.mjs`
+
+```
+SURFACE: owner-CDP http://127.0.0.1:9222 at http://127.0.0.1:7897/ (the tab he already has open)
+limit 3000 ms | attempted 7 | failed 0 | skipped 0 | invalid 0 | no-verdict 0
+  startup   1140 ms
+  live#1    2617 ms
+  live#1:hold 20000 ms
+  live#2     530 ms
+  live:hover 191 ms
+  vod        927 ms to playing
+  vod:hold  20000 ms
+ui at measurement: ui=built 2026-11-16 01:19 current
+```
+
+**exit 0, 7/7 arms, on the built UI he actually clicks**, reusing the tab that was
+already open. The host was at `cpu=51% of 20 (10 busy)` and the governor reported
+a crit stall window, so the run self-classifies as
+`passed-in-stalled-window` — the budget held under load it did not create.
+
+#### The handover, in the instrument's own words
+
+The owner asked for *"warm for 5 or 8 seconds until the video is truly loaded
+cold past that"*. Both arms report the swap explicitly:
+
+```
+vod:warm: warm paint +956 ms | warm body served until +476 ms | cold took over +8119 ms |
+          gap 0 ms (spinner 0 ms) | buffer lead at swap 12.45s -> 12.24s |
+          segments vod_head@476,upstream@8119
+live#1:warm: warm paint NO FRAME | warm body served until none | cold took over +1357 ms |
+          gap 0 ms (spinner 0 ms) | buffer lead at swap 0.00s -> 0.00s
+```
+
+The VOD swap lands at **8 119 ms** — the 8 s the requirement names — with
+**0 ms of gap and 0 ms of spinner**, and the buffer lead *falls* by 0.21 s across
+the edge (12.45 -> 12.24), which is what "the cold body was already ahead"
+looks like. `vod:hold 20000 ms ... PLAYED THROUGH (buffering overlay 0 ms of
+20000 ms)` is the same fact measured for 20 s.
+
+#### One honest negative, named
+
+`live#1:warm: warm paint NO FRAME` — the live warm snapshot served bytes but
+painted no frame before the cold body arrived at +1 357 ms. The live arm still
+met budget from cold (2 617 ms), and the gap is 0 ms, so this is not a stall; it
+is the live warm tier giving less than the VOD tier does. Recorded as a gap in
+the live warm path, not as a preview failure.
