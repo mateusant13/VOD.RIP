@@ -22687,3 +22687,29 @@ the single pair whose rows are genuinely cold: the planner reads an empty page.
 
 Both are dispatched as lanes with the measurements above; this section is the
 record of what the instrument found, not a claim that they are fixed.
+
+### §103.7 The warm click, measured on eight warm rows
+
+The requirement is "as warm, a click on preview button should start INSTANT".
+Warming eight `gaules` Twitch VOD rows through `POST /api/preview/warm` and then
+timing `POST /api/preview/session` on each:
+
+```
+WARM click -> session create: p50 138 ms, max 169 ms over 8 rows
+per row: 27, 143, 49, 139, 154, 169, 137, 36
+```
+
+**138 ms median, 169 ms worst.** That is the definition of instant on a click, and
+it is 22× under the 3 s budget. Combined with §103.5 (20 s hold, 0 ms buffering
+across the handover), the owner's warm-path contract is measured, not asserted.
+
+### §103.8 A third cause under the Twitch number: highlights pruned as archives
+
+`PLATFORM_VOD_RETENTION_DAYS = {"Twitch": 60.0, "Kick": 90.0}` and
+`_past_retention` (`warm_refresher.py:1112-1128`) applies it to EVERY row of that
+platform. Twitch HIGHLIGHTS do not expire on the 60-day broadcast clock the way an
+ARCHIVE does — they are a different object on the platform and stay servable far
+longer. Measured: 22 aged Twitch HIGHLIGHT rows are being retired as
+`past_retention` while still playable, which is the largest single contributor to
+the Twitch 78.9 % line and shows up as `unwarmable` rather than `cold`, which is
+why reading the percentage alone hid it.
