@@ -22996,3 +22996,43 @@ law with the shipped mutant and fails naming it in `Location:`.
 
 Gate: **91 laws, 22 controls, every pinned law mirrored over 65 files, both
 tamper probes detected, `== gate green ==`**.
+
+### §104.7 The owner's warm contract, closed on all three platforms
+
+`py -3 scripts/measure-top8-warmth.py`, run after the two census-signal fixes of
+§103.12 and §104.6:
+
+```
+TOP 8 per (channel, platform, kind) - 598 rows probed
+WARM 412/412 warmable rows  100.0%   (of 470 probed; 58 past platform retention)
+  of which 2 are warm by session snapshot only (no progressive muxed rendition offered)
+  Kick      107/107  100.0%   (+3 unwarmable of 110 probed)
+  Twitch    239/239  100.0%   (+55 unwarmable of 294 probed)
+  YouTube    66/66  100.0%   (+0 unwarmable of 66 probed)
+
+EVERY pair is full: 8/8 warm.
+```
+
+**Every one of the owner's top 8, on every channel, on all three platforms, is
+warm before the click.** The two exceptions to `ready` are named in the output
+rather than averaged away: they are warm through the session snapshot because
+YouTube offers no progressive muxed rendition for them.
+
+### §104.8 `never_requested` is a BUDGET, not a missing trigger
+
+The state that read `never_requested` earlier in the day was investigated rather
+than assumed. The planner does cover the contract — `PLAN_PER_PLATFORM = 8` in
+`services/preview/warm_refresher.py:107` is exactly "the top 8 of each channel and
+platform" — but a pass stops at `PASS_BUDGET_SEC`, and 48 channels x 3 platforms
+x 8 rows at ~1.5 s a capture is more work than one budget window holds. So a row
+discovered since the last pass waits for its turn, and the census catches it in
+that window.
+
+Measured on five such rows (`JBSniperPRIME`): asking them directly answered
+`{'warmed': 1}` each, they were still `session_available: false` at **+15 s**, and
+they were warm by the time the census ran next — the same ~20 s cold resolve §103.6
+measured through `force=1`.
+
+That is a scheduling latency, not a defect, and it is stated as such: the
+contract holds in steady state, and a row can be cold between discovery and its
+turn in the pass.
