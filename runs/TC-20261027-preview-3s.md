@@ -22810,3 +22810,22 @@ WARM 414/417 warmable rows  99.3%
 
 The one remaining pair is §103.6 Defect B (an errorless empty page cached for
 300 s), which is a separate lane.
+
+### §103.13 Defect B closed: the cached page was a cached CRAWL
+
+Root cause of §103.6 Defect B, traced by the lane: the cold browse of
+`JBSniperPRIME` cached its `videos: []` payload **with `refreshing: True`
+stripped**, and for the next 300 s the exact key `limit=12&days=14` answered 0
+rows in 10 ms. Meanwhile `limit=11` answered 11, `limit=13` answered 12, and
+`force=1` proved the source answers 12 in 22.5 s. Two properties of the cached
+payload made it look authoritative: no `per_platform_errors`, and the flag that
+said "the crawl that fills this is still running" was gone.
+
+Fix (`channel_cache.py`, `channels.py`):
+- The cache entry carries its own TTL, so an empty answer lives **30 s** instead of 300 while a verified one keeps the full window.
+- `_cache_channel_payload` refuses to cache an empty payload that has either `per_platform_errors` or `refreshing` — a cold index answering empty while its crawl runs is not an answer.
+- `refreshing` is stripped on the way in, so a hit never re-schedules a refresh.
+- A platform task that RAISED now records an error instead of silently vanishing into "zero rows, zero errors", which is what made an exception look like a verified-empty channel.
+
+Verified: `pytest backend/tests/test_channel_empty_cache.py` -> **1 passed**; live
+`limit=12&days=14` -> **12 rows in 0.01 s** (it answered 0 before).
