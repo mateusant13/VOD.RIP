@@ -22728,3 +22728,25 @@ Same method as §103.7 — warm 8 rows through `POST /api/preview/warm`, then ti
 Worst cell across the three platforms is **299 ms**, an order of magnitude under
 the 3 s budget and 10× under what a person perceives as a delay. The owner's
 "INSTANT" is measured on every platform he named.
+
+### §103.10 The cheap search design, measured, and why it is wrong
+
+The obvious cure for §103.2 is two phases: take a cheap candidate cap, then rank
+only that subset. Measured, it is fast and it is **wrong**:
+
+|query|full bm25|phase1 `MATCH LIMIT 4000`|phase2 rank the subset|total|top-20 overlap|
+|---|---|---|---|---|---|
+|`the`|2 167 ms|33 ms|98 ms|**131 ms**|**0/20**|
+|`chat`|1 965 ms|3 ms|1 000 ms|1 003 ms|**0/20**|
+|`live`|936 ms|4 ms|193 ms|197 ms|**0/20**|
+
+The overlap is **zero**. `LIMIT` without `ORDER BY` on an FTS5 table returns rows
+in rowid (insertion) order, so the "candidate cap" is the OLDEST 4 000 matching
+segments, not the best ones. The speedup is real and the result is a different
+query.
+
+That is the finding worth keeping: on this archive the cost and the correctness
+are the same `ORDER BY bm25(...)` clause. There is no cheap approximation of it
+that keeps the ranking — a fix needs a relevance-aware prefilter (platform /
+channel scope, which the UI already applies at `COUNT platform=Twitch` = 0 ms) or
+accepting a different relevance definition. Both are the owner's call, not mine.
