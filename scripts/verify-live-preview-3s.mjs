@@ -815,6 +815,225 @@ async function livePlaybackSoak(page, windowMs, rootSel = '[data-live-popup]') {
   return { ok: true, why: '', notes };
 }
 
+/**
+ * THE WARM WINDOW, MEASURED — the owner's own contract:
+ *
+ *   "as warm, a click on preview button should start INSTANT. it should be warm
+ *    for 5 or 8 seconds until the video is truly loaded cold past that and then
+ *    it would be a perfect experience"
+ *
+ * `livePlaybackSoak` proves the surface kept PLAYING for a window; it cannot say
+ * WHEN the warm body stopped being served, because the media bytes are not in
+ * the DOM. The handover instant is only knowable by asking whose bytes were on
+ * the wire, so this reads the SERVER'S OWN classification instead of guessing:
+ *
+ *   - every segment the player asks for is `/api/preview/hls/<sid>/resource?id=<rid>`
+ *     and `rid` is `sha256(upstream_url)[:16]` (services/preview/playlist.py
+ *     `_resource_id`), while the timing ledger's `fp=` is
+ *     `sha256(upstream_url)[:8]` (services/preview/proxy.py `_segment_url_fp`) —
+ *     so `rid.slice(0, 8)` keys a browser request straight into the ledger's
+ *     `path=` bucket (`vod_head` / `prefetch_hit` / `cache_hit` / `upstream`);
+ *   - `cache-control` is NOT a discriminator: measured 2026-11-15,
+ *     services/preview/hls.py:2421 stamps `public, max-age=3600` on the UPSTREAM
+ *     branch too, so a cold body answers the same header as a warm one;
+ *   - the browser owns the clock: each request's arrival is `Date.now() - clickAt`,
+ *     so the ledger is used only to LABEL a request, never to time it.
+ *
+ * WHY THIS AND NOT A TIMER: the warm body's length is a product of the picker
+ * (one 10 s Twitch segment, six 2 s Kick ones, a 6 s YouTube head), so the
+ * boundary is measured, not declared.
+ */
+
+/**
+ * `fp` → `path` for the `segment_serve` lines of the sessions this arm opened.
+ *
+ * The ledger is append-only JSON lines (`state/preview-timing.jsonl`, rotated at
+ * 2 MB): `{"ts","event":"segment_serve","sid","detail":"path=… fp=…"}`. Only its
+ * tail is read, and a session id is minted per preview, so the sid filter alone
+ * makes the rows unambiguous — no time window, no heuristic.
+ *
+ * `refresh()` is called from the poll loop because labelling must happen WHILE
+ * the window is being watched: the instant a segment is labelled `upstream` is
+ * the instant the cold path took over. A missing ledger leaves every request
+ * `unlabeled`, which the report prints as such — a visible gap, never a fake
+ * warm.
+ */
+function createSegmentLabeler(sids) {
+  const paths = new Map();
+  return {
+    paths,
+    refresh() {
+      try {
+        const file = path.join(REPO_ROOT, 'state', 'preview-timing.jsonl');
+        const size = fs.statSync(file).size;
+        const start = Math.max(0, size - 128 * 1024);
+        const buf = Buffer.alloc(size - start);
+        const fd = fs.openSync(file, 'r');
+        try { fs.readSync(fd, buf, 0, buf.length, start); } finally { fs.closeSync(fd); }
+        for (const raw of buf.toString('utf8').split('\n')) {
+          if (!raw || raw.indexOf('segment_serve') < 0) continue;
+          let rec;
+          try { rec = JSON.parse(raw); } catch { continue; } /* a half-written last line */
+          if (rec.event !== 'segment_serve') continue;
+          if (sids.size && !sids.has(String(rec.sid || ''))) continue;
+          const detail = String(rec.detail || '');
+          const p = /path=([a-z_]+)/.exec(detail);
+          const f = /fp=([0-9a-f]{8})/.exec(detail);
+          if (p && f) paths.set(f[1], p[1]);
+        }
+      } catch { /* no ledger: requests stay unlabeled */ }
+      return paths;
+    },
+  };
+}
+
+/**
+ * Attach the segment recorder BEFORE the click. Media requests start within
+ * milliseconds of the click, and the ordering of those requests IS the
+ * measurement, so an arm that attaches afterwards loses the only evidence.
+ *
+ * Returns a handle: `media` collects `{ rid, at, from }` in arrival order (`at`
+ * relative to `clickAt`), `label()` refreshes the ledger map and stamps every
+ * record, and `stop()` detaches the listener.
+ */
+function startMediaRecorder(page, clickAt) {
+  const media = [];
+  const sids = new Set();
+  const labeler = createSegmentLabeler(sids);
+  const onResponse = (res) => {
+    const m = /\/api\/preview\/hls\/([^/]+)\/resource\?id=([0-9a-f]{8,32})/.exec(res.url());
+    if (!m) return;
+    sids.add(m[1].slice(0, 8));
+    media.push({ rid: m[2].slice(0, 8), at: Date.now() - clickAt, from: null });
+  };
+  page.on('response', onResponse);
+  return {
+    media,
+    label() {
+      labeler.refresh();
+      for (const rec of media) if (rec.from === null) rec.from = labeler.paths.get(rec.rid) || null;
+      return media;
+    },
+    stop() {
+      page.off('response', onResponse);
+      this.label();
+      for (const rec of media) if (rec.from === null) rec.from = 'unlabeled';
+      return media;
+    },
+  };
+}
+
+/** A segment whose path is unknown cannot be claimed as either side of the swap. */
+function coldSegment(media) {
+  return media.find((x) => x.from === 'upstream') || null;
+}
+
+/**
+ * Watch the player across the handover window, then read the numbers the owner
+ * asked for. `rec` is the `startMediaRecorder` handle, attached before the click.
+ *
+ * Ends as soon as the swap has been observed AND the buffer lead one poll past it
+ * is sampled — the handover is the last fact this window owes, so a fully warm
+ * window (no `upstream` segment ever served) makes this run the whole `windowMs`
+ * and report `coldMs: null`, which is a stronger result than the contract asks.
+ */
+async function measureWarmWindow(page, rec, windowMs = 20000, rootSel = 'video') {
+  const t0 = Date.now();
+  let firstFrame = null;
+  let bufPainted = 0;
+  let bufSince = null;
+  let bufNearSwap = 0;
+  let bufNearSwapSince = null;
+  let swapAt = null;
+  let bufferBefore = null;
+  let bufferAfter = null;
+  try {
+    while (Date.now() - t0 < windowMs) {
+      rec.label();
+      const cold = coldSegment(rec.media);
+      if (cold && swapAt === null) swapAt = cold.at;
+      const s = await page.evaluate((rootSel) => {
+        const root = document.querySelector(rootSel);
+        const v = root ? (root.tagName === 'VIDEO' ? root : root.querySelector('video')) : null;
+        const bufEl = document.querySelector('[data-player-buffering]');
+        return {
+          rs: v ? v.readyState : -1,
+          ct: v ? v.currentTime : -1,
+          paused: v ? v.paused : null,
+          end: v && v.buffered && v.buffered.length ? v.buffered.end(v.buffered.length - 1) : -1,
+          buf: bufEl ? (bufEl.getAttribute('data-player-buffering') || 'on') : '',
+        };
+      }, rootSel).catch(() => ({ rs: -1, ct: -1, paused: null, end: -1, buf: '' }));
+      const at = Date.now() - t0;
+      if (firstFrame === null && s.rs >= 2 && s.ct > 0 && s.paused === false) firstFrame = at;
+      if (s.buf) {
+        if (bufSince === null) bufSince = at;
+      } else if (bufSince !== null) {
+        bufPainted += at - bufSince;
+        bufSince = null;
+      }
+      if (swapAt !== null) {
+        // A buffering overlay painted during the swap is exactly the second
+        // black frame the owner's contract forbids, so it is timed, not counted.
+        if (s.buf) {
+          if (bufNearSwapSince === null) bufNearSwapSince = at;
+        } else if (bufNearSwapSince !== null) {
+          bufNearSwap += at - bufNearSwapSince;
+          bufNearSwapSince = null;
+        }
+        if (bufferBefore === null) {
+          bufferBefore = s.end >= 0 && s.ct >= 0 ? Math.max(0, s.end - s.ct) : null;
+        } else if (bufferAfter === null && at > swapAt + 400) {
+          bufferAfter = s.end >= 0 && s.ct >= 0 ? Math.max(0, s.end - s.ct) : null;
+        }
+      }
+      if (swapAt !== null && bufferAfter !== null) break;
+      await page.waitForTimeout(200);
+    }
+  } finally {
+    /* the recorder belongs to the arm, not to this loop */
+  }
+  if (bufSince !== null) bufPainted += windowMs - bufSince;
+  if (bufNearSwapSince !== null) bufNearSwap += windowMs - bufNearSwapSince;
+  const media = rec.stop();
+  const warmLast = [...media].reverse().find((x) => x.from && x.from !== 'upstream' && x.from !== 'unlabeled');
+  const coldFirst = coldSegment(media);
+  return {
+    media,
+    warmMs: warmLast ? warmLast.at : null,
+    coldMs: coldFirst ? coldFirst.at : null,
+    clickMs: firstFrame,
+    gapMs: Math.round(bufNearSwap),
+    bufferBefore,
+    bufferAfter,
+    spinnerMs: Math.round(bufPainted),
+  };
+}
+
+/**
+ * One consolidated line per arm — the acceptance text the owner asked for.
+ *
+ * Printed BESIDE the arm table and never changes the exit code: the arm table
+ * already carries the budget verdict, and this answers a different question
+ * (WHERE the warm body ends and what the swap cost). `coldMs === null` means the
+ * whole measured window came from disk — stronger than the contract asks, not a
+ * missing measurement.
+ */
+function handoverLine(arm, w) {
+  if (!w || !w.media.length) return `${arm}: NO MEDIA REQUESTS - nothing measured`;
+  const warm = w.warmMs === null ? 'none' : `+${w.warmMs} ms`;
+  const cold = w.coldMs === null ? 'not needed (fully warm window)' : `+${w.coldMs} ms`;
+  const paint = w.clickMs === null ? 'NO FRAME' : `+${w.clickMs} ms`;
+  const lead = w.bufferBefore === null
+    ? 'n/a'
+    : `${w.bufferBefore.toFixed(2)}s → ${w.bufferAfter === null ? '?' : `${w.bufferAfter.toFixed(2)}s`}`;
+  return (
+    `${arm}: warm paint ${paint} | warm body served until ${warm} | cold took over ${cold}` +
+    ` | gap ${w.gapMs} ms (spinner ${w.spinnerMs} ms) | buffer lead at swap ${lead}` +
+    ` | segments ${w.media.map((x) => `${x.from}@${x.at}`).join(',')}`
+  );
+}
+
 // A VOD preview plays in the MAIN player, not in [data-live-popup], so the live
 // predicate above can never see it. This one asks for what the owner actually
 // gets: a <video> that is decoding AND advancing. `readyState >= 2` alone is not
@@ -1160,6 +1379,17 @@ try {
       line(`live#${rep + 1}`, `PIN '${PIN_LIVE}' is not live - measuring '${label}' instead${pinNote}`);
     }
     const clickAt = Date.now();
+    // The warm-window measurement must be attached BEFORE the click: the media
+    // requests that carry the handover start within milliseconds of it, which is
+    // the whole reason the recorder exists (see measureWarmWindow).
+    const liveRec = startMediaRecorder(page, clickAt);
+    // Started NOW, not after the soak: the swap's buffer lead can only be
+    // sampled while the swap is happening. It stops itself as soon as the
+    // handover has been observed and sampled.
+    const liveHoldMs = Number(process.env.VODRIP_HOLD_MS || 20000);
+    const liveWarmP = (rep === 0
+      ? measureWarmWindow(page, liveRec, liveHoldMs, '[data-live-popup]')
+      : Promise.resolve(null)).catch(() => null);
     const trace = debugLiveMarks(page, clickAt);
     // A click that never becomes actionable must be REPORTED, not thrown:
     // measured 2026-11-01, a run died here with a raw Playwright TimeoutError
@@ -1217,6 +1447,9 @@ try {
       line('live#1:hold', soak.ok
         ? `${holdMs} ms window  ${label}  PLAYED THROUGH${soak.notes.length ? ` (${soak.notes.join('; ')})` : ''}`
         : `${holdMs} ms window  ${label}  BROKEN: ${soak.why}${soak.notes.length ? ` [${soak.notes.join('; ')}]` : ''}`);
+      // The soak says "it kept playing". This says WHERE the warm body ended and
+      // what the swap cost - the owner's 5-8 s contract, in numbers.
+      console.log(`  ${handoverLine('live#1:warm', liveWarmP ? await liveWarmP : null)}`);
     }
     await ctx.close();
   }
@@ -1831,6 +2064,11 @@ try {
 
           const clickAt = Date.now();
           const postsBefore = sessionPosts.length;
+          // Attached BEFORE the click for the same reason as the live arm: the
+          // request whose path flips to `upstream` is the handover.
+          const vodRec = startMediaRecorder(page, clickAt);
+          const vodHoldMsAhead = Number(process.env.VODRIP_HOLD_MS || 20000);
+          const vodWarmP = measureWarmWindow(page, vodRec, vodHoldMsAhead, 'video').catch(() => null);
           await clickVod().catch(() => {});
           if (process.env.VODRIP_DEBUG_VIDEOS) {
             for (const d of [0, 150, 300, 600]) {
@@ -1872,6 +2110,10 @@ try {
             line('vod:hold', vodSoak.ok
               ? `${vodHoldMs} ms window  ${vodLabel}  PLAYED THROUGH (warm body handed over to cold)${vodSoak.notes.length ? ` (${vodSoak.notes.join('; ')})` : ''}`
               : `${vodHoldMs} ms window  ${vodLabel}  BROKEN: ${vodSoak.why}${vodSoak.notes.length ? ` [${vodSoak.notes.join('; ')}]` : ''}`);
+            // The soak's word "handed over" was an assumption until this line:
+            // it printed "PLAYED THROUGH" for a window in which nobody had asked
+            // whose bytes were on the wire. This asks.
+            console.log(`  ${handoverLine('vod:warm', await vodWarmP)}`);
           } else if (vodFailFast !== null) {
             // A fast, explicit failure is the right answer for a platform the app cannot
             // serve - but it is NOT a preview, so the arm stays red and says which it was.
