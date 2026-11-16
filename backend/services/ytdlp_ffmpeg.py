@@ -91,7 +91,45 @@ _terminate_ffmpeg_proc(_fp)  # type: ignore[arg-type]
 assert _fp.killed
 
 
+_RUNTIME_CACHE: dict[str, str] = {}
+_RUNTIME_MISS_AT: dict[str, float] = {}
+_RUNTIME_MISS_TTL_S = 60.0
+
+
+def _locate_cached(key: str, probe: Callable[[], Optional[str]]) -> Optional[str]:
+    """Resolve a tool path ONCE per process, with a short TTL on the miss.
+
+    MEASURED 2026-11-16 on pid 57212 (the API): an 8 s py-spy sample caught THREE
+    stacks inside ``shutil.which`` — ``_find_js_runtime("deno")``/``("node")`` from
+    ``_ytdlp_engine_opts`` and ``_find_ffmpeg()`` from ``youtube_preview_ytdl_opts``
+    — all reached once per preview download from ``_build_ydl_opts``. The process
+    was doing 20 379 file ops/s at 286 B/op, i.e. the syscall ladder of a PATH
+    walk plus ffmpeg's WinGet ``rglob``, on the interactive thread budget. Both
+    locators are pure functions of PATH + the install dirs, so one answer per
+    process is correct; a miss is re-probed after ``_RUNTIME_MISS_TTL_S`` so an
+    install that lands mid-session is picked up.
+    """
+    hit = _RUNTIME_CACHE.get(key)
+    if hit is not None:
+        return hit
+    miss_at = _RUNTIME_MISS_AT.get(key)
+    if miss_at is not None and time.monotonic() - miss_at < _RUNTIME_MISS_TTL_S:
+        return None
+    value = probe()
+    if value is None:
+        _RUNTIME_MISS_AT[key] = time.monotonic()
+    else:
+        _RUNTIME_CACHE[key] = value
+        _RUNTIME_MISS_AT.pop(key, None)
+    return value
+
+
 def _find_js_runtime(name: str) -> Optional[str]:
+    """Cached locator for a JS engine (see ``_locate_cached``)."""
+    return _locate_cached(f"js:{name}", lambda: _probe_js_runtime(name))
+
+
+def _probe_js_runtime(name: str) -> Optional[str]:
     """PATH first, then common Windows install dirs (npm/deno installers skip PATH).
 
     Under a frozen install (``vod-rip.spec``), the bundled Node runtime
@@ -886,6 +924,11 @@ def _bundled_ffmpeg_dirs() -> list[Path]:
     return dirs
 
 def _find_ffmpeg() -> Optional[str]:
+    """Cached locator for the ffmpeg BIN DIRECTORY (see ``_locate_cached``)."""
+    return _locate_cached("ffmpeg", _probe_ffmpeg_dir)
+
+
+def _probe_ffmpeg_dir() -> Optional[str]:
     """Locate ffmpeg — returns the BIN DIRECTORY (not the exe).
 
     yt-dlp's ``ffmpeg_location`` and our clip pipeline both need the
