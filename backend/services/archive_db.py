@@ -9019,6 +9019,42 @@ def _newest_matrix_pair_at_or_below(mx: int) -> Optional[tuple[Path, Path, Path]
     return (best[1], best[2], best[3]) if best else None
 
 
+def _embed_matrix_key(mx: int) -> tuple:
+    """The cache identity of the corpus matrix, and the fix for a measured stutter.
+
+    THE KEY IS THE SNAPSHOT ON DISK, NOT THE MOVING HEAD (measured 2026-11-16).
+    Keying it on `mx` made the embed queue's own inserts — a new vector every few
+    seconds — change the key, so the next `_semantic_search` or backfill batch
+    re-mapped the 15.7 MB ids index and the 754 MB int8 matrix and re-faulted
+    their pages: bursts of 55-80 MB read at exactly 4 096 bytes per operation
+    every ~4 s, measured against `.archive.db.embeddings.<head>.{ids,mat}.npy`
+    on the H: volume (36 ms per op) — the stutter this project paid for.
+
+    A pair at or below the head is a VALID snapshot (see `_embed_matrix_paths`
+    and the scope intersect in `_semantic_search`), so the files' own identity is
+    what must invalidate the cache: a re-saved pair gets a new head, mtime and
+    size. Resolving the pair costs one listdir (19 entries, 0.0 ms measured here).
+    """
+    from services import archive_embed  # lazy: keeps onnxruntime out of boot
+
+    pair = _embed_matrix_paths(mx)
+    if pair is not None:
+        # THE HEAD IS IN THE FILE NAME (`.archive.db.embeddings.<head>.ids.npy`), so
+        # the three paths ARE the snapshot's identity: a re-save at a newer head is
+        # a new name and invalidates by itself. Statting them (mtime/size) was tried
+        # and REMOVED the same hour: the pair is rewritten while the app runs, so a
+        # stat that raced the replace produced a different key and forced a 754 MB
+        # re-map with no new content. An in-place rewrite at the SAME head (the int8
+        # migration) is safe to miss: the live mmap pins the old file, the conversion
+        # is caught by the dtype check in `_embed_matrix`, and the next save writes a
+        # new head name.
+        return (str(_db_path()), "pair", tuple(str(p) for p in pair),
+                archive_embed.embed_fingerprint())
+    # No persisted pair yet: the rebuild path reads the blob column, so the live
+    # head IS the identity that matters.
+    return (str(_db_path()), "rows", mx, archive_embed.embed_fingerprint())
+
+
 def _embed_matrix() -> tuple[object, object, object]:
     """(sorted transcript_ids, int8 matrix, per-row scales) — lazy corpus cache.
 
@@ -9044,9 +9080,7 @@ def _embed_matrix() -> tuple[object, object, object]:
     # The embed-model fingerprint is part of the key: after a model swap the
     # corpus vectors are re-embedded (same ids, new values), so a matrix
     # cached under the old model must never be served.
-    from services import archive_embed  # lazy: keeps onnxruntime out of boot
-
-    key = (str(_db_path()), mx, archive_embed.embed_fingerprint())
+    key = _embed_matrix_key(mx)
     hit = _embed_matrix_cache
     if hit is not None and hit[0] == key:
         return hit[1], hit[2], hit[3]
