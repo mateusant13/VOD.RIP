@@ -22510,3 +22510,37 @@ never got its window. That is an argument about `-k`, not about the code.
 
 The one real red found on the way is fixed in `549461ad` (a stale CBR mp3 pin
 against a VBR table).
+
+## §102 — nine cells, and the sweep that had been called unreachable (2026-11-16)
+
+The matrix gained two things and lost one excuse.
+
+**`kick/live` is measurable and it is fast.** The arm was pinned to a single
+slug (`titiltei`) and reported `UNREACHABLE: channel not live` all day, which
+reads as "Kick has no live path to measure". At measurement time the app's own
+`/api/channels/live-status` listed two live Kick channels. The probe now
+DISCOVERS the live slug from that map instead of naming one, and prints the
+targets it picked:
+
+```
+live targets: twitch/live=gaules, youtube/live=<discovered>, kick/live=gaules
+```
+
+**Nine cells, `n=5` each, on the owner's tab, FAIL 0:**
+
+|cell|n|p50|p95|max|min|playable|
+|---|---|---|---|---|---|---|
+|twitch/vod|5|27|32|32|17|all|
+|twitch/clip|5|31|38|38|18|all|
+|kick/vod|5|37|46|46|32|all|
+|kick/clip|5|95|154|154|90|all|
+|youtube/vod|5|19|789|789|12|all|
+|youtube/video|5|33|75|75|24|all|
+|twitch/live|5|33|46|46|23|all|
+|youtube/live|5|20|46|46|16|all|
+|kick/live|5|15|45|45|11|all|
+
+`youtube/vod` p95 789 ms is one cold resolve in five; every other cell sits under
+160 ms. The `twitch/clip` SOME from the run before was a single sample; the
+instrument now prints the body prefix of an unplayable sample, so the next SOME
+names what arrived instead of just asserting it was not media.

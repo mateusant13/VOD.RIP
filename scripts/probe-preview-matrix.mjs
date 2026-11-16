@@ -62,7 +62,12 @@ const shapeExpr = (url) => `(async () => {
     for (const ch of c) { if(off>=buf.length)break; const t=Math.min(ch.length,buf.length-off); buf.set(ch.subarray(0,t),off); off+=t; }
     const txt = new TextDecoder().decode(buf.slice(0,300)).replace(/\\u0000/g,'');
     const ftyp = [...buf].some((_,i)=> i<32 && String.fromCharCode(...buf.slice(i,i+4))==='ftyp');
-    return { status: r.status, hls: txt.startsWith('#EXTM3U'), ftyp };
+    // The PREFIX names what actually arrived. Measured 2026-11-16: a clip cell
+    // reported SOME with no way to say why; without the bytes the only honest
+    // word was "unplayable", which is the classification the instrument exists
+    // to replace. Falsy bodies print as '' so a pass still reads clean.
+    return { status: r.status, hls: txt.startsWith('#EXTM3U'), ftyp,
+             head: txt.slice(0, 60).replace(/[^\x20-\x7e]/g, '.') };
   } catch (e) { return { error: String(e).slice(0,60) }; }
 })()`;
 
@@ -109,12 +114,41 @@ for (const [cell, item] of Object.entries(targets)) {
     samples.push(m.error ? { ms: s.ms, error: m.error } : { ms: s.ms, playable });
   }
   const judged = samples.filter(x=>!x.error), errored = samples.length - judged.length;
+  const bad = judged.filter(x=>!x.playable).map(x=>`${x.status}:${x.head||''}`);
   rows.push({ cell, ...stat(samples.map(x=>x.ms)), allPlayable: judged.length>0 && judged.every(x=>x.playable),
-              errored, judged: judged.length });
+              errored, judged: judged.length, bad: bad.slice(0,2) });
 }
 
 // LIVE: warm the tile first, as the strip does, then sample the click.
-const liveTargets = [['twitch/live','twitch','gaules'],['youtube/live','youtube','lofigirl'],['kick/live','kick','titiltei']];
+// THE SLUG IS DISCOVERED, NOT HARDCODED. Measured 2026-11-16: a fixed
+// `kick/titiltei` reported `kick/live` UNREACHABLE all day while `gaules` and
+// `trainwreckstv` were live on Kick -- a hardcoded name turns "the channel I
+// picked is offline" into "the platform has no live arm", which is the wrong
+// finding. The app's own live-status map answers which channel to use.
+const discovered = await evalInPage(`(async () => {
+  const d = await fetch('/api/channels/live-status',{signal:AbortSignal.timeout(60000)}).then(r=>r.json()).catch(()=>null);
+  const out = {twitch:null, kick:null, youtube:null};
+  if (!d) return out;
+  const norm = p => String(p||'').toLowerCase();
+  for (const [cid, r] of Object.entries(d)) {
+    for (const e of (r && r.live) || []) {
+      if (!e || !e.is_live) continue;
+      const p = norm(e.platform);
+      const slug = e.channel || e.login || e.slug || (e.name || '').toLowerCase();
+      if (!slug) continue;
+      if (p==='twitch' && !out.twitch) out.twitch = slug;
+      if (p==='kick' && !out.kick) out.kick = slug;
+      if (p==='youtube' && !out.youtube) out.youtube = slug;
+    }
+  }
+  return out;
+})()`) || {};
+const liveTargets = [
+  ['twitch/live','twitch',discovered.twitch || 'gaules'],
+  ['youtube/live','youtube',discovered.youtube || 'lofigirl'],
+  ['kick/live','kick',discovered.kick || 'gaules'],
+].filter(t => t[2]);
+console.log('live targets: ' + liveTargets.map(t=>t[0]+'='+t[2]).join(', '));
 for (const [, plat, slug] of liveTargets) {
   const q = plat==='kick'?`slug=${slug}`:plat==='twitch'?`login=${slug}`:`handle=${slug}`;
   await evalInPage(`fetch('/api/live/${plat}?${q}',{signal:AbortSignal.timeout(30000)}).then(r=>r.json()).catch(()=>null)`);
@@ -153,7 +187,8 @@ for (const r of rows) {
   const ok = r.allPlayable && r.max <= 3000;
   if (!ok) fails++;
   console.log(pad(r.cell,15)+pad(r.n,4)+pad(r.p50,9)+pad(r.p95,9)+pad(r.max,9)+pad(r.min,9)+
-              pad(r.allPlayable?'all':'SOME',10)+(ok?'PASS':'FAIL'));
+              pad(r.allPlayable?'all':'SOME',10)+(ok?'PASS':'FAIL')+
+              (r.bad && r.bad.length ? '   body: '+r.bad.join(' | ') : ''));
 }
 console.log(`\nMEASURED ${measured} cells | FAIL ${fails} | budget 3000 ms`);
 ws.close();
