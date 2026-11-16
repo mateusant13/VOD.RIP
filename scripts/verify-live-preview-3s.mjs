@@ -951,7 +951,17 @@ if (!ATTACH) ensureBrowserTemp();
 let browser;
 try {
   browser = ATTACH
-    ? await (await import('playwright')).chromium.connectOverCDP(ATTACH, { timeout: 20000 })
+    // THE HANDSHAKE IS 20 s ON A QUIET BOX AND LONGER WHEN IT IS BUSY. Measured
+    // 2026-11-15: `connectOverCDP` returned `Timeout 20000ms exceeded` while
+    // `GET /json/version` answered in 2 ms and a bare `new WebSocket(browser.ws)`
+    // opened instantly — the cost is Playwright walking the browser's whole
+    // target list (24 tabs) over a loaded machine. The same call with a 60 s
+    // budget connected in 17 299 ms on the SAME endpoint. A timeout shorter than
+    // the real handshake turns a measurable tab into NO-VERDICT, which is the
+    // one failure that hides a measurement instead of reporting it.
+    ? await (await import('playwright')).chromium.connectOverCDP(ATTACH, {
+        timeout: Number(process.env.VODRIP_ATTACH_TIMEOUT_MS || 90000),
+      })
     : await chromium.launch({
   channel: process.env.PW_CHANNEL || 'chrome',
   headless: true,
