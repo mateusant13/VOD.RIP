@@ -22769,3 +22769,44 @@ binding constraint on a warm row.
 Live arms were covered by the falsifier instead (§101.2: 7/7 arms, exit 0, on the
 owner's own tab); a direct live-click probe at this hour found no channel live on
 any platform, which is the honest reason there is no fourth row in the table.
+
+### §103.12 Twitch was 100% — the 78.9% was the instrument, plus one real defect
+
+The Twitch line in §103.6 was wrong in two directions, and both are now closed.
+
+**The instrument.** The census printed its headline over *warmable* rows and its
+per-platform line over *total* rows (including rows the store already holds a
+terminal verdict for). `235/298` and `235/235` are the same 235. Fixed at
+`scripts/measure-top8-warmth.py` — one denominator everywhere.
+
+**The defect.** Of the 64 rows excluded as `past_retention`, 22 were resolved
+through `get_vod_playback_sync` and **played**, while all 42 that died were
+`ARCHIVE`. The split is exactly `broadcastType`:
+
+|broadcast type|rows|playable|
+|---|---|---|
+|`HIGHLIGHT`|22|**22/22** (ages 141 d to 3 403 d)|
+|`ARCHIVE`|42|**0/42**|
+
+Twitch's 60-day clock deletes recorded *broadcasts*; highlights and uploads are
+permanent. `content_kind` says `"vod"` for all of them, so the date test alone was
+condemning rows the platform still serves — inside the owner's top 8.
+
+Fix, two halves of one defect (`warm_refresher.py`):
+- `_past_retention` exempts `PERMANENT_TWITCH_BROADCAST_TYPES = {"HIGHLIGHT", "UPLOAD"}`. An **absent** type is NOT exempt: guessing "permanent" for an unknown row would plan dead archives forever.
+- `_fetch_vod_list` now projects `broadcast_type` — 0 of 1 362 saved Twitch rows carried the key, so the planner could not tell a highlight from an archive at all.
+
+**Negative arm, same row:** with the exemption, `2536167775` is planned; with it
+removed, the same row is deferred. **Positive arm:** 22 aged highlight rows
+through the real capture path, 22/22 ready in 33.5 s.
+
+Census after, one denominator:
+
+```
+WARM 414/417 warmable rows  99.3%
+  Kick 109/109 100.0%   Twitch 241/241 100.0%   YouTube 70/73 95.9%
+1 pair below 8/8: jb_sniper / JBSniperPRIME | YouTube | vod  5/8  never_requested
+```
+
+The one remaining pair is §103.6 Defect B (an errorless empty page cached for
+300 s), which is a separate lane.
