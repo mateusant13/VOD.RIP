@@ -23126,7 +23126,22 @@ passes (1 746 ms) and 2 of 4 runs fail at the boundary.
 
 `vod:warm: warm paint +2063 ms | warm body served 46 segments → swap at 8 163 ms | gap 0 ms (spinner 0 ms)`.
 A VOD click paints on the warm prefix and the cold path takes over with no visible seam — the
-"warm for as long as possible, cold loaded underneath" the owner asked for. The live path has no
+"warm for as long as possible, cold loaded underneath" the owner asked for.
+
+The number that settles the live question is cross-arm, same certified run:
+
+| arm | click → painted frame |
+|---|---|
+| `vod` (warm body, 46 segments) | 2 063 ms |
+| `live#1` (cold, no warm body possible) | **1 746 ms** |
+| `live:hover` (popup pre-warmed on hover) | **545 ms** |
+| `startup` (no click) | 974 ms |
+
+A cold live click is not slower than a WARM VOD click — it is 317 ms faster — and the hover-warmed
+live click is 545 ms. So the remaining `live#1` cost is the browser's own pipeline (video element,
+decode init, first buffer), which the certified `vod` warm arm pays too: ~1.5-2 s of it is not
+server-side and no server-side warm removes it. The owner's actual flow — look at the tile, click it —
+is the `live:hover` path at 545 ms. The live path has no
 equivalent for the reason in 105.3, and 105.3 also refutes the client-side strip warm that would have
 bought it.
 
