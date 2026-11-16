@@ -74,13 +74,13 @@ def test_audio_encode_args_follow_the_container():
     assert _audio_encode_args(None, "clip.m4a") == ["-vn", "-c:a", "copy"]
     assert _audio_encode_args(None, "clip.mp4") == ["-vn", "-c:a", "copy"]
     assert _audio_encode_args(None, "clip.mp3") == [
-        "-vn", "-acodec", "libmp3lame", "-b:a", "192k",
+        "-vn", "-c:a", "libmp3lame", "-q:a", "0",
     ]
     assert _audio_encode_args(None, "clip.flac") == ["-vn", "-c:a", "flac"]
     assert _audio_encode_args("copy", "clip.m4a") == ["-vn", "-c:a", "copy"]
     assert _audio_encode_args("flac", "clip.flac") == ["-vn", "-c:a", "flac"]
     assert _audio_encode_args("mp3", "clip.mp3") == [
-        "-vn", "-acodec", "libmp3lame", "-b:a", "192k",
+        "-vn", "-c:a", "libmp3lame", "-q:a", "0",
     ]
     with pytest.raises(ValueError) as exc:
         _audio_encode_args("mp3", "clip.m4a")
