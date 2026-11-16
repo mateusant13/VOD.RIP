@@ -37,6 +37,11 @@ Two owner sentences keep recurring, and both are about the SAME two defects:
   is the thing he refuses. The self-cage lives in `scripts/lib/cage.py`; a tool that walks a table calls
   `ensure_caged()` as its first statement.
 
+- **One probe per question, not one probe per answer.** Every `py -3 -c` in this tree imports the backend
+  (models, routes, the archive DB), so each is a real run of the product and the stutter DM counts them:
+  measured 2026-11-16, `60 run(s) of this program from this directory in 60 min` was the MEASURING LANE,
+  not the app. Ask all the questions in one script, print them together, and never loop a probe over a
+  population the last probe already read. The lane that measures must not be the stutter.
 - **Re-check by SLICE, never by re-running the whole suite.** `scripts/suite-gate.py` runs every check under a
   declared CPU ceiling (12 % by default) and returns the child's exit code; six uncapped full-suite runs in one
   day put ~1.9 cores and 14.5 MB/s on the I: volume and the owner's interactive work waited behind it. A heavy

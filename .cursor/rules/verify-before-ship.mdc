@@ -23,6 +23,15 @@ Do **not** end with "restart and try it" as the main proof. That is a last resor
 
 Mocks are for speed and isolation — not for claiming preview, download, or auth "works."
 
+**Never stub the function under test, and never stub the resolver it delegates to.** A test that
+monkeypatches the very function being replaced makes the arm unfalsifiable: it passes on a no-op.
+Measured 2026-11-16 — a matrix-cache fix keyed on `_embed_matrix_paths(mx)`, which is a pure path
+*constructor* from `mx`, so the "fix" was still keying on `mx`; the arm that "proved" it had stubbed
+`_embed_matrix_paths` and could not see that the production reader resolves the pair through
+`_newest_matrix_pair_at_or_below` instead. The arm only bit once it wrote REAL `.npy` files into a tmp
+dir and pointed `_db_path()` at them. Rule: drive the real resolver against real files; patch only the
+leaves (the model, the clock, the network).
+
 ## Strict assertions (VOD.RIP lessons)
 
 Shallow checks lie. Prefer content over status codes:
