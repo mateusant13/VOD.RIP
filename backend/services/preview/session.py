@@ -7580,6 +7580,13 @@ def _pending_session_shell(
     # milliseconds later) and cost the media plane its responsiveness.
     with _manager._lock:
         _manager._sessions[session_id] = shell
+        # A CAP NOBODY APPLIES ON THE WAY IN IS NOT A CAP. This path used to
+        # skip it because the sweep also persists JSON; `_enforce` does neither
+        # (it pops rows and reaps their directories on daemon threads), and the
+        # lock is already held here. Measured 2026-11-15: warming two channels
+        # at 8 slots each left `sessions 27 / max_sessions 12` for up to 60 s,
+        # because the sweeper runs once a minute and this loop ran 16 inserts.
+        _manager._enforce_session_lru_locked()
     return shell
 
 
@@ -7962,6 +7969,7 @@ def _warm_head_session(url: str, platform: str, prefer_height: int) -> PreviewSe
     with _manager._lock:
         _manager._sessions[session_id] = session
         session.timing_created_mono = time.monotonic()
+        _manager._enforce_session_lru_locked()
     # Fills `growing_vod`, the playlist TTL and the duration from the WARMED
     # media playlist (disk read). Without it the rail reports 0 s and the
     # finalizer falls back to its 7200 s placeholder.
