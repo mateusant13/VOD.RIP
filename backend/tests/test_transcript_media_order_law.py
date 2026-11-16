@@ -23,6 +23,15 @@ media-adjacent pair whose `seg_idx` is NOT consecutive. The negative control
 keeps the old pairing predicate in the test and asserts it misses the same pair,
 so a future edit that quietly restores `seg_idx + 1` fails here.
 
+LAWS BOUND HERE (bend_core/LAWS.bend, family 21 -- the gate greps these names):
+  * `a_broken_counter_hides_a_real_neighbour` -- a media-adjacent pair whose
+    counters disagree is still admitted (the test's span arm),
+  * `a_consecutive_counter_is_not_an_admission` -- a consecutive counter with no
+    media adjacency buys nothing (the fixture's third row is not adjacent to the
+    first, and the pair loop never emits it),
+  * `the_admission_is_the_media_adjacency` -- the extensional pin: the admission
+    predicate IS the media adjacency, never the counter.
+
 Run from backend/: python -m pytest tests/test_transcript_media_order_law.py
 """
 from __future__ import annotations

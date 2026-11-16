@@ -1867,3 +1867,61 @@ law inside_the_prefix_the_tier_answers_warm:
 law past_the_prefix_the_tier_answers_cold:
   for has_bytes: Bool
   {Tiered.is_cold(tier_row(has_bytes, False{})) == True{} : Bool}
+
+# LAW FAMILY 21 -- ADJACENCY IS THE MEDIA'S, NOT A STORED COUNTER'S
+#
+# ONE DEFECT, measured over the WHOLE archive 2026-11-16: **558 of 7 933 videos
+# (7.0 %, 1 526 477 rows) carried a `seg_idx` that disagrees with `start_sec`**,
+# because the writer had used that number as a chunk-ARRIVAL counter. Family 19
+# fixed it for NEW rows; the rows already on disk keep the old value, and no
+# migration is safe (`entity_hits` is keyed on
+# `(entity_id, platform, video_id, seg_idx)`, so rewriting 1.5 M counters would
+# orphan them).
+#
+# The span search paired two segments only when `b.seg_idx == a.seg_idx + 1`, so
+# in those videos it REJECTED real neighbours and a phrase split across two
+# adjacent segments was never found -- a recall hole in 7 % of the corpus, and
+# invisible, because a miss looks exactly like "this phrase does not occur".
+#
+# The two quantities are NOT the same fact:
+#   `key_adj`   : the stored counters differ by exactly one.
+#   `media_adj` : the two rows are consecutive in the MEDIA -- what the caller
+#                 actually wants to know.
+# When the writer was right they coincide; the defect is what happens when they
+# do not, so the model keeps them independent on purpose.
+
+type SegPair is Data:
+  SegPair{key_adj: Bool, media_adj: Bool}
+
+def SegPair.key_adj(p: SegPair) -> Bool:
+  match p:
+  case SegPair{key_adj, media_adj}:
+    key_adj
+
+def SegPair.media_adj(p: SegPair) -> Bool:
+  match p:
+  case SegPair{key_adj, media_adj}:
+    media_adj
+
+# "admit this pair as neighbours" -- the reader under audit.
+def admits(p: SegPair) -> Bool:
+  SegPair.media_adj(p)
+
+# A BROKEN COUNTER NEVER HIDES A REAL NEIGHBOUR. This is the arm that was red: a
+# pair consecutive in the media whose counters disagree was rejected, and the
+# phrase spanning it was reported as absent from the corpus.
+law a_broken_counter_hides_a_real_neighbour:
+  {admits(SegPair{False{}, True{}}) == True{} : Bool}
+
+# A CONSECUTIVE COUNTER IS NOT AN ADMISSION BY ITSELF: the half that must
+# survive, or pairing by counter would re-admit the non-neighbours it produced
+# (measured 2026-11-09: a twitch segment and a KICK segment from a different
+# video were joined into one hit because only the counter was compared).
+law a_consecutive_counter_is_not_an_admission:
+  {admits(SegPair{True{}, False{}}) == False{} : Bool}
+
+# THE ADMISSION IS THE MEDIA ADJACENCY (F-6b pin): the whole table in one
+# equation over a binder of the modelled type.
+law the_admission_is_the_media_adjacency:
+  for p: SegPair
+  {admits(p) == SegPair.media_adj(p) : Bool}

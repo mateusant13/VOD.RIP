@@ -1134,3 +1134,33 @@ def Laws.past_the_prefix_the_tier_answers_cold(has_bytes):
       {==}
     case False{}:
       {==}
+
+# --- LAW FAMILY 21 -- adjacency is the media's, not a stored counter's ---------
+# `admits` reduces to `SegPair.media_adj`, so each claim closes by reduction over
+# the pair's own two fields. The nested match is on BOTH fields because a proof
+# over a Data binder has to reach every constructor shape, and the negative
+# control (NEGATIVE_ADJACENCY.bend) restates the same law with the mutant that
+# admits on the counter -- it fails, which is what makes these non-vacuous.
+
+def Laws.a_broken_counter_hides_a_real_neighbour():
+  {==}
+
+def Laws.a_consecutive_counter_is_not_an_admission():
+  {==}
+
+def Laws.the_admission_is_the_media_adjacency(p):
+  match p:
+    case Laws.SegPair{key_adj, media_adj}:
+      match key_adj:
+        case True{}:
+          match media_adj:
+            case True{}:
+              {==}
+            case False{}:
+              {==}
+        case False{}:
+          match media_adj:
+            case True{}:
+              {==}
+            case False{}:
+              {==}

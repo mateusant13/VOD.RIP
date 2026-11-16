@@ -380,6 +380,7 @@ NEGATIVE_KICKCLIP.bend=a_kick_clip_is_warmed
 NEGATIVE_WARMROUTE.bend=a_twitch_row_is_warmed
 NEGATIVE_HANDOVER.bend=a_seek_past_the_prefix_falls_through_to_cold
 NEGATIVE_WARMTIER.bend=no_row_is_both_warm_and_cold
+NEGATIVE_ADJACENCY.bend=a_broken_counter_hides_a_real_neighbour
 EOF
 )"
 EXPECTED_CONTROL_FILES="$(printf '%s\n' "$EXPECTED_CONTROLS" | sed 's/=.*//' | sort)"
@@ -529,6 +530,9 @@ no_row_is_both_warm_and_cold
 a_row_without_bytes_is_never_warm
 inside_the_prefix_the_tier_answers_warm
 past_the_prefix_the_tier_answers_cold
+a_broken_counter_hides_a_real_neighbour
+a_consecutive_counter_is_not_an_admission
+the_admission_is_the_media_adjacency
 EOF
 )"
 GOT_LAWS="$(grep -E '^law[[:space:]]+' "$REPO_WIN/bend_core/LAWS.bend" \
