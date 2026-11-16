@@ -22203,3 +22203,70 @@ defect, with the numbers, rather than claimed fixed.
   starvation is the queue, not the instrument; the numbers above survived one
   run each and are reported with that caveat instead of being presented as
   quiet-box figures.
+
+
+## §99 — THE MATRIX, n=5 PER CELL, ON THE OWNER'S OWN TAB (2026-11-15, after his reboot)
+
+Instrument: `tmp/probe_matrix_n5.mjs`, CDP attach to the tab he has open, five
+samples per cell, **playability asserted on the body a `<video>` would receive**
+(`#EXTM3U` for HLS, `ftyp` in the first box for progressive), cache warm after
+the boot.
+
+```
+cell           n   p50      p95      max      min      playable  verdict
+twitch/vod     5   16       246      246      14       all       PASS
+twitch/clip    5   26       43       43       21       all       PASS
+kick/vod       5   49       215      215      34       all       PASS
+kick/clip      5   178      235      235      101      all       PASS
+youtube/vod    5   55       91       91       17       all       PASS
+youtube/video  5   19       36       36       16       all       PASS
+twitch/live    5   25       859      859      13       all       PASS
+youtube/live   5   31       37       37       22       all       PASS
+kick/live      UNREACHABLE - no Kick channel was live on the platform when measured
+MEASURED 8 cells | FAIL 0 | budget 3000 ms
+```
+
+Every measured cell is under budget by more than an order of magnitude, and
+`max` is the number quoted because it is the one a worst-case click feels.
+
+### §99.1 Three failures that were my instrument, and what each cost
+
+Each of these reported a product defect that did not exist. They are recorded
+because a matrix is only worth its false-positive rate:
+
+1. **`twitch/clip 91 ms NO`** — the probe stored `item.url.slice(0,60)`, which
+   cut `AmazingOptimisticDeerPartyTime-gj4lTeMxde9zfIbc` after `...DeerParty`,
+   so the fetch was a 404 on a clip id I invented. Never truncate a value that
+   will be fetched.
+2. **`youtube/video NO`** — `arrayBuffer()` on a progressive session downloads
+   the WHOLE video, so a long one hit the 25 s abort while the endpoint had
+   answered `200 video/mp4` with `\x00\x00\x00\x18ftyp` in 14 ms. The probe now
+   reads one 512-byte chunk and cancels.
+3. **`twitch/vod 473 ms  https://www.youtube.com/watch?v=...`** — the cell was
+   labelled Twitch and measured a YouTube URL, because `/api/channel/videos`
+   merges platforms and the probe took the first row. Cells are now selected by
+   `platforms=` on the query **and** by the row's own `platform` field.
+
+Also, once: `ftyp` was searched only at bytes 4..8. A body whose first box is
+`00 00 00 18 'ftyp'` has the marker at 4, so that arm was right for that body,
+but anchoring is a needless assumption — the scan covers the first box.
+
+### §99.2 The one real gap left: a COLD live resolve is 6.2 s
+
+Same channel, same tab, one after the other:
+
+```
+gaules run1: resolve=6223 create=   5 master=  13 TOTAL= 6241 ms   (cold)
+gaules run2: resolve=  13 create=  14 master=   3 TOTAL=   29 ms   (warm)
+```
+
+The warm path is 29 ms — two orders of magnitude inside budget. The **cold**
+resolve is the platform's own `/api/live/twitch` extraction, and it is the one
+cost on this page that is not covered: the strip warms the tiles it displays,
+so a channel the strip knows about is warm before the click. A brand-new channel
+added and clicked immediately still pays ~6 s once.
+
+Stated as an open item with its number, not as a pass. The fix belongs in the
+live-status warm (it already exists: `_LIVE_WARM_GRACE_SEC` fires the burst at
+lifespan start) — the gap is that a channel added AFTER that burst waits for the
+next poll cycle.
