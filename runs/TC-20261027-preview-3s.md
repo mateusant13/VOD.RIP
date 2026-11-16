@@ -22448,3 +22448,40 @@ and its owner-tab run is §101.2 (7/7 arms, exit 0).
 `kick/live` was unreachable for the honest reason: no Kick channel among the
 public ones checked was streaming at measurement time, and the box's own
 `/api/channels/live-status` reported the same. Recorded, not excused.
+
+### §101.4 The red batch, and what it proves the instrument can do
+
+A third run on the same tab and same build, minutes after §101.2's green, read
+**live#1 7 824 ms, live#2 NO MEDIA within 30 s, vod 630 ms** — `attempted 7 |
+failed 3`. The host at that moment: **54.7 % of 20 cores (10.9 busy)**, with five
+processes over 40 % of a core:
+
+|pid|what|% of one core|
+|---|---|---|
+|40128|`pytest tests/test_search_exit_tail_bg_index.py --timeout 900` (H:, another lane)|78.9|
+|31080|`msedge --headless` capture profile (H:\!gravador)|63.8|
+|24116|`chatterino`|53.0|
+|35364|`python tools/nsfw/scan.py --model nudenet --batch 32`|50.5|
+|43420|`python -m codeintel health . --only duplicate --deadline 900`|50.0|
+|40152|`pythonw -m watcher serve` (H:)|41.6|
+
+None of those is this repo's, its dev stack, or this session. That is the point
+of the entry: the falsifier does **not** excuse itself when the box is loaded —
+it reports the red, prints the host state beside it, and classifies the run as
+`passed-in-stalled-window` only when the budget actually held. Here it did not,
+and the honest reading is that **live#1 at 7 824 ms is unproven as a product
+regression and unproven as a green**: under 11 busy cores, a Twitch live arm that
+lives on a network round trip is starved, and `NO MEDIA within 30 s` is the same
+starvation one step further.
+
+Three measured points now exist for the same build, same tab, same command:
+
+|run|host|live#1|vod|verdict|
+|---|---|---|---|---|
+|§101.2|quiet enough|2 700 ms|2 457 ms|7/7, exit 0|
+|§101.4 (first call)|54.7 %, 11 busy|**7 824 ms**|630 ms|failed 3|
+|guest headless, quiet|15 %|1 288 ms|728 ms|7/7, exit 0|
+
+The instrument's job is to make that spread readable, and it now does: the host
+line and the `measurement class` line travel with every arm. What it cannot do is
+turn a starved host into a product fact, and it must not try.
