@@ -22420,3 +22420,31 @@ Measured on his tab, `VODRIP_ATTACH=http://127.0.0.1:9222 VODRIP_UI=http://local
 than the guest run (live#1 1 288 / vod 728) because this is his Chrome holding 16
 tabs, one of them a video site with nested iframes; the budget held on both
 surfaces, which is the only claim two runs can make together.
+
+### §101.3 The eight-cell matrix, on his tab, after the client was fixed
+
+`node tmp/probe_matrix_cdp.mjs` (raw CDP on the page socket, `n=5` per cell,
+`Target.activateTarget` first). **MEASURED 8 cells | FAIL 0**, every body
+`#EXTM3U` or `ftyp`:
+
+|cell|n|p50|p95|max|min|playable|
+|---|---|---|---|---|---|---|
+|twitch/vod|5|18|37|37|14|all|
+|twitch/clip|5|15|17|17|14|all|
+|kick/vod|5|29|31|31|25|all|
+|kick/clip|5|91|101|101|87|all|
+|youtube/vod|5|12|24|24|10|all|
+|youtube/video|5|13|17|17|10|all|
+|twitch/live|5|10|11|11|9|all|
+|youtube/live|5|14|17|17|11|all|
+|kick/live|—|—|—|—|—|UNREACHABLE: no Kick channel live on check|
+
+State this as its limit rather than as a product verdict: these numbers are the
+`POST /api/preview/session` round trip plus the first 512 bytes of the media, so
+they say the decision core and the cache answer in tens of milliseconds across
+all eight shapes. They do NOT say a frame paints — that is `verify-live-preview-3s.mjs`,
+and its owner-tab run is §101.2 (7/7 arms, exit 0).
+
+`kick/live` was unreachable for the honest reason: no Kick channel among the
+public ones checked was streaming at measurement time, and the box's own
+`/api/channels/live-status` reported the same. Recorded, not excused.
