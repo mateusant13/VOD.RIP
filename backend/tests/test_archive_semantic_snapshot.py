@@ -162,3 +162,47 @@ def test_a_filtered_scope_newer_than_the_snapshot_still_serves() -> None:
     # The scope JOINS on "has a vector now" and therefore names `late`, which
     # the snapshot cannot score. That must drop the row, not refuse the query.
     assert status.get("reason") != "matrix_scope_mismatch"
+
+
+# --- the CACHE KEY is the snapshot, not the moving head (measured 2026-11-16) ---
+#
+# Keying the matrix cache on MAX(transcript_id) meant every vector the queue wrote
+# moved the key, so the next search re-mapped the 15.7 MB ids index and the 754 MB
+# int8 matrix: bursts of 55-80 MB read at exactly 4 096 bytes per operation every
+# ~4 s against `.archive.db.embeddings.<head>.{ids,mat}.npy` on H: (36 ms/op).
+
+
+def test_a_new_vector_does_not_move_the_matrix_cache_key() -> None:
+    tid = _add("key-a", "o gato felino corre")
+    _save_pair(tid, [tid], _fake_vec(["o gato felino corre"], "passage: "))
+    late = _add("key-b", "um cao latiu")
+    archive_db.set_transcript_embedding(
+        late, _fake_vec(["um cao latiu"], "passage: ")[0].astype("<f4").tobytes()
+    )
+    first = archive_db._embed_matrix_key(tid)
+    assert first[1] == "pair"
+    assert archive_db._embed_matrix_key(late) == first, (
+        "a vector the queue wrote re-keyed the matrix and forces a 754 MB re-map"
+    )
+
+
+def test_a_new_pair_on_disk_does_move_the_matrix_cache_key() -> None:
+    """Negative control: a re-saved snapshot gets a new head in its NAME."""
+    _save_pair(100, [1, 2], np.eye(2, _DIM, dtype=np.float32))
+    before = archive_db._embed_matrix_key(100)
+    _save_pair(300, [1, 2], np.eye(2, _DIM, dtype=np.float32))
+    assert archive_db._embed_matrix_key(300) != before, "a re-saved snapshot was served from the old cache"
+
+
+def test_the_key_names_the_pair_the_reader_loads() -> None:
+    """One resolver: a key can never name a pair the load does not touch."""
+    _save_pair(100, [1, 2], np.eye(2, _DIM, dtype=np.float32))
+    resolved = archive_db._matrix_snapshot(400)
+    assert resolved == archive_db._embed_matrix_paths(100)
+    assert archive_db._embed_matrix_key(400)[2] == tuple(str(p) for p in resolved)
+
+
+def test_without_a_pair_the_live_head_is_the_key() -> None:
+    """The rebuild path reads the blob column, so there the head IS the identity."""
+    assert archive_db._embed_matrix_key(100)[1] == "rows"
+    assert archive_db._embed_matrix_key(100) != archive_db._embed_matrix_key(101)
