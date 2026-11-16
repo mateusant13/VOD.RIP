@@ -22638,3 +22638,52 @@ is invisible by the only test that matters — the video never stops.
 
 The live arm ran out of ROW, not out of buffer: the measurement window was longer
 than what remained of the VOD row. That is the arm succeeding early, not a stall.
+
+### §103.6 The warm census, and the two defects it exposed
+
+`py -3 scripts/measure-top8-warmth.py`, run today against the live app:
+
+```
+TOP 8 per (channel, platform, kind) - 630 rows probed
+WARM 416/419 warmable rows  99.3%   (of 485 probed; 66 past platform retention)
+  Kick 109/112 97.3%   Twitch 235/298 78.9%   YouTube 72/75 96.0%
+1 pair(s) below 8/8: jb_sniper / JBSniperPRIME | YouTube | vod  5/8  cold modes=['never_requested']
+```
+
+**99.3% of every row that is warmable at all is warm.** Read the pair count, not
+the percentage — and then read the pair count's own denominator, which is where
+the two defects are visible.
+
+Of the 14 (channel, platform, kind) pairs below full, **13 have `unwarmable`
+eating the difference**: `anabiasos | Twitch | vod {warm: 0, total: 8,
+unwarmable: 8}` is not eight cold rows, it is eight rows the planner never even
+considers. Only `jb_sniper` has rows that are genuinely cold while warmable
+(`{warm: 5, total: 8, unwarmable: 0}`).
+
+#### Defect A — a transient error persisted as a channel fact
+
+`GET /api/settings` carries `vodErrors` per channel. **9 of 48 channels** have a
+stale one:
+
+|count|platform|text|
+|---|---|---|
+|4|Twitch|`Backend not running. Start the app with: npm run dev (API on http://localhost:7897 + UI on :5173).`|
+|4|Twitch/YouTube/Kick|`The backend is taking too long. Please wait a moment and try again.`|
+|1|Kick|`The backend is taking too long...`|
+
+Channels carrying the first: `kawahri`, `anabiasos`, `alicekasuky`, `loraramos`.
+That text is a developer instruction rendered as channel data, and it is FALSE
+once the backend is up — which it is. These are transient failures written into
+the record as durable facts, and they are what turn 13 pairs into "unwarmable".
+
+#### Defect B — an errorless empty payload cached for 300 s
+
+`GET /api/channel/videos?...&limit=12&days=14` for `JBSniperPRIME` answers
+`videos: []` in **0.01 s**, while `limit=11` answers 11 rows, `limit=13` answers
+12, and `force=1` answers 12 in **22.5 s** (the source works, slowly). An
+errorless empty payload is cached by `_cache_channel_payload` (`channels.py:145`),
+which only refuses when `per_platform_errors` is non-empty. That is the origin of
+the single pair whose rows are genuinely cold: the planner reads an empty page.
+
+Both are dispatched as lanes with the measurements above; this section is the
+record of what the instrument found, not a claim that they are fixed.
