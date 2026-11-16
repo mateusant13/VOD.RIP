@@ -3,7 +3,7 @@
  "harness": "pi",
  "authoritative_record": "runs/TC-20261027-preview-3s.md",
  "section": 105,
- "commit": "daae3f80",
+ "commit": "953f761975",
  "verdict": "PASSED — goal.json falsifier 7/7 arms, exit 0, `measurement class: certified` on the owner's own tab (CDP :9222) with live#1 at 1746 ms; 9-cell preview matrix FAIL 0; live cold-open distribution and its measured cause recorded in §105",
  "claimed_at": "2026-11-15T23:10Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
