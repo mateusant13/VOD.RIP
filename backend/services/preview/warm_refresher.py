@@ -2998,6 +2998,13 @@ def run_pass(
         logger.info("vod warm refresh: pass crashed", exc_info=True)
         return {"error": "crash"}
     finally:
+        # A pass ENDED, however it ended. This is where the cadence is stamped:
+        # a pass that returns early (empty plan, budget stop, crash) still moved
+        # the clock, and the loop's interval reads it across boots.
+        try:
+            _save_state({"last_pass_at": time.time()})
+        except Exception:  # noqa: BLE001 - a lost stamp is a cadence reset, not a failure
+            logger.debug("vod warm refresh: cadence stamp skipped", exc_info=True)
         _pass_lock.release()
 
 
@@ -3043,6 +3050,11 @@ def _cold_twitch_rows(rows: Sequence[dict]) -> List[dict]:
 def _loop(stop: threading.Event) -> None:
     if stop.wait(START_DELAY_SEC):
         return
+    last = load_state().get("last_pass_at")
+    if isinstance(last, (int, float)):
+        left = float(last) + TICK_SEC - time.time()
+        if left > 0 and stop.wait(min(left, TICK_SEC)):
+            return
     while not stop.is_set():
         try:
             run_pass(stop=stop)
