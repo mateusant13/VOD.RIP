@@ -127,6 +127,13 @@ CREATE INDEX IF NOT EXISTS idx_videos_canonical ON videos(canonical_key);
 -- Case-insensitive channel lookup (see _VIDEO_INDEX_SQL): every channel-language
 -- read compares lower(videos.channel), which the plain channel index cannot serve.
 CREATE INDEX IF NOT EXISTS idx_videos_channel_lower ON videos(platform, lower(channel));
+-- The dedupe view (`dedupe_view`) selects exactly (platform, video_id, canonical_key,
+-- channel, title) for EVERY video and groups them by canonical key. Without this
+-- index SQLite scanned the `videos` table itself: MEASURED 2026-11-16 on this box's
+-- archive (23 097 videos) one `dedupe_view()` call took 4 898 ms, and the Kick ingest
+-- paid it PER STREAM (watcher dm-4c5e7492e481a6fac8f8, 48 MB/s at 11 757 ops/s).
+-- As a COVERING index the same call is 62-110 ms.
+CREATE INDEX IF NOT EXISTS idx_videos_dedupe ON videos(platform, video_id, canonical_key, channel, title);
 
 CREATE TABLE IF NOT EXISTS messages (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -997,6 +1004,10 @@ def _ensure_kind_column(conn: sqlite3.Connection) -> None:
 _VIDEO_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_videos_channel ON videos(channel)",
     "CREATE INDEX IF NOT EXISTS idx_videos_canonical ON videos(canonical_key)",
+    # `dedupe_view()` reads five columns of EVERY video; as a covering index the
+    # call goes from 4 898 ms to 62-110 ms on this box's 23 097-row archive.
+    "CREATE INDEX IF NOT EXISTS idx_videos_dedupe"
+    " ON videos(platform, video_id, canonical_key, channel, title)",
     "CREATE INDEX IF NOT EXISTS idx_video_aliases_canonical ON video_aliases(canonical_key)",
     # `idx_videos_channel` cannot serve `lower(channel) = lower(?)`, and that is
     # how EVERY channel-language read asks for a channel's rows. Measured on

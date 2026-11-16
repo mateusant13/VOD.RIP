@@ -180,6 +180,7 @@ def _ingest_one(
     max_download_sec: float,
     quality: Optional[str],
     archive_dir: Optional[str],
+    groups: Optional[list[dict]] = None,
 ) -> dict:
     key = _canonical_key(v.title, v.created_at)
     base = {
@@ -224,6 +225,9 @@ def _ingest_one(
     _ensure_job(job_id, v.id)
 
     action, blocker = dedupe_decision(key, archive_db.dedupe_view())
+    action, blocker = dedupe_decision(
+        key, groups if groups is not None else archive_db.dedupe_view()
+    )
     if action == "skip":
         note = f"skipped: same content already archived on {blocker} (youtube > twitch > kick)"
         _record_note(v.id, key, note)
@@ -326,9 +330,16 @@ def ingest_channel(
     if not slug:
         raise ValueError("Kick channel slug is required")
     vids = kick_api_service.list_channel_videos_api(slug, limit)
+    # ONE view for the whole batch. The dedupe view reads five columns of every
+    # video, and calling it per stream paid that scan N times: MEASURED 2026-11-16
+    # (watcher dm-4c5e7492e481a6fac8f8, 48 MB/s at 11 757 ops/s on the scheduler
+    # thread) one call was 4 898 ms at 23 097 videos, so a 20-stream channel spent
+    # ~98 s of it. The Twitch leg has always loaded it once per channel
+    # (`archive_twitch.ingest_channel_vods`); this is the same shape.
+    groups = archive_db.dedupe_view()
     return [
         _ingest_one(v, slug, download=download, max_download_sec=max_download_sec,
-                    quality=quality, archive_dir=archive_dir)
+                    quality=quality, archive_dir=archive_dir, groups=groups)
         for v in vids[: max(1, int(limit))]
     ]
 
