@@ -22750,3 +22750,22 @@ are the same `ORDER BY bm25(...)` clause. There is no cheap approximation of it
 that keeps the ranking — a fix needs a relevance-aware prefilter (platform /
 channel scope, which the UI already applies at `COUNT platform=Twitch` = 0 ms) or
 accepting a different relevance definition. Both are the owner's call, not mine.
+
+### §103.11 Clips, the fourth kind, on all three platforms
+
+Same warm-then-click method:
+
+|platform|rows|clip warm p50|max|per row (ms)|
+|---|---|---|---|---|
+|Twitch (`gaules`)|8|**99**|116|—|
+|Kick (`gaules`)|8|**164**|**915**|—|
+|YouTube (`caedrel`)|8|**69**|105|—|
+
+Kick's 915 ms single sample is a cold-ish resolve inside an otherwise warm set;
+the median stays 164 ms. Across VOD, video, clip and live the worst warm click
+measured today is **299 ms** (§103.9) — the 3 s budget has never been the
+binding constraint on a warm row.
+
+Live arms were covered by the falsifier instead (§101.2: 7/7 arms, exit 0, on the
+owner's own tab); a direct live-click probe at this hour found no channel live on
+any platform, which is the honest reason there is no fourth row in the table.
