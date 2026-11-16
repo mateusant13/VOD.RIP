@@ -23152,3 +23152,66 @@ bought it.
 - `live#1` was described in an earlier draft of this section as a platform floor and then as a 4-20x
   regression. Both were wrong: the server contributes 16 ms, the browser's rung + decode is the
   remainder, and the two probes measure different things (105.3).
+
+## §106 — the stutter DM (dm-3efa92bfefeedbddc8de): what the measurement says, and the one defect it found in this tree (2026-11-16)
+
+The watcher named `python.exe(23168)` — this project's backend (`python.exe run.py` under
+`node scripts/dev-all.mjs --no-reload`) — as the top pressure of `pwsh.exe(20728)`'s tree at
+`io 0.3MB/s, 30092 ops/s, disk 70.233ms per op`.
+
+### 106.1 The accusation, re-measured
+
+| measurement | result |
+|---|---|
+| `python -m watcher perf` | every stall in the retention window reads **`disk=0ms`**; the worst one, 1425 ms, is attributed to `python.exe(57244)` (a different pid, since gone) |
+| process 23168 vs the physical disk, same 4 s | process **376 read ops/s, 2.38 MB/s**; the **whole disk** 152 read ops/s, 4.17 MB/s, **busy 4 ms/s (0.4%)** |
+| sampled at 0.5 s for 20 s | read-heavy bursts up to 2.35 M read ops/s moving only 5 MB/s — **~2 bytes per op**, i.e. cache/pipe reads, never a disk queue |
+| the archive scheduler at the episode | 42 channels on a 180 s pass, 418 `N VOD(s) upserted` + 635 `archive_kick SKIP` lines in 30 min |
+
+So the tree's op rate is real and its bytes never reach the volume: the box was not waiting on this
+process's IO. The machine-level dominant term at that moment was **commit charge at 78 % of the limit**,
+held by `bun.exe(33740)` (22.49 GB private, 14.5 h old, another `pi-coding-agent` session) — not this
+tree. Stated as a fact about the population, not as an excuse: the exemption note in the DM is correct
+that the pressure is real; it is just not this process's disk queue.
+
+### 106.2 The defect it did find, at `backend/services/preview/hls.py:1646`
+
+The live keeper refreshes any master older than `LIVE_MASTER_KEEPWARM_AGE_SEC`, and **a FAILING refresh
+never updates the cache entry**, so the entry's age only grows and the tick retries it every 5 s —
+forever, with no backoff and no reap. Measured from this project's own log:
+
+```
+sid=67b2a236  failures=3369   sid=3dfe300f  failures=3265   sid=7f60b325  failures=2977
+sid=4930d314  failures=605    sid=57176d26  failures=603    sid=061e2a30  failures=192
+total failed playlist_refresh lines: 11011
+```
+
+11 011 upstream fetches that could not succeed, one per session per 5 s tick (`result=failed:UpstreamPreviewUnavailable`,
+`failed:StalePreviewUrls`, `failed:DownloadError`), each one a DNS/TLS/HTTP attempt plus a timing-ledger
+line. `_LIVE_COLD_ATTEMPTS` already had a 30 s backoff — but only for the `entry is None` branch, so the
+population that was actually dying (`entry` present, refresh failing) was the one with no cap.
+
+**The fix** (`hls.py:1496-1509` state, `1346-1352` stamp, `1646-1651` watched guard, `1671-1672` tile guard):
+a failed refresh stamps `_LIVE_REFRESH_FAILED[session_id]`; a successful one pops it; both keeper loops
+skip a session inside `LIVE_REFRESH_FAIL_BACKOFF_SEC = 120`.
+
+**Ceiling, stated as a number**: a dead session now costs **1 attempt / 120 s = 0.5/min** instead of
+12/min (24x), and the keeper's fan-out is unchanged (`LIVE_TILE_MASTER_REFRESH_PER_PASS = 2`).
+
+**Proof, both arms, on the real functions** (`tmp/probe_keepwarm_backoff.py`, 3 asserts):
+```
+result=failed:RuntimeError
+result=refreshed
+PASS: fail stamps and is skipped | success clears and is not skipped | expiry resumes
+backoff = 120.0s (a dead session: 12 attempts/min -> 0.5/min)
+```
+The negative arm is the second line: a HEALTHY refresh clears the stamp and the guard returns False, so
+the fix cannot silently stop warming live previews. Keeper tests: `pytest -k "keepwarm or live_keep or
+live_master"` -> 14 passed, 1 skipped.
+
+### 106.3 What is NOT yet proven
+
+The running backend was started with `--no-reload`, so it still executes the pre-fix module: the live
+before/after on the app itself needs one reload, and a reload costs the measured 1.65 GB model re-read
+(§"A reload is a 1.65 GB read"). It is deliberately not triggered here — the number above is the
+attempt-rate collapse measured on the real functions, and the app-level count is the next run's job.

@@ -1343,6 +1343,13 @@ def _refresh_playlist_async(
                 )
             except Exception:
                 logger.debug("hls: swallowed in a best-effort path", exc_info=True)
+            # The keeper reads this stamp so a refresh that is failing cannot be
+            # retried every 5 s tick forever (see LIVE_REFRESH_FAIL_BACKOFF_SEC).
+            if session_id:
+                if result.startswith("failed"):
+                    _LIVE_REFRESH_FAILED[session_id] = time.monotonic()
+                else:
+                    _LIVE_REFRESH_FAILED.pop(session_id, None)
 
     try:
         _PLAYLIST_REFRESH_POOL.submit(_run)
@@ -1493,6 +1500,20 @@ LIVE_KEEPWARM_COLD_RETRY_SEC = 30.0
 # session_id -> monotonic stamp of the last COLD attempt (never grows unbounded:
 # one entry per live session, dropped when the session is).
 _LIVE_COLD_ATTEMPTS: dict = {}
+# A REFRESH THAT IS FAILING IS NOT RETRIED EVERY TICK (measured 2026-11-16).
+# The watched loop below refreshes any master older than its TTL, and a FAILING
+# refresh never updates that cache entry, so the entry's age only grows: four
+# abandoned sessions were re-fetched every 5 s tick with `result=failed:*` for
+# up to 7.9 hours straight (`age_ms=28310880` at 11:43; the 30-minute log window
+# carried 635 `archive_kick SKIP` plus a `playlist_refresh result=failed` line
+# per session per tick). A stamp here caps a dead session at one attempt per
+# backoff instead of twelve a minute, while a healthy session is untouched: it
+# pops the stamp on its next successful refresh.
+LIVE_REFRESH_FAIL_BACKOFF_SEC = 120.0
+# session_id -> monotonic stamp of the last FAILED refresh. One entry per live
+# session, popped on success; a session that never recovers leaves one small
+# entry, which is the same order as the session table itself.
+_LIVE_REFRESH_FAILED: dict = {}
 _LIVE_KEEPER_STARTED = threading.Event()
 _LIVE_KEEPER_LOCK = threading.Lock()
 # Decided at import, not per call: the tick is a daemon that outlives any one
@@ -1623,6 +1644,11 @@ def _live_keepwarm_pass() -> None:
         if not master:
             continue
         live_ids.add(session.session_id)
+        # A refresh that FAILED is not retried on the next 5 s tick: its cache
+        # entry never updates, so without this stamp a dead upstream is re-fetched
+        # twelve times a minute forever (LIVE_REFRESH_FAIL_BACKOFF_SEC).
+        if monotonic - _LIVE_REFRESH_FAILED.get(session.session_id, 0.0) < LIVE_REFRESH_FAIL_BACKOFF_SEC:
+            continue
         entry = _playlist_cache(session).get(master)
         # COLD IS COVERED HERE TOO (review 2026-10-30): this loop used to refresh
         # only an entry that already existed, so a session inside its first 90 s —
@@ -1642,6 +1668,8 @@ def _live_keepwarm_pass() -> None:
             break
         if session.session_id in live_ids:
             continue  # already handled above this pass
+        if monotonic - _LIVE_REFRESH_FAILED.get(session.session_id, 0.0) < LIVE_REFRESH_FAIL_BACKOFF_SEC:
+            continue  # its last refresh failed; same backoff as the watched loop
         master = getattr(session, "master_url", None)
         if not master:
             continue
