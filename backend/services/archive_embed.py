@@ -325,9 +325,16 @@ def embed_fingerprint() -> Optional[str]:
 def warmup_if_indexed() -> None:
     """Background-warm the semantic-search stack when the archive already
     holds vectors (the user has run a semantic search before): the ONNX
-    session (~2.5s) and the full-corpus mmap matrix (~5-10s cold page-in)
-    — the first semantic query of a fresh boot then answers in well under
-    a second instead of tens of seconds. Archives without vectors never
+    session (~2.5s) and `_embed_matrix()`, which OPENS the mmap and checks
+    its shape — it does not page the 754 MB matrix in.
+
+    MEASURED 2026-11-16: this docstring used to promise a "~5-10s cold
+    page-in" of the matrix. `np.load(mmap_mode="r")` faults nothing, so the
+    promise was never kept, and it read as a licence to "warm" the matrix by
+    scanning it — which is what the boot did until that scan was removed
+    (4.8 s and ~750 MB per process start, pages gone before anyone clicked).
+    The first real semantic query still pays the scan; that is the algorithm.
+    Archives without vectors never
     pay the load: semantic search stays fully lazy for them (and degrades
     to lexical anyway)."""
     try:

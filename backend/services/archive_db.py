@@ -9343,7 +9343,6 @@ def _semantic_search(
     lang: Optional[str],
     want_yt_video: bool = False,
     status_out: Optional[dict] = None,
-    warm_only: bool = False,
 ) -> Optional[list[dict]]:
     """Concept pass over transcript embeddings: cosine scan of the filtered
     scope with segments embedded lazily (bounded per query), ranked by
@@ -9568,14 +9567,6 @@ def _semantic_search(
         # per id; the Row list was ~100.
         scope_ids = _query_id_array(sql, params)
 
-    if warm_only:
-        # The boot warm exists to make the FIRST real query cheap by faulting the
-        # SQL id-scope and the head. It must NOT fault the 754 MB matrix: those
-        # pages are gone before anyone clicks (measured 2026-11-16 — two searches
-        # one second apart re-read 159 MB and 283 MB of the same mapping), so the
-        # scan was a 750 MB read at every process start with no carry-over.
-        # `_embed_matrix` above still opens the mmap; that is metadata only.
-        return _done([])
     if len(scope_ids) == 0:
         return _done([])  # the pass ran; nothing in scope has a vector
     if scope_ids is ids:
