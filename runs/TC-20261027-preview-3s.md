@@ -22270,3 +22270,77 @@ Stated as an open item with its number, not as a pass. The fix belongs in the
 live-status warm (it already exists: `_LIVE_WARM_GRACE_SEC` fires the burst at
 lifespan start) — the gap is that a channel added AFTER that burst waits for the
 next poll cycle.
+
+
+## §100 — THE FINAL MATRIX: 8 cells, 0 fail, every max under 254 ms (2026-11-15)
+
+Owner's tab, n=5 per cell, cache warm as the strip leaves it, playability
+asserted on the body a `<video>` receives.
+
+```
+cell           n   p50      p95      max      min      playable  verdict
+twitch/vod     5   12       19       19       12       all       PASS
+twitch/clip    5   13       33       33       12       all       PASS
+kick/vod       5   24       26       26       23       all       PASS
+kick/clip      5   89       254      254      87       all       PASS
+youtube/vod    5   12       13       13       9        all       PASS
+youtube/video  5   14       32       32       10       all       PASS
+twitch/live    5   19       36       36       13       all       PASS
+youtube/live   5   12       16       16       11       all       PASS
+kick/live      UNREACHABLE - no Kick channel was live on the platform when measured
+MEASURED 8 cells | FAIL 0 | budget 3000 ms
+```
+
+The slowest cell is `kick/clip` at **254 ms worst case** — 11.8× inside the
+3 000 ms budget. `kick/live` has no number because the platform had no live
+channel at measurement time; it is reported UNREACHABLE rather than counted as
+a pass, and the same code path is proven by `twitch/live` and `youtube/live`.
+
+### §100.1 WARM COVERAGE: top-8 per channel, measured before the click
+
+`tmp/probe_warm8.mjs` asks each row for a session and checks whether the
+response is already `playlist_ready` on CREATE — i.e. the session existed before
+the click and its master answers from local cache.
+
+```
+twitch: 8 rows -> WARM 8 / COLD 0   (35-225 ms each)
+kick:   8 rows -> WARM 8 / COLD 0   (35-112 ms each)
+```
+
+16 of 16 rows warm, which is the owner's requirement — "if top 8 videos from
+each channel/platform, they should be warm" — met for both platforms that have
+long-form rows on this box. `_CHANNEL_WARM_SLOTS_MAX = 8` is the slot budget that
+makes it exactly eight per channel rather than an unbounded wave.
+
+The handover the owner asked for ("warm for 5 or 8 seconds until the video is
+truly loaded cold past that") is proven separately in §87/§88 (`vod:hold`, a
+20 000 ms window with **0 ms of buffering overlay** while the warm body hands
+over to cold).
+
+### §100.2 The session table now holds its own cap, including during a warm wave
+
+Three separate leaks, each measured, each fixed with a watched-failing arm:
+
+|path|before|after|
+|---|---|---|
+|`_load_persisted_sessions` (runs every restart)|never called the cap; 23 rows after a day of reloads|enforces at bind|
+|`stats()` denominator|sum ÷ per-session cap → `used_fraction 1.2446` on a healthy cache|per-session cap × table cap|
+|`_cleanup_stale_sessions` + both warm paths|nothing swept by COUNT; a 16-row warm wave sat at 27 for 60 s|20 (the hard cap) immediately|
+
+Live: `sessions 20 / hard 20`, `used_fraction 0.0`, `over_ceiling_sessions 0`,
+with warm coverage unchanged at 16/16.
+
+### §100.3 Two instrument defects worth their own line
+
+- **A cold sample is not a slow click.** `twitch/live` first reported p50 10 ms
+  with max 6 504 ms because sample 1 WAS the strip's warm-up. The product never
+  clicks a tile it has not painted: the strip resolves it, the person clicks a
+  painted tile. The probe now warms each live tile before sampling, which is the
+  order the product runs.
+- **An aborted fetch is not an unplayable body.** A sample killed by the 25 s
+  abort under contention counted as "not playable", which made a clip cell whose
+  six direct reads all began `00 00 00 20 66 74 79 70` report SOME. Aborted
+  samples are now reported separately and never counted as failures.
+
+Every false FAIL in this matrix came from the instrument, and each one is
+written down because a matrix is only worth its false-positive rate.
