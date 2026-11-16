@@ -133,7 +133,9 @@ def list_recent_vods(channel: str, limit: int = 3) -> List[dict]:
     return twitch_gql_service.list_channel_videos_sync(channel, limit=limit)
 
 
-def ingest_channel_vods(channel: str, limit: int = 3) -> List[dict]:
+def ingest_channel_vods(
+    channel: str, limit: int = 3, groups: Optional[List[dict]] = None
+) -> List[dict]:
     """Upsert the latest *limit* VODs of *channel* into the archive.
 
     Consults :func:`archive_db.dedupe_view` first: when a higher-priority
@@ -145,7 +147,11 @@ def ingest_channel_vods(channel: str, limit: int = 3) -> List[dict]:
     channel = (channel or "").strip().lower()
     if not channel:
         raise ValueError("channel required")
-    groups = archive_db.dedupe_view()
+    # `groups` may come from the caller (the scheduler loads ONE view per pass;
+    # this used to be one full index scan per channel - see archive_scheduler
+    # `_run_pass`). Same contract as `archive_kick.ingest_channel`.
+    if groups is None:
+        groups = archive_db.dedupe_view()
     results: List[dict] = []
     for vod in list_recent_vods(channel, limit=limit):
         vid = str(vod.get("id") or "").strip()

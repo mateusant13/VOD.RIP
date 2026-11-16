@@ -200,7 +200,7 @@ def _ordered_channels(channels: list) -> list:
     return _order_channels(channels, archive_db.priority_channel_keys())
 
 
-def _ingest_twitch(channel: dict) -> None:
+def _ingest_twitch(channel: dict, dedupe_groups: Optional[list] = None) -> None:
     if not _platform_enabled(channel, "twitch"):
         return
     slug = (channel.get("twitchSlug") or "").strip().lower()
@@ -216,7 +216,7 @@ def _ingest_twitch(channel: dict) -> None:
     try:
         from services.archive_twitch import ingest_channel_vods
 
-        rows = ingest_channel_vods(slug, limit=TWITCH_INGEST_LIMIT)
+        rows = ingest_channel_vods(slug, limit=TWITCH_INGEST_LIMIT, groups=dedupe_groups)
         if rows:
             # Same contract as channels.py: touch only after a successful
             # NON-EMPTY fetch, so a dead/empty channel is retried on the
@@ -227,7 +227,7 @@ def _ingest_twitch(channel: dict) -> None:
         logger.info("scheduler twitch ingest %s failed: %s", slug, exc)
 
 
-def _ingest_kick(channel: dict) -> None:
+def _ingest_kick(channel: dict, dedupe_groups: Optional[list] = None) -> None:
     if not _platform_enabled(channel, "kick"):
         return
     # Kick Cloudflare/rate-limit freeze: skip the API walk until it lifts
@@ -243,7 +243,8 @@ def _ingest_kick(channel: dict) -> None:
     try:
         from services.archive_kick import ingest_channel
 
-        rows = ingest_channel(slug, limit=KICK_INGEST_LIMIT, download=False)
+        rows = ingest_channel(slug, limit=KICK_INGEST_LIMIT, download=False,
+                                  groups=dedupe_groups)
         logger.info("scheduler kick ingest %s: %d VOD(s) upserted", slug, len(rows))
     except Exception as exc:  # noqa: BLE001 — Kick API 429 / dead channel
         logger.info("scheduler kick ingest %s failed: %s", slug, exc)
@@ -1026,13 +1027,24 @@ def _run_pass() -> None:
         logger.debug("channel priority prune failed", exc_info=True)
     channels = _ordered_channels(channels)
     _write_pace_origin[:] = [time.monotonic(), _own_written_bytes()]
+    # ONE dedupe view for the whole pass. The view is a full index scan over every
+    # video; MEASURED 2026-11-16 on this box (23 115 videos): 1 109 ms cold (the
+    # pages come off a 15.6 GB file) and 41-110 ms warm, and the Twitch leg asked
+    # for a fresh one PER CHANNEL - 14 channels meant 14 of them per pass, which is
+    # the 2/3 of the profile that landed in `dedupe_view` (watcher
+    # dm-e7def83032f029aa377e). A pass is one population; load it once.
+    try:
+        dedupe_groups = archive_db.dedupe_view()
+    except Exception:  # noqa: BLE001 - a failed view must not kill the pass
+        logger.debug("dedupe view load failed", exc_info=True)
+        dedupe_groups = None
     for ch in channels:
         if _owner_took_over("ingest"):
             return
-        _ingest_twitch(ch)
+        _ingest_twitch(ch, dedupe_groups)
         if _owner_took_over("kick ingest"):
             return
-        _ingest_kick(ch)
+        _ingest_kick(ch, dedupe_groups)
         _pace_own_writes("youtube ingest")
         if _owner_took_over("youtube ingest"):
             return
