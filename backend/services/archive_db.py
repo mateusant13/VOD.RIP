@@ -3803,11 +3803,26 @@ def delete_transcripts(platform: str, video_id: str) -> int:
 
 
 def transcript_for(platform: str, video_id: str, *, raw: bool = False, limit: int = 200_000) -> list[dict]:
-    """Transcript rows for a video, seg_idx-ordered, capped at ``limit``.
+    """Transcript rows for a video, MEDIA-ordered, capped at ``limit``.
+
+    Ordered by ``start_sec`` -- the column that describes the media -- and not
+    by ``seg_idx``. MEASURED 2026-11-16 over the whole archive: **558 of 7 933
+    videos (7.0 %, 1 526 477 rows) carry a seg_idx that disagrees with
+    start_sec**, because the writer used to assign it by chunk ARRIVAL order
+    rather than by the media (fixed for new rows in §95, never repaired for the
+    rows already on disk). Two readers were wrong because of it:
+
+    - this one served 17.6 % of rows out of order, and
+    - ``_dedupe_transcript_rows`` is an ORDER-PRESERVING pass over a time-ordered
+      window that compares each row to the previous KEPT one, so a seg_idx-ordered
+      window made it miss caption duplicates in exactly those videos.
+
+    ``idx_transcripts_video ON transcripts(platform, video_id, start_sec)``
+    supports this order directly; ``seg_idx`` and ``id`` only break ties.
 
     Default is the display shape: overlapping YouTube auto-caption
     duplicates are dropped (see _dedupe_transcript_rows). raw=True returns
-    every stored row — the whisper resume path needs the full seg_idx set
+    every stored row — the whisper resume path needs the full set
     so a deduped read can never make it re-insert an existing segment.
 
     The cap mirrors chat_for's: a 10h ASR VOD is tens of thousands of rows
@@ -3817,7 +3832,7 @@ def transcript_for(platform: str, video_id: str, *, raw: bool = False, limit: in
         dict(r)
         for r in query(
             "SELECT * FROM transcripts WHERE platform = ? AND video_id = ? "
-            "ORDER BY seg_idx LIMIT ?",
+            "ORDER BY start_sec, seg_idx, id LIMIT ?",
             (platform, video_id, limit),
         )
     ]
@@ -7920,10 +7935,21 @@ def _phrase_span_rows(
         by_video.setdefault((r["platform"], r["video_id"]), []).append(r)
     hits: list[dict] = []
     for _key, segs in sorted(by_video.items()):
-        segs.sort(key=lambda r: r["seg_idx"])
+        # ADJACENCY IS ORDER IN THE MEDIA, NOT THE STORED INDEX. The guard here
+        # used to be `b["seg_idx"] != a["seg_idx"] + 1`, which is only true when
+        # seg_idx was assigned in media order -- and it was not: MEASURED
+        # 2026-11-16, 558 of 7 933 videos (7.0 %, 1 526 477 rows) carry a
+        # seg_idx that disagrees with start_sec (the writer used it as a chunk
+        # ARRIVAL counter; §95 fixed new rows only). In those videos the +1 test
+        # rejected REAL neighbours, so a phrase split across two adjacent
+        # segments simply was not found. Sorting by the media clock and pairing
+        # consecutive rows is no weaker than the old test on the axis it guarded
+        # (a large time hole with consecutive seg_idx passed it too).
+        segs.sort(key=lambda r: (
+            r["offset_sec"] if r["offset_sec"] is not None else -1.0,
+            r["seg_idx"],
+        ))
         for a, b in zip(segs, segs[1:]):
-            if b["seg_idx"] != a["seg_idx"] + 1:
-                continue
             a_toks = re.findall(r"[^\W_]+", a["text"].casefold())
             b_toks = re.findall(r"[^\W_]+", b["text"].casefold())
             tok_match = (lambda x, y: x == y) if exact else _tok_eq
