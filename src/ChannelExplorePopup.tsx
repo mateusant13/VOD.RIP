@@ -68,7 +68,7 @@ import {
 import { PreviewTiming, waitVideoPlayable } from './previewTiming';
 import { PreviewStartTimeout } from './previewStartTimeout';
 import { PREVIEW_DEFAULT_VOLUME } from './layoutUtils';
-import { pauseOtherPreviews, autoPauseOtherPreviews, noteUserUnpause, registerPreviewPlayback } from './previewPlaybackBus';
+import { claimAudioFocus, claimAudioFocusIfNewest, noteUserUnpause, ownsAudioFocus, registerPreviewPlayback } from './previewPlaybackBus';
 import { youtubeIframeCommand, youtubeIframeListen } from './youtubeEmbed';
 import {
   EXPLORE_PANEL_DEFAULT_W,
@@ -147,8 +147,8 @@ interface ChannelExplorePopupProps {
     trim?: { start: number; end: number } | null,
     chat?: ChatMarkers | null,
   ) => void;
-  onRegisterPause: (id: string, pause: () => void) => void;
-  onUnregisterPause: (id: string) => void;
+  onRegisterSilence: (id: string, silence: () => void) => void;
+  onUnregisterSilence: (id: string) => void;
   onBringToFront: () => void;
   /** Open an archive hit in the explore-player flow (App owns the popup stack). */
   onOpenHit: (hit: ArchiveSearchHit, video: ArchiveVideoRow | undefined) => void;
@@ -185,8 +185,8 @@ function ChannelExplorePopupInner({
   stackIndex,
   onClose,
   onHandoffToMain,
-  onRegisterPause,
-  onUnregisterPause,
+  onRegisterSilence,
+  onUnregisterSilence,
   onBringToFront,
   onOpenHit,
   frameSnapRect = null,
@@ -399,16 +399,29 @@ function ChannelExplorePopupInner({
   /** Pinned row height (px); 0 = pre-measure (row auto-sized for one frame). */
   const playerColHRef = useRef(0);
   const volumeRef = useRef(PREVIEW_DEFAULT_VOLUME);
+  /** This pane's audio-focus callback: MUTES, never pauses (see
+   *  previewPlaybackBus). Registered with the shared bus AND with the App's
+   *  explore map, so a new preview can make this one quiet without stopping it. */
+  const silenceRef = useRef<() => void>(() => {});
   useEffect(() => {
-    const pause = () => {
+    const silence = () => {
       const video = videoRef.current;
-      if (video && !video.paused) {
-        video.pause();
-        setPlaying(false);
-      }
+      if (!video || video.muted) return;
+      video.muted = true;
+      setMuted(true);
     };
-    return registerPreviewPlayback(pause);
-  }, []);
+    silenceRef.current = silence;
+    const unregister = registerPreviewPlayback(silence);
+    onRegisterSilence(id, silence);
+    // OPENING a preview takes the sound. This fires in click order, so the pane
+    // the user clicked last is the one they hear - a slow load of an earlier
+    // pane can never take the sound back (see claimAudioFocusIfNewest).
+    claimAudioFocus(silence);
+    return () => {
+      unregister();
+      onUnregisterSilence(id);
+    };
+  }, [id, onRegisterSilence, onUnregisterSilence]);
   /** Experimental AI flag (off by default) + "save subtitles with
    *  downloads" (on by default) — read in ONE request, not two.
    *
@@ -603,15 +616,6 @@ function ChannelExplorePopupInner({
   const postYoutubeCommand = useCallback((func: string, args: unknown[] = []) => {
     youtubeIframeCommand(youtubeIframeRef.current, func, args);
   }, []);
-
-  useEffect(() => {
-    const pause = () => {
-      videoRef.current?.pause();
-      setPlaying(false);
-    };
-    onRegisterPause(id, pause);
-    return () => onUnregisterPause(id);
-  }, [id, onRegisterPause, onUnregisterPause]);
 
   // Click-outside: close the quality menu on ANY mousedown outside
   // its own [data-quality-menu] wrapper.
@@ -942,14 +946,25 @@ function ChannelExplorePopupInner({
         postYoutubeCommand('playVideo');
         setPlaying(true);
         noteUserUnpause();
+        claimAudioFocus(silenceRef.current);
       }
       return;
     }
     const video = videoRef.current;
     if (!video || !ready) return;
+    if (!video.paused && video.muted) {
+      // A pane playing muted because another preview owns the sound: the first
+      // click TAKES the sound (this is what the user means by clicking a
+      // playing pane). A second click pauses it.
+      unlockPreviewAudioFromGesture(video, setMuted, volumeRef.current);
+      noteUserUnpause();
+      claimAudioFocus(silenceRef.current);
+      return;
+    }
     if (video.paused) {
       unlockPreviewAudioFromGesture(video, setMuted, volumeRef.current);
       noteUserUnpause();
+      claimAudioFocus(silenceRef.current);
       void playPreviewWithAudio(video, setMuted, volumeRef.current).then(() => {
         setPlaying(!video.paused);
       });
@@ -967,6 +982,10 @@ function ChannelExplorePopupInner({
       setVolume(v);
       postYoutubeCommand(v <= 0 ? 'mute' : 'unMute');
       setMuted(v <= 0);
+      if (v > 0) {
+        noteUserUnpause();
+        claimAudioFocus(silenceRef.current);
+      }
       return;
     }
     const video = videoRef.current;
@@ -980,6 +999,10 @@ function ChannelExplorePopupInner({
     } else {
       video.muted = false;
       setMuted(false);
+      // An explicit unmute is the user choosing this pane as the audible one;
+      // every other preview goes quiet but keeps playing.
+      noteUserUnpause();
+      claimAudioFocus(silenceRef.current);
     }
   }, [youtubeEmbed, postYoutubeCommand]);
 
@@ -1623,9 +1646,17 @@ function ChannelExplorePopupInner({
       setVolume(PREVIEW_DEFAULT_VOLUME);
       if (!initialPlayDoneRef.current && video.paused) {
         initialPlayDoneRef.current = true;
-        autoPauseOtherPreviews(loadingSinceRef.current);
+        // Take the SOUND only if nothing opened/resumed since this load began;
+        // the other panes keep playing, muted (see claimAudioFocusIfNewest).
+        claimAudioFocusIfNewest(silenceRef.current, loadingSinceRef.current);
         void startPreviewPlayback(video, setMuted, PREVIEW_DEFAULT_VOLUME).then(() => {
           setPlaying(!video.paused);
+          // `startPreviewPlayback` unmUTES asynchronously, after another pane
+          // may already have taken the sound. Measured 2026-11-15, 3 panes
+          // opened 150 ms apart: all three ended rs=4 playing muted=true,
+          // because each pane's late unmute beat the next pane's claim. The
+          // ownership test is re-run here, once the sound is actually up.
+          if (!ownsAudioFocus(silenceRef.current)) silenceRef.current();
           if (video.readyState >= 3 && !video.paused && video.currentTime > 0.02) {
             previewTimingRef.current?.markFirstPlayable('canplay_already_playing');
           }
@@ -2139,8 +2170,9 @@ function ChannelExplorePopupInner({
       showClipNotice('error', t('Not a Twitch VOD URL'));
       return;
     }
+    // This pane stops (the user is leaving it for the clip editor); the OTHER
+    // previews keep playing and the clip popup claims the sound when it mounts.
     try { videoRef.current?.pause(); } catch { /* ignore */ }
-    pauseOtherPreviews();
     setClipPopup({
       url: vod.url,
       broadcasterLogin: login,

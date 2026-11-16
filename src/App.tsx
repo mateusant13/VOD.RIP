@@ -115,7 +115,7 @@ import {
 import { PreviewTiming, waitVideoPlayable, notePreviewGesture } from './previewTiming';
 import { noteDiag } from './previewDiag';
 import { createPlaybackStallWatchdog } from './playbackStallWatchdog';
-import { claimAudioFocus, claimAudioFocusIfNewest, noteUserUnpause, registerPreviewPlayback } from './previewPlaybackBus';
+import { claimAudioFocus, claimAudioFocusIfNewest, noteUserUnpause, ownsAudioFocus, registerPreviewPlayback } from './previewPlaybackBus';
 import DownloadConfirmDialog from './components/DownloadConfirmDialog';
 import { formatHmsFull } from './utils';
 import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGate';
@@ -2821,8 +2821,13 @@ export default function App() {
       previewApplyDefaultLevelRef.current = null;
       // The frame is on screen - audio may join now (see `previewAudible`).
       // React writes `muted={previewMuted}` on the next commit, so a user who
-      // muted before the first frame keeps their choice.
+      // muted before the first frame keeps their choice. Also re-check the
+      // audio-focus owner here: going audible is async, and another preview may
+      // have claimed the sound in the meantime (measured 2026-11-15, 3 previews
+      // opened 150 ms apart all ended muted because each late unmute beat the
+      // next claim).
       setPreviewAudible(true);
+      if (!ownsAudioFocus(previewSilenceRef.current)) previewSilenceRef.current();
     };
     video.addEventListener('playing', onFirstPlaying, { once: true });
 

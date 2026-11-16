@@ -58,7 +58,7 @@ import { PREVIEW_DEFAULT_VOLUME, panelPosAfterResize, startPanelResizeDrag } fro
 import { PanelResizeHandles, type ResizeEdge } from '../explorePopupUtils';
 import type { PanelSize } from '../types';
 import { twitchAdBlockHlsConfig } from '../twitchAdBlock';
-import { pauseOtherPreviews, autoPauseOtherPreviews, noteUserUnpause, registerPreviewPlayback } from '../previewPlaybackBus';
+import { claimAudioFocus, claimAudioFocusIfNewest, noteUserUnpause, ownsAudioFocus, registerPreviewPlayback } from '../previewPlaybackBus';
 import { formatHmsFull } from '../utils';
 import ClipDurationAdjustButtons from './ClipDurationAdjustButtons';
 import TwitchLogoIcon from './TwitchLogoIcon';
@@ -229,16 +229,24 @@ function TwitchClipPopupBody({
   useEffect(() => {
     popupRef.current?.focus({ preventScroll: true });
   }, []);
+  /** This popup's audio-focus callback: MUTES, never pauses (see
+   *  previewPlaybackBus). It used to register a pause and call
+   *  pauseOtherPreviews() on mount, so opening a clip stopped every preview on
+   *  screen - the same defect that made 3 open previews render as one picture. */
+  const silenceRef = useRef<() => void>(() => {});
   useEffect(() => {
-    pauseOtherPreviews();
-    const pause = () => {
+    const silence = () => {
       const video = videoRef.current;
-      if (video && !video.paused) {
-        video.pause();
-        setPlaying(false);
-      }
+      if (!video || video.muted) return;
+      video.muted = true;
+      setMuted(true);
     };
-    return registerPreviewPlayback(pause);
+    silenceRef.current = silence;
+    const unregister = registerPreviewPlayback(silence);
+    // OPENING a clip takes the sound in click order; the other previews keep
+    // playing, muted.
+    claimAudioFocus(silence);
+    return unregister;
   }, []);
   /** In-flight window-body drag (move the whole selection along the VOD). */
   const windowDragRef = useRef<{
@@ -431,9 +439,13 @@ function TwitchClipPopupBody({
       setLoading(false);
       video.volume = volumeRef.current;
       if (video.paused) {
-        autoPauseOtherPreviews(loadingSinceRef.current);
+        // Take the SOUND only if nothing opened/resumed since this load began.
+        claimAudioFocusIfNewest(silenceRef.current, loadingSinceRef.current);
         void playPreviewWithAudio(video, setMuted, volumeRef.current).then(() => {
           setPlaying(!video.paused);
+          // The unmute above is async and may land after another preview took
+          // the sound; re-check ownership once the sound is actually up.
+          if (!ownsAudioFocus(silenceRef.current)) silenceRef.current();
         });
       }
     };
@@ -571,6 +583,7 @@ function TwitchClipPopupBody({
     if (!video || !ready) return;
     if (video.paused) {
       noteUserUnpause();
+      claimAudioFocus(silenceRef.current);
       void playPreviewWithAudio(video, setMuted, volumeRef.current).then(() => {
         setPlaying(!video.paused);
       });
@@ -585,6 +598,11 @@ function TwitchClipPopupBody({
     if (!video) return;
     video.muted = !video.muted;
     setMuted(video.muted);
+    if (!video.muted) {
+      // Unmuting picks this clip as the audible preview; the others go quiet.
+      noteUserUnpause();
+      claimAudioFocus(silenceRef.current);
+    }
   }, []);
 
   const setVolumeLevel = useCallback((level: number) => {
@@ -597,6 +615,10 @@ function TwitchClipPopupBody({
     volumeRef.current = v > 0 ? v : volumeRef.current;
     setVolume(v);
     setMuted(v <= 0);
+    if (v > 0) {
+      noteUserUnpause();
+      claimAudioFocus(silenceRef.current);
+    }
   }, []);
 
   // ── Trimmer ──
@@ -783,6 +805,9 @@ function TwitchClipPopupBody({
       if (wasPlaying && video) {
         void playPreviewWithAudio(video, setMuted, volumeRef.current).then(() => {
           setPlaying(!video.paused);
+          // The unmute above is async and may land after another preview took
+          // the sound; re-check ownership once the sound is actually up.
+          if (!ownsAudioFocus(silenceRef.current)) silenceRef.current();
         });
       }
     };

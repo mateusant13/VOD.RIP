@@ -122,8 +122,8 @@ describe("ChannelExplorePopup chat layout loop", () => {
         stackIndex={0}
         onClose={() => {}}
         onHandoffToMain={() => {}}
-        onRegisterPause={() => {}}
-        onUnregisterPause={() => {}}
+        onRegisterSilence={() => {}}
+        onUnregisterSilence={() => {}}
         onBringToFront={() => {}}
         onOpenHit={() => {}}
       />

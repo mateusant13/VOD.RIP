@@ -107,8 +107,8 @@ function renderPopup() {
       stackIndex={0}
       onClose={() => {}}
       onHandoffToMain={() => {}}
-      onRegisterPause={() => {}}
-      onUnregisterPause={() => {}}
+      onRegisterSilence={() => {}}
+      onUnregisterSilence={() => {}}
       onBringToFront={() => {}}
       onOpenHit={() => {}}
     />
@@ -259,8 +259,8 @@ describe("ChannelExplorePopup AI ask", () => {
         stackIndex={0}
         onClose={() => {}}
         onHandoffToMain={() => {}}
-        onRegisterPause={() => {}}
-        onUnregisterPause={() => {}}
+        onRegisterSilence={() => {}}
+        onUnregisterSilence={() => {}}
         onBringToFront={() => {}}
         onOpenHit={() => {}}
       />
@@ -315,8 +315,8 @@ describe("ChannelExplorePopup mini-preview transport buttons", () => {
         stackIndex={0}
         onClose={() => {}}
         onHandoffToMain={onHandoffToMain}
-        onRegisterPause={() => {}}
-        onUnregisterPause={() => {}}
+        onRegisterSilence={() => {}}
+        onUnregisterSilence={() => {}}
         onBringToFront={() => {}}
         onOpenHit={() => {}}
       />
@@ -470,8 +470,8 @@ describe("ChannelExplorePopup session create", () => {
       stackIndex: 0,
       onClose: () => {},
       onHandoffToMain: () => {},
-      onRegisterPause: () => {},
-      onUnregisterPause: () => {},
+      onRegisterSilence: () => {},
+      onUnregisterSilence: () => {},
       onBringToFront: () => {},
       onOpenHit: () => {},
     };

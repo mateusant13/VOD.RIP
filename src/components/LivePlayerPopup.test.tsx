@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { LivePlayerPopup, __resetLivePlayerRegistryForTests, liveQualityCountNow, registerLivePlayer } from './LivePlayerPopup';
 import { EXPLORE_POPUP_Z, LIVE_POPUP_ACTIVE_Z, SEARCH_POPUP_Z } from '../layoutUtils';
 import { registerPreviewPlayback } from '../previewPlaybackBus';
+import { LIVE_DELAY_CEILING_SEC } from '../livePlayerLevels';
 import type { PreviewSessionResponse } from '../types';
 import { dumpDiag, noteDiag, resetDiag } from '../previewDiag';
 
@@ -520,16 +521,18 @@ describe('LivePlayerPopup fast clip', () => {
     expect(screen.queryByTitle('Open the Twitch clip mini-preview at the playhead')).toBeNull();
   });
 
-  it('mounts into the shared preview-pause bus (pauses other previews when a live opens)', async () => {
-    const pauseSpy = vi.fn();
-    const unreg = registerPreviewPlayback(pauseSpy);
+  it('opens WITHOUT pausing or silencing other previews', async () => {
+    // A live stream starts muted, so there is no sound to take on mount and
+    // nothing to silence. It used to call pauseOtherPreviews() here, which
+    // stopped every preview on screen - part of the owner's "3 previews, only
+    // one plays" report of 2026-11-15.
+    const silenceSpy = vi.fn();
+    const unreg = registerPreviewPlayback(silenceSpy);
     try {
       mockFetch();
       renderPopup();
       await screen.findByTitle('Fullscreen');
-      // The live popup's mount calls pauseOtherPreviews() — any other
-      // registered preview (VOD preview, clip popup) is paused.
-      expect(pauseSpy).toHaveBeenCalled();
+      expect(silenceSpy).not.toHaveBeenCalled();
     } finally {
       unreg();
     }
@@ -1746,8 +1749,9 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     const rail = screen.getByRole('slider', { name: 'Seek back into the broadcast (replay)' }) as HTMLInputElement;
     expect(rail.disabled).toBe(true);
 
-    // Live edge = liveSyncPosition(100) + three-segment lag (3 × 2s) = 106;
-    // the ~20s back-buffer window is [106−20, 106−0.75] = [86, 105.25].
+    // Live edge = liveSyncPosition(100) + the sync lag, which is now the
+    // DURATION config (5 s) rather than 3 segments × 2 s: edge 105, and the
+    // ~20 s back-buffer window is [105−20, 105−0.75] = [85, 104.25].
     hls.liveSyncPosition = 100;
     const video = document.querySelector('video') as HTMLVideoElement;
     video.currentTime = 95;
@@ -1758,18 +1762,18 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     expect(video.currentTime).toBe(95); // 90 + 5
 
-    // Clamped to the buffer's leading edge: 5 − 5 → 0 → 86.
+    // Clamped to the buffer's leading edge: 5 − 5 → 0 → 85.
     video.currentTime = 5;
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    expect(video.currentTime).toBe(86);
+    expect(video.currentTime).toBe(85);
 
-    // Clamped just below the live edge (0.75s safety): 110 + 5 → 115 → 105.25.
+    // Clamped just below the live edge (0.75s safety): 110 + 5 → 115 → 104.25.
     video.currentTime = 110;
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(video.currentTime).toBe(105.25);
+    expect(video.currentTime).toBe(104.25);
 
     // Never below 0: early stream (edge 18 → window [0, 17.25]).
-    hls.liveSyncPosition = 12; // edge 18 (three-segment lag)
+    hls.liveSyncPosition = 12; // edge 17 (5 s duration lag)
     video.currentTime = 0;
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(video.currentTime).toBe(0);
@@ -1823,21 +1827,29 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
 });
 
 describe('LivePlayerPopup live latency config', () => {
-  it('targets a sub-second player delay with count-based sync knobs on every platform', async () => {
+  it('holds the live delay to a DURATION ceiling, not a segment count', async () => {
     mockFetchWithLiveSrc();
     renderPopup();
     await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
     const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
 
-    // 3 segments behind the edge — deep cushion for proxy-mediated playback.
-    expect(hls.config.liveSyncDurationCount).toBe(3);
-    expect(hls.config.liveSyncDuration).toBeUndefined();
-    expect(hls.config.liveMaxLatencyDurationCount).toBe(8);
-    expect(hls.config.liveMaxLatencyDuration).toBeUndefined();
+    // The owner's ceiling is "5 seconds of real delay". A COUNT cannot express
+    // it — 3 segments is 18 s on a 6 s-target playlist — so the sync knobs are
+    // duration-form and the count form is explicitly undefined. MEASURED
+    // 2026-11-15: the count form put the playhead ~15 s from the edge on its
+    // own, which is the 20 s the owner compared against Twitch.
+    expect(hls.config.liveSyncDuration).toBe(LIVE_DELAY_CEILING_SEC);
+    expect(hls.config.liveMaxLatencyDuration).toBe(LIVE_DELAY_CEILING_SEC * 2);
+    expect(hls.config.liveSyncDurationCount).toBeUndefined();
+    expect(hls.config.liveMaxLatencyDurationCount).toBeUndefined();
+    // hls.js inflates its own target on every stall; that fights the ceiling.
+    expect(hls.config.liveSyncOnStallIncrease).toBe(0);
 
     // LL-HLS disabled — proxy + LL-HLS stalls cause buffering.
     expect(hls.config.lowLatencyMode).toBe(false);
-    expect(hls.config.maxLiveSyncPlaybackRate).toBe(1.1);
+    // hls.js's catch-up only runs under lowLatencyMode, so this cap is inert;
+    // the popup drives the catch-up itself (see correctLiveDelay).
+    expect(hls.config.maxLiveSyncPlaybackRate).toBe(1.15);
 
     // Deep forward buffer to absorb proxy jitter; ~20s retained back-buffer.
     expect(hls.config.maxBufferLength).toBe(30);
@@ -2724,7 +2736,15 @@ describe('LivePlayerPopup plugin gates', () => {
 
 describe('LivePlayerPopup record button (F-4)', () => {
   it('renders a record control and hands the entry up exactly once', async () => {
-    const onRecordLive = vi.fn(() => new Promise<void>(() => {})); // never settles
+    // TYPED PARAMETERS, because `vi.fn(() => ...)` declares ZERO args and then
+    // `onRecordLive.mock.calls[0][0]` does not typecheck (TS2493: Tuple type
+    // '[]' of length '0' has no element at index '0'). That error sat in the
+    // tree and made every full `tsc --noEmit` run red, which is how a real type
+    // regression would hide behind a known one.
+    // The argument type comes from the component's OWN prop, so this mock
+    // cannot drift from the contract it stands in for.
+    type RecordArgs = Parameters<NonNullable<ComponentProps<typeof LivePlayerPopup>['onRecordLive']>>;
+    const onRecordLive = vi.fn((..._args: RecordArgs) => new Promise<void>(() => {})); // never settles
     render(
       <LivePlayerPopup
         entry={ENTRY}

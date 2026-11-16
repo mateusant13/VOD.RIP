@@ -1,89 +1,118 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+/**
+ * A preview can never pause another preview.
+ *
+ * The owner, 2026-11-15: "when i try multiple at the same time. if i click to
+ * preview 3 videos, maybe the second one that plays only. or the third one. not
+ * even the first one." Measured on his tab, 3 rows clicked 150 ms apart, the
+ * LAST pane to finish loading paused the earlier two (`autoPauseOtherPreviews`
+ * -> registered callback -> `HTMLVideoElement.pause`). These tests pin the
+ * replacement contract: silence, never stop; audio focus follows the preview
+ * the user opened or resumed last.
+ */
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
+  claimAudioFocus,
+  claimAudioFocusIfNewest,
   noteUserUnpause,
-  autoPauseOtherPreviews,
-  pauseOtherPreviews,
+  ownsAudioFocus,
   registerPreviewPlayback,
   resetPreviewPlaybackBusForTests,
-  UNPAUSE_GUARD_MS,
+  silenceOtherPreviews,
 } from './previewPlaybackBus';
 
-describe('previewPlaybackBus auto-pause guard', () => {
+describe('previewPlaybackBus audio focus', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(1_000_000);
     resetPreviewPlaybackBusForTests();
-  });
-
-  afterEach(() => {
-    resetPreviewPlaybackBusForTests();
-    vi.useRealTimers();
   });
 
   const makePlayer = () => {
-    const pause = vi.fn();
-    const unregister = registerPreviewPlayback(pause);
-    return { pause, unregister };
+    const silence = vi.fn();
+    const unregister = registerPreviewPlayback(silence);
+    return { silence, unregister };
   };
 
-  it('auto-pauses other players when no user unpause happened', () => {
-    const { pause, unregister } = makePlayer();
-    autoPauseOtherPreviews(1_000_000);
-    expect(pause).toHaveBeenCalledTimes(1);
-    unregister();
+  it('silences every OTHER preview and never throws', () => {
+    const a = makePlayer();
+    const b = makePlayer();
+    const throwing = () => { throw new Error('boom'); };
+    const unreg3 = registerPreviewPlayback(throwing);
+
+    silenceOtherPreviews(a.silence);
+    expect(a.silence).not.toHaveBeenCalled();
+    expect(b.silence).toHaveBeenCalledTimes(1);
+
+    unreg3();
+    a.unregister();
+    b.unregister();
   });
 
-  it('suppresses the load-complete auto-pause when the user unpaused within 2s', () => {
-    const { pause, unregister } = makePlayer();
-    noteUserUnpause(); // t = 1_000_000
-    vi.setSystemTime(1_000_000 + 2000); // exactly the window edge
-    autoPauseOtherPreviews(1_000_000);
-    expect(pause).not.toHaveBeenCalled();
-    unregister();
+  it('gives audio focus to the preview claimed last, in claim order', () => {
+    const first = makePlayer();
+    const second = makePlayer();
+    const third = makePlayer();
+
+    // Three clicks 150 ms apart: each mount claims focus.
+    claimAudioFocus(first.silence);
+    claimAudioFocus(second.silence);
+    claimAudioFocus(third.silence);
+
+    expect(ownsAudioFocus(third.silence)).toBe(true);
+    expect(ownsAudioFocus(first.silence)).toBe(false);
+    // Each mount silenced the panes that came before it - that is the mute,
+    // and none of them was paused. After the third claim the third is the only
+    // audible pane.
+    expect(first.silence).toHaveBeenCalled();
+    expect(second.silence).toHaveBeenCalled();
+
+    first.unregister();
+    second.unregister();
+    third.unregister();
   });
 
-  it('auto-pauses once the 2s window lapses', () => {
-    const { pause, unregister } = makePlayer();
-    noteUserUnpause(); // t = 1_000_000, before the load starts
-    vi.setSystemTime(1_000_000 + 1000);
-    const loadStartedAt = 1_001_000;
-    vi.setSystemTime(loadStartedAt + UNPAUSE_GUARD_MS + 1);
-    autoPauseOtherPreviews(loadStartedAt);
-    expect(pause).toHaveBeenCalledTimes(1);
-    unregister();
+  it('releases focus when the owning preview unmounts', () => {
+    const owner = makePlayer();
+    claimAudioFocus(owner.silence);
+    expect(ownsAudioFocus(owner.silence)).toBe(true);
+    owner.unregister();
+    expect(ownsAudioFocus(owner.silence)).toBe(false);
   });
 
-  it('suppresses when the user unpaused ANY time while the preview was loading', () => {
-    // Mini preview open + loading for 10s; user unpauses the main preview
-    // during the load; the load-complete must NOT pause it (the "better
-    // rule") — far beyond the 2s window.
-    const loadStartedAt = 1_000_000;
-    const { pause, unregister } = makePlayer();
-    vi.setSystemTime(1_000_000 + 3_000);
+  it('a slow load cannot take the sound back from a preview opened later', () => {
+    const slow = makePlayer();
+    const newer = makePlayer();
+
+    const loadStartedAt = Date.now();
+    // The user clicks a second row while the first is still loading (same tick
+    // is the worst case for the ordering comparison).
+    claimAudioFocus(newer.silence);
+    // The first row finally reaches canplay.
+    expect(claimAudioFocusIfNewest(slow.silence, loadStartedAt)).toBe(false);
+    expect(ownsAudioFocus(newer.silence)).toBe(true);
+    expect(ownsAudioFocus(slow.silence)).toBe(false);
+
+    slow.unregister();
+    newer.unregister();
+  });
+
+  it('a load-complete claims focus when nothing newer is on screen', () => {
+    const only = makePlayer();
+    const loadStartedAt = Date.now() - 5_000;
+    expect(claimAudioFocusIfNewest(only.silence, loadStartedAt)).toBe(true);
+    expect(ownsAudioFocus(only.silence)).toBe(true);
+    only.unregister();
+  });
+
+  it('a user play while a preview is loading keeps the sound with the user', () => {
+    const loading = makePlayer();
+    const resumed = makePlayer();
+
+    const loadStartedAt = Date.now() - 3_000;
     noteUserUnpause();
-    vi.setSystemTime(1_000_000 + 10_000);
-    autoPauseOtherPreviews(loadStartedAt);
-    expect(pause).not.toHaveBeenCalled();
-    unregister();
-  });
+    claimAudioFocus(resumed.silence);
+    expect(claimAudioFocusIfNewest(loading.silence, loadStartedAt)).toBe(false);
+    expect(ownsAudioFocus(resumed.silence)).toBe(true);
 
-  it('pauses when the unpause predates the load window (and the 2s window)', () => {
-    const { pause, unregister } = makePlayer();
-    noteUserUnpause(); // t = 1_000_000, before the preview started loading
-    vi.setSystemTime(1_000_000 + 1000);
-    const loadStartedAt = 1_001_000;
-    vi.setSystemTime(1_001_000 + 10_000);
-    autoPauseOtherPreviews(loadStartedAt);
-    expect(pause).toHaveBeenCalledTimes(1);
-    unregister();
-  });
-
-  it('keeps the user-initiated pause path unguarded', () => {
-    const { pause, unregister } = makePlayer();
-    noteUserUnpause();
-    // A user clicking play in another preview still pauses the rest.
-    pauseOtherPreviews();
-    expect(pause).toHaveBeenCalledTimes(1);
-    unregister();
+    loading.unregister();
+    resumed.unregister();
   });
 });

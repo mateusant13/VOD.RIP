@@ -42,11 +42,19 @@ import {
   filterLiveLevels,
   isSmallPreview,
   liveBroadcastPositionSec,
+  liveCeilingSeekTarget,
   liveChatSlugFromUrl,
+  liveDelay,
+  liveDelayLabel,
+  LIVE_DELAY_CEILING_SEC,
+  LIVE_DELAY_CORRECT_MARGIN_SEC,
+  LIVE_DELAY_CORRECT_MIN_GAP_MS,
+  LIVE_DELAY_HUD_MS,
   livePanelSizeFromAspect,
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
   replaySeekTarget,
+  shouldCorrectLiveDelay,
   type LivePanelAspectClamp,
 } from '../livePlayerLevels';
 import LiveChatPanel, { LIVE_CHAT_PANEL_W } from './LiveChatPanel';
@@ -59,7 +67,7 @@ import { previewRetryAfterError, previewDeadlineVerdict, type PreviewRetryState 
 import { attachPreviewBufferingListeners, bufferingPaintMsFor, isPermanentPreviewFailure, type PreviewBufferingHandle } from '../previewPlayerUtils';
 import { noteDiag } from '../previewDiag';
 import { PreviewTiming } from '../previewTiming';
-import { noteUserUnpause, pauseOtherPreviews, registerPreviewPlayback } from '../previewPlaybackBus';
+import { claimAudioFocus, noteUserUnpause, registerPreviewPlayback } from '../previewPlaybackBus';
 import { nextLiveEntry } from '../liveEntryFallback';
 import { fmtDuration } from '../formatters';
 import { createFullscreenGate, nativeFullscreenAdapter, type FullscreenGate } from '../utils/fullscreenGate';
@@ -238,14 +246,6 @@ const QUALITY_PIN_BUFFER_SEC = 8;
 /** Safety timer — pin the policy level even if the buffer never crosses the
  *  cushion (slow network) so the multi-player cap still lands. */
 const QUALITY_PIN_SAFETY_MS = 15_000;
-// Caption/live AV alignment: backend's CAPTION_TARGET_ALIGN_SEC (~0.9s) is the
-// comment-constant wall target; the player honors it by riding 2 segments
-// behind the edge (~4s at 2s segments) vs the 3-segment baseline (~6s) ONLY
-// while captions are visible (text actually heard) and the stream is stable
-// (forward buffer > 4s). Bounded 2-3, never touches liveSyncDuration
-// (hls.js throws on count+duration mix), lowLatencyMode stays false.
-const CAPTION_LIVE_SYNC_COUNT_CAPTIONED = 2;
-const CAPTION_LIVE_SYNC_COUNT_BASELINE = 3;
 /** Tolerance matching the cached VOD's created_at to the current session
  *  start (fast-clip guard): the CURRENT broadcast's VOD row is created at
  *  stream start; a PREVIOUS broadcast is hours older. ±5 min absorbs clock
@@ -366,19 +366,21 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   useEffect(() => {
     popupRef.current?.focus({ preventScroll: true });
   }, []);
-  // Join the shared preview-pause bus: opening a live pauses every other
-  // preview, and opening a clip/preview elsewhere pauses this live. Without
-  // this, a live kept playing audio under any new preview (user report).
+  // Join the shared preview AUDIO-FOCUS bus: opening a live silences every
+  // other preview (they keep playing), and a preview opened elsewhere silences
+  // this one. It is registered as a SILENCE callback - a live can no longer
+  // PAUSE another preview, which is what made 3 open previews render as one
+  // moving picture (owner report, 2026-11-15).
+  const silenceRef = useRef<() => void>(() => {});
   useEffect(() => {
-    pauseOtherPreviews();
-    const pause = () => {
+    const silence = () => {
       const video = videoRef.current;
-      if (video && !video.paused) {
-        video.pause();
-        setPaused(true);
-      }
+      if (!video || video.muted) return;
+      video.muted = true;
+      setMuted(true);
     };
-    return registerPreviewPlayback(pause);
+    silenceRef.current = silence;
+    return registerPreviewPlayback(silence);
   }, []);
   const hlsRef = useRef<Hls | null>(null);
   const hlsCtorRef = useRef<typeof Hls | null>(null);
@@ -745,7 +747,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   useEffect(() => { setSseReady(true); }, []);
   const [caption, setCaption] = useState<CaptionBlock | null>(null);
   // Caption clock anchor state — refs (mutated by hls events + SSE, read by
-  const pdtAnchorsRef = useRef<{ pos: number; pdt: number }[]>([]);
+  const pdtAnchorsRef = useRef<{ pos: number; pdt: number; dur?: number }[]>([]);
   const captionOriginRef = useRef<number | null>(null);
   const pendingCaptionsRef = useRef<CaptionBlock[]>([]);
   // Stall guard: first fatal BUFFER_STALLED_ERROR nudges to liveSyncPosition;
@@ -1112,53 +1114,112 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // no-ops until its manifest parses), unregister on unmount (reverts the
   // remaining players to their policy for the lower count).
   useEffect(() => registerLivePlayer(() => { applyQualityPolicy(); }), [applyQualityPolicy]);
-  // Caption-aware live sync: when captions are visible (text heard + enabled)
-  // ride 0.6-1.0s closer to the edge (count 2 vs 3) only if buffer > 4s.
-  // One knob, count-only — never touches liveSyncDuration (mix throws).
-  // Hysteresis: downshift at >4.5s, upshift at <3.5s — prevents
-  // oscillation when forward buffer hovers near the 4s threshold.
-  const CAPTION_SYNC_DOWNSHIFT_SEC = 4.5;
-  const CAPTION_SYNC_UPSHIFT_SEC = 3.5;
-  const maybeTuneCaptionLiveSync = useCallback(() => {
-    const hls: any = hlsRef.current;
+  /** RECENT corrections — a seek costs a refill, so the governor is rate
+   *  limited (see LIVE_DELAY_CORRECT_MIN_GAP_MS). */
+  const lastCorrectionMsRef = useRef(0);
+  /** Latest measured real delay, for the HUD. 0 = not measured yet. */
+  const [liveDelaySec, setLiveDelaySec] = useState<number | null>(null);
+
+  /** Every live-delay instrument, read from the state the player already holds
+   *  (frag PDT anchors + hls.js level details). Cheap enough for a HUD tick. */
+  const readLiveDelay = useCallback(() => {
+    const hls = hlsRef.current;
     const video = videoRef.current;
-    if (!hls || modeRef.current !== 'live' || !video) return;
-    const captionOn = captionsEnabled && captionsHeard;
-    const buffered = (() => {
-      try {
-        const b = video.buffered;
-        if (!b || b.length === 0) return 0;
-        return b.end(b.length - 1) - video.currentTime;
-      } catch { return 0; }
-    })();
-    const currentCount = hls.config.liveSyncDurationCount;
-    let want: number;
-    if (captionOn && currentCount === CAPTION_LIVE_SYNC_COUNT_CAPTIONED) {
-      // Currently at count 2 — only shift back to 3 if buffer drops below 3.5s.
-      want = buffered < CAPTION_SYNC_UPSHIFT_SEC
-        ? CAPTION_LIVE_SYNC_COUNT_BASELINE
-        : CAPTION_LIVE_SYNC_COUNT_CAPTIONED;
-    } else if (captionOn && buffered > CAPTION_SYNC_DOWNSHIFT_SEC) {
-      // Currently at count 3 (or baseline) — shift to 2 only when buffer is healthy.
-      want = CAPTION_LIVE_SYNC_COUNT_CAPTIONED;
-    } else {
-      want = CAPTION_LIVE_SYNC_COUNT_BASELINE;
+    if (!hls || !video) return null;
+    const details = hls.latestLevelDetails;
+    return liveDelay({
+      edge: typeof details?.edge === 'number' ? details.edge : null,
+      age: typeof details?.age === 'number' ? details.age : null,
+      anchors: pdtAnchorsRef.current,
+      currentTime: video.currentTime,
+      nowMs: Date.now(),
+    });
+  }, []);
+
+  /** HOLD THE CEILING.
+   *
+   * MEASURED 2026-11-15 (tmp/probe-live-latency.mjs, 60 s per platform), the
+   * relation that decides this design: `trueDelay = edgeAge + (edge - current)`
+   * — the playlist's own staleness plus the playhead's distance from the edge.
+   * With `liveSyncDurationCount: 3` on a 6 s-target playlist the second term was
+   * ~15 s on its own, and hls.js's own catch-up could not close it: its
+   * playbackRate path only runs when `lowLatencyMode` is true, which is
+   * deliberately off here (LL-HLS parts stalled playback behind this proxy).
+   *
+   * So the correction is driven HERE, in two sizes:
+   *  - a playbackRate nudge (costs nothing) while the drift is small;
+   *  - one seek, at most once per LIVE_DELAY_CORRECT_MIN_GAP_MS, when it is
+   *    large — a seek drops the buffer, measured at 10.3 s of `waiting` across
+   *    6 corrections, so it must be rare.
+   */
+  const correctLiveDelay = useCallback(() => {
+    const hls = hlsRef.current;
+    const video = videoRef.current;
+    if (!hls || !video || modeRef.current !== 'live' || video.paused) return;
+    const d = readLiveDelay();
+    if (!d) return;
+    const delay = d.trueDelaySec ?? d.playerDelaySec;
+    if (delay == null) return;
+    // The protocol floor: no player can show anything younger than the newest
+    // published segment, and MEASURED 2026-11-15 that alone is p50 5.35 s Kick /
+    // 4.54 Twitch / 6.61 YouTube. Aim at the ceiling only when it is reachable;
+    // a flat 5 s target chased the floor and bought 20 s of stalls in 45 s.
+    const edgeAgeSec = d.edgeAgeSec;
+    const aimSec = Math.max(
+      LIVE_DELAY_CEILING_SEC,
+      typeof edgeAgeSec === 'number' ? edgeAgeSec + 1 : 0,
+    );
+    const over = delay - aimSec;
+    // Fine correction: bounded-rate playback, no refill. 1.15x is the fast end
+    // of what reads as normal speed (1.2-1.5x is audible as "running").
+    const wantRate = over > 0.15 && over <= 3
+      ? Math.min(1.15, 1 + over * 0.05)
+      : 1;
+    if (Math.abs(video.playbackRate - wantRate) > 0.01) video.playbackRate = wantRate;
+    // Coarse correction: only a large drift earns a seek.
+    const shouldCorrect = shouldCorrectLiveDelay({
+      trueDelaySec: delay,
+      ceilingSec: LIVE_DELAY_CEILING_SEC,
+      marginSec: LIVE_DELAY_CORRECT_MARGIN_SEC,
+      msSinceLastCorrection: Date.now() - lastCorrectionMsRef.current,
+      minGapMs: LIVE_DELAY_CORRECT_MIN_GAP_MS,
+      edgeAgeSec,
+    });
+    if (!shouldCorrect) return;
+    let seekableEnd: number | null = null;
+    try {
+      const s = video.seekable;
+      seekableEnd = s && s.length ? s.end(s.length - 1) : null;
+    } catch {
+      seekableEnd = null;
     }
-    if (hls.config.liveSyncDurationCount !== want) {
-      hls.config.liveSyncDurationCount = want;
-      // Catch-up nudge only when tightening (3→2) and already stable.
-      if (want === CAPTION_LIVE_SYNC_COUNT_CAPTIONED) {
-        const pos = hls.liveSyncPosition;
-        if (typeof pos === 'number' && Number.isFinite(pos)) {
-          // One-time small nudge — capped so it never seeks backward or jumps far.
-          const delta = pos - video.currentTime;
-          if (delta > 0.5 && delta < 6) video.currentTime = pos;
-        }
-      }
-    }
-  }, [captionsEnabled, captionsHeard]);
-  // Re-evaluate on caption state flips and once per FRAG_BUFFERED / timeupdate.
-  useEffect(() => { maybeTuneCaptionLiveSync(); }, [maybeTuneCaptionLiveSync]);
+    const target = liveCeilingSeekTarget({
+      currentTime: video.currentTime,
+      trueDelaySec: delay,
+      ceilingSec: LIVE_DELAY_CEILING_SEC,
+      seekableEnd,
+      edgeAgeSec,
+    });
+    if (target - video.currentTime <= 0.2) return;
+    video.currentTime = target;
+    lastCorrectionMsRef.current = Date.now();
+  }, [readLiveDelay]);
+
+  // One tick drives the HUD and the governor. 500 ms is finer than the 1 s HUD
+  // and cheap: it reads state the player already has (no network, no DOM walk).
+  useEffect(() => {
+    if (mode !== 'live') return;
+    const timer = window.setInterval(() => {
+      const d = readLiveDelay();
+      const delay = d ? (d.trueDelaySec ?? d.playerDelaySec) : null;
+      setLiveDelaySec(delay);
+      correctLiveDelay();
+    }, LIVE_DELAY_HUD_MS / 2);
+    return () => window.clearInterval(timer);
+  }, [mode, readLiveDelay, correctLiveDelay]);
+
+
+
 
 
   // vaft midroll rotation: after repeated stitched segments the backend swaps
@@ -1456,25 +1517,45 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         },
       },
       testBandwidth: false,
-      // 3 segments behind the edge — more cushion than count 2 for
-      // proxy-mediated playback; ~6s at 2s segments.
-      liveSyncDurationCount: 3, // per-platform audio HLS picker lives in backend (_parse_master_audio_url + _resolve_live_master)
-      // hls.js REQUIRES liveMaxLatencyDurationCount > liveSyncDurationCount
-      // — 8 ≈ 16s at 2s segments.
-      liveMaxLatencyDurationCount: 8,
-      // twitchAdBlockHlsConfig injects the DURATION variants (liveSyncDuration
-      // 3 / liveMaxLatencyDuration 10) for the mini preview; hls.js throws on
-      // mixing count + duration variants, so null them — the count knobs
-      // above are the popup's only live-sync geometry.
-      liveSyncDuration: undefined,
-      liveMaxLatencyDuration: undefined,
+      // THE LIVE DELAY CEILING IS A DURATION, NOT A SEGMENT COUNT.
+      //
+      // Measured 2026-11-15 (tmp/probe-live-latency.mjs, 60 s per platform):
+      // `liveSyncDurationCount: 3` multiplied each playlist's own
+      // TARGETDURATION — 6 s on Twitch and Kick — for an 18 s target and a
+      // measured true delay of 19.17 s / 20.10 s. That is the owner's "20
+      // seconds or more behind". A count can only land on 6/12/18 s there, so
+      // it cannot express the 5 s ceiling he asked for; the duration form can,
+      // and it means the same thing on every platform.
+      //
+      // 5 s is reachable: the newest published segment on Kick was 0.70 s old
+      // when fetched straight from the CDN, and `hls.liveSyncPosition` already
+      // clamps itself to `edge - targetduration`, so the knob only has to
+      // describe the ceiling — the closed-loop correction in
+      // `correctLiveDelay` does the rest.
+      liveSyncDuration: LIVE_DELAY_CEILING_SEC,
+      // hls.js REQUIRES liveMaxLatencyDuration > liveSyncDuration; 2x leaves
+      // room for a playlist refresh's own staleness before it force-seeks.
+      liveMaxLatencyDuration: LIVE_DELAY_CEILING_SEC * 2,
+      // twitchAdBlockHlsConfig injects the COUNT variants for the mini preview;
+      // hls.js throws on mixing count + duration variants, so null them — the
+      // duration knobs above are the popup's only live-sync geometry.
+      liveSyncDurationCount: undefined,
+      liveMaxLatencyDurationCount: undefined,
+      // hls.js raises its own target latency by `liveSyncOnStallIncrease` per
+      // BUFFER_STALLED_ERROR. Measured 2026-11-15: six corrections pushed
+      // targetLatency 5 → 11 s, i.e. the recovery itself widened the delay the
+      // owner is complaining about. The ceiling is the ceiling.
+      liveSyncOnStallIncrease: 0,
       // liveDurationInfinity false → the browser sees a FINITE live timeline
       // (duration = buffered end) instead of Infinity, so setting currentTime
       // can seek back into the retained back-buffer above.
       liveDurationInfinity: false,
-      // 1.1× catch-up: slow enough to avoid the "audio/video running" feel
-      // that 1.2-1.5× produces; still recovers from drift within ~10s.
-      maxLiveSyncPlaybackRate: 1.1,
+      // hls.js's OWN playbackRate catch-up only runs when `lowLatencyMode` is
+      // true (`LatencyController.onTimeupdate` returns early otherwise), and
+      // parts stall behind this proxy, so this cap is inert here — kept as the
+      // ceiling for the catch-up LivePlayerPopup drives itself in
+      // `correctLiveDelay`, which is the one that actually runs.
+      maxLiveSyncPlaybackRate: 1.15,
       startPosition: -1,
       autoStartLoad: !replay,
     });
@@ -1584,19 +1665,17 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         frag.rawProgramDateTime,
         typeof frag.programDateTime === 'number' ? frag.programDateTime : null,
       );
-      if (typeof pos !== 'number' || !Number.isFinite(pos) || !Number.isFinite(pdt)) {
-        // No PDT anchor — still re-evaluate caption live-sync on buffer depth.
-        maybeTuneCaptionLiveSync();
-        return;
-      }
+      if (typeof pos !== 'number' || !Number.isFinite(pos) || !Number.isFinite(pdt)) return;
       const anchors = pdtAnchorsRef.current;
       const existing = anchors.findIndex((a) => a.pos === pos);
-      if (existing >= 0) anchors[existing] = { pos, pdt };
-      else anchors.push({ pos, pdt });
+      // `dur` is what dates the NEWEST PUBLISHED segment end — the protocol
+      // floor the 5 s ceiling is measured against (see liveDelay).
+      const dur = typeof frag.duration === 'number' && frag.duration > 0 ? frag.duration : 0;
+      if (existing >= 0) anchors[existing] = { pos, pdt, dur };
+      else anchors.push({ pos, pdt, dur });
       if (anchors.length > CAPTION_MAX_PDT_ANCHORS) {
         anchors.splice(0, anchors.length - CAPTION_MAX_PDT_ANCHORS);
       }
-      maybeTuneCaptionLiveSync();
     });
 
     // DO NOT PAINT AN ERROR OVER A STREAM THAT IS PLAYING.
@@ -2299,6 +2378,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     if (video.paused) {
       userPausedRef.current = false;
       noteUserUnpause();
+      claimAudioFocus(silenceRef.current);
       video.play().catch(() => {});
     } else {
       userPausedRef.current = true;
@@ -2311,6 +2391,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     if (!video) return;
     video.muted = !video.muted;
     setMuted(video.muted);
+    if (!video.muted) {
+      // Unmuting picks this live as the audible preview; the others go quiet.
+      noteUserUnpause();
+      claimAudioFocus(silenceRef.current);
+    }
     if (!video.muted && video.paused) video.play().catch(() => {});
   }, []);
 
@@ -2321,6 +2406,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     video.muted = next === 0;
     setVolume(next);
     setMuted(next === 0);
+    if (next > 0) {
+      noteUserUnpause();
+      claimAudioFocus(silenceRef.current);
+    }
     if (next > 0 && video.paused) video.play().catch(() => {});
   }, []);
 
@@ -2328,18 +2417,32 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const hls = hlsRef.current;
     const video = videoRef.current;
     if (!video) return;
-    // hls.js 1.6.2 exposes the edge as a getter (seekToLiveEdge was removed).
-    const livePos = hls?.liveSyncPosition;
-    if (typeof livePos === 'number' && isFinite(livePos)) {
-      video.currentTime = livePos;
-      return;
-    }
+    // MEASURED 2026-11-15, the bug behind "the LIVE button does not send me to
+    // real time": `hls.liveSyncPosition` is `(edge + age) - liveSyncDuration`
+    // and hls.js clamps it to `edge - targetduration` (6 s on Twitch/Kick), so
+    // the button landed ~6 s behind a playlist that is itself ~3-5 s stale —
+    // 9-19 s of real delay, which is exactly the 20 s the owner compared against
+    // Twitch. Real time is the NEWEST PLAYABLE MOMENT: the seekable end.
+    // (`seekToLiveEdge` was removed in hls.js 1.6.2; `liveSyncPosition` exists
+    // but is a serving target, not the edge.)
+    let target: number | null = null;
     try {
       const s = video.seekable;
-      if (s && s.length > 0) video.currentTime = s.end(s.length - 1);
+      if (s && s.length > 0) target = s.end(s.length - 1);
     } catch {
-      // native-HLS live edge can be behind the seekable end on some platforms
+      target = null;
     }
+    if (target == null) {
+      const livePos = hls?.liveSyncPosition;
+      if (typeof livePos === 'number' && isFinite(livePos)) target = livePos;
+    }
+    if (target == null || !isFinite(target)) return;
+    // Land a hair inside the last frame rather than exactly on the boundary,
+    // which some media stacks resolve to an unbuffered position and stall on.
+    video.currentTime = Math.max(0, target - LIVE_EDGE_SEEK_SAFETY_SEC);
+    // A manual snap supersedes the governor's own spacing, so a press is always
+    // honoured instead of waiting out LIVE_DELAY_CORRECT_MIN_GAP_MS.
+    lastCorrectionMsRef.current = Date.now();
   }, []);
 
   // --- DVR mode switching ---
@@ -2738,8 +2841,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         showClipNotice(t('Not a Twitch VOD URL'));
         return;
       }
+      // This live stops (the user is leaving it for the clip editor); the other
+      // previews keep playing and the clip popup claims the sound when it mounts.
       try { videoRef.current?.pause(); } catch { /* ignore */ }
-      pauseOtherPreviews();
       setClipPopup({
         url,
         broadcasterLogin: slug,
@@ -2766,8 +2870,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       return;
     }
     const twitchUrl = buildVodUrl(twitchVod);
+    // This live stops; the other previews keep playing (see above).
     try { videoRef.current?.pause(); } catch { /* ignore */ }
-    pauseOtherPreviews();
     setClipPopup({
       url: twitchUrl,
       broadcasterLogin: twitchSlug,
@@ -2933,6 +3037,25 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               <span className="inline-flex items-center gap-1 mt-0.5">
                 <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
                 <span className="text-[10px] font-bold text-red-400">LIVE</span>
+                {/* The owner asked to SEE how far behind he is and what the
+                    limit is. `liveDelayLabel` prints `4.2s` inside the ceiling
+                    and `7.9s (5s max)` outside it, coloured red only when the
+                    ceiling is actually being missed. */}
+                {liveDelayLabel(liveDelaySec, LIVE_DELAY_CEILING_SEC) && (
+                  <span
+                    data-testid="live-delay-hud"
+                    title={t('How far behind the broadcast this player is (ceiling {n}s)', {
+                      n: String(LIVE_DELAY_CEILING_SEC),
+                    })}
+                    className={`text-[10px] font-mono tabular-nums ${
+                      liveDelaySec != null && liveDelaySec > LIVE_DELAY_CEILING_SEC
+                        ? 'text-amber-400'
+                        : 'text-zinc-400'
+                    }`}
+                  >
+                    {liveDelayLabel(liveDelaySec, LIVE_DELAY_CEILING_SEC)}
+                  </span>
+                )}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 mt-0.5">
@@ -3393,6 +3516,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               <div className="ml-auto flex items-center gap-1.5">
                 <button
                   type="button"
+                  data-testid="live-snap-button"
                   onClick={() => (mode === 'replay' ? switchToLive() : snapToLiveEdge())}
                   title={mode === 'replay' ? t('Return to live') : t('Snap to live edge')}
                   className="flex items-center gap-1 border-2 border-red-800 bg-red-950/30 px-1.5 py-1 text-[9px] font-bold tracking-wider text-red-400 hover:border-red-500 hover:text-red-300"
