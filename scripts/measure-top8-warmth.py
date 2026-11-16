@@ -154,6 +154,23 @@ def main() -> int:
                     stat["total"] += 1
                     if st.get("ready"):
                         stat["warm"] += 1
+                    elif st.get("session_available"):
+                        # A WARM SESSION IS WARM. `ready` means "a progressive
+                        # head holds bytes", and a YouTube row can NEVER be ready
+                        # when the source offers no progressive muxed rendition.
+                        # MEASURED 2026-11-16 on `tuAjIbgmb2Q` and `jgBClgyWUOY`:
+                        # `youtube: extract ok formats=23 muxed=19`, then
+                        # `resolve pick: muxed_prog=0 dash_sep=False source=None`
+                        # and `prog head warm: upstream HTTP 403 (attempt 2 of 2)`
+                        # -- signature rejected -- while
+                        # `YouTube session snapshot ready` SUCCEEDED. Status then
+                        # answers `ready:false, session_available:true`, and the
+                        # CLICK on those very rows measured **20 ms and 89 ms**.
+                        # Counting them cold made the census report 89.6 % on
+                        # YouTube and name two healthy pairs as the only gaps;
+                        # the gap was in the signal, not in the product.
+                        stat["warm"] += 1
+                        stat["session_only"] = stat.get("session_only", 0) + 1
                     elif st.get("head_mode") == "upstream_unavailable":
                         # A terminal verdict the PASS ITSELF persists and skips
                         # (`services.preview.upstream`, 7 d TTL): the platform
@@ -222,6 +239,14 @@ def main() -> int:
     print(f"TOP {args.top} per (channel, platform, kind) - {rows_probed} rows probed")
     print(f"WARM {total_warm}/{warmable} warmable rows  {pct}%"
           f"   (of {total_rows} probed; {total_unwarmable} past platform retention)")
+    session_only = sum(v.get("session_only", 0) for _, v in pairs)
+    if session_only:
+        # Named, not folded into the number: these rows are warm through the
+        # SESSION SNAPSHOT and can never be `ready`, because the source offers no
+        # muxed progressive rendition (see the classification comment above). A
+        # reader has to be able to tell them from a `ready` row.
+        print(f"  of which {session_only} are warm by session snapshot only"
+              f" (no progressive muxed rendition offered)")
     by_platform: dict = defaultdict(lambda: [0, 0, 0])
     for (name, plat, kind), v in pairs:
         by_platform[plat][0] += v["warm"]
