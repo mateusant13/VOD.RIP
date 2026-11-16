@@ -22544,3 +22544,76 @@ live targets: twitch/live=gaules, youtube/live=<discovered>, kick/live=gaules
 160 ms. The `twitch/clip` SOME from the run before was a single sample; the
 instrument now prints the body prefix of an unplayable sample, so the next SOME
 names what arrived instead of just asserting it was not media.
+
+## §103 — the search audit, re-measured on the real archive (2026-11-16)
+
+§97 read the route and measured on a 8.38 M-row snapshot. The archive has since
+grown and the numbers moved, so this is the same audit re-run against what the
+backend is serving right now.
+
+### §103.1 The population, measured
+
+`H:\VOD.RIP-data\archive.db` — **15 318 953 984 bytes (15 GB)**:
+
+|table|rows|`COUNT(*)` cost|
+|---|---|---|
+|`transcripts`|**8 631 495**|70 ms|
+|`messages`|**29 526 015**|13 028 ms|
+|`videos`|23 047|4 ms|
+
+38 M rows total. The earlier reading of 2 144 ms for the transcripts count was
+the first touch (page cache cold); the steady-state number is 70 ms.
+
+### §103.2 Where the 3 seconds actually go
+
+`GET /api/archive/search` measured end to end, ten queries:
+
+|query|latency|hits|
+|---|---|---|
+|`the`|1 337 ms|20|
+|`test`|1 114 ms|20|
+|`game`|3 343 ms|20|
+|`chat`|3 906 ms|20|
+|`live`|4 421 ms|20|
+|`boss`|2 819 ms|20|
+|`xqc`|260 ms|20|
+|`clip`|3 690 ms|20|
+|`hello`|3 498 ms|20|
+|`world`|2 905 ms|20|
+
+**p50 3 124 ms, max 4 421 ms.** Isolated at the SQL level, one statement at a time:
+
+|statement|cost|
+|---|---|
+|`MATCH` only, `LIMIT 20` (transcripts)|**1 ms**|
+|`MATCH` only, `LIMIT 20` (messages)|**2 ms**|
+|`MATCH` + `ORDER BY bm25(...)` (transcripts)|**1 063 ms**|
+|`MATCH` + `ORDER BY bm25(...)` (messages)|**3 016 ms**|
+
+The index lookup is free. **The global relevance sort is the whole cost**, and
+`messages_fts` is ~2.9× the transcripts leg because 29.5 M rows against 8.6 M.
+That is the finding: a 3 s search on this archive is a full-corpus bm25 ranking,
+not an index miss and not a cache miss.
+
+### §103.3 Guards still hold
+
+|request|result|
+|---|---|
+|`q=a` (1 char)|**400 in 4 ms**|
+|`q=` empty|**400 in 2 ms**|
+|`q="((( ` malformed|degrades, never crashes|
+
+### §103.4 What this says about the product, and what it does not
+
+`/api/archive/search` carries a 30 s `asyncio.wait_for` budget and a 30 s
+generation-keyed cache, so a 3 s search is INSIDE its own contract and is not a
+bug against it. It is still three seconds of a person's attention on every first
+query, and it is the one interactive path in this product that costs as much as
+the preview budget.
+
+Stated as a limit: this audit measured the route's latency, the SQL cost of each
+of its halves, and the guard set. It did not attempt a ranking redesign (a
+two-phase `LIMIT`-then-rescore, a per-platform prefilter, or dropping `messages`
+from the default legs) — those are design changes that need the owner's call on
+what relevance should mean, and the receipt is the place to name the cost, not to
+pick the tradeoff alone.
