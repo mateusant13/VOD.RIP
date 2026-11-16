@@ -1602,3 +1602,32 @@ Measured in this repo: 11 011 `playlist_refresh result=failed` lines (one sessio
 forever. `hls.py` now stamps the failure and skips the session for `LIVE_REFRESH_FAIL_BACKOFF_SEC`
 (120 s), with `tmp/probe_keepwarm_backoff.py` proving all three arms (fail stamps and skips; success
 clears and warms; expiry retries again).
+
+## Uma constante re-derivada dentro do loop é o defeito, não o loop (medido 2026-11-16)
+
+Duas DMs de stutter, vinte minutos de diferença, o MESMO formato de defeito neste repo — e o segundo
+só apareceu porque o primeiro foi tratado como instância e não como classe:
+
+| instância | onde | custo medido | cura |
+|---|---|---|---|
+| `dedupe_view()` por stream | `archive_kick._ingest_one` | **4 898 ms** por chamada (23 097 vídeos), ×20 por canal | índice de cobertura + uma view por lote (`3f030f54`) |
+| `shutil.which` por download | `_find_js_runtime` / `_find_ffmpeg` via `_build_ydl_opts` | **26,9 ms** por opts build (ffmpeg 11,85 + deno 9,67 + node 5,35), 20 379 ops/s a 286 B/op | `_locate_cached` (`66ae502a`) |
+
+**A regra**: resolver uma CONSTANTE de ambiente — um caminho de binário, uma view de schema, um handle
+de modelo, uma lista de canais — **uma vez por processo ou por lote**, nunca por item. A constante é
+função de PATH, do disco e do schema; nada disso muda entre dois itens de um mesmo loop, então pagá-la
+N vezes é trabalho inventado, e o custo aparece como I/O de arquivo pequeno (uma `stat` por op) no
+processo interativo.
+
+- **Onde procurar primeiro**: qualquer função chamada de dentro de um `for`/listcomp que faça
+  `shutil.which`, `os.path.exists`, um `SELECT ... GROUP BY` sobre a tabela inteira, um `yaml/json.load`
+  de um arquivo fixo, ou um `Path(...).rglob`. Cada uma dessas é uma resposta que não muda.
+- **A armadilha do cache**: um positivo dura o processo; um NEGATIVO precisa de TTL (`_RUNTIME_MISS_TTL_S`
+  = 60 s aqui), senão uma instalação que chega no meio da sessão nunca é vista.
+- **O falsificador é um contador de chamadas**, não um cronômetro: `backend/tests/test_ytdlp_locator_cache.py`
+  (50 chamadas → 1 probe, chaves por engine, e o braço negativo — resposta trocada no disco é apanhada
+  depois do TTL) e `backend/tests/test_archive_kick_dedupe_batch.py` (uma view por lote de 20). O braço
+  RED foi medido: com `_locate_cached` curtocircuitado o contador dá **50** e o teste falha.
+- **Um cache que vaza entre testes é um segundo defeito**: o cache é global ao processo por desenho, e
+  um `C:\ffmpeg\bin` falso deixado por um teste quebrou um teste de settings não relacionado com
+  `'NoneType' object is not subscriptable` — por isso `teardown_function` limpa os dois dicionários.
