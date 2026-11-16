@@ -22485,3 +22485,28 @@ Three measured points now exist for the same build, same tab, same command:
 The instrument's job is to make that spread readable, and it now does: the host
 line and the `measurement class` line travel with every arm. What it cannot do is
 turn a starved host into a product fact, and it must not try.
+
+### §101.5 `-k` is not a slice, and the four "failures" it invented
+
+Chasing the warm-suite red produced a clean negative result worth writing down,
+because it is the shape of a false regression:
+
+|invocation|result|
+|---|---|
+|`pytest tests/ -k "warm or preview or ..."`|**4 failed**, 973 passed|
+|`pytest tests/test_warm_plan_input_law.py`|4 passed|
+|the three "failing" files together|31 passed|
+|`pytest tests/test_archive_watchdog.py`|10 passed|
+|the real warm slice, **by file**, 128 files|**819 passed**, 1 skipped, 0 failed|
+
+`-k` selects individual TESTS inside files whose arms share module state, so it
+cuts a suite into an order the suite was never written for. `test_archive_watchdog.py`
+alone is 10/10 and under `-k` it fails at `len(vids) == 1` — the capture thread
+never got its window. That is an argument about `-k`, not about the code.
+
+`scripts/suite-gate.py` already names slices as FILE GLOBS and passes the files
+(`:100-108`), which is why the gate is the instrument of record and a hand-typed
+`-k` is not. The warm slice stands at **819 passed / 0 failed**.
+
+The one real red found on the way is fixed in `549461ad` (a stale CBR mp3 pin
+against a VBR table).
