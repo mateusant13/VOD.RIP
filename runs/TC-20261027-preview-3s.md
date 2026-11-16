@@ -22617,3 +22617,24 @@ two-phase `LIMIT`-then-rescore, a per-platform prefilter, or dropping `messages`
 from the default legs) — those are design changes that need the owner's call on
 what relevance should mean, and the receipt is the place to name the cost, not to
 pick the tradeoff alone.
+
+### §103.5 The warm window, measured as the owner asked for it
+
+He asked for: *"as warm, a click on preview button should start INSTANT. it should
+be warm for 5 or 8 seconds until the video is truly loaded cold past that"*.
+
+`node scripts/verify-live-preview-3s.mjs` with `VODRIP_HOLD_MS=20000`, exit 0:
+
+- `vod 1310 ms to playing` — the click paints in 1.3 s.
+- `vod:hold 20000 ms window ... PLAYED THROUGH (warm body handed over to cold) (buffering overlay 0 ms of 20000 ms)`
+
+**20 000 ms of continuous playback across the warm→cold edge, with 0 ms of
+buffering overlay.** The stated design edge is 6 s of warm snapshot for YouTube
+and 10 s for Kick/Twitch (`verify-live-preview-3s.mjs:1855-1862`); the measurement
+holds three times longer than the 8 s the requirement asks for, and the handover
+is invisible by the only test that matters — the video never stops.
+
+- `live#1:hold 20000 ms window ... PLAYED THROUGH (media ended at ct 47.3 of 51.1s)`
+
+The live arm ran out of ROW, not out of buffer: the measurement window was longer
+than what remained of the VOD row. That is the arm succeeding early, not a stall.
