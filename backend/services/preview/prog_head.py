@@ -130,15 +130,26 @@ def _prog_head_dir() -> Path:
 # in 8 ms — the client asks before every click. One listing serves every probe
 # inside the window; a write in this process invalidates it so a fresh head is
 # visible on the next probe, and the TTL only bounds a cross-process writer.
-_PROG_INDEX_TTL_SEC = 2.0
+#
+# THE TTL IS A CROSS-PROCESS BOUND, SO IT MUST SURVIVE ONE WARM PASS, NOT ONE
+# PROBE. MEASURED 2026-11-16 (watcher dm-af56d83727176c82fcdc): the directory
+# held 1 415 entries and one `scandir` costs 1.5-2.3 ms on this box, while a
+# `vod warm refresh` pass runs 45-121 s and probes one row at a time through
+# `age() -> prog_head_status -> _best_prog_head -> _prog_head_matching`. At 2 s
+# that is 22-60 re-listings of 1 415 names per pass, every 5 minutes, for a
+# window in which nothing but this process writes. Every head-write path calls
+# `invalidate_prog_head_index()` (the TODO that the docstring above promised),
+# so the freshness the 2 s bought is already guaranteed in-process.
+_PROG_INDEX_TTL_SEC = 30.0
 _prog_index_lock = threading.Lock()
-_prog_index_cache: dict = {"at": 0.0, "dir": None, "names": ()}
+_prog_index_cache: dict = {"at": 0.0, "dir": None, "names": (), "match": {}}
 
 
 def invalidate_prog_head_index() -> None:
     """Forget the cached listing; the next probe re-reads the directory."""
     with _prog_index_lock:
         _prog_index_cache["at"] = 0.0
+        _prog_index_cache["match"] = {}
 
 
 def _prog_head_names() -> tuple:
@@ -163,13 +174,32 @@ def _prog_head_names() -> tuple:
     except OSError:
         names = ()
     with _prog_index_lock:
-        _prog_index_cache.update(at=time.time(), names=names, dir=key)
+        _prog_index_cache.update(at=time.time(), names=names, dir=key, match={})
     return names
 
 
 def _prog_head_matching(prefix: str, suffix: str) -> list:
-    """Names starting with *prefix* and ending with *suffix* (no stat)."""
-    return [n for n in _prog_head_names() if n.startswith(prefix) and n.endswith(suffix)]
+    """Names starting with *prefix* and ending with *suffix* (no stat).
+
+    The filtered set is memoised for the life of ONE listing: a warm pass probes
+    624 rows against a 1 415-entry directory, and each row asks for the same
+    prefixes with different suffixes (`.json` in `_best_prog_head`, `.noprog.json`
+    and `.hls.json` in the verdict probes). Without the memo every row re-walked
+    all 1 415 names once per suffix. The value is bound to the listing TUPLE by
+    identity, so a refresh (or `invalidate_prog_head_index`) drops it with the
+    names it was derived from.
+    """
+    names = _prog_head_names()
+    key = (prefix, suffix)
+    with _prog_index_lock:
+        cached = _prog_index_cache["match"].get(key)
+        if cached is not None and cached[0] is names:
+            return list(cached[1])
+    matched = tuple(n for n in names if n.startswith(prefix) and n.endswith(suffix))
+    with _prog_index_lock:
+        if _prog_index_cache["names"] is names:
+            _prog_index_cache["match"][key] = (names, matched)
+    return list(matched)
 
 # A 2 MiB head is ~20-35 s of 360p: enough for instant start + early playback.
 # It is NOT enough to answer `loadedmetadata`, which is the number the person
