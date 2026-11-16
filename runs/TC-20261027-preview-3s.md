@@ -22882,3 +22882,105 @@ painted no frame before the cold body arrived at +1 357 ms. The live arm still
 met budget from cold (2 617 ms), and the gap is 0 ms, so this is not a stall; it
 is the live warm tier giving less than the VOD tier does. Recorded as a gap in
 the live warm path, not as a preview failure.
+
+## §104 — the transcription audit, run to the whole population (2026-11-16)
+
+§95 fixed the transcript WRITER from a 5.3 % sample. This section is the same
+question asked of every row on disk, because a writer fix that leaves the old
+rows broken fixes nothing that a reader can see.
+
+### §104.1 The population, and how it was measured
+
+Full scan, no sampling: every `(platform, video_id)` group in `transcripts` was
+read **ordered by `seg_idx`** and every adjacent pair compared. A video is "out
+of order" when some adjacent pair in `seg_idx` order has `start_sec` going
+backwards. `H:\VOD.RIP-data\archive.db`, 56 s, 8 651 686 rows read.
+
+```
+videos with >1 row : 7 933
+rows scanned       : 8 651 686
+videos OUT OF ORDER: 558 of 7 933   (7.0 %)
+rows in those videos: 1 526 477     (17.6 % of all rows)
+```
+
+The 558 are not small videos: the worst is `kick/05a17e99…` with 4 736 rows and
+**973 inversions**, then 5 698 rows / 1 247 inversions, 4 986 / 1 392.
+
+**Why not renumber.** `entity_hits` is keyed on
+`(entity_id, platform, video_id, seg_idx)`. Rewriting 1.5 M counters would
+silently orphan every entity hit attached to those rows — a data-loss defect
+dressed as a repair — and the FTS `AFTER UPDATE` trigger would run a
+delete+insert per row for text that never changed. The counter is not the
+problem: READING IT AS THE MEDIA ORDER was.
+
+### §104.2 Three readers were wrong, not one
+
+|reader|what it did|what the 7 % did to it|
+|---|---|---|
+|`transcript_for`|`ORDER BY seg_idx`|served 17.6 % of rows out of order|
+|`_dedupe_transcript_rows`|order-preserving pass, each row compared to the previous KEPT one|missed caption duplicates whenever the twin was adjacent in TIME but not in `seg_idx`|
+|`_phrase_span_rows`|paired only when `b.seg_idx == a.seg_idx + 1`|**rejected real neighbours** — a phrase split across two adjacent segments was reported as absent|
+
+All three now order by the media clock. `start_sec` was already the convention
+elsewhere in the same file (`transcript_offsets` is "time-ordered by
+start_sec"), so `transcript_for` was the outlier.
+
+### §104.3 The index was never usable, so the fix is also faster
+
+`idx_transcripts_video ON transcripts(platform, video_id, start_sec)` — the
+index that exists for this read **cannot** answer `ORDER BY seg_idx`. Measured
+over three of the broken videos (15 420 rows, best of 3):
+
+|order|time|
+|---|---|
+|`ORDER BY seg_idx`|153 ms|
+|`ORDER BY start_sec, seg_idx, id`|**105 ms**|
+
+The plan is `SEARCH transcripts USING INDEX idx_transcripts_video` plus
+`USE TEMP B-TREE FOR RIGHT PART OF ORDER BY` — the index gives the media order
+and only the ties are sorted.
+
+### §104.4 The falsifier separates the two predicates on real data
+
+`twitch/2910618829`, segments at `seg_idx` 28 and 39, **0.90 s apart in the
+media** (i.e. genuinely consecutive speech). Phrase `"value value outro feco"`:
+
+|predicate|hits|
+|---|---|
+|old: `b.seg_idx == a.seg_idx + 1`|**0**|
+|new: consecutive in media order|**1**|
+
+A miss is indistinguishable from "this phrase does not occur", which is why this
+class of defect survives a green test suite.
+
+### §104.5 One limitation found and NOT fixed, named
+
+The span pass prefilters with FTS over the phrase's tokens of **4+ characters**.
+When one half of a split phrase is entirely short tokens (`"…final de semana"` |
+`"dá pra jogar…"` — only `semana` qualifies), the second segment is never
+admitted to the candidate pool, so the pair cannot form. Measured on the same
+broken video: `"de semana dá pra"` answers 0 hits even after the fix.
+
+Not fixed, deliberately: the prefilter is what keeps the pass proportional to
+the phrase's rarity, and the same cost gate already refuses pools above 60 000
+rows (measured: `"cargo"/"this"` admits 473 592 rows and the pass is skipped by
+design). Removing the prefilter would make the pass a full-corpus scan, which
+§103.2 already shows is the 3-second problem in a different costume.
+
+### §104.6 Law family 21
+
+The reader half had no law, so it had nothing but a test between it and a quiet
+regression. Added `bend_core/LAWS.bend` family 21 over the two quantities the
+defect conflated:
+
+- `a_broken_counter_hides_a_real_neighbour` — `admits(SegPair{False, True}) == True`,
+- `a_consecutive_counter_is_not_an_admission` — `admits(SegPair{True, False}) == False`,
+- `the_admission_is_the_media_adjacency` — the F-6b pin, `for p: admits(p) == media_adj(p)`.
+
+`SegPair` is the first **Data-typed law binder** in this tree; the proof has to
+qualify the constructor as `Laws.SegPair`, and bend names the failure
+`unknown: SegPair` when it is not. `NEGATIVE_ADJACENCY.bend` restates the first
+law with the shipped mutant and fails naming it in `Location:`.
+
+Gate: **91 laws, 22 controls, every pinned law mirrored over 65 files, both
+tamper probes detected, `== gate green ==`**.
