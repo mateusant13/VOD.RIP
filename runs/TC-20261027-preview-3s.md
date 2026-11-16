@@ -22662,19 +22662,31 @@ considers. Only `jb_sniper` has rows that are genuinely cold while warmable
 
 #### Defect A — a transient error persisted as a channel fact
 
-`GET /api/settings` carries `vodErrors` per channel. **9 of 48 channels** have a
-stale one:
+**CORRECTED later the same day.** The first reading of this section said these
+errors "turn 13 pairs into unwwarmable". That was wrong, and the measurement that
+refutes it is in the code: `isHiddenChannelPlatformError` returns `true`
+unconditionally and `formatChannelErrorMessage` returns `null`, so the banner is
+never rendered; and the census's `unwarmable` comes from
+`head_mode == "upstream_unavailable"` or `past_retention` only — `vodErrors` is
+never read. The 13 short pairs of that first run were `past_retention` /
+`upstream_unavailable` rows, and the Twitch half of that turned out to be
+mispruned HIGHLIGHTS (§103.8), not errors.
+
+What survives is smaller and still real: `GET /api/settings` carries `vodErrors`
+per channel and **7 of 48** still hold a stale string:
 
 |count|platform|text|
 |---|---|---|
 |4|Twitch|`Backend not running. Start the app with: npm run dev (API on http://localhost:7897 + UI on :5173).`|
-|4|Twitch/YouTube/Kick|`The backend is taking too long. Please wait a moment and try again.`|
-|1|Kick|`The backend is taking too long...`|
+|2|YouTube|`The backend is taking too long. Please wait a moment and try again.`|
+|1|Kick/Twitch|`The backend is taking too long...`|
 
 Channels carrying the first: `kawahri`, `anabiasos`, `alicekasuky`, `loraramos`.
-That text is a developer instruction rendered as channel data, and it is FALSE
-once the backend is up — which it is. These are transient failures written into
-the record as durable facts, and they are what turn 13 pairs into "unwarmable".
+That text is a developer instruction stored as channel data and is FALSE once the
+backend is up — which it is. Its one functional residue is
+`streamsFetched: … || Boolean(errs.YouTube)`: a stale YouTube error keeps that
+channel re-fetching streams on every prefetch pass. Cost, not correctness, and no
+warm-coverage effect.
 
 #### Defect B — an errorless empty payload cached for 300 s
 
