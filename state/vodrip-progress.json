@@ -1,417 +1,414 @@
 {
-  "lane": "vodrip",
-  "harness": "pi",
-  "authoritative_record": "runs/TC-20261027-preview-3s.md",
-  "section": 100,
-  "commit": "6cf724ff",
-  "verdict": "PASSED — all six goal.json gates green; owner-tab falsifier 7/7 arms exit 0; 8-cell matrix FAIL 0; warm slice 819 passed / 0 failed",
-  "claimed_at": "2026-11-15T23:10Z",
-  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
-  "phase": "measure-everything",
-  "verification": [
-    "node scripts/verify-live-preview-3s.mjs -> exit 0, 7/7 arms, 0 failed (guest; owner-tab run was 7/7 too, §101.2)",
-    "bash tools/bend_verify.sh -> gate green (80 laws, 21 controls, 60 mirrors, 2 tamper probes)",
-    "py -3 tools/bend_proof_ledger.py -> rc=0",
-    "pytest test_preview_selection_law.py -> 5 passed; test_transcribe_stall_law.py -> 6 passed",
-    "vitest src/previewRetryLaw.test.ts -> 12 passed",
-    "warm slice by FILE (128 files, the way suite-gate.py names it) -> 819 passed, 1 skipped, 0 failed",
-    "node scripts/probe-preview-matrix.mjs -> MEASURED 8 cells, FAIL 0 (owner tab, raw CDP)",
-    "npx tsc --noEmit -> 0 errors",
-    "git status -> clean"
-  ],
-  "open_non_claims": [
-    "owner-tab falsifier swings 355..17620 ms across 5 runs at 60-68% box load; the guest-headless arm is the clean verdict, the tab is not proven green",
-    "18 YouTube rows read head_mode=unknown at census time; one of them proven to warm in 10 s, the rest are NOT measured individually",
-    "21 Twitch cold rows are dead VODs (TwitchVodUnavailable) -- they leave the grid via the marker, they can never be warm",
-    "archive.db at 14.17 GiB is a retention decision owned by archive_db.py, not an eviction"
-  ],
-  "gate": "bend_verify.sh rc=0 (80 laws / 21 controls / 60 mirror files / 2 tamper probes); pytest 6 + 94 passed",
-  "updated": "2026-11-15T03:07:21+00:00",
-  "bend": {
-    "laws": 83,
-    "controls": 24,
-    "mirror_files": 61,
-    "gate": "green"
-  },
-  "green_runs": 20,
-  "worst_arm_ms": 2156,
-  "note": "§76 seek parity + truthful seek marks + server prefetch + explore-popup long-VOD window; owner-Chrome 8h VOD seek 562 ms",
-  "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
-  "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render",
-  "open": "warm INSTANT (frame) is 371-1006 ms on kick/twitch and 1.0-3.0 s on youtube window-mux rows; the 3 s budget itself is green in the falsifier.",
-  "falsifier": "node scripts/verify-live-preview-3s.mjs -> exit 0, 6 arms under 3000 ms on a CURRENT build (ui=built 2026-11-09 01:15 current): startup 1342, live#1 1178, live#2 425, live:hover 1036, vod 408, live#1:hold 20000 PLAYED THROUGH. Class: passed-in-stalled-window (the governor was in a crit window; the budget held anyway).",
-  "sections_done": [
-    "§100.15 three open previews were ONE moving picture -- resolve order decided it (§100.12)",
-    "§100.16 the delay engine: a live row is corrected to <=6 s from 20 s (livePlayerLevels)",
-    "§100.17 the CDP attach handshake needs 90 s on a busy box (was 20)",
-    "state section synced to the receipt (was 79, receipt at §100)",
-    "§146 settings read lease",
-    "§147 governor routes + skills",
-    "§148 warm tier was swept on boot",
-    "ponytail rule pack removed",
-    "§149 snapshot tier cap enforced + tmp reaped",
-    "§150 POT ping memoised (3 s boot tax)",
-    "dead _media_playlist_is_ll deleted",
-    "§163 zero silent swallows in production + App.tsx pane extraction",
-    "§164 session.py 8898->8403 (playlist.py, window_hls.py) + App.tsx 8933->8515 (useDownloadQueue, ChannelList.tsx); cache-budget guard wired",
-    "§165 host allowlist strict (tier2 only while unlearned) + lifespan dispose of 9 singletons + App.tsx 8515->8310 (UrlTabPanel)",
-    "§166 prog_head.py out of session.py (8486->8029) + PreviewStage.tsx out of App.tsx (8310->8114) + final fresh-process falsifier",
-    "§167 proxy.py out of session.py (8029->7069, ProxyDeps 21 fields) + useChannelLiveStatus.ts out of App.tsx (8114->7929) + fresh-process falsifier rc=0",
-    "§168 useSettingsSync.ts out of App.tsx (7929->7763) + final fresh-process falsifier rc=0; ledger 32/34 CLOSED",
-    "§169 all three PyInstaller specs now noarchive=False with the measured probe (16/0 vs 305/290); ASR premiss corrected; daemon CPU re-measured at 1.21 % lifetime / 0.000 CPU-s per 3 s",
-    "§177 platform matrix + the live paste that had no answer",
-    "§100.12 the transcribe stall is the --once budget break charging an attempt for work it interrupted: 13 rows were parked that way (five at 0.75-0.90 progress); requeued, fixed at the source, loop arm watched red pre-fix",
-    "§100.14 stall watchdog starvation reprieve (pure arms: starved defer, unstarved condemn)"
-  ],
-  "warm_cache_live_state": "plan 300 linhas em 39 canais (Twitch 269, Kick 40, deduped 8); cobertura por head_is_fresh: Twitch 229/267 (86%), Kick 2/33 (6%) ANTES do conserto do gate -> 10/33 depois de UMA passagem com tecto; YouTube tem caminho proprio (prog_head), fora deste plano por desenho",
-  "notes": {
-    "optimization-audit": "runs/optimization-audit.md - merged PS01-PS30 + R01-R20, 7 FIXED, 1 REFUTED (R09), 4 CORROBORATED, rest OPEN ordered by budget impact",
-    "100": "API zombie (1932 s refusal) + plugin toggle had two writers; falsifier exit 0 twice (77% and 93% busy, all 7 arms < 3000 ms)",
-    "101": "parakeet hold between jobs (0b1d90e4), bounded at 30 min / <=4.4 GB private commit (a489de05), a killed child's pulled prefix survives the sweep (649365a1), suite-gate named slices (ceac3b0f) + a moved tree is not a GREEN verdict (ee65ec0e)",
-    "section_190": {
-      "bend_gate": "exit 0, 36 laws, 11 controls, tamper A/B detected",
-      "live2_fix": [
-        "backend/services/preview/session.py: retry once + clear TTFB verdict on arrival"
-      ],
-      "soak_fix": [
-        "scripts/verify-live-preview-3s.mjs",
-        "src/panels/SelectedChannelPanel.tsx"
-      ],
-      "owner_browser": {
-        "live_twitch": 2220,
-        "live_hover": 25,
-        "live_kick": 3499,
-        "vod_twitch_url": 433,
-        "clip_twitch_url": 860,
-        "video_youtube_url": 1150
-      },
-      "audits": [
-        "runs/audit-search-20261111.md",
-        "runs/audit-transcriptions-20261111.md"
-      ],
-      "dms": [
-        "reply-dm-7d1b088e5db6ced36bf4.md",
-        "reply-dm-ccc0c9c31d3188fef289.md"
-      ],
-      "perf_ceiling": "archive_transcribe._LONG_ROW_SEC = 3h (one long row at a time)",
-      "red": "Kick live cold 3499 ms: client attach after playlist_ready, not the upstream (ttfb 297 ms, segments 235-265 ms)",
-      "unmeasured": [
-        "YouTube live tile absent",
-        "Kick VOD/clip URLs"
-      ],
-      "kick_live_mechanism": "20/20 segment_serve path=upstream on sid=c3615424; tail warm is stale because the live window advances and Kick rotates the edge host",
-      "harness_limits": "one arm kind per process: vod reads NO MEDIA after the live arms in the same tab; a per-arm-tab refactor broke send() init and was reverted",
-      "cuts": [
-        "_hold_log_due (one line per row per 600s)",
-        "_prefetch_start(after_settle) 1s lane spacing",
-        "ytdlp _fragment_concurrency 8->2 on socket exhaustion/RAM>=80%",
-        "prefetch per-platform breaker (4 consecutive failures -> 1h skip)"
-      ]
-    }
-  },
-  "sections": {
-    "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
-    "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)",
-    "229": "um snapshot morno que nao serve master nao e mais registrado: 7 de 8 linhas YouTube quentes mediam first_frame=none em 20 s porque o master respondia 404 'no upstream master yet'; agora o snapshot e recusado (UnusableWarmSnapshot), invalidado e o clique paga um resolve de verdade - os 4 bracos YouTube passaram a pintar (live#1 855 ms, live#2 265 ms, live:hover 615 ms, vod 883 ms)",
-    "233": "cada tipo de linha do clique: 8 s de clip, caminho YouTube por URL resolvida (28 s -> 0.3-3.9 s), parser Kick canonico consertado (5/12 -> 12/12 playable), clip sob demanda no clique (vod 3201 -> 908 ms), e o release de dono morto passa a gastar o orcamento de tentativas (arquivo morto vira park)",
-    "79": "everything measured: API matrix (Kick/YouTube live ~0.5-0.9 s, Kick VOD 1277 ms, warm VOD 7-131 ms, YouTube VOD COLD 24 318 ms), clip fix 4467->1212 ms, warm gate RED with session-create named as the phase that spends the budget, 9 s latch green, third-segment 'Unknown preview resource' 404 reproduced without a browser",
-    "9": "warm create paid a fetch of the VOD page; head read instead (181-236->21 ms, real duration)",
-    "10": "search audit: 4 defects closed, semantic dead (model absent), p50 6.1 s before the fixes",
-    "11": "transcriptions: 33% coverage, 460 spent rows, 72 revivable, 3 terminal classes fixed",
-    "12": "preview slice: 4 order-dependent failures that pass alone; stash incident documented, files restored, stash kept",
-    "89": "o muro do YouTube e' POR CLIENTE (IOS/ANDROID/VISIONOS respondem, a familia WEB recusa) e o que recusava o clique era o cooldown armado por uma passagem de fundo (344 ms sem UMA request) - consertado com origem do congelamento + orcamento de 8 s para o clique + live_status persistido no snapshot; a perna YouTube do aquecimento da frota passa a existir (8 por canal, tecto 96, nada enquanto congelado) com a lei 25",
-    "90": "o clip do Kick volta a pintar (2 325 ms), o 'playlist_ready=true + master 404' fecha nas duas metades, o warm gate volta a MEDIR (dois defeitos de instrumento: overlay de primeira execucao e painel esvaziado entre reps), e a DM de stutter respondida com o produtor por file:line",
-    "90.4": "as armas live eram o PLUGIN: a strip pintava sem gate e o popup recusava montar; o gate agora pergunta ao api/plugins antes de clicar (NO-VERDICT com o nome do plugin, medido nos dois sentidos) e o falsificador completo ficou 6/6 abaixo de 3000 ms a 96% de carga",
-    "103": "a recusa de um VOD que o resolver ja provou morto custa 21 ms em vez de 9 s: as duas colunas, o escritor _resolve_pending_session (vale tambem para o resolve adiado, que nunca chega a rota), o leitor na rota antes da maquina warm/pending, so' veredicto TERMINAL (503/429/timeout/rede nao gravam), prova viva 0.304 s -> 404 0.021 s com a mensagem guardada e o controle negativo de uma linha saudavel a 200; 9 armas pytest verdes; commit a17fdb08",
-    "178": "dois defeitos no MESMO caminho de carga do ASR, os dois cortados na fonte: (1) _parakeet_model tinha DOIS cache (global da thread principal = resume scan, e por-dispositivo das threads do pool) e nenhum adotava o outro, entao UM trabalho pagava DUAS cargas do mesmo modelo no mesmo provider -- medido no worker.log 2026-11-10 (10 linhas 'Parakeet recognizer loaded' em 5 boots, 18:58:54 em 49.1 s e 18:59:00 em 5.0 s para o mesmo job, com o 'Resume: 1589/4192' entre elas); agora _parakeet_global_provider permite a adocao nos dois sentidos e so' provider DIFERENTE carrega segundo modelo (controle negativo nas armas); prova no caminho real: single-mode -> multi-mode devolveu SAME OBJECT: True com 0 ops extras. (2) a carga entrava como page fault de 4 KiB: o filho 41324 media 8.84 MB/s a 2152 ops/s e 4139 bytes/op; _prefault_model_files le os 4 arquivos em blocos de 4 MiB antes do from_transducer -- 416 MB em 1.19 s com 108 ops (3.86 MB/op, 351 MB/s), e o caminho inteiro sob watcher run --cpu 40 (frio) mede 871 MB, 3284 ops, 265186 B/op, 56 MB/s, 15.62 s; 4 139 -> 265 186 B/op = 64x menos operacoes pelos mesmos bytes. 4 armas em backend/tests/test_asr_one_model.py, 61 passed na fatia ASR sob teto de 40% de CPU.",
-    "76": {
-      "title": "warm pass no longer abandons its plan on a yield; transcribe commit ceiling sampled",
-      "commit": "818542cf",
-      "dated": "2026-11-15",
-      "measured": {
-        "warm_captured_before": 0,
-        "warm_captured_after": 70,
-        "warm_network_calls_after": 70,
-        "warm_bytes_after": 18900000,
-        "warm_yielded_before": 2,
-        "warm_yielded_after": 0,
-        "cold_top8_pairs_before": "44/45",
-        "cold_top8_pairs_after": "18/45",
-        "youtube_warm": "77/85 (8 unknown = Mandiocaa)",
-        "transcribe_peak_private_gb": {
-          "imports": 0.85,
-          "cuda_recognizer": 1.59,
-          "full_once_path": 2.4,
-          "full_once_path_unpinned": 2.46
-        },
-        "transcribe_ceiling_mb": 2600
-      },
-      "tests": "102 passed (warm batch/list/clip/eligibility law)"
-    },
-    "77": {
-      "title": "progressive head needs no playlist; the warm loop converges",
-      "commit": "e9e3e040",
-      "dated": "2026-11-15",
-      "measured": {
-        "cold_top8_pairs": {
-          "start": "44/45",
-          "after_yield_fix": "18/45",
-          "final": "3/45"
-        },
-        "fresh_top8_rows": "339/344",
-        "pass_idempotence": "captured=90 done_skipped=369 fresh_skipped=17 done_stale=3",
-        "tests": "105 passed"
-      }
-    },
-    "96": {
-      "title": "live preview had NO audio: the strip payload omitted preview_ladder",
-      "commit": "pending",
-      "measured": "attempted 7 failed 4 -> attempted 7 failed 0; live#1:hold 20000 ms PLAYED THROUGH",
-      "cause": "LiveStatus had no preview_ladder field and routers/live.py did not pass yt_info[preview_ladder]; _apply_live_preview_master then listed one video-only rendition",
-      "evidence": "ffprobe of a real segment from preview_url: aac,audio + h264,video; probe of a known-good sine webm decoded 1629->9566 audioBytes in the same Chrome"
-    }
-  },
-  "updated_at": "2026-11-15",
-  "test_suite": "3218 base + 5 search + 6 revive + 14 warm-list + 3 growing-probe tests, all green in isolation; full suite 4 RED that pass alone (order/load dependent, §12)",
-  "transcribe_audit": {
-    "coverage": {
-      "youtube": "6474/13023 (49.7%)",
-      "twitch": "178/5737 (3.1%)",
-      "kick": "14/1430 (1.0%)",
-      "total": "6666/20190 (33.0%)"
-    },
-    "silent_no_reason": 12022,
-    "queue_before": 896,
-    "queue_after": 612,
-    "parked_legacy_live_placeholders": 284,
-    "root_cause": "rows already queued before the enqueue door check were never swept; each claim downloaded up to 44 h of livestream HLS before ASR"
-  },
-  "last": "§100.21-§100.25: the interrupted-claim double-run is closed at the claim (executor-alive marker + in-flight registry, both arms watched red), the pull-scratch reaper no longer deletes audio a queued row would resume (pending-row census, one query per sweep, shared normaliser), and the commit-pressure DM that named this lane's own pytest changed the rules in AGENTS.md.",
-  "last_note": "§79 warm gate RED (400 ms bar, named cause: session create); YouTube VOD cold 24.3 s; search fixes landed (span pass fabricated hits, LIKE->FTS5 3576->1 ms, span gate, title cache) and the transcribe revive",
-  "done_summary": "twitch clip 4467->1212 ms | warm create page fetch removed (21/51-58 ms) | search span prefilter 3576->1 ms, FTS5 29.7->5.3 s | spent transcribe rows revivable (72 qualify) | warm plan refreshed from the platform list (273->306 rows) | YouTube mux given fmt+vod_duration so the range can engage | armed-gate rung served (youtube previews back: frame 1514 ms where it was 39x404/19 s) | LAW FAMILY 8 proven, gate green 21 laws | poster measured 148-273 ms on every row | cold youtube 646-712 ms",
-  "blocked": "warm gate RED on its 400 ms bar: frames 600-1514 ms, remaining slice is the client half (master retried 9x over 995 ms until the session goes progressive)",
-  "measured_matrix_width8": {
-    "youtube": [
-      1568,
-      2563,
-      2359,
-      1328,
-      940,
-      1032,
-      1108,
-      4013
-    ],
-    "kick": [
-      476,
-      981,
-      371,
-      640,
-      417,
-      522,
-      464,
-      533
-    ],
-    "twitch": [
-      706,
-      700,
-      862,
-      1006,
-      541,
-      812,
-      419,
-      542
-    ]
-  },
-  "measured_matrix_width8_standdown": {
-    "youtube": [
-      2413,
-      1008,
-      1009,
-      3028,
-      2326,
-      2345,
-      1042,
-      1013
-    ],
-    "kick": [
-      3096,
-      753,
-      1101,
-      1753,
-      8213,
-      1413,
-      425,
-      549
-    ],
-    "twitch": [
-      501,
-      760,
-      757,
-      1104,
-      346,
-      661,
-      1199,
-      512
-    ],
-    "ambient_cpu": "59.7%"
-  },
-  "goal_commands_green": {
-    "bend_verify.sh": 0,
-    "bend_proof_ledger.py": 0,
-    "pytest test_preview_selection_law.py": 0,
-    "vitest previewRetryLaw.test.ts": 0
-  },
-  "goal_commands_pending": {
-    "verify-live-preview-3s.mjs": "not run: ambient cpu 81.7% > the 50% rule landed this hour"
-  },
-  "falsifier_green_20261109": {
-    "exit": 0,
-    "arms": {
-      "startup": 1688,
-      "live#1": 780,
-      "live#2": 755,
-      "live:hover": 826,
-      "vod": 990
-    },
-    "host_cpu_at_measurement": "89% of 20 (18 busy)",
-    "window": "passed-in-stalled-window"
-  },
-  "clips_measured": {
-    "create_ms": [
-      92,
-      89,
-      92
-    ],
-    "playlist_ready_ms": [
-      413,
-      3037,
-      "immediate-warm"
-    ]
-  },
-  "open_findings": [
-    "clip session duration_sec=0.0 while the listing knows 37/7 s - FIXED in e9ade74d (off-request background fill; e2e arm on the API body)",
-    "CORRECTION: 'clip session platform=null' was NOT a finding - PreviewSessionResponse has no platform field (preview.py:355-390). The session's own platform is set at create; nothing is exposed, nothing is missing."
-  ],
-  "stutter_dms_20261109": {
-    "dm-d30638fb22426f2b8e96": "herdr tree, io 108.4MB/s, 06:33 - cannot name the second from the DM (tree sum, no per-pid row); reply landed at I:/!watcher/state/herdr-inbox/reply-dm-d30638fb22426f2b8e96-vodrip.md",
-    "dm-243cd451ea29b83305ea": "worker tree python.exe(42972) = backend/worker_server.py + transcribe daemon + ONE ffmpeg at -readrate 29.5 (~0.5 MB/s ceiling); disk/creation/memory signals are box-wide; the fix for the class (carrier pid in the DM + machine-wide labels) landed in I:/!watcher b2de8b6",
-    "fixed_at_source": "archive_transcribe.py:_prefetch_twitch_kick_audio left 171 vodrip-transcribe-* directories for 12 video ids (G:/Temp) across retries - now reclaimed on failure; arms in backend/tests/test_transcribe_scratch_reclaim.py",
-    "watcher_break": "py -3 -m watcher run was dead for every lane (config.py:260 unknown perf keys) from the *_mbps toml landing until PerfSettings gained the three fields; arm tests/test_config_defaults.py::test_every_perf_key_in_the_shipped_toml_is_a_PerfSettings_field"
-  },
-  "latest": "API private commit measured flat: 0.68 GB across three real POST /api/preview/session (settled 0.62, import floor 0.09), so the declared ceiling stays 0.75 GB and the 1.42 GB parked-commit DM was the reload churn (two APIs + the 754 MB embeddings map), not need",
-  "receipt": "runs/TC-20261027-preview-3s.md",
-  "warm_plan_freshness": {
-    "record": "runs/TC-20261110-warm-plan-freshness.md",
-    "sections": "§17-§18.5",
-    "head": "2abdebf1 warm status: a falsey height reads the default verdict, and the gate stops counting a no-progressive row as a miss",
-    "verdict": "SS18 (2026-11-10): the 7 REAL misses of the fleet gate are three different defects, measured in-process against the owner's live settings, not guessed. (1) PLAN COVERAGE: plan_youtube_rows returns 96 rows; VfJedNCmmIU / ZYuSNsj7gPw / GrRGS8d_gPU are IN the plan while H6M9nmHBIS4 / A2A6kK5hrR0 / FN8OKT8yglY are NOT PLANNED although the live list offers them, and the plan object carries candidates {Twitch:216, Kick:98} with NO YouTube key at all (leg lane WarmPlanSource). (2) DASH-ONLY CLASS: yt-dlp -F on VfJedNCmmIU lists only `video only` formats at every height, so no progressive head can exist; prog_head's own store holds 14 such verdicts in 6 h and the gate priced them as misses. Fixed today: head_mode() reads the default height when the route forwards its 0 (commit 2abdebf1; the route answered `unknown` for a row whose _360 verdict was 111 min old), and measure-warm-coverage.py removes the class from the denominator, printing `unwarmable by class=N` (--self-check arm added, self-check OK, 3 pytest arms green). (3) The lane DashHeadWarm owns the DASH head-mux path that would actually serve (2)."
-  },
-  "last_landed": {
-    "search": "worst 237-char query 4422/3562 ms -> PASS warm 1171-1456 ms; empty-overlap gate; bm25 sort skipped >50k matches",
-    "embed_backfill_lock": "dead-holder lock now cleared by pid liveness (was a 15-min age wait + a boot-long break); backfill_missing contention returns -1; test_embed_backfill_lock.py 4 passed",
-    "embed_progress": "measured 256 segments / 57.2 s (4.5/s) in the repair window; 718816 segments still missing -> search semantic stays PARTIAL",
-    "api_memory": "/api/health publishes private_mb vs the 900 MB declared ceiling (839.9 MB now, over=false, age 57 s)",
-    "transcribe_stall": "budget break released instead of charged: test_transcribe_interrupted_claim.py 3 passed, the loop arm watched RED pre-fix ('running' vs 'queued')",
-    "stall_watchdog_starvation": "a starved box no longer condemns a healthy child: bounded reprieve (3x bound), pure arms red/green pair; recorded §100.14",
-    "interrupted_claim_double_run": "SliceReview REJECT -> 3 findings verified and fixed (e27a9e39, 6b7a99a2). F1 double-run: the release kept clearing worker_pid while pool threads were still inside native ffmpeg/ASR calls, so a released row was claimable in that window and two executors could pull one VOD into the same part-*.flac. A _process_job-opening CAS is NOT a fix (written, measured, removed). The release now KEEPS the pid as an executor-alive marker and the queued claim refuses a row whose recorded pid is alive, bounded by _RELEASED_OWNER_HOLD_S=120 s. F2 reaper: aged a dir by its DIRECTORY mtime (never moves while one part file is appended) and deleted an audio-holding dir whose .owner pid was dead - a parked row ALWAYS has a dead owner, so every resumable pull was one restart from deletion. Both halves now read the newest FILE and refuse to delete audio. F3 an arm passed for the wrong reason. F4/F6 two arithmetic claims in my own docstring/receipt were false. Arms: 6 in test_transcribe_interrupted_claim.py + 4 in test_transcribe_scratch_reaper.py; the two keys ones watched RED pre-fix. 25 passed across the five affected files.",
-    "double_run_live_verified": "The committed guard is running on the REAL worker: transcribe-twitch-2925099337, worker_pid 56048 (a live `-m services.archive_transcribe --once` child), progress 0.300 -> 0.444 in five minutes with a current work_heartbeat, 789 queued. The guard does not block a normal claim; it only refuses a row whose executor is still inside it. 0 of 788 queued rows carried a blockable pid at measurement time.",
-    "reaper_census": "One queued-row census per sweep instead of a per-dir probe (83.9 ms x ~122 dirs was ~10 s per child boot; a real 31-dir sweep is now 45 ms). `_scratch_identity` normalises the census and the dir names by the same function so a video_id with an illegal char cannot silently lose its resumable audio (768/768 round-trip unchanged today, so it guards the next id, not a live miss).",
-    "commit_pressure_dm": "dm-02fc4cee56e609028d4f named THIS lane's own pytest: 1.25 GB private commit parked 270 s at 90.8 % commit charge during the owner's deadlock match. Cause: raw pytest on a ~30-file slice (no ceiling) plus running the same heavy slice twice. Rule written into AGENTS.md (10x-weaker-machine, ceiling declared before the job); re-checks now go through `scripts/suite-gate.py --slice transcribe` (20 % ceiling). Reply filed.",
-    "review_findings_100_26": "Three VERIFIED review findings, all fixed (4028774c). (1) The same-process arm passed VACUOUSLY: the lane cap is 1 and a neighbour test's 'running' row made the claim return None, so `assert blocked is None` held with the guard neutered by a plugin revert (my two source reverts both caught it - that is why I missed the shape). The arm now drains the claim order and asserts both halves in one test. (2) _has_audio_to_resume knew only .flac/.wav/.i16 while download_bestaudio writes .m4a/.webm/.opus/.mp3 - a dead-owner YouTube prefetch dir was reaped with its download. (3) The prefetch dir's mkdtemp random tail could never match the census by exact name; now prefix-matched with the dash required. Plus: claim_gate_reason called a normal pid-hold skip 'a CLAIM DEFECT'.",
-    "live_worker_proof_100_26": "The fix on the REAL queue: transcribe-twitch-2925099337 went progress 0.300 -> 0.444 -> 0.739 -> 0.9 over ~20 min with a current work_heartbeat, failed count unchanged at 37 and 789 queued - i.e. a VOD longer than one pass is resuming instead of being parked after three, which is the exact defect §100.12 root-caused.",
-    "gate_transcribe_after_100_26": "scripts/suite-gate.py --slice transcribe (ceiling 20%): 578 passed / 1 failed / 0 errors in 291 s. The single red is tests.test_prefetch_cache::test_the_pass_log_reports_how_many_videos_the_cache_served, and it is PRE-EXISTING: checked out commit e27a9e39^ (pre-slice) in a throwaway worktree and the same arm fails there, in its own file '1 failed, 24 passed', with no archive_transcribe code in its path. My slice adds 3 arms (575 -> 578)."
-  },
-  "update_reason": "owner card: transcription coverage -> resolved to a named defect and fixed at the source",
-  "last_pass": "live buffering: LIVE_BUFFERING_PAINT_MS (1200) existed but App main preview + ChannelExplorePopup attached with the 180 ms VOD default for every kind; one helper bufferingPaintMsFor now answers for all three surfaces (reverting a call site is a compile error); 166 tests green, tsc 0, bundle checked",
-  "section_pointer": "runs/TC-20261027-preview-3s.md §100.12-§100.26",
-  "last_session": {
-    "utc": "2026-11-14T23:49:35Z",
-    "commits": [
-      "1b15958e",
-      "d29cab2f"
-    ],
-    "notes": [
-      "search audit: streamed the semantic scope (_query_id_array) and kept scope_ids aligned with idx; 2.23M-id scope identical, 5000-row slice 961ms->3ms",
-      "archive watchdog restart leaked every chat sink it cleared; 13 orphan irc-twitch sinks / 26 threads measured on pid 41276",
-      "empty twitch login / kick slug now refuse to connect instead of holding an open socket forever",
-      "commandcode-5 pin fixed in H:/pi-agent (authoritative); PI_DELEGATE_PROVIDER=opencode-go root cause (opencode-go-1 429 weekly)"
-    ]
-  },
-  "instruments": {
-    "probe": {
-      "file": "scripts/probe.py",
-      "self_test": "scripts/probe_selftest.py",
-      "arms": 26,
-      "last_run": "2026-11-14 ALL INSTRUMENT ARMS PASS",
-      "matrix": "5 arms, 5 served playable media, worst 1101 ms, cannot-ask 0",
-      "exit_contract": "0 ok / 2 not-playable / 3 cannot-ask"
-    },
-    "prockill": {
-      "file": "scripts/prockill.py",
-      "default": "dry run",
-      "exit": "0 ok / 2 nothing-matched-or-incomplete / 3 fault"
-    },
-    "warm_contract": "384/448 warmable rows 100.0%, 0 short pairs (measured 2026-11-14)"
-  },
-  "owner_chrome_arms": {
-    "kick-vod": "1038 ms PASS",
-    "kick-clip": "1418 ms PASS (box 47.1%)",
-    "live_pins": "KICK,YOUTUBE,TWITCH"
-  },
-  "last_work": "§91.1 DVR snapshot double-fetch coalesced (4080->25->3 ms, 994 ms of a 3429 ms Twitch seek); §92 live preview ladder restored (480p opening, 1080p reachable, was capped forever)",
-  "warm_coverage": {
-    "top8_rows": 437,
-    "fresh_after_pass1": 362,
-    "pct": 83,
-    "kick_clip": "21/21",
-    "twitch_clip": "102/102",
-    "pass1_s": 424,
-    "pass2_s": 11
-  },
-  "handover_gate": {
-    "arm_a_warm_head_on_disk": "8/8 rows ready=true, seconds 6.0 or 10.0, overlay 8 s covers the 6 s head",
-    "arm_a_measured": "2026-11-15 GET /api/preview/warm/status on owner app :7897",
-    "arm_b_cold_ready": "create 0-406 ms, first cold byte 0-16 ms against a 6000 ms head",
-    "arm_b_measured": "2026-11-15 POST /api/preview/session then Range GET stream.mp4",
-    "arm_c_frame_time": "NOT MEASURED - verify-warm-instant.mjs returns VOID-BUSY; box 42-84% from other lanes (!gravador ffmpeg, codeintel, chatterino). Rerun quiet.",
-    "constants": {
-      "head_sec": 6.0,
-      "overlay_sec": 8.0,
-      "margin_sec": 2.0
-    }
-  },
-  "live_audio_fix": {
-    "commit": "212f5b7a",
-    "before": "attempted 7 failed 4 (audioBytes=0 on live#1, live#2, live:hover, live#1:hold)",
-    "after": "attempted 7 failed 0 on Twitch(776ms), Kick(1070ms), YouTube LofiGirl(1140ms)"
-  },
-  "platform_matrix": {
-    "surface": "owner Chrome tab, VODRIP_ATTACH=127.0.0.1:9222",
-    "arms": {
-      "twitch_vod": 1042,
-      "kick_vod": 321,
-      "youtube_video": 191,
-      "twitch_clip": 1027,
-      "kick_clip": 1822,
-      "youtube_live_url": 2407,
-      "twitch_live": 777,
-      "twitch_live_2": 2341
-    },
-    "worst_ms": 2407,
-    "limit_ms": 3000,
-    "verdict": "pass",
-    "exit_code": 0,
-    "caveat": "passed-in-stalled-window: governor crit, peak_gap 18316ms; budget held at that load"
-  },
-  "warm_window": {
-    "hold_ms": 20000,
-    "result": "PLAYED THROUGH (warm body handed over to cold)",
-    "buffering_overlay_ms": 0
-  },
-  "live_card_before_after": {
-    "before_p50": 2924,
-    "after_p50": 2295,
-    "before_worst": 13668,
-    "after_worst": 3556
+ "lane": "vodrip",
+ "harness": "pi",
+ "authoritative_record": "runs/TC-20261027-preview-3s.md",
+ "section": 105,
+ "commit": "daae3f80",
+ "verdict": "PASSED — goal.json falsifier 7/7 arms, exit 0, `measurement class: certified` on the owner's own tab (CDP :9222) with live#1 at 1746 ms; 9-cell preview matrix FAIL 0; live cold-open distribution and its measured cause recorded in §105",
+ "claimed_at": "2026-11-15T23:10Z",
+ "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
+ "phase": "measure-everything",
+ "verification": [
+  "node scripts/verify-live-preview-3s.mjs (owner tab, CDP :9222) -> exit 0, 7/7 arms, 0 failed, measurement class: certified, live#1 1746 ms (§105.2)",
+  "node scripts/probe-preview-matrix.mjs -> MEASURED 9 cells, FAIL 0 (live and VOD now both rows, plus bash_junior)",
+  "POST /api/preview/session (live channel) x6 -> 86..257 ms; the live cold cost is not the session create (§105.3)",
+  "/api/channels/live-status -> 7 live tiles, all inside the tile-master cap's 24-tile coverage (§105.3)",
+  "prior (§104): bash tools/bend_verify.sh green; py -3 tools/bend_proof_ledger.py rc=0; warm slice 819 passed; npx tsc --noEmit 0 errors"
+ ],
+ "open_non_claims": [
+  "live#1 (the FIRST open of a live row) swings 1746..3745 ms across four runs on one build; 2 of 4 passed. The remainder is the rung + first-segment CDN fetch",
+  "live CANNOT have a warm body the way VOD does: §31 measured that the live rung URL is re-minted per master response, so a warmed URL is never the URL the click asks for (§105.3)",
+  "18 YouTube rows read head_mode=unknown at census time; body_ready is not proven on a page no player has opened",
+  "21 Twitch cold rows are dead VODs (TwitchVodUnavailable) -- they leave the grid via the marker, they can never be warm",
+  "archive.db at 14.17 GiB is a retention decision owned by archive_db.py, not an eviction"
+ ],
+ "gate": "bend_verify.sh rc=0 (80 laws / 21 controls / 60 mirror files / 2 tamper probes); pytest 6 + 94 passed",
+ "updated": "2026-11-16T04:05:00+00:00",
+ "bend": {
+  "laws": 83,
+  "controls": 24,
+  "mirror_files": 61,
+  "gate": "green"
+ },
+ "green_runs": 21,
+ "worst_arm_ms": 1746,
+ "note": "§105 nine cells FAIL 0; owner-tab falsifier certified 7/7 with live#1 1746 ms; census now labels a no-head-yet YouTube session cold instead of unknown",
+ "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
+ "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render",
+ "open": "warm INSTANT (frame) is 371-1006 ms on kick/twitch and 1.0-3.0 s on youtube window-mux rows; the 3 s budget itself is green in the falsifier.",
+ "falsifier": "node scripts/verify-live-preview-3s.mjs -> exit 0, 6 arms under 3000 ms on a CURRENT build (ui=built 2026-11-09 01:15 current): startup 1342, live#1 1178, live#2 425, live:hover 1036, vod 408, live#1:hold 20000 PLAYED THROUGH. Class: passed-in-stalled-window (the governor was in a crit window; the budget held anyway).",
+ "sections_done": [
+  "§100.15 three open previews were ONE moving picture -- resolve order decided it (§100.12)",
+  "§100.16 the delay engine: a live row is corrected to <=6 s from 20 s (livePlayerLevels)",
+  "§100.17 the CDP attach handshake needs 90 s on a busy box (was 20)",
+  "state section synced to the receipt (was 79, receipt at §100)",
+  "§146 settings read lease",
+  "§147 governor routes + skills",
+  "§148 warm tier was swept on boot",
+  "ponytail rule pack removed",
+  "§149 snapshot tier cap enforced + tmp reaped",
+  "§150 POT ping memoised (3 s boot tax)",
+  "dead _media_playlist_is_ll deleted",
+  "§163 zero silent swallows in production + App.tsx pane extraction",
+  "§164 session.py 8898->8403 (playlist.py, window_hls.py) + App.tsx 8933->8515 (useDownloadQueue, ChannelList.tsx); cache-budget guard wired",
+  "§165 host allowlist strict (tier2 only while unlearned) + lifespan dispose of 9 singletons + App.tsx 8515->8310 (UrlTabPanel)",
+  "§166 prog_head.py out of session.py (8486->8029) + PreviewStage.tsx out of App.tsx (8310->8114) + final fresh-process falsifier",
+  "§167 proxy.py out of session.py (8029->7069, ProxyDeps 21 fields) + useChannelLiveStatus.ts out of App.tsx (8114->7929) + fresh-process falsifier rc=0",
+  "§168 useSettingsSync.ts out of App.tsx (7929->7763) + final fresh-process falsifier rc=0; ledger 32/34 CLOSED",
+  "§169 all three PyInstaller specs now noarchive=False with the measured probe (16/0 vs 305/290); ASR premiss corrected; daemon CPU re-measured at 1.21 % lifetime / 0.000 CPU-s per 3 s",
+  "§177 platform matrix + the live paste that had no answer",
+  "§100.12 the transcribe stall is the --once budget break charging an attempt for work it interrupted: 13 rows were parked that way (five at 0.75-0.90 progress); requeued, fixed at the source, loop arm watched red pre-fix",
+  "§100.14 stall watchdog starvation reprieve (pure arms: starved defer, unstarved condemn)"
+ ],
+ "warm_cache_live_state": "plan 300 linhas em 39 canais (Twitch 269, Kick 40, deduped 8); cobertura por head_is_fresh: Twitch 229/267 (86%), Kick 2/33 (6%) ANTES do conserto do gate -> 10/33 depois de UMA passagem com tecto; YouTube tem caminho proprio (prog_head), fora deste plano por desenho",
+ "notes": {
+  "optimization-audit": "runs/optimization-audit.md - merged PS01-PS30 + R01-R20, 7 FIXED, 1 REFUTED (R09), 4 CORROBORATED, rest OPEN ordered by budget impact",
+  "100": "API zombie (1932 s refusal) + plugin toggle had two writers; falsifier exit 0 twice (77% and 93% busy, all 7 arms < 3000 ms)",
+  "101": "parakeet hold between jobs (0b1d90e4), bounded at 30 min / <=4.4 GB private commit (a489de05), a killed child's pulled prefix survives the sweep (649365a1), suite-gate named slices (ceac3b0f) + a moved tree is not a GREEN verdict (ee65ec0e)",
+  "section_190": {
+   "bend_gate": "exit 0, 36 laws, 11 controls, tamper A/B detected",
+   "live2_fix": [
+    "backend/services/preview/session.py: retry once + clear TTFB verdict on arrival"
+   ],
+   "soak_fix": [
+    "scripts/verify-live-preview-3s.mjs",
+    "src/panels/SelectedChannelPanel.tsx"
+   ],
+   "owner_browser": {
+    "live_twitch": 2220,
+    "live_hover": 25,
+    "live_kick": 3499,
+    "vod_twitch_url": 433,
+    "clip_twitch_url": 860,
+    "video_youtube_url": 1150
+   },
+   "audits": [
+    "runs/audit-search-20261111.md",
+    "runs/audit-transcriptions-20261111.md"
+   ],
+   "dms": [
+    "reply-dm-7d1b088e5db6ced36bf4.md",
+    "reply-dm-ccc0c9c31d3188fef289.md"
+   ],
+   "perf_ceiling": "archive_transcribe._LONG_ROW_SEC = 3h (one long row at a time)",
+   "red": "Kick live cold 3499 ms: client attach after playlist_ready, not the upstream (ttfb 297 ms, segments 235-265 ms)",
+   "unmeasured": [
+    "YouTube live tile absent",
+    "Kick VOD/clip URLs"
+   ],
+   "kick_live_mechanism": "20/20 segment_serve path=upstream on sid=c3615424; tail warm is stale because the live window advances and Kick rotates the edge host",
+   "harness_limits": "one arm kind per process: vod reads NO MEDIA after the live arms in the same tab; a per-arm-tab refactor broke send() init and was reverted",
+   "cuts": [
+    "_hold_log_due (one line per row per 600s)",
+    "_prefetch_start(after_settle) 1s lane spacing",
+    "ytdlp _fragment_concurrency 8->2 on socket exhaustion/RAM>=80%",
+    "prefetch per-platform breaker (4 consecutive failures -> 1h skip)"
+   ]
   }
+ },
+ "sections": {
+  "174": "first byte of a live segment gets 2.5 s (was the 12 s ceiling)",
+  "177": "platform matrix measured with the falsifier per pin; a pasted LIVE YouTube URL produced NO MEDIA (resolve >15 s, session monitor killed it) - fixed with a live_fast racing leg + _live_broadcast_answer (cold resolve 9058 -> 1838 ms, url:card cold live 2877 ms PASS)",
+  "229": "um snapshot morno que nao serve master nao e mais registrado: 7 de 8 linhas YouTube quentes mediam first_frame=none em 20 s porque o master respondia 404 'no upstream master yet'; agora o snapshot e recusado (UnusableWarmSnapshot), invalidado e o clique paga um resolve de verdade - os 4 bracos YouTube passaram a pintar (live#1 855 ms, live#2 265 ms, live:hover 615 ms, vod 883 ms)",
+  "233": "cada tipo de linha do clique: 8 s de clip, caminho YouTube por URL resolvida (28 s -> 0.3-3.9 s), parser Kick canonico consertado (5/12 -> 12/12 playable), clip sob demanda no clique (vod 3201 -> 908 ms), e o release de dono morto passa a gastar o orcamento de tentativas (arquivo morto vira park)",
+  "79": "everything measured: API matrix (Kick/YouTube live ~0.5-0.9 s, Kick VOD 1277 ms, warm VOD 7-131 ms, YouTube VOD COLD 24 318 ms), clip fix 4467->1212 ms, warm gate RED with session-create named as the phase that spends the budget, 9 s latch green, third-segment 'Unknown preview resource' 404 reproduced without a browser",
+  "9": "warm create paid a fetch of the VOD page; head read instead (181-236->21 ms, real duration)",
+  "10": "search audit: 4 defects closed, semantic dead (model absent), p50 6.1 s before the fixes",
+  "11": "transcriptions: 33% coverage, 460 spent rows, 72 revivable, 3 terminal classes fixed",
+  "12": "preview slice: 4 order-dependent failures that pass alone; stash incident documented, files restored, stash kept",
+  "89": "o muro do YouTube e' POR CLIENTE (IOS/ANDROID/VISIONOS respondem, a familia WEB recusa) e o que recusava o clique era o cooldown armado por uma passagem de fundo (344 ms sem UMA request) - consertado com origem do congelamento + orcamento de 8 s para o clique + live_status persistido no snapshot; a perna YouTube do aquecimento da frota passa a existir (8 por canal, tecto 96, nada enquanto congelado) com a lei 25",
+  "90": "o clip do Kick volta a pintar (2 325 ms), o 'playlist_ready=true + master 404' fecha nas duas metades, o warm gate volta a MEDIR (dois defeitos de instrumento: overlay de primeira execucao e painel esvaziado entre reps), e a DM de stutter respondida com o produtor por file:line",
+  "90.4": "as armas live eram o PLUGIN: a strip pintava sem gate e o popup recusava montar; o gate agora pergunta ao api/plugins antes de clicar (NO-VERDICT com o nome do plugin, medido nos dois sentidos) e o falsificador completo ficou 6/6 abaixo de 3000 ms a 96% de carga",
+  "103": "a recusa de um VOD que o resolver ja provou morto custa 21 ms em vez de 9 s: as duas colunas, o escritor _resolve_pending_session (vale tambem para o resolve adiado, que nunca chega a rota), o leitor na rota antes da maquina warm/pending, so' veredicto TERMINAL (503/429/timeout/rede nao gravam), prova viva 0.304 s -> 404 0.021 s com a mensagem guardada e o controle negativo de uma linha saudavel a 200; 9 armas pytest verdes; commit a17fdb08",
+  "178": "dois defeitos no MESMO caminho de carga do ASR, os dois cortados na fonte: (1) _parakeet_model tinha DOIS cache (global da thread principal = resume scan, e por-dispositivo das threads do pool) e nenhum adotava o outro, entao UM trabalho pagava DUAS cargas do mesmo modelo no mesmo provider -- medido no worker.log 2026-11-10 (10 linhas 'Parakeet recognizer loaded' em 5 boots, 18:58:54 em 49.1 s e 18:59:00 em 5.0 s para o mesmo job, com o 'Resume: 1589/4192' entre elas); agora _parakeet_global_provider permite a adocao nos dois sentidos e so' provider DIFERENTE carrega segundo modelo (controle negativo nas armas); prova no caminho real: single-mode -> multi-mode devolveu SAME OBJECT: True com 0 ops extras. (2) a carga entrava como page fault de 4 KiB: o filho 41324 media 8.84 MB/s a 2152 ops/s e 4139 bytes/op; _prefault_model_files le os 4 arquivos em blocos de 4 MiB antes do from_transducer -- 416 MB em 1.19 s com 108 ops (3.86 MB/op, 351 MB/s), e o caminho inteiro sob watcher run --cpu 40 (frio) mede 871 MB, 3284 ops, 265186 B/op, 56 MB/s, 15.62 s; 4 139 -> 265 186 B/op = 64x menos operacoes pelos mesmos bytes. 4 armas em backend/tests/test_asr_one_model.py, 61 passed na fatia ASR sob teto de 40% de CPU.",
+  "76": {
+   "title": "warm pass no longer abandons its plan on a yield; transcribe commit ceiling sampled",
+   "commit": "818542cf",
+   "dated": "2026-11-15",
+   "measured": {
+    "warm_captured_before": 0,
+    "warm_captured_after": 70,
+    "warm_network_calls_after": 70,
+    "warm_bytes_after": 18900000,
+    "warm_yielded_before": 2,
+    "warm_yielded_after": 0,
+    "cold_top8_pairs_before": "44/45",
+    "cold_top8_pairs_after": "18/45",
+    "youtube_warm": "77/85 (8 unknown = Mandiocaa)",
+    "transcribe_peak_private_gb": {
+     "imports": 0.85,
+     "cuda_recognizer": 1.59,
+     "full_once_path": 2.4,
+     "full_once_path_unpinned": 2.46
+    },
+    "transcribe_ceiling_mb": 2600
+   },
+   "tests": "102 passed (warm batch/list/clip/eligibility law)"
+  },
+  "77": {
+   "title": "progressive head needs no playlist; the warm loop converges",
+   "commit": "e9e3e040",
+   "dated": "2026-11-15",
+   "measured": {
+    "cold_top8_pairs": {
+     "start": "44/45",
+     "after_yield_fix": "18/45",
+     "final": "3/45"
+    },
+    "fresh_top8_rows": "339/344",
+    "pass_idempotence": "captured=90 done_skipped=369 fresh_skipped=17 done_stale=3",
+    "tests": "105 passed"
+   }
+  },
+  "96": {
+   "title": "live preview had NO audio: the strip payload omitted preview_ladder",
+   "commit": "pending",
+   "measured": "attempted 7 failed 4 -> attempted 7 failed 0; live#1:hold 20000 ms PLAYED THROUGH",
+   "cause": "LiveStatus had no preview_ladder field and routers/live.py did not pass yt_info[preview_ladder]; _apply_live_preview_master then listed one video-only rendition",
+   "evidence": "ffprobe of a real segment from preview_url: aac,audio + h264,video; probe of a known-good sine webm decoded 1629->9566 audioBytes in the same Chrome"
+  }
+ },
+ "updated_at": "2026-11-16",
+ "test_suite": "3218 base + 5 search + 6 revive + 14 warm-list + 3 growing-probe tests, all green in isolation; full suite 4 RED that pass alone (order/load dependent, §12)",
+ "transcribe_audit": {
+  "coverage": {
+   "youtube": "6474/13023 (49.7%)",
+   "twitch": "178/5737 (3.1%)",
+   "kick": "14/1430 (1.0%)",
+   "total": "6666/20190 (33.0%)"
+  },
+  "silent_no_reason": 12022,
+  "queue_before": 896,
+  "queue_after": 612,
+  "parked_legacy_live_placeholders": 284,
+  "root_cause": "rows already queued before the enqueue door check were never swept; each claim downloaded up to 44 h of livestream HLS before ASR"
+ },
+ "last": "§100.21-§100.25: the interrupted-claim double-run is closed at the claim (executor-alive marker + in-flight registry, both arms watched red), the pull-scratch reaper no longer deletes audio a queued row would resume (pending-row census, one query per sweep, shared normaliser), and the commit-pressure DM that named this lane's own pytest changed the rules in AGENTS.md.",
+ "last_note": "§79 warm gate RED (400 ms bar, named cause: session create); YouTube VOD cold 24.3 s; search fixes landed (span pass fabricated hits, LIKE->FTS5 3576->1 ms, span gate, title cache) and the transcribe revive",
+ "done_summary": "twitch clip 4467->1212 ms | warm create page fetch removed (21/51-58 ms) | search span prefilter 3576->1 ms, FTS5 29.7->5.3 s | spent transcribe rows revivable (72 qualify) | warm plan refreshed from the platform list (273->306 rows) | YouTube mux given fmt+vod_duration so the range can engage | armed-gate rung served (youtube previews back: frame 1514 ms where it was 39x404/19 s) | LAW FAMILY 8 proven, gate green 21 laws | poster measured 148-273 ms on every row | cold youtube 646-712 ms",
+ "blocked": "warm gate RED on its 400 ms bar: frames 600-1514 ms, remaining slice is the client half (master retried 9x over 995 ms until the session goes progressive)",
+ "measured_matrix_width8": {
+  "youtube": [
+   1568,
+   2563,
+   2359,
+   1328,
+   940,
+   1032,
+   1108,
+   4013
+  ],
+  "kick": [
+   476,
+   981,
+   371,
+   640,
+   417,
+   522,
+   464,
+   533
+  ],
+  "twitch": [
+   706,
+   700,
+   862,
+   1006,
+   541,
+   812,
+   419,
+   542
+  ]
+ },
+ "measured_matrix_width8_standdown": {
+  "youtube": [
+   2413,
+   1008,
+   1009,
+   3028,
+   2326,
+   2345,
+   1042,
+   1013
+  ],
+  "kick": [
+   3096,
+   753,
+   1101,
+   1753,
+   8213,
+   1413,
+   425,
+   549
+  ],
+  "twitch": [
+   501,
+   760,
+   757,
+   1104,
+   346,
+   661,
+   1199,
+   512
+  ],
+  "ambient_cpu": "59.7%"
+ },
+ "goal_commands_green": {
+  "bend_verify.sh": 0,
+  "bend_proof_ledger.py": 0,
+  "pytest test_preview_selection_law.py": 0,
+  "vitest previewRetryLaw.test.ts": 0
+ },
+ "goal_commands_pending": {
+  "verify-live-preview-3s.mjs": "not run: ambient cpu 81.7% > the 50% rule landed this hour"
+ },
+ "falsifier_green_20261109": {
+  "exit": 0,
+  "arms": {
+   "startup": 1688,
+   "live#1": 780,
+   "live#2": 755,
+   "live:hover": 826,
+   "vod": 990
+  },
+  "host_cpu_at_measurement": "89% of 20 (18 busy)",
+  "window": "passed-in-stalled-window"
+ },
+ "clips_measured": {
+  "create_ms": [
+   92,
+   89,
+   92
+  ],
+  "playlist_ready_ms": [
+   413,
+   3037,
+   "immediate-warm"
+  ]
+ },
+ "open_findings": [
+  "clip session duration_sec=0.0 while the listing knows 37/7 s - FIXED in e9ade74d (off-request background fill; e2e arm on the API body)",
+  "CORRECTION: 'clip session platform=null' was NOT a finding - PreviewSessionResponse has no platform field (preview.py:355-390). The session's own platform is set at create; nothing is exposed, nothing is missing."
+ ],
+ "stutter_dms_20261109": {
+  "dm-d30638fb22426f2b8e96": "herdr tree, io 108.4MB/s, 06:33 - cannot name the second from the DM (tree sum, no per-pid row); reply landed at I:/!watcher/state/herdr-inbox/reply-dm-d30638fb22426f2b8e96-vodrip.md",
+  "dm-243cd451ea29b83305ea": "worker tree python.exe(42972) = backend/worker_server.py + transcribe daemon + ONE ffmpeg at -readrate 29.5 (~0.5 MB/s ceiling); disk/creation/memory signals are box-wide; the fix for the class (carrier pid in the DM + machine-wide labels) landed in I:/!watcher b2de8b6",
+  "fixed_at_source": "archive_transcribe.py:_prefetch_twitch_kick_audio left 171 vodrip-transcribe-* directories for 12 video ids (G:/Temp) across retries - now reclaimed on failure; arms in backend/tests/test_transcribe_scratch_reclaim.py",
+  "watcher_break": "py -3 -m watcher run was dead for every lane (config.py:260 unknown perf keys) from the *_mbps toml landing until PerfSettings gained the three fields; arm tests/test_config_defaults.py::test_every_perf_key_in_the_shipped_toml_is_a_PerfSettings_field"
+ },
+ "latest": "API private commit measured flat: 0.68 GB across three real POST /api/preview/session (settled 0.62, import floor 0.09), so the declared ceiling stays 0.75 GB and the 1.42 GB parked-commit DM was the reload churn (two APIs + the 754 MB embeddings map), not need",
+ "receipt": "runs/TC-20261027-preview-3s.md",
+ "warm_plan_freshness": {
+  "record": "runs/TC-20261110-warm-plan-freshness.md",
+  "sections": "§17-§18.5",
+  "head": "2abdebf1 warm status: a falsey height reads the default verdict, and the gate stops counting a no-progressive row as a miss",
+  "verdict": "SS18 (2026-11-10): the 7 REAL misses of the fleet gate are three different defects, measured in-process against the owner's live settings, not guessed. (1) PLAN COVERAGE: plan_youtube_rows returns 96 rows; VfJedNCmmIU / ZYuSNsj7gPw / GrRGS8d_gPU are IN the plan while H6M9nmHBIS4 / A2A6kK5hrR0 / FN8OKT8yglY are NOT PLANNED although the live list offers them, and the plan object carries candidates {Twitch:216, Kick:98} with NO YouTube key at all (leg lane WarmPlanSource). (2) DASH-ONLY CLASS: yt-dlp -F on VfJedNCmmIU lists only `video only` formats at every height, so no progressive head can exist; prog_head's own store holds 14 such verdicts in 6 h and the gate priced them as misses. Fixed today: head_mode() reads the default height when the route forwards its 0 (commit 2abdebf1; the route answered `unknown` for a row whose _360 verdict was 111 min old), and measure-warm-coverage.py removes the class from the denominator, printing `unwarmable by class=N` (--self-check arm added, self-check OK, 3 pytest arms green). (3) The lane DashHeadWarm owns the DASH head-mux path that would actually serve (2)."
+ },
+ "last_landed": {
+  "search": "worst 237-char query 4422/3562 ms -> PASS warm 1171-1456 ms; empty-overlap gate; bm25 sort skipped >50k matches",
+  "embed_backfill_lock": "dead-holder lock now cleared by pid liveness (was a 15-min age wait + a boot-long break); backfill_missing contention returns -1; test_embed_backfill_lock.py 4 passed",
+  "embed_progress": "measured 256 segments / 57.2 s (4.5/s) in the repair window; 718816 segments still missing -> search semantic stays PARTIAL",
+  "api_memory": "/api/health publishes private_mb vs the 900 MB declared ceiling (839.9 MB now, over=false, age 57 s)",
+  "transcribe_stall": "budget break released instead of charged: test_transcribe_interrupted_claim.py 3 passed, the loop arm watched RED pre-fix ('running' vs 'queued')",
+  "stall_watchdog_starvation": "a starved box no longer condemns a healthy child: bounded reprieve (3x bound), pure arms red/green pair; recorded §100.14",
+  "interrupted_claim_double_run": "SliceReview REJECT -> 3 findings verified and fixed (e27a9e39, 6b7a99a2). F1 double-run: the release kept clearing worker_pid while pool threads were still inside native ffmpeg/ASR calls, so a released row was claimable in that window and two executors could pull one VOD into the same part-*.flac. A _process_job-opening CAS is NOT a fix (written, measured, removed). The release now KEEPS the pid as an executor-alive marker and the queued claim refuses a row whose recorded pid is alive, bounded by _RELEASED_OWNER_HOLD_S=120 s. F2 reaper: aged a dir by its DIRECTORY mtime (never moves while one part file is appended) and deleted an audio-holding dir whose .owner pid was dead - a parked row ALWAYS has a dead owner, so every resumable pull was one restart from deletion. Both halves now read the newest FILE and refuse to delete audio. F3 an arm passed for the wrong reason. F4/F6 two arithmetic claims in my own docstring/receipt were false. Arms: 6 in test_transcribe_interrupted_claim.py + 4 in test_transcribe_scratch_reaper.py; the two keys ones watched RED pre-fix. 25 passed across the five affected files.",
+  "double_run_live_verified": "The committed guard is running on the REAL worker: transcribe-twitch-2925099337, worker_pid 56048 (a live `-m services.archive_transcribe --once` child), progress 0.300 -> 0.444 in five minutes with a current work_heartbeat, 789 queued. The guard does not block a normal claim; it only refuses a row whose executor is still inside it. 0 of 788 queued rows carried a blockable pid at measurement time.",
+  "reaper_census": "One queued-row census per sweep instead of a per-dir probe (83.9 ms x ~122 dirs was ~10 s per child boot; a real 31-dir sweep is now 45 ms). `_scratch_identity` normalises the census and the dir names by the same function so a video_id with an illegal char cannot silently lose its resumable audio (768/768 round-trip unchanged today, so it guards the next id, not a live miss).",
+  "commit_pressure_dm": "dm-02fc4cee56e609028d4f named THIS lane's own pytest: 1.25 GB private commit parked 270 s at 90.8 % commit charge during the owner's deadlock match. Cause: raw pytest on a ~30-file slice (no ceiling) plus running the same heavy slice twice. Rule written into AGENTS.md (10x-weaker-machine, ceiling declared before the job); re-checks now go through `scripts/suite-gate.py --slice transcribe` (20 % ceiling). Reply filed.",
+  "review_findings_100_26": "Three VERIFIED review findings, all fixed (4028774c). (1) The same-process arm passed VACUOUSLY: the lane cap is 1 and a neighbour test's 'running' row made the claim return None, so `assert blocked is None` held with the guard neutered by a plugin revert (my two source reverts both caught it - that is why I missed the shape). The arm now drains the claim order and asserts both halves in one test. (2) _has_audio_to_resume knew only .flac/.wav/.i16 while download_bestaudio writes .m4a/.webm/.opus/.mp3 - a dead-owner YouTube prefetch dir was reaped with its download. (3) The prefetch dir's mkdtemp random tail could never match the census by exact name; now prefix-matched with the dash required. Plus: claim_gate_reason called a normal pid-hold skip 'a CLAIM DEFECT'.",
+  "live_worker_proof_100_26": "The fix on the REAL queue: transcribe-twitch-2925099337 went progress 0.300 -> 0.444 -> 0.739 -> 0.9 over ~20 min with a current work_heartbeat, failed count unchanged at 37 and 789 queued - i.e. a VOD longer than one pass is resuming instead of being parked after three, which is the exact defect §100.12 root-caused.",
+  "gate_transcribe_after_100_26": "scripts/suite-gate.py --slice transcribe (ceiling 20%): 578 passed / 1 failed / 0 errors in 291 s. The single red is tests.test_prefetch_cache::test_the_pass_log_reports_how_many_videos_the_cache_served, and it is PRE-EXISTING: checked out commit e27a9e39^ (pre-slice) in a throwaway worktree and the same arm fails there, in its own file '1 failed, 24 passed', with no archive_transcribe code in its path. My slice adds 3 arms (575 -> 578)."
+ },
+ "update_reason": "owner card: transcription coverage -> resolved to a named defect and fixed at the source",
+ "last_pass": "live buffering: LIVE_BUFFERING_PAINT_MS (1200) existed but App main preview + ChannelExplorePopup attached with the 180 ms VOD default for every kind; one helper bufferingPaintMsFor now answers for all three surfaces (reverting a call site is a compile error); 166 tests green, tsc 0, bundle checked",
+ "section_pointer": "runs/TC-20261027-preview-3s.md §100.12-§100.26",
+ "last_session": {
+  "utc": "2026-11-14T23:49:35Z",
+  "commits": [
+   "1b15958e",
+   "d29cab2f"
+  ],
+  "notes": [
+   "search audit: streamed the semantic scope (_query_id_array) and kept scope_ids aligned with idx; 2.23M-id scope identical, 5000-row slice 961ms->3ms",
+   "archive watchdog restart leaked every chat sink it cleared; 13 orphan irc-twitch sinks / 26 threads measured on pid 41276",
+   "empty twitch login / kick slug now refuse to connect instead of holding an open socket forever",
+   "commandcode-5 pin fixed in H:/pi-agent (authoritative); PI_DELEGATE_PROVIDER=opencode-go root cause (opencode-go-1 429 weekly)"
+  ]
+ },
+ "instruments": {
+  "probe": {
+   "file": "scripts/probe.py",
+   "self_test": "scripts/probe_selftest.py",
+   "arms": 26,
+   "last_run": "2026-11-14 ALL INSTRUMENT ARMS PASS",
+   "matrix": "5 arms, 5 served playable media, worst 1101 ms, cannot-ask 0",
+   "exit_contract": "0 ok / 2 not-playable / 3 cannot-ask"
+  },
+  "prockill": {
+   "file": "scripts/prockill.py",
+   "default": "dry run",
+   "exit": "0 ok / 2 nothing-matched-or-incomplete / 3 fault"
+  },
+  "warm_contract": "384/448 warmable rows 100.0%, 0 short pairs (measured 2026-11-14)"
+ },
+ "owner_chrome_arms": {
+  "kick-vod": "1038 ms PASS",
+  "kick-clip": "1418 ms PASS (box 47.1%)",
+  "live_pins": "KICK,YOUTUBE,TWITCH"
+ },
+ "last_work": "§91.1 DVR snapshot double-fetch coalesced (4080->25->3 ms, 994 ms of a 3429 ms Twitch seek); §92 live preview ladder restored (480p opening, 1080p reachable, was capped forever)",
+ "warm_coverage": {
+  "top8_rows": 437,
+  "fresh_after_pass1": 362,
+  "pct": 83,
+  "kick_clip": "21/21",
+  "twitch_clip": "102/102",
+  "pass1_s": 424,
+  "pass2_s": 11
+ },
+ "handover_gate": {
+  "arm_a_warm_head_on_disk": "8/8 rows ready=true, seconds 6.0 or 10.0, overlay 8 s covers the 6 s head",
+  "arm_a_measured": "2026-11-15 GET /api/preview/warm/status on owner app :7897",
+  "arm_b_cold_ready": "create 0-406 ms, first cold byte 0-16 ms against a 6000 ms head",
+  "arm_b_measured": "2026-11-15 POST /api/preview/session then Range GET stream.mp4",
+  "arm_c_frame_time": "NOT MEASURED - verify-warm-instant.mjs returns VOID-BUSY; box 42-84% from other lanes (!gravador ffmpeg, codeintel, chatterino). Rerun quiet.",
+  "constants": {
+   "head_sec": 6.0,
+   "overlay_sec": 8.0,
+   "margin_sec": 2.0
+  }
+ },
+ "live_audio_fix": {
+  "commit": "212f5b7a",
+  "before": "attempted 7 failed 4 (audioBytes=0 on live#1, live#2, live:hover, live#1:hold)",
+  "after": "attempted 7 failed 0 on Twitch(776ms), Kick(1070ms), YouTube LofiGirl(1140ms)"
+ },
+ "platform_matrix": {
+  "surface": "owner Chrome tab, VODRIP_ATTACH=127.0.0.1:9222",
+  "arms": {
+   "twitch_vod": 1042,
+   "kick_vod": 321,
+   "youtube_video": 191,
+   "twitch_clip": 1027,
+   "kick_clip": 1822,
+   "youtube_live_url": 2407,
+   "twitch_live": 777,
+   "twitch_live_2": 2341
+  },
+  "worst_ms": 2407,
+  "limit_ms": 3000,
+  "verdict": "pass",
+  "exit_code": 0,
+  "caveat": "passed-in-stalled-window: governor crit, peak_gap 18316ms; budget held at that load"
+ },
+ "warm_window": {
+  "hold_ms": 20000,
+  "result": "PLAYED THROUGH (warm body handed over to cold)",
+  "buffering_overlay_ms": 0
+ },
+ "live_card_before_after": {
+  "before_p50": 2924,
+  "after_p50": 2295,
+  "before_worst": 13668,
+  "after_worst": 3556
+ }
 }

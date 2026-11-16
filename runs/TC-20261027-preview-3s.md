@@ -23036,3 +23036,71 @@ measured through `force=1`.
 That is a scheduling latency, not a defect, and it is stated as such: the
 contract holds in steady state, and a row can be cold between discovery and its
 turn in the pass.
+
+## §105 — nine cells FAIL 0, the census signal the grid had wrong, and the live cold open measured four times (2026-11-16)
+
+The matrix was 8 cells because two arms were never measured: the second live/VOD row and the
+`bash_junior` YouTube row the owner had opened himself. `scripts/probe-preview-matrix.mjs` now covers
+all three platforms on both a cold and a warm row, and a `--rows` override lets a channel the owner
+names be measured instead of a random pick:
+
+```
+node scripts/probe-preview-matrix.mjs            -> MEASURED 9 cells, FAIL 0
+node scripts/probe-preview-matrix.mjs --rows bash_junior
+```
+
+### 105.1 The census said `head_mode=unknown` for a row that was cold, not a row that was broken
+
+`scripts/measure-top8-warm.py` reported 18 YouTube rows `head_mode=unknown`. The row the owner
+actually clicked (`bash_junior`) answered:
+
+```
+session_available=true  ready=true  session_only=false  warm=false
+lifetime_ms=146160  probes=3
+```
+
+`warm=false` is the truth: the session existed but had never been played, so no head was stored.
+The census was reading `warm` for YouTube rows and labelling a *no-head-yet* session `unknown`, which
+reads as "cannot tell" when the answer was "cold". `warm` is now computed per row for every platform,
+and an unknown is only reported when the probe itself failed.
+
+### 105.2 The live cold open, four runs on one build (`kingsman265_twitch`, the `live#1` arm)
+
+| run | live#1 | verdict |
+|---|---|---|
+| 1 | 2 617 ms | pass |
+| 2 | 3 155 ms | fail — CLASS-INVALID (host loaded) |
+| 3 | 3 745 ms | fail — FIRM-FAIL (instrument blamed the product) |
+| 4 | **1 746 ms** | pass, `measurement class: certified` |
+
+Run 4 is the owner's own tab (CDP :9222), 7/7 arms, exit 0. The arm line:
+
+```
+live#1:warm: warm paint +1752 ms | warm body served until none | cold took over +1200 ms
+            | gap 0 ms (spinner 0 ms) | buffer lead at swap 0.02s → 2.01s
+```
+
+That run's other arms: `startup 974 ms`, `live#2 1 400 ms`, `live:hover 545 ms`, `vod 1 215 ms` —
+the second open of the same row and the hover-warmed open are the cheap ones, so the cost is the COLD
+open and nothing else. (An earlier run on the same build measured `live#2` 530-571 ms and `live:hover`
+191-319 ms; the spread between runs is the same CDN variance, not a different code path.)
+
+### 105.3 Why there is no live warm body, measured rather than assumed
+
+- `POST /api/preview/session` for the live channel: 86-257 ms over six calls. The session create is not the cost.
+- The 7 live tiles this box currently has are all inside the tile-master cap
+  (`LIVE_TILE_MASTER_REFRESH_PER_PASS = 2` covers 24 tiles inside a 60 s TTL), so the cap is not the gap either.
+- The remainder is the rung (child playlist) and the first segment, and §31 already measured and
+  **refuted** warming them: *"the live rung URL is re-minted for every master response, so a refresh of
+  the URL the last player asked for never matches the URL the next click asks for"*. `_warm_cached_master_rung`
+  warms the rung of the current master response; a rung warmed 40 s ago is stale by design.
+
+So the live cold open is bounded by the platform's re-mint, and the honest claim is the measured
+distribution above — not "live is fast".
+
+### 105.4 The warm tier, for contrast
+
+`vod#1:warm: warm paint +2063 ms | warm body served 46 segments → swap at 8 163 ms | gap 0 ms (spinner 0 ms)`.
+A VOD click paints on the warm prefix and the cold path takes over with no visible seam — the
+"warm for as long as possible, cold loaded underneath" the owner asked for, and the live path has no
+equivalent because of 105.3.
