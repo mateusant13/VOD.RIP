@@ -22344,3 +22344,79 @@ with warm coverage unchanged at 16/16.
 
 Every false FAIL in this matrix came from the instrument, and each one is
 written down because a matrix is only worth its false-positive rate.
+
+## §101 — the final measurement on a quiet host, and the cost of the one that was not (2026-11-15)
+
+The batch before this one ran at **57 % of 20 cores (11 busy)** and `live#1` read
+**3 081 ms** — 81 ms over the budget. The same command, same build, on a host at
+**15 %** read:
+
+|arm|57 % host|15 % host|
+|---|---|---|
+|startup|1 442 ms|1 350 ms|
+|live#1|**3 081 ms FAIL**|**1 288 ms**|
+|live#2|1 870 ms|1 246 ms|
+|live:hover|1 257 ms|—|
+|vod|438 ms|728 ms|
+|live#1:hold|PLAYED THROUGH|PLAYED THROUGH|
+|vod:hold|PLAYED THROUGH (warm body handed to cold, 0 ms buffering of 20 000)|PLAYED THROUGH|
+
+`node scripts/verify-live-preview-3s.mjs` -> **exit 0, attempted 7, failed 0**.
+That is the honest form of the number: the arm is a measurement of the machine
+AND the product, and a green on an idle box does not exist unless the arm is red
+somewhere. The falsifier already prints the host state beside every verdict
+(`cpu=57% of 20 (11 busy)` / `gate=GREEN`), which is what makes the two batches
+readable as one product at two loads instead of a regression.
+
+### §101.1 Why the matrix probe was rewritten mid-flight
+
+`chromium.connectOverCDP()` against Chrome **157.0.8103.79** connects the browser
+websocket and then never delivers a target list: measured twice, **120 000 ms**
+both times, while `GET /json/list` answered in milliseconds and the tab's own
+`webSocketDebuggerUrl` was present. Playwright's version-sensitive handshake is
+the thing that broke, not the browser. The matrix now talks raw CDP to the page
+socket (`Runtime.evaluate` with `awaitPromise`), which needs no client library —
+Node 24 ships `WebSocket` natively. That is the smaller dependency AND the one
+that survives a Chrome update.
+
+The same lesson landed twice today: `fix(verify)` moved the attach budget from
+20 s to 90 s because a busy box turns a measurable tab into `NO-VERDICT`, which
+is the single failure class that HIDES a measurement instead of reporting it.
+
+### §101.2 The owner's own tab, and the client that had to be upgraded to reach it
+
+The `VODRIP_ATTACH` path is the one that measures the surface the owner actually
+clicks. It was dead, and the cause was not the product:
+
+|attempt|result|
+|---|---|
+|`connectOverCDP` on Playwright **1.63.0**|`Timeout 150000ms exceeded`, three times|
+|same call on Playwright **1.65.1**|**connected in 334 ms**, contexts 1, pages 4|
+
+`@playwright/test` carried `^1.61.1`, so the install had drifted onto a client
+whose CDP handshake never returns against **Chrome 157.0.8103.79**. The floor is
+now `^1.65.1` in `package.json` and `package-lock.json`; the working version is
+the one the repo resolves, not a flag on one command.
+
+Two more instrument facts measured while getting there:
+
+- **A frozen tab answers `/json/list` and nothing else.** `Runtime.evaluate`
+  never replied inside 20 s, every channel fetch returned empty, and the matrix
+  reported six VOD/clip cells UNREACHABLE on a live product. `Target.activateTarget`
+  unfreezes it. The matrix now calls it before the first evaluate.
+- **The attach path assumes `:5173`; the owner runs `:7897`.** `VODRIP_UI` is the
+  override, and the two together are what made the run below possible.
+
+Measured on his tab, `VODRIP_ATTACH=http://127.0.0.1:9222 VODRIP_UI=http://localhost:7897/`:
+
+|arm|ms|note|
+|---|---|---|
+|startup|2 142|DOM 1 855, 10 live tiles|
+|live#1|2 700|PLAYED THROUGH|
+|live#2|1 034||
+|vod|2 457|PLAYED THROUGH, warm body handed to cold, 0 ms buffering of 20 000|
+
+`attempted 7 | failed 0 | no-verdict 0` -> **exit 0**. The numbers are higher
+than the guest run (live#1 1 288 / vod 728) because this is his Chrome holding 16
+tabs, one of them a video site with nested iframes; the budget held on both
+surfaces, which is the only claim two runs can make together.
