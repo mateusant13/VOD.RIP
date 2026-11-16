@@ -14,8 +14,13 @@ The two traps found while building this, both pinned here:
   - the implicit channel-hint pass (enabled by passing _channel_hint_out)
     rewrites q and applies a channel filter, so hint=True and hint=False are
     different searches, not the same search reported differently;
-  - a semantic (embedding) search depends on the embed model's fingerprint,
-    which changes with no DB write, so semantic results are never memoised.
+  - a semantic (embedding) search depends on the embed model's fingerprint
+    and on the matrix SNAPSHOT, neither of which a content write can see.
+    They are memoised, and `archive_db._embed_matrix_key` puts both in the
+    key, so a re-embed or a newly saved pair retires the entry by itself.
+    Measured 2026-11-16: three identical `mode=semantic` requests ran the
+    full 754 MB scan three times (15.45 s / 1.08 s / 1.80 s, 406 MB read)
+    because this used to be an unconditional bypass.
 
 Run from backend/: python -m pytest tests/test_archive_search_cache.py
 """
@@ -26,6 +31,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 _TMP = Path(tempfile.mkdtemp(prefix="vodrip-archive-search-cache-"))
@@ -214,13 +220,79 @@ def test_oversized_result_is_not_cached(seed, monkeypatch):
     assert archive_db._search_cache == {}, "a result over the cap is not memoised"
 
 
-def test_semantic_search_is_never_cached(seed, counted):
-    """The embed model's fingerprint changes with no DB write, so a cached
-    semantic hit list would survive a re-embed."""
+def _save_pair_at_head(head: int) -> None:
+    ids = archive_db._embed_matrix_paths(head)
+    archive_db._save_embed_matrix(
+        np.asarray([1], dtype=np.int64),
+        np.zeros((1, 64), dtype=np.float32),
+        ids[0], ids[1], ids[2],
+    )
+
+
+def _embed_next(word: str) -> None:
+    """One more transcript WITH a vector: exactly what moves the embed queue's head."""
+    archive_db.insert_transcript("twitch", VID, [{
+        "seg_idx": len(word), "start_sec": 0.0, "end_sec": 1.0, "text": word,
+    }])
+    tid = int(archive_db.query("SELECT MAX(id) AS mx FROM transcripts")[0]["mx"])
+    archive_db.set_transcript_embedding(
+        tid, (np.zeros(64, dtype=np.float32) + 0.1).astype("<f4").tobytes()
+    )
+
+
+def _matrix_mx() -> int:
+    return int(archive_db.query(
+        "SELECT COALESCE(MAX(transcript_id), 0) AS mx FROM transcript_embeddings"
+    )[0]["mx"])
+
+
+def test_a_repeated_semantic_search_is_served_from_the_cache(seed, counted, monkeypatch):
+    """MEASURED 2026-11-16: three identical `mode=semantic` requests ran the full
+    754 MB matrix scan three times (15.45 s / 1.08 s / 1.80 s, 406 MB of reads)
+    because semantic used to bypass this cache unconditionally.
+
+    A pair on disk is what the running box has; without one the matrix is rebuilt
+    in memory from the vectors, so a new vector really does change the answer and
+    the key must move with the head."""
+    from services import archive_embed
+
+    monkeypatch.setattr(archive_embed, "embed_fingerprint", lambda: "fp-a")
+    _embed_next("primeiro vetor")
+    _save_pair_at_head(_matrix_mx())
+    first: dict = {}
+    archive_db.search(WORD, semantic=True, _semantic_out=first)
+    replay: dict = {}
+    archive_db.search(WORD, semantic=True, _semantic_out=replay)
+    assert len(counted) == 1, "an identical semantic search re-ran the whole pass"
+    assert replay == first, "the semantic verdict is part of the answer and must be replayed"
+
+
+def test_a_model_swap_retires_a_semantic_result(seed, counted, monkeypatch):
+    """The fingerprint is in the key, so a re-embed can never serve the old
+    vector space's hit list — the exemption this replaces was protecting that."""
+    from services import archive_embed
+
+    monkeypatch.setattr(archive_embed, "embed_fingerprint", lambda: "fp-a")
     archive_db.search(WORD, semantic=True)
+    monkeypatch.setattr(archive_embed, "embed_fingerprint", lambda: "fp-b")
     archive_db.search(WORD, semantic=True)
-    assert len(counted) == 2, "semantic results bypass the cache entirely"
-    assert archive_db._search_cache == {}
+    assert len(counted) == 2, "a re-embed was served from the previous vector space"
+
+
+def test_a_new_matrix_pair_retires_a_semantic_result(seed, counted, monkeypatch):
+    """A saved pair is a new snapshot and its head is in the file NAME, so the key
+    moves — without it a query would keep ranking against a matrix that changed.
+    The key is the unit under test here: the resolver itself is covered by
+    tests/test_archive_semantic_snapshot.py."""
+    from services import archive_embed
+
+    monkeypatch.setattr(archive_embed, "embed_fingerprint", lambda: "fp-a")
+    head = _matrix_mx()
+    before = archive_db._embed_matrix_key(head)
+    _save_pair_at_head(head)
+    after = archive_db._embed_matrix_key(head)
+    assert before != after, "a newly saved snapshot did not move the cache identity"
+    assert after[1] == "pair", "the key must name the saved pair, not the rebuild path"
 
 
 def test_a_chat_flush_does_not_retire_a_transcript_only_result(seed, counted):

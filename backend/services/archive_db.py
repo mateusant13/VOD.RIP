@@ -6269,34 +6269,33 @@ def search(
     SEMANTIC_* `reason` when the concept pass could not run, so the route
     can answer with a distinct status instead of a lexical hit list.
 
-    Semantic (embedding) searches are NOT memoised. Their result depends on
-    the embed model's fingerprint, which changes when the model files change
-    — with no transcript/chat write for the generation counter to see — so a
-    cached semantic hit list would survive a re-embed and keep serving vectors
-    from the old vector space. They are also the cheapest case to skip: the
-    router already caps them at limit=100.
+    Semantic (embedding) searches ARE memoised, on the SNAPSHOT plus the model
+    fingerprint (`_embed_matrix_key`) rather than on the content generation
+    alone. That identity is what the old bypass was protecting: a re-embed
+    changes the fingerprint and retires the entry by itself, and a vector the
+    queue just wrote cannot be scored until a new pair is saved, so it cannot
+    change this hit list. MEASURED 2026-11-16: three identical
+    `mode=semantic` requests bought the same answer three times — 15.45 s /
+    1.08 s / 1.80 s and 406 MB of disk reads — because the bypass sent every
+    one of them to `_search_uncached`.
     """
-    if semantic or mode == "semantic":
-        return _search_uncached(
-            q,
-            platform=platform,
-            channel=channel,
-            date_from=date_from,
-            date_to=date_to,
-            kind=kind,
-            source=source,
-            video_id=video_id,
-            lang=lang,
-            limit=limit,
-            semantic=semantic,
-            mode=mode,
-            _channel_hint_out=_channel_hint_out,
-            username=username,
-            _semantic_out=_semantic_out,
-            deadline=time.monotonic() + _SEARCH_WORK_BUDGET_S,
-        )
     search_tables = _search_tables_for_source(source)
     gen = _search_gen_now(search_tables)
+    # A semantic hit list depends on the vector space AND the snapshot the
+    # matrix was loaded from; both are in `_embed_matrix_key`. An unkeyable
+    # call runs uncached rather than landing under a None that another
+    # unkeyable call would collide with.
+    semantic_id = None
+    if semantic or mode == "semantic":
+        try:
+            semantic_id = _embed_matrix_key(int(query(
+                "SELECT COALESCE(MAX(transcript_id), 0) AS mx FROM transcript_embeddings"
+            )[0]["mx"]))
+        except Exception:  # noqa: BLE001 - cannot key it, so do not memoise it
+            logger.debug("archive_db: semantic cache identity unavailable", exc_info=True)
+    sem_box = _semantic_out
+    if (semantic or mode == "semantic") and sem_box is None:
+        sem_box = {}
     # _channel_hint_out is part of the KEY, not just replayed: passing the box
     # turns on the implicit channel-scope pass, which strips the slug token
     # from q and filters by channel — a different result set, not a different
@@ -6305,7 +6304,7 @@ def search(
     key = (
         str(_db_path()), gen, q, platform, channel, date_from, date_to, kind,
         source, video_id, lang, limit, semantic, mode, username,
-        _channel_hint_out is not None,
+        _channel_hint_out is not None, semantic_id,
     )
     now = time.monotonic()
     with _search_cache_lock:
@@ -6313,6 +6312,10 @@ def search(
         if hit is not None and now - hit[0] < _SEARCH_CACHE_TTL_S:
             if _channel_hint_out is not None and hit[2] is not None:
                 _channel_hint_out.append(hit[2])
+            # The semantic verdict is part of the ANSWER, not just telemetry:
+            # the route answers a distinct status from it, so a hit replays it.
+            if _semantic_out is not None and hit[4] is not None:
+                _semantic_out.update(hit[4])
             return list(hit[1])
     hits = _search_uncached(
         q,
@@ -6329,10 +6332,14 @@ def search(
         mode=mode,
         _channel_hint_out=_channel_hint_out,
         username=username,
+        _semantic_out=sem_box,
         deadline=time.monotonic() + _SEARCH_WORK_BUDGET_S,
     )
     hint = _channel_hint_out[0] if _channel_hint_out else None
-    if len(hits) <= _SEARCH_CACHE_MAX_HITS:
+    memoise = len(hits) <= _SEARCH_CACHE_MAX_HITS
+    if (semantic or mode == "semantic") and semantic_id is None:
+        memoise = False  # unkeyable: never land under a key another call could collide with
+    if memoise:
         with _search_cache_lock:
             # Publish only if no content write landed while the search ran -
             # gen is the same counter execute() bumps, so a mismatch means
@@ -6345,7 +6352,10 @@ def search(
                     # hit does not refresh it (a refresh would let a hot
                     # entry pin the whole budget).
                     _search_cache.pop(next(iter(_search_cache)), None)
-                _search_cache[key] = (time.monotonic(), hits, hint, search_tables)
+                _search_cache[key] = (
+                    time.monotonic(), hits, hint, search_tables,
+                    dict(sem_box) if sem_box is not None else None,
+                )
     return list(hits)
 
 
