@@ -9019,6 +9019,19 @@ def _newest_matrix_pair_at_or_below(mx: int) -> Optional[tuple[Path, Path, Path]
     return (best[1], best[2], best[3]) if best else None
 
 
+def _matrix_snapshot(mx: int) -> Optional[tuple[Path, Path, Path]]:
+    """The snapshot a load at `mx` will actually read.
+
+    ONE resolver for the cache key and the reader: the pair named for `mx` when it
+    exists, else the newest pair at or below it. Two resolvers is how a key comes
+    to name a pair the load never touches. None means nothing is on disk and the
+    caller must rebuild from the blob column."""
+    ids_p, mat_p, scale_p = _embed_matrix_paths(mx)
+    if ids_p.exists() and mat_p.exists():
+        return ids_p, mat_p, scale_p
+    return _newest_matrix_pair_at_or_below(mx)
+
+
 def _embed_matrix_key(mx: int) -> tuple:
     """The cache identity of the corpus matrix, and the fix for a measured stutter.
 
@@ -9037,7 +9050,7 @@ def _embed_matrix_key(mx: int) -> tuple:
     """
     from services import archive_embed  # lazy: keeps onnxruntime out of boot
 
-    pair = _embed_matrix_paths(mx)
+    pair = _matrix_snapshot(mx)
     if pair is not None:
         # THE HEAD IS IN THE FILE NAME (`.archive.db.embeddings.<head>.ids.npy`), so
         # the three paths ARE the snapshot's identity: a re-save at a newer head is
@@ -9099,8 +9112,9 @@ def _embed_matrix() -> tuple[object, object, object]:
         # ANY pair at or below the current max is a valid snapshot: ids above
         # its head simply have no vector there yet (the scope intersect below
         # drops them), and the next background pass eventually re-saves.
-        if not (ids_p.exists() and mat_p.exists()):
-            ids_p, mat_p, scale_p = _newest_matrix_pair_at_or_below(mx) or (ids_p, mat_p, scale_p)
+        resolved = _matrix_snapshot(mx)
+        if resolved is not None:
+            ids_p, mat_p, scale_p = resolved
         legacy = False
         try:
             if ids_p.exists() and mat_p.exists():
