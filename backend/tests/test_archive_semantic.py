@@ -419,3 +419,37 @@ def test_semantic_gate_open_runs_full_pass_unchanged(_patch_embedder):
         adb._semantic_query_text = orig
     assert walked, "available model must still run the vocab-corrected pass"
     assert any(h.get("semantic") and h["video_id"] == "sem-on" for h in hits)
+
+
+def test_the_boot_warm_never_scans_the_matrix(_patch_embedder, monkeypatch):
+    """`warm_only=True` faults the SQL id-scope and the head, and STOPS.
+
+    MEASURED 2026-11-16: the boot warm ran a full 754 MB matrix scan at every
+    process start (4.8 s logged, 165 602 read ops in one watcher tick), and the
+    pages were gone before anyone clicked — two searches one second apart
+    re-read 159 MB and 283 MB of the same mapping."""
+    _add_video("warm-a", "gaveta")
+    _add_seg("warm-a", 0, "o gato felino corre")
+    scans: list[int] = []
+    real = archive_db._matmul_scores
+    monkeypatch.setattr(
+        archive_db, "_matmul_scores",
+        lambda *a, **kw: (scans.append(1), real(*a, **kw))[1],
+    )
+    out: dict = {}
+    hits = archive_db._semantic_search(
+        "aquecimento", 1,
+        platforms=[], video_id=None, channel=None, kinds=[],
+        date_from=None, date_to=None, lang=None,
+        status_out=out, warm_only=True,
+    )
+    assert hits == [], "the warm returns no hits by contract"
+    assert scans == [], "the warm faulted the 754 MB matrix scan"
+    # And the same call WITHOUT the flag does scan: the arm is not vacuous.
+    archive_db._semantic_search(
+        "aquecimento", 1,
+        platforms=[], video_id=None, channel=None, kinds=[],
+        date_from=None, date_to=None, lang=None,
+        status_out={},
+    )
+    assert scans == [1], "the real search must still scan the matrix"

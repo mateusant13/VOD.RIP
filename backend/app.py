@@ -1193,6 +1193,11 @@ async def _app_lifespan(_app: FastAPI):
                         "aquecimento", 1,
                         platforms=[], video_id=None, channel=None, kinds=[],
                         date_from=None, date_to=None, lang=None,
+                        # SQL + head only. The 754 MB matrix scan this used to
+                        # run here was gone before the first click (measured
+                        # 2026-11-16: 159 MB re-read one second later), and it
+                        # was a 750 MB stall at every process start.
+                        warm_only=True,
                     )
                     logger.info(
                         "semantic boot warm: first query answered in %.1f s",
