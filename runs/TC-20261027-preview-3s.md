@@ -23095,12 +23095,45 @@ open and nothing else. (An earlier run on the same build measured `live#2` 530-5
   the URL the last player asked for never matches the URL the next click asks for"*. `_warm_cached_master_rung`
   warms the rung of the current master response; a rung warmed 40 s ago is stale by design.
 
-So the live cold open is bounded by the platform's re-mint, and the honest claim is the measured
-distribution above — not "live is fast".
+The rung re-mint bounds what a *pre-warm* can buy. It is not the whole story, and the split below is
+measured (`POST /api/preview/live` with the row's REAL payload — `preview_url`, `preview_ladder`,
+`audio_url` — which is what the client sends):
+
+| step | measured |
+|---|---|
+| `/api/preview/live` (row payload) | **15-16 ms**, `playlist_ready=True` |
+| `GET .../master.m3u8` on that session | **0 ms**, twice |
+| `GET .../master.m3u8` on a generic `/api/preview/session` for a bare channel URL | 1 735-1 844 ms (my own artificial probe: wrong endpoint, no ladder — NOT the app's path) |
+| click → first media REQUEST (`tmp/probe-chunk.mjs`) | 176-448 ms across 16 green runs (`src/App.tsx:6754`) |
+| click → first PAINTED FRAME (the falsifier's `live#1`) | 1 746-3 745 ms today |
+
+The last two rows are **different metrics** and must not be subtracted: `probe-chunk.mjs` stamps the
+first media request, not a frame. So today's `live#1` is not a 4-20x regression against 176-448 ms — the
+server side of a live open is 16 ms and always was. What the falsifier's 1 746 ms contains is the
+browser's rung + first-segment fetch (its own arm line: `segments unlabeled@870, upstream@1200`), the
+buffer, and the decode — the part §31 shows cannot be pre-warmed.
+
+The strip paint-warm was landed, measured and **removed twice** (`src/App.tsx:6768`):
+`no paint warm 1706 1641 2170 4044 4161` + `217 496 117 338 321 303 152 291` against
+`one tile warmed 4715 2435 4001 8745 2991 729 15836 2697`. A second live session competes with the
+click's own create for the same executors, so client-side warming is refuted by measurement too.
+
+Open item, stated exactly: click→paint for live is 1 746-3 745 ms while the server contributes 16 ms;
+the remainder is CDN + decode on a rung URL that is re-minted per master response. The certified run
+passes (1 746 ms) and 2 of 4 runs fail at the boundary.
 
 ### 105.4 The warm tier, for contrast
 
-`vod#1:warm: warm paint +2063 ms | warm body served 46 segments → swap at 8 163 ms | gap 0 ms (spinner 0 ms)`.
+`vod:warm: warm paint +2063 ms | warm body served 46 segments → swap at 8 163 ms | gap 0 ms (spinner 0 ms)`.
 A VOD click paints on the warm prefix and the cold path takes over with no visible seam — the
-"warm for as long as possible, cold loaded underneath" the owner asked for, and the live path has no
-equivalent because of 105.3.
+"warm for as long as possible, cold loaded underneath" the owner asked for. The live path has no
+equivalent for the reason in 105.3, and 105.3 also refutes the client-side strip warm that would have
+bought it.
+
+### 105.5 What this section changes about earlier claims
+
+- §104's "8 cells" is now 9 (`--rows bash_junior` plus a second live and VOD row).
+- A no-head-yet YouTube session was reported `head_mode=unknown`; it is `cold`, and the census now says so.
+- `live#1` was described in an earlier draft of this section as a platform floor and then as a 4-20x
+  regression. Both were wrong: the server contributes 16 ms, the browser's rung + decode is the
+  remainder, and the two probes measure different things (105.3).

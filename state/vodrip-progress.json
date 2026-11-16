@@ -17,7 +17,7 @@
  ],
  "open_non_claims": [
   "live#1 (the FIRST open of a live row) swings 1746..3745 ms across four runs on one build; 2 of 4 passed. The remainder is the rung + first-segment CDN fetch",
-  "live CANNOT have a warm body the way VOD does: §31 measured that the live rung URL is re-minted per master response, so a warmed URL is never the URL the click asks for (§105.3)",
+  "live click->PAINT is 1746-3745 ms (2 of 4 runs fail at the 3 s boundary) while /api/preview/live with the row payload answers in 15-16 ms and master.m3u8 in 0 ms - the remainder is the browser rung + first-segment fetch on a URL re-minted per master response (S31), plus decode. NOT a regression: the 176-448 ms figure in App.tsx:6754 is click->first media REQUEST (probe-chunk.mjs), a different metric",
   "18 YouTube rows read head_mode=unknown at census time; body_ready is not proven on a page no player has opened",
   "21 Twitch cold rows are dead VODs (TwitchVodUnavailable) -- they leave the grid via the marker, they can never be warm",
   "archive.db at 14.17 GiB is a retention decision owned by archive_db.py, not an eviction"
