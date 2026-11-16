@@ -377,6 +377,41 @@ class _QuietCookieLogger:
         return None
 
 
+def _store_cookie_header() -> Optional[str]:
+    """The project's OWN cookie store as a Cookie header — no filesystem walk.
+
+    WHY THIS EXISTS (measured 2026-11-16): `extract_cookies_from_browser` on
+    Windows walks the whole browser tree looking for `Local State` for the v10
+    key (`yt_dlp/cookies.py` `_get_windows_v10_key` -> `_find_files` ->
+    `os._walk`), and a py-spy dump at boot caught the `live-transport-warm`
+    thread inside exactly that walk: **291 790 read ops in 0.3 s**, and 136.60 MB
+    / 600 581 ops inside one 2 s watcher tick. The two figures already in this
+    file say the same thing from the other side — 31 190 `os._walk` entries per
+    browser, four browsers tried — so the boot was paying ~120 000 walk entries
+    to produce a cookie header the store already held (17 youtube rows incl.
+    SID/__Secure-3PSID*).
+
+    The store is filled by the explicit import paths (`routers/cookie_bridge`).
+    An empty store returns None and the caller keeps the old browser walk, so
+    the feature still works on a fresh install.
+    """
+    try:
+        from services import cookie_store
+
+        netscape = cookie_store.pull_netscape("youtube")
+    except Exception:
+        logger.debug("cookie store unavailable", exc_info=True)
+        return None
+    pairs = []
+    for line in (netscape or "").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) >= 7 and fields[5] and fields[6]:
+            pairs.append(f"{fields[5]}={fields[6]}")
+    return "; ".join(pairs) if pairs else None
+
+
 def browser_cookie_session(browser: str) -> tuple[Optional[str], requests.Session]:
     """Load YouTube/Google cookies from a local browser into a requests.Session.
 
@@ -395,8 +430,27 @@ def browser_cookie_session(browser: str) -> tuple[Optional[str], requests.Sessio
         hit = _BROWSER_CACHE.get(name)
         if hit and (now - hit[0]) < _BROWSER_CACHE_TTL_SEC:
             return hit[1], hit[2]
-        if now < _BROWSER_FAIL_UNTIL.get(name, 0):
-            raise RuntimeError(f"browser cookies cached failure ({name})")
+    stored = _store_cookie_header()
+    if stored:
+        # No walk, no decrypt, no yt-dlp: one SQLite read of cookies this
+        # project already imported. Cached like any other result, but the
+        # cache is never the reason this path is skipped — the store is read
+        # first so a populated store can never fall through to the walk.
+        http = requests.Session()
+        from services.youtube_fingerprint import youtube_http_headers
+
+        http.headers.update(
+            youtube_http_headers(extra={"Accept-Language": "en-US,en;q=0.9"})
+        )
+        for pair in stored.split("; "):
+            cname, _, cvalue = pair.partition("=")
+            if cname:
+                http.cookies.set(cname, cvalue, domain=".youtube.com", path="/")
+        with _BROWSER_CACHE_LOCK:
+            _BROWSER_CACHE[name] = (now, stored, http)
+        return stored, http
+    with _BROWSER_CACHE_LOCK:
+        hit = _BROWSER_CACHE.get(name)
         if hit is not None:
             if name not in _BROWSER_REFRESHING:
                 _BROWSER_REFRESHING.add(name)

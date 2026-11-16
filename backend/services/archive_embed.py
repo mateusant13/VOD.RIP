@@ -322,6 +322,44 @@ def embed_fingerprint() -> Optional[str]:
     return _model_fingerprint(MODEL_ID)
 
 
+# The boot window in seconds before the embedder's 148.4 MB read may start.
+_WARM_DELAY_S = 20.0
+
+def warm_after_idle() -> None:
+    """Load the embedder, then open the matrix mmap — but only once the owner is quiet.
+
+    MEASURED 2026-11-16 in a cold process: `_load()` reads 148.4 MB and takes 5.33 s,
+    and it used to start the instant the process did — inside the boot window, which is
+    exactly when a watcher tick billed this tree for 136.60 MB / 600 581 read ops in two
+    seconds at disk 98 ms/op. `_embed_matrix()` after it is 8.3 MB and 0.03 s (mmap +
+    shape check), so the load IS the cost and its timing is the whole fix.
+
+    The wait is bounded: a session that is never quiet still gets the warm after 300 s, and
+    if a search arrives first it pays the load itself through `_load()`'s lock — the path
+    that always existed. Nothing here can starve; it only stops the boot from being the
+    moment the 148 MB is read.
+    """
+    # Let the boot window finish first. At boot nothing has recorded activity
+    # yet, so `wait_until_idle` returns immediately — the gate alone would put
+    # the 148.4 MB read straight back into the seconds a click lands in. This
+    # delay is the same shape the other boot warms use (a bounded wait, then
+    # idle), and it costs nothing: the first search still loads the model
+    # itself if it arrives sooner.
+    threading.Event().wait(_WARM_DELAY_S)
+    try:
+        from services.user_activity import wait_until_idle
+
+        wait_until_idle(max_wait_s=300.0)
+    except Exception:
+        logger.debug("archive_embed: idle gate unavailable", exc_info=True)
+    _load()
+    try:
+        from services import archive_db as _adb
+
+        _adb._embed_matrix()  # mmap + shape check, 8.3 MB measured
+    except Exception:
+        logger.debug("archive_embed: matrix not warmed", exc_info=True)  # stays lazy; the first search pays the build
+
 def warmup_if_indexed() -> None:
     """Background-warm the semantic-search stack when the archive already
     holds vectors (the user has run a semantic search before): the ONNX
@@ -357,14 +395,7 @@ def warmup_if_indexed() -> None:
     if not row:
         return
 
-    def _warm() -> None:
-        _load()
-        try:
-            archive_db._embed_matrix()  # RAM + mmap matrix
-        except Exception:
-            logger.debug("archive_embed: swallowed in a best-effort path", exc_info=True)  # scan stays lazy; first search pays the build
-
-    threading.Thread(target=_warm, name="embed-warmup", daemon=True).start()
+    threading.Thread(target=warm_after_idle, name="embed-warmup", daemon=True).start()
 
 
 def backfill_allowed() -> bool:

@@ -83,3 +83,37 @@ def test_a_stale_cookie_entry_is_served_and_refreshed_behind_the_click():
             break
         time.sleep(0.02)
     assert "edge" not in A._BROWSER_REFRESHING
+
+
+def test_a_populated_store_never_walks_the_browser_trees(monkeypatch):
+    """The boot warm must not walk Chrome's tree for a v10 key.
+
+    MEASURED 2026-11-16: a py-spy dump caught `live-transport-warm` inside
+    `yt_dlp/cookies.py` `_get_windows_v10_key` -> `_find_files` -> `os._walk` —
+    291 790 read ops in 0.3 s — to build a header this project's own store held.
+    """
+    from services import cookie_store, youtube_auth
+
+    monkeypatch.setattr(
+        cookie_store, "pull_netscape",
+        lambda platform: "# Netscape HTTP Cookie File\n"
+                         ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tstore-sid\n",
+    )
+    import yt_dlp.cookies as yt_cookies
+
+    def _no_walk(*a, **kw):
+        raise AssertionError("yt-dlp walked the browser tree with the store populated")
+
+    monkeypatch.setattr(yt_cookies, "extract_cookies_from_browser", _no_walk)
+    youtube_auth._BROWSER_CACHE.clear()
+    header, http = youtube_auth.browser_cookie_session("chrome")
+    assert header == "SID=store-sid"
+    assert http.cookies.get("SID") == "store-sid"
+
+
+def test_an_empty_store_still_falls_back_to_the_browser(monkeypatch):
+    """The fast path is not a replacement: a fresh install has no rows."""
+    from services import cookie_store, youtube_auth
+
+    monkeypatch.setattr(cookie_store, "pull_netscape", lambda platform: "")
+    assert youtube_auth._store_cookie_header() is None

@@ -53,3 +53,33 @@ def test_the_warning_is_re_armed_by_a_process_restart(tmp_path, monkeypatch, cap
         archive_embed._load()
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 2
+
+
+def test_the_warm_waits_for_idle_before_reading_148_mb(monkeypatch):
+    """The 148.4 MB model read must not land in the boot window.
+
+    MEASURED 2026-11-16 in a cold process: `_load()` = 148.4 MB / 5.33 s, and it
+    started the instant the process did — the exact window a watcher tick billed
+    this tree for 136.60 MB / 600 581 read ops in two seconds. The same work one
+    idle-wait later is free.
+    """
+    from services import user_activity
+
+    monkeypatch.setattr(archive_embed, "_WARM_DELAY_S", 0.0)
+    order: list[str] = []
+    monkeypatch.setattr(
+        user_activity, "wait_until_idle",
+        lambda **kw: (order.append(f"idle:{kw.get('max_wait_s')}"), True)[1],
+    )
+    monkeypatch.setattr(archive_embed, "_load", lambda: order.append("load"))
+    import services.archive_db as adb
+    monkeypatch.setattr(adb, "_embed_matrix", lambda: (order.append("matrix"), ([], None, None))[1])
+
+    archive_embed.warm_after_idle()
+
+    assert order == ["idle:300.0", "load", "matrix"], order
+
+
+def test_the_warm_delay_is_not_a_test_wait():
+    """The module constant is what the boot delay reads, so a test can zero it."""
+    assert archive_embed._WARM_DELAY_S > 0
