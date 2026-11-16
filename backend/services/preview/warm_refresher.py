@@ -198,6 +198,26 @@ IN_PROGRESS_COOLDOWN_SEC = 1800.0
 # any). A row older than this is excluded from the plan instead of being retried
 # every hour and marked dead.
 PLATFORM_VOD_RETENTION_DAYS: Dict[str, float] = {"Twitch": 60.0, "Kick": 90.0}
+# THE RETENTION WINDOW IS ABOUT RECORDED BROADCASTS, NOT ABOUT EVERY "VOD".
+# Twitch's 60 d clock applies to `broadcastType=ARCHIVE` — a recorded stream,
+# which the platform deletes. A `HIGHLIGHT` (a trimmed edit the broadcaster
+# saved) and an `UPLOAD` (a file the broadcaster uploaded) are PERMANENT and
+# answer playback years later. The row's `content_kind` says "vod" for all
+# three, so the date test alone condemned rows the platform still serves.
+#
+# MEASURED 2026-11-16, the census's own top-8 population: 64 Twitch rows were
+# excluded as `past_retention` and a direct `get_vod_playback_sync` on all 64
+# answered **22 PLAYS** / 42 dead. The split is exactly the type: every one of
+# the 22 playable rows is `broadcastType=HIGHLIGHT` (ages 141 d to 3 403 d —
+# `astrallixs` 623332436 plays at 2 374 d), and every one of the 42 dead rows
+# is `ARCHIVE` or answers `TwitchVodUnavailable` from the meta query. Those 22
+# rows are inside the owner's top 8 and inside the top-8 contract the moment a
+# viewer scrolls to them, and the plan refused to warm them.
+#
+# An ABSENT type is NOT an exemption: the list fetch used to drop the field, so
+# an old saved row carries `None`, and guessing "permanent" for an unknown row
+# would plan dead ARCHIVEs forever. Unknown keeps the retention refusal.
+PERMANENT_TWITCH_BROADCAST_TYPES: frozenset = frozenset({"HIGHLIGHT", "UPLOAD"})
 # The wait between captures yields to the owner rather than blocking on him.
 IDLE_QUIET_SEC = 5.0
 IDLE_WAIT_SEC = 60.0
@@ -416,6 +436,13 @@ def _fetch_vod_list(platform: str, slug: str, limit: int) -> Optional[List[dict]
             "url": v.get("url") or f"https://www.twitch.tv/videos/{v['id']}",
             "channel": v.get("channel") or slug,
             "content_kind": "vod",
+            # ARCHIVE | HIGHLIGHT | UPLOAD, straight from GQL — the same field
+            # `routers/channels.py` projects into its rows. DROPPING IT here is
+            # what made `_past_retention` condemn a permanent highlight as an
+            # expired broadcast: the refreshed list is the list `build_plan`
+            # reads, so without this key the planner cannot tell the two apart
+            # and keeps the retention refusal for a row Twitch still serves.
+            "broadcast_type": v.get("broadcast_type"),
         } for v in vids]
     except Exception as exc:  # noqa: BLE001 - a list refresh must never raise
         logger.info(
@@ -1112,15 +1139,27 @@ def refresh_youtube_plan_inputs(
 def _past_retention(row: Dict[str, Any], platform: str, now_s: float) -> bool:
     """True when the platform itself no longer serves this row.
 
-    Pure date arithmetic, no network: a Twitch VOD older than 60 d (or a Kick
-    VOD older than 90 d) cannot be played, so planning it burns a slot on a row
-    that will be marked dead for the next `FAILED_COOLDOWN_SEC` and is retried
-    every hour forever. An UNDATED row is never pruned (the platform answered
-    it; the date is what is missing, not the row).
+    Pure, no network: a Twitch VOD older than 60 d (or a Kick VOD older than
+    90 d) cannot be played, so planning it burns a slot on a row that will be
+    marked dead for the next `FAILED_COOLDOWN_SEC` and is retried every hour
+    forever. An UNDATED row is never pruned (the platform answered it; the date
+    is what is missing, not the row).
+
+    A PERMANENT TWITCH TYPE IS NOT SUBJECT TO THE CLOCK. Twitch's retention
+    window deletes recorded broadcasts (`broadcastType=ARCHIVE`); a HIGHLIGHT or
+    an UPLOAD is kept until the broadcaster removes it. MEASURED 2026-11-16 on
+    this box: of the 64 top-8 Twitch rows the date test excluded, the 22 that
+    `get_vod_playback_sync` still resolves are ALL `HIGHLIGHT`, and the 42 that
+    answer `TwitchVodUnavailable` are all `ARCHIVE`. See
+    `PERMANENT_TWITCH_BROADCAST_TYPES` for why an ABSENT type is not exempt.
     """
     days = PLATFORM_VOD_RETENTION_DAYS.get(platform)
     if not days:
         return False
+    if platform == "Twitch":
+        btype = str((row or {}).get("broadcast_type") or "").strip().upper()
+        if btype in PERMANENT_TWITCH_BROADCAST_TYPES:
+            return False
     started_ms = _started_ts(row)
     if started_ms == float("-inf"):
         return False

@@ -38,20 +38,31 @@ TOP_N = 8
 # The retention rule is the PLANNER's, imported rather than copied: a script
 # with its own "60 days" would drift the day the backend changes the number and
 # then report a row as a warm miss that the plan correctly refuses to plan.
+# The PREDICATE is imported for the same reason, not just the constant: it
+# carries the broadcast-type exemption (`HIGHLIGHT`/`UPLOAD` are permanent), and
+# a second copy of the arithmetic here reported those rows as "past retention"
+# the moment the planner stopped refusing them (measured 2026-11-16).
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 try:
-    from services.preview.warm_refresher import PLATFORM_VOD_RETENTION_DAYS
+    from services.preview.warm_refresher import (
+        PLATFORM_VOD_RETENTION_DAYS,
+        _past_retention as planner_past_retention,
+    )
 except Exception as _exc:  # noqa: BLE001 - a probe must still run without the backend
     PLATFORM_VOD_RETENTION_DAYS = {}
     print(f"warn: retention constants unavailable ({_exc})", file=sys.stderr)
 
 
-def past_retention(platform: str, created_at: str, now_s: float) -> bool:
+def past_retention(platform: str, created_at: str, now_s: float, row: dict = None) -> bool:
     """The planner's own arithmetic: a row the platform no longer serves."""
     days = PLATFORM_VOD_RETENTION_DAYS.get(platform)
     raw = str(created_at or "").strip()
-    if not days or not raw:
+    if not days:
+        return False
+    if row is not None:
+        return planner_past_retention(row, platform, now_s)
+    if not raw:
         return False
     try:
         from datetime import datetime
@@ -154,7 +165,9 @@ def main() -> int:
                             "url": url, "mode": "upstream_unavailable",
                             "err": st.get("unavailable_reason") or st.get("error"),
                         })
-                    elif kind == "vod" and past_retention(plat, v.get("created_at"), now_s):
+                    elif kind == "vod" and past_retention(
+                        plat, v.get("created_at"), now_s, row=v
+                    ):
                         # The plan refuses this row by design (the platform no
                         # longer serves it), so counting it as a warm miss turns
                         # "warm 44 %" into an alarm about nothing.
@@ -209,12 +222,22 @@ def main() -> int:
     print(f"TOP {args.top} per (channel, platform, kind) - {rows_probed} rows probed")
     print(f"WARM {total_warm}/{warmable} warmable rows  {pct}%"
           f"   (of {total_rows} probed; {total_unwarmable} past platform retention)")
-    by_platform: dict = defaultdict(lambda: [0, 0])
+    by_platform: dict = defaultdict(lambda: [0, 0, 0])
     for (name, plat, kind), v in pairs:
         by_platform[plat][0] += v["warm"]
         by_platform[plat][1] += v["total"]
-    for plat, (w, t) in sorted(by_platform.items()):
-        print(f"  {plat:9s} {w}/{t}  {round(100.0*w/t,1) if t else 0}%")
+        by_platform[plat][2] += v["unwarmable"]
+    # THE SAME DENOMINATOR AS THE HEADLINE. This line used to divide by `total`,
+    # counting the rows the store already holds `upstream_unavailable` verdicts
+    # for (and the rows past retention) as misses. MEASURED 2026-11-16: it read
+    # "Twitch 235/298 78.9%" while not one warmable Twitch row was cold, and that
+    # 78.7% was reported as the largest gap in the contract. A percentage whose
+    # denominator changes between two lines of the same report is the alarm.
+    for plat, (w, t, u) in sorted(by_platform.items()):
+        warmable_p = t - u
+        pct_p = round(100.0 * w / warmable_p, 1) if warmable_p else 0.0
+        print(f"  {plat:9s} {w}/{warmable_p}  {pct_p}%"
+              f"   (+{u} unwarmable of {t} probed)")
     if short:
         print(f"\n{len(short)} pair(s) below {args.top}/8:")
         for (name, plat, kind), v in short[:40]:
