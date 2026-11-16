@@ -16,7 +16,10 @@ class ChannelCache:
     """
 
     def __init__(self, default_ttl_sec: float = 300.0, max_entries: int = 200) -> None:
-        self._cache: dict[str, tuple[float, Any]] = {}
+        # entry = (stored_at, data, ttl_override) — the override lets a caller
+        # keep a low-confidence answer (an empty channel list) for seconds
+        # while a verified one lives the full default TTL.
+        self._cache: dict[str, tuple[float, Any, Optional[float]]] = {}
         self._lock = Lock()
         self._default_ttl_sec = default_ttl_sec
         self._max_entries = max_entries
@@ -24,30 +27,38 @@ class ChannelCache:
     # bounded cache — prevents unbounded growth under abuse
     # self._max_entries caps the cache at construction time
 
-    def _purge_expired(self, now: float, ttl: float) -> None:
-        expired = [k for k, (ts, _) in self._cache.items() if now - ts > ttl]
-        for key in expired:
-            self._cache.pop(key, None)
+    def _purge_expired(self, now: float) -> None:
+        for key, (ts, _data, entry_ttl) in list(self._cache.items()):
+            limit = entry_ttl if entry_ttl is not None else self._default_ttl_sec
+            if now - ts > limit:
+                self._cache.pop(key, None)
 
     def get_cached(self, key: str, *, ttl: Optional[float] = None) -> Optional[Any]:
-        ttl = ttl if ttl is not None else self._default_ttl_sec
+        """The cached value, or None.
+
+        `ttl` bounds entries stored WITHOUT an override; an entry that was
+        set with its own ttl keeps it (one caller's short-lived answer must
+        not be extended by another caller's longer window)."""
         now = time.monotonic()
         with self._lock:
-            self._purge_expired(now, ttl)
+            self._purge_expired(now)
             entry = self._cache.get(key)
             if not entry:
                 return None
-            ts, data = entry
-            if now - ts > ttl:
+            ts, data, entry_ttl = entry
+            limit = entry_ttl if entry_ttl is not None else (
+                ttl if ttl is not None else self._default_ttl_sec
+            )
+            if now - ts > limit:
                 self._cache.pop(key, None)
                 return None
             return data
 
-    def set_cached(self, key: str, data: Any) -> None:
+    def set_cached(self, key: str, data: Any, *, ttl: Optional[float] = None) -> None:
         with self._lock:
-            self._cache[key] = (time.monotonic(), data)
+            self._cache[key] = (time.monotonic(), data, ttl)
             if len(self._cache) > self._max_entries:
-                self._purge_expired(time.monotonic(), self._default_ttl_sec)
+                self._purge_expired(time.monotonic())
             if len(self._cache) > self._max_entries:
                 oldest = min(self._cache.items(), key=lambda item: item[1][0])
                 self._cache.pop(oldest[0], None)

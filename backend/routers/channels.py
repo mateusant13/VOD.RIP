@@ -142,12 +142,41 @@ def merge_youtube_playlists(vods: List[dict], streams: List[dict]) -> List[dict]
 _bg_refresh_inflight: set[str] = set()
 
 
+_EMPTY_PAYLOAD_TTL_SEC = 30.0
+
+
 def _cache_channel_payload(key: str, payload: dict) -> dict:
-    """Skip caching empty error-only responses so retries aren't blocked 90s."""
+    """Cache a channel answer, never an unfinished one.
+
+    An empty payload is only cacheable when it IS the answer. It is not when
+    a platform error explains the gap (the source may recover on the retry)
+    or when `refreshing` is set — a cold index answers empty while the
+    background crawl that fills it is still running.
+
+    A clean empty answer (an empty channel, an `archives` filter with no
+    archive rows) is real, so it caches — but for seconds, not the full
+    300 s: an empty list is the one answer where being wrong is invisible
+    to the caller, and a slow source needs 20 s+ to be re-asked.
+
+    MEASURED 2026-11-15 on `JBSniperPRIME` (YouTube): the cold browse cached
+    its `videos: []` + `refreshing: True` payload with the flag stripped, and
+    for the next 300 s the exact key `limit=12&days=14` answered 0 rows in
+    10 ms while `limit=11` answered 12, `limit=13` answered 12 (their own
+    entries) and `force=1` proved the source answers 12 rows in 22.5 s.
+    """
     errs = payload.get("per_platform_errors") or {}
     rows = payload.get("videos") or payload.get("clips") or []
-    if errs and not rows:
+    if not rows:
+        if errs or payload.get("refreshing"):
+            return payload
+        # The refreshing flag is request-scoped: a hit must not keep
+        # scheduling follow-up refreshes.
+        set_cached(key, {**payload, "refreshing": False}, ttl=_EMPTY_PAYLOAD_TTL_SEC)
         return payload
+    # The refreshing flag is request-scoped: a 300 s hit must not keep
+    # scheduling follow-up refreshes.
+    if "refreshing" in payload:
+        payload = {**payload, "refreshing": False}
     set_cached(key, payload)
     return payload
 
@@ -867,7 +896,17 @@ async def channel_videos(
             has_more: dict[str, bool] = {}
             for label, result in zip(labels, results):
                 if isinstance(result, BaseException):
+                    # A task that raised is a FAILED platform, not an empty one.
+                    # Dropping it here used to leave the payload with zero rows
+                    # and zero `per_platform_errors`, which then looked like a
+                    # verified-empty channel.
                     logger.debug("Channel fetch task failed: %s", result)
+                    errors.setdefault(
+                        label,
+                        "VOD fetch timed out — try again"
+                        if isinstance(result, asyncio.TimeoutError)
+                        else format_platform_error(result),
+                    )
                     continue
                 items, clue, more = result
                 out.extend(items)
@@ -1166,9 +1205,10 @@ async def channel_videos(
             # ingest + legacy rows alike). Throttled inside the backfill;
             # rows with fake/non-YouTube ids are skipped without any fetch.
             asyncio.create_task(_run_original_backfill(channel))
-        # Never cache the refreshing flag: L1 hits within 300s must not keep
-        # scheduling follow-up refreshes.
-        _cache_channel_payload(cache_key, {**payload, "refreshing": False})
+        # The helper strips the flag itself when it caches (see
+        # `_cache_channel_payload`); passing it through here is what lets the
+        # helper refuse to cache an empty answer that is still being filled.
+        _cache_channel_payload(cache_key, payload)
 
         # --- background delta refresh ------------------------------------
         if bg_set:
