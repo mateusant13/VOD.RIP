@@ -683,7 +683,14 @@ export function pickChannelRowVodToWarm(ch: {
  *
  * `'youtube'`: warm the light preview, then the full mux after a rest (~1 s).
  * `'vod'`:     Twitch/Kick - one coalesced resolve, no session.
- * `'none'`:    a clip, a members-only row, or a Short: nothing is warmable.
+ * `'none'`:    a clip, or a members-only row: nothing is warmable.
+ *
+ * SHORTS ARE `'youtube'`, MEASURED 2026-11-15: `POST /api/preview/session` for
+ * a Short answered in p50 17 625 ms cold and ~100 ms once a head was on disk,
+ * and the same id as `/watch?v=` cost the same 20 726 ms cold — the Short is
+ * not a different animal, it was simply the one row this function refused to
+ * warm. `short` stays in the flags because callers pass it; it no longer
+ * refuses.
  */
 export type ChannelRowWarmKind = 'youtube' | 'vod' | 'none';
 
@@ -691,10 +698,14 @@ export function channelRowWarmKind(
   platform: string | undefined,
   flags: { membersOnly?: boolean; clip?: boolean; short?: boolean } = {},
 ): ChannelRowWarmKind {
-  if (flags.clip || flags.membersOnly || flags.short) return 'none';
+  if (flags.membersOnly) return 'none';
   const p = (platform ?? '').trim().toLowerCase();
-  if (p === 'youtube') return 'youtube';
-  if (p === 'twitch' || p === 'kick') return 'vod';
+  if (p === 'youtube') {
+    // A YouTube row is warmed the same way whether it is a video or a Short;
+    // the clip flag is what a Short used to be confused with.
+    return flags.clip && !flags.short ? 'none' : 'youtube';
+  }
+  if (p === 'twitch' || p === 'kick') return flags.clip ? 'none' : 'vod';
   return 'none';
 }
 
@@ -1040,17 +1051,64 @@ export type ChannelWarmPlan = {
   unsupported: number;
 };
 
+/** The newest `limit` rows of ONE platform, with Shorts admitted but never able
+ *  to starve the long-form rows.
+ *
+ *  Shorts arrive through `clipVideos` (the payload that carries them), so a
+ *  shorts-heavy channel — `whindersson` holds 932 in one channel — would fill
+ *  every slot with shorts and leave its videos cold, which is the trade the
+ *  backend already refused for clips (`CLIP_WARM_PER_CHANNEL`, "a separate
+ *  budget per kind keeps both promises"). Same rule here: at most half the
+ *  slots go to Shorts, and any Shorts slots the channel does not use fall back
+ *  to long-form. MEASURED 2026-11-15: a cold Short reached a usable session in
+ *  p50 17 625 ms against 20 726 ms for the same id as `/watch?v=` — equal cost
+ *  per row, so the split is a fairness rule, not a price rule.
+ *
+ *  `ordered` MUST be newest-first. */
+function pickNewestWithShorts(ordered: WarmPlanRow[], limit: number): WarmPlanRow[] {
+  if (limit <= 0) return [];
+  const shorts: WarmPlanRow[] = [];
+  const longForm: WarmPlanRow[] = [];
+  for (const row of ordered) {
+    if (isShortsVideo(row)) shorts.push(row);
+    else longForm.push(row);
+  }
+  if (!shorts.length) return longForm.slice(0, limit);
+  const shortSlots = Math.min(shorts.length, Math.floor(limit / 2));
+  const keptShorts = shorts.slice(0, shortSlots);
+  const keptLong = longForm.slice(0, limit - keptShorts.length);
+  // Long-form first: the plan's cap (`limit`) is applied by the caller's order,
+  // and the rows with the larger cold cost must never be the ones a truncation
+  // takes. Both lists are newest-first, so each group stays in recency order.
+  return [...keptLong, ...keptShorts];
+}
+
 /**
  * Per-channel warm plan: newest `limit` warmable rows of EACH platform,
  * cross-platform duplicates collapsed (YouTube > Twitch > Kick).
+ *
+ * The population is BOTH lists: long-form rows live in `vodVideos` and Shorts
+ * (plus Twitch/Kick clips) in `clipVideos`, and reading only the first is why
+ * a Short was never planned — the Shorts tab is exactly the rows this function
+ * was not looking at.
  */
 export function planChannelWarmUrls(
-  ch: { id?: string; vodVideos?: ReadonlyArray<WarmPlanRow> },
+  ch: {
+    id?: string;
+    vodVideos?: ReadonlyArray<WarmPlanRow>;
+    clipVideos?: ReadonlyArray<WarmPlanRow>;
+  },
   { limit = WARM_PER_PLATFORM_LIMIT }: { limit?: number } = {},
 ): ChannelWarmPlan {
   const byPlatform = new Map<WarmPlatformSlug, WarmPlanRow[]>();
   let skipped = 0;
-  for (const row of ch.vodVideos ?? []) {
+  const rows = [
+    ...(ch.vodVideos ?? []),
+    // Clips keep the backend's own budget (`CLIP_WARM_PER_CHANNEL`), so only
+    // the Shorts are lifted out of this list.
+    ...(ch.clipVideos ?? []).filter((v) => isShortsVideo(v)),
+  ];
+  for (const row of rows) {
     if (!isWarmablePlanRow(row)) {
       skipped += 1;
       continue;
@@ -1078,7 +1136,10 @@ export function planChannelWarmUrls(
   for (const slug of WARM_PLATFORM_ORDER) {
     const list = byPlatform.get(slug);
     if (!list || !list.length) continue;
-    const newest = [...list].sort((a, b) => startOf(b) - startOf(a)).slice(0, limit);
+    const newest = pickNewestWithShorts(
+      [...list].sort((a, b) => startOf(b) - startOf(a)),
+      limit,
+    );
     const urls: string[] = [];
     for (const row of newest) {
       // SAME-PLATFORM PAIRS ARE NEVER THE SAME OBJECT (measured 2026-11-10):

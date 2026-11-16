@@ -1272,6 +1272,44 @@ def _warm_gate_signal(exc: BaseException) -> bool:
     return "sign in to confirm" in msg or "not a bot" in msg
 
 
+def _youtube_row_is_short(v: dict) -> bool:
+    """True for a YouTube Short, by the SAME rule the client uses.
+
+    `content_kind == 'short'` (current backend) or a `/shorts/` path (rows that
+    came through the archive sweep, and rows persisted before the kind existed).
+    Host-anchored, so a non-YouTube row can never be read as a Short.
+    """
+    if str((v or {}).get("content_kind") or "").strip().lower() == "short":
+        return True
+    url = str((v or {}).get("url") or "").strip().lower()
+    return ("youtube.com" in url or "youtu.be" in url) and "/shorts/" in url
+
+
+def _newest_with_shorts(ordered: list[dict], limit: int) -> list[dict]:
+    """The newest `limit` rows of a channel, with Shorts admitted but never able
+    to starve the long-form rows.
+
+    Shorts are half the slots at most, and the long-form rows keep the larger
+    share for the same reason the clips have their own budget
+    (`CLIP_WARM_PER_CHANNEL`): a channel that posts mostly Shorts (`whindersson`
+    holds 932 in this box's archive) would otherwise take every slot and leave
+    its videos cold. MEASURED 2026-11-15 (`tmp/probe_shorts_vs_watch.py`, 5 runs
+    per shape): a Short and the same id as `/watch?v=` cost the SAME cold
+    (p50 17 625 ms vs 20 726 ms), so this is a fairness rule, not a price one.
+
+    `ordered` MUST be newest-first; each group keeps that order.
+    """
+    if limit <= 0:
+        return []
+    shorts = [v for v in ordered if _youtube_row_is_short(v)]
+    long_form = [v for v in ordered if not _youtube_row_is_short(v)]
+    if not shorts:
+        return long_form[:limit]
+    short_slots = min(len(shorts), limit // 2)
+    kept_shorts = shorts[:short_slots]
+    return long_form[: limit - len(kept_shorts)] + kept_shorts
+
+
 def select_youtube_warm_urls(
     saved_channels: list,
     per_channel: int = 5,
@@ -1281,11 +1319,17 @@ def select_youtube_warm_urls(
     """Recent-first YouTube VOD URLs to warm, per-channel capped, deduped.
 
     Mirrors the frontend channel listing the user actually sees (settings
-    saved_channels vodVideos/clipVideos, newest first by date). Shorts are
-    excluded; per-channel cap = ``per_channel``; videos on the warm dead-skip
-    list are never selected. ``skip_fresh=True`` also drops videos whose
-    session snapshot is still fresh (periodic refresh must not re-extract
-    what the click path can already reuse).
+    saved_channels vodVideos/clipVideos, newest first by date). SHORTS ARE
+    SELECTABLE, measured 2026-11-15: `POST /api/preview/session` for
+    `youtube.com/shorts/<id>` answered in p50 17 625 ms cold and ~100 ms with a
+    head on disk, while the same id as `/watch?v=` cost 20 726 ms cold — so the
+    URL shape costs nothing and being cold costs everything, and this exclusion
+    was one of the reasons the Shorts tab was guaranteed cold. They are capped
+    at half of `per_channel` so a shorts-heavy channel cannot starve its videos
+    (`_newest_with_shorts`). Per-channel cap = ``per_channel``; videos on the
+    warm dead-skip list are never selected. ``skip_fresh=True`` also drops
+    videos whose session snapshot is still fresh (periodic refresh must not
+    re-extract what the click path can already reuse).
 
     Returns [(url, channel_key)].
     """
@@ -1304,9 +1348,6 @@ def select_youtube_warm_urls(
                 url = (v.get("url") or "").strip()
                 if "youtube.com" not in url and "youtu.be" not in url:
                     continue
-                ckind = v.get("content_kind") or ""
-                if ckind == "short" or "/shorts/" in url:
-                    continue  # skip shorts, only warm VODs
                 videos.append(v)
         if not videos:
             continue
@@ -1317,7 +1358,7 @@ def select_youtube_warm_urls(
             reverse=True,
         )
         ch_key = str(ch.get("id") or "")
-        for v in videos[:per_channel]:
+        for v in _newest_with_shorts(videos, per_channel):
             url = (v.get("url") or "").strip()
             vid = extract_video_id(url)
             if not vid or vid in seen_vids:

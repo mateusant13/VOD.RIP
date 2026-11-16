@@ -366,3 +366,234 @@ export function liveChatSlugFromUrl(url: string, platform: string | undefined): 
     return undefined;
   }
 }
+
+// ---------------------------------------------------------------------------
+// LIVE LATENCY — how far behind the broadcast are we, in REAL seconds?
+//
+// Owner (2026-11-15): "the 'live' button to go in real time ... does not send me
+// to real time. if i compare with twitch, its like 20 seconds or more behind"
+// and "the 'buffering' of the livestreams should never delay the livestream for
+// more then 5 seconds. we should know the exact time that is the real time, and
+// how much we are behind. and we should know our acceptable limit."
+//
+// MEASURED (tmp/probe-live-latency.mjs, 60 s of real playback, 2026-11-15):
+//
+//   platform  TARGETDURATION  shipped targetLatency  true delay p50  playlist edgeAge p50
+//   Twitch    6 s             18 s                  19.17 s         3.38 s
+//   Kick      6 s (4.17 s seg) 18 s                 20.10 s         5.54 s
+//   YouTube   2 s              6 s                  16.33 s         7.30 s
+//
+// WHY `liveSyncDurationCount: 3` IS THE BUG, NOT THE CUSHION: the count
+// multiplies the PLAYLIST's TARGETDURATION, and Twitch/Kick publish 6 s target
+// durations. Three of those is 18 s of delay before any catch-up logic runs —
+// the owner's "20 seconds". A count can only ever land on 6/12/18 s there, so a
+// 5 s ceiling CANNOT be expressed with it: the config has to be the DURATION
+// form, and the playhead has to be MOVED rather than nudged by playbackRate
+// (1.1x recovers ~0.1 s per second, i.e. 130 s to close 13 s of drift).
+//
+// IS 5 s REACHABLE? Yes, and the protocol floor says so: the raw Kick CDN
+// playlist's newest segment was 0.70 s old when fetched directly, so the media
+// exists; `edgeAge` through this proxy measured 3.4-7.3 s and `trueDelay` can
+// never be smaller than it. 5 s therefore sits just above the floor for
+// Twitch/Kick. YouTube's proxy `edgeAge` p50 was 7.3 s with p95 4.77 s of
+// staleness variation, so 5 s is NOT reachable there without LL-HLS parts
+// (`lowLatencyMode` is deliberately off — proxy + parts stalled playback), and
+// the governor simply hits the floor it can and reports it.
+// ---------------------------------------------------------------------------
+
+/** The delay ceiling this player holds, in seconds of real broadcast time. */
+export const LIVE_DELAY_CEILING_SEC = 5;
+
+/** A correction costs a buffer refill (measured: 25 snaps in 60 s → 26
+ *  `waiting` events, 9 235 ms of stalls). So correct only once the playhead is
+ *  past the ceiling by this margin — a small overshoot is cheaper than a refill
+ *  loop, and 1.1x catch-up absorbs the rest. */
+export const LIVE_DELAY_CORRECT_MARGIN_SEC = 1.5;
+
+/** Minimum spacing between corrections, so a jittery anchor cannot turn the
+ *  governor into a seek loop. 1.5 s, not 10 s: a correction now moves at most
+ *  one LIVE_DELAY_STEP_MAX_SEC and therefore does not drop the buffer, so the
+ *  spacing that protected a refill is no longer needed — and at 10 s the delay
+ *  had time to climb back between corrections. */
+export const LIVE_DELAY_CORRECT_MIN_GAP_MS = 1_500;
+
+/** How far the governor may jump forward PER CORRECTION.
+ *
+ *  MEASURED 2026-11-15, this is the difference between two designs:
+ *  - big jumps (`currentTime + over`, 5 corrections in 45 s): 12-13 `waiting`
+ *    events, 17.8-20.3 s of stalls, delayTrue p50 7.4 s;
+ *  - small steps (the `--floor` arm, which nudged to the seekable end every
+ *    400 ms): 0 stalls, delayTrue p50 4.8-5.7 s.
+ *  A large forward seek drops the whole buffered range and pays a refill; a
+ *  ~1 s step stays inside it. So the governor steps, and steps often. */
+export const LIVE_DELAY_STEP_MAX_SEC = 1;
+
+/** HUD refresh cadence — the owner asked to SEE how far behind he is. */
+export const LIVE_DELAY_HUD_MS = 1_000;
+
+export interface LiveDelaySample {
+  /** hls.js `latestLevelDetails.edge`: timeline position of the last segment end. */
+  edge: number | null;
+  /** hls.js `latestLevelDetails.age`: seconds since that playlist was fetched. */
+  age: number | null;
+  /** Frag `(start, programDateTime, duration)` anchors. `pdt - pos` is constant
+   *  across a live session, so one anchor maps the whole timeline to wall time. */
+  anchors: { pos: number; pdt: number; dur?: number }[];
+  /** The media element's currentTime. */
+  currentTime: number;
+  /** `Date.now()` in ms. */
+  nowMs: number;
+}
+
+export interface LiveDelay {
+  /** Real seconds between the broadcast and the frame on screen — what the
+   *  owner means by "how much we are behind". null without a PDT anchor. */
+  trueDelaySec: number | null;
+  /** `(edge + age) - currentTime`: the player-side distance from the projected
+   *  edge. Defined even without PDT; this is the number hls.js optimises. */
+  playerDelaySec: number | null;
+  /** Wall-clock epoch (seconds) of the projected live edge — "the exact time
+   *  that is the real time". */
+  liveEdgeEpochSec: number | null;
+  /** Wall-clock epoch (seconds) of the picture currently on screen. */
+  playheadEpochSec: number | null;
+  /** Wall-clock epoch (seconds) at which the NEWEST PUBLISHED segment ends.
+   *  The protocol floor: no player can show anything younger. */
+  newestPublishedEpochSec: number | null;
+  /** `nowMs` minus `newestPublishedEpochSec` — how stale the playlist is. */
+  edgeAgeSec: number | null;
+}
+
+const isFiniteNum = (v: number | null | undefined): v is number =>
+  typeof v === 'number' && Number.isFinite(v);
+
+/** Wall-clock epoch of a timeline position, from the nearest frag PDT anchor.
+ *  A position past the newest anchor still maps correctly (`pdt - pos` is
+ *  constant), which is what lets the projected edge be dated at all. */
+export function playheadEpochSec(
+  anchors: { pos: number; pdt: number }[],
+  currentTime: number,
+): number | null {
+  if (!anchors.length || !Number.isFinite(currentTime)) return null;
+  let best = anchors[0];
+  let bestDist = Math.abs(best.pos - currentTime);
+  for (const a of anchors) {
+    const d = Math.abs(a.pos - currentTime);
+    if (d < bestDist) { best = a; bestDist = d; }
+  }
+  return best.pdt + (currentTime - best.pos);
+}
+
+/** Every live-delay instrument in one place. */
+export function liveDelay(sample: LiveDelaySample): LiveDelay {
+  const { edge, age, anchors, currentTime, nowMs } = sample;
+  const nowSec = nowMs / 1000;
+  const playerDelaySec = isFiniteNum(edge) && isFiniteNum(age) && Number.isFinite(currentTime)
+    ? Math.max(0, edge + age - currentTime)
+    : null;
+  const playheadEpoch = playheadEpochSec(anchors, currentTime);
+  // The anchor map is linear, so the playhead's timeline distance from the
+  // edge dates the edge in wall time.
+  const liveEdgeEpochSec = playheadEpoch != null && playerDelaySec != null
+    ? playheadEpoch + playerDelaySec
+    : null;
+  let newestPublishedEpochSec: number | null = null;
+  for (const a of anchors) {
+    if (!isFiniteNum(a.pdt)) continue;
+    // Segment END when the anchor carries its duration, else its start.
+    const end = a.pdt + (isFiniteNum(a.dur) ? a.dur : 0);
+    if (newestPublishedEpochSec == null || end > newestPublishedEpochSec) {
+      newestPublishedEpochSec = end;
+    }
+  }
+  return {
+    trueDelaySec: playheadEpoch != null ? Math.max(0, nowSec - playheadEpoch) : null,
+    playerDelaySec,
+    liveEdgeEpochSec,
+    playheadEpochSec: playheadEpoch,
+    newestPublishedEpochSec,
+    edgeAgeSec: newestPublishedEpochSec != null
+      ? Math.max(0, nowSec - newestPublishedEpochSec)
+      : null,
+  };
+}
+
+/** Where to seek a playhead of *currentTime* so its REAL delay becomes
+ *  `ceilingSec`. Closed-loop on purpose: `trueDelay` is measured, not derived
+ *  from the timeline, because the measured runs showed `trueDelay` and
+ *  `playerDelay` disagree by several seconds (YouTube: 16.33 s vs 11.2 s).
+ *  Clamped into what is actually seekable. */
+export function liveCeilingSeekTarget(opts: {
+  currentTime: number;
+  trueDelaySec: number;
+  ceilingSec: number;
+  seekableEnd: number | null;
+  headroomSec?: number;
+  /** The protocol floor (measured `edgeAge`). Aiming below it is unattainable,
+   *  so the target is clamped to it — see shouldCorrectLiveDelay. */
+  edgeAgeSec?: number | null;
+}): number {
+  const { currentTime, trueDelaySec, ceilingSec, seekableEnd } = opts;
+  const headroomSec = opts.headroomSec ?? 0.75;
+  // `+1` matches shouldCorrectLiveDelay: aiming EXACTLY at the floor leaves no
+  // room for the playlist's next-second staleness, so the governor would re-arm
+  // on the very next tick.
+  const floor = isFiniteNum(opts.edgeAgeSec) ? opts.edgeAgeSec + 1 : 0;
+  const aim = Math.max(ceilingSec, floor);
+  // Land `headroom` BELOW the aim so playback drift does not immediately
+  // re-arm the governor.
+  //
+  // TWO-TIER, both tiers measured 2026-11-15:
+  //  - steady-state drift: step at most LIVE_DELAY_STEP_MAX_SEC per call. A big
+  //    jump drops the buffered range (5 jumps → 12-13 `waiting` events,
+  //    17.8-20.3 s of stalls) while ~1 s steps cost zero.
+  //  - a LONG way behind (initial catch-up after the playlist lands, or a long
+  //    stall): step-by-step is the wrong tool — at 1 s per 1.5 s it takes
+  //    minutes to close 60 s, and the p95 delay then sits at ~29 s for the whole
+  //    measurement window. One jump is right there: `over > 10` moves directly
+  //    inside the step band, and the next call is a cheap step again.
+  let target = currentTime + (trueDelaySec - aim) + headroomSec;
+  if (trueDelaySec - aim <= LIVE_DELAY_STEP_MAX_SEC * 10) {
+    target = Math.min(target, currentTime + LIVE_DELAY_STEP_MAX_SEC);
+  }
+  if (isFiniteNum(seekableEnd)) target = Math.min(target, seekableEnd - 0.1);
+  return Math.max(0, target);
+}
+
+/** Should the governor correct right now? Pure decision, so the policy is
+ *  testable without a media element.
+ *
+ *  `edgeAgeSec` is the PROTOCOL FLOOR and is not optional in the decision:
+ *  MEASURED 2026-11-15 with the playhead pinned at the seekable end
+ *  (tmp/probe-live-latency.mjs —floor), the best achievable true delay equals
+ *  how stale the newest published segment is: p50 5.35 s Kick, 4.54 s Twitch,
+ *  6.61 s YouTube. A governor that compares trueDelay against a flat ceiling
+ *  would seek to the end forever on Kick/YouTube and never satisfy it, turning
+ *  the ceiling into a stall loop. So the effective target is
+ *  `max(ceiling, edgeAge + 1)`: as close to 5 s as the pipeline physically
+ *  allows, and no closer than it can honour. */
+export function shouldCorrectLiveDelay(opts: {
+  trueDelaySec: number | null;
+  ceilingSec: number;
+  marginSec: number;
+  msSinceLastCorrection: number;
+  minGapMs: number;
+  edgeAgeSec?: number | null;
+}): boolean {
+  const { trueDelaySec, ceilingSec, marginSec, msSinceLastCorrection, minGapMs, edgeAgeSec } = opts;
+  if (!isFiniteNum(trueDelaySec)) return false;
+  if (msSinceLastCorrection < minGapMs) return false;
+  const floor = isFiniteNum(edgeAgeSec) ? edgeAgeSec + 1 : 0;
+  const target = Math.max(ceilingSec, floor);
+  return trueDelaySec > target + marginSec;
+}
+
+/** HUD label for the delay next to the live badge. The owner wants the number
+ *  visible AND the limit it is held to, so outside the ceiling the label carries
+ *  the ceiling: `4.2s` inside, `7.9s (5s max)` outside. */
+export function liveDelayLabel(delaySec: number | null, ceilingSec: number): string {
+  if (!isFiniteNum(delaySec)) return '';
+  const shown = delaySec.toFixed(1);
+  return delaySec <= ceilingSec ? `${shown}s` : `${shown}s (${ceilingSec}s max)`;
+}
+

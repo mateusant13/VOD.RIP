@@ -4,11 +4,17 @@ import {
   isSmallPreview,
   liveArchiveContext,
   liveBroadcastPositionSec,
+  liveCeilingSeekTarget,
   liveChatSlugFromUrl,
+  liveDelay,
+  liveDelayLabel,
+  LIVE_DELAY_CEILING_SEC,
+  LIVE_DELAY_STEP_MAX_SEC,
   livePanelSizeFromAspect,
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
   replaySeekTarget,
+  shouldCorrectLiveDelay,
   SMALL_PREVIEW_MAX_VIDEO_W,
 } from './livePlayerLevels';
 import type { SavedChannel } from './types';
@@ -411,5 +417,159 @@ describe('isSmallPreview — the 480p→1080p expansion rule', () => {
     expect(qualityLevelForPolicy(levels, isSmallPreview(1100, false))).toBe(4);
     // and fullscreen from a small window is still SOURCE
     expect(qualityLevelForPolicy(levels, isSmallPreview(520, true))).toBe(4);
+  });
+});
+
+describe('liveDelay — the numbers the HUD and the governor act on', () => {
+  // One PDT anchor is enough: `pdt - pos` is constant across a live session,
+  // so the anchor maps the whole timeline to wall time. Anchors and everything
+  // derived from hls.js fragments are in SECONDS-epoch (that is what
+  // `parsePdtEpochSec` returns); only `nowMs` is milliseconds.
+  const anchor = (pos: number, pdt: number, dur = 4) => [{ pos, pdt, dur }];
+  const NOW = 1_700_000_000;
+
+  it('trueDelay is measured against the broadcast clock, not the timeline', () => {
+    // Playhead at timeline 100, whose wall time is NOW; the clock is NOW+7.5.
+    const d = liveDelay({
+      edge: 120, age: 3, anchors: anchor(100, NOW), currentTime: 100,
+      nowMs: (NOW + 7.5) * 1000,
+    });
+    expect(d.trueDelaySec).toBeCloseTo(7.5, 3);
+    expect(d.playheadEpochSec).toBeCloseTo(NOW, 3);
+  });
+
+  it('playerDelay is (edge + age) - currentTime — the number hls.js optimises', () => {
+    const d = liveDelay({ edge: 120, age: 3, anchors: [], currentTime: 100, nowMs: 0 });
+    expect(d.playerDelaySec).toBeCloseTo(23, 3);
+    expect(d.trueDelaySec).toBeNull(); // no anchor -> no wall clock
+  });
+
+  it('edgeAge is how stale the PLAYLIST is — the protocol floor', () => {
+    // The newest published segment ends 2.5 s ago.
+    const d = liveDelay({
+      // newest segment: starts NOW-10, lasts 7.5 s -> ends NOW-2.5
+      edge: 120, age: 0, anchors: anchor(100, NOW - 10, 7.5), currentTime: 100,
+      nowMs: NOW * 1000,
+    });
+    expect(d.edgeAgeSec).toBeCloseTo(2.5, 3);
+  });
+
+  it('the identity that decided the design: trueDelay = edgeAge + (edge - current)', () => {
+    // Playhead shows content 14 s old; the playlist is 4 s stale.
+    const d = liveDelay({
+      // newest segment: starts NOW-14, lasts 10 s -> ends NOW-4 (edgeAge 4)
+      edge: 110, age: 0, anchors: anchor(100, NOW - 14, 10), currentTime: 100,
+      nowMs: NOW * 1000,
+    });
+    expect(d.trueDelaySec).toBeCloseTo(14, 3);
+    expect(d.playerDelaySec).toBeCloseTo(10, 3);
+    expect(d.edgeAgeSec).toBeCloseTo(4, 3);
+    // and the two assemble to the measured delay
+    expect(d.edgeAgeSec! + d.playerDelaySec!).toBeCloseTo(14, 3);
+  });
+
+  it('clamps at 0 rather than reporting negative delay', () => {
+    const d = liveDelay({
+      edge: 120, age: 3, anchors: anchor(100, NOW), currentTime: 100,
+      nowMs: (NOW - 5) * 1000,
+    });
+    expect(d.trueDelaySec).toBe(0);
+  });
+});
+
+describe('shouldCorrectLiveDelay — the governor policy', () => {
+  const base = { ceilingSec: 5, marginSec: 1.5, msSinceLastCorrection: 60_000, minGapMs: 10_000 };
+
+  it('does nothing inside the ceiling', () => {
+    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 4.2 })).toBe(false);
+  });
+
+  it('does nothing inside the margin — a small overshoot is cheaper than a refill', () => {
+    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 6.4 })).toBe(false);
+  });
+
+  it('corrects past ceiling + margin', () => {
+    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 6.6 })).toBe(true);
+  });
+
+  it('never twice inside the minimum gap', () => {
+    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 30, msSinceLastCorrection: 5_000 })).toBe(false);
+  });
+
+  it('no measurement -> no correction', () => {
+    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: null })).toBe(false);
+  });
+
+  // The floor arms (--floor, 2026-11-15) measured the best achievable delay with
+  // the playhead pinned to the seekable end: p50 5.35 s Kick, 4.54 Twitch,
+  // 6.61 YouTube. A flat-5 s governor chased that and bought 20 s of stalls in
+  // 45 s on Twitch. These two cases are that measurement as a rule.
+  it('a stale playlist raises the target instead of chasing an unreachable 5 s', () => {
+    // edgeAge 8 s -> aim 9 s -> 9 s delay is INSIDE the target, no seek.
+    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 9, edgeAgeSec: 8 })).toBe(false);
+    // ...and 11.6 s (aim 9 + margin 1.5) is past it.
+    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 11.6, edgeAgeSec: 8 })).toBe(true);
+  });
+
+  it('a fresh playlist keeps the plain 5 s ceiling', () => {
+    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 4.9, edgeAgeSec: 1 })).toBe(false);
+    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 6.6, edgeAgeSec: 1 })).toBe(true);
+  });
+});
+
+describe('liveCeilingSeekTarget — where the governor lands', () => {
+  // TWO TIERS, both measured 2026-11-15 with tmp/probe-live-latency.mjs.
+  it('a small drift is one ~1 s step (a big jump drops the buffer)', () => {
+    // 5.6 s behind an aim of 4.75: 0.85 s of work + headroom, under the step.
+    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 5.6, ceilingSec: 5, seekableEnd: null });
+    expect(t - 100).toBeLessThanOrEqual(LIVE_DELAY_STEP_MAX_SEC + 1e-9);
+    // 9 s behind stays inside the 10 s step band -> still one step
+    const t2 = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 14, ceilingSec: 5, seekableEnd: null });
+    expect(t2).toBeCloseTo(101, 3);
+  });
+
+  // Stepping 1 s at a time cannot close a minute: MEASURED 2026-11-15, the
+  // window's p95 delay sat at ~29 s for the whole 60 s when every correction
+  // was capped to a step. A long way behind gets one jump.
+  it('a long way behind jumps, so initial catch-up is one correction', () => {
+    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 20, ceilingSec: 5, seekableEnd: null });
+    expect(t).toBeCloseTo(115.75, 3); // 15 s of work + 0.75 headroom, one jump
+  });
+
+  it('lands headroom BELOW the aim, so drift does not immediately re-arm it', () => {
+    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 20, ceilingSec: 5, seekableEnd: null });
+    expect(20 - (t - 100)).toBeCloseTo(4.25, 3);
+  });
+
+  it('is clamped into what is actually seekable', () => {
+    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 60, ceilingSec: 5, seekableEnd: 108 });
+    expect(t).toBeCloseTo(107.9, 3);
+  });
+
+  it('aims at the floor when the floor is above the ceiling', () => {
+    // edgeAge 8 -> aim 9: 20 s behind is 11 s of work, a jump.
+    const t = liveCeilingSeekTarget({
+      currentTime: 100, trueDelaySec: 20, ceilingSec: 5, seekableEnd: null, edgeAgeSec: 8,
+    });
+    expect(t).toBeCloseTo(111.75, 3);
+  });
+
+  it('already at the ceiling -> no forward seek past the live edge', () => {
+    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 5, ceilingSec: 5, seekableEnd: 100.5 });
+    expect(t).toBeLessThanOrEqual(100.75 + 1e-9);
+  });
+});
+
+describe('liveDelayLabel — what the HUD prints', () => {
+  it('inside the ceiling prints the number alone', () => {
+    expect(liveDelayLabel(4.23, LIVE_DELAY_CEILING_SEC)).toBe('4.2s');
+  });
+
+  it('outside the ceiling names the ceiling, so the owner knows the limit', () => {
+    expect(liveDelayLabel(7.94, LIVE_DELAY_CEILING_SEC)).toBe('7.9s (5s max)');
+  });
+
+  it('no measurement prints nothing', () => {
+    expect(liveDelayLabel(null, LIVE_DELAY_CEILING_SEC)).toBe('');
   });
 });
