@@ -1572,3 +1572,33 @@ capacidade, o formato exige. Nesse caso ele é documentado com o número do outr
 acontece ACIMA dele: cache, resume, delta, batch. E o cap do PRÓPRIO job do agente (`watcher run --cpu
 N`) continua obrigatório — ele protege a sessão do dono do custo do agente, não faz o produto entregar
 menos.
+
+## An ops/s spike is not a disk queue — compare the process with the volume (2026-11-16)
+
+The watcher accused this backend (`python.exe run.py`) of being the tree's top pressure with `io 0.3MB/s,
+30092 ops/s, disk 70.233ms per op`. Re-measuring showed the opposite of what that sentence suggests, and
+the difference is a reading rule:
+
+- **process vs volume, same window**: `Process.io_counters()` reported 376 read ops/s and 2.38 MB/s
+  while `psutil.disk_io_counters()` for the whole volume reported 152 ops/s, 4.17 MB/s and **4 ms busy
+  per second (0.4%)**. The process was not waiting on the disk — its number passed through cache.
+- **a 2-byte op is a syscall, not IO**: sampled at 0.5 s, the bursts reached 2.35 M read ops/s moving
+  5 MB/s. Windows `IO_COUNTERS` counts pipe and socket reads, so an HTTP server reading its sockets
+  appears as millions of "read ops" without touching the volume.
+- **the machine's own stall log says where it hurt**: every stall retained by `python -m watcher perf`
+  read `disk=0ms`, and the worst one (1425 ms) was attributed to a different pid. The dominant term at
+  that moment was commit at 78 % of the limit, held by a 22.49 GB `bun.exe` — another process, not this
+  tree.
+
+**The rule**: before accepting OR refuting an IO accusation, run both halves in the same window —
+`Process(pid).io_counters()` and `psutil.disk_io_counters()` — and compare the process's `read_ops/s`
+with the volume's. If the process reads far faster than the volume delivers, it is reading cache/pipes
+and **the disk is not the culprit**. Neither a cap nor throttling fixes that: it is a server doing its
+job.
+
+**The rule that follows**: a background refresh that is FAILING must not be retried on the tick.
+Measured in this repo: 11 011 `playlist_refresh result=failed` lines (one session alone accounted for
+3 369), because a failing cache entry never updates, so its age only grows and the 5 s tick tries again —
+forever. `hls.py` now stamps the failure and skips the session for `LIVE_REFRESH_FAIL_BACKOFF_SEC`
+(120 s), with `tmp/probe_keepwarm_backoff.py` proving all three arms (fail stamps and skips; success
+clears and warms; expiry retries again).
