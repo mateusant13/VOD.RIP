@@ -377,6 +377,10 @@ class _QuietCookieLogger:
         return None
 
 
+# One info line per process: which source the cookie header came from.
+_STORE_HEADER_ANNOUNCED = False
+
+
 def _store_cookie_header() -> Optional[str]:
     """The project's OWN cookie store as a Cookie header — no filesystem walk.
 
@@ -402,6 +406,7 @@ def _store_cookie_header() -> Optional[str]:
     except Exception:
         logger.debug("cookie store unavailable", exc_info=True)
         return None
+    global _STORE_HEADER_ANNOUNCED
     pairs = []
     for line in (netscape or "").splitlines():
         if not line or line.startswith("#"):
@@ -409,7 +414,14 @@ def _store_cookie_header() -> Optional[str]:
         fields = line.split("\t")
         if len(fields) >= 7 and fields[5] and fields[6]:
             pairs.append(f"{fields[5]}={fields[6]}")
-    return "; ".join(pairs) if pairs else None
+    header = "; ".join(pairs)
+    if header and not _STORE_HEADER_ANNOUNCED:
+        _STORE_HEADER_ANNOUNCED = True
+        logger.info(
+            "cookies served from the project store: %d youtube names, no browser walk",
+            len(pairs),
+        )
+    return header or None
 
 
 def browser_cookie_session(browser: str) -> tuple[Optional[str], requests.Session]:
