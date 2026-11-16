@@ -132,3 +132,53 @@ def test_stats_reports_the_ceiling_a_session_must_respect(tmp_path, monkeypatch)
     )
     manager._sessions["f" * 16].cache_bytes = per_session + 1
     assert manager.stats()["over_ceiling_sessions"] == 1
+
+
+def test_the_sweeper_enforces_the_cap_on_warm_rows(tmp_path, monkeypatch):
+    """The warm insert paths skip the cap ON PURPOSE (they run on the click).
+
+    Measured 2026-11-15 after warming two channels at 8 slots each plus 11 live
+    sessions: `sessions 28 / max_sessions 12`, with `_MAX_SESSIONS` still 20 —
+    eight rows past the HARD cap, because nothing swept by COUNT.
+    `_cleanup_stale_sessions` only removed closed rows and rows past
+    `SESSION_TTL_SEC`.
+
+    The arms below pin both halves of the rule: rows idle past the 15 s protect
+    window are trimmed down to the soft cap, and a row read inside that window
+    survives — it is the warm row the user is about to click.
+    """
+    monkeypatch.setattr(preview_session, "preview_root", lambda: tmp_path)
+    manager = preview_session.PreviewManager()
+    cap = manager._max_sessions
+
+    now = time.time()
+    total = cap + 8
+    for i in range(total):
+        sid = f"{i:016x}"
+        sess = preview_session.PreviewSession(
+            session_id=sid,
+            vod_url=f"https://www.twitch.tv/videos/{i}",
+            master_url="",
+            entry_url="",
+            platform="Twitch",
+            cache_dir=tmp_path / sid,
+            kind="hls",
+        )
+        # Row 0 is the coldest; the last row is the one a user is clicking now.
+        sess.last_access = now if i == total - 1 else now - (1000 - i)
+        manager._sessions[sid] = sess
+
+    manager._cleanup_stale_sessions()
+
+    assert len(manager._sessions) < total, (
+        "the sweeper left every warm row in place; a table past its hard cap "
+        "is what made /api/preview/cache/stats read 28 against 12"
+    )
+    assert len(manager._sessions) <= max(cap, 1), (
+        f"the sweeper left {len(manager._sessions)} rows against a soft cap of {cap}"
+    )
+    hottest = f"{total - 1:016x}"
+    assert hottest in manager._sessions, (
+        "the sweeper evicted the row that was read in the last 15 s — that is "
+        "the warm row the click is about to use"
+    )

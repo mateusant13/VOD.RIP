@@ -799,6 +799,24 @@ class PreviewManager:
             self._finalize_delete(sid)
         for sid in stale_open:
             self._finalize_delete(sid)
+        # THE CAP BELONGS HERE, NOT ON THE CLICK.
+        #
+        # The two WARM insert paths (`create_warm_session` and the shell
+        # builder) deliberately skip `_enforce_session_lru_locked`: they run on
+        # the user's click path, and enforcing there would evict the very
+        # session being opened. Their own comment says a channel warm wave
+        # "keeps hundreds of sessions alive" and pays no sweep.
+        #
+        # The consequence, measured 2026-11-15 after warming two channels at
+        # 8 slots each (`_CHANNEL_WARM_SLOTS_MAX`) plus 11 live sessions:
+        # `sessions 28 / max_sessions 12`, with `_MAX_SESSIONS` still 20 — the
+        # hard cap was 8 rows past. Nothing sweeps by COUNT: `_cleanup_stale_
+        # sessions` only removes closed rows and rows past `SESSION_TTL_SEC`.
+        #
+        # Sweeping here keeps the click path free of the lock while bounding
+        # the table, and the two-tier rule still protects a row read in the
+        # last 15 s — which is exactly the warm row a user is about to click.
+        self._enforce_session_lru_locked()
 
     def _finalize_delete(self, session_id: str) -> None:
         with self._lock:
