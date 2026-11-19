@@ -39,6 +39,17 @@ RECONNECT_BASE_SEC = 3.0
 RECONNECT_MAX_SEC = 60.0
 
 
+class PusherFatal(RuntimeError):
+    """A `pusher:error` frame from the server: the handshake is refused, so the
+    reconnect loop is a storm, not a retry.
+
+    MEASURED 2026-11-19 in `tmp/devall-restart.log`: 2 955 `subscribed` lines
+    against 2 984 `not in this cluster` errors for two chatrooms — a TLS/socket
+    per 3-6 s for hours, on a key that can never work. Both the shipped URL and
+    the same URL with `&cluster=us2` answer code 4001, so this is the app key's
+    cluster, not a missing query parameter (probe, 2 sockets, 3.1 s)."""
+
+
 def resolve_chat_config(slug: str) -> dict:
     """Live payload → {chatroom_id, livestream_id, start_time (epoch s), title}.
 
@@ -157,6 +168,13 @@ class KickPusherSink(ChatSink):
             try:
                 self._connect_and_read()
                 backoff = RECONNECT_BASE_SEC
+            except PusherFatal as exc:
+                # Refused handshake: retrying is the same refusal, so the sink
+                # closes once with the server's own words. Bounded wait, named
+                # reason — never an unbounded reconnect storm.
+                self.disconnect_reason = f"pusher refused: {exc}"
+                self._log.warning("kick pusher %s will not reconnect (%s)", self.slug, exc)
+                return
             except Exception as exc:
                 if self.stop_requested():
                     break
@@ -196,8 +214,8 @@ class KickPusherSink(ChatSink):
                 "event": "pusher:subscribe",
                 "data": {"auth": "", "channel": f"chatrooms.{self.chatroom_id}.v2"},
             }))
-            self._log.info("kick pusher subscribed to chatrooms.%s.v2 (app key %s...)",
-                           self.chatroom_id, self.app_key[:8])
+            self._log.debug("kick pusher sent subscribe for chatrooms.%s.v2 (app key %s...)",
+                            self.chatroom_id, self.app_key[:8])
             while not self.stop_requested():
                 # Pusher heartbeats every ~30s; a 30s read timeout races the
                 # heartbeat on lossy links and flaps the connection every cycle.
@@ -212,9 +230,16 @@ class KickPusherSink(ChatSink):
                     ws.send_text(json.dumps({"event": "pusher:pong", "data": "{}"}))
                     continue
                 if name == "pusher:subscribe_succeeded":
-                    self._log.info("kick pusher subscribe succeeded for chatrooms.%s.v2",
-                                   self.chatroom_id)
+                    self._log.info("kick pusher subscribed to chatrooms.%s.v2 (app key %s...)",
+                                   self.chatroom_id, self.app_key[:8])
                     continue
+                if name == "pusher:error":
+                    data = ev.get("data") if isinstance(ev, dict) else None
+                    detail = data if isinstance(data, str) else (
+                        f"code {data.get('code')}: {data.get('message')}"
+                        if isinstance(data, dict) else str(data)
+                    )
+                    raise PusherFatal(detail[:200])
                 if name in (CHAT_EVENT, "chat_message"):
                     row = parse_chat_event(frame, self.stream_start_ts)
                     if row:
