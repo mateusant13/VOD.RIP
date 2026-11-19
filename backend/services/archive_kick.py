@@ -10,7 +10,7 @@ cookie file to hand yt-dlp; the curl_cffi path IS the repo's Kick download
 strategy and survives Cloudflare via browser impersonation.
 
 Dedupe rule (user-mandated, cross-platform):
-  canonical_key = _canonical_key(title, started_at) — same normalized
+  canonical_key = content_key.canonical_key(title, started_at) — same normalized
   title + UTC start date as the YouTube/Twitch adapters (Main-mandated
   format: NFKD + diacritic-strip, non-alnum runs -> '-', "title|YYYY-MM-DD").
   Before downloading, consult archive_db.dedupe_view(); when a higher-
@@ -35,15 +35,14 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import sqlite3
 import threading
 import time
-import unicodedata
 from pathlib import Path
 from typing import Optional
 
 from services import archive_content_dedup, archive_db, kick_api_service, kick_gate
+from services.content_key import canonical_key
 from services.kick_models import KickVideo
 from services.settings import _get_appdata_dir
 
@@ -73,28 +72,6 @@ def _enforce_retention() -> None:
             )
     except Exception:
         logger.debug("archive_kick: retention skipped", exc_info=True)
-
-
-def _canonical_key(title: Optional[str], started_at: Optional[str]) -> Optional[str]:
-    """Cross-platform dedupe key — Main-mandated format (identical in all
-    platform adapters): NFKD-normalize, drop combining marks (so 'Último'
-    and 'ULTIMO' match), lowercase, collapse runs of [^0-9a-z] to '-',
-    then '|' + UTC date (YYYY-MM-DD). Title-only when no date is known;
-    'untitled' when the title part is empty."""
-    t = unicodedata.normalize("NFKD", (title or "") or "")
-    t = "".join(ch for ch in t if unicodedata.category(ch) != "Mn")
-    norm = re.sub(r"[^0-9a-z]+", "-", t.lower()).strip("-") or "untitled"
-    date = _start_date(started_at)
-    return f"{norm}|{date}" if date else norm
-
-
-def _start_date(value: Optional[str]) -> Optional[str]:
-    """UTC date prefix of an ISO timestamp, e.g. '2026-07-30T23:21:30Z' ->
-    '2026-07-30'. Kick API timestamps are already UTC."""
-    if not value:
-        return None
-    m = re.match(r"(\d{4}-\d{2}-\d{2})", str(value).strip())
-    return m.group(1) if m else None
 
 
 def dedupe_decision(canonical_key: Optional[str], groups: list[dict]) -> tuple[str, Optional[str]]:
@@ -182,7 +159,7 @@ def _ingest_one(
     archive_dir: Optional[str],
     groups: Optional[list[dict]] = None,
 ) -> dict:
-    key = _canonical_key(v.title, v.created_at)
+    key = canonical_key(v.title, v.created_at)
     base = {
         "platform": PLATFORM,
         "video_id": v.id,
@@ -346,17 +323,16 @@ def ingest_channel(
 
 # --- self-check (pure logic; no network, no DB) ---------------------------
 
-assert _canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == "watchparty-do-mundial|2026-08-01", (
+assert canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == "watchparty-do-mundial|2026-08-01", (
     "canonical key must match the shared cross-platform format"
 )
-assert _canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == "ultimo-dia-do-mundial|2026-08-01", (
+assert canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == "ultimo-dia-do-mundial|2026-08-01", (
     "diacritics must be stripped before collapsing (Último == ULTIMO)"
 )
-assert _canonical_key("ULTIMO DIA DO MUNDIAL!", "2026-08-01T22:30:00Z") == "ultimo-dia-do-mundial|2026-08-01"
-assert _canonical_key("  LOL CLASSICO  CHEGOU HJ !PIX ", "2026-07-30T23:21:30Z") == "lol-classico-chegou-hj-pix|2026-07-30"
-assert _canonical_key("No Date", None) == "no-date"
-assert _canonical_key("!!!", "2026-08-01") == "untitled|2026-08-01"
-assert _start_date("2026-07-30 23:21:30") == "2026-07-30"
+assert canonical_key("ULTIMO DIA DO MUNDIAL!", "2026-08-01T22:30:00Z") == "ultimo-dia-do-mundial|2026-08-01"
+assert canonical_key("  LOL CLASSICO  CHEGOU HJ !PIX ", "2026-07-30T23:21:30Z") == "lol-classico-chegou-hj-pix|2026-07-30"
+assert canonical_key("No Date", None) == "no-date"
+assert canonical_key("!!!", "2026-08-01") == "untitled|2026-08-01"
 assert dedupe_decision("k|2026-01-01", [{"canonical_key": "k|2026-01-01", "videos": [{"platform": "youtube"}, {"platform": "kick"}]}]) == ("skip", "youtube")
 assert dedupe_decision("k|2026-01-01", [{"canonical_key": "k|2026-01-01", "videos": [{"platform": "twitch"}]}]) == ("skip", "twitch")
 assert dedupe_decision("k|2026-01-01", [{"canonical_key": "k|2026-01-01", "videos": [{"platform": "kick"}]}]) == ("download", None)

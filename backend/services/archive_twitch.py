@@ -26,10 +26,8 @@ from __future__ import annotations
 import json
 import logging
 import random
-import re
 import threading
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
@@ -38,6 +36,7 @@ from services import archive_db
 from services import http_opener
 from services import rl_counter
 from services import twitch_gql_service
+from services.content_key import canonical_key
 from services.archive_scheduler import _enqueue_chat_job
 from services.rate_budget import MAX_AUTO_WAIT_S, acquire, note_limit
 
@@ -86,27 +85,6 @@ class _TransientError(RuntimeError):
 
 
 # --- metadata ingest -------------------------------------------------------
-
-def _canonical_key(title: str, started_at: Optional[str]) -> str:
-    """Cross-platform dedupe key: slugified title + '|' + UTC date (YYYY-MM-DD).
-
-    Identical copy of the shared convention across platform adapters
-    (Main-mandated algorithm): NFKD-normalize, drop combining marks, lower,
-    collapse runs of [^0-9a-z] to '-', trim; date from the ISO timestamp
-    prefix. Title-only when no date is available; "untitled" when the
-    slugified title is empty.
-    """
-    nfkd = unicodedata.normalize("NFKD", title or "")
-    plain = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
-    slug = re.sub(r"[^0-9a-z]+", "-", plain.lower()).strip("-")
-    if not slug:
-        slug = "untitled"
-    day = ""
-    if started_at:
-        m = re.match(r"(\d{4}-\d{2}-\d{2})", started_at)
-        if m:
-            day = m.group(1)
-    return f"{slug}|{day}" if day else slug
 
 
 def _find_higher_priority(
@@ -157,7 +135,7 @@ def ingest_channel_vods(
         vid = str(vod.get("id") or "").strip()
         if not vid:
             continue
-        key = _canonical_key(vod.get("title"), vod.get("created_at"))
+        key = canonical_key(vod.get("title"), vod.get("created_at"))
         higher = _find_higher_priority(groups, key)
         note = ""
         if higher is not None:
@@ -733,18 +711,18 @@ def _fetch_page_with_backoff(
 # --- self-check ------------------------------------------------------------
 # Contract invariants, run on import (no network, no DB writes).
 
-assert _canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == (
+assert canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == (
     "watchparty-do-mundial|2026-08-01"
 )
-assert _canonical_key("Último dia do Mundial!", "2026-08-01T16:53:51Z") == (
+assert canonical_key("Último dia do Mundial!", "2026-08-01T16:53:51Z") == (
     "ultimo-dia-do-mundial|2026-08-01"
 )  # Main-refined: diacritics stripped before collapsing
-assert _canonical_key("  Título!!!   com Símbolos  ", "2026-07-31T17:00:18Z") == (
+assert canonical_key("  Título!!!   com Símbolos  ", "2026-07-31T17:00:18Z") == (
     "titulo-com-simbolos|2026-07-31"
 )
-assert _canonical_key("No Date Here", None) == "no-date-here"
-assert _canonical_key("", "2026-08-01T00:00:00Z") == "untitled|2026-08-01"
-assert _canonical_key("!!!", None) == "untitled"
+assert canonical_key("No Date Here", None) == "no-date-here"
+assert canonical_key("", "2026-08-01T00:00:00Z") == "untitled|2026-08-01"
+assert canonical_key("!!!", None) == "untitled"
 
 _sample_node = {
     "id": "c1",

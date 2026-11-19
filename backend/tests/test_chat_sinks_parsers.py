@@ -70,11 +70,13 @@ class TestTwitchParser:
         assert twitch_irc.parse_privmsg("not irc at all") is None
 
     def test_canonical_key_examples(self):
-        # Main's spec examples
-        assert twitch_irc._canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == "watchparty-do-mundial|2026-08-01"
-        assert twitch_irc._canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == "ultimo-dia-do-mundial|2026-08-01"
-        assert twitch_irc._canonical_key("A  B__C", "2026-08-01T22:30:00Z") == "a-b-c|2026-08-01"
-        assert twitch_irc._canonical_key("", "2026-08-01T22:30:00Z") == "untitled|2026-08-01"
+        # Main's spec examples — one definition, shared by every sink.
+        from services.content_key import canonical_key
+        assert twitch_irc.canonical_key is canonical_key
+        assert canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == "watchparty-do-mundial|2026-08-01"
+        assert canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == "ultimo-dia-do-mundial|2026-08-01"
+        assert canonical_key("A  B__C", "2026-08-01T22:30:00Z") == "a-b-c|2026-08-01"
+        assert canonical_key("", "2026-08-01T22:30:00Z") == "untitled|2026-08-01"
 
 
 # ----------------------------------------------------------------- kick
@@ -117,11 +119,13 @@ class TestKickParser:
         ):
             assert kick_realtime.parse_chat_event(ev) is None
 
-    def test_canonical_key_matches_twitch_copy(self):
+    def test_canonical_key_is_the_shared_definition(self):
+        from services.content_key import canonical_key
+        assert kick_realtime.canonical_key is canonical_key
         for title, date in (("Watchparty do Mundial!", "2026-08-01T22:30:00Z"),
                             ("Último dia do Mundial!", "2026-08-01T22:30:00Z"),
                             ("", None)):
-            assert kick_realtime._canonical_key(title, date) == twitch_irc._canonical_key(title, date)
+            assert canonical_key(title, date) == twitch_irc.canonical_key(title, date)
 
 
 # ---------------------------------------------------------------- youtube
@@ -177,17 +181,23 @@ class TestYoutubeParser:
         assert yt_live.parse_live_chat_line("{not json", YT_BASE_USEC) is None
         assert yt_live.parse_live_chat_line('{"otherKey": 1}', YT_BASE_USEC) is None
 
-    def test_canonical_key_matches_twitch_copy(self):
-        assert yt_live._canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == \
-            twitch_irc._canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z")
+    def test_canonical_key_is_the_shared_definition(self):
+        from services.content_key import canonical_key, utc_date
+        assert yt_live.canonical_key is canonical_key
+        assert canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == \
+            twitch_irc.canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z")
         # epoch seconds accepted as started_at
-        assert yt_live._utc_date(1785664205) == "2026-08-02"
+        assert utc_date(1785664205) == "2026-08-02"
 
 
 class TestCanonicalKeyEpochDates:
-    def test_all_adapters_agree_on_epoch(self):
-        assert twitch_irc._utc_date(1785664205) == kick_realtime._utc_date(1785664205) == \
-            yt_live._utc_date(1785664205) == "2026-08-02"
+    def test_all_adapters_share_one_epoch_rule(self):
+        """The three sinks used to carry copies whose epoch handling differed:
+        only the shared definition turns an epoch into a date at all."""
+        from services.content_key import utc_date
+        assert utc_date(1785664205) == "2026-08-02"
         # epoch milliseconds
-        assert twitch_irc._utc_date(1785664205000) == "2026-08-02"
-        assert twitch_irc._utc_date(None) is None
+        assert utc_date(1785664205000) == "2026-08-02"
+        assert utc_date(None) is None
+        # yt-dlp's upload_date shape
+        assert utc_date("20260731") == "2026-07-31"

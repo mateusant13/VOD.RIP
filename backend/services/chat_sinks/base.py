@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Callable, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -170,13 +171,15 @@ def _iso_to_epoch_ms(value: Optional[str]) -> Optional[float]:
     if s.endswith("Z"):
         s = s[:-1] + "+00:00"
     try:
-        from datetime import datetime
-
         dt = datetime.fromisoformat(s)
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=time.timezone.utc)
+        # MEASURED 2026-11-19: this used `time.timezone.utc`, and `time.timezone`
+        # is the LOCAL OFFSET IN SECONDS (an int), not a tzinfo — `replace()`
+        # raised TypeError for every naive timestamp, i.e. the one shape the
+        # docstring promises. Naive means UTC here.
+        dt = dt.replace(tzinfo=timezone.utc)
     return dt.timestamp() * 1000.0
 
 
@@ -205,6 +208,8 @@ def _selfcheck() -> None:
         and flushed[-1][1]["text"] == "5", "flush_max must auto-flush"
     assert sink3.flush() == 0
     assert _iso_to_epoch_ms("2026-08-01T22:30:00Z") is not None
+    assert _iso_to_epoch_ms("2026-08-01T22:30:00") == 1785623400000.0, "naive means UTC"
+    assert _iso_to_epoch_ms("2026-08-01T22:30:00-03:00") == 1785634200000.0
     assert _iso_to_epoch_ms(None) is None
 
 

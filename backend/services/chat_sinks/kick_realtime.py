@@ -35,9 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -47,6 +45,7 @@ from typing import Optional
 from services._version import USER_AGENT
 from services.chat_sinks._ws import WSClient, WSHandshakeRefused
 from services.chat_sinks.base import ChatSink
+from services.content_key import canonical_key
 
 logger = logging.getLogger(__name__)
 
@@ -405,45 +404,6 @@ def _refuse(error: dict, what: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# canonical_key — identical copy in twitch_irc.py / kick_realtime.py / yt_live.py
-# (Main's cross-platform dedupe contract; keep the three copies the same).
-# ---------------------------------------------------------------------------
-
-def _canonical_key(title: str, started_at: Optional[str]) -> str:
-    """Normalized title + UTC date: NFKD → drop combining marks → lower →
-    runs of [^0-9a-z] → '-' → strip → '|' + YYYY-MM-DD (empty title → 'untitled')."""
-    t = unicodedata.normalize("NFKD", title or "")
-    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
-    t = re.sub(r"[^0-9a-z]+", "-", t.lower()).strip("-")
-    if not t:
-        t = "untitled"
-    day = _utc_date(started_at)
-    return f"{t}|{day}" if day else t
-
-
-def _utc_date(started_at: Optional[str]) -> Optional[str]:
-    """UTC YYYY-MM-DD from an ISO string or a numeric epoch (s/ms)."""
-    value = started_at
-    if value is None or str(value).strip() == "":
-        return None
-    if isinstance(value, (int, float)):
-        ts = float(value)
-        if ts > 10_000_000_000:  # epoch ms
-            ts /= 1000.0
-        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-    s = str(value).strip()
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(s)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
-
-
-# ---------------------------------------------------------------------------
 
 def _int_or_none(value) -> Optional[int]:
     try:
@@ -510,6 +470,6 @@ assert abs(_row2["offset_sec"] - 10.0) < 1e-9
 assert parse_chat_event('{"push":{"channel":"chatrooms.668.v2","pub":{"data":'
                         '{"event":"App\\\\Events\\\\UserBannedEvent","data":"{}"}}}}') is None
 assert parse_chat_event("{}") is None and parse_chat_event("not json") is None
-assert _canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == \
+assert canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == \
     "ultimo-dia-do-mundial|2026-08-01"
-assert _canonical_key("Stream!", 1750000000) == "stream|2025-06-15"
+assert canonical_key("Stream!", 1750000000) == "stream|2025-06-15"

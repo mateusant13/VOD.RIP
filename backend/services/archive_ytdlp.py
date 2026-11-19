@@ -26,7 +26,6 @@ import sqlite3
 import tempfile
 import threading
 import time
-import unicodedata
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -36,6 +35,7 @@ from typing import Any, Callable, Optional
 from services import capacity_budget, archive_db, transcript_fix, ytdlp_guard
 from services.audio_format import AUDIO_ONLY_FORMAT_SPEC
 from services.chat_sinks.yt_live import _base_usec_from_info
+from services.content_key import canonical_key, utc_date
 from services.ytdlp_ffmpeg import _ytdlp_engine_opts
 from services.youtube_diag import is_age_gate_error
 
@@ -218,42 +218,7 @@ def _strip_turn_markers(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-# --- canonical_key (identical helper in every platform adapter) ----------
-
-def _utc_date(value: Any) -> Optional[str]:
-    """YYYY-MM-DD (UTC) from ISO string, unix timestamp, or YYYYMMDD."""
-    if not value:
-        return None
-    if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), tz=timezone.utc).strftime("%Y-%m-%d")
-    s = str(value).strip()
-    m = _TS_RE.match(s)
-    if m:
-        return f"{s[0:4]}-{s[4:6]}-{s[6:8]}"
-    try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
-
-
-def _norm_title(title: str) -> str:
-    """NFKD-strip diacritics, lowercase, collapse non-alnum runs to '-'."""
-    norm = unicodedata.normalize("NFKD", title or "")
-    norm = "".join(ch for ch in norm if not unicodedata.combining(ch))
-    norm = re.sub(r"[^0-9a-z]+", "-", norm.lower()).strip("-")
-    return norm or "untitled"
-
-
-def _canonical_key(title: str, started_at: Any) -> str:
-    """Normalized title + UTC date of started_at, per cross-platform contract.
-
-    NFKD diacritic-stripped lowercase title with runs of non-alphanumerics
-    collapsed to single '-' and trimmed, then '|' + YYYY-MM-DD (UTC date of
-    started_at). Unknown started_at -> creation date is used by the caller;
-    if none is available the key is title-only. Empty title -> "untitled".
-    """
-    return f"{_norm_title(title)}|{_utc_date(started_at)}" if _utc_date(started_at) else _norm_title(title)
+# --- canonical_key: services.content_key (shared by every adapter) --------
 
 
 # --- parsing ---------------------------------------------------------------
@@ -994,7 +959,7 @@ def ingest_video(id_or_url: str, *, temp_dir: Optional[Path] = None) -> dict:
             channel = str(info.get("channel") or info.get("uploader") or "")
             started_at = _started_at_iso(info)
             duration = _float_or_none(info.get("duration"))
-            key = _canonical_key(title, started_at)
+            key = canonical_key(title, started_at)
             report.update({
                 "video_id": video_id,
                 "title": title,
@@ -1776,17 +1741,17 @@ def backfill_original_titles(
 
 # --- module-level self-checks (repo convention; offline) ---------------------
 
-assert _utc_date("2026-08-01T22:30:00+00:00") == "2026-08-01"
-assert _utc_date("20260731") == "2026-07-31"
-assert _utc_date(1785507647) == "2026-07-31"
-assert _utc_date(None) is None
-assert _canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == \
+assert utc_date("2026-08-01T22:30:00+00:00") == "2026-08-01"
+assert utc_date("20260731") == "2026-07-31"
+assert utc_date(1785507647) == "2026-07-31"
+assert utc_date(None) is None
+assert canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == \
     "watchparty-do-mundial|2026-08-01"
-assert _canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == \
+assert canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == \
     "ultimo-dia-do-mundial|2026-08-01"
-assert _canonical_key("  A--B!! C?  ", "2026-01-02T00:00:00+00:00") == "a-b-c|2026-01-02"
-assert _canonical_key("No date here", None) == "no-date-here"
-assert _canonical_key("!!!", "2026-01-02T00:00:00+00:00") == "untitled|2026-01-02"
+assert canonical_key("  A--B!! C?  ", "2026-01-02T00:00:00+00:00") == "a-b-c|2026-01-02"
+assert canonical_key("No date here", None) == "no-date-here"
+assert canonical_key("!!!", "2026-01-02T00:00:00+00:00") == "untitled|2026-01-02"
 
 _vtt_sample = (
     "WEBVTT\nKind: captions\nLanguage: pt\n\n"

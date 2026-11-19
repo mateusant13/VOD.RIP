@@ -18,11 +18,11 @@ import logging
 import re
 import socket
 import time
-import unicodedata
 from datetime import datetime, timezone
 from typing import Optional
 
 from services.chat_sinks.base import ChatSink
+from services.content_key import canonical_key
 
 logger = logging.getLogger(__name__)
 
@@ -177,47 +177,6 @@ class TwitchIRCSink(ChatSink):
         sock.sendall((text + "\r\n").encode("utf-8"))
 
 
-# ---------------------------------------------------------------------------
-# canonical_key — identical copy in twitch_irc.py / kick_realtime.py / yt_live.py
-# (Main's cross-platform dedupe contract; keep the three copies the same).
-# ---------------------------------------------------------------------------
-
-def _canonical_key(title: str, started_at: Optional[str]) -> str:
-    """Normalized title + UTC date: NFKD → drop combining marks → lower →
-    runs of [^0-9a-z] → '-' → strip → '|' + YYYY-MM-DD (empty title → 'untitled')."""
-    t = unicodedata.normalize("NFKD", title or "")
-    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
-    t = re.sub(r"[^0-9a-z]+", "-", t.lower()).strip("-")
-    if not t:
-        t = "untitled"
-    day = _utc_date(started_at)
-    return f"{t}|{day}" if day else t
-
-
-def _utc_date(started_at: Optional[str]) -> Optional[str]:
-    """UTC YYYY-MM-DD from an ISO string or a numeric epoch (s/ms)."""
-    value = started_at
-    if value is None or str(value).strip() == "":
-        return None
-    if isinstance(value, (int, float)):
-        ts = float(value)
-        if ts > 10_000_000_000:  # epoch ms
-            ts /= 1000.0
-        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-    s = str(value).strip()
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(s)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
-
-
-# ---------------------------------------------------------------------------
-
 def _int_or_none(value: Optional[str]) -> Optional[int]:
     try:
         return int(value) if value not in (None, "") else None
@@ -231,7 +190,7 @@ def _iso_from_epoch_ms(ms: Optional[int]) -> Optional[str]:
     return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).isoformat(timespec="seconds")
 
 
-# Module self-check: parser + canonical_key math, no network.
+# Module self-check: parser math, no network (the key cases live in base.py).
 _SAMPLE = (
     "@badge-info=;badges=moderator/1,bits/100;color=#0C8CFF;display-name=ModBot;"
     "emotes=25:0-4,1902:12-19;id=abc123;mod=1;room-id=123456;subscriber=0;"
@@ -248,9 +207,9 @@ _row2 = parse_privmsg(_SAMPLE, 1749999900000)
 assert _row2 is not None and abs(_row2["offset_sec"] - 100.0) < 1e-9
 assert parse_privmsg("PING :tmi.twitch.tv") is None
 assert is_ping("PING :tmi.twitch.tv") and not is_ping("@badges=1 ...")
-assert _canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == \
+assert canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == \
     "ultimo-dia-do-mundial|2026-08-01"
-assert _canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == \
+assert canonical_key("Watchparty do Mundial!", "2026-08-01T22:30:00Z") == \
     "watchparty-do-mundial|2026-08-01"
-assert _canonical_key("!!!", None) == "untitled"
-assert _canonical_key("A  B__C", 1750000000) == "a-b-c|2025-06-15"
+assert canonical_key("!!!", None) == "untitled"
+assert canonical_key("A  B__C", 1750000000) == "a-b-c|2025-06-15"

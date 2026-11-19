@@ -605,7 +605,20 @@ def test_kick_egress_is_counted_and_defaults_to_auto(monkeypatch, clock):
     import sys
     fake_mod = type(sys)("curl_cffi_fake")
     fake_requests = type(sys)("curl_cffi_requests_fake")
+
+    class _Session:
+        # `kick_api_service` keeps one curl_cffi Session per thread
+        # (`_requests.Session(impersonate=...)`), so the stub must model the
+        # Session, not a module-level get: a bare `fake_requests.get` is never
+        # reached and the arm fails with AttributeError instead of counting.
+        def __init__(self, *a, **k):
+            pass
+
+        def get(self, *a, **k):
+            return _Resp()
+
     fake_requests.get = lambda *a, **k: _Resp()
+    fake_requests.Session = _Session
     fake_mod.requests = fake_requests
     monkeypatch.setitem(sys.modules, "curl_cffi", fake_mod)
     monkeypatch.setitem(sys.modules, "curl_cffi.requests", fake_requests)

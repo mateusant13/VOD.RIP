@@ -23422,3 +23422,47 @@ path uses: `_twitch_master_for_player_type("xqc","embed")` -> HTTP 200, 9 863 by
 owner's gaming HOLD forbids browser driving and a dev-stack restart. The arm to run when it lifts:
 open a Twitch live, wait for the upstream signature to expire, and watch for a second successful
 master fetch instead of `StalePreviewUrls`.
+
+
+## §113 "Is this the same broadcast?" had six implementations and they disagreed (2026-11-19)
+
+The archive's dedupe key (`videos.canonical_key`, `dedupe_decision`, the live watchdog) is one
+string rule: NFKD-strip diacritics → lowercase → collapse `[^0-9a-z]+` to `-` → `|` + UTC date.
+It existed **six times**: `archive_kick._canonical_key` (+ `_start_date`), `archive_twitch`,
+`archive_ytdlp` (`_utc_date`, `_norm_title`, `_canonical_key`) and one copy per chat sink
+(`twitch_irc`, `kick_realtime`, `yt_live`), each with a comment calling itself an *identical copy*.
+
+Measured against a union implementation over 21 input shapes — every assert case the five files
+already carried, plus the shapes their comments claim:
+
+| input | the copies | the union |
+|---|---|---|
+| `started_at` = epoch s (`1750000000`) | kick/twitch **drop the date entirely** (`a-b-c`, no `\|2025-06-15`) | `a-b-c\|2025-06-15` |
+| `started_at` = epoch ms | twitch raises `TypeError`; yt-dlp raises `OSError` | `\|2025-06-15` |
+| `started_at` = `YYYYMMDD` (yt-dlp `upload_date`) | kick/twitch drop the date | `\|2026-08-01` |
+| naive `'2026-08-01 23:21:30'` | yt-dlp reads it as **LOCAL** time (`.astimezone()` on a naive value) → next day in UTC-3 | UTC → `2026-08-01` |
+| `'...T22:30:00-03:00'` | kick/twitch take the written date (`08-01`) | the UTC date (`08-02`) |
+
+Dormant today (Twitch/Kick send ISO `Z`/`+00:00`, yt-dlp sends `YYYYMMDD`) — which is exactly why
+the copies drifted unnoticed, and why a platform changing one field would have split a broadcast in
+two archive rows or merged two into one.
+
+**The fix**: one module, `backend/services/content_key.py` (`norm_title`, `utc_date`,
+`canonical_key`), with every caller's assert case moved into its `_selfcheck` as the spec. The six
+copies are deleted; the five importers (`archive_kick`, `archive_twitch`, `archive_ytdlp`,
+`archive_watchdog`, the three sinks) import the one definition, and their existing assert blocks now
+prove the migration rather than the copies.
+
+**Sibling on the same surface**: `chat_sinks.base._iso_to_epoch_ms` did `dt.replace(tzinfo=time.timezone.utc)`
+— and `time.timezone` is the LOCAL OFFSET IN SECONDS, an `int`, not a `tzinfo`, so **every naive
+timestamp raised `TypeError`**, the one shape its own docstring promises. Fixed with `timezone.utc`
+and pinned by two asserts (naive = UTC, `-03:00` = +3 h).
+
+Also killed while there: `archive_watchdog` carried a second platform→module map (`_SINK_MODULES`)
+alongside the sink package's own — two registries that must agree, used for one lookup.
+
+Arms updated to the new truth (an assertion that "the copies agree" cannot exist when there is one
+copy): `test_canonical_key_is_the_shared_definition` x3 asserts *identity*
+(`kick_realtime.canonical_key is content_key.canonical_key`), and the epoch/YMD/naive cases pin the
+union. `test_rl_counter`'s curl_cffi stub was red before this change (`kick_api_service` keeps a
+per-thread `Session`, the stub only provided a module-level `get`) — the stub now models `Session`.

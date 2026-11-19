@@ -9,8 +9,8 @@ row with ended_at/duration.
 
 Each capture creates a ``videos`` row (status 'known' — chat captured, VOD
 ingest is a separate job) whose ``canonical_key`` follows the shared
-cross-platform dedupe contract (each sink module carries the identical
-``_canonical_key`` helper).
+cross-platform dedupe contract in ``services.content_key`` (one definition,
+imported by every adapter and every sink).
 """
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ import time
 from datetime import datetime, timezone
 from typing import Callable, List, Optional
 
-from services.chat_sinks import kick_realtime, twitch_irc, yt_live
 from services.chat_sinks.base import ChatSink
+from services.content_key import canonical_key
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,6 @@ def max_starts_per_pass() -> int:
 
 _PLATFORMS = ("twitch", "kick", "youtube")
 _SLUG_KEY = {"twitch": "twitchSlug", "kick": "kickSlug", "youtube": "youtubeSlug"}
-_SINK_MODULES = {"twitch": twitch_irc, "kick": kick_realtime, "youtube": yt_live}
 
 
 class Capture:
@@ -314,9 +313,9 @@ def _start_capture(channel: dict, platform: str, entry: dict, sink_factory) -> b
     # f"{platform}-live-{slug}-{ms}" key shape when no id could be extracted.
     video_id = entry.get("videoId") or f"{platform}-live-{slug}-{int(start_ms)}"
     title = entry.get("title") or slug
-    canonical_key = _SINK_MODULES[platform]._canonical_key(title, entry.get("started_at"))
+    key_title = canonical_key(title, entry.get("started_at"))
     sink = sink_factory(platform, channel, entry, video_id, start_ms)
-    cap = Capture(ch_id, platform, video_id, slug, title, start_ms, canonical_key, sink)
+    cap = Capture(ch_id, platform, video_id, slug, title, start_ms, key_title, sink)
     key = f"{ch_id}:{platform}"
     with _lock:
         if key in _captures:
@@ -338,7 +337,7 @@ def _start_capture(channel: dict, platform: str, entry: dict, sink_factory) -> b
             # (YouTube -> 'stream', Twitch/Kick -> 'vod').
             "kind": "live",
             "status": "known",
-            "canonical_key": canonical_key,
+            "canonical_key": key_title,
         })
     except Exception as exc:
         logger.debug("archive watchdog: video row failed for %s: %s", video_id, exc)
@@ -411,7 +410,7 @@ def _iso_from_epoch_ms(ms: float) -> str:
     return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).isoformat(timespec="seconds")
 
 
-# Module self-check: helpers + canonical_key consistency across sink modules.
+# Module self-check: helpers + the shared dedupe key the captures are keyed by.
 _EPOCH_MS = _to_epoch_ms("2026-08-01T22:30:00Z")
 assert _EPOCH_MS is not None and abs(_EPOCH_MS - 1785623400000.0) < 1.0
 assert abs(_to_epoch_ms(1785623400) - 1785623400000.0) < 1.0
@@ -422,6 +421,4 @@ assert _slug_for({"twitchSlug": " lubumr "}, "twitch") == "lubumr"
 assert _slug_for({"kickSlug": "lubu"}, "kick") == "lubu"
 assert _slug_for({"youtubeSlug": "@x"}, "youtube") == "@x"
 _expected_key = "ultimo-dia-do-mundial|2026-08-01"
-assert twitch_irc._canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == _expected_key
-assert kick_realtime._canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == _expected_key
-assert yt_live._canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == _expected_key
+assert canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == _expected_key
