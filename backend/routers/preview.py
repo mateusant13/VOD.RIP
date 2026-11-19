@@ -2752,12 +2752,72 @@ async def preview_hls_resource(session_id: str, request: Request, id: Optional[s
         raise HTTPException(status_code=502, detail=str(e))
 
 
+@router.get("/api/preview/session/{session_id}/timeline")
+async def preview_live_timeline(session_id: str):
+    """Coverage of the session's TEMPORARY live recording, in wall-clock epoch.
+
+    The frontend maps a media position to a wall instant through the playlist's
+    PDT anchors (`liveDelay()`), so this reports the same units and the UI never
+    invents a second timeline. `now` lets the client draw the unseekable gap up to
+    the live edge even before the next fragment lands.
+    """
+    from services.preview import live_dvr
+
+    session = get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Preview session not found or expired")
+    loop = asyncio.get_running_loop()
+    dvr = await loop.run_in_executor(PREVIEW_EXECUTOR, live_dvr.coverage, session)
+    dbg = await loop.run_in_executor(PREVIEW_EXECUTOR, live_dvr.stats, session)
+    return {"dvr": dvr, "now": time.time(), "is_live": bool(getattr(session, "is_live", False)), "recorder": dbg}
+
+
+@router.get("/api/preview/session/{session_id}/dvr.m3u8")
+async def preview_live_dvr_playlist(session_id: str):
+    """Finished HLS playlist over what this session recorded (replay only)."""
+    from services.preview import live_dvr
+
+    session = get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Preview session not found or expired")
+    loop = asyncio.get_running_loop()
+    body = await loop.run_in_executor(PREVIEW_EXECUTOR, live_dvr.build_playlist, session)
+    if body is None:
+        raise HTTPException(status_code=404, detail="Nothing recorded yet")
+    return Response(
+        content=body,
+        media_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@router.get("/api/preview/session/{session_id}/dvr/{name}")
+async def preview_live_dvr_segment(session_id: str, name: str):
+    from services.preview import live_dvr
+
+    session = get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Preview session not found or expired")
+    loop = asyncio.get_running_loop()
+    body = await loop.run_in_executor(PREVIEW_EXECUTOR, live_dvr.open_segment, session, name)
+    if body is None:
+        raise HTTPException(status_code=404, detail="Fragment not recorded")
+    return Response(content=body, media_type="video/mp2t")
+
+
 @router.delete("/api/preview/session/{session_id}")
 async def preview_delete_session(session_id: str):
     loop = asyncio.get_running_loop()
     # Capture the URL before deleting so we can clear the active-preview marker.
     from services.preview_service import get_session, set_active_youtube_preview
     sess = get_session(session_id)
+    if sess is not None:
+        from services.preview import live_dvr
+
+        try:
+            live_dvr.forget(sess)
+        except Exception:  # noqa: BLE001 - teardown must never fail a delete
+            pass
     await loop.run_in_executor(PREVIEW_EXECUTOR, delete_session, session_id)
     if sess is not None:
         set_active_youtube_preview(None)

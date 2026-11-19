@@ -1050,6 +1050,17 @@ def open_segment_proxy(
                 # _write_cache only does len(data) and path.write_bytes(data), both
                 # of which take a bytearray, and buf is not touched afterwards.
                 deps.write_cache(session, upstream_url, buf)
+                # Temporary live replay (owner order 2026-11-19): this buffered
+                # body is exactly what the player just watched, so it is what he
+                # can scrub back to. `buf` is reused by `write_cache` already, so
+                # recording shares that copy instead of taking a third one.
+                if getattr(session, "is_live", False):
+                    try:
+                        from services.preview import live_dvr
+
+                        live_dvr.record(session, upstream_url, buf)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("live_dvr: swallowed in a best-effort path", exc_info=True)
 
     return _generate, ctype, hdrs, status, _close_upstream
 
