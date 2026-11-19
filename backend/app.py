@@ -481,6 +481,24 @@ async def _app_lifespan(_app: FastAPI):
 
                 _time.sleep(_CHAT_DEDUPE_DELAY_SEC)
                 from services.archive_db import dedupe_messages
+                from services.user_activity import wait_until_idle
+
+                # The owner outranks the archive here too. Measured 2026-11-19:
+                # the pass that ran at boot took 73.2 s on this box's 16.2 GB
+                # DB (the once-a-week deep pass) and the disk profile of that
+                # window was 4 KB/op SQLite reads at 14k ops/s — the box's top
+                # I/O while the first clicks were being served. A pass that
+                # misses its idle window is skipped, not queued: the next boot
+                # or the next idle stretch takes it, and the watermark makes
+                # the routine pass O(new rows).
+                if not wait_until_idle(max_wait_s=120.0, stop=_warm_shutdown):
+                    if _warm_shutdown.is_set():
+                        return
+                    logger.info(
+                        "startup chat dedupe skipped: the app was never idle "
+                        "for 120 s after boot"
+                    )
+                    return
 
                 _started = _time.perf_counter()
                 _chat_dupes = dedupe_messages()
@@ -1495,6 +1513,20 @@ async def _app_lifespan(_app: FastAPI):
             await _asyncio.sleep(_LOOP_BEAT_INTERVAL_SEC)
 
     _beat_task = _asyncio.create_task(_beat_loop(), name="loop-beat")
+    # A STALL OBSERVER OUTSIDE THE LOOP. When the beat goes stale it dumps every
+    # thread's Python stack, which is the only way to name what held the loop:
+    # the 2026-11-19 kill left no stack at all (run.py's watchdog saw silent
+    # probes and beat=307->307 for 34 s, then exited the process), so the cause
+    # had to be argued backwards from access lines.
+    #
+    # NOT `loop.set_debug(True)`. With debug on, EVERY scheduled callback
+    # captures its own source traceback: `Handle.__init__` -> `extract_stack` ->
+    # `linecache.checkcache`, which `stat`s every cached source file. Measured
+    # 2026-11-19 05:40, in this process, with a stall dump at age 2.45 s: the
+    # loop thread's own frame was inside exactly that path. A diagnostic that
+    # makes the loop tens of milliseconds slower per callback is measuring
+    # itself, so this file must never enable it.
+    _loop_beat.install_stall_dump()
 
     yield
     _warm_shutdown.set()

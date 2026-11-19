@@ -11,10 +11,13 @@ by a file instead of by a reproduction attempt.
 """
 from __future__ import annotations
 
+import asyncio
+import atexit
 import json
 import logging
 import os
 import pathlib
+import queue
 import sys
 import threading
 import time
@@ -23,6 +26,106 @@ from typing import Optional
 _TIMING_LEDGER = pathlib.Path(__file__).resolve().parent.parent.parent / "state" / "preview-timing.jsonl"
 _TIMING_LEDGER_MAX_BYTES = 2 * 1024 * 1024
 _TIMING_LEDGER_LOCK = threading.Lock()
+
+# THE EVENT LOOP MUST NEVER TAKE `_TIMING_LEDGER_LOCK`, AND MUST NEVER WRITE A
+# FILE FOR A MEASUREMENT. `log_preview_timing` is called ON THE LOOP from
+# `POST /api/preview/timing` (the client's beacon on every milestone),
+# `preview_session_seek` and `preview_create_session`; `_append_ledger` writes
+# `state/preview-timing.jsonl` under a process-wide lock that every worker thread
+# (proxy, hls, warm) also takes. So when a worker's write is slow, the LOOP is
+# the waiter.
+#
+# Measured 2026-11-19 with tmp/timing_loop_control.py: a thread holding that lock
+# for 3 s blocked the loop's emit for 2 703 ms and stopped a 100 ms ticker for
+# 2.70 s. On the 08:11:37Z freeze the same path produced 28 s with no log line
+# from any thread, then 12 `VOD.RIP.preview_timing` lines inside 322 ms (the
+# queued writers released at once), while `loop_beat` stayed at 307 ticks and
+# run.py's listener watchdog exited a live server - taking every open preview
+# session with it.
+#
+# So an emit that comes FROM THE LOOP is a bounded queue put; ONE daemon drainer
+# does the ledger append, the log line and the stdout mirror. Callers already off
+# the loop (worker threads, the ledger reader) keep the direct synchronous write:
+# the drainer exists to protect the loop, not to move other threads' work.
+_EMIT_QUEUE: "queue.Queue[tuple[str, dict]]" = queue.Queue(maxsize=4096)
+_EMIT_DRAINER_LOCK = threading.Lock()
+_EMIT_DRAINER_STARTED = False
+_EMIT_DROPPED = 0
+_EMIT_DROP_REPORT_EVERY = 100
+
+
+def _emit_now(line: str, record: dict) -> None:
+    """The whole emit on the CALLER's thread: ledger line, log line, mirror."""
+    _append_ledger(record)
+    logger.info(line)
+    # Mirror to inherited stdout ONLY when the logger will not emit. The mirror
+    # existed because a uvicorn dev config swallowed child loggers, but with
+    # run.py's config the logger DOES emit, so every timing event was written
+    # twice into the same dev log - measured 2026-11-05: of 184 `(sid, fp)` keys
+    # in `tmp/vodrip-devall-api.log`, 143 "duplicate" upstream_playlist fetches
+    # were this double write, and only 8 were real (all at the 2 s live TTL).
+    # A measurement surface that duplicates itself corrupts every census taken
+    # from it, and it costs an extra flush per served fragment (PS20).
+    if not logger.isEnabledFor(logging.INFO):
+        _safe_stdout_write(line)
+
+
+def _flush_emits_at_exit() -> None:
+    """Give the drainer up to 2 s to empty the queue, then leave.
+
+    Losing the last lines of a ledger at shutdown is acceptable; hanging the
+    shutdown is not, so this waits on a deadline and never joins a thread that
+    may be blocked in a file write.
+    """
+    deadline = time.monotonic() + 2.0
+    while _EMIT_QUEUE.unfinished_tasks and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def _start_drainer_locked() -> None:
+    global _EMIT_DRAINER_STARTED
+    if _EMIT_DRAINER_STARTED:
+        return
+    _EMIT_DRAINER_STARTED = True
+    threading.Thread(target=_drain_emits, name="preview-timing-writer", daemon=True).start()
+    atexit.register(_flush_emits_at_exit)
+
+
+def _drain_emits() -> None:
+    while True:
+        line, record = _EMIT_QUEUE.get()
+        try:
+            _emit_now(line, record)
+        except Exception:  # noqa: BLE001 - a measurement must never break a preview
+            logger.debug("preview_timing: drain swallowed", exc_info=True)
+        finally:
+            _EMIT_QUEUE.task_done()
+
+
+def _emit(line: str, record: dict) -> None:
+    """Emit from any thread. From the loop this is a bounded put, never a write."""
+    global _EMIT_DROPPED
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        _emit_now(line, record)
+        return
+    with _EMIT_DRAINER_LOCK:  # only around the one-time thread start
+        _start_drainer_locked()
+    try:
+        _EMIT_QUEUE.put_nowait((line, record))
+    except queue.Full:
+        # DROP, never block: an unbounded or blocking queue would just move the
+        # freeze. A silent drop is the class of defect this repo keeps paying
+        # for, so the first drop of each hundred says so once.
+        _EMIT_DROPPED += 1
+        if _EMIT_DROPPED % _EMIT_DROP_REPORT_EVERY == 1:
+            logger.warning(
+                "preview_timing: emit queue full (%d) - %d line(s) dropped so far; "
+                "the ledger writer is behind and the loop did NOT wait",
+                _EMIT_QUEUE.maxsize,
+                _EMIT_DROPPED,
+            )
 
 
 def _append_ledger(record: dict) -> None:
@@ -181,7 +284,9 @@ def log_preview_timing(
     if (event or "").strip().lower() == "vod_warm_miss":
         note_vod_warm_miss(detail)
     line = " ".join(parts)
-    _append_ledger({
+    # One emit, two thread shapes: the loop gets a bounded put, the worker
+    # threads keep the direct write (see the module comment above _EMIT_QUEUE).
+    _emit(line, {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "platform": platform,
         "surface": surface or "main",
@@ -192,17 +297,6 @@ def log_preview_timing(
         "sid": sid,
         "detail": detail,
     })
-    logger.info(line)
-    # Mirror to inherited stdout ONLY when the logger will not emit. The mirror
-    # existed because a uvicorn dev config swallowed child loggers, but with
-    # run.py's config the logger DOES emit, so every timing event was written
-    # twice into the same dev log - measured 2026-11-05: of 184 `(sid, fp)` keys
-    # in `tmp/vodrip-devall-api.log`, 143 "duplicate" upstream_playlist fetches
-    # were this double write, and only 8 were real (all at the 2 s live TTL).
-    # A measurement surface that duplicates itself corrupts every census taken
-    # from it, and it costs an extra flush per served fragment (PS20).
-    if not logger.isEnabledFor(logging.INFO):
-        _safe_stdout_write(line)
 
 
 
