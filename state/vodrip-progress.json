@@ -432,5 +432,27 @@
    "browser read of [data-testid=live-delay-hud] after a fresh open"
   ],
   "resume": "python I:/!watcher/tools/gaming-resume.py"
+ },
+ "chat_sink_insert_cost_2026_11_19": {
+  "measured_on": "archive_db.insert_messages, temp data dir, sqlite3 trace callback, no app/network/browser",
+  "rows": 2000,
+  "elapsed_ms": 126.4,
+  "rows_per_s": 15819,
+  "sql_statements": 24647,
+  "statements_per_row": 12.4,
+  "pages_before": 59,
+  "pages_after": 145,
+  "page_size": 4096,
+  "bytes_per_row": 176,
+  "per_row_ops": {
+   "select_1_dedupe_probe": 1,
+   "insert_into_messages": 1,
+   "fts_replace": 4.11,
+   "fts_delete": 2.17,
+   "fts_insert": 1.1,
+   "pragma": 1
+  },
+  "answer": "the per-row cross-writer dedupe probe is NOT batched: one SELECT 1 per surviving anchor, inside one BEGIN/COMMIT; only the TRANSPORT is batched (100 rows / 5 s)",
+  "not_done": "no after arm: the fix candidate (one probe per batch) touches the live hot path and needs run.py, which the hold suspended"
  }
 }

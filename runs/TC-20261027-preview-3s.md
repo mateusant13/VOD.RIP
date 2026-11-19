@@ -23215,3 +23215,73 @@ The running backend was started with `--no-reload`, so it still executes the pre
 before/after on the app itself needs one reload, and a reload costs the measured 1.65 GB model re-read
 (§"A reload is a 1.65 GB read"). It is deliberately not triggered here — the number above is the
 attempt-rate collapse measured on the real functions, and the app-level count is the next run's job.
+
+## §76 Live rail = three zones, and the delay number says what it measures (2026-11-19, `f9a1460bad`)
+
+Owner order that started it: the live popup must let him replay what he was watching, on the same
+slider, with the un-replayable part visible — and the HUD's `30s/5max` had to "make sense".
+
+**Measured in the real popup before the change** (`window.__livePopupHls` + `[data-testid=live-delay-hud]`,
+fresh JYNXZI open): `edge 36.00`, `age 1.09`, `currentTime 34.30` → `playerDelay 2.79 s`, and the HUD read
+`6.3s (5s max)`. The last fragment's PDT was `1795060836.944` while wall clock was `1795060843.607`:
+`edgeAge = 4.66 s` (Twitch's own hold-back) + playhead `1.70 s` past the published edge = **6.36 s real
+delay**. So the number was true and the label was the lie: it called the source's hold-back a 5 s miss.
+
+**What landed**
+
+1. `liveDelayAimSec(ceilingSec, edgeAgeSec)` = `max(ceiling, edgeAge + 1)`, and `liveDelayLabel` prints
+   `6.3s behind`, appending `(aim 6s)` only when that reachable aim is actually missed. The HUD's amber
+   colour now uses the same function, so 6.3 s on a 4.66 s-stale playlist is not painted as our fault.
+2. The rail carries cyan (platform VOD) / green (OUR temporary recording) / red (not replayable yet) on
+   one track. `switchToReplay` and `scheduleReplaySwitch` carry a `source`, so a green-zone drag loads
+   `dvr.m3u8` — the fragments the player was actually shown — and the re-snapshot timer reloads the SAME
+   source instead of jumping to the platform VOD a few seconds later. The rail spans the recording even
+   when the channel has no platform DVR (`max(archiveDuration, recordedSpanSec, 1)`), which used to leave
+   it stuck at 1 s while the recorder filled.
+3. A drag into the red gap clamps to `gapStart - 0.5`; there is no seekable position inside it.
+
+**Two measurements that were the probe, not the product** — both closed here:
+
+- "dvr replay lands at the end instead of the dragged position": my probe dispatched `input` **then**
+  `change`. React re-renders the controlled input between two synthetic events, so the trailing `change`
+  carried the PLAYER's time (`rail next: 26` for a drag to 6), cancelling the pending seek. With one
+  `input` event: `switchToReplay {sec: 5}` and playback advances from 5.29 s. The same doubled pattern was
+  shipped in four harness files (`preview-stress` helper + inline arm, `preview-mse-direct`,
+  `verify-deep-row-1s.mjs`) and all four now dispatch one event — that script's slider-vs-`currentTime`
+  budget was previously comparing against a cancelled seek.
+
+**Verification run**: `npx vitest run src/livePlayerLevels.test.ts` → 78/78; `npx tsc --noEmit` → clean;
+the rail measured in the popup (green drag replays dvr from the dragged second, gap clamps).
+
+**Not verified yet** (owner's match hold, `dm-080e3507668b4b08bf13-2`): the two seek arms now that their
+helpers are honest (`node scripts/verify-deep-row-1s.mjs`, `npx playwright test
+e2e/tests/preview-stress.spec.ts`), and the browser read of the new HUD label. Resume with
+`python I:/!watcher/tools/gaming-resume.py`, then run those three.
+
+## §77 Chat-sink insert cost: the per-row window probe does NOT go away (measured 2026-11-19)
+
+w12:pG asked for MB/s, ops/s and KB/op of the live IRC/chat sink path, and whether the per-row
+window probe is gone or merely batched. Measured in-process against the REAL `archive_db.insert_messages`
+(temp data dir, 2 000 then 500 synthetic rows, `sqlite3` trace callback counting every statement), so no
+app, no network and no browser were involved — this box was on the owner's match hold.
+
+| metric | measured |
+|---|---|
+| 2 000 rows | 126.4 ms → **15 819 rows/s** |
+| SQL statements | 24 647 → **12.4 statements per row** |
+| DB page growth | 59 → 145 pages of 4 KiB = 344 KiB → **0.17 KiB/row** (WAL excluded) |
+
+Composition per row (500-row run, `sqlite3` trace kind counts): **1× `SELECT 1` cross-writer dedupe
+probe**, **1× `INSERT INTO messages`**, ~4.1× `REPLACE` + ~2.2× `DELETE` + ~1.1× `INSERT` into the FTS
+tables through the `{fts}_ai/_ad/_au` triggers, and 1× `PRAGMA` (statement 12.4 total).
+
+**Answer to the question asked**: the probe is NOT batched. `insert_messages` runs the cross-writer
+dedupe as one `SELECT 1 … offset_sec BETWEEN ? AND ?` per surviving anchor row (lines 3061-3074), inside
+one transaction whose BEGIN/COMMIT are singular — so a 100-row flush is 100 probes, not one. What IS
+batched is the transport: `ChatSink.add_row` flushes every `flush_max` (100) rows or every
+`flush_interval` (5 s), so the per-row cost is charged once per flush batch, not per socket frame.
+
+**Not done, and why**: no "after" arm exists yet. The candidate fix (one probe per BATCH via a temp
+table or a single `IN` window per run group) touches the hot path of a live feature and needs the app
+writing real chat to prove it; `run.py` (pid 48452) is suspended by the hold. Queued, named.
+
