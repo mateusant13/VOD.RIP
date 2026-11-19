@@ -23344,3 +23344,39 @@ decision about chat search, not a performance tweak.
 `tmp/dedupe-arm.db` (a scratch DB, not the 16 GB archive), so every arm wrote there. Removed my
 `vid-bench/vid-bench2/vid-prag/vid-after/v4/v5/v2` rows and all but the id-1 seed of `v1`: 4 786 -> 1 row.
 The env var is unset, and every future probe sets a fresh temp path explicitly.
+
+
+## §111 The FTS update trigger fired on writes that never touch text (2026-11-19)
+
+Landed `8bc856c6`. The chat index is `messages_fts(text, content='messages', content_rowid='id')`
+(`archive_db.py:166`) — ONE column. Its `AFTER UPDATE` trigger deleted and re-inserted the whole
+doc on **every** `messages` update, including the two hot paths that never touch `text`:
+the cross-flush continuation (`archive_db.py:3037`, `SET spam_count, offset_sec, color`) and the
+YouTube display-name resolve (`archive_db.py:3466`).
+
+MEASURED on a temp DB, sqlite3 trace callback, the real `insert_messages` flush sequence (400
+flushes that each continue one stored burst row):
+
+| trigger | FTS statements | per flush | wall |
+|---|---|---|---|
+| `AFTER UPDATE` | 3 326 | 8.31 | 123.5 ms |
+| `AFTER UPDATE OF text` | 6 | 0.01 | 42.3 ms |
+
+Same stored row count (1) and same `spam_count` (401) on both sides. A fresh chat row still costs
+its 5 shadow writes — that is the index doing its job.
+
+The install path (`_migrate_fts_contentless`, `archive_db.py:2132`) now compares each trigger's
+stored SQL against what this file writes and DROPs a stale one, because `CREATE TRIGGER IF NOT
+EXISTS` would otherwise leave every live archive on the old body forever. Proved on a temp DB:
+legacy body present -> open -> `AFTER UPDATE OF text ON messages`; a non-text UPDATE emits **0**
+FTS statements, a text UPDATE emits 6, and the index answers `'there'`=1 / `'world'`=0.
+
+Slice green: `test_fts_merge_bounded + test_archive_search_filters + test_archive_search_audit_fixes
++ test_archive_title_exact + test_chat_dedupe` = **107 passed**.
+
+**What the investigation settled (read-only lane `ChatFtsCost`)**: the reader set of
+`messages_fts` is closed — chat-text search (`archive_db.py:7406-7425`, endpoints
+`GET /api/archive/search` and the AI chat scope) plus the `fts5vocab` vocabulary pass
+(`archive_db.py:9953`) that feeds fuzzy expansion for EVERY archive search. Titles never come from
+it. So dropping chat from the index is a product decision with a recall cost on chat-only terms,
+not a performance tweak; the trigger fix above removes the pure waste without touching recall.
