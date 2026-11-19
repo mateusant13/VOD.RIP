@@ -23380,3 +23380,45 @@ Slice green: `test_fts_merge_bounded + test_archive_search_filters + test_archiv
 (`archive_db.py:9953`) that feeds fuzzy expansion for EVERY archive search. Titles never come from
 it. So dropping chat from the index is a product decision with a recall cost on chat-only terms,
 not a performance tweak; the trigger fix above removes the pure waste without touching recall.
+
+
+## §112 A Twitch LIVE 403 was answered by the VOD resolver, so the player stalled (2026-11-19)
+
+Landed `1b8cd935`. Found in this lane's own log while hunting the cellbit stutter:
+
+```
+2026-11-19T03:29:21.901 [api] services.preview.hls: Twitch preview URL refresh failed:
+  Not a Twitch VOD URL or id: https://usher.ttvnw.net/api/channel/hls/cellbit.m3u8?...
+```
+
+`hls.py:838` calls `_twitch_refresh_and_remap` for ANY Twitch session on 401/403, and that
+function unconditionally resolved a VOD playback (`get_vod_playback_sync(session.vod_url)`).
+A live session's `vod_url` is the live usher master, which the VOD resolver refuses outright, so
+the refresh answered `None` and the caller raised `StalePreviewUrls` — the player sat on a dead
+signature instead of being re-signed. That is the "trava/bufferiza" the owner sees on a Kick/Twitch
+live.
+
+**The fix**: `_twitch_refresh_and_remap` dispatches on `session.is_live`. The live path
+(`_twitch_live_refresh_and_remap`) re-signs through `live_capture._twitch_master_for_player_type`,
+discovers the login with the existing `proxy._TWITCH_USHER_CHANNEL_RE`, parses the fresh ladder with
+`twitch_gql_service._parse_hls_master_variants`, and answers the SAME resource kind:
+
+| the player asks for | answer |
+|---|---|
+| master | the fresh signed usher master |
+| media playlist | the same rung (matched by height) from the fresh master |
+| segment / key / init | `None` — decided **before** any token round trip, so a segment 403 never buys a GQL call that cannot answer it |
+
+Two live-specific swaps: the host allowlist is UNIONED (a re-sign can move clusters while the
+player holds old-host segment URLs), and the player's held resource ids (`sha256(url)[:16]`) are
+re-pointed at the fresh URLs, otherwise every rung reload re-403s and re-pays the whole re-sign.
+
+**Proven**: 7 arms on the real `_twitch_refresh_and_remap` (leaves patched: token fetch, HTTP fetch)
++ the VOD arms unchanged = 19 passed. On the wire, one real round trip of the three pieces the live
+path uses: `_twitch_master_for_player_type("xqc","embed")` -> HTTP 200, 9 863 bytes,
+`heights [1080, 720, 480, 360, 160, 0]`, all variant URLs absolute.
+
+**Not proven** (`[INFERENCE]`): a real play session reaching 403 and recovering in the browser — the
+owner's gaming HOLD forbids browser driving and a dev-stack restart. The arm to run when it lifts:
+open a Twitch live, wait for the upstream signature to expire, and watch for a second successful
+master fetch instead of `StalePreviewUrls`.
