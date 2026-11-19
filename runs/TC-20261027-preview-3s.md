@@ -23779,3 +23779,48 @@ real ring on disk — the code under test is not stubbed:
 
 Then the 18 provably-dead rings (every one older than 30 minutes, no session can live that long)
 were removed by exact path: **224.9 MB freed**, leaving the one live session's 5.7 MB.
+
+### dm-5526120e801fd875dfd6: the accused tree was transcription, and the shard decode had no budget
+
+**Attribution first (psutil from inside the tree, per AGENTS.md — never a WMI sweep).**
+`python.exe(46548)` = `backend/background_server.py`, 11 descendants. IO delta over 6.0 s:
+
+| pid | process | read | write | ops/s |
+|---|---|---|---|---|
+| tree | — | 7.72 MB/s | 9.73 MB/s | 4 005/s |
+| 50624 | `-m services.archive_transcribe --once --poll-interval 2` | 4.84 MB/s | 4.80 MB/s | 1 832/s |
+| 53432 | `ffmpeg -threads 1 -i .../audio.flac -f s16le` | 2.88 MB/s | 4.80 MB/s | 2 171/s |
+
+**4 357 bytes/op** — the DM's "4 KB/op" is this tree's PCM pipe, not a watcher artefact.
+
+**The defect.** `archive_transcribe.decode_audio` paces its drain against
+`VODRIP_DECODE_MAX_MBPS` (default 8 MiB/s). `_decode_to_shards` — the path that does the actual
+transcription work — had **no budget at all**: it read ffmpeg's PCM pipe and wrote spill shards at
+disk speed. One decode path throttled, the other free.
+
+**Fix** (`b38206dc`): the shard feeder charges each read against the same budget and waits the
+surplus on `_stop`, so ffmpeg blocks on a full pipe and a cancelled decode still tears down promptly.
+
+**Before/after, real 491 MB FLAC through the real ffmpeg:**
+
+| arm | rate |
+|---|---|
+| budget off (pre-fix shape) | 41.0 MB/s |
+| `VODRIP_DECODE_MAX_MBPS=2` | 2.49 MB/s |
+
+16.5x. The unit arms replay the same bytes through the fake pipe: capped >= 0.5 s, unlimited
+< 0.5 s, every byte still delivered (pacing must not truncate). Deleting the budget block makes the
+capped arm fail at 0.00 s — the control bites. Full file: 6 passed.
+
+**Not claimed:** the 52.2 MB/s episode itself was a transient the DM already told me to re-measure,
+and I did not reproduce that exact tick. What I measured is the steady rate of the same tree
+(7.7 read + 9.7 write MB/s) and the missing budget that lets it run at disk speed at all.
+
+### The event loop was the waiter on a measurement lock (boot freeze, resolved)
+
+`log_preview_timing` runs ON the loop and wrote `state/preview-timing.jsonl` under a lock every
+proxy/hls/warm worker also takes, so a slow worker write froze the loop while the worker was fine.
+Landed `7bdf1111`: loop emits are a bounded queue put, one daemon drainer does the write, off-loop
+callers keep the direct path. One arm blocks the loop (2 703 ms, ticker stall 2.70 s), the other
+does not (0 ms, 0.11 s); reverting makes the fixed arm fail at 453 ms. Boot window: 396 samples over
+90 s, `loop_beat_age_s` max 1.20 (p95 0.95), zero listener-watchdog exits.
