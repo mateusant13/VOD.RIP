@@ -23285,3 +23285,62 @@ batched is the transport: `ChatSink.add_row` flushes every `flush_max` (100) row
 table or a single `IN` window per run group) touches the hot path of a live feature and needs the app
 writing real chat to prove it; `run.py` (pid 48452) is suspended by the hold. Queued, named.
 
+
+
+## §78 The stutter the watcher attributed to this lane: it was this seat (measured 2026-11-19)
+
+`dm-9da19faffba211abb597` named `bun.exe(2984)` (chain `bun <- omp.exe(33176) <- pwsh.exe(25548)`) at
+**io 44.7 MB/s, 3 473 ops/s (~13 KB/op)** sustained over 60 s, and the pane's commit row named the same
+session at 3.50 GB private. Attribution from INSIDE the tree (psutil, my own child walks up):
+
+```
+python.exe(22652) <- py.exe(41620) <- bun.exe(2984) <- omp.exe(33176) <- pwsh.exe(25548) ...
+```
+
+It is this lane's own session runtime, so the pressure is mine and the remedy is to do less work, not to
+cap someone else's.
+
+**Re-measured 5 s window, after the episode**: `bun.exe(2984)` io **0.28 MB/s**, **42 ops/s**,
+cpu **30.3 %c** (the probe itself plus this turn), rss **2 392 MB**, private 3.5 GB. The episode's
+44.7 MB/s was a spike of 3 kinds of work this seat does repeatedly:
+
+1. `py -3 - <<PY` probes that `import services.archive_db` — every one imports the backend graph and reads
+   hundreds of `.pyc`/source files. AGENTS.md already measured this class: "60 run(s) of this program from
+   this directory in 60 min was the MEASURING LANE, not the app".
+2. `grep -rn` sweeps over `backend/` (3 473 ops/s at 13 KB/op is the read pattern of a tree walk).
+3. **This receipt itself**: the §76-§77 writer read the whole 23 287-line file into memory and rewrote it.
+   A 1.5-3 MB read + write per section, repeated, on the volume the box was already queueing on
+   (`I: q_avg 9.09, 395 ms/op` at the same tick).
+
+**What changes here**: receipt sections are APPENDED (`open(path, "a")`), never read-modify-written; tool
+outputs are read by line range; and a probe that needs the backend asks all its questions in ONE process
+(one import, many answers). No cap was added — the work got cheaper first.
+
+
+## §79 Batching the cross-flush probe: measured, then REVERTED (2026-11-19)
+
+w12:pG's precision was right and the arm settles it. Two implementations of `insert_messages`, each on a
+FRESH temp database (`VODRIP_ARCHIVE_DB` pointed at a new file per arm), same 2 000 distinct rows, same
+schema, same `sqlite3` trace instrument:
+
+| arm | wall | rate | statements | per row | stored |
+|---|---|---|---|---|---|
+| OLD (per-anchor `SELECT 1` + per-row `execute`) | 187.1 ms | 10 687 rows/s | 24 633 | 12.32 | 2 000 |
+| NEW (CTE `VALUES` probe + `executemany`) | 185.3 ms | 10 796 rows/s | 22 654 | 11.33 | 2 000 |
+| delta | **−1.0 %** | +1.0 % | **−8.0 %** | | equal |
+
+Statement composition is identical on both sides except the probe term: `-- REPLACE` 8 165, `INSERT INTO`
+6 000, `-- DELETE` 4 304, `-- INSERT` 2 159, `-- PRAGMA` 2 001 — i.e. **~74 % of statements are the
+`messages_fts` trigger fan-out and 18 % are row inserts**, exactly as w12:pG measured independently. The
+probe is the 8 % that batching removes, and it removes none of the wall time.
+
+**Reverted**, per the rule that the simplest implementation of the current requirement wins and an
+unmeasured win is not a win: `git diff -w backend/services/archive_db.py` is back to the other lane's 32
+pre-existing added lines and nothing of mine. If chat ingest ever needs to get cheaper, the term to attack
+is the FTS index (drop or narrow `messages_fts` for chat), not the dedupe probe — and that is a product
+decision about chat search, not a performance tweak.
+
+**Data hygiene, corrected**: my probe shell had `VODRIP_ARCHIVE_DB` left pointing at
+`tmp/dedupe-arm.db` (a scratch DB, not the 16 GB archive), so every arm wrote there. Removed my
+`vid-bench/vid-bench2/vid-prag/vid-after/v4/v5/v2` rows and all but the id-1 seed of `v1`: 4 786 -> 1 row.
+The env var is unset, and every future probe sets a fresh temp path explicitly.
