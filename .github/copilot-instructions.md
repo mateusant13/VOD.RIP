@@ -42,6 +42,15 @@ Two owner sentences keep recurring, and both are about the SAME two defects:
   measured 2026-11-16, `60 run(s) of this program from this directory in 60 min` was the MEASURING LANE,
   not the app. Ask all the questions in one script, print them together, and never loop a probe over a
   population the last probe already read. The lane that measures must not be the stutter.
+- **Append a receipt section; never read-modify-write it.** `runs/TC-20261027-preview-3s.md` is a 23 000-line,
+  1.35 MB file: a writer that reads it whole and rewrites it charges a full file read + write to the volume
+  for every section, and it is the same volume the interactive work waits behind (`I: q_avg 9.09,
+  395 ms/op` measured 2026-11-19 in the episode that named this lane). `with open(path, "a")` replaces the
+  whole-file round trip; measured, a section append costs +1 816 bytes and no rewrite.
+- **A probe's environment is part of its claim.** A shell that still exports `VODRIP_ARCHIVE_DB` (from an
+  earlier test) sends every arm to that scratch file, so "temp data dir" is a lie and the numbers may be
+  uncomparable. State the resolved `archive_db._db_path()` in the receipt when a measurement touches the
+  archive, and set the variable explicitly, per arm, to a fresh file.
 - **Re-check by SLICE, never by re-running the whole suite.** `scripts/suite-gate.py` runs every check under a
   declared CPU ceiling (12 % by default) and returns the child's exit code; six uncapped full-suite runs in one
   day put ~1.9 cores and 14.5 MB/s on the I: volume and the owner's interactive work waited behind it. A heavy

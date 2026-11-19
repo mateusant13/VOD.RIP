@@ -2,7 +2,6 @@
  "lane": "vodrip",
  "harness": "pi",
  "authoritative_record": "runs/TC-20261027-preview-3s.md",
- "section": 105,
  "commit": "953f761975",
  "verdict": "PASSED — goal.json falsifier 7/7 arms, exit 0, `measurement class: certified` on the owner's own tab (CDP :9222) with live#1 at 1746 ms; 9-cell preview matrix FAIL 0; live cold-open distribution and its measured cause recorded in §105",
  "claimed_at": "2026-11-15T23:10Z",
@@ -454,5 +453,24 @@
   },
   "answer": "the per-row cross-writer dedupe probe is NOT batched: one SELECT 1 per surviving anchor, inside one BEGIN/COMMIT; only the TRANSPORT is batched (100 rows / 5 s)",
   "not_done": "no after arm: the fix candidate (one probe per batch) touches the live hot path and needs run.py, which the hold suspended"
+ },
+ "section": 110,
+ "chat_probe_batching_2026_11_19": {
+  "verdict": "REFUTED and reverted",
+  "method": "two implementations of insert_messages, fresh temp db per arm, 2000 identical rows, sqlite3 trace",
+  "old": {"ms": 187.1, "rows_per_s": 10687, "statements": 24633, "per_row": 12.32},
+  "new": {"ms": 185.3, "rows_per_s": 10796, "statements": 22654, "per_row": 11.33},
+  "delta": {"statements_pct": -8.0, "time_pct": -1.0},
+  "statement_mix": {"fts_trigger_fanout": 14628, "inserts": 6000, "probe": 2000, "pragma": 2001},
+  "why_reverted": "8% fewer statements and 0% wall time does not earn a CTE in the hot path; the term to attack is messages_fts, and that is a chat-search product decision",
+  "hygiene": "a leaked VODRIP_ARCHIVE_DB pointed every arm at tmp/dedupe-arm.db (scratch, not the archive); 4785 bench rows deleted, env unset"
+ },
+ "stutter_attribution_2026_11_19": {
+  "dm": "dm-9da19faffba211abb597",
+  "accused": "bun.exe(2984)",
+  "verdict": "this lane's own session runtime, proven by psutil chain from its own python child",
+  "measured_after_episode": {"io_mb_s": 0.28, "ops_s": 42, "cpu_pct_of_core": 30.3, "rss_mb": 2392, "private_gb": 3.5},
+  "producers": ["py -3 heredoc probes importing the backend graph", "grep -rn sweeps over backend/", "the 23k-line receipt being read-modify-written per section"],
+  "fix": "receipt sections append-only (open(path,'a')); backend probes ask all questions in one process; reads by line range"
  }
 }

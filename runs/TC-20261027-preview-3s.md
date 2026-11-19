@@ -23216,7 +23216,7 @@ before/after on the app itself needs one reload, and a reload costs the measured
 (§"A reload is a 1.65 GB read"). It is deliberately not triggered here — the number above is the
 attempt-rate collapse measured on the real functions, and the app-level count is the next run's job.
 
-## §76 Live rail = three zones, and the delay number says what it measures (2026-11-19, `f9a1460bad`)
+## §107 Live rail = three zones, and the delay number says what it measures (2026-11-19, `f9a1460bad`)
 
 Owner order that started it: the live popup must let him replay what he was watching, on the same
 slider, with the un-replayable part visible — and the HUD's `30s/5max` had to "make sense".
@@ -23258,7 +23258,7 @@ helpers are honest (`node scripts/verify-deep-row-1s.mjs`, `npx playwright test
 e2e/tests/preview-stress.spec.ts`), and the browser read of the new HUD label. Resume with
 `python I:/!watcher/tools/gaming-resume.py`, then run those three.
 
-## §77 Chat-sink insert cost: the per-row window probe does NOT go away (measured 2026-11-19)
+## §108 Chat-sink insert cost: the per-row window probe does NOT go away (measured 2026-11-19)
 
 w12:pG asked for MB/s, ops/s and KB/op of the live IRC/chat sink path, and whether the per-row
 window probe is gone or merely batched. Measured in-process against the REAL `archive_db.insert_messages`
@@ -23287,7 +23287,7 @@ writing real chat to prove it; `run.py` (pid 48452) is suspended by the hold. Qu
 
 
 
-## §78 The stutter the watcher attributed to this lane: it was this seat (measured 2026-11-19)
+## §109 The stutter the watcher attributed to this lane: it was this seat (measured 2026-11-19)
 
 `dm-9da19faffba211abb597` named `bun.exe(2984)` (chain `bun <- omp.exe(33176) <- pwsh.exe(25548)`) at
 **io 44.7 MB/s, 3 473 ops/s (~13 KB/op)** sustained over 60 s, and the pane's commit row named the same
@@ -23317,7 +23317,7 @@ outputs are read by line range; and a probe that needs the backend asks all its 
 (one import, many answers). No cap was added — the work got cheaper first.
 
 
-## §79 Batching the cross-flush probe: measured, then REVERTED (2026-11-19)
+## §110 Batching the cross-flush probe: measured, then REVERTED (2026-11-19)
 
 w12:pG's precision was right and the arm settles it. Two implementations of `insert_messages`, each on a
 FRESH temp database (`VODRIP_ARCHIVE_DB` pointed at a new file per arm), same 2 000 distinct rows, same
