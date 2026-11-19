@@ -1368,7 +1368,7 @@ thread died with `TypeError` inside the thread, so **seven arms in the first fil
 nobody saw it: a slice was a hand-typed file list, and nothing on any lane's path named those two files.
 A gate you have to re-type is a gate that gets forgotten.
 
-`scripts/suite-gate.py` carries **named slices** — `--slice transcribe|warm|search|chat|live`, glob
+`scripts/suite-gate.py` carries **named slices** — `--slice transcribe|warm|search|chat|live|jobs`, glob
 patterns resolved against `backend/tests`, and a slice that matches no file exits 2 instead of passing
 vacuously (a silent empty run is the same defect one layer up). **The registry in that file is the only
 list**: enumerate the slices by reading `SLICES` (`grep -n '^    "' scripts/suite-gate.py`), never from
@@ -1384,6 +1384,7 @@ LIVE-403 fix in `1b8cd935`). `chat` and `live` were added that day and proved by
 | `archive_transcribe.py`, `asr_runtime.py`, `photon_asr.py`, `worker_server.py`, `preview/warm*.py`, `preview/vod_head.py` | `--slice transcribe` (or `warm`) |
 | chat sinks/ingest, the watchdog, the dedupe key | `--slice chat` |
 | `preview/hls.py`, Twitch live/resign, segment retry, yt-dlp render pick | `--slice live` |
+| the job claim/queue/gate family (`archive_jobs`, claim, liveness, gpu batching, supervisor, stall) | `--slice jobs` |
 
 Before/after of the change that added the slice lines, both at `--cpu 10`, both exit 0:
 `--slice chat` **217 passed / 0 failed in 187 s**, `--slice live` **324 passed / 0 failed in 86 s**.
@@ -1416,7 +1417,8 @@ private commit parked 270 s with no CPU progress**, at **90.8 % commit charge** 
 What this lane corrects, permanently:
 
 - **A pytest invocation is a heavy job.** It goes through `scripts/suite-gate.py --slice <name>`, and the
-  names come from reading `SLICES` in that file (transcribe, warm, search, chat, live as of 2026-11-19);
+  names come from reading `SLICES` in that file — the registry is quoted here as NO list, exactly because
+  the previous sentence carried one and it was already one slice out of date by the time it was read;
   a file list reconstructed from memory is forbidden.
 - **One heavy job at a time per lane, and never while the owner is in a match.** `py -3 -m watcher overview`
   names `GAME */state=match`; that is a stop-the-heavy-work signal (the WORK, not the lane: choose the cheap

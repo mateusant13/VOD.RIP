@@ -220,6 +220,40 @@ def _reset_ai_ask_rate_limit():
 
 
 @pytest.fixture(autouse=True)
+def _reset_transcribe_gate_globals():
+    """Zero the two mutable module globals `archive_transcribe` decides from.
+
+    `_transcribe_cap` (the effective transcribe cap, 8182) and
+    `_RAM_PAUSE_SEEN` (the last RAM-pause note, 8291) are single-element LISTS,
+    so the natural way to set them in a test — `at._transcribe_cap[0] = 1` —
+    mutates the module for the rest of the session; `monkeypatch` cannot undo
+    an item write.
+
+    MEASURED 2026-11-19, `--slice jobs`: `test_claim_gate_reason.py` leaves
+    `_transcribe_cap[0] == 1` behind, and `test_gpu_batching.py`'s
+    "gpu-gate-2 must be claimable" then fails on a cap its own file never set
+    (the pair alone: passed=19 failed=1; each file alone: both green).
+
+    Zeroed HERE rather than repaired per file because four modules write it
+    (claim_gate_reason, queue_claim_policy, stale_transcribe_reclaim_cap_gate,
+    transcribe_cap_work_window) and any new one would reopen the same class.
+    """
+    # NEVER `return` before the `yield`: a generator fixture that returns makes
+    # pytest report "did not yield a value" and the WHOLE module errors at
+    # setup (measured by a peer lane 2026-11-19: test_job_liveness_reclaim.py,
+    # the one module that imports archive_transcribe lazily inside a fixture,
+    # died 21/21). Capture the lists unconditionally and yield regardless.
+    at_mod = sys.modules.get("services.archive_transcribe")
+    caps = getattr(at_mod, "_transcribe_cap", None) if at_mod else None
+    pause = getattr(at_mod, "_RAM_PAUSE_SEEN", None) if at_mod else None
+    yield
+    if isinstance(caps, list) and caps:
+        caps[0] = 0
+    if isinstance(pause, list) and pause:
+        pause[0] = 0.0
+
+
+@pytest.fixture(autouse=True)
 def _reset_preview_registry():
     """Undo the two process-global leaks of the preview singleton.
 

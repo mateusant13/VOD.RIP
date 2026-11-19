@@ -4,6 +4,8 @@
  "authoritative_record": "runs/TC-20261027-preview-3s.md",
  "commit": "e2d2a58131",
  "verdict": "PASSED (lane state above) + MISSED: 285 of 521 test files matched no named slice, including test_twitch_live_refresh_resign.py (the arm for 1b8cd935). Added --slice chat and --slice live, both exit 0 at --cpu 10: chat passed=217 failed=0 in 187.032s, live passed=324 failed=0 in 85.708s. Also consolidated the duplicated '10x weaker' order in AGENTS.md and made SLICES the only slice inventory.",
+ "commit": "PENDING",
+ "verdict": "§115 (2026-11-19): --slice jobs found 10 reds; every one traced to a cause, all fixed. (1) test_claim_gate_preflight.py assigned `at.claim_gate_reason` on the MODULE, so its 'db gone' fake outlived the file and killed 6 arms of test_claim_gate_reason.py -> monkeypatch, pair now exit 0 passed=9. (2) test_claim_gate_reason.py left `_transcribe_cap[0]==1` behind (a LIST item write monkeypatch cannot undo), breaking test_gpu_batching.py -> conftest autouse _reset_transcribe_gate_globals zeroes it; pair exit 0 passed=20. (3) test_queue_claim_policy's scheduler arms asserted against transcribe-vod, defaultEnabled=False, so one went red and its sibling passed vacuously -> flag pinned, passed=12. (4) REAL production defect: instant_preview._slice_from_resolved_youtube ran its clip ffmpeg with no timeout on the 3000 ms path, holding one of 3 _LAZY_BUILD_SLOTS forever -> _CLIP_FFMPEG_TIMEOUT_S=30.0 + TimeoutExpired decline; real URL proof ok:True 1648ms 405691B ftyp in head, negative control timeout=0.001 -> ok:False no file. perf census now UNREGISTERED:0 stale:0 VERDICT PASS (12 bounded findings registered with numbers, 1 stale entry removed). Also: the `live` slice added in §114 omitted test_live_*.py (20 files) -> added; slice coverage 236 -> 305 of 521 files. Also the corrected `live` slice (31 -> 59 files) came back red: test_live_replay.py's six stubs of get_vod_playback_sync predated the `origin` kwarg, so two arms raised TypeError and were never run -> widened to **_kw. Final: --slice jobs exit 0 passed=232, --slice live exit 0 passed=596.",
  "claimed_at": "2026-11-15T23:10Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
  "phase": "measure-everything",
@@ -455,6 +457,7 @@
   "not_done": "no after arm: the fix candidate (one probe per batch) touches the live hot path and needs run.py, which the hold suspended"
  },
  "section": 114,
+ "section": 115,
  "chat_probe_batching_2026_11_19": {
   "verdict": "REFUTED and reverted",
   "method": "two implementations of insert_messages, fresh temp db per arm, 2000 identical rows, sqlite3 trace",
@@ -462,6 +465,28 @@
   "new": {"ms": 185.3, "rows_per_s": 10796, "statements": 22654, "per_row": 11.33},
   "delta": {"statements_pct": -8.0, "time_pct": -1.0},
   "statement_mix": {"fts_trigger_fanout": 14628, "inserts": 6000, "probe": 2000, "pragma": 2001},
+  "old": {
+   "ms": 187.1,
+   "rows_per_s": 10687,
+   "statements": 24633,
+   "per_row": 12.32
+  },
+  "new": {
+   "ms": 185.3,
+   "rows_per_s": 10796,
+   "statements": 22654,
+   "per_row": 11.33
+  },
+  "delta": {
+   "statements_pct": -8.0,
+   "time_pct": -1.0
+  },
+  "statement_mix": {
+   "fts_trigger_fanout": 14628,
+   "inserts": 6000,
+   "probe": 2000,
+   "pragma": 2001
+  },
   "why_reverted": "8% fewer statements and 0% wall time does not earn a CTE in the hot path; the term to attack is messages_fts, and that is a chat-search product decision",
   "hygiene": "a leaked VODRIP_ARCHIVE_DB pointed every arm at tmp/dedupe-arm.db (scratch, not the archive); 4785 bench rows deleted, env unset"
  },
@@ -471,6 +496,18 @@
   "verdict": "this lane's own session runtime, proven by psutil chain from its own python child",
   "measured_after_episode": {"io_mb_s": 0.28, "ops_s": 42, "cpu_pct_of_core": 30.3, "rss_mb": 2392, "private_gb": 3.5},
   "producers": ["py -3 heredoc probes importing the backend graph", "grep -rn sweeps over backend/", "the 23k-line receipt being read-modify-written per section"],
+  "measured_after_episode": {
+   "io_mb_s": 0.28,
+   "ops_s": 42,
+   "cpu_pct_of_core": 30.3,
+   "rss_mb": 2392,
+   "private_gb": 3.5
+  },
+  "producers": [
+   "py -3 heredoc probes importing the backend graph",
+   "grep -rn sweeps over backend/",
+   "the 23k-line receipt being read-modify-written per section"
+  ],
   "fix": "receipt sections append-only (open(path,'a')); backend probes ask all questions in one process; reads by line range"
  }
 }

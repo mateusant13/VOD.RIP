@@ -101,8 +101,34 @@ SLICES = {
     # `*_real.py` files here are auto-marked `real` by backend/conftest.py and
     # stay opt-in through pytest.ini's addopts.
     "live": [
-        "test_*hls*.py", "test_twitch_*.py", "test_ytdlp_*.py",
-        "test_youtube_live*.py", "test_kick_403*.py",
+        # `test_live_*.py` is the family this slice is NAMED for and was missing
+        # from the first version of it (measured 2026-11-19: 20 live-family
+        # files matched no slice, including test_live_replay.py and
+        # test_live_dvr_playlist_trim.py - the rail's own arms). A slice whose
+        # name is not its glob is the prose-inventory defect in code.
+        "test_live_*.py", "test_*hls*.py", "test_twitch_*.py", "test_ytdlp_*.py",
+        "test_youtube_live*.py", "test_kick_403*.py", "test_upstream_*.py",
+    ],
+    # The job claim/queue/gate family. Added 2026-11-19 because SIX of the six
+    # red arms measured at HEAD lived here and NONE of them matched a slice -
+    # the same defect the chat/live slices were added for, one surface further.
+    # What running it found, all three fixed the same day:
+    #   * test_claim_gate_preflight.py assigned `at.claim_gate_reason` on the
+    #     MODULE (not monkeypatch), so its "db gone" fake outlived the file and
+    #     killed six arms of test_claim_gate_reason.py;
+    #   * test_claim_gate_reason.py left `at._transcribe_cap[0] == 1` behind (an
+    #     item write monkeypatch cannot undo), breaking test_gpu_batching.py -
+    #     now repaired by conftest's `_reset_transcribe_gate_globals`;
+    #   * test_queue_claim_policy.py's scheduler arms asserted against
+    #     `transcribe-vod`, which is defaultEnabled=False, so one went red and
+    #     its "disabled" sibling passed VACUOUSLY.
+    # The family is glob-shaped on purpose: `jobs`, `claim`, `liveness`, `gate`,
+    # `batch`.
+    "jobs": [
+        "test_job_liveness*.py", "test_archive_jobs_*.py", "test_queue_claim*.py",
+        "test_claim_gate*.py", "test_gpu_batching.py", "test_supervisor_*.py",
+        "test_*stall*.py", "test_*deadlock*.py", "test_*_gate.py",
+        "test_*gate_escape*.py", "test_hidden_spawn_job.py", "test_suite_lock.py",
     ],
 }
 

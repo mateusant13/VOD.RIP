@@ -76,10 +76,6 @@
       "why": "yt-dlp cache-size accounting on the project's own cache root",
       "bound": "files in the yt-dlp cache root"
     },
-    "UNBOUNDED-WALK|backend/services/ytdlp_ffmpeg.py|_find_ffmpeg": {
-      "why": "locates a ffmpeg binary under the winget package root once per process",
-      "bound": "winget package dirs (memoised after the first hit)"
-    },
     "UNPACED-MEDIA|backend/services/ytdlp_download.py|_ytdlp_stock_ffmpeg_cmd": {
       "why": "yt-dlp's own stock ffmpeg argv for postprocessing a LOCAL file; the network pull is bounded by download_bestaudio's ratelimit and the download manager's throttle_kib",
       "bound": "background pulls: capacity_budget.background_download_kib() (4096 KiB/s measured default); interactive pulls: caller's throttle_kib"
@@ -135,6 +131,46 @@
     "TASK-PER-TICK|backend/routers/preview.py|preview_warm_batch": {
       "why": "the tasks are the batch's Twitch VOD playable-resolves, not one task per URL unbounded: the intake is already cut at _TWITCH_WARM_MAX_TASKS, each task only awaits the shared executor (it does no work of its own), and every task removes itself from _TWITCH_WARM_TASKS on completion. The caller is the background warm batch, never a person, and the click it feeds reads the playback cache instead of waiting here.",
       "bound": "<= 32 admitted URLs per request (_TWITCH_WARM_MAX_TASKS), of which at most 2 resolves run at once (_TWITCH_WARM_POOL max_workers=2, ~1.5 s each), and the task set holds only live tasks: each is discarded in its done callback"
+    },
+    "BUSY-LOOP|backend/services/archive_transcribe.py|_drain_in_order_locked": {
+      "why": "the loop does not SPIN: every iteration either pops one entry out of state.pending or raises next_ci, and both paths end in `break` once pending is empty (or, with final=True, once no pending index sits above next_ci). It is BOUNDED by the number of chunk indices the job declared; the detector only recognises return/raise as terminators, not break.",
+      "bound": "iterations <= number of chunk indices in state.pending (one pop per pass, monotone next_ci)"
+    },
+    "BUSY-LOOP|backend/services/preview/warm_refresher.py|youtube_rendered_rows": {
+      "why": "rank-major interleave: each pass appends at most one row per channel group and stops as soon as a full pass adds nothing (`added=False` -> break). BOUNDED by max(len(group) for group in per_channel_rows), which _youtube_per_channel_slots caps at per_limit (default PLAN_PER_PLATFORM).",
+      "bound": "iterations <= per_limit (5 per channel, PLAN_PER_PLATFORM) — at most one full pass per rank slot"
+    },
+    "SPAWN-NO-TIMEOUT|scripts/hidden-py.py|main": {
+      "why": "deliberate: hidden-py is the CAGE LAUNCHER the census is measured UNDER; it runs the caller's command via watcher run and its whole job is to relay that child's exit code. A timeout here would kill the work the caller asked for. The ceiling on that work is the cage's CPU/IO limit, not a wall clock.",
+      "bound": "1 child per invocation; CPU/IO bounded by the watcher Job Object; lifetime is the caller's own command"
+    },
+    "SPAWN-NO-TIMEOUT|scripts/hidden-node.py|main": {
+      "why": "deliberate: hidden-node is the one-shot console-hiding wrapper for a node command from a GUI parent. It relays the child's exit code; a timeout would misreport a legitimate long build as a failure. One child per invocation, never a loop.",
+      "bound": "1 child per invocation; lifetime is the caller's own command"
+    },
+    "SPAWN-NO-TIMEOUT|scripts/lib/cage.py|ensure_caged": {
+      "why": "deliberate: ensure_caged RE-EXECUTES the current recorded command under the CPU cage and exits with the child's code. It is the cage boundary itself, so it inherits no deadline from a parent that has none.",
+      "bound": "1 child per invocation; the cage's --cpu limit is the resource ceiling"
+    },
+    "SPAWN-PER-TICK|backend/services/archive_transcribe.py|_flac_seconds_probe": {
+      "why": "per FLAC file, not per tick: called once per downloaded audio, memoised through the caller's probe cache, and each child is a single ffmpeg with a 900 s deadline and -threads 1. _FLAC_PROBE_ATTEMPTS=3 with 0.2s*attempt backoff bounds a failing file to 3 spawns.",
+      "bound": "<= 3 ffmpeg spawns per FLAC file (attempts), each -threads 1 and timeout=900 s"
+    },
+    "SPAWN-PER-TICK|scripts/measure-warm-coverage.py|classify_misses": {
+      "why": "a measurement CLI, not a server loop: one child per invocation of the tool, run by hand. It never runs on a tick.",
+      "bound": "1 child per tool invocation (operator-run measurement)"
+    },
+    "UNBOUNDED-ACCUM|backend/services/archive_transcribe.py|_prefault_model_files": {
+      "why": "the accumulator is a FIXED 4 MiB buffer (bytearray(_PREFAULT_CHUNK), _PREFAULT_CHUNK = 4 << 20) reused across every read; `total` is an integer counter, not a buffer. Nothing grows with file size. Sequential, no parallelism, and each file set is read once per process (_prefaulted_paths).",
+      "bound": "4 MiB buffer, constant; reads <= 4 model files (tokens + 3), once per process"
+    },
+    "UNBOUNDED-WALK|backend/services/archive_transcribe.py|_reap_stale_transcribe_dirs": {
+      "why": "the walk is over ONE temp dir's direct entries matching the vodrip-transcribe-* prefix, not a whole tree walk. The rglob that follows is per matched dir, over the pull's own files. Deletion is gated on a dead pid + age.",
+      "bound": "entries in tempfile.gettempdir() matching vodrip-transcribe-*; each rglob over one pull dir"
+    },
+    "UNBOUNDED-WALK|backend/services/ytdlp_ffmpeg.py|_probe_ffmpeg_dir": {
+      "why": "a fixed candidate list (n=6 well-known FFmpeg install roots) then, only if those miss, a bounded rglob under the WinGet packages dir for ffmpeg.exe, returning on the FIRST hit.",
+      "bound": "6 fixed candidates + returns at the first ffmpeg.exe found under %LOCALAPPDATA%\\...\\WinGet\\Packages"
     }
   }
 }

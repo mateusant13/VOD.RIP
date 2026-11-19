@@ -228,7 +228,7 @@ def test_live_session_archive_fields() -> None:
     import services.twitch_gql_service as gql_mod
 
     real_gql = gql_mod.get_vod_playback_sync
-    gql_mod.get_vod_playback_sync = lambda vod: (
+    gql_mod.get_vod_playback_sync = lambda vod, **_kw: (
         "http://cdn.example.com/archive-master.m3u8",
         {"Referer": "https://www.twitch.tv/"},
         [],
@@ -452,7 +452,7 @@ def test_twitch_archive_info_refuses_previous_vod_while_live() -> None:
         }
     ]
     playback_calls: list = []
-    gql_mod.get_vod_playback_sync = lambda url_or_id: playback_calls.append(url_or_id) or (
+    gql_mod.get_vod_playback_sync = lambda url_or_id, **_kw: playback_calls.append(url_or_id) or (
         "http://cdn.example.com/old-master.m3u8", {}, []
     )
     try:
@@ -481,7 +481,7 @@ def test_twitch_archive_info_allows_just_ended_broadcast_offline() -> None:
             "created_at": "2026-08-13T10:00:00Z",
         }
     ]
-    gql_mod.get_vod_playback_sync = lambda url_or_id: (
+    gql_mod.get_vod_playback_sync = lambda url_or_id, **_kw: (
         "http://cdn.example.com/new-master.m3u8", {"Referer": "https://www.twitch.tv/"}, []
     )
     try:
@@ -514,7 +514,7 @@ def test_twitch_archive_info_status_failure_keeps_old_behavior() -> None:
             "created_at": "2026-08-12T09:00:00Z",
         }
     ]
-    gql_mod.get_vod_playback_sync = lambda url_or_id: (
+    gql_mod.get_vod_playback_sync = lambda url_or_id, **_kw: (
         "http://cdn.example.com/old-master.m3u8", {}, []
     )
     try:
@@ -547,7 +547,7 @@ def test_resolve_live_archive_vod_url_refuses_previous_broadcast() -> None:
         "started_at": "2026-08-13T10:00:00Z",
     }
     gql_mod.twitch_video_created_at = lambda url_or_id: "2026-08-12T09:00:00Z"
-    gql_mod.get_vod_playback_sync = lambda url_or_id: playback_calls.append(url_or_id) or (
+    gql_mod.get_vod_playback_sync = lambda url_or_id, **_kw: playback_calls.append(url_or_id) or (
         "http://cdn.example.com/old-master.m3u8", {}, []
     )
     try:
@@ -580,7 +580,7 @@ def test_resolve_live_archive_vod_url_allows_offline_stream() -> None:
     real_playback = gql_mod.get_vod_playback_sync
     gql_mod.get_channel_stream_status_sync = lambda login: {"live": False, "started_at": None}
     gql_mod.twitch_video_created_at = lambda url_or_id: "2026-08-13T10:00:00Z"
-    gql_mod.get_vod_playback_sync = lambda url_or_id: (
+    gql_mod.get_vod_playback_sync = lambda url_or_id, **_kw: (
         "http://cdn.example.com/new-master.m3u8", {}, []
     )
     try:

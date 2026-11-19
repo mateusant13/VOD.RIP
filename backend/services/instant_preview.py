@@ -47,6 +47,13 @@ from typing import Iterable, Optional
 
 from services import hidden_spawn
 
+# Deadline for the lazy clip's ffmpeg stream-copy. The input is a window
+# ALREADY fetched to local disk with a byte cap, so this is pure disk
+# throughput: 30 s is generous, and the same number prog_head.py:840 uses
+# for a local ffprobe. A clip build that exceeds it is DECLINED (the
+# caller falls back to the live path) rather than left holding a slot.
+_CLIP_FFMPEG_TIMEOUT_S = 30.0
+
 logger = logging.getLogger(__name__)
 
 # The first seconds of the VOD, handed to the player while the real media is
@@ -434,11 +441,25 @@ def _slice_from_resolved_youtube(
                     str(output_path),
                 ]
             )
-            proc = hidden_spawn.run(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-            )
+            # BOUNDED: this is a stream-copy of an ALREADY-LOCAL window (the
+            # bytes were fetched above), so it has no business waiting on a
+            # network and no business outliving the caller's whole preview
+            # budget. Without a deadline a wedged ffmpeg holds one of the three
+            # `_LAZY_BUILD_SLOTS` forever and every later click queues behind
+            # it — the exact shape of the 4 852 ms live arm measured 2026-11-15.
+            # 30 s is the house ceiling for a local file read (prog_head.py:840
+            # uses the same number for a local ffprobe).
+            try:
+                proc = hidden_spawn.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=_CLIP_FFMPEG_TIMEOUT_S,
+                )
+            except subprocess.TimeoutExpired:
+                return _decline(
+                    "ffmpeg copy exceeded %gs" % _CLIP_FFMPEG_TIMEOUT_S
+                )
             if proc.returncode != 0:
                 return _decline(
                     "ffmpeg copy rc=%d %s" % (proc.returncode, (proc.stderr or b"")[:160])
