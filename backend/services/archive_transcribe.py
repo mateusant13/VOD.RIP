@@ -4288,11 +4288,29 @@ def _decode_to_shards(
                     if _stop.is_set():
                         return False  # consumer left; teardown owns the rest
 
+        # Same budget as the sequential decode above. Without it this loop
+        # drained the pipe and wrote spill shards at disk speed: measured
+        # 2026-11-19 on a live transcription, this tree was the box's top
+        # IO producer at 4.8 MB/s read + 4.8 MB/s write and 1 832 ops/s
+        # (4 357 bytes/op) while `decode_audio` next door was honouring
+        # `VODRIP_DECODE_MAX_MBPS`. A budget that exists on one decode path
+        # and not the other is not a budget.
+        budget = _decode_max_bytes_per_sec()
+        consumed = 0
+        drain_started = time.monotonic()
         try:
             while not _stop.is_set():
                 raw = proc.stdout.read(shard_bytes)
                 if not raw:
                     break
+                if budget:
+                    # Charge the read against the per-second budget and sleep
+                    # the surplus, which lets ffmpeg block on a full pipe
+                    # instead of reading the source at disk speed.
+                    consumed += len(raw)
+                    ahead = consumed / budget - (time.monotonic() - drain_started)
+                    if ahead > 0 and _stop.wait(min(ahead, 1.0)):
+                        return
                 if spill_dir is not None:
                     (spill_dir / f"shard_{idx + start_shard:06d}.i16").write_bytes(raw)
                 # int16 on disk, float32 [-1, 1] to consumers (astype makes a

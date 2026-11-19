@@ -61,6 +61,9 @@ class _FakeStderr:
         self._proc.stderr_drained = True
         return self._data
 
+    def close(self) -> None:
+        pass
+
 
 class _FakePopen:
     """Stand-in for ``hidden_spawn.Popen``: emits ``data`` over the pipe."""
@@ -198,3 +201,51 @@ def test_the_default_budget_also_paces(monkeypatch):
     assert elapsed >= 0.4, f"the default budget did not pace the drain ({elapsed:.2f}s)"
     assert spawned[0].reads[-1][1] == _PAYLOAD_BYTES
     assert audio.size == _PAYLOAD_BYTES // 4
+
+
+def _shard_payload(shards: int = 4, shard_sec: float = 1.0) -> bytes:
+    """int16 PCM covering `shards` shards at the module's SAMPLE_RATE."""
+    samples = int(shard_sec * at.SAMPLE_RATE) * shards
+    rng = np.random.default_rng(4321)
+    return (rng.standard_normal(samples) * 8000).astype(np.int16).tobytes()
+
+
+def test_decode_to_shards_honours_the_budget(monkeypatch):
+    """The SHARD decode must be paced by the same budget as decode_audio.
+
+    Measured 2026-11-19: this path had no budget at all, so a live
+    transcription was the box's top IO producer (4.8 MB/s read + 4.8 MB/s
+    write, 1 832 ops/s) while `decode_audio` next door paced itself. A budget
+    on one decode path and not the other is not a budget.
+    """
+    payload = _shard_payload(shards=4, shard_sec=1.0)  # 4 shards * 32 kB/s*2
+    monkeypatch.setenv(at.DECODE_MAX_MBPS_ENV, "0.064")  # 64 kB/s => ~2 s
+    spawned = _install_fake(monkeypatch, payload)
+
+    started = time.monotonic()
+    shards = list(at._decode_to_shards("fake-vod.flac", out_dir=None, shard_sec=1.0))
+    elapsed = time.monotonic() - started
+
+    assert len(spawned) == 1, "the shard decode must spawn exactly one ffmpeg"
+    assert len(shards) == 4, f"expected 4 shards, got {len(shards)}"
+    assert elapsed >= 0.5, f"the shard drain was not paced ({elapsed:.2f}s)"
+    # every byte still made it through: pacing must not truncate the decode
+    assert sum(a.size for _s, a in shards) * 2 == len(payload)
+
+
+def test_decode_to_shards_unlimited_is_fast(monkeypatch):
+    """The control: with the budget off the same decode must NOT pace.
+
+    Without this arm the first test passes on a `time.sleep` that always
+    runs, which proves nothing about the budget.
+    """
+    payload = _shard_payload(shards=4, shard_sec=1.0)
+    monkeypatch.setenv(at.DECODE_MAX_MBPS_ENV, "0")
+    _install_fake(monkeypatch, payload)
+
+    started = time.monotonic()
+    shards = list(at._decode_to_shards("fake-vod.flac", out_dir=None, shard_sec=1.0))
+    elapsed = time.monotonic() - started
+
+    assert len(shards) == 4
+    assert elapsed < 0.5, f"an unlimited shard drain slept {elapsed:.2f}s"
