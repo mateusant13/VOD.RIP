@@ -23730,3 +23730,52 @@ failed a health probe") inserted its 24-line block **above** `from __future__ im
 the module was a `SyntaxError` at line 18 while its logic sat unreachable below. Landed as `66465b3`:
 the block now appears once, inside `guard_api_port`, and the census is `UNREGISTERED: 0, stale: 0,
 VERDICT PASS`.
+
+### The live DVR feature was in the tree with no history, and its ring had no reaper
+
+Two defects found by asking the worktree rather than the commit log.
+
+**1. `services/preview/live_dvr.py` was never committed, while committed code imports it.**
+`backend/services/preview/hls.py` (in HEAD) imports `services.preview.live_dvr` inside two
+`try/except` blocks, and `routers/preview.py` + `proxy.py` carried the recording hook — but
+`git ls-tree HEAD backend/services/preview/ | grep live_dvr` printed nothing. A fresh clone
+lost the whole feature and said nothing, because the `except` logged at DEBUG.
+
+Landed as `3a0c9fb9` (394 insertions: the 323-line module + 60 lines of routes + 11 lines of
+recording hook). Proven on a REAL live stream, not a fixture:
+
+```
+POST /api/live/twitch?login=lofigirl -> is_live true, master on usher.ttvnw.net
+POST /api/preview/live            -> session 9889aa287cd3fc84, is_live=true, playlist_ready=true
+GET  .../master.m3u8               -> #EXTM3U + /resource?id= variant URIs
+GET  <variant>                     -> 15 fragments advertised, 6 s target duration
+GET  <4 segments>                  -> 1 281 220 / 1 540 096 / 1 573 936 / 1 577 320 B,
+                                      every body starting with the 0x47 TS sync byte
+GET  .../timeline                  -> {"dvr":{"segments":4,"bytes":5972572,
+                                        "start_wall":1795078134.224,"end_wall":1795078142.224},
+                                        "is_live":true,
+                                        "recorder":{"meta":15,"dir":"G:\\Temp\\vodrip-live-dvr\\9889aa..."}}
+GET  .../dvr.m3u8                  -> 200, #EXT-X-PLAYLIST-TYPE:VOD, 4 x dvr/seg-0000N.ts,
+                                      #EXT-X-ENDLIST
+GET  .../dvr/seg-00000.ts          -> 200 video/mp2t, 1 281 220 B, TS sync - the same bytes
+GET  .../dvr/seg-99999.ts          -> 404 (a name the ring does not hold is refused)
+```
+
+**2. The ring had no reaper on the path every expired session takes.**
+`routers/preview.py`'s DELETE calls `live_dvr.forget` eagerly, but an IDLE-expired session goes
+through `PreviewManager._finalize_delete`, which wiped `cache_dir` and never the ring. The ring is
+capped per SESSION (256 MB), so nothing bounds the total.
+
+Measured before: **20 directories / 221 MB** under `%TEMP%\vodrip-live-dvr`, the largest 57
+fragments / 52.5 MB, whose sessions were long gone.
+
+Landed as `f1c9629f` (11 lines). Both arms drive the real `PreviewManager._finalize_delete` with a
+real ring on disk — the code under test is not stubbed:
+
+| arm | result |
+|---|---|
+| with the fix | session pops, ring directory gone |
+| `live_dvr.forget` disabled | ring still on disk — the leak reproduced |
+
+Then the 18 provably-dead rings (every one older than 30 minutes, no session can live that long)
+were removed by exact path: **224.9 MB freed**, leaving the one live session's 5.7 MB.
