@@ -111,7 +111,6 @@ else log(`first frame: ${first} ms`);
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
           setter.call(el, String(t));
           el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
         }, target))
       : 'no-slider';
     await page.waitForTimeout(300);

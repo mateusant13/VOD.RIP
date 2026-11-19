@@ -7,6 +7,7 @@ import {
   liveCeilingSeekTarget,
   liveChatSlugFromUrl,
   liveDelay,
+  liveDelayAimSec,
   liveDelayLabel,
   LIVE_DELAY_CEILING_SEC,
   LIVE_DELAY_STEP_MAX_SEC,
@@ -561,15 +562,30 @@ describe('liveCeilingSeekTarget — where the governor lands', () => {
 });
 
 describe('liveDelayLabel — what the HUD prints', () => {
-  it('inside the ceiling prints the number alone', () => {
-    expect(liveDelayLabel(4.23, LIVE_DELAY_CEILING_SEC)).toBe('4.2s');
+  // The measured fresh-open sample: playlist 4.66 s stale, playhead 1.70 s
+  // behind the published edge → 6.36 s real delay, goal 5 s. The label must
+  // say the number IS seconds behind, and must NOT blame the player for the
+  // source's hold-back (aim rises to edgeAge + 1 = 5.66 s).
+  it('inside the reachable aim prints the number and what it measures', () => {
+    expect(liveDelayLabel(4.23, LIVE_DELAY_CEILING_SEC)).toBe('4.2s behind');
+    // 5.4 s is inside the 5.66 s reachable aim on a 4.66 s-stale playlist...
+    expect(liveDelayLabel(5.4, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('5.4s behind');
+    // ...and the measured 6.36 s playhead is 0.7 s PAST it, so it names the aim.
+    expect(liveDelayLabel(6.36, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('6.4s behind (aim 6s)');
   });
 
-  it('outside the ceiling names the ceiling, so the owner knows the limit', () => {
-    expect(liveDelayLabel(7.94, LIVE_DELAY_CEILING_SEC)).toBe('7.9s (5s max)');
+  it('past the reachable aim names the aim, so the owner knows what we hold to', () => {
+    expect(liveDelayLabel(7.94, LIVE_DELAY_CEILING_SEC)).toBe('7.9s behind (aim 5s)');
+    expect(liveDelayLabel(30.0, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('30.0s behind (aim 6s)');
   });
 
   it('no measurement prints nothing', () => {
     expect(liveDelayLabel(null, LIVE_DELAY_CEILING_SEC)).toBe('');
+  });
+
+  it('the aim is the ceiling raised to the playlist floor, never below the ceiling', () => {
+    expect(liveDelayAimSec(5, null)).toBe(5);
+    expect(liveDelayAimSec(5, 4.66)).toBeCloseTo(5.66, 2);
+    expect(liveDelayAimSec(5, 0.4)).toBe(5);
   });
 });

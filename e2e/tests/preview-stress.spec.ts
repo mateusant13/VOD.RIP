@@ -24,7 +24,6 @@ async function setReactRange(page: Page, locator: ReturnType<Page['locator']>, v
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     setter?.call(input, String(v));
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
   }, value);
 }
 
@@ -84,8 +83,11 @@ async function seekAllTo(page: Page, ratio: number) {
       if (max <= 0) continue;
       const t = max * r;
       setter?.call(slider, String(t));
+      // ONE event, like a real drag. React re-renders the controlled input
+      // between two synthetic events, so a trailing `change` carries the
+      // PLAYER's time and cancels the seek it was meant to perform (measured
+      // 2026-11-19: target 5 -> currentTime 23, paused at the end).
       slider.dispatchEvent(new Event('input', { bubbles: true }));
-      slider.dispatchEvent(new Event('change', { bubbles: true }));
     }
   }, ratio);
 }

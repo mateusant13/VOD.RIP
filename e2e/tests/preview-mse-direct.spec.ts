@@ -95,7 +95,6 @@ test.describe('MSE-direct window-HLS', () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       setter?.call(input, String(v));
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
     }, 50);
 
     // After seek the video should still be a blob: src (no hls.js reload) and re-buffer.

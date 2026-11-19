@@ -588,12 +588,31 @@ export function shouldCorrectLiveDelay(opts: {
   return trueDelaySec > target + marginSec;
 }
 
-/** HUD label for the delay next to the live badge. The owner wants the number
- *  visible AND the limit it is held to, so outside the ceiling the label carries
- *  the ceiling: `4.2s` inside, `7.9s (5s max)` outside. */
-export function liveDelayLabel(delaySec: number | null, ceilingSec: number): string {
+/** The delay the governor can actually reach: the ceiling, raised to the
+ *  protocol floor (`edgeAge` = how stale the playlist itself is, +1 s so the
+ *  next publish does not re-arm it). Below this nothing can be trimmed — the
+ *  viewer is waiting on Twitch's own hold-back, not on us.
+ *
+ *  MEASURED 2026-11-19 on a fresh JYNXZI open: `edgeAge 4.66 s`, playhead
+ *  1.70 s behind the published edge → 6.36 s real delay. A HUD that called
+ *  that a 5 s miss (amber) was blaming the player for the source's hold-back. */
+export function liveDelayAimSec(ceilingSec: number, edgeAgeSec?: number | null): number {
+  const floor = isFiniteNum(edgeAgeSec) ? edgeAgeSec + 1 : 0;
+  return Math.max(ceilingSec, floor);
+}
+
+/** HUD label next to the live badge. The number IS the seconds behind the
+ *  broadcast, and the label says so, so no reader has to infer it from a bare
+ *  `7.9s (5s max)`: `6.3s behind`, and only when the reachable aim is actually
+ *  missed does it append what we aim at: `12.4s behind (aim 6s)`. */
+export function liveDelayLabel(
+  delaySec: number | null,
+  ceilingSec: number,
+  edgeAgeSec?: number | null,
+): string {
   if (!isFiniteNum(delaySec)) return '';
-  const shown = delaySec.toFixed(1);
-  return delaySec <= ceilingSec ? `${shown}s` : `${shown}s (${ceilingSec}s max)`;
+  const shown = `${delaySec.toFixed(1)}s behind`;
+  const aim = liveDelayAimSec(ceilingSec, edgeAgeSec);
+  return delaySec <= aim ? shown : `${shown} (aim ${Math.round(aim)}s)`;
 }
 
