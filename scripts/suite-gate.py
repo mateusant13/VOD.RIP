@@ -79,6 +79,31 @@ SLICES = {
         "test_preview*.py", "test_instant*.py",
     ],
     "search": ["test_archive_search*.py", "test_*search*.py", "test_semantic*.py"],
+    # The chat/dedupe surface: what a stutter episode on this lane actually
+    # edits (sinks, the watchdog, the dedupe key, the ingest path). Added
+    # 2026-11-19 after SIX accepted fixes on it were re-checked with hand-typed
+    # `py -3 -m pytest <four files>` under a `watcher run --cpu 10` cage typed
+    # per invocation - the ceiling existed but lived in the chat message, not in
+    # this registry, which is the failure mode the slice work above exists to
+    # end. `test_*chat*.py` is deliberate here (unlike `transcribe`): the chat
+    # family IS what this slice means, and pytest.ini's `addopts` already
+    # deselects `real`/`network`, so the *_e2e_real arm stays opt-in.
+    "chat": [
+        "test_*chat*.py", "test_*sink*.py", "test_archive_watchdog.py",
+        "test_content_dedup.py", "test_*dedupe*.py", "test_*dedup*.py",
+        "test_archive_kick*.py", "test_kick_*.py", "test_rl_counter.py",
+    ],
+    # The playback/refresh surface: hls signing, the Twitch/LiveRefresh
+    # 403-resign path, segment retry, the yt-dlp render picker. Added the same
+    # day for the same reason as "chat": `test_twitch_live_refresh_resign.py`
+    # (263 lines, the arm for commit 1b8cd935) matched NO slice, so the fix for
+    # a Twitch LIVE 403 could regress with nobody running its proof.
+    # `*_real.py` files here are auto-marked `real` by backend/conftest.py and
+    # stay opt-in through pytest.ini's addopts.
+    "live": [
+        "test_*hls*.py", "test_twitch_*.py", "test_ytdlp_*.py",
+        "test_youtube_live*.py", "test_kick_403*.py",
+    ],
 }
 
 

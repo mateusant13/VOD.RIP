@@ -1368,15 +1368,26 @@ thread died with `TypeError` inside the thread, so **seven arms in the first fil
 nobody saw it: a slice was a hand-typed file list, and nothing on any lane's path named those two files.
 A gate you have to re-type is a gate that gets forgotten.
 
-`scripts/suite-gate.py` now carries **named slices** — `--slice transcribe|warm|search`, glob patterns
-resolved against `backend/tests`, and a slice that matches no file exits 2 instead of passing vacuously
-(a silent empty run is the same defect one layer up).
+`scripts/suite-gate.py` carries **named slices** — `--slice transcribe|warm|search|chat|live`, glob
+patterns resolved against `backend/tests`, and a slice that matches no file exits 2 instead of passing
+vacuously (a silent empty run is the same defect one layer up). **The registry in that file is the only
+list**: enumerate the slices by reading `SLICES` (`grep -n '^    "' scripts/suite-gate.py`), never from
+memory — this paragraph is an example, and an example that gets quoted as the inventory is how a family
+goes unrun.
 
-An edit under `backend/services/archive_transcribe.py`, `asr_runtime.py`, `photon_asr.py`,
-`backend/worker_server.py`, `backend/services/preview/warm*.py` or `backend/services/preview/vod_head.py`
-re-checks with `py -3 scripts/suite-gate.py --slice transcribe` (or `--slice warm`), never with a list
-reconstructed from memory. Before/after of the change that added this line: the same slice, 45 passed
-after, and the previously invisible 7 red arms are green.
+A slice that does not exist yet is the defect, not a missing convenience (measured 2026-11-19: 285 of 521
+test files matched no slice, including `test_twitch_live_refresh_resign.py` — the 263-line arm for the
+LIVE-403 fix in `1b8cd935`). `chat` and `live` were added that day and proved by running them.
+
+| edited surface | slice |
+|---|---|
+| `archive_transcribe.py`, `asr_runtime.py`, `photon_asr.py`, `worker_server.py`, `preview/warm*.py`, `preview/vod_head.py` | `--slice transcribe` (or `warm`) |
+| chat sinks/ingest, the watchdog, the dedupe key | `--slice chat` |
+| `preview/hls.py`, Twitch live/resign, segment retry, yt-dlp render pick | `--slice live` |
+
+Before/after of the change that added the slice lines, both at `--cpu 10`, both exit 0:
+`--slice chat` **217 passed / 0 failed in 187 s**, `--slice live` **324 passed / 0 failed in 86 s**.
+A file list reconstructed from memory is forbidden.
 
 ### Assume the machine is 10x weaker, and declare the ceiling BEFORE the job (owner, 2026-11-12)
 
@@ -1404,8 +1415,9 @@ private commit parked 270 s with no CPU progress**, at **90.8 % commit charge** 
 
 What this lane corrects, permanently:
 
-- **A pytest invocation is a heavy job.** It goes through `scripts/suite-gate.py --slice <name>`; the named
-  slices exist for transcribe/warm/search and a file list reconstructed from memory is forbidden.
+- **A pytest invocation is a heavy job.** It goes through `scripts/suite-gate.py --slice <name>`, and the
+  names come from reading `SLICES` in that file (transcribe, warm, search, chat, live as of 2026-11-19);
+  a file list reconstructed from memory is forbidden.
 - **One heavy job at a time per lane, and never while the owner is in a match.** `py -3 -m watcher overview`
   names `GAME */state=match`; that is a stop-the-heavy-work signal (the WORK, not the lane: choose the cheap
   arms, or wait for the match window — the owner's own rule is optimize, never stop the objective).
@@ -1459,15 +1471,10 @@ thousands of metadata operations** — invisible to a bytes-only instrument, whi
 `background_server._log_tick_cost` and `_measured_pass` now also print **ops/s and KB per op**.
 Any reaper, census or budget walk reports BOTH axes, or it cannot answer its own DM.
 
-## This machine is 10x weaker than it looks (owner order 2026-11-11)
+### Paid cases under the same order (2026-11-11 -> 2026-11-16)
 
-Verbatim: *"ASSUME THIS MACHINE IS 10x WEAKER THAN IT IS AND WRITE THE CODE THAT WAY: one heavy job at a
-time, a declared ceiling in threads/MB/s/GiB measured BEFORE the job starts (not after it hurts), cache
-and resume so nothing is redone, and no unbounded loop, fan-out or in-memory accumulation. THROTTLING IS
-THE WORST OF THE APPROACHES."*
-
-Every rule below exists because a lane in this repo paid for it, and the measured numbers are in
-`runs/TC-20261027-preview-3s.md` §80:
+The four rules three sections above ARE the order; this is the measured evidence that made each one
+concrete, and the numbers are in `runs/TC-20261027-preview-3s.md` §80:
 
 - **One heavy job at a time, with the ceiling named in the command.** A full coverage run, a suite slice
   and a `vite build` never overlap in this lane. The cap is declared BEFORE launch
