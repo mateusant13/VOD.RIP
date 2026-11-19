@@ -375,18 +375,29 @@ def test_gpu_pinned_job_requeues_when_gate_held():
             "the gated claim must requeue with a backoff deadline"
         )
 
-        # CPU pin + gate still held -> the job runs past the gate (it fails
-        # on the missing archive row, never gated).
+        # CPU pin + gate still held -> the job runs PAST the gate. It fails
+        # in the transcribe path itself (an unparseable VOD id), so the row
+        # carries that failure's own text. `update_job`'s retry queue owns
+        # the STATUS of a non-terminal failure (TASK10: a ValueError is not
+        # terminal, so the row lands 'queued' with a backoff); the gate
+        # bypass is what the row's ERROR proves.
         at._multi_tls.pin = ("cpu", "int8")
         res2 = at._process_job(job2, multi=True)
         assert res2.get("requeued") != "gpu-gate", (
             "CPU lanes must bypass the GPU sequential gate"
         )
+        assert at._gpu_gate_video == ("twitch", "gg-v1"), (
+            "the gate must still be held by gg-v1 while the CPU lane ran — "
+            "a released gate would make the bypass untested"
+        )
         row2 = archive_db.query(
             "SELECT status, error FROM archive_jobs WHERE id = ?", ("gpu-gate-2",),
         )[0]
-        assert row2["status"] == "failed" and "GPU sequential gate" not in (row2["error"] or ""), (
-            "the CPU lane must have run the job, not gated it"
+        err2 = row2["error"] or ""
+        assert err2.startswith("ValueError:") and "GPU sequential gate" not in err2, (
+            "the CPU lane must have run the job, not gated it — the row must "
+            "carry the transcribe path's own failure (status=%r error=%r)"
+            % (row2["status"], err2)
         )
     finally:
         at._multi_tls.pin = saved_pin
