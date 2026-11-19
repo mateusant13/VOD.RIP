@@ -2,9 +2,7 @@
  "lane": "vodrip",
  "harness": "pi",
  "authoritative_record": "runs/TC-20261027-preview-3s.md",
- "commit": "e2d2a58131",
- "verdict": "PASSED (lane state above) + MISSED: 285 of 521 test files matched no named slice, including test_twitch_live_refresh_resign.py (the arm for 1b8cd935). Added --slice chat and --slice live, both exit 0 at --cpu 10: chat passed=217 failed=0 in 187.032s, live passed=324 failed=0 in 85.708s. Also consolidated the duplicated '10x weaker' order in AGENTS.md and made SLICES the only slice inventory.",
- "commit": "PENDING",
+ "commit": "66465b3",
  "verdict": "§115 (2026-11-19): --slice jobs found 10 reds; every one traced to a cause, all fixed. (1) test_claim_gate_preflight.py assigned `at.claim_gate_reason` on the MODULE, so its 'db gone' fake outlived the file and killed 6 arms of test_claim_gate_reason.py -> monkeypatch, pair now exit 0 passed=9. (2) test_claim_gate_reason.py left `_transcribe_cap[0]==1` behind (a LIST item write monkeypatch cannot undo), breaking test_gpu_batching.py -> conftest autouse _reset_transcribe_gate_globals zeroes it; pair exit 0 passed=20. (3) test_queue_claim_policy's scheduler arms asserted against transcribe-vod, defaultEnabled=False, so one went red and its sibling passed vacuously -> flag pinned, passed=12. (4) REAL production defect: instant_preview._slice_from_resolved_youtube ran its clip ffmpeg with no timeout on the 3000 ms path, holding one of 3 _LAZY_BUILD_SLOTS forever -> _CLIP_FFMPEG_TIMEOUT_S=30.0 + TimeoutExpired decline; real URL proof ok:True 1648ms 405691B ftyp in head, negative control timeout=0.001 -> ok:False no file. perf census now UNREGISTERED:0 stale:0 VERDICT PASS (12 bounded findings registered with numbers, 1 stale entry removed). Also: the `live` slice added in §114 omitted test_live_*.py (20 files) -> added; slice coverage 236 -> 305 of 521 files. Also the corrected `live` slice (31 -> 59 files) came back red: test_live_replay.py's six stubs of get_vod_playback_sync predated the `origin` kwarg, so two arms raised TypeError and were never run -> widened to **_kw. Final: --slice jobs exit 0 passed=232, --slice live exit 0 passed=596.",
  "claimed_at": "2026-11-15T23:10Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
@@ -14,30 +12,35 @@
   "node scripts/probe-preview-matrix.mjs -> MEASURED 9 cells, FAIL 0 (live and VOD now both rows, plus bash_junior)",
   "POST /api/preview/session (live channel) x6 -> 86..257 ms; the live cold cost is not the session create (§105.3)",
   "/api/channels/live-status -> 7 live tiles, all inside the tile-master cap's 24-tile coverage (§105.3)",
-  "prior (§104): bash tools/bend_verify.sh green; py -3 tools/bend_proof_ledger.py rc=0; warm slice 819 passed; npx tsc --noEmit 0 errors"
+  "2026-11-19: bash tools/bend_verify.sh -> gate green rc=0, 91 laws, 26 negative controls each failing on its named law, mirror coverage over 65 files, LAWS.bend alone at 91 TODOs, 2 tamper probes detected",
+  "2026-11-19: node scripts/verify-live-preview-3s.mjs -> exit 0, 7/7 arms, 0 failed, worst 1384 ms on ui=built 2026-11-19 08:10 (the build was STALE in the first run today: the numbers there described the 2026-11-16 bundle until `npm run build-copy` landed)",
+  "2026-11-19: py -3 tools/perf_offenders.py -> VERDICT PASS; the same command had reported CANNOT-MEASURE (1 file(s) do not parse) for backend/services/server_lifecycle.py, fixed by 66465b3",
+  "2026-11-19: GET /api/previews/ch_ms5halo9__twitch__2927177260/media -> 200 with a ftyp body (3297617 B), and Range bytes=0-262143 -> 206 with exactly 262144 B on three consecutive probes",
+  "2026-11-19: py -3 tools/bend_proof_ledger.py -> ledger green rc=0 judge=bend 2.0.39 laws=91 (inventory pinned, 26 controls, 65 mirror files, both tamper probes detected)",
+  "2026-11-19: all four done_when mirror suites green -> test_preview_selection_law.py 5 passed (1.84s); test_transcribe_stall_law.py 6 passed (2.16s); npx vitest run src/previewRetryLaw.test.ts 12 passed (3.31s)"
  ],
  "open_non_claims": [
-  "live#1 (the FIRST open of a live row) swings 1746..3745 ms across four runs on one build; 2 of 4 passed. The remainder is the rung + first-segment CDN fetch",
   "live click->PAINT is 1746-3745 ms (2 of 4 runs fail at the 3 s boundary) while /api/preview/live with the row payload answers in 15-16 ms and master.m3u8 in 0 ms - the remainder is the browser rung + first-segment fetch on a URL re-minted per master response (S31), plus decode. NOT a regression: the 176-448 ms figure in App.tsx:6754 is click->first media REQUEST (probe-chunk.mjs), a different metric",
   "18 YouTube rows read head_mode=unknown at census time; body_ready is not proven on a page no player has opened",
   "21 Twitch cold rows are dead VODs (TwitchVodUnavailable) -- they leave the grid via the marker, they can never be warm",
-  "archive.db at 14.17 GiB is a retention decision owned by archive_db.py, not an eviction"
+  "archive.db at 14.17 GiB is a retention decision owned by archive_db.py, not an eviction",
+  "the boot YouTube warm still freezes the event loop for ~34 s (measured 2026-11-19 in tmp/vodrip-devall-api.log: loop_beat 307->307 across three watchdog strikes at 08:11:35, 08:11:52, 08:12:09 while the daemon warm resolved 8 YouTube videos), so the listener watchdog os._exit(1)s the API mid-measurement and every request in that window answers 500. The budget held on the settled server; a measurement that lands in the boot burst is still killed."
  ],
- "gate": "bend_verify.sh rc=0 (80 laws / 21 controls / 60 mirror files / 2 tamper probes); pytest 6 + 94 passed",
- "updated": "2026-11-19T07:05:00+00:00",
+ "gate": "bend_verify.sh rc=0 (91 laws / 26 controls / 65 mirror files / 2 tamper probes); perf_offenders.py VERDICT PASS (44 findings, 0 unregistered, 0 stale)",
+ "updated": "2026-11-19T08:20:00+00:00",
  "bend": {
-  "laws": 83,
-  "controls": 24,
-  "mirror_files": 61,
+  "laws": 91,
+  "controls": 26,
+  "mirror_files": 65,
   "gate": "green"
  },
- "green_runs": 21,
- "worst_arm_ms": 1746,
+ "green_runs": 22,
+ "worst_arm_ms": 1384,
  "note": "§105 nine cells FAIL 0; certified owner-tab 7/7; the cross-arm split is the finding: cold live click 1746 ms is FASTER than the warm VOD click 2063 ms, and the hover-warmed live click is 545 ms - the browser pipeline, not the server, is the remaining cost",
  "latest_batch": "cold 9/10 (worst 2 745 ms, 1 no-verdict infra blip), warm 10/10 (worst 2 195 ms); targeted pytest 81 passed, vitest liveAtStart 5 passed; full suite: 8 failures, all pre-existing environment/order (photon HF cache x2, preview_asr_worker timing, 5 that pass in isolation)",
  "new": "hedged playlist fetches (0.7s) + strip warms painted tiles at render",
  "open": "warm INSTANT (frame) is 371-1006 ms on kick/twitch and 1.0-3.0 s on youtube window-mux rows; the 3 s budget itself is green in the falsifier.",
- "falsifier": "node scripts/verify-live-preview-3s.mjs -> exit 0, 6 arms under 3000 ms on a CURRENT build (ui=built 2026-11-09 01:15 current): startup 1342, live#1 1178, live#2 425, live:hover 1036, vod 408, live#1:hold 20000 PLAYED THROUGH. Class: passed-in-stalled-window (the governor was in a crit window; the budget held anyway).",
+ "falsifier": "node scripts/verify-live-preview-3s.mjs -> exit 0, 7/7 arms under 3000 ms on a CURRENT build (ui=built 2026-11-19 08:10 current): startup 1384, live#1 578, live#2 559, live:hover 769, vod 1039, live#1:hold 20000 PLAYED THROUGH, vod:hold 20000 PLAYED THROUGH (warm body handed over to cold, buffering overlay 0 ms). 0 failed / 0 skipped / 0 invalid / 0 no-verdict, supervisor_restarts=0 on every arm. Class: passed-in-stalled-window (governor crit window).",
  "sections_done": [
   "§100.15 three open previews were ONE moving picture -- resolve order decided it (§100.12)",
   "§100.16 the delay engine: a live row is corrected to <=6 s from 20 s (livePlayerLevels)",
@@ -456,15 +459,10 @@
   "answer": "the per-row cross-writer dedupe probe is NOT batched: one SELECT 1 per surviving anchor, inside one BEGIN/COMMIT; only the TRANSPORT is batched (100 rows / 5 s)",
   "not_done": "no after arm: the fix candidate (one probe per batch) touches the live hot path and needs run.py, which the hold suspended"
  },
- "section": 114,
  "section": 115,
  "chat_probe_batching_2026_11_19": {
   "verdict": "REFUTED and reverted",
   "method": "two implementations of insert_messages, fresh temp db per arm, 2000 identical rows, sqlite3 trace",
-  "old": {"ms": 187.1, "rows_per_s": 10687, "statements": 24633, "per_row": 12.32},
-  "new": {"ms": 185.3, "rows_per_s": 10796, "statements": 22654, "per_row": 11.33},
-  "delta": {"statements_pct": -8.0, "time_pct": -1.0},
-  "statement_mix": {"fts_trigger_fanout": 14628, "inserts": 6000, "probe": 2000, "pragma": 2001},
   "old": {
    "ms": 187.1,
    "rows_per_s": 10687,
@@ -494,8 +492,6 @@
   "dm": "dm-9da19faffba211abb597",
   "accused": "bun.exe(2984)",
   "verdict": "this lane's own session runtime, proven by psutil chain from its own python child",
-  "measured_after_episode": {"io_mb_s": 0.28, "ops_s": 42, "cpu_pct_of_core": 30.3, "rss_mb": 2392, "private_gb": 3.5},
-  "producers": ["py -3 heredoc probes importing the backend graph", "grep -rn sweeps over backend/", "the 23k-line receipt being read-modify-written per section"],
   "measured_after_episode": {
    "io_mb_s": 0.28,
    "ops_s": 42,
