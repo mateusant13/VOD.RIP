@@ -23466,3 +23466,73 @@ copy): `test_canonical_key_is_the_shared_definition` x3 asserts *identity*
 (`kick_realtime.canonical_key is content_key.canonical_key`), and the epoch/YMD/naive cases pin the
 union. `test_rl_counter`'s curl_cffi stub was red before this change (`kick_api_service` keeps a
 per-thread `Session`, the stub only provided a module-level `get`) — the stub now models `Session`.
+
+## §114 Two test families had no slice, so their proofs were never run (2026-11-19)
+
+The dm from w12:pQ (`dm-882e28a9b7dc7baeb0b7-3`) carried the standing order to keep this lane's own
+cost inside a declared ceiling. Reading the local `AGENTS.md` for it turned up the order twice (lines
+1381 and 1462) — and the *reason* it was written twice: the second copy was the measured evidence for
+the first, pasted under a second heading instead of under the rule. Consolidated: one statement of the
+order, one section of paid cases beneath it, and the prose that quoted a slice inventory went away.
+
+**The defect that mattered was not the duplication.** `scripts/suite-gate.py` carried three slices
+(`transcribe`, `warm`, `search`), and the doc quoted that list in prose. Measured over
+`backend/tests/`:
+
+```
+total test files: 521   covered by a named slice: 236   matched NO slice: 285
+```
+
+Newest uncovered first — and the top of that list is the arm for a fix this lane landed hours earlier:
+
+```
+2026-11-19 01:56  test_twitch_live_refresh_resign.py
+2026-11-19 01:45  test_impact_selfcheck.py
+```
+
+`test_twitch_live_refresh_resign.py` is the 263-line arm for `1b8cd935` ("Twitch live 403: re-sign
+against the live usher instead of the VOD resolver"). A file nobody names is a file nobody runs
+(`AGENTS.md`, "A test file nobody runs is a test file that rots"): the LIVE-403 fix could regress with
+its own proof silently unexecuted, which is exactly the failure the slice registry exists to end.
+
+**Added** `SLICES["chat"]` (sink/ingest/watchdog/dedupe/rl_counter — the surface every stutter episode
+on this lane edits) and `SLICES["live"]` (hls signing, the Twitch 403-resign path, segment retry, the
+yt-dlp render picker). Both glob-based, so a new file in the family is covered the day it lands, and
+both proved by running them at `--cpu 10`:
+
+| command | verdict |
+|---|---|
+| `py -3 scripts/suite-gate.py --cpu 10 --slice chat` | **exit 0 — passed=217 failed=0 errors=0 skipped=0 in 187.032s** |
+| `py -3 scripts/suite-gate.py --cpu 10 --slice live` | **exit 0 — passed=324 failed=0 errors=0 skipped=0 in 85.708s** |
+
+`chat` sends 34 files, `live` 31. The `*_e2e_real.py` arms they pull in stay opt-in: `backend/conftest.py`
+marks every item from a `*_real.py` file as `real`, and `pytest.ini`'s `addopts` deselects `real` and
+`network`, so a capped slice never starts a live-network arm by surprise.
+
+The doc now says the registry is the ONLY inventory (`grep -n '^    "' scripts/suite-gate.py`); a prose
+list was quoted as if it were the registry twice today, and the second quote is how a family goes unrun.
+
+**Not fixed, named**: 285 files still match no slice. They are not one defect — they are per-surface
+families that become slices when a lane edits that surface, which is the rule the table in `AGENTS.md`
+now carries (`edited surface -> slice`).
+
+### The four red clusters, measured before dispatch
+
+Running the four files that carried last pass's reds, together, at `--cpu 10`:
+
+```
+suite-gate: exit 1 — passed=45 failed=6 errors=0 skipped=0 in 48.152s
+  RED test_job_liveness_reclaim::test_reclaim_costs_an_attempt_and_sets_a_retry_backoff
+  RED test_job_liveness_reclaim::test_reclaim_is_terminal_at_max_attempts
+  RED test_job_liveness_reclaim::test_parked_reclaim_reports_no_work_not_a_user_cause
+  RED test_gpu_batching::test_gpu_pinned_job_requeues_when_gate_held
+  RED test_archive_enrich_v2::test_endpoint_hint_false_disables_auto_scope
+  RED test_archive_enrich_v2::test_endpoint_archive_smart_enrich_gate
+```
+
+All three reclaim arms fail on a **precondition** (`the stale-window reclaim owns this row`,
+`the stale row stopped being claimable`, `the row parks (running)`) — one cause, not three. The two
+`archive_enrich_v2` arms fail on one shape (`'JSONResponse' object is not subscriptable`). Both read as
+"the test models a contract the code no longer has" or "the code refuses a request the test believes is
+valid"; that question is the lane's to answer, so it was dispatched as four independent slices rather
+than guessed at here.

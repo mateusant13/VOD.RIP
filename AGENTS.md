@@ -1473,8 +1473,8 @@ Any reaper, census or budget walk reports BOTH axes, or it cannot answer its own
 
 ### Paid cases under the same order (2026-11-11 -> 2026-11-16)
 
-The four rules three sections above ARE the order; this is the measured evidence that made each one
-concrete, and the numbers are in `runs/TC-20261027-preview-3s.md` §80:
+The order under "Assume the machine is 10x weaker" above is the rule; this is the measured evidence
+that made each of its four bullets concrete, and the numbers are in `runs/TC-20261027-preview-3s.md` §80:
 
 - **One heavy job at a time, with the ceiling named in the command.** A full coverage run, a suite slice
   and a `vite build` never overlap in this lane. The cap is declared BEFORE launch

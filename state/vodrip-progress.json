@@ -2,8 +2,8 @@
  "lane": "vodrip",
  "harness": "pi",
  "authoritative_record": "runs/TC-20261027-preview-3s.md",
- "commit": "e1029dc966",
- "verdict": "PASSED (lane state above) + MISSED: the archive dedupe key had six implementations; unified to backend/services/content_key.py with the divergences measured (§113). Arms: 57 passed (watchdog, chat_sinks_parsers, content_dedup, rl_counter).",
+ "commit": "e2d2a58131",
+ "verdict": "PASSED (lane state above) + MISSED: 285 of 521 test files matched no named slice, including test_twitch_live_refresh_resign.py (the arm for 1b8cd935). Added --slice chat and --slice live, both exit 0 at --cpu 10: chat passed=217 failed=0 in 187.032s, live passed=324 failed=0 in 85.708s. Also consolidated the duplicated '10x weaker' order in AGENTS.md and made SLICES the only slice inventory.",
  "claimed_at": "2026-11-15T23:10Z",
  "why_this_file": "This file is this lane's own record. It used to say it existed because tools/lane-progress.py read .opencode/goal.json; the hand-rolled goal tooling was removed 2026-10-30 and the harness's native goal governs now.",
  "phase": "measure-everything",
@@ -22,7 +22,7 @@
   "archive.db at 14.17 GiB is a retention decision owned by archive_db.py, not an eviction"
  ],
  "gate": "bend_verify.sh rc=0 (80 laws / 21 controls / 60 mirror files / 2 tamper probes); pytest 6 + 94 passed",
- "updated": "2026-11-16T04:05:00+00:00",
+ "updated": "2026-11-19T07:05:00+00:00",
  "bend": {
   "laws": 83,
   "controls": 24,
@@ -167,8 +167,8 @@
    "evidence": "ffprobe of a real segment from preview_url: aac,audio + h264,video; probe of a known-good sine webm decoded 1629->9566 audioBytes in the same Chrome"
   }
  },
- "updated_at": "2026-11-16",
- "test_suite": "3218 base + 5 search + 6 revive + 14 warm-list + 3 growing-probe tests, all green in isolation; full suite 4 RED that pass alone (order/load dependent, §12)",
+ "updated_at": "2026-11-19",
+ "test_suite": "suite-gate --cpu 10: --slice chat 217 passed/0 failed 187s; --slice live 324 passed/0 failed 86s; four-cluster batch 45 passed/6 failed 48s (dispatched)",
  "transcribe_audit": {
   "coverage": {
    "youtube": "6474/13023 (49.7%)",
@@ -183,7 +183,7 @@
   "root_cause": "rows already queued before the enqueue door check were never swept; each claim downloaded up to 44 h of livestream HLS before ASR"
  },
  "last": "§100.21-§100.25: the interrupted-claim double-run is closed at the claim (executor-alive marker + in-flight registry, both arms watched red), the pull-scratch reaper no longer deletes audio a queued row would resume (pending-row census, one query per sweep, shared normaliser), and the commit-pressure DM that named this lane's own pytest changed the rules in AGENTS.md.",
- "last_note": "§79 warm gate RED (400 ms bar, named cause: session create); YouTube VOD cold 24.3 s; search fixes landed (span pass fabricated hits, LIKE->FTS5 3576->1 ms, span gate, title cache) and the transcribe revive",
+ "last_note": "§114: two new gate slices (chat, live) proved green; the four orphan-red clusters measured (45 passed / 6 failed) and dispatched as four independent slices.",
  "done_summary": "twitch clip 4467->1212 ms | warm create page fetch removed (21/51-58 ms) | search span prefilter 3576->1 ms, FTS5 29.7->5.3 s | spent transcribe rows revivable (72 qualify) | warm plan refreshed from the platform list (273->306 rows) | YouTube mux given fmt+vod_duration so the range can engage | armed-gate rung served (youtube previews back: frame 1514 ms where it was 39x404/19 s) | LAW FAMILY 8 proven, gate green 21 laws | poster measured 148-273 ms on every row | cold youtube 646-712 ms",
  "blocked": "warm gate RED on its 400 ms bar: frames 600-1514 ms, remaining slice is the client half (master retried 9x over 995 ms until the session goes progressive)",
  "measured_matrix_width8": {
@@ -319,7 +319,7 @@
  },
  "update_reason": "owner card: transcription coverage -> resolved to a named defect and fixed at the source",
  "last_pass": "live buffering: LIVE_BUFFERING_PAINT_MS (1200) existed but App main preview + ChannelExplorePopup attached with the 180 ms VOD default for every kind; one helper bufferingPaintMsFor now answers for all three surfaces (reverting a call site is a compile error); 166 tests green, tsc 0, bundle checked",
- "section_pointer": "runs/TC-20261027-preview-3s.md §100.12-§100.26",
+ "section_pointer": "runs/TC-20261027-preview-3s.md §114",
  "last_session": {
   "utc": "2026-11-14T23:49:35Z",
   "commits": [
@@ -454,7 +454,7 @@
   "answer": "the per-row cross-writer dedupe probe is NOT batched: one SELECT 1 per surviving anchor, inside one BEGIN/COMMIT; only the TRANSPORT is batched (100 rows / 5 s)",
   "not_done": "no after arm: the fix candidate (one probe per batch) touches the live hot path and needs run.py, which the hold suspended"
  },
- "section": 110,
+ "section": 114,
  "chat_probe_batching_2026_11_19": {
   "verdict": "REFUTED and reverted",
   "method": "two implementations of insert_messages, fresh temp db per arm, 2000 identical rows, sqlite3 trace",
