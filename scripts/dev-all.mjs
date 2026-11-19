@@ -1239,7 +1239,7 @@ const reloadDebounceMs = Number(process.env.VODRIP_DEVALL_RELOAD_DEBOUNCE_MS || 
  * FEW BOOTS — MEASURED 2026-11-19 (stutter dm-f9588c6156d0388b3b2f: python.exe(33408),
  * the tree's carrier, at io 29.0 MB/s / 7 091 ops/s sustained 60 s = ~1.7 GB of ~4 KB
  * reads). The supervisor log names the producer: nine saves of
- * `backend/services/chat_sinks/kick_pusher.py` between 04:28 and 04:33, 10-25 s apart,
+ * `backend/services/chat_sinks/kick_pusher.py` (now `kick_realtime.py`) between 04:28 and 04:33, 10-25 s apart,
  * each clearing the 4 s quiet window and buying its own full API boot (which re-reads
  * the 16.2 GB archive's pages). A fixed 4 s window coalesces only saves closer than
  * 4 s, which is not what a lane editing a file does.
