@@ -32,7 +32,9 @@
   "2026-11-09 §90.3-90.4: the live arms' NO MEDIA was NOT a product regression in the click path — the strip painted ungated while the live-preview plugin was off, so the popup rendered an EnablePluginPrompt. Strip and warm chain gated on the plugin, plugin enabled, and the falsifier now asks GET /api/plugins before a live arm (disabled -> NO-VERDICT naming the plugin; measured in both directions).",
   "2026-11-09 §90: two instrument defects closed with measurements — the first-run dialog blocked every warm arm for 30 s (gate printed RED; overlay probe 1 -> 0 after the fix) and closing the player emptied the channel panel between reps (22/24 arms unmeasured; after the fix every arm measured, medians kick 693 / twitch 702 / youtube 822 ms).",
   "2026-11-09: viewer counts paint again on the strip (60 / 16 / 299 measured in real Chromium) — the client read `viewer_count` while the backend emits `viewers`.",
-  "2026-11-09 §90.5: the SHIPPED bundle (ui=built 2026-11-09 14:18, port 7897) is green end to end — exit 0, 6/6 arms: startup 275, live#1 1 080, live#1:hold 20 000 PLAYED THROUGH, live#2 780, live:hover 1 042, vod 1 273 ms — at host cpu 95 % of 20, gate=GREEN, governor mood=emergency. Worst arm 1 273 ms vs the 3 000 ms limit: 2.4x headroom."
+  "2026-11-09 §90.5: the SHIPPED bundle (ui=built 2026-11-09 14:18, port 7897) is green end to end — exit 0, 6/6 arms: startup 275, live#1 1 080, live#1:hold 20 000 PLAYED THROUGH, live#2 780, live:hover 1 042, vod 1 273 ms — at host cpu 95 % of 20, gate=GREEN, governor mood=emergency. Worst arm 1 273 ms vs the 3 000 ms limit: 2.4x headroom.",
+  "2026-11-19 all six done_when commands re-run green on a CURRENT build: `node scripts/verify-live-preview-3s.mjs` -> exit 0, 7/7 arms, 0 failed, worst 1384 ms (startup 1384 / live#1 578 / live#2 559 / live:hover 769 / vod 1039 / two 20000 ms holds PLAYED THROUGH), ui=built 2026-11-19 08:10 after `npm run build-copy` - the first run of the day said `ui=built 2026-11-16 01:19 STALE by 269289s` and is NOT claimed. `bash tools/bend_verify.sh` -> == gate green == rc=0, 91 laws / 26 negative controls / 65 mirror files / 2 tamper probes. `py -3 tools/bend_proof_ledger.py` -> rc=0 laws=91. `pytest backend/tests/test_preview_selection_law.py` 5 passed; `pytest backend/tests/test_transcribe_stall_law.py` 6 passed; `npx vitest run src/previewRetryLaw.test.ts` 12 passed.",
+  "2026-11-19 open, measured, NOT claimed: the boot/daemon YouTube warm froze the event loop for ~34 s (`loop_beat=307->307` across three watchdog strikes at 08:11:35 / 08:11:52 / 08:12:09 in tmp/vodrip-devall-api.log), so run.py's listener watchdog os._exit(1)ed the API mid-arm and `/api/previews/ch_ms5halo9__twitch__2927177260/media` answered 500 in 2-72 ms. The same URL answers 200 (ftyp, 3 297 617 B) and Range bytes=0-262143 -> 206 (262 144 B) on the settled server, so the media path is not the defect. A lane owns the freeze."
  ],
  "done_when": [
   "node scripts/verify-live-preview-3s.mjs",
@@ -42,6 +44,6 @@
   "npx vitest run src/previewRetryLaw.test.ts",
   "py -3 -m pytest backend/tests/test_transcribe_stall_law.py -q"
  ],
- "updated": "2026-11-09T14:55:00Z",
+ "updated": "2026-11-19T08:35:00Z",
  "tokensUsed": 3091566
 }
