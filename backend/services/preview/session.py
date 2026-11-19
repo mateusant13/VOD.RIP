@@ -850,6 +850,17 @@ class PreviewManager:
         from services.ytdlp_ffmpeg import kill_download_ffmpeg_pids
 
         kill_download_ffmpeg_pids(session_id)
+        # The LIVE DVR ring is the session's other on-disk artefact and it is
+        # bounded per session (256 MB), not per process. `routers/preview.py`'s
+        # DELETE calls `live_dvr.forget` eagerly, but this path is the one every
+        # IDLE-expired session takes, and without it measured 2026-11-19: 20 ring
+        # directories / 221 MB under the temp dir whose sessions were long gone.
+        from services.preview import live_dvr
+
+        try:
+            live_dvr.forget(session)
+        except Exception:  # noqa: BLE001 - teardown must never fail the wipe
+            logger.debug("session: live_dvr.forget swallowed", exc_info=True)
         try:
             import shutil
 
