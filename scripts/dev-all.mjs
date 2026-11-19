@@ -1234,6 +1234,26 @@ const reloadPollMs = Number(process.env.VODRIP_DEVALL_RELOAD_POLL_MS || "1000");
  * cost off the machine while somebody is typing.
  */
 const reloadDebounceMs = Number(process.env.VODRIP_DEVALL_RELOAD_DEBOUNCE_MS || "4000");
+
+/* THE QUIET WINDOW GROWS WHILE A RELOAD JUST HAPPENED, SO AN EDIT SESSION COSTS
+ * FEW BOOTS — MEASURED 2026-11-19 (stutter dm-f9588c6156d0388b3b2f: python.exe(33408),
+ * the tree's carrier, at io 29.0 MB/s / 7 091 ops/s sustained 60 s = ~1.7 GB of ~4 KB
+ * reads). The supervisor log names the producer: nine saves of
+ * `backend/services/chat_sinks/kick_pusher.py` between 04:28 and 04:33, 10-25 s apart,
+ * each clearing the 4 s quiet window and buying its own full API boot (which re-reads
+ * the 16.2 GB archive's pages). A fixed 4 s window coalesces only saves closer than
+ * 4 s, which is not what a lane editing a file does.
+ *
+ * The window doubles per boot still inside the minute (4, 8, 16, 30 s cap) and falls
+ * back to base as soon as a minute passes with no boot. Escalating is NOT a throttle
+ * on the owner: the reload still fires that many seconds after the LAST save, so the
+ * feedback a human feels is unchanged; what disappears is the boot *between* two
+ * saves of one session. */
+export function reloadQuietMs(nowMs, lastReloadStartMs, priorBoots, base = 4000) {
+  const warm = lastReloadStartMs > 0 && nowMs - lastReloadStartMs <= 60000;
+  if (!warm) return base;
+  return Math.min(base * 2 ** Math.max(1, priorBoots), 30000);
+}
 const reloadMinGapMsConst = Number(
   process.env.VODRIP_DEVALL_RELOAD_MIN_GAP_MS || "8000",
 );
@@ -1286,6 +1306,7 @@ function startBackendWatcher() {
   let snapshot = backendWatchFiles();
   let pendingTimer = null;
   let lastTrigger = 0;
+  const bootTimes = []; // reload starts inside the last minute, for the quiet ladder
   // The edit a deferred reload still owes: set by the watcher, cleared when the
   // reload actually runs. Without it a deferral would silently drop the change.
   reloadMinGapMs = reloadMinGapMsConst;
@@ -1302,11 +1323,19 @@ function startBackendWatcher() {
         return;
       }
       lastTrigger = Date.now();
+      bootTimes.push(lastTrigger);
+      while (bootTimes.length && lastTrigger - bootTimes[0] > 60000) bootTimes.shift();
       const changed = pendingChange || { p: "(unknown)" };
       pendingChange = null;
       void reloadApi(changed.p);
     };
-    pendingTimer = setTimeout(fire, reloadDebounceMs);
+    // Re-arm with the laddered window: a save that lands while the machine is still
+    // warm from the last boot waits longer, so a multi-file edit session does not pay
+    // one boot per file (see reloadQuietMs).
+    pendingTimer = setTimeout(
+      fire,
+      reloadQuietMs(Date.now(), lastTrigger, Math.max(0, bootTimes.length - 1), reloadDebounceMs),
+    );
   };
   watcherTimer = setInterval(() => {
     const next = backendWatchFiles();

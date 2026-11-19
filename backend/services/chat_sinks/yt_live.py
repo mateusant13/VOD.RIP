@@ -572,7 +572,7 @@ def _is_chat_file(name: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# canonical_key — identical copy in twitch_irc.py / kick_pusher.py / yt_live.py
+# canonical_key — identical copy in twitch_irc.py / kick_realtime.py / yt_live.py
 # (Main's cross-platform dedupe contract; keep the three copies the same).
 # ---------------------------------------------------------------------------
 

@@ -145,7 +145,7 @@ def test_real_watchdog_is_affected_by_archive_db_change():
     assert should_skip(wd, {"services/archive_db.py"}, cache, _BACKEND) is False
     # A changed file OUTSIDE its closure + cached-passing -> skippable.
     # (archive_retention is now IN the closure: archive_watchdog ->
-    #  chat_sinks.kick_pusher -> archive_kick -> archive_retention — a
+    #  chat_sinks.kick_realtime -> archive_kick -> archive_retention — a
     #  retention change legitimately must not be skipped.)
     _m, _c, rel = closure_info(wd, _BACKEND)
     assert "backend/services/app_lifecycle.py" not in rel

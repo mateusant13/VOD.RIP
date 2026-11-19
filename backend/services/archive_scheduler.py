@@ -8,7 +8,7 @@ Each pass (immediately at startup, then every PASS_INTERVAL_SEC, plus on
 kick_scheduler_pass()):
   1. Twitch  — ingest the latest VOD metadata (GQL, cheap, dedupe-aware).
   2. Kick    — ingest the latest VOD metadata. Kick has NO retro chat API
-               (live capture only — see chat_sinks/kick_pusher docstring),
+               (live capture only — see chat_sinks/kick_realtime docstring),
                so this leg is metadata + whatever live capture already
                collected; there is no chat to backfill.
   3. YouTube — ingest metadata + auto-captions (subtitles) for every saved

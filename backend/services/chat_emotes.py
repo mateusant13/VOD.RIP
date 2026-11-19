@@ -455,7 +455,7 @@ def _parse_seventv_emotes(items: Optional[list], *, global_flag: bool) -> list[d
 
 # ---------------------------------------------------------------------------
 # Module self-check: pure parse/merge functions with inline fixtures, no
-# network (same pattern as services/chat_sinks/kick_pusher.py).
+# network (same pattern as services/chat_sinks/kick_realtime.py).
 # ---------------------------------------------------------------------------
 
 _BTTV_FIXTURE = [

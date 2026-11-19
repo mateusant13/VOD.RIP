@@ -76,6 +76,15 @@ class WSClosed(Exception):
     """Connection closed (or close frame received)."""
 
 
+class WSHandshakeRefused(ConnectionError):
+    """The upgrade was answered with a non-101 status.
+
+    A refusal, not a blip: the same request gets the same status, so a caller
+    that retries it storms (see kick_realtime.RealtimeRefused). Transport errors
+    (DNS, reset, timeout) stay plain OSError — the distinction is what lets a
+    sink stop on one and back off on the other."""
+
+
 class WSClient:
     """One WebSocket connection. Not thread-safe; single reader loop."""
 
@@ -151,7 +160,7 @@ class WSClient:
             head, rest = buf.split(b"\r\n\r\n", 1)
             status = head.split(b"\r\n", 1)[0]
             if b" 101 " not in status:
-                raise ConnectionError(f"handshake failed: {status.decode('ascii', 'replace')}")
+                raise WSHandshakeRefused(f"handshake failed: {status.decode('ascii', 'replace')}")
             self._sock = sock
             self._recv_buf = rest
         except Exception:

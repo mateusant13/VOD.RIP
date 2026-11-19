@@ -3,7 +3,7 @@
 A daemon thread polls saved channels every ``POLL_INTERVAL_SEC`` against the
 SAME live-status source the live router uses (``routers.live`` — no
 re-implemented Twitch/Kick/YouTube checks). When a channel goes live it
-starts the matching chat sink (twitch_irc / kick_pusher / yt_live); when the
+starts the matching chat sink (twitch_irc / kick_realtime / yt_live); when the
 stream ends (or the sink disconnects) it stops the sink and closes the video
 row with ended_at/duration.
 
@@ -21,7 +21,7 @@ import time
 from datetime import datetime, timezone
 from typing import Callable, List, Optional
 
-from services.chat_sinks import kick_pusher, twitch_irc, yt_live
+from services.chat_sinks import kick_realtime, twitch_irc, yt_live
 from services.chat_sinks.base import ChatSink
 
 logger = logging.getLogger(__name__)
@@ -66,7 +66,7 @@ def max_starts_per_pass() -> int:
 
 _PLATFORMS = ("twitch", "kick", "youtube")
 _SLUG_KEY = {"twitch": "twitchSlug", "kick": "kickSlug", "youtube": "youtubeSlug"}
-_SINK_MODULES = {"twitch": twitch_irc, "kick": kick_pusher, "youtube": yt_live}
+_SINK_MODULES = {"twitch": twitch_irc, "kick": kick_realtime, "youtube": yt_live}
 
 
 class Capture:
@@ -423,5 +423,5 @@ assert _slug_for({"kickSlug": "lubu"}, "kick") == "lubu"
 assert _slug_for({"youtubeSlug": "@x"}, "youtube") == "@x"
 _expected_key = "ultimo-dia-do-mundial|2026-08-01"
 assert twitch_irc._canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == _expected_key
-assert kick_pusher._canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == _expected_key
+assert kick_realtime._canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == _expected_key
 assert yt_live._canonical_key("Último dia do Mundial!", "2026-08-01T22:30:00Z") == _expected_key

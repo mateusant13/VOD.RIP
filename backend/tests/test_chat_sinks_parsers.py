@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from services.chat_sinks import kick_pusher, twitch_irc, yt_live
+from services.chat_sinks import kick_realtime, twitch_irc, yt_live
 
 FIXTURES = Path(__file__).parent / "fixtures" / "chat"
 
@@ -82,59 +82,46 @@ class TestTwitchParser:
 class TestKickParser:
     def test_real_shape_fixture(self):
         payload = (FIXTURES / "kick_chat_message.json").read_text(encoding="utf-8")
-        # fixture created_at = 2026-08-01T22:30:05Z, stream started 22:30:00Z
-        row = kick_pusher.parse_chat_event(payload, stream_start_ms=1785623400000.0)
+        # Real Centrifugo publication captured 2026-11-19 (chatroom 668);
+        # created_at = 04:25:04Z, so a stream started 04:24:59Z is +5 s.
+        row = kick_realtime.parse_chat_event(payload, stream_start_ms=1795062299000.0)
         assert row is not None
-        assert row["username"] == "someviewer"
-        assert row["user_id"] == 987654321
-        assert row["text"] == "LET'S GOOO"
+        assert row["username"] == "Scrotal_Malware"
+        assert row["user_id"] == 100715279
+        assert row["text"] == "[emote:37226:KEKW]"
         assert row["offset_sec"] == pytest.approx(5.0)
-        assert row["badges"] == [{"type": "broadcaster", "text": "Broadcaster"}]
-        assert row["ts"] == "2026-08-01T22:30:05+00:00"
+        assert row["badges"] and row["badges"][0]["name"] == "level"
+        assert row["ts"] == "2026-11-19T04:25:04+00:00"
 
-    def test_legacy_flat_shape(self):
+    def test_bare_message_shape(self):
         event = json.dumps({
-            "event": "App\\Events\\ChatMessageEvent",
-            "data": json.dumps({
-                "user_id": 42, "username": "legacyuser", "content": "hi",
-                "created_at": "2026-08-01T22:30:10.000000Z",
-            }),
+            "id": "x", "content": "hi", "created_at": "2026-11-19T04:25:10+00:00",
+            "sender": {"id": 42, "username": "bareuser"},
         })
-        row = kick_pusher.parse_chat_event(event, stream_start_ms=1785623400000.0)
-        assert row["username"] == "legacyuser"
+        row = kick_realtime.parse_chat_event(event, stream_start_ms=1795062300000.0)
+        assert row["username"] == "bareuser"
         assert row["user_id"] == 42
         assert row["text"] == "hi"
         assert row["offset_sec"] == pytest.approx(10.0)
-
-    def test_nested_user_message_shape(self):
-        event = json.dumps({
-            "event": "App\\Events\\ChatMessageEvent",
-            "data": json.dumps({
-                "user": {"id": 7, "username": "nested"},
-                "message": {"content": "hello world"},
-                "created_at": "2026-08-01T22:30:00.000000Z",
-            }),
-        })
-        row = kick_pusher.parse_chat_event(event)
-        assert row["username"] == "nested"
-        assert row["user_id"] == 7
-        assert row["text"] == "hello world"
-        assert row["offset_sec"] is None  # no stream start given
+        assert row["badges"] == [] and row["emotes"] == []
 
     def test_non_chat_events_ignored(self):
         for ev in (
-            '{"event":"pusher:connection_established","data":"{}"}',
-            '{"event":"pusher_internal:subscription_succeeded","data":"{}"}',
+            '{"push":{"channel":"chatrooms.1.v2","pub":{"data":'
+            '{"event":"App\\\\Events\\\\UserBannedEvent","data":"{}"}}}}',
+            '{"push":{"channel":"chatrooms.1.v2","pub":{"data":"plain"}}}',
+            '{"id":2,"subscribe":{}}',
+            "{}",
             'not json',
             '{"event":42}',
         ):
-            assert kick_pusher.parse_chat_event(ev) is None
+            assert kick_realtime.parse_chat_event(ev) is None
 
     def test_canonical_key_matches_twitch_copy(self):
         for title, date in (("Watchparty do Mundial!", "2026-08-01T22:30:00Z"),
                             ("Último dia do Mundial!", "2026-08-01T22:30:00Z"),
                             ("", None)):
-            assert kick_pusher._canonical_key(title, date) == twitch_irc._canonical_key(title, date)
+            assert kick_realtime._canonical_key(title, date) == twitch_irc._canonical_key(title, date)
 
 
 # ---------------------------------------------------------------- youtube
@@ -199,7 +186,7 @@ class TestYoutubeParser:
 
 class TestCanonicalKeyEpochDates:
     def test_all_adapters_agree_on_epoch(self):
-        assert twitch_irc._utc_date(1785664205) == kick_pusher._utc_date(1785664205) == \
+        assert twitch_irc._utc_date(1785664205) == kick_realtime._utc_date(1785664205) == \
             yt_live._utc_date(1785664205) == "2026-08-02"
         # epoch milliseconds
         assert twitch_irc._utc_date(1785664205000) == "2026-08-02"

@@ -12,7 +12,7 @@ process as dead and kill it, which crash-looped the stack at 08:31.
 
 Python imports a package before any of its submodules, so the only way a caller
 that wants one sink (`_ws`, a Pusher socket) avoids paying for all three is to
-make this module's names lazy. `from services.chat_sinks import kick_pusher`
+make this module's names lazy. `from services.chat_sinks import kick_realtime`
 still works: the import system falls back to the submodule when `__getattr__`
 declines the name.
 """
@@ -21,12 +21,12 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__all__ = ["ChatSink", "KickPusherSink", "TwitchIRCSink", "YTLiveSink", "SINKS"]
+__all__ = ["ChatSink", "KickRealtimeSink", "TwitchIRCSink", "YTLiveSink", "SINKS"]
 
 #: platform -> (module, class) for the three capture sinks.
 _SINK_MODULES: dict[str, tuple[str, str]] = {
     "twitch": ("services.chat_sinks.twitch_irc", "TwitchIRCSink"),
-    "kick": ("services.chat_sinks.kick_pusher", "KickPusherSink"),
+    "kick": ("services.chat_sinks.kick_realtime", "KickRealtimeSink"),
     "youtube": ("services.chat_sinks.yt_live", "YTLiveSink"),
 }
 
