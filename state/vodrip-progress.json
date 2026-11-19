@@ -410,5 +410,27 @@
   "after_p50": 2295,
   "before_worst": 13668,
   "after_worst": 3556
+ },
+ "live_rail": {
+  "state": "landed",
+  "commit": "f9a1460bad",
+  "zones": "cyan=platform VOD, green=our temporary recording, red=not replayable yet (clamps on seek)",
+  "hud": "prints 'Xs behind'; appends '(aim Ns)' only past the reachable aim (ceiling raised to edgeAge+1)",
+  "measured_2026_11_19": {
+   "fresh_open_delay_sec": 6.36,
+   "edge_age_sec": 4.66,
+   "playhead_vs_published_edge_sec": 1.7,
+   "dvr_replay_from_rail_sec": 5.0
+  },
+  "harness_fix": "one 'input' event in preview-stress (helper + inline), preview-mse-direct, verify-deep-row-1s.mjs"
+ },
+ "hold_2026_11_19": {
+  "reason": "owner match: 'to jogando. reduz uso dos meus projetos pra eu jogar com fps decente'",
+  "queued": [
+   "node scripts/verify-deep-row-1s.mjs",
+   "npx playwright test e2e/tests/preview-stress.spec.ts",
+   "browser read of [data-testid=live-delay-hud] after a fresh open"
+  ],
+  "resume": "python I:/!watcher/tools/gaming-resume.py"
  }
 }
