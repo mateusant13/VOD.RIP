@@ -113,6 +113,20 @@ _MEDIA_FILE_RE = re.compile(
 
 
 def _twitch_refresh_and_remap(session, expired_url: str):
+    """Re-sign a Twitch preview whose upstream answered 403, and swap the session.
+
+    Dispatch on the ONE fact that decides what a fresh signature means: a live
+    session is re-signed against the live usher (`_twitch_live_refresh_and_remap`),
+    everything else keeps the VOD playback transplant. Before this split both
+    went to `get_vod_playback_sync`, which refuses a live usher master outright
+    (measured 2026-11-19 — see the live helper's docstring).
+    """
+    if getattr(session, "is_live", False):
+        return _twitch_live_refresh_and_remap(session, expired_url)
+    return _twitch_vod_refresh_and_remap(session, expired_url)
+
+
+def _twitch_vod_refresh_and_remap(session, expired_url: str):
     try:
         from services.twitch_gql_service import get_vod_playback_sync
 
@@ -162,6 +176,174 @@ def _twitch_refresh_and_remap(session, expired_url: str):
         # unauthorised retry loop.
         logger.info("Twitch preview URL refresh failed: %s", exc)
         return None
+
+
+def _twitch_live_refresh_and_remap(session, expired_url: str):
+    """Re-sign a LIVE Twitch preview after a 403 — and answer the SAME resource kind.
+
+    MEASURED 2026-11-19 (`tmp/vodrip-devall-api.log` 03:29:21Z, a cellbit LIVE
+    session): `Twitch preview URL refresh failed: Not a Twitch VOD URL or id:
+    https://usher.ttvnw.net/api/channel/hls/cellbit.m3u8?...`. The 403 recovery
+    handed the LIVE usher master to `get_vod_playback_sync`, which refuses
+    anything that is not a VOD, so the refresh answered None and the caller
+    raised `StalePreviewUrls` — the player sat on an expired signature instead
+    of being re-signed.
+
+    WHICH KINDS CAN BE ANSWERED, decided from what the usher can actually mint:
+      * master — `_twitch_master_for_player_type(login, player_type)` IS a fresh
+        signed usher master. Answerable, and the fresh body is needed anyway to
+        re-point the variants.
+      * media playlist — usher has no "re-sign this playlist" call; a fresh
+        master carries NEW signed playlist URLs, so the same rung is found by
+        HEIGHT in the freshly parsed master. Answerable for one small text
+        fetch, on a request whose signature is already dead.
+      * segment / key / init — a segment's token is minted per media-playlist
+        body; nothing takes (login, sequence) and hands back fresh segment
+        bytes. NOT answerable: answering with a playlist would give the player
+        m3u8 text where it asked for media, so the answer is None and the caller
+        keeps its existing `StalePreviewUrls` path.
+
+    Two live-specific swaps, each for a measured reason:
+      * the host allowlist is UNIONED, never cleared (the VOD transplant clears
+        it): a re-sign can land the session on a different CDN cluster, and the
+        player still holds segment URLs on the old one, so dropping it would
+        turn those into PermissionError instead of a clean 403/stale answer.
+      * the resource ids the player already holds are pointed at the fresh
+        URLs. `_resource_id` is sha256(url)[:16], so without this the next
+        reload of the rung the player is on 403s again and pays this whole
+        re-sign (fresh master fetch included) on EVERY playlist reload.
+    """
+    from services.http_fingerprint import twitch_http_headers
+    from services.live_capture import _twitch_master_for_player_type
+    from services.preview.playlist import _resource_id
+    from services.preview.proxy import _TWITCH_USHER_CHANNEL_RE
+    from services.twitch_gql_service import _parse_hls_master_variants
+
+    master_url = getattr(session, "master_url", "") or ""
+    # ONE regex, the one the live rotation endpoint already uses to pull the
+    # channel login out of a master URL (`proxy._TWITCH_USHER_CHANNEL_RE`).
+    login = ""
+    for candidate in (master_url, expired_url or ""):
+        match = _TWITCH_USHER_CHANNEL_RE.search(candidate)
+        if match:
+            login = match.group(1)
+            break
+    if not login:
+        logger.info(
+            "Twitch live preview refresh: no channel login in master=%s",
+            master_url[:80],
+        )
+        return None
+    if expired_url == master_url:
+        kind = "master"
+    elif _is_playlist_url(expired_url):
+        kind = "playlist"
+    else:
+        # segment/key/init — cannot be re-signed (see the docstring above), and
+        # this must be decided BEFORE the token round trip: a segment 403 would
+        # otherwise buy a GQL call that can never answer it.
+        return None
+
+    built = _twitch_master_for_player_type(
+        login, getattr(session, "twitch_player_type", "") or "embed"
+    )
+    if not built or not built.get("url"):
+        return None
+    fresh_master = built["url"]
+    session.allowed_hosts.update(_hosts_for_url(fresh_master))
+    try:
+        # `_retried=True`: a fresh master that 403s again is terminal here. It
+        # must not re-enter this refresh, which would recurse per 403.
+        raw, _ctype, _headers, _status = _http_get_bytes(
+            session, fresh_master, _retried=True
+        )
+    except Exception as exc:
+        logger.info("Twitch live preview re-sign fetch failed: %s", exc)
+        return None
+    text = (raw or b"").decode("utf-8", errors="replace")
+    if "#EXT-X-STREAM-INF" not in text:
+        return None
+    variants = _parse_hls_master_variants(fresh_master, text)
+    if not variants:
+        return None
+
+    def _fresh_rung(url: str) -> tuple:
+        """(height, fresh URL) of the same rung as *url* in the fresh master."""
+        old_height = next(
+            (
+                int(height or 0)
+                for height, old_url in (getattr(session, "variant_entries", []) or [])
+                if old_url == url
+            ),
+            0,
+        )
+        if not old_height:
+            old_height = int(getattr(session, "prefer_height", 0) or 0)
+        pool = variants if old_height else variants[:1]
+        best = min(
+            pool, key=lambda v: abs(int(v.get("height") or 0) - old_height)
+        )
+        return int(best.get("height") or 0), best.get("url") or ""
+
+    if kind == "master":
+        new_url = fresh_master
+        opening = _fresh_rung(getattr(session, "entry_url", "") or "")
+    else:
+        opening = _fresh_rung(expired_url)
+        new_url = opening[1]
+    if not new_url or new_url == expired_url:
+        return None
+
+    # Point the ids the player already holds at the fresh URLs (see docstring).
+    for _height, old_url in list(getattr(session, "variant_entries", []) or []):
+        fresh_url = _fresh_rung(old_url)[1]
+        if fresh_url and fresh_url != old_url:
+            session.resource_map[_resource_id(session, old_url)] = fresh_url
+    session.resource_map[_resource_id(session, expired_url)] = new_url
+
+    # Transplant: the same fields the VOD path re-points, from the live source.
+    session.master_url = fresh_master
+    session.master_text = text
+    session.http_headers = twitch_http_headers()
+    session.allowed_hosts.update(_hosts_for_url(fresh_master))
+    session.variant_entries = [
+        (int(fmt.get("height") or 0), fmt.get("url") or "")
+        for fmt in variants
+        if fmt.get("url")
+    ]
+    for _height, variant_url in session.variant_entries:
+        session.allowed_hosts.update(_hosts_for_url(variant_url))
+    if getattr(session, "preview_audio_url", None):
+        session.allowed_hosts.update(_hosts_for_url(session.preview_audio_url))
+    if getattr(session, "custom_master", None):
+        # Rebuild with the SAME builder the live create used. The VOD builder
+        # would drop the CODECS line (and the audio group, on a platform that
+        # has one) that a live synthetic master carries.
+        from services.preview.session import _apply_live_preview_master
+
+        ladder = [
+            {
+                "height": int(fmt.get("height") or 0),
+                "url": fmt["url"],
+                "tbr": float(fmt.get("tbr") or 0),
+                # Every Twitch usher rung is muxed video+audio.
+                "muxed": True,
+            }
+            for fmt in variants
+            if fmt.get("url") and int(fmt.get("height") or 0) > 0
+        ]
+        _apply_live_preview_master(
+            session,
+            opening[1] or new_url,
+            getattr(session, "preview_audio_url", None),
+            opening[0],
+            ladder,
+        )
+    else:
+        session.entry_url = opening[1] or new_url
+    _playlist_cache(session).clear()
+    return new_url
+
 
 # Connection pool for upstream HTTP requests — reuses TCP connections across
 # segment/playlist fetches to avoid TCP+TLS handshake overhead per request.
@@ -2332,6 +2514,8 @@ def _proxy_playlist_fetch(session, upstream_url: str) -> Tuple[bytes, str, dict,
         )
     ctype = _guess_content_type(upstream_url)
     return data, ctype, {"Cache-Control": "no-cache"}, status
+
+
 def proxy_segment(
     session_id: str,
     upstream_url: str,
@@ -2515,6 +2699,10 @@ if __name__ == "__main__":
                 platform="Twitch",
                 vod_url="https://twitch.tv/videos/1",
                 prefer_height=720,
+                # A bare MagicMock answers EVERY attribute with a truthy Mock,
+                # `is_live` included — that would route this VOD arm through
+                # the live re-sign, so the flag is pinned here.
+                is_live=False,
             ),
             "https://old.example/seg.ts",
         )
