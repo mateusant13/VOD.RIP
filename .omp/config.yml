@@ -1,4 +1,11 @@
 modelRoles:
+  # ROUTE CHANGE 2026-11-19 (measured, not assumed): BOTH previously pinned routes
+  # are spent - `commandcode-5` answered `429 rate_limit_error` (weekly, resets
+  # 2026-11-21T20:38Z) and `opencode-go-4` answered `429 GoUsageLimitError`
+  # (retry-after-ms=320359000, 3d 17h), out of the same dispatch probe that killed
+  # a lane in 35 s. `commandcode-4` answered raw HTTP 400. `opencode-go-6`
+  # answered PONG on the same probe, so every role below is pinned to it.
+  # Restore a route only when a dispatch on it is MEASURED to succeed from here.
   # ROUTE CHANGE 2026-11-12: `opencode-go-1` ALSO answered 429 (retry-after ~74 h) on a
   # subagent dispatch from this project, so every pin below is the route that DID
   # answer - the same selector this pane's own session runs on, and the same one the
@@ -12,34 +19,34 @@ modelRoles:
   # beat the two global surfaces (H:\pi-agent\config.yml and
   # ~/.omp/agent/config.yml) which had already been repointed - that is why two
   # dispatches still failed on `-5` after the pane was switched.
-  default: commandcode-5/deepseek/deepseek-v4.1-flash:low
-  task: commandcode-5/deepseek/deepseek-v4.1-flash:low
-  designer: commandcode-5/deepseek/deepseek-v4.1-flash:low
-  librarian: commandcode-5/deepseek/deepseek-v4.1-flash:low
-  reviewer: commandcode-5/deepseek/deepseek-v4.1-flash:low
-  scout: commandcode-5/deepseek/deepseek-v4.1-flash:low
-  security-reviewer: commandcode-5/deepseek/deepseek-v4.1-flash:low
-  sonic: commandcode-5/deepseek/deepseek-v4.1-flash:low
+  default: opencode-go-6/deepseek-v4.1-flash
+  task: opencode-go-6/deepseek-v4.1-flash
+  designer: opencode-go-6/deepseek-v4.1-flash
+  librarian: opencode-go-6/deepseek-v4.1-flash
+  reviewer: opencode-go-6/deepseek-v4.1-flash
+  scout: opencode-go-6/deepseek-v4.1-flash
+  security-reviewer: opencode-go-6/deepseek-v4.1-flash
+  sonic: opencode-go-6/deepseek-v4.1-flash
 task:
   perCallModel: "on"
   agentModelOverrides:
-    worker_default: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    worker_reasoning: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    scout: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    beam-explorer: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    deepseek-worker: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    director: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    Explore: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    general-purpose: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    lead: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    Plan: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    planner: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    retro: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    reviewer: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    subdirector: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    worker: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    designer: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    librarian: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    security-reviewer: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    sonic: commandcode-5/deepseek/deepseek-v4.1-flash:low
-    task: commandcode-5/deepseek/deepseek-v4.1-flash:low
+    worker_default: opencode-go-6/deepseek-v4.1-flash
+    worker_reasoning: opencode-go-6/deepseek-v4.1-flash
+    scout: opencode-go-6/deepseek-v4.1-flash
+    beam-explorer: opencode-go-6/deepseek-v4.1-flash
+    deepseek-worker: opencode-go-6/deepseek-v4.1-flash
+    director: opencode-go-6/deepseek-v4.1-flash
+    Explore: opencode-go-6/deepseek-v4.1-flash
+    general-purpose: opencode-go-6/deepseek-v4.1-flash
+    lead: opencode-go-6/deepseek-v4.1-flash
+    Plan: opencode-go-6/deepseek-v4.1-flash
+    planner: opencode-go-6/deepseek-v4.1-flash
+    retro: opencode-go-6/deepseek-v4.1-flash
+    reviewer: opencode-go-6/deepseek-v4.1-flash
+    subdirector: opencode-go-6/deepseek-v4.1-flash
+    worker: opencode-go-6/deepseek-v4.1-flash
+    designer: opencode-go-6/deepseek-v4.1-flash
+    librarian: opencode-go-6/deepseek-v4.1-flash
+    security-reviewer: opencode-go-6/deepseek-v4.1-flash
+    sonic: opencode-go-6/deepseek-v4.1-flash
+    task: opencode-go-6/deepseek-v4.1-flash
