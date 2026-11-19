@@ -6,7 +6,6 @@ Production evidence this exists for (live H:\\VOD.RIP-data\\archive.db, read-onl
                               heartbeat 2026-10-04T09:41:11Z  progress 0.0
                               attempts 0  max_attempts 3  next_retry_at NULL
 A two-month-old job with a same-day heartbeat and a zero attempt count.
-
 The failure is NOT that the old rule cannot see the row: at read time the
 heartbeat was 12.8 h old, well past the 2 h chat window, so _claim_next_job
 reclaims it on schedule. The failure was that reclaiming was FREE: its
@@ -541,10 +540,8 @@ def test_watchdog_liveness_touch_does_not_reset_the_staleness_window():
     before_beat = _row(job)["heartbeat"]
     before_work = _row(job)["work_heartbeat"]
     time.sleep(1.05)
-
     # Exactly what the download watchdog issues every 5 min: no work.
     archive_db.update_job(job)
-
     row = _row(job)
     assert row["heartbeat"] != before_beat, (
         "sanity: the coarse liveness heartbeat must still advance — the fetch "
@@ -552,14 +549,11 @@ def test_watchdog_liveness_touch_does_not_reset_the_staleness_window():
     assert row["work_heartbeat"] == before_work, (
         "a progress-free liveness touch reset the staleness window — a stuck "
         "download can never age out while a watchdog refreshes it")
-
     # Real work DOES move it, so the window is not merely frozen.
     time.sleep(1.05)
     archive_db.update_job(job, progress=0.3)
     assert _row(job)["work_heartbeat"] != before_work, (
         "real work must advance the staleness window")
-
-
 def test_a_stuck_download_ages_out_on_the_work_signal_while_the_watchdog_runs():
     """The scenario the second stamp exists for, end to end. The coarse
     heartbeat is refreshed every tick (a healthy, non-suspending download);
@@ -576,7 +570,6 @@ def test_a_stuck_download_ages_out_on_the_work_signal_while_the_watchdog_runs():
     assert row["heartbeat"], "the coarse heartbeat was refreshed"
     assert row["work_heartbeat"] == work, (
         "the stuck download's staleness window was reset by its own watchdog")
-
     # The reclaim is deliberately NOT built on this signal — that would fire
     # on a legitimately slow fetch, which the brief forbids — so the coarse
     # stale window is what governs it, unchanged. Assert the separation that

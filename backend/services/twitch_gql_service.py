@@ -1467,6 +1467,20 @@ def list_channel_clips_sync(
     if range_label not in {"LAST_DAY", "LAST_WEEK", "LAST_MONTH", "ALL_TIME"}:
         range_label = "LAST_WEEK"
     parsed = _fetch(range_label)
+    # ALL_TIME is NOT date-ordered (see the max_pages note in `_fetch`), so the
+    # newest clips can sit past its page cap while a 6-day-old popular clip
+    # fills the first page. Measured 2026-11-19 on kingsman265_twitch: days=0
+    # served a newest clip 6.39 days old while days=30 served one 0.34 days
+    # old — "All" hid clips its own narrower window could see. The month window
+    # IS date-ordered, so merge it in and dedupe.
+    if range_label == "ALL_TIME" and older_cutoff is None:
+        seen = {v.get("id") for v in parsed}
+        try:
+            parsed.extend(v for v in _fetch("LAST_MONTH") if v.get("id") not in seen)
+        except Exception:
+            # A second GQL round-trip can be rate-limited. Recency is a bonus,
+            # never a reason to fail a request that already has rows.
+            logger.debug("twitch_gql_service: ALL_TIME month merge swallowed", exc_info=True)
     # If we asked LAST_DAY/WEEK/MONTH and got nothing back (channel with very
     # few clips), widen to ALL_TIME and merge so the user sees the channel's
     # most-recent content regardless of bucket.
