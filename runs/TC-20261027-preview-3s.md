@@ -23536,3 +23536,197 @@ All three reclaim arms fail on a **precondition** (`the stale-window reclaim own
 "the test models a contract the code no longer has" or "the code refuses a request the test believes is
 valid"; that question is the lane's to answer, so it was dispatched as four independent slices rather
 than guessed at here.
+
+## §115 The slice that found the leaks: four red clusters, three of them test-side (2026-11-19)
+
+§114 added `jobs` and predicted the four red clusters belonged to it. Running it did far more than
+confirm that — it found that **every one of the six reds was a test-side defect plus one hole in the
+production code**, and that two of the four leaks were cross-module state that made results depend on
+run order.
+
+```
+py -3 scripts/suite-gate.py --cpu 10 --slice jobs
+exit 1 — passed=221 failed=10 errors=0 skipped=0 in 150.174s
+  RED test_claim_gate_reason (6 arms) — RuntimeError: db gone
+  RED test_gpu_batching::test_gpu_pinned_job_requeues_when_gate_held
+  RED test_perf_offender_gate::test_repository_is_clean — BUSY-LOOP archive_transcribe.py:5322
+  RED test_queue_claim_policy (2 arms)
+```
+
+### 1. A fixture wrote a MODULE global, and it outlived its file
+
+`test_claim_gate_preflight.py:56,66,79` assigned `at.claim_gate_reason = <fake>` — `at` is
+`services.archive_transcribe`, a module, so the assignment survived the test. The last one installs a
+fake that raises `RuntimeError("db gone")`, and the next file in the same session
+(`test_claim_gate_reason.py`, six arms) called it for real. Each file alone: green. The pair:
+`passed=19 failed=1` for a different pair, `db gone` x6 for this one.
+
+Fixed at the source with `monkeypatch.setattr(at, "claim_gate_reason", ...)` in all three arms.
+
+```
+py -3 scripts/suite-gate.py --cpu 10 backend/tests/test_claim_gate_preflight.py \
+    backend/tests/test_claim_gate_reason.py
+exit 0 — passed=9 failed=0 errors=0 skipped=0 in 1.992s      (before: 6 RED, "db gone")
+```
+
+### 2. An item write is beyond `monkeypatch`'s reach — repaired in conftest
+
+`at._transcribe_cap` is a **list** (`archive_transcribe.py:8182`), so the natural test idiom
+`at._transcribe_cap[0] = 1` mutates the module for the rest of the session and `monkeypatch` cannot
+undo it. `test_claim_gate_reason.py` is one of FOUR modules that write it; it left a cap of 1 behind,
+and `test_gpu_batching.py`'s "gpu-gate-2 must be claimable" then failed on a cap its own file never
+set. Bisected file by file against `test_gpu_batching.py`:
+
+| file paired with test_gpu_batching.py | verdict |
+|---|---|
+| `test_claim_gate_reason.py` | passed=19 **failed=1** |
+| `test_queue_claim_policy.py` | passed=24 **failed=2** (its own, see §3) |
+| `test_stale_transcribe_reclaim_cap_gate.py` | passed=20 failed=0 |
+| `test_transcribe_cap_work_window.py` | passed=25 failed=0 |
+| `test_claim_gate_preflight.py` | passed=17 failed=0 |
+| `test_job_liveness_reclaim.py` | passed=34 failed=0 |
+
+Fixed once, in `backend/tests/conftest.py`, as `_reset_transcribe_gate_globals` (autouse: zero
+`_transcribe_cap[0]` and `_RAM_PAUSE_SEEN[0]` on teardown) rather than per file — four modules write
+those globals and a fifth would reopen the class. `passed=20 failed=0` for the pair.
+
+**Its first version was wrong and a peer lane caught it**: it did `return` before the `yield` when
+`services.archive_transcribe` was not yet imported, which makes pytest report "did not yield a value"
+and errors the WHOLE module at setup — 21/21 arms of `test_job_liveness_reclaim.py`, the one module
+that imports lazily inside a fixture. Now the lists are captured unconditionally and the fixture always
+yields. Verified: the triple (`job_liveness_reclaim` + `claim_gate_reason` + `gpu_batching`) is
+`exit 0 — passed=41`.
+
+### 3. A test asserted against a feature flag that is OFF by default
+
+`queue_policy.auto_transcribe_enabled()` reads `feature_registry.is_enabled("transcribe-vod")` first
+(`queue_policy.py:146-150`, the 2026-11-15 "enqueue and consume must read the SAME flag" change), and
+`transcribe-vod` is `defaultEnabled: False` (`feature_registry.py:23-27`). The two scheduler arms in
+`test_queue_claim_policy.py` never pinned it, so on a clean box nothing enqueued: "the scheduler
+enqueues on an idle queue" went RED while its sibling "opting out restores opt-in" passed
+**vacuously** — both were observing the flag, not the scheduler. Pinned with
+`monkeypatch.setattr(_fr, "is_enabled", lambda fid: fid == "transcribe-vod")`; `passed=12 failed=0`.
+
+### 4. One real production defect: an ffmpeg on the preview path had no deadline
+
+`test_perf_offender_gate::test_repository_is_clean` was red at HEAD with 13 unregistered findings and
+1 stale registry entry. Twelve are bounded by construction (registered with their numbers). The
+thirteenth was real: `instant_preview._slice_from_resolved_youtube` ran its clip `ffmpeg … -c copy`
+with **no timeout**, on the path the whole 3000 ms goal runs through. A wedged ffmpeg holds one of
+the three `_LAZY_BUILD_SLOTS` forever and every later click queues behind it — the same shape as the
+4 852 ms live arm measured 2026-11-15.
+
+Fixed with `_CLIP_FFMPEG_TIMEOUT_S = 30.0` (the input is a window ALREADY downloaded with a byte cap,
+so 30 s is disk throughput; `prog_head.py:840` uses the same number for a local ffprobe) and a
+`TimeoutExpired` → `_decline` arm.
+
+| proof | result |
+|---|---|
+| real URL, real ffmpeg | `ok: True, 1648 ms, 405 691 B, ftyp in head` |
+| negative control (`timeout=0.001`) | `ok: False, 1237 ms, file_exists: False` |
+| `py -3 tools/perf_offenders.py` | `FINDINGS: 44 (accepted: 44, UNREGISTERED: 0, stale: 0)` — **VERDICT: PASS** |
+| `--slice jobs` gate test | `exit 0 — passed=3` |
+
+### The `live` slice was named after a family it did not include
+
+The slice added in §114 listed `test_*hls*.py`, `test_twitch_*.py`, `test_ytdlp_*.py` and omitted
+`test_live_*.py` — **20 files**, including `test_live_replay.py` and
+`test_live_dvr_playlist_trim.py`. A slice whose name is not its glob is the prose-inventory defect in
+code. Added `test_live_*.py` and `test_upstream_*.py`; coverage over `backend/tests/`:
+
+| | before §114 | after `jobs` | after the `live` fix |
+|---|---|---|---|
+| files covered by a slice | 236 | 283 | **305** |
+| `live` slice size | 31 | 31 | **59** |
+| matched no slice | 285 | 238 | **216** |
+
+### The corrected `live` slice found two more files nobody ran
+
+With `test_live_*.py` in the glob the slice went from 31 to **59** files, and it came back red:
+
+```
+py -3 scripts/suite-gate.py --cpu 10 --slice live
+exit 1 — passed=594 failed=2 errors=0 skipped=0 in 163.083s
+  RED test_live_replay::test_live_session_archive_fields — AssertionError: assert False is True
+  RED test_live_replay::test_resolve_live_archive_vod_url_allows_offline_stream
+      — TypeError: <lambda>() got an unexpected keyword argument 'origin'
+```
+
+Both are the same defect: **six stubs of `get_vod_playback_sync` predate the `origin` keyword**
+(`twitch_gql_service.py:810-812`, `url_or_id, *, origin="auto", force_refresh=False` — the 2026-10-20
+rate-budget tag). The stubs took one positional argument, so the moment production passed `origin=`
+they raised, and the arms have been red since — unrun, because no slice named the file. Fixed by
+widening the six lambdas to `(url_or_id, **_kw)`; `passed=17 failed=0` on the file alone.
+
+## §116 The bundle verifies; the boot warm still kills the server mid-measurement (2026-11-19)
+
+Two results and one defect, each with the command that produced it.
+
+### The Bend bundle grew to 91 laws and the gate is green end to end
+
+```
+bash tools/bend_verify.sh
+== gate green ==   EXIT=0    (45.77 s)
+  91 laws / 26 negative controls / 65 mirror files / 2 tamper probes
+  PASS: LAWS.bend alone reports its laws as open claims: Error: 91 TODOs found.
+  PASS: every pinned law is named by a mirror test (65 files scanned).
+  PASS: tamper probe A is detected (proof state is checked, not assumed).
+  PASS: tamper probe B is detected (proof state is checked, not assumed).
+```
+
+The split holds in both directions: `PROOF.bend` proves all 91, and `LAWS.bend` alone leaves all 91
+open. Each of the 26 controls was watched failing on the law it names — e.g.
+`PASS: negative control NEGATIVE_DEADLINE.bend fails on judge_deadline_never_fires_both, as it must`.
+
+### The product falsifier is green on a build that is actually current
+
+The first run today reported `ui=built 2026-11-16 01:19 STALE by 269289s` — every number in it
+described the previous bundle. `npm run build-copy` (8.19 s) then:
+
+```
+node scripts/verify-live-preview-3s.mjs
+limit 3000 ms | attempted 7 | failed 0 | skipped 0 | invalid 0 | no-verdict 0
+  startup     1384 ms   supervisor_restarts=0
+  live#1       578 ms
+  live#1:hold 20000 ms   PLAYED THROUGH
+  live#2       559 ms
+  live:hover   769 ms   (hover 350 ms)
+  vod         1039 ms   to playing
+  vod:hold    20000 ms   PLAYED THROUGH (warm body handed over to cold, buffering overlay 0 ms)
+ui at measurement: ui=built 2026-11-19 08:10 current
+```
+
+Worst arm 1384 ms against the 3000 ms limit; 0 restarts on every arm.
+
+### The defect: a boot warm freezes the loop until the watchdog kills the API
+
+The run BEFORE the settled one failed the `vod` arm with `NO MEDIA` and the DOM showing
+`readyState 0 / networkState 2` on `/api/previews/ch_ms5halo9__twitch__2927177260/media`. Probing that
+URL by hand returned `500` in 2-72 ms on three consecutive tries — and the server log shows why:
+
+```
+08:11:35.637 WARNING listener watchdog: strike 1/3 verdict=silent loop_beat=307->307
+08:11:52.638 WARNING listener watchdog: strike 2/3 verdict=silent loop_beat=307->307
+08:12:09.652 WARNING listener watchdog: strike 3/3 verdict=silent loop_beat=307->307
+08:12:09.652 ERROR   listener watchdog: nothing is listening on 127.0.0.1:7897 after 3 checks
+                     - exiting so the supervisor restarts a clean process ...
+```
+
+`loop_beat=307->307` is the event loop making **no progress at all for ~34 s**, so the watchdog did
+exactly what it is written to do. What held it was the boot YouTube warm: between 08:11:25 and
+08:11:37 the same process resolved eight videos in a row
+(`extract ok video=... source=innertube_race` x8, plus their `prog head warm` prefixes). Once the
+server settled the same URL answers `200` with a 3 297 617-byte `ftyp` body, and
+`Range: bytes=0-262143` answers `206` with exactly 262 144 bytes on three consecutive probes.
+
+So the 500 was not a media-path regression: it was the process being restarted under the player. The
+`vod` arm's `NO MEDIA` is the same fact seen from the browser.
+
+### The census defect this run also closed
+
+`tools/perf_offenders.py` reported `CANNOT-MEASURE (1 file(s) do not parse)`. The file was
+`backend/services/server_lifecycle.py`: commit `f1907904` ("api: never kill a listener that merely
+failed a health probe") inserted its 24-line block **above** `from __future__ import annotations`, so
+the module was a `SyntaxError` at line 18 while its logic sat unreachable below. Landed as `66465b3`:
+the block now appears once, inside `guard_api_port`, and the census is `UNREGISTERED: 0, stale: 0,
+VERDICT PASS`.
