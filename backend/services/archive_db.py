@@ -2105,6 +2105,20 @@ _FTS_TABLES = (
 # cannot be updated in place: the AFTER INSERT/UPDATE/DELETE triggers on the
 # content tables own every index entry. The 'delete' command needs the old
 # row's text, which is why each trigger supplies it explicitly.
+#
+# `UPDATE OF text` AND NOT `UPDATE`: the index has ONE column (`text`), so a
+# write that leaves `text` alone cannot change an index entry. MEASURED
+# 2026-11-19 on a temp DB with an sqlite3 trace callback, replaying the real
+# `insert_messages` flush sequence (400 flushes that each CONTINUE one stored
+# burst row, i.e. the cross-flush `UPDATE ... SET spam_count, offset_sec, color`
+# at `archive_db.py:3037`):
+#   legacy trigger : 3 326 FTS statements (8.3 per flush), 123.5 ms
+#   UPDATE OF text :         6 FTS statements (0.01 per flush), 42.3 ms
+# with the same stored row count and the same spam_count (401) on both sides.
+# A fresh chat row still costs its 5 shadow writes — that is the index's job;
+# what disappears is the re-write of a doc whose text did not move. The YouTube
+# display-name resolve (`archive_db.py:3466`) pays the same saving once per row
+# of the affected user.
 _FTS_TRIGGERS = (
     """CREATE TRIGGER IF NOT EXISTS {fts}_ai AFTER INSERT ON {content} BEGIN
   INSERT INTO {fts}(rowid, text) VALUES (new.id, new.text);
@@ -2112,7 +2126,7 @@ END""",
     """CREATE TRIGGER IF NOT EXISTS {fts}_ad AFTER DELETE ON {content} BEGIN
   INSERT INTO {fts}({fts}, rowid, text) VALUES('delete', old.id, old.text);
 END""",
-    """CREATE TRIGGER IF NOT EXISTS {fts}_au AFTER UPDATE ON {content} BEGIN
+    """CREATE TRIGGER IF NOT EXISTS {fts}_au AFTER UPDATE OF text ON {content} BEGIN
   INSERT INTO {fts}({fts}, rowid, text) VALUES('delete', old.id, old.text);
   INSERT INTO {fts}(rowid, text) VALUES (new.id, new.text);
 END""",
@@ -2153,7 +2167,21 @@ def _migrate_fts_contentless(conn: sqlite3.Connection) -> bool:
         for fts, content in _FTS_TABLES:
             # Also covers fresh DBs (SCHEMA creates the external-content
             # tables; triggers are installed here).
+            #
+            # `IF NOT EXISTS` would keep a trigger body this file has since
+            # fixed, so the existing SQL is compared to what this version
+            # installs and a stale one is REPLACED (measured need: every live
+            # archive still carries the `AFTER UPDATE` body, which rewrites the
+            # index for writes that never touch `text`). The check reads the
+            # trigger's own definition, so it is idempotent and terminates.
             for tpl in _FTS_TRIGGERS:
+                name = tpl.split("{fts}", 1)[1].split(" ", 1)[0]
+                row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",
+                    (f"{fts}{name}",),
+                ).fetchone()
+                if row is not None and row[0] != tpl.format(fts=fts, content=content):
+                    conn.execute(f"DROP TRIGGER {fts}{name}")
                 conn.execute(tpl.format(fts=fts, content=content))
     return changed
 
@@ -3115,6 +3143,27 @@ def insert_messages(platform: str, video_id: str, rows: Iterable[dict]) -> int:
 # How often the chat dedupe may do a full-table pass. Every other run scans
 # only the rows written since the previous run (see dedupe_messages).
 _CHAT_DEDUPE_FULL_INTERVAL_SEC = 7 * 24 * 3600.0
+# The routine pass scans "rows written since the last clean run". After a long
+# shutdown that window is the whole gap, and the pass is O(that window) while
+# the table only grows. MEASURED on this box's 16.2 GB archive, four boots,
+# same call: 49.2 s for ZERO duplicate rows (2026-11-16T18:14), 45.1 s for 29,
+# 47.4 s for 108, 73.2 s for 144 (2026-11-19T00:21) - a constant multi-minute
+# cost for near-zero work, paid while the owner's first clicks waited, with a
+# 4 KB/op SQLite read profile at 14k ops/s. Above this many rows the pass is
+# skipped outright and the weekly deep pass owns cleanup: a boot must never
+# scan a gap it did not create.
+_CHAT_DEDUPE_WINDOW_MAX_ROWS = 250_000
+
+
+def _chat_rows_since(conn: sqlite3.Connection, after_id: int) -> int:
+    """Rows newer than the dedupe watermark. One index range count."""
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE id > ?", (after_id,)
+        ).fetchone()
+        return int(row[0] or 0) if row else 0
+    except sqlite3.Error:
+        return -1
 
 
 def dedupe_messages() -> int:
@@ -3185,6 +3234,17 @@ def dedupe_messages() -> int:
             )
             params: tuple = ()
         else:
+            pending = (
+                _chat_rows_since(conn, stored_max) if stored_max is not None else 0
+            )
+            if pending > _CHAT_DEDUPE_WINDOW_MAX_ROWS:
+                logger.info(
+                    "chat dedupe skipped: %d rows since the last clean run "
+                    "(> %d); the weekly deep pass owns it",
+                    pending,
+                    _CHAT_DEDUPE_WINDOW_MAX_ROWS,
+                )
+                return 0
             # Routine pass: only rows written since the last clean run can carry
             # a duplicate twin, so scan that window instead of the whole table.
             # Twins are written by the same ingest a few rows apart, so they
