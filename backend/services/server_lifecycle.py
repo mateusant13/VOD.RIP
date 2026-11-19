@@ -23,6 +23,30 @@
             "Set VODRIP_TAKE_PORT=1 to force takeover."
         )
         return True
+    # A LISTENER THAT DID NOT ANSWER IS NOT A CORPSE.
+    #
+    # MEASURED 2026-11-17: `dev-all` logged `api exited: code=1 signal=none` for a
+    # process that had no traceback and had never struck the listener watchdog,
+    # exactly while five preview players were open. `release_api_port` is the only
+    # code on this box that exits with code 1 (TerminateProcess), so a SECOND run.py
+    # killed the live one: its `/api/info` probe (1.5 s per attempt, 12 s of polls)
+    # timed out under the burst, the port read as "not healthy", and the guard's
+    # answer was to murder the instance it was meant to replace. Every open preview
+    # died at once - the lives re-resolved together, the VOD session ids vanished
+    # and errored together, which is the shape the owner reported.
+    #
+    # A wedged instance is the listener watchdog's business: that thread lives
+    # INSIDE the process and calls `os._exit(1)` so the supervisor restarts a clean
+    # one. A newcomer therefore never needs to kill; it yields, and an operator who
+    # really wants the port passes VODRIP_TAKE_PORT=1 above.
+    if _port_has_listener(port):
+        print(
+            f"VOD.RIP API port :{port} is held by a listener that answered no health "
+            f"probe within {timeout:.0f}s — yielding instead of killing it (a busy API "
+            "under a preview burst looks exactly like this). "
+            "Set VODRIP_TAKE_PORT=1 to force takeover."
+        )
+        return True
 
 from __future__ import annotations
 

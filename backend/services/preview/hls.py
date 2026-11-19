@@ -1995,6 +1995,16 @@ def proxy_playlist(
     out = _proxy_playlist_inner(session_id, upstream_url)
     if session is not None and getattr(session, "is_live", False):
         _warm_served_live_tail(session, upstream_url, out[0])
+        # Temporary live replay (owner order 2026-11-19): the SERVED body is the
+        # only place that covers every arm (fresh fetch, cache hit, warm, async
+        # refresh), and its `resource?id=` URIs resolve back to the CDN URLs that
+        # `proxy_segment`/`open_segment_proxy` record.
+        try:
+            from services.preview import live_dvr
+
+            live_dvr.remember_segments(session, bytes(out[0]).decode("utf-8", "replace"))
+        except Exception:  # noqa: BLE001
+            logger.debug("live_dvr: swallowed in a best-effort path", exc_info=True)
     if session is not None:
         body = _long_vod_window_body(session, upstream_url, out[0])
         if body is not out[0]:
@@ -2447,6 +2457,16 @@ def proxy_segment(
         if range_header is None and data and not _is_playlist_url(upstream_url):
             _write_cache(session, upstream_url, data)
             headers["Cache-Control"] = "public, max-age=3600"
+            # Temporary live replay (owner order 2026-11-19): the fragment we just
+            # handed the player is also the fragment he watched, so it is the one
+            # worth replaying. Recording is best-effort and never a serve gate.
+            if getattr(session, "is_live", False):
+                try:
+                    from services.preview import live_dvr
+
+                    live_dvr.record(session, upstream_url, data)
+                except Exception:  # noqa: BLE001
+                    logger.debug("live_dvr: swallowed in a best-effort path", exc_info=True)
 
         _note_seg(
             "upstream",

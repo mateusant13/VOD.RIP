@@ -82,7 +82,7 @@ def test_viewer_chat_sink_factory():
     twitch.stop(timeout=0.2)
 
     kick = live_router._build_viewer_chat_sink("kick", "srdoglol", pushed.append)
-    assert kick.__class__.__name__ == "KickPusherSink"
+    assert kick.__class__.__name__ == "KickRealtimeSink"
     assert kick.slug == "srdoglol"
     assert kick.video_id.startswith("viewer-kick-srdoglol-")
 
