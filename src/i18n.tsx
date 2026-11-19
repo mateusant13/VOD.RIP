@@ -12,6 +12,14 @@
  * `useI18n()` re-renders the component on language switches.
  */
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
+  'Not replayable yet — the broadcast is still catching up':
+    'Ainda não é possível repetir — a transmissão ainda está alcançando o vivo',
+  'no platform VOD: only our recording can be seeked':
+    'sem VOD da plataforma: só a nossa gravação pode ser buscada',
+  'Not replayable yet — the broadcast is still catching up':
+    'Aún no se puede repetir — la transmisión sigue alcanzando el directo',
+  'no platform VOD: only our recording can be seeked':
+    'sin VOD de la plataforma: solo nuestra grabación se puede buscar',
 
 export type Lang = 'en' | 'pt-BR' | 'es'
 export type Vars = Record<string, string | number>

@@ -342,20 +342,6 @@ export default function SelectedChannelPanel({
             { label: '1–6mo', days: 180 },
             { label: '6mo–1y', days: 365 },
             { label: 'All', days: 0 },
-          ] as const).map((r) => (
-            <button
-              key={r.label}
-              type="button"
-              onClick={() => setClipRangeDays(r.days)}
-              className={`px-1.5 py-0.5 border ${
-                clipRangeDays === r.days
-                  ? 'border-white text-white bg-zinc-900'
-                  : 'border-zinc-700 text-zinc-500 hover:text-white'
-              }`}
-            >
-              {r.label}
-            </button>
-          ))}
           <span className="text-zinc-500 shrink-0 ml-2 mr-1">{t('Sort:')}</span>
           <button
             type="button"

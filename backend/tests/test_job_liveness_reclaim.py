@@ -2,7 +2,6 @@
 reclaim that costs nothing never ends.
 
 Production evidence this exists for (live H:\\VOD.RIP-data\\archive.db, read-only):
-
     id=chat-youtube-0FH0wZfZ82Q  kind=chat  created 2026-08-07T15:13:42Z
                               heartbeat 2026-10-04T09:41:11Z  progress 0.0
                               attempts 0  max_attempts 3  next_retry_at NULL
@@ -617,15 +616,12 @@ def test_reaper_release_and_reclaim_release_both_cost_exactly_one_attempt(
     the reclaim now costs an attempt itself, so the reaper is no longer the
     only thing that charges one. Assertion values are unchanged — this is a
     rationale fix, not a contract relaxation.
-
     The final assertion is the one that keeps the two routes honest: the
     relaunch here is an ordinary queued -> running claim, NOT a reclaim, so
     it is free. If a future edit makes every claim charge the budget, an
     ordinary retried job would exhaust max_attempts without ever failing."""
     from services.archive_transcribe import _claim_next_job
-
     job, old = _stale_running_chat_job("chat-test-prefix-loop")
-
     holders: dict = {}
     assert _reclaim(holders) == []                     # arm
     time.sleep(1.05)
@@ -643,8 +639,6 @@ def test_reaper_release_and_reclaim_release_both_cost_exactly_one_attempt(
     assert relaunched and relaunched["id"] == job
     assert _row(job)["attempts"] == 1, (
         "an ordinary claim of a requeued row must not spend a second attempt")
-
-
 def test_bound_is_derived_and_far_above_a_healthy_gap():
     """The bound must stay well clear of the longest healthy gap between work
     marks, or a slow job is a false positive waiting to happen."""

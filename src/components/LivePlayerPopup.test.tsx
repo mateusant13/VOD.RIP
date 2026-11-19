@@ -1639,6 +1639,92 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     expect(rail.title).not.toContain('Scroll on the rail to zoom');
   });
 
+  it('sizes the rail by the full broadcast VOD, seeks anywhere in it, and keeps growing while parked', async () => {
+    // MEASURED DEFECT this covers: the rail used to be sized by whichever of
+    // three scales won (backend archive, replay EXTINF, the player's own
+    // duration — the last one is OUR recording, so a live with a 1 h VOD showed
+    // a 2 min rail). Here the VOD is 1 h and our recording is the last 5 min.
+    const T = Math.floor(Date.now() / 1000);
+    const VOD_SEC = 3600;
+    let timelineCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/preview/live')) {
+        return new Response(JSON.stringify({ session_id: 's1', archive_duration: VOD_SEC }), { status: 200 });
+      }
+      if (url.includes('/api/preview/hls/s1/resource')) {
+        return new Response(
+          `#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:${VOD_SEC},no\nseg0.ts\n#EXT-X-ENDLIST\n`,
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/preview/session/s1/timeline')) {
+        timelineCalls += 1;
+        // The broadcast keeps running: every later poll reports a later `now`.
+        return new Response(JSON.stringify({
+          now: T + (timelineCalls > 1 ? 300 : 0),
+          is_live: true,
+          dvr: { start_wall: T - 300, end_wall: T - 10, segments: 145, bytes: 1 },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderPopup();
+    await screen.findByTitle('Fullscreen');
+
+    // The archive probe rides the first playback (a 4 s timer in jsdom) — fire
+    // it now so the seek below finds a resolved archive.
+    const video = document.querySelector('video') as HTMLVideoElement;
+    fireEvent(video, new Event('playing'));
+    const rail = screen.getByRole('slider', { name: 'Seek back into the broadcast (replay)' }) as HTMLInputElement;
+    await waitFor(() => expect(rail.disabled).toBe(false));
+    await waitFor(() => expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes('/api/preview/hls/s1/resource')),
+    ).toBe(true));
+    await act(async () => { /* let the probe's EXTINF sum land */ });
+
+    // ONE scale: the rail is the VOD's length (whole seconds), not our 5 min.
+    expect(parseFloat(rail.max)).toBeGreaterThanOrEqual(VOD_SEC);
+    expect(parseFloat(rail.max)).toBeLessThan(VOD_SEC + 5);
+    expect(rail.min).toBe('0');
+
+    // Zones mean what they say, and only where they are true.
+    const zones = document.querySelector('[data-rail-origin]') as HTMLElement;
+    expect(zones.getAttribute('data-rail-origin')).toBe('vod');
+    const vodZone = document.querySelector('[data-zone="vod"]') as HTMLElement;
+    const recZone = document.querySelector('[data-zone="recording"]') as HTMLElement;
+    const gapZone = document.querySelector('[data-zone="gap"]') as HTMLElement;
+    expect(vodZone).toBeTruthy();
+    // Our recording sits at the END of the VOD: ~5 min of ~60 min ≈ 91.7%.
+    expect(parseFloat(recZone.style.left)).toBeCloseTo(91.67, 0);
+    expect(parseFloat(recZone.style.width)).toBeCloseTo(8, 0);
+    // The measured VOD reaches the live edge, so there is no unseekable sliver
+    // to draw — and no zone is invented. The old code painted red over
+    // EVERYTHING after our recording, which is what swallowed the VOD.
+    expect(parseFloat(vodZone.style.width)).toBeCloseTo(100, 0);
+    expect(gapZone).toBeNull();
+
+    // SEEK ANYWHERE IN THE VOD: 20 min in, outside our recording → the platform
+    // VOD replay starts at that very second (the snapshot is 0-based on the VOD).
+    fireEvent.change(rail, { target: { value: '1200' } });
+    await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
+    const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
+    await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
+    expect(hls.startLoad).toHaveBeenCalledWith(1200);
+    await screen.findByRole('slider', { name: 'Seek within replay' });
+
+    // REAL-TIME GROWTH while the user is parked in the VOD: the next 2 s poll
+    // reports the broadcast 5 min longer. The rail grows; the playhead does not
+    // move (railTime is a rail second, and the rail's zero never shifts).
+    video.currentTime = 1200;
+    fireEvent(video, new Event('timeupdate'));
+    const parked = parseFloat(rail.value);
+    await waitFor(() => expect(timelineCalls).toBeGreaterThanOrEqual(2), { timeout: 5000 });
+    await waitFor(() => expect(parseFloat(rail.max)).toBeGreaterThanOrEqual(VOD_SEC + 300), { timeout: 2000 });
+    expect(parseFloat(rail.value)).toBe(parked);
+  });
+
   it('ArrowLeft in live mode switches to replay at railTime − 5s', async () => {
     mockFetchWithArchive();
     renderPopup();

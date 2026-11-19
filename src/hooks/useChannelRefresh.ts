@@ -6,6 +6,7 @@ import {
   isClipLikeFilter,
   type ChannelContentFilter,
 } from '../channelContentFilter';
+import { clipEraFetchWindow } from '../clipEra';
 import {
   CHANNEL_CLIP_FETCH_LIMIT,
   CHANNEL_FETCH_LIMIT,
@@ -67,9 +68,8 @@ export type UseChannelRefreshArgs = {
   updateChannel: (id: string, patch: Partial<SavedChannel>) => void;
   /** UI content filter — the default mode for a call that omits `contentMode`. */
   channelContentFilter: ChannelContentFilter;
-  /** Clips/Shorts window: days back, minimum window, and sort order. */
+  /** Clips/Shorts era step (the ladder in `clipEra.ts` derives the request). */
   clipRangeDays: number;
-  clipRangeMinDays: number;
   clipSort: 'date' | 'views';
   /** Called when a non-page, non-silent fetch starts (resets Show-more limits). */
   resetChannelListPaging: () => void;
@@ -98,7 +98,6 @@ export function useChannelRefresh({
   updateChannel,
   channelContentFilter,
   clipRangeDays,
-  clipRangeMinDays,
   clipSort,
   resetChannelListPaging,
 }: UseChannelRefreshArgs): UseChannelRefreshResult {
@@ -226,12 +225,17 @@ export function useChannelRefresh({
         // today's rows and read as an empty channel. Shorts therefore always
         // fetch the full window (days=0 => All) and sort by date.
         const shortsMode = mode === 'shorts';
+        // ONE request answers the whole month-sized era ladder (Today … 14d–1mo):
+        // the frontend filters those eras locally (clipEra.ts), so stepping the
+        // Range buttons costs no network. Measured 2026-11-19: a per-era ladder
+        // walk took 24-26 s on a channel that had nothing in any window.
+        const eraWindow = clipEraFetchWindow(clipRangeDays);
         const params = new URLSearchParams({
           platforms: clipPlatforms.join(','),
           limit: String(CHANNEL_CLIP_FETCH_LIMIT),
           page: String(pageNum),
-          days: String(shortsMode ? 0 : clipRangeDays),
-          min_days: String(shortsMode ? 0 : clipRangeMinDays),
+          days: String(shortsMode ? 0 : eraWindow.days),
+          min_days: String(shortsMode ? 0 : eraWindow.minDays),
           sort: shortsMode ? 'date' : clipSort,
           kick_slug: ch.kickSlug,
           twitch_login: ch.twitchSlug,
@@ -526,7 +530,7 @@ export function useChannelRefresh({
       channelRefreshPromisesRef.current.set(flightKey, task);
     }
     return task;
-  }, [updateChannel, channelContentFilter, clipRangeDays, clipRangeMinDays, clipSort, resetChannelListPaging, clearChannelRefreshFlight]);
+  }, [updateChannel, channelContentFilter, clipRangeDays, clipSort, resetChannelListPaging, clearChannelRefreshFlight]);
 
   return { refreshChannel, clearChannelRefreshFlight, isChannelRefreshInFlight };
 }
