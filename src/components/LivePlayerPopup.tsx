@@ -192,6 +192,81 @@ const LIVE_BACK_BUFFER_SEC = 20;
 /** Never land the back-buffer arrow seek ON the live edge — stay a hair below
  *  it (hls.js's own sync target rides ~liveSyncDuration behind the edge). */
 const LIVE_EDGE_SEEK_SAFETY_SEC = 0.75;
+/** How far below the newest seekable second a clamped drag lands. The newest
+ *  second is half-playable by definition (the platform is mid-publish), so the
+ *  clamp steps back one segment edge rather than onto it. */
+const LIVE_RAIL_CLAMP_BACK_SEC = 0.5;
+
+/** A drag on the live rail resolved to what playback can actually do. */
+export interface LiveRailSeekTarget {
+  /** Rail second to play: whole seconds from the VOD's first second. */
+  sec: number;
+  /** Which replay source serves that second — our recording ('dvr') or the
+   *  platform VOD ('archive'). */
+  source: 'archive' | 'dvr';
+  /** Offset to hand to that source. The archive snapshot is 0-based on the VOD,
+   *  so it takes the rail second as-is; our recording is 0-based on its own
+   *  first second, so it takes the rail second shifted by where green starts. */
+  playSec: number;
+  /** The drag landed in the unseekable sliver and was pulled back to the newest
+   *  second that exists. */
+  clamped: boolean;
+}
+
+/**
+ * The rail second → what playback does with it. Private: the rail's public
+ * mapping is the ratio pair below, and both go through this one answer.
+ *
+ * Nothing past the newest SEEKABLE second can play yet: a drag into the red
+ * sliver clamps to its left edge instead of jumping or going dead. Inside the
+ * green zone our own recording wins even when the VOD also covers that second —
+ * it is the newer, cheaper source, and it is the only source on a channel with
+ * no platform VOD.
+ */
+function resolveRailSecond(scale: LiveRailScale, sec: number): LiveRailSeekTarget {
+  const wanted = Number.isFinite(sec) ? sec : 0;
+  const newest = scale.seekableEndSec;
+  const clamped = newest > 0 && wanted > newest;
+  // The rail's own resolution is its finest step (0.1 s, zoomed), so a position
+  // rounded to it is the same position — and it keeps a ratio → seconds → ratio
+  // round trip from landing on 1199.9999999999998 where the user asked for 1200.
+  const at = Math.round((clamped
+    ? Math.max(scale.seekableStartSec, newest - LIVE_RAIL_CLAMP_BACK_SEC)
+    : wanted) * 10) / 10;
+  const green = scale.green;
+  const source: 'archive' | 'dvr' = green != null && at >= green.startSec && at <= green.endSec
+    ? 'dvr'
+    : 'archive';
+  return {
+    sec: at,
+    source,
+    playSec: source === 'dvr' ? Math.max(0, at - (green?.startSec ?? 0)) : at,
+    clamped,
+  };
+}
+
+/**
+ * Rail position ratio (0..1 of the whole rail) → the second a drag plays.
+ *
+ * The rail's scale is `liveRailScale` (see src/liveRailScale.ts), so this is
+ * the SAME mapping the drawn zones use — one authority for "where is the VOD,
+ * where is our recording, where does a seek land". The inverse is
+ * `liveRailRatio`, and the rail's own drag handler goes through both.
+ */
+export function liveRailSeekTarget(scale: LiveRailScale, ratio: number): LiveRailSeekTarget {
+  const r = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
+  return resolveRailSecond(scale, r * scale.durationSec);
+}
+
+/**
+ * Inverse of `liveRailSeekTarget`: the rail second → its position ratio (clamped
+ * into the rail). Round-trips every seekable second, which is what keeps a
+ * playhead, a zone edge and a drag on the same number line.
+ */
+export function liveRailRatio(scale: LiveRailScale, sec: number): number {
+  if (!(scale.durationSec > 0) || !Number.isFinite(sec)) return 0;
+  return Math.min(1, Math.max(0, sec / scale.durationSec));
+}
 
 // ---------------------------------------------------------------------------
 // Live captions clock anchor
@@ -603,13 +678,20 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // sliver. That write is gone; this is the only source of the VOD's length.
   // While the broadcast runs the VOD grows 1 s/s, so the rail's length is this
   // measurement plus the wall time since it (see railScale below).
-  const [vodMeasured, setVodMeasured] = useState<{ sec: number; atWall: number } | null>(null);
+  // `atWall` is stamped from SERVER time (the 2 s timeline poll's `now`) whenever
+  // that clock is known, and only a SERVER stamp may be extrapolated: a tab whose
+  // clock runs a minute fast used to draw a rail a minute longer than the VOD.
+  // Before the first poll there is only the browser clock, which dates the rail's
+  // zero (a static number) but is never used to grow it.
+  const [vodMeasured, setVodMeasured] = useState<{ sec: number; atWall: number; server: boolean } | null>(null);
   /** The VOD's first second — the rail's zero. Prefer the REAL anchor captured
    *  from the archive replay's PDT map (`vodStartAnchorWall`); otherwise the
-   *  first measurement's own start (`vodStartDerivedWall`), frozen so the rail
-   *  never slides under the user while it grows. */
+   *  first measurement's own start (`atWall - sec`), which the measurement
+   *  advances in lockstep so the zero never slides under the user. */
   const [vodStartAnchorWall, setVodStartAnchorWall] = useState<number | null>(null);
-  const [vodStartDerivedWall, setVodStartDerivedWall] = useState<number | null>(null);
+  /** Latest server wall clock from the timeline poll — the only clock the rail
+   *  is allowed to grow by. */
+  const serverNowRef = useRef<number | null>(null);
   const archiveReadyRef = useRef(false); // lazy archive resolved (replay rail usable)
   const [archiveReady, setArchiveReady] = useState(false);
   const [snapshotDuration, setSnapshotDuration] = useState(0); // replay: video.duration
@@ -666,13 +748,28 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
   /** Record the platform VOD's current length — the backend's EXTINF truth, from
    *  session creation, the lazy rail probe, or an archive snapshot the player
-   *  loaded. The FIRST measurement also fixes the rail's zero when no real
-   *  anchor has been seen yet: a later (larger) measurement must GROW the rail,
-   *  never move its start under the user. */
-  const markVodLength = useCallback((sec: number, atWall = Date.now() / 1000) => {
+   *  loaded. A later, LARGER measurement grows the rail; a smaller one is the
+   *  same VOD seen through a shorter snapshot and is dropped.
+   *
+   *  Each measurement is stamped with the wall instant it was taken: the server's
+   *  clock when a poll has reported one, otherwise this browser's — flagged, so
+   *  the rail may date its zero from it but never extrapolate growth from it.
+   *  The zero is derived per render as `atWall - sec`, and a bigger `sec` one
+   *  stamp later yields the same zero, so growth extends the rail's right edge
+   *  and never drags second 0 under a parked user. */
+  const markVodLength = useCallback((sec: number) => {
     if (!(sec > 0) || !Number.isFinite(sec)) return;
-    setVodMeasured((prev) => (prev != null && prev.sec >= sec ? prev : { sec, atWall }));
-    setVodStartDerivedWall((prev) => (prev != null ? prev : atWall - sec));
+    const server = serverNowRef.current;
+    setVodMeasured((prev) => {
+      if (prev != null && prev.sec >= sec) return prev;
+      return {
+        sec,
+        // Carry a known stamp forward: a re-measure between two polls keeps the
+        // rail growing from the last real clock rather than resetting it.
+        atWall: server ?? prev?.atWall ?? Date.now() / 1000,
+        server: server != null || prev?.server === true,
+      };
+    });
   }, []);
 
   const channelUrl = useMemo(() => {
@@ -2135,9 +2232,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       sessionPlatformRef.current = (activeEntry.platform || '').toLowerCase();
       // A new session is a new broadcast: the rail's scale starts over, and the
       // body's own archive length is its first (authoritative) measurement.
+      // The previous session's server clock is not this broadcast's clock.
       setVodMeasured(null);
       setVodStartAnchorWall(null);
-      setVodStartDerivedWall(null);
+      serverNowRef.current = null;
       markVodLength(res.archive_duration ?? 0);
 
       // Warm the LIVE rail: the backend resolves the DVR archive lazily on
@@ -2665,44 +2763,47 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   }, [switchToReplay]);
 
   const handleRailChange = useCallback((next: number) => {
-    // One scale (see liveRailScale): the rail second is a VOD second. Nothing
-    // past the newest SEEKABLE second can be played yet, so a drag or arrow
-    // press that lands in the red sliver clamps to the edge of what is real.
+    // One scale (see liveRailScale): the rail second is a VOD second, and
+    // `liveRailSeekTarget` is the only place that decides what a drag plays —
+    // which second, which source, and whether the drag had to be clamped out of
+    // the not-yet-published sliver.
     const scale = railScaleRef.current;
-    const newestSeekable = scale?.seekableEndSec ?? 0;
-    const target = newestSeekable > 0 && next > newestSeekable
-      ? Math.max(0, newestSeekable - 0.5)
-      : next;
-    const green = scale?.green ?? null;
-    const inGreen = green != null && target >= green.startSec && target <= green.endSec;
+    if (!scale) return;
+    // The range input already speaks rail seconds; resolveRailSecond is the one
+    // place that turns any rail position into what playback does with it.
+    const target = resolveRailSecond(scale, next);
     if (mode === 'live') {
       // Dragging back in LIVE mode switches to REPLAY at the dragged position:
       // inside the green zone that is OUR recording, otherwise the platform VOD.
-      scheduleReplaySwitch(target, inGreen ? 'dvr' : 'archive');
+      scheduleReplaySwitch(target.sec, target.source);
       return;
     }
-    const video = videoRef.current;
     // A drag inside the zone we are already replaying stays on THIS source
     // (our recording only covers the green range; the VOD covers the rest).
     const wantSource: 'archive' | 'dvr' = replaySourceRef.current === 'dvr' ? 'dvr' : 'archive';
-    if (inGreen !== (wantSource === 'dvr')) {
-      scheduleReplaySwitch(target, inGreen ? 'dvr' : 'archive');
+    if (target.source !== wantSource) {
+      scheduleReplaySwitch(target.sec, target.source);
       return;
     }
     if (wantSource === 'dvr') {
       // Our recording's snapshot is 0-based on its own first second — inside
       // the loaded snapshot the target can be seeked natively.
-      const recTarget = Math.max(0, target - (green?.startSec ?? 0));
+      const green = scale.green;
       const recLen = green ? green.endSec - green.startSec : 0;
-      if (video && recTarget <= recLen - 0.5) video.currentTime = recTarget;
-      else scheduleReplaySwitch(target, 'dvr');
+      if (videoRef.current && target.playSec <= recLen - LIVE_RAIL_CLAMP_BACK_SEC) {
+        videoRef.current.currentTime = target.playSec;
+      } else {
+        scheduleReplaySwitch(target.sec, 'dvr');
+      }
       return;
     }
-    const { inSnapshot } = replaySeekTarget(target, snapshotDuration);
-    if (inSnapshot && video) {
-      video.currentTime = Math.max(0, target);
+    const { inSnapshot } = replaySeekTarget(target.sec, snapshotDuration);
+    if (inSnapshot && videoRef.current) {
+      // The archive snapshot is 0-based on the VOD, so the rail second IS the
+      // snapshot second — no shift.
+      videoRef.current.currentTime = Math.max(0, target.playSec);
     } else {
-      scheduleReplaySwitch(target, 'archive'); // past the snapshot edge — re-snapshot and land there
+      scheduleReplaySwitch(target.sec, 'archive'); // past the snapshot edge — re-snapshot and land there
     }
   }, [mode, snapshotDuration, scheduleReplaySwitch]);
 
@@ -2881,19 +2982,29 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // archive snapshot the player loaded — never by our recording's duration).
   const archiveDuration = vodMeasured?.sec ?? 0;
   const railScale = useMemo(() => {
-    // The VOD of a RUNNING broadcast grows 1 s per second of wall time; that is
-    // what makes the slider update in real time without another request. When
-    // the poll says the stream ended, the length freezes at the last value.
-    const nowWall = Math.max(Date.now() / 1000, timelineNow ?? 0);
-    const vodLenSec = vodMeasured != null
-      ? vodMeasured.sec + (timelineLive ? Math.max(0, nowWall - vodMeasured.atWall) : 0)
-      : 0;
+    // MEASURED DEFECT (2026-11-19): a 1 h VOD re-measured 5 min later made the
+    // rail claim 3 599 s instead of 3 900, because growth was `Date.now()` —
+    // fractional — minus a stamp taken from the same `Date.now()`, so 300 s of
+    // growth lost its fraction under the floor in `railMax`. Growth now comes
+    // from the SERVER clock alone (the 2 s timeline poll's `now`) and only while
+    // the broadcast is live: whole seconds on both sides of the subtraction, the
+    // same answer wherever this tab runs, and a stream that has ended keeps the
+    // length it ended at.
+    const grownSec = vodMeasured == null
+      ? 0
+      : vodMeasured.server && timelineLive && timelineNow != null
+        ? vodMeasured.sec + Math.max(0, timelineNow - vodMeasured.atWall)
+        : vodMeasured.sec;
+    const nowWall = timelineNow ?? Date.now() / 1000;
+    // The rail's zero is the VOD's FIRST second. The real anchor — the archive
+    // replay's PDT map — wins; otherwise the measurement dates it. It uses the
+    // MEASURED length, never the grown one, so growth extends the rail's right
+    // edge and never moves second 0 under the user.
     const vodStartWall = vodStartAnchorWall
-      ?? vodStartDerivedWall
-      ?? (vodMeasured != null ? vodMeasured.atWall - vodMeasured.sec : null);
+      ?? (vodMeasured == null ? null : vodMeasured.atWall - vodMeasured.sec);
     return liveRailScale({
       vodStartWall,
-      vodEndWall: vodStartWall != null && vodLenSec > 0 ? vodStartWall + vodLenSec : null,
+      vodEndWall: vodStartWall != null && grownSec > 0 ? vodStartWall + grownSec : null,
       // The rail's right edge IS the live edge: the player's PDT map when it has
       // one, otherwise the wall clock.
       liveEdgeWall: timelineLive ? Math.max(liveEdgeWall ?? 0, nowWall) : liveEdgeWall,
@@ -2901,7 +3012,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       recEndWall: dvrCov?.end_wall ?? null,
       now: nowWall,
     });
-  }, [vodMeasured, vodStartAnchorWall, vodStartDerivedWall, timelineLive, timelineNow, liveEdgeWall, dvrCov]);
+  }, [vodMeasured, vodStartAnchorWall, timelineLive, timelineNow, liveEdgeWall, dvrCov]);
   // Whole seconds: the rail's max is a slider bound, and a 2 s poll tick must
   // not resize the track by fractions of a pixel.
   const railMax = Math.max(1, Math.floor(railScale.durationSec));
@@ -2927,7 +3038,22 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         const data = await res.json();
         if (cancelled) return;
         setDvrCov(data.dvr ?? null);
-        if (typeof data.now === 'number' && Number.isFinite(data.now)) setTimelineNow(data.now);
+        const serverNow = typeof data.now === 'number' && Number.isFinite(data.now) ? data.now : null;
+        if (serverNow != null) {
+          serverNowRef.current = serverNow;
+          setTimelineNow(serverNow);
+          // A measurement taken before this poll (session creation) carries only
+          // the browser's stamp. The poll runs the moment the session exists, so
+          // dating that measurement NOW is accurate to that sub-second gap — and
+          // it replaces the browser's clock outright, which is what removes the
+          // skew. A measurement older than this window is left unstamped rather
+          // than dated by a poll that has nothing to do with it: the rail then
+          // shows the measured length and never invents the difference.
+          setVodMeasured((prev) => (prev != null && !prev.server
+            && Date.now() / 1000 - prev.atWall <= 30
+            ? { ...prev, atWall: serverNow, server: true }
+            : prev));
+        }
         setTimelineLive(data.is_live !== false);
       } catch {
         /* recording is an enhancement; a failed poll changes nothing */

@@ -5,7 +5,6 @@ Production evidence this exists for (live H:\\VOD.RIP-data\\archive.db, read-onl
     id=chat-youtube-0FH0wZfZ82Q  kind=chat  created 2026-08-07T15:13:42Z
                               heartbeat 2026-10-04T09:41:11Z  progress 0.0
                               attempts 0  max_attempts 3  next_retry_at NULL
-
 A two-month-old job with a same-day heartbeat and a zero attempt count.
 
 The failure is NOT that the old rule cannot see the row: at read time the
@@ -584,13 +583,10 @@ def test_a_stuck_download_ages_out_on_the_work_signal_while_the_watchdog_runs():
     # makes the distinction available at all.
     assert row["work_heartbeat"] < row["heartbeat"], (
         "precondition: the two signals are actually distinguishable")
-
-
 def test_a_claim_stamps_the_work_signal_even_though_a_watchdog_touch_does_not():
     """An executor CLAIMING the job is the event the stamp means, and it is
     distinguishable from the watchdog that later refreshes the same row."""
     from services.archive_transcribe import _claim_next_job
-
     job = _running_chat_job("chat-test-claim-stamp")
     before = _row(job)["work_heartbeat"]
     time.sleep(1.05)
@@ -603,15 +599,12 @@ def test_a_claim_stamps_the_work_signal_even_though_a_watchdog_touch_does_not():
     claimed = _claim_next_job()
     assert claimed and claimed["id"] == job
     assert _row(job)["work_heartbeat"], "the claim did not stamp the work signal"
-
-
 def test_reaper_release_and_reclaim_release_both_cost_exactly_one_attempt(
         logf, cpu):
     """The reaper's release is the OTHER route to the same budget, and it is
     unaffected by the reclaim fix. It still goes through the real
     update_job(status='failed') retry machinery, so attempts increments and a
     next_retry_at backoff appears.
-
     Renamed from `test_reaper_is_what_makes_the_relaunch_cost_an_attempt`:
     the reclaim now costs an attempt itself, so the reaper is no longer the
     only thing that charges one. Assertion values are unchanged — this is a
