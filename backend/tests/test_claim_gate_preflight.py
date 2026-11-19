@@ -51,9 +51,16 @@ class _NullCtx:
         return False
 
 
-def test_closed_gate_exits_before_the_model_load(worker):
+def test_closed_gate_exits_before_the_model_load(worker, monkeypatch):
     at, ran = worker
-    at.claim_gate_reason = lambda: "user focus on kick titiltei — other transcribe rows wait"
+    # monkeypatch, never a bare assignment: `at` is a MODULE, so `at.x = v`
+    # survives the test and every later file in the session sees it (measured
+    # 2026-11-19: this file left `claim_gate_reason` raising "db gone", and all
+    # six arms of test_claim_gate_reason.py died on it when both ran in one
+    # slice).
+    monkeypatch.setattr(
+        at, "claim_gate_reason",
+        lambda: "user focus on kick titiltei — other transcribe rows wait")
 
     with pytest.raises(_Exited):
         at.run_worker(once=True)
@@ -61,22 +68,24 @@ def test_closed_gate_exits_before_the_model_load(worker):
     assert ran["value"] is False, "the pass loaded the model for a gate that could not claim"
 
 
-def test_a_claim_defect_still_runs_the_pass(worker):
+def test_a_claim_defect_still_runs_the_pass(worker, monkeypatch):
     at, ran = worker
-    at.claim_gate_reason = lambda: "659 row(s) are due but none was claimed — that is a CLAIM DEFECT, not a gate"
+    monkeypatch.setattr(
+        at, "claim_gate_reason",
+        lambda: "659 row(s) are due but none was claimed — that is a CLAIM DEFECT, not a gate")
 
     at.run_worker(once=True)
 
     assert ran["value"] is True, "a broken gate must never be hidden by the preflight"
 
 
-def test_unreadable_gate_runs_the_pass(worker):
+def test_unreadable_gate_runs_the_pass(worker, monkeypatch):
     at, ran = worker
 
     def boom():
         raise RuntimeError("db gone")
 
-    at.claim_gate_reason = boom
+    monkeypatch.setattr(at, "claim_gate_reason", boom)
 
     at.run_worker(once=True)
 
