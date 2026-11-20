@@ -196,6 +196,15 @@ def latest_per_channel_candidates(limit_per_channel: Optional[int] = None) -> li
                       ) AS rn
                  FROM videos v
                 WHERE v.platform IN ('youtube','twitch','kick')
+                  -- A live row is a PLACEHOLDER (see archive_db.
+                  -- is_live_placeholder): the scheduler skips it at
+                  -- archive_scheduler.py:849, so letting it occupy an rn slot
+                  -- spends the channel's newest-N window on work that cannot
+                  -- run. MEASURED 2026-11-20 on the live archive: 143 of 484
+                  -- rows inside the newest-5 windows were placeholders, and 10
+                  -- channels had ALL of their window on them, so no real VOD of
+                  -- theirs was ever a candidate. Same predicate, one source.
+                  AND NOT {placeholder}
                   AND (v.status='ready' OR v.platform='youtube'
                        OR v.archive_path IS NULL OR v.archive_path = '')
                   AND NOT EXISTS (SELECT 1 FROM transcripts t
@@ -203,7 +212,9 @@ def latest_per_channel_candidates(limit_per_channel: Optional[int] = None) -> li
              )
             WHERE rn <= ?
             ORDER BY COALESCE(started_at, created_at) DESC, duration_sec ASC
-            LIMIT ?""",
+            LIMIT ?""".replace(
+            "{placeholder}", archive_db.live_placeholder_sql("v.video_id")
+        ),
         (per_channel, pool),
     )
     return list(rows)
@@ -328,8 +339,17 @@ def active_focus(max_age_s: float = FOCUS_TTL_S) -> Optional[tuple[str, str]]:
 
     Expired rows are deleted on read so a stale focus cannot wedge the
     queue, and a crash mid-write leaves at most one expired row behind. A
-    focus whose transcribe row is already terminal is dropped the same way: it
-    can no longer be claimed, so keeping it only shuts the lane."""
+    focus whose transcribe row can no longer be CLAIMED is dropped the same
+    way: it shuts the lane and protects nothing. That is two shapes, not one:
+    a terminal row ('done'/'failed'), and NO row at all — the focus clause
+    `kind <> 'transcribe' OR (platform, video_id) = focus` matches no job for
+    a video that has none, and the app re-stamps the focus every 120 s while
+    the owner stays on it, so the lane stayed shut indefinitely. MEASURED
+    2026-11-20: worker.log holds 58 "transcribe claim gate" passes shut by
+    this line, 4 of the 9 focus targets had NO archive_jobs row whatsoever
+    (twitch 928931401, youtube adW97cuJ90o / N7OvDb12pGA / wdMArdE7vtA) and
+    29 of the 58 were the single video 928931401 — the last worker pass ever
+    recorded (2026-11-19 08:32) was shut by a video with no work queued."""
     from services import archive_db  # lazy: avoids an import cycle
 
     if not focus_pauses_queue():
@@ -347,8 +367,9 @@ def active_focus(max_age_s: float = FOCUS_TTL_S) -> Optional[tuple[str, str]]:
             continue
         platform, video_id = str(row["platform"]), str(row["video_id"])
         status = _focus_job_status(platform, video_id)
-        if status is not None and status not in _FOCUS_OPEN_STATUSES:
-            # Finished/failed VOD: not work, so it must not hold the lane.
+        if status is None or status not in _FOCUS_OPEN_STATUSES:
+            # Terminal or absent job: not claimable work, so it must not hold
+            # the lane. (status is None means no transcribe row at all.)
             try:
                 archive_db.execute(
                     "DELETE FROM user_focus WHERE platform=? AND video_id=?",

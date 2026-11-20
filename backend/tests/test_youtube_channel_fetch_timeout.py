@@ -96,6 +96,14 @@ def test_channel_fetch_call_sites_are_executor_bound_and_timeout_wrapped() -> No
     """
     src = (_BACKEND / "routers" / "channels.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
+    # The route's own fetches dispatch to USER_CHANNEL_EXECUTOR (the 2026-11-20
+    # pool split: a click must never queue behind the background crawl that
+    # shares CHANNEL_EXECUTOR). `_fetch_one` takes its pool as a PARAMETER
+    # because it serves both callers, so the parameter name is accepted here
+    # and the call sites are checked separately below — the invariant this test
+    # owns is "executor-bound, never the event loop, never the DEFAULT pool".
+    _OK_POOLS = {"CHANNEL_EXECUTOR", "USER_CHANNEL_EXECUTOR", "CLIP_EXECUTOR"}
+    _OK_POOL_ARGS = _OK_POOLS | {"pool"}
     wrapped = 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -115,7 +123,7 @@ def test_channel_fetch_call_sites_are_executor_bound_and_timeout_wrapped() -> No
         )
         if not is_our_timeout:
             continue  # clips/stream timeouts of other platforms
-        # the awaited coroutine must be an executor dispatch on CHANNEL_EXECUTOR
+        # the awaited coroutine must be an executor dispatch on a channel pool
         call = node.args[0]
         dispatches_channel_pool = False
         for sub in ast.walk(call):
@@ -125,14 +133,57 @@ def test_channel_fetch_call_sites_are_executor_bound_and_timeout_wrapped() -> No
                 and sub.func.attr == "run_in_executor"
                 and sub.args
                 and isinstance(sub.args[0], ast.Name)
-                and sub.args[0].id == "CHANNEL_EXECUTOR"
+                and sub.args[0].id in _OK_POOL_ARGS
             ):
                 dispatches_channel_pool = True
         assert dispatches_channel_pool, (
             "a YOUTUBE_CHANNEL_FETCH_TIMEOUT_SEC wait_for is not dispatching to "
-            "CHANNEL_EXECUTOR — the fetch would run on the event loop"
+            "a channel pool — the fetch would run on the event loop"
         )
         wrapped += 1
+
+    # Every call to the pool-parameterized helpers must actually HAND it a real
+    # pool: `_fetch_one(..., None)` or a kwarg-less call would put the fetch on
+    # the DEFAULT executor, which is the starvation this split removed. A call
+    # that forwards its own declared `pool` parameter is fine — that is the
+    # `_fetch_platforms -> _fetch_one` hop, and the outer call site is checked
+    # by the same rule. The scope must be resolved to the INNERMOST enclosing
+    # function: `_fetch_platforms` is nested inside the route handler, whose own
+    # params do not include `pool`.
+    _HELPERS = {"_fetch_one", "_fetch_platforms"}
+    scopes = [
+        (
+            n.lineno,
+            getattr(n, "end_lineno", n.lineno),
+            {a.arg for a in n.args.args + n.args.kwonlyargs},
+        )
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
+    ]
+    checked = 0
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _HELPERS
+        ):
+            continue
+        enclosing = [
+            (end - start, params)
+            for start, end, params in scopes
+            if start <= node.lineno <= end
+        ]
+        own_params = min(enclosing, key=lambda t: t[0])[1] if enclosing else set()
+        names = [a.id for a in node.args if isinstance(a, ast.Name)] + [
+            kw.value.id for kw in node.keywords if isinstance(kw.value, ast.Name)
+        ]
+        passed = [n for n in names if n in _OK_POOLS or (n == "pool" and n in own_params)]
+        assert passed, (
+            f"{node.func.id}() at line {node.lineno} does not pass a "
+            f"concrete channel pool — the fetch would land on the default executor"
+        )
+        checked += 1
+    assert checked >= 3, f"expected the helper call sites to pass a pool, found {checked}"
     assert wrapped >= 4, (
         f"expected the 4 YouTube fetch call sites wrapped with the timeout, found {wrapped}"
     )

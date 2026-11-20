@@ -265,21 +265,44 @@ export function isFullArchive(row: {
  * view keeps the original order and gains no streams button, because there the
  * streams rows are merged into VODs (see `selectChannelContent`).
  *
+ * Shorts is a YouTube-only concept in this UI. OWNER (2026-11-20), on a live
+ * popup for a channel showing Kick + Twitch + YouTube: "EM LIVE COM MAIS DE
+ * UMA PLATAFORMA, CASO YOUTUBE NAO ESTEJA FILTRADO, NAO E PRA TER O FILTRO
+ * CHAMADO 'SHORTS'" — so whenever YouTube is among the VISIBLE platforms the
+ * multi-platform row offers VODs/Clips only. The button survives on a
+ * YouTube-only view (branch below) and on a multi-platform row with the
+ * YouTube filter off, where Shorts is the only filter that can show those rows.
+ *
  * This lives here rather than inline in the panel so the ORDER is an assertion
  * under test instead of a comment nobody can fail.
  */
+export type ChannelContentTabOptions = {
+  /** Every platform this channel could show is YouTube. */
+  youtubePlatformOnly: boolean;
+  /** YouTube is among the VISIBLE platforms, even when it is not the only one. */
+  youtubeVisible: boolean;
+};
+
 export function channelContentTabs(
-  youtubePlatformOnly: boolean,
+  opts: ChannelContentTabOptions,
 ): readonly { key: ChannelContentFilter; label: string }[] {
-  return youtubePlatformOnly
-    ? [
-        { key: 'vods', label: 'Videos' },
-        { key: 'streams', label: 'VODs' },
-        { key: 'shorts', label: 'Shorts' },
-      ]
-    : [
-        { key: 'vods', label: 'VODs' },
-        { key: 'shorts', label: 'Shorts' },
-        { key: 'clips', label: 'Clips' },
-      ];
+  const { youtubePlatformOnly, youtubeVisible } = opts;
+  if (youtubePlatformOnly) {
+    return [
+      { key: 'vods', label: 'Videos' },
+      { key: 'streams', label: 'VODs' },
+      { key: 'shorts', label: 'Shorts' },
+    ];
+  }
+  if (youtubeVisible) {
+    return [
+      { key: 'vods', label: 'VODs' },
+      { key: 'clips', label: 'Clips' },
+    ];
+  }
+  return [
+    { key: 'vods', label: 'VODs' },
+    { key: 'shorts', label: 'Shorts' },
+    { key: 'clips', label: 'Clips' },
+  ];
 }

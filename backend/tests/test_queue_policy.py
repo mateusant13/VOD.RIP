@@ -113,6 +113,22 @@ def test_per_channel_cap_does_not_starve_other_channels(_clean):
     assert len([v for v in got if v.startswith("qp-busy")]) == 5
 
 
+def test_live_placeholders_do_not_spend_the_window(_clean):
+    """A live placeholder is not a VOD: it must not occupy an rn slot.
+
+    MEASURED 2026-11-20 on the live archive: 143 of the 484 rows inside the
+    newest-5 windows were `*-live-*` rows the scheduler skips at
+    archive_scheduler.py:849, and 10 channels (kick gaules/xqc/Mandiocaa,
+    twitch midpeco/surtepi/…) had their ENTIRE window on placeholders, so no
+    real VOD of theirs was ever a scheduler candidate."""
+    for i in range(3):
+        _video(f"twitch-live-qp-live-{i}", "qp-chan-ph",
+               f"2026-09-{i + 10:02d}T00:00:00Z", duration=3600.0)
+    _video("qp-real-vod", "qp-chan-ph", "2026-08-01T00:00:00Z", duration=900.0)
+    vids = [r["video_id"] for r in queue_policy.latest_per_channel_candidates()]
+    assert vids == ["qp-real-vod"], vids
+
+
 def test_transcribed_videos_are_never_candidates(_clean):
     _video("qp-done", "qp-chan-c", "2026-07-01T00:00:00Z")
     archive_db.insert_transcript("twitch", "qp-done", [
@@ -230,10 +246,18 @@ def test_the_permission_gates_the_setting(monkeypatch):
 
 # --- user focus ----------------------------------------------------------
 def test_focus_recorded_and_expires(_clean):
+    # A focus only counts while its VOD still has OPEN work: a focus with no
+    # transcribe job at all is dropped on read (see
+    # test_focus_without_any_job_does_not_shut_the_lane), so seed the job the
+    # endpoint would have bumped.
+    archive_db.enqueue_job("transcribe-twitch-qp-focus-1", "transcribe",
+                           "twitch", "qp-focus-1")
     assert queue_policy.active_focus() is None
     archive_db.set_user_focus("twitch", "qp-focus-1")
     assert queue_policy.active_focus() == ("twitch", "qp-focus-1")
     # A second focus REPLACES the first: exactly one item holds focus.
+    archive_db.enqueue_job("transcribe-twitch-qp-focus-2", "transcribe",
+                           "twitch", "qp-focus-2")
     archive_db.set_user_focus("twitch", "qp-focus-2")
     assert queue_policy.active_focus() == ("twitch", "qp-focus-2")
     # An old record is ignored (and pruned) — a crashed app cannot wedge the
@@ -249,6 +273,8 @@ def test_focus_recorded_and_expires(_clean):
 
 
 def test_focus_can_be_disabled(_clean, monkeypatch):
+    archive_db.enqueue_job("transcribe-twitch-qp-focus-3", "transcribe",
+                           "twitch", "qp-focus-3")
     archive_db.set_user_focus("twitch", "qp-focus-3")
     monkeypatch.setenv(queue_policy.ENV_FOCUS_PAUSE, "0")
     assert queue_policy.active_focus() is None
@@ -276,8 +302,23 @@ def test_focus_on_a_finished_job_does_not_shut_the_lane(_clean):
         "a focus on a terminal job must be deleted, not just ignored")
 
 
+def test_focus_without_any_job_does_not_shut_the_lane(_clean):
+    """A focus on a video with NO transcribe job protects nothing.
+
+    MEASURED 2026-11-20: the claim ANDs `kind <> 'transcribe' OR (platform,
+    video_id) = focus`, which matches no row for a video that has none, so one
+    browsing stamp shut every transcribe claim for FOCUS_TTL_S — and the app
+    re-stamps every 120 s, so the lane stayed shut while the owner browsed.
+    worker.log held 58 such passes; 4 of the 9 focus targets had no job row and
+    29 of the 58 were the single video twitch/928931401."""
+    archive_db.set_user_focus("twitch", "qp-focus-nojob")
+    assert queue_policy.active_focus() is None
+    assert archive_db.query("SELECT 1 FROM user_focus") == [], (
+        "a focus with no job behind it must be deleted, not just ignored")
+
+
 def test_focus_on_an_open_job_still_wins(_clean):
-    """The guard is about TERMINAL rows only: a queued focus still holds."""
+    """The guard is about TERMINAL and ABSENT rows only: a queued focus holds."""
     archive_db.enqueue_job("qp-focus-open", "transcribe", "kick", "qp-focus-open")
     archive_db.set_user_focus("kick", "qp-focus-open")
     assert queue_policy.active_focus() == ("kick", "qp-focus-open")

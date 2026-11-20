@@ -30,6 +30,13 @@ from services import archive_db  # noqa: E402  (env must be set first)
 from routers.archive import _maybe_enrich, archive_search  # noqa: E402
 
 
+    # The search TRANSCRIBE producer now asks the same permission the consumer
+    # does (`queue_policy.auto_transcribe_enabled` reads the feature flag), so a
+    # producer test needs the permission ON. Patching the module attribute is
+    # enough: queue_policy imports `is_enabled` inside the function.
+    from services import feature_registry as _fr
+
+    monkeypatch.setattr(_fr, "is_enabled", lambda name: True)
 def test_worker_heartbeat_age():
     """The health endpoint's liveness probe: age of the last stamp, None if
     never stamped (missing row is not a crash)."""
@@ -148,8 +155,11 @@ async def test_chat_enrichment_picks_relevance_matches(monkeypatch):
         assert "twitch-live-fake-999" not in calls, (
             "watchdog synthetic rows must be excluded from auto-backfill"
         )
-        assert [e["video_id"] for e in kicked] == ["1234001", "1234002"]
-        assert all(e["kind"] == "chat" for e in kicked)
+        assert [e["video_id"] for e in kicked if e["kind"] == "chat"] == ["1234001", "1234002"]
+        assert {e["kind"] for e in kicked} <= {"chat", "transcribe"}, (
+            "only the chat half is in scope here; twitch rows are transcript "
+            "candidates too, so a 'transcribe' entry may follow them"
+        )
         assert kicked[0]["title"] == "gaming review marathon"
     finally:
         release.set()
@@ -336,6 +346,66 @@ async def test_transcribe_skips_covered_and_recently_failed(monkeypatch):
         archive_db.execute("DELETE FROM transcripts WHERE video_id=?", (vid,))
         archive_db.execute("DELETE FROM videos WHERE video_id=?", (vid,))
         media.unlink(missing_ok=True)
+
+
+# --- (c2) Twitch/Kick rows are candidates with NO local file ---------------
+
+
+def test_transcribe_candidates_include_fileless_twitch(monkeypatch):
+    """A Twitch VOD has no local path until the worker pulls its audio.
+
+    MEASURED 2026-11-20: `?q=mandy&platform=twitch&channel=alanzoka&
+    source=transcript` answered 0 hits and 0 enriching because the candidate
+    SQL required `status='ready' AND archive_path IS NOT NULL` and the disk
+    probe then dropped every row without a file — the worker pulls Twitch/Kick
+    audio itself (`_prefetch_twitch_kick_audio`), so a file was never required.
+    """
+    vid = "tw-vod-1"
+    _upsert("twitch", vid, channel="alanzoka", title="mandy pia mentira",
+            status="known", duration_sec=180.0)
+    archive_db.execute("DELETE FROM archive_jobs WHERE platform='twitch' AND video_id=?", (vid,))
+    _reset_enrichment_state()
+    try:
+        enriching = _maybe_enrich(platform="twitch", channel="alanzoka",
+                                  source="transcript", q="mandy")
+        assert any(e["kind"] == "transcribe" and e["video_id"] == vid for e in enriching), (
+            "a file-less Twitch VOD must be enqueued: the worker fetches the audio"
+        )
+        job = archive_db.latest_job("twitch", vid, kind="transcribe")
+        assert job is not None and job["status"] == "queued"
+        # A live placeholder is NOT a VOD and must never reach the queue.
+        _upsert("twitch", "twitch-live-alanzoka-1795093996000", channel="alanzoka",
+                title="mandy live", status="known", duration_sec=3600.0,
+                started_at="2026-11-20T00:00:00Z")
+        archive_db.execute("DELETE FROM archive_jobs WHERE platform='twitch' AND video_id=?", (vid,))
+        _reset_enrichment_state()
+        enriching = _maybe_enrich(platform="twitch", channel="alanzoka",
+                                  source="transcript", q="mandy")
+        assert all(e["video_id"] != "twitch-live-alanzoka-1795093996000" for e in enriching)
+    finally:
+        _reset_enrichment_state()
+        archive_db.execute("DELETE FROM archive_jobs WHERE platform='twitch' AND video_id IN (?,?)",
+                           (vid, "twitch-live-alanzoka-1795093996000"))
+        archive_db.execute("DELETE FROM videos WHERE video_id IN (?,?)",
+                           (vid, "twitch-live-alanzoka-1795093996000"))
+
+
+def test_transcribe_is_not_enqueued_while_the_feature_is_off(monkeypatch):
+    """A queued row no consumer will claim is the /api/archive/jobs lie."""
+    import services.feature_registry as _fr
+
+    vid = "tw-vod-2"
+    _upsert("twitch", vid, channel="qp-off", title="off", status="known")
+    _reset_enrichment_state()
+    monkeypatch.setattr(_fr, "is_enabled", lambda name: False)
+    try:
+        enriching = _maybe_enrich(platform="twitch", channel="qp-off",
+                                  source="transcript", q="off")
+        assert not any(e["kind"] == "transcribe" for e in enriching)
+        assert archive_db.latest_job("twitch", vid, kind="transcribe") is None
+    finally:
+        _reset_enrichment_state()
+        archive_db.execute("DELETE FROM videos WHERE video_id=?", (vid,))
 
 
 # --- endpoint gate: archive_smart_enrich ------------------------------------

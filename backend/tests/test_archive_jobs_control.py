@@ -168,6 +168,10 @@ async def test_enqueue_endpoint_exposes_priority():
 
 @pytest.mark.asyncio
 async def test_focus_endpoint_stamps_and_releases():
+    # The endpoint bumps the focused VOD's job; a focus with no job behind it
+    # holds no lane and is dropped on read, so the row must exist first.
+    archive_db.enqueue_job("transcribe-twitch-ctl-focus", "transcribe",
+                           "twitch", "ctl-focus")
     async with _client() as client:
         r = await client.post("/api/archive/focus",
                               json={"platform": "twitch", "video_id": "ctl-focus"})

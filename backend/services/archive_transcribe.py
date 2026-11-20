@@ -2866,7 +2866,22 @@ def _parakeet_batch_size() -> int:
     1, _PARAAKEET_BATCH_MAX). CPU provider -> 1 (the A/B-measured sequential
     sweet spot — byte-identical to the pre-batch path). Unknown free VRAM
     (0) -> 1. VODRIP_PARAAKEET_BATCH caps the result (0/absent = VRAM-
-    derived)."""
+    derived).
+
+    MEASURED 2026-11-20 on 600 s of real Twitch audio on the CPU provider
+    (the GPU was unavailable — see below): batch=1 125.25 s (4.8x realtime),
+    batch=8 308.58 s (1.9x). Bigger batches are 2.5x SLOWER on CPU, so the
+    provider check returning 1 is a measurement, not a fallback.
+
+    THE REAL BOTTLENECK IS THE MISSING CUDA PROVIDER, not any batch choice.
+    Measured the same day: `_load_parakeet(provider="cuda")` failed with
+    `ONNXRuntimeError ... onnxruntime_providers_cuda.dll ... Error 1114` and
+    the lane fell back to CPU "for the rest of this process", so a 40-minute
+    VOD decodes at ~4.8x instead of Redux's GPU RTF. Sotto's matched
+    benchmark on this box records what the GPU unlocks: Redux full-cohort
+    RTF 0.1615 vs Ultra (Photon) RTF 0.0046 — i.e. fixing the provider DLL
+    is worth more than every batching tweak combined, and Ultra is ~35x
+    Redux once it loads."""
     if _parakeet_provider() != "cuda":
         return 1
     now = time.monotonic()
@@ -4729,6 +4744,20 @@ def _vad_thread_count() -> int:
 def _load_vad() -> Any:
     """Build one Silero VAD model (torch .jit by default, ONNX opt-in).
 
+    MEASURED 2026-11-20 on 300 s of real Twitch stream audio (alanzoka VOD
+    2932200023 window), each arm forcing a real model reload — the earlier
+    "ONNX is 2x faster" reading was an artifact of comparing against a
+    CACHED torch instance and is retracted here:
+
+        torch .jit (batched pass):  27.03 s for 300 s  -> 11.1x realtime
+        ONNX session (per-window): 528.53 s for 300 s  ->  0.6x realtime
+
+    Same 56 regions either way, so this is pure cost, not accuracy: the ONNX
+    graph runs ONE LSTM step per 512-sample window and pays a session call
+    per step, which is exactly what the batched torch pass was written to
+    remove. ONNX stays reachable with VODRIP_VAD_ONNX=1 for the A/B arm on a
+    host where torch cannot load.
+
     Torch intra-op threads are bounded by the recognizer's stable plan even
     for off-pool live-caption callers; ONNX sessions already use one thread."""
     threads = _vad_thread_count()
@@ -4746,16 +4775,13 @@ def _get_vad() -> Any:
     """Lazy Silero VAD model (bundled in the package — no download).
 
     Default: the torch .jit model, driven by a stateful BATCHED
-    reimplementation of the per-window loop (see _vad_probs_torch). The old
-    get_speech_timestamps loop cost one model() call + a .item() sync per
-    512-sample window and was the dominant per-VOD cost (~26x realtime vs
-    118-164x inference); the batched pass measures ~170x realtime on CPU on
-    a 10.8s clip (~3x the legacy loop) with the same regions — validated
+    reimplementation of the per-window loop (see _vad_probs_torch). The
+    legacy get_speech_timestamps loop cost one model() call + a .item() sync
+    per 512-sample window and was the dominant per-VOD cost (~26x realtime vs
+    118-164x inference); the batched pass measures 11.1x realtime on real
+    stream audio (27.03 s for 300 s) with the same regions — validated
     window-by-window against get_speech_timestamps.
 
-    VODRIP_VAD_ONNX=1 switches to the bundled ONNX model via onnxruntime
-    (CUDA ExecutionProvider when usable, CPU fallback) — same regions,
-    still per-window because the ONNX graph runs one LSTM step per call.
 
     Multi-copy mode (budget > 1) gives each pool thread its OWN instance —
     the model is STATEFUL and not thread-safe, and a single shared copy

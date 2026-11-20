@@ -23,6 +23,10 @@ from fastapi import APIRouter, HTTPException
 _PRIORITY_MARK_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="prio-mark")
 # Strong refs: a Future with no reference may be collected mid-flight.
 _PRIORITY_MARK_PENDING: set = set()
+# Same reason, for clip fetches that outlive the answer they no longer gate
+# (see CHANNEL_RESPONSE_BUDGET_SEC in deps.py). A platform still crawling past the
+# budget keeps running in its worker; the task wrapping it must not be GC'd.
+_CLIP_BUDGET_PENDING: set = set()
 
 from deps import (
     CHANNEL_CLIP_LIMIT,
@@ -33,10 +37,12 @@ from deps import (
     CHANNEL_LIMIT_MAX,
     CHANNEL_VOD_FETCH_TIMEOUT_SEC,
     CLIP_FETCH_TIMEOUT_SEC,
+    CHANNEL_RESPONSE_BUDGET_SEC,
     KICK_CHANNEL_FRESH_SEC,
     TWITCH_CHANNEL_FRESH_SEC,
     YOUTUBE_CHANNEL_FETCH_TIMEOUT_SEC,
     YOUTUBE_CHANNEL_FRESH_SEC,
+    USER_CHANNEL_EXECUTOR,
 )
 from models.schemas import ChannelOutcomeReleaseRequest
 from services import youtube_service
@@ -400,15 +406,43 @@ async def _gather_channel_clips(
                 "content_kind": "clip",
             })
 
-    tasks: List[asyncio.Task] = []
+    tasks: Dict[str, asyncio.Task] = {}
     if "Kick" in wanted:
-        tasks.append(asyncio.create_task(_fetch_kick()))
+        tasks["Kick"] = asyncio.create_task(_fetch_kick())
     if "Twitch" in wanted:
-        tasks.append(asyncio.create_task(_fetch_twitch()))
+        tasks["Twitch"] = asyncio.create_task(_fetch_twitch())
     if "YouTube" in wanted:
-        tasks.append(asyncio.create_task(_fetch_youtube_shorts()))
+        tasks["YouTube"] = asyncio.create_task(_fetch_youtube_shorts())
     if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # BOUNDED ANSWER, not a bounded crawl — see CHANNEL_RESPONSE_BUDGET_SEC
+        # (deps.py). The three platform tasks run concurrently but this route
+        # used to wait for ALL of them, so the slowest platform set the answer
+        # time and one starving platform withheld results the others already
+        # had: measured 2026-11-20, `summit1g` answered in 30 031 ms with 25
+        # clips while Kick and Twitch had been ready for ~25 s.
+        #
+        # So wait only the budget, merge whatever answered, and name the
+        # platforms still running as timed out. They are NOT cancelled: an
+        # executor future cannot be, so the crawl finishes in its worker either
+        # way and cancelling the wrapper would only lose the result. The refs
+        # are kept for the reason `_PRIORITY_MARK_PENDING` keeps them — asyncio
+        # holds only weak refs, and an orphaned task can be collected mid-flight.
+        done, not_done = await asyncio.wait(
+            tasks.values(), timeout=CHANNEL_RESPONSE_BUDGET_SEC
+        )
+        for label, task in tasks.items():
+            if task in not_done:
+                per_platform_errors.setdefault(label, "Clip fetch timed out — try again")
+                _CLIP_BUDGET_PENDING.add(task)
+                task.add_done_callback(_CLIP_BUDGET_PENDING.discard)
+                continue
+            # `asyncio.wait` never raises the task's exception the way
+            # `gather(return_exceptions=True)` did; retrieve it or asyncio
+            # reports "exception was never retrieved" at GC.
+            exc = task.exception()
+            if exc is not None:
+                logger.debug("clip fetch task failed for %s: %s", label, exc)
+                per_platform_errors.setdefault(label, format_platform_error(exc))
     all_clips = filter_clip_entries(all_clips)
     # Era window (e.g. 1mo = 14–30 days old) — no "show all when empty"
     # fallback: an explicit era that comes back empty is the honest answer.
@@ -1053,9 +1087,39 @@ async def channel_videos(
         fetched: list[dict] = []
         fetched_more: Dict[str, bool] = {}
         fetched_count: Dict[str, int] = {}
-        for label in fetch_plan:
-            fetch_limit = fetch_plan[label]
-            items, clues, more = await _fetch_platforms([label], fetch_limit, per_platform_errors)
+        # Platforms fetched CONCURRENTLY, and the whole set bounded by the same
+        # deadline the clips route uses (CHANNEL_RESPONSE_BUDGET_SEC, deps.py).
+        # This loop used to be sequential — one `await _fetch_platforms([label])`
+        # per platform — so a 3-platform channel paid the SUM of three crawls:
+        # measured 2026-11-20, `summit1g` answered in 30 031 ms with YouTube's
+        # 30 s timeout spent after Twitch and Kick had already returned 25 clips.
+        # The frontend aborts at 20 000 ms, so that answer was never seen.
+        _vids_tasks: Dict[str, asyncio.Task] = {
+            label: asyncio.create_task(
+                _fetch_platforms(
+                    [label], fetch_plan[label], per_platform_errors, USER_CHANNEL_EXECUTOR
+                )
+            )
+            for label in fetch_plan
+        }
+        if _vids_tasks:
+            _vdone, _vpending = await asyncio.wait(
+                _vids_tasks.values(), timeout=CHANNEL_RESPONSE_BUDGET_SEC
+            )
+        else:
+            _vdone, _vpending = set(), set()
+        for label, _vtask in _vids_tasks.items():
+            if _vtask in _vpending:
+                per_platform_errors.setdefault(label, "VOD fetch timed out — try again")
+                _CLIP_BUDGET_PENDING.add(_vtask)
+                _vtask.add_done_callback(_CLIP_BUDGET_PENDING.discard)
+                continue
+            _vexc = _vtask.exception()
+            if _vexc is not None:
+                logger.debug("channel videos task failed for %s: %s", label, _vexc)
+                per_platform_errors.setdefault(label, format_platform_error(_vexc))
+                continue
+            items, clues, more = _vtask.result()
             fetched.extend(items)
             fetched_count[label] = len(items)
             if more:
@@ -1234,7 +1298,9 @@ async def channel_videos(
                             ):
                                 if not grp:
                                     continue
-                                it, cl, _more = await _fetch_platforms(grp, depth, bg_errors)
+                                it, cl, _more = await _fetch_platforms(
+                                    grp, depth, bg_errors, CHANNEL_EXECUTOR
+                                )
                                 bg_items.extend(it)
                                 bg_clues.update(cl)
                             for label in bg_set:
@@ -1419,11 +1485,18 @@ def _overlay_original_titles(fetched: list[dict], index_by_platform: dict[str, l
 
 
 async def _run_original_backfill(channel: str) -> None:
-    """Fire-and-forget WS-4 backfill on the shared channel executor.
+    """Fire-and-forget WS-4 backfill on the SHARED channel executor.
 
     Lazy import keeps the heavy yt_dlp module out of the hot route import
     path; one in-flight round per channel. The backfill itself throttles and
-    skips recently-failed videos, so a busy channel never hammers YouTube."""
+    skips recently-failed videos, so a busy channel never hammers YouTube.
+
+    It runs on CHANNEL_EXECUTOR, never USER_CHANNEL_EXECUTOR: this is the
+    76 s-per-call crawl (limit=100 at the 1.5 s pace) that the route fires
+    once per YouTube-bearing response, and it must not occupy a worker a
+    person's click is waiting on — measured 2026-11-20 (see the pool comment
+    in deps.py), 6/6 workers blocked with 8 queued and the clips click
+    unanswered for its whole 20 s budget."""
     async with _original_backfill_lock:
         if channel in _original_backfill_inflight:
             return

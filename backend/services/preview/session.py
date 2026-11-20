@@ -1602,6 +1602,29 @@ class PreviewManager:
         if not url.lower().startswith(("http://", "https://")):
             raise ValueError("Live preview requires an http(s) HLS URL")
 
+        def _adopt_archive_hint(target: "PreviewSession") -> None:
+            """A dedupe hit must inherit the caller's DVR hint.
+
+            MEASURED 2026-11-19: the strip's hover pre-warm posts this route
+            without `vod_url`, so it creates the session with no archive
+            candidate; the popup's own create (which DOES send the slug)
+            dedupes onto that session. Kick serves live video from
+            `playback.live-video.net`, so `master_url` carries no slug and
+            `_resolve_live_archive` had nothing to resolve from — the rail's
+            `replay-playlist` 404'd for the whole life of every pre-warmed
+            session (sid 4160bb8d, fde41c75: `archive_duration: 0.0`). The
+            hint is adopted here, never dropped; the lazy resolve retries on
+            the next replay request because it keys on `archive_entry_url`.
+            """
+            if not vod_url or getattr(target, "archive_candidate_url", None):
+                return
+            target.archive_candidate_url = vod_url
+            logger.info(
+                "live dedupe adopted archive hint id=%s hint=%s",
+                target.session_id[:8],
+                vod_url[:80],
+            )
+
         def _ensure_preview_master(target: "PreviewSession") -> None:
             """Every live session this create returns plays the SMALL rendition.
 

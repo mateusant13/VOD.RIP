@@ -1130,6 +1130,13 @@ export default function App() {
     && !(effectiveKickEnabled && channelHasKick)
     && !(effectiveTwitchEnabled && channelHasTwitch);
 
+  // "YouTube is on screen" at all — the broader set the Show row needs, because
+  // Shorts is a YouTube-only concept: OWNER (2026-11-20), on a multi-platform
+  // live popup, "NAO E PRA TER O FILTRO CHAMADO 'SHORTS'". Read from the same
+  // per-channel flags as `youtubePlatformOnly` so the two can never disagree
+  // about whether YouTube is visible.
+  const youtubeVisible = effectiveYoutubeEnabled && channelHasYoutube;
+
   const allChannelVideos = useMemo(() => {
     if (!selectedChannel) return [];
     // Members-only rows can linger in cached lists from before the backend
@@ -5564,14 +5571,20 @@ export default function App() {
     //    2026-11-15) and its tab is not rendered on a YouTube-only view, so a
     //    persisted `clips` would leave the panel showing a filter with no
     //    button and no rows. It falls back to Videos.
-    // `shorts` is deliberately NOT reset: separating Shorts from Clips in
-    // multi-platform mode is the whole point of the filter.
+    // `shorts` is platform-bound too, but the OTHER way: it is a YouTube-only
+    // concept in this UI (owner, 2026-11-20), so its button exists only on a
+    // YouTube-only view OR on a multi-platform view with the YouTube filter
+    // OFF. When YouTube becomes visible on a multi-platform channel the tab is
+    // gone, and a persisted `shorts` would otherwise keep the panel on a filter
+    // with no button — same defect class as `clips` above.
     if (channelContentFilter === 'streams' && !youtubePlatformOnly) {
       setChannelContentFilter('vods');
     } else if (channelContentFilter === 'clips' && youtubePlatformOnly) {
       setChannelContentFilter('vods');
+    } else if (channelContentFilter === 'shorts' && youtubeVisible && !youtubePlatformOnly) {
+      setChannelContentFilter('vods');
     }
-  }, [channelContentFilter, youtubePlatformOnly]);
+  }, [channelContentFilter, youtubePlatformOnly, youtubeVisible]);
 
   // Deferred incremental VOD sync — fires once, on the first Channels tab
   // open (not at app startup, so entering the app stays network-quiet).
@@ -7233,6 +7246,7 @@ export default function App() {
       setTwitchEnabled={setTwitchEnabled}
       setYoutubeEnabled={setYoutubeEnabled}
       youtubePlatformOnly={youtubePlatformOnly}
+      youtubeVisible={youtubeVisible}
       channelContentFilter={channelContentFilter}
       setChannelContentFilter={setChannelContentFilter}
       clipRangeDays={clipRangeDays}

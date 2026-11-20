@@ -95,6 +95,8 @@ interface Props {
   setTwitchEnabled: Dispatch<SetStateAction<boolean>>;
   setYoutubeEnabled: Dispatch<SetStateAction<boolean>>;
   youtubePlatformOnly: boolean;
+  /** YouTube is among the VISIBLE platforms (the Show row drops Shorts then). */
+  youtubeVisible: boolean;
   channelContentFilter: ChannelContentFilter;
   setChannelContentFilter: Dispatch<SetStateAction<ChannelContentFilter>>;
   clipRangeDays: number;
@@ -143,6 +145,7 @@ export default function SelectedChannelPanel({
   setTwitchEnabled,
   setYoutubeEnabled,
   youtubePlatformOnly,
+  youtubeVisible,
   channelContentFilter,
   setChannelContentFilter,
   clipRangeDays,
@@ -307,14 +310,16 @@ export default function SelectedChannelPanel({
             users." So on a YouTube-only view the first button is Videos (plain
             uploads, `vods`), the second is VODs (past broadcasts, `streams`),
             and Clips is not offered at all — "that one is for twitch and kick".
-            Multi-platform keeps its order (VODs, Shorts, Clips) and gains no
+            Multi-platform keeps its order (VODs, Clips) and gains no
             streams button, because there the streams rows are merged into VODs
-            (see selectChannelContent). */}
+            (see selectChannelContent). Shorts is a YouTube-only concept: it is
+            offered only where YouTube is the sole visible platform, or on a
+            multi-platform view whose YouTube filter is OFF (owner, 2026-11-20). */}
         {(() => {
           // The ORDER is the owner's and it is asserted in
           // src/channelContentTabs.test.ts, not tucked into this JSX: a tab
           // order that only exists as markup cannot fail.
-          const tabs = channelContentTabs(youtubePlatformOnly);
+          const tabs = channelContentTabs({ youtubePlatformOnly, youtubeVisible });
           return tabs.map(({ key, label }) => (
             <button
               key={key}

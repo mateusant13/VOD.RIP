@@ -477,8 +477,9 @@ def check_live_status(
 # server startup we pre-warm the cache for every saved channel so the very
 # first user request hits the warm cache.
 #
-# Concurrency: refreshes run on a dedicated 16-worker thread pool (separate
-# from the shared anyio threadpool sync routes use). We bound concurrency so
+# Concurrency: refreshes run on a dedicated pool of `_LIVE_WARM_WORKERS` (6 by
+# default; 16 on 2026-10-26, cut down for the reasons noted at its definition),
+# separate from the shared anyio threadpool sync routes use. We bound it so
 # a 20-channel saved list does not slam YouTube at boot, while still letting
 # a full list refresh in one wave. The TTL-trip wait is capped at
 # `_LIVE_REFRESH_WAIT_SEC` (4s) precisely because the waiting handler is a
@@ -543,8 +544,20 @@ _LIVE_RECENTLY_ADDED_WINDOW_SEC = 60.0
 # finishing a cycle. Concurrency is therefore bounded to what this box can
 # actually serve, and both knobs are env-tunable so the bound can be raised
 # deliberately instead of being a constant nobody can measure against.
+#
+# RE-MEASURED 2026-11-20, 51 saved channels, `_fetch_channel_live_payload` only
+# (the real per-platform fetch, yield-free, CPU read from psutil on this pid):
+#   6 warm x 3 platform -> 63.0 s/cycle (0.81 refresh/s), 0.21 cores
+#   6 warm x 6 platform -> 31.2-32.8 s/cycle (1.63 refresh/s), 0.30 cores
+# The 3-platform default was a cycle LONGER than the 60 s TTL, which is the same
+# permanent-staleness arithmetic the 2026-10-26 note describes, just quieter: a
+# wave that cannot finish inside one TTL reports every channel stale forever no
+# matter how healthy the box is. 6 platform workers is 0.30 cores - an order of
+# magnitude below the 4-core 16x wave above - and finishes the wave in half a
+# TTL. Warm stays at 6 (the per-channel wall is network-bound, not CPU-bound, so
+# more warm threads only queue deeper in front of the same platform slots).
 _LIVE_WARM_WORKERS = max(1, int(os.environ.get("VODRIP_LIVE_WARM_WORKERS", "6") or 6))
-_LIVE_PLATFORM_WORKERS = max(1, int(os.environ.get("VODRIP_LIVE_PLATFORM_WORKERS", "3") or 3))
+_LIVE_PLATFORM_WORKERS = max(1, int(os.environ.get("VODRIP_LIVE_PLATFORM_WORKERS", "6") or 6))
 _LIVE_WARM_POOL = ThreadPoolExecutor(max_workers=_LIVE_WARM_WORKERS, thread_name_prefix="live-warm")
 # Platform fetches inside one channel run concurrently across this pool (the
 # warm pool + this pool bound total concurrency). Kick/Twitch/YouTube are
@@ -901,12 +914,32 @@ def _submit_refresh(
 # polls 30 s apart, with dead streams still painted LIVE, while every preview arm
 # on the same box sat above 3 s. Backoff is per channel and bounded.
 _LIVE_REFRESH_BACKOFF: Dict[str, tuple] = {}  # cid -> (retry_at_monotonic, fails)
-# How long a background refresh will stand down for a user. The chokepoint's
-# quiet window is 8 s (services/user_activity.QUIET_SEC), and a person clicking
-# through previews keeps re-arming it; two windows is enough to let the burst
-# drain without stalling the cache for minutes when the window never closes.
-_LIVE_REFRESH_YIELD_MAX_SEC = 20.0
+# How long the refresh WAVE stands down for a user — one shared window per
+# cycle, not one wait per channel.
+#
+# MEASURED 2026-11-20, this box, `ch_mwoblv0q` (anniemiawn) through the real
+# `_refresh_channel_live_cache`: quiet box 3.00 s/refresh, one `mark_user_activity`
+# in the last 8 s 8.86 s (3.0x), a user who keeps clicking (a preview popup
+# re-stamps every 1 s — `_WATCH_STAMP_SEC`, routers/preview.py:2350) 20.89 s
+# (7.0x, i.e. the full old cap). The wait was paid PER CHANNEL PER PASS, so the
+# 51-channel wave went 51 x 20.9 s / 6 warm workers = 178 s against a 60 s TTL:
+# measured 0.29 refresh/s, `stale: 51` on every poll, forever — the owner's
+# "added anniemiawn, it is online on Twitch, no info reached the app". The same
+# wave measured 63.0 s/cycle (0.81/s) with the yield disabled entirely.
+#
+# So the stand-down is still there (the 2026-10-31 click measurement that put it
+# here is unchanged), but it is now ONE window shared by the whole wave and at
+# most one window per `_LIVE_REFRESH_YIELD_COOLDOWN_SEC` — the refresh lane
+# loses <= 17 % of a 60 s cycle to it instead of 300 %.
+_LIVE_REFRESH_YIELD_MAX_SEC = 10.0
 _LIVE_REFRESH_YIELD_STEP_SEC = 0.25
+_LIVE_REFRESH_YIELD_COOLDOWN_SEC = _LIVE_STATUS_TTL_SEC
+_LIVE_YIELD_LOCK = threading.Lock()
+# Monotonic deadline of the OPEN stand-down window (0 = none), and the earliest
+# time a NEW one may open. Both are global on purpose: the thing being protected
+# is the click path, and the thing being bounded is the whole lane's cost.
+_live_yield_until = 0.0
+_live_yield_next_ok = 0.0
 _LIVE_REFRESH_BACKOFF_BASE_SEC = 15.0
 _LIVE_REFRESH_BACKOFF_MAX_SEC = 240.0
 
@@ -920,6 +953,42 @@ def _note_refresh_failure(channel_id: str) -> None:
     fails = (_LIVE_REFRESH_BACKOFF.get(channel_id) or (0.0, 0))[1] + 1
     delay = min(_LIVE_REFRESH_BACKOFF_MAX_SEC, _LIVE_REFRESH_BACKOFF_BASE_SEC * (2 ** min(fails - 1, 4)))
     _LIVE_REFRESH_BACKOFF[channel_id] = (time.monotonic() + delay, fails)
+
+
+def _stand_down_for_user() -> None:
+    """Wait out the owner's activity — ONCE per wave, not once per channel.
+
+    Called from `_refresh_channel_live_cache`, i.e. once per channel per pass,
+    so the wait has to be cheap for the 50 channels behind it: the first caller
+    that finds a person active opens ONE shared deadline (`_live_yield_until`)
+    and every other channel in the wave waits on the same deadline instead of
+    paying its own. Windows are rate-limited by `_LIVE_REFRESH_YIELD_COOLDOWN_SEC`
+    so a user who never goes idle can never eat the cycle again (the 2026-11-20
+    measurement above: 20.9 s per channel per pass, 178 s per 60 s cycle).
+    """
+    global _live_yield_until, _live_yield_next_ok
+    try:
+        from services.user_activity import user_is_active
+
+        mono = time.monotonic()
+        with _LIVE_YIELD_LOCK:
+            until = _live_yield_until
+            if until <= mono:
+                # No open window. Open one only when somebody is active AND the
+                # cooldown allows it; otherwise go straight to the fetch.
+                if mono < _live_yield_next_ok or not user_is_active():
+                    return
+                until = mono + _LIVE_REFRESH_YIELD_MAX_SEC
+                _live_yield_until = until
+                _live_yield_next_ok = until + _LIVE_REFRESH_YIELD_COOLDOWN_SEC
+        # Outside the lock: every channel of the wave parks on the same deadline.
+        while True:
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(_LIVE_REFRESH_YIELD_STEP_SEC, remaining))
+    except Exception:  # noqa: BLE001 - the yield must never fail a refresh
+        logger.debug("live: swallowed in a best-effort path", exc_info=True)
 
 
 def _refresh_channel_live_cache(
@@ -938,15 +1007,11 @@ def _refresh_channel_live_cache(
     # burst is a nicety; the first click is the product. ``user_is_active()``
     # is the chokepoint the rest of the app already honours, so a refresh that
     # wakes up while somebody is previewing waits instead of competing.
-    try:
-        from services.user_activity import user_is_active
-
-        waited = 0.0
-        while user_is_active() and waited < _LIVE_REFRESH_YIELD_MAX_SEC:
-            time.sleep(_LIVE_REFRESH_YIELD_STEP_SEC)
-            waited += _LIVE_REFRESH_YIELD_STEP_SEC
-    except Exception:  # noqa: BLE001 - the yield must never fail a refresh
-        logger.debug("live: swallowed in a best-effort path", exc_info=True)
+    #
+    # The wait is ONE shared window for the whole wave (see
+    # `_stand_down_for_user`): paying it per channel is what made 51 channels
+    # take 178 s against a 60 s TTL and left `stale: 51` permanent.
+    _stand_down_for_user()
     try:
         if platform_pool is not None:
             payload = _fetch_channel_live_payload(channel, platform_pool)
@@ -1155,8 +1220,9 @@ def warm_all_saved_channel_live_status() -> None:
     Runs on the daemon warm thread spawned from app.py lifespan — never blocks
     the API. The first detection after boot is BURST: a temporary pool wide
     enough to fetch every channel in a few waves, so the LIVE badges paint
-    soon as the user opens the Channels tab. The steady-state pools (4 warm /
-    6 platform) stay small for periodic TTL-trip refreshes — those pace the
+    soon as the user opens the Channels tab. The steady-state pools (6 warm /
+    6 platform, `_LIVE_WARM_WORKERS` x `_LIVE_PLATFORM_WORKERS`) stay small for
+    periodic TTL-trip refreshes — those pace the
     rate-limited platform APIs. Measured on 19 channels (2026-08):
     4x6 = 18.6-24.5s, 8x12 = 10.6-14.2s, 12x18 = 12.5-13.7s, 16x24 = 29.7s
     (the widest burst thunders the herd and trips YouTube rate limits, so

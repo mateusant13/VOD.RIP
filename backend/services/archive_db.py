@@ -4288,6 +4288,25 @@ def is_live_placeholder(video_id: str) -> bool:
     return bool(_LIVE_PLACEHOLDER_RE.match(video_id or ""))
 
 
+def live_placeholder_sql(column: str) -> str:
+    """SQL twin of ``is_live_placeholder`` for one column expression.
+
+    No REGEXP function is registered on the connection, so the three LIKE
+    prefixes ARE the predicate. Kept HERE (not copied per caller) because the
+    copy is what let candidate selection keep live rows: measured 2026-11-20,
+    ``queue_policy.latest_per_channel_candidates`` partitioned ALL rows,
+    including placeholders, so 143 of the 484 rows inside the newest-5 windows
+    were ``*-live-*`` rows the scheduler then skipped at
+    ``archive_scheduler.py:849`` — and 10 channels (kick gaules/xqc/Mandiocaa,
+    twitch midpeco/surtepi/LofiGirl …) spent their ENTIRE window on
+    placeholders, so no real VOD of theirs was ever a candidate.
+    """
+    return (
+        f"({column} LIKE 'twitch-live-%' OR {column} LIKE 'kick-live-%' "
+        f"OR {column} LIKE 'youtube-live-%')"
+    )
+
+
 def park_live_placeholder_transcribe_jobs(*, dry_run: bool = False) -> int:
     """Terminal-park every QUEUED transcribe job whose id is a live placeholder.
 
@@ -7842,6 +7861,108 @@ def _channel_lang_exclusion(table: str = "t", video: str = "v") -> str:
         f" OR {fam} = lower({video}.channel_language)"
         f" OR NOT {sib})"
     )
+
+
+_MOMENT_BUCKET_SEC = 180.0
+"""Width of one 'moment' bucket. A clue bag is a handful of words the owner
+half-remembers ('mandy', 'pia', 'mentira'), so what he is looking for is a
+STRETCH of video where several of them land together — not the single best
+row. 3 min is wide enough that a 30 s exchange never straddles a boundary
+(measured on the real case: the cluster spans 7860-7930 s of a live VOD,
+70 s against a 180 s bucket) and narrow enough to still be a jump target."""
+
+_MOMENT_MIN_TERMS = 2
+"""A bucket is a moment only when at least this many DISTINCT query terms
+appear in it. One shared word is a coincidence — 'pia' alone matches sinks,
+'mentira' alone matches every lie in two years of chat."""
+
+
+def _moment_terms(text: str) -> set[str]:
+    """Accent-folded content tokens of one hit, for term-coverage scoring."""
+    return {t for t in _fold_tokens(text or "") if len(t) > 2}
+
+
+def rank_moments(
+    hits: list[dict],
+    q: str,
+    *,
+    bucket_sec: float = _MOMENT_BUCKET_SEC,
+    min_terms: int = _MOMENT_MIN_TERMS,
+) -> list[dict]:
+    """Fold a hit list into ranked 'moments': time buckets per video where
+    several of the query's terms co-occur.
+
+    Pure function of the hits a search already paid for — no extra query, no
+    extra read of the 14 GB archive. It answers the question the flat hit
+    list cannot: 'WHERE in this 5-hour VOD was that bit?', by ranking
+    (distinct query terms covered, then hit count) and returning the bucket's
+    best hit as the jump target.
+
+    Each moment carries: platform, video_id, the bucket's start/end offset,
+    `terms` (which query terms landed there), `hits` (how many rows), and
+    `hit` (the highest-scoring row of that bucket — the one a UI opens/seeks
+    to). Ordered best-first; ties keep the earlier offset.
+
+    Terms are accent-folded and the query is split the same way the index
+    does (_fold_tokens), so 'pia'/'pía' and 'nao'/'não' are one clue."""
+    terms = _fold_tokens(q)
+    want = {t for t in terms if len(t) > 2}
+    if not want or not hits:
+        return []
+    buckets: dict[tuple[str, str, int], dict] = {}
+    for h in hits:
+        text_terms = _moment_terms(str(h.get("text") or ""))
+        covered = want & text_terms
+        if not covered:
+            continue
+        try:
+            off = float(h.get("offset_sec") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        key = (
+            str(h.get("platform") or ""),
+            str(h.get("video_id") or ""),
+            int(off // bucket_sec),
+        )
+        b = buckets.get(key)
+        if b is None:
+            b = buckets[key] = {
+                "platform": key[0],
+                "video_id": key[1],
+                "start_sec": key[2] * bucket_sec,
+                "end_sec": (key[2] + 1) * bucket_sec,
+                "terms": set(),
+                "hits": 0,
+                "hit": h,
+            }
+        b["terms"] |= covered
+        b["hits"] += 1
+        # The jump target is the row closest to the MIDDLE of the bucket, so a
+        # seek lands inside the exchange instead of on its first stray word.
+        mid = b["start_sec"] + bucket_sec / 2
+        best = b["hit"]
+        if b["hits"] == 1 or abs(off - mid) < abs(
+            float(best.get("offset_sec") or 0.0) - mid
+        ):
+            b["hit"] = h
+    moments = [m for m in buckets.values() if len(m["terms"]) >= min_terms]
+    if not moments:
+        return []
+    moments.sort(
+        key=lambda m: (-len(m["terms"]), -m["hits"], float(m["start_sec"]))
+    )
+    out: list[dict] = []
+    for m in moments:
+        out.append({
+            "platform": m["platform"],
+            "video_id": m["video_id"],
+            "start_sec": round(m["start_sec"], 1),
+            "end_sec": round(m["end_sec"], 1),
+            "terms": sorted(m["terms"]),
+            "hits": m["hits"],
+            "hit": m["hit"],
+        })
+    return out
 
 
 def _attach_platforms(hits: list[dict]) -> list[dict]:

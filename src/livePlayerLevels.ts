@@ -428,6 +428,26 @@ export const LIVE_DELAY_CORRECT_MIN_GAP_MS = 1_500;
  *  ~1 s step stays inside it. So the governor steps, and steps often. */
 export const LIVE_DELAY_STEP_MAX_SEC = 1;
 
+/**
+ * FORWARD BUFFER the playhead must keep between itself and the live edge, in
+ * seconds of media. A stall is strictly worse than 2 s of extra delay, and this
+ * is the number that decides between them.
+ *
+ * MEASURED 2026-11-20 (owner's defect, 75 s, `tmp/probe-live-stall.mjs` against
+ * :7897 on KAICENAT): 7 `waiting` events, 6 of them with a DRY playhead
+ * (buffered-ahead 0.25 / 0.10 / 0.10 / 0.03 / 0.08 s), forward buffer p50
+ * 1.99 s = exactly ONE 2 s segment, `fromEdge` p50 3.84 s, and `playbackRate`
+ * pinned at 1.1 for the catch-up. The playhead sat on the last buffered
+ * segment, so every segment boundary — and every fetch that took longer than
+ * the ~2 s it had — painted the buffering overlay.
+ *
+ * 4 s is one full segment (2 s measured) plus the worst measured refill
+ * (waiting → canplay 1.58 s / 1.92 s in the same trace) plus the ~0.5 s the
+ * playlist refresh itself costs. Below that, a single slow segment ends on a
+ * dry playhead; above it, the delay grows with nothing gained.
+ */
+export const LIVE_DELAY_BUFFER_RESERVE_SEC = 4;
+
 /** HUD refresh cadence — the owner asked to SEE how far behind he is. */
 export const LIVE_DELAY_HUD_MS = 1_000;
 
@@ -562,6 +582,29 @@ export function liveCeilingSeekTarget(opts: {
 
 /** Should the governor correct right now? Pure decision, so the policy is
  *  testable without a media element.
+/** Media buffered AHEAD of the playhead: the end of the buffered range that
+ *  contains it, minus `currentTime`. 0 when the playhead sits in a hole, which
+ *  is exactly the "dry playhead" state the governor must refuse to catch up in.
+ *  `null` when nothing is buffered at all (no measurement yet).
+ *
+ *  Meant to be fed straight from `HTMLMediaElement.buffered`, but kept pure so
+ *  the rule is testable without a media element. */
+export function forwardBufferAheadSec(
+  ranges: { start: number; end: number }[] | null | undefined,
+  currentTime: number,
+): number | null {
+  if (!ranges || !ranges.length || !Number.isFinite(currentTime)) return null;
+  let end = -Infinity;
+  for (const r of ranges) {
+    if (!Number.isFinite(r.start) || !Number.isFinite(r.end)) continue;
+    // A tenth of a second of slack: `currentTime` lands a hair outside a range
+    // after a seek, and that is not a hole.
+    if (r.start - 0.1 <= currentTime && currentTime <= r.end + 0.1) end = Math.max(end, r.end);
+  }
+  if (!Number.isFinite(end)) return 0;
+  return Math.max(0, end - currentTime);
+}
+
  *
  *  `edgeAgeSec` is the PROTOCOL FLOOR and is not optional in the decision:
  *  MEASURED 2026-11-15 with the playhead pinned at the seekable end
@@ -589,15 +632,25 @@ export function shouldCorrectLiveDelay(opts: {
 }
 
 /** The delay the governor can actually reach: the ceiling, raised to the
- *  protocol floor (`edgeAge` = how stale the playlist itself is, +1 s so the
- *  next publish does not re-arm it). Below this nothing can be trimmed — the
- *  viewer is waiting on Twitch's own hold-back, not on us.
+ *  protocol floor (`edgeAge` = how stale the playlist itself is) plus the
+ *  forward buffer the player must hold to never land on a dry playhead.
  *
  *  MEASURED 2026-11-19 on a fresh JYNXZI open: `edgeAge 4.66 s`, playhead
  *  1.70 s behind the published edge → 6.36 s real delay. A HUD that called
- *  that a 5 s miss (amber) was blaming the player for the source's hold-back. */
-export function liveDelayAimSec(ceilingSec: number, edgeAgeSec?: number | null): number {
-  const floor = isFiniteNum(edgeAgeSec) ? edgeAgeSec + 1 : 0;
+ *  that a 5 s miss (amber) was blaming the player for the source's hold-back.
+ *
+ *  MEASURED 2026-11-20 (the owner's "in 1 second it started buffering"): aiming
+ *  at `edgeAge + 1` put the playhead `fromEdge` 0.09-3.8 s with a p50 forward
+ *  buffer of 1.99 s — one segment — so every segment boundary was a `waiting`
+ *  with buffered-ahead ≈ 0. The reserve (LIVE_DELAY_BUFFER_RESERVE_SEC) is what
+ *  makes steady-state playback stall-free; the `+1` that used to stand in for it
+ *  only covered the next publish, not the next FETCH. */
+export function liveDelayAimSec(
+  ceilingSec: number,
+  edgeAgeSec?: number | null,
+  reserveSec: number = LIVE_DELAY_BUFFER_RESERVE_SEC,
+): number {
+  const floor = isFiniteNum(edgeAgeSec) ? edgeAgeSec + reserveSec : 0;
   return Math.max(ceilingSec, floor);
 }
 

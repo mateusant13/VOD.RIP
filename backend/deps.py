@@ -58,6 +58,38 @@ CHANNEL_EXECUTOR = ThreadPoolExecutor(
     max_workers=max(1, int(os.environ.get("VODRIP_CHANNEL_WORKERS", "6") or "6")),
     thread_name_prefix="channel",
 )
+# User-initiated channel browsing (the clips/VOD/streams route's own platform
+# fetches) gets its OWN pool, for the reason the preview split has its own:
+# a click queued behind background work is indistinguishable from a slow click.
+#
+# MEASURED DEFECT (2026-11-20, owner: "fui clicar pra ver os clips no filtro de
+# clips, e ficou carregando pra sempre"). CHANNEL_EXECUTOR is not only the
+# route's fetch pool: it is also the fire-and-forget sink for this router's own
+# background work, and that work is not short:
+#   * `_run_original_backfill` (routers/channels.py) submits the WHOLE
+#     `backfill_original_titles(limit=100)` crawl to it. Per-video cost is
+#     `_original_throttle_wait()` = 1.5 s min gap, and the route fires one such
+#     backfill per YouTube-bearing channel/videos response it serves. Measured
+#     with the real function and only the innertube leaf stubbed
+#     (runs/probe-channel-worker-evidence.py): 8 candidates = 6.0 s in ONE
+#     worker; the route's limit=100 extrapolates to 76 s, with NO wait_for and
+#     NO cancellation around it.
+#   * `_bg_refresh` submits a full-depth walk per cold platform.
+# A 51-channel grid wave (`runIncrementalChannelSync`: 3 requests per channel)
+# therefore fills all 6 workers with minute-long backfills. The user's clips
+# request lands in `_work_queue` and its wait_for clock starts at SUBMIT, so it
+# expires having never run: measured 20 002 / 20 003 ms with 0 clips and
+# "Clip fetch timed out — try again" on BOTH Kick and Twitch, versus 3 645 ms
+# (Twitch) and 375 ms (Kick) standalone, and `/api/health` reporting
+# `channel: {queued: 8, busy: 6, max: 6}` throughout.
+#
+# 6 workers, matching CHANNEL_EXECUTOR: the pool only ever serves one page-size
+# fetch per platform per request, and the clips route additionally caps how
+# long a platform may hold a worker (CHANNEL_RESPONSE_BUDGET_SEC below).
+USER_CHANNEL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, int(os.environ.get("VODRIP_USER_CHANNEL_WORKERS", "6") or "6")),
+    thread_name_prefix="channel-user",
+)
 # Preview operations (session create/seek/quality/stream) run on their own
 # pool so the user's click is never queued behind batch warm tasks.
 PREVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=12, thread_name_prefix="preview")
@@ -178,6 +210,30 @@ CHANNEL_CLIP_LIMIT = 25
 CHANNEL_CLIP_MAX_DURATION_SEC = 60
 CLIP_FETCH_TIMEOUT_SEC = 20
 CHANNEL_VOD_FETCH_TIMEOUT_SEC = 20
+# Ceiling on the WHOLE channel answer (clips and videos alike), and the reason
+# it exists next to the per-platform CLIP_FETCH_TIMEOUT_SEC above.
+#
+# The per-platform timeout bounds each platform's own wait, but the three
+# platform tasks run CONCURRENTLY and the route awaits all of them, so one
+# starving platform (YouTube shorts: 4847 ms warm, 70.2-187.8 s cold with
+# enrichment — see YOUTUBE_CHANNEL_FETCH_TIMEOUT_SEC) holds the merged answer
+# for its own full budget even when Twitch and Kick already have clips in hand.
+# Measured 2026-11-20 before this constant: `summit1g` on 3 platforms answered
+# in 30 031 ms with 25 clips and `per_platform_errors={"YouTube": "Shorts fetch
+# timed out — try again"}` — Kick and Twitch had been ready for ~25 s of it.
+#
+# So the route waits for the fastest platforms only and reports the rest
+# honestly: whatever has answered by this deadline is merged and served, and any
+# platform still running is reported in `per_platform_errors` as timed out. The
+# work itself keeps running (an executor future cannot be cancelled) — this
+# bounds the ANSWER, never the crawl.
+#
+# 10 s sits above every measured fast path (Twitch clips 3 645 ms, Kick clips
+# 375 ms, YouTube shorts warm 4 847 ms) and below the frontend's own
+# BACKGROUND_FETCH_TIMEOUT_MS = 20 000 (src/hooks/useChannelRefresh.ts), which
+# aborts the request client-side. An answer that arrives after the client has
+# given up is not an answer.
+CHANNEL_RESPONSE_BUDGET_SEC = 10
 # Ceiling on the user-visible wait for a YouTube channel fetch. It bounds
 # ONLY the wait: the fetch runs on CHANNEL_EXECUTOR via run_in_executor, so
 # when asyncio.wait_for fires the yt-dlp crawl CONTINUES in its thread (an
@@ -211,6 +267,7 @@ YOUTUBE_CHANNEL_FRESH_SEC = 1800
 _POOLS: tuple[tuple[str, "ThreadPoolExecutor"], ...] = (
     ("info", INFO_EXECUTOR),
     ("channel", CHANNEL_EXECUTOR),
+    ("channel-user", USER_CHANNEL_EXECUTOR),
     ("preview", PREVIEW_EXECUTOR),
     ("preview-stream", PREVIEW_STREAM_EXECUTOR),
     ("panel", PANEL_EXECUTOR),
@@ -227,10 +284,24 @@ def executor_pressure() -> dict[str, dict[str, int]]:
     """Queued + live worker count per pool. Pure memory read, never raises.
 
     ``qsize`` is approximate by contract, which is enough here: the question is
-    "is anything waiting behind this pool", not "how many bytes". ``busy`` is
-    the worker threads currently alive, so ``queued > 0 and busy == max_workers``
-    reads as saturation while ``queued > 0 and busy < max_workers`` reads as a
-    pool that has not spun up (a single stuck worker shows as ``busy == 1``).
+    "is anything waiting behind this pool", not "how many bytes".
+
+    ``busy`` is ``len(pool._threads)``: threads spawned and still alive. It is
+    NOT "currently running a task", and that distinction bit this ticket — six
+    alive workers with eight queued was read as "all six blocked by a resolver",
+    when a ThreadPoolExecutor never retires an idle thread, so an IDLE pool also
+    reports ``busy == max`` (measured 2026-11-20 on the live API,
+    runs/probe-channel-pool.py: the idle pool reported ``{queued: 0, busy: 6,
+    max: 6}`` in every sample of a 30 s run).
+
+    The honest source for "all workers busy" is ``queued > 0``: a task is only
+    queued when no thread was free to take it. Two other candidates were
+    measured and REJECTED as instruments: ``_idle_semaphore._value``
+    over-counts monotonically — a 4-worker pool that parked, drained and parked
+    again reported ``idle_sem=5`` — and frame introspection over
+    ``sys._current_frames()`` reports stale frames (4 "running" on a fully
+    drained pool). ``queued`` plus the pool's own ``max`` is the pair that
+    cannot lie, so that is the pair the acceptance evidence reads.
     """
     out: dict[str, dict[str, int]] = {}
     for name, pool in _POOLS:

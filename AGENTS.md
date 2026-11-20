@@ -13,6 +13,28 @@ Verbatim: *"chega de me atrapalhar. abre qualquer coisa do vodrip em background 
 - A run that cannot be backgrounded is not run; report `CANNOT-MEASURE: needs a foreground window`
   instead of opening one on his desktop.
 
+## A scratch ASR script that imports numpy first is a 3 GB reservation (measured 2026-11-20)
+
+The watcher filed `dm-1f4287993cab1cb78073`: `python.exe(36980)` — a THROWAWAY probe at
+`tmp/alanzoka-clip/run_asr.py`, not the app — held **3.08 GB private against 1.31 GB resident for 133 s with
+zero CPU progress, at 98.5 % commit charge**, and the owner was in a game (`deadlock.exe`) at the time.
+
+- **The cause is import order, and it is the same one this file already names for
+  `--once`.** `archive_transcribe` sets the five BLAS/OpenMP vars at module import (line ~108); the probe
+  imported `numpy` in the FIRST statement, before that module, so OpenBLAS sized a per-thread arena for
+  all 20 logical cores and never touched it. `backend/run.py`, `worker_server._child_env()`, `conftest.py`
+  and `scripts/hidden-py.py` all pin the env — a hand-written `tmp/*.py` does not, and its parent's env
+  protects nothing.
+- **A measurement script is heavy work even when it is 40 lines.** It loads parakeet/onnxruntime; it goes
+  through `pythonw.exe scripts/hidden-py.py --cpu 40 <script.py>` like any other probe, and its first
+  import must be the capped module (or `import os` + the five `setdefault` lines) — never numpy.
+- **A retry loop around a heavy child is a spawn storm.** The first kill was replaced by a second
+  invocation 3 minutes later; killing the supervisor (`py -3 …`, pid 52040) and its child (51188) together
+  is what stopped it. Identity (pid + creation time + argv) is re-read immediately before every kill.
+- **The queue stands down while the owner plays.** With `deadlock.exe` up and commit at 99.4 %, the 40-min
+  ASR run is deferred, not squeezed in; the transcribe lane keeps its ceiling (one process, 2 BLAS threads,
+  `--cpu 40`) for when the machine is quiet.
+
 ## A probe of `archive.db` is a 14.4 GB read: cage it and ask the index (measured 2026-11-15)
 
 Verbatim owner order that day, same class as the freeze rule: a stutter DM charged `python.exe(43932)`

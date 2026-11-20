@@ -482,26 +482,53 @@ def _maybe_auto_backfill(
 def _transcribe_candidates(
     *, platform: Optional[str], channel: Optional[str], q: str
 ) -> list[dict]:
-    """YouTube 'ready' videos in scope without transcripts, ranked by title
+    """YouTube/Twitch/Kick videos in scope without transcripts, ranked by title
     relevance then duration (shortest first — fast feedback), top-1.
 
-    Gates: global 30s throttle (own clock), per-video 600s cooldown, file
-    still on disk, not covered by captions, no queued/running transcribe
-    job, and latest job not failed-within-1h. A frozen app starts the optional
-    worker immediately after enqueueing the job.
+    Eligibility: no transcript rows, not a live placeholder, no terminal
+    verdict, no queued/running transcribe job, latest job not failed-within-1h,
+    and (YouTube only) a ready row whose file is still on disk. Twitch/Kick
+    rows are eligible with NO local file and status='known' — the worker pulls
+    their audio at job time. A frozen app starts the optional worker
+    immediately after enqueueing the job.
     """
     if platform:
         plats = {p.strip().lower() for p in platform.split(",") if p.strip()}
         if plats and not plats.intersection({"youtube", "twitch", "kick"}):
             return []
+    # ENQUEUE AND CONSUME MUST READ THE SAME PERMISSION. A queued row nothing
+    # will ever claim is worse than an honest refusal: `/api/archive/jobs`
+    # labels exactly these rows "feature transcribe-vod is off, so no worker
+    # consumes this queue" (this file, ~line 1437). MEASURED 2026-11-20 on the
+    # live archive: 621 twitch + 111 kick + 50 youtube transcribe rows queued,
+    # the oldest from 2026-10-04, attempts 0, no consumer — every one of them
+    # produced by a producer that never asked queue_policy first.
+    if not queue_policy.auto_transcribe_enabled():
+        return []
     now = time.monotonic()
     with _transcribe_lock:
         if now - _last_transcribe_kick < _TRANSCRIBE_MIN_GAP_S:
             return []
     sql = (
         "SELECT v.platform, v.video_id, v.channel, v.title, v.duration_sec, v.archive_path "
-        "FROM videos v WHERE v.platform IN ('youtube','twitch','kick') AND v.status='ready' "
-        "AND v.archive_path IS NOT NULL AND v.archive_path != '' "
+        "FROM videos v WHERE v.platform IN ('youtube','twitch','kick') "
+        # A Twitch/Kick VOD has NO local file until the worker pulls it
+        # (`_prefetch_twitch_kick_audio` downloads at job time), and its row
+        # stays status='known' — so the old `status='ready' AND archive_path
+        # IS NOT NULL` pair excluded EVERY Twitch/Kick VOD from this path.
+        # MEASURED 2026-11-20: `?q=mandy&platform=twitch&channel=alanzoka&
+        # source=transcript` answered 0 hits and 0 enriching while the archive
+        # held 4 862 twitch + 299 kick rows, and `SELECT COUNT(*) FROM
+        # transcripts` was 10 719 363 rows, 100 % of them platform='youtube'.
+        # YouTube keeps its predicate: its captionless route wants a ready file.
+        "AND ((v.platform = 'youtube' AND v.status='ready' "
+        "      AND v.archive_path IS NOT NULL AND v.archive_path != '') "
+        "     OR v.platform IN ('twitch','kick')) "
+        f"AND NOT {archive_db.live_placeholder_sql('v.video_id')} "
+        # Terminal verdicts (DRM/deleted/sub-only -> 'blocked', instrumental ->
+        # 'music') can never produce a transcript: enqueuing them re-queues dead
+        # work the worker only resolves as done.
+        "AND COALESCE(v.transcript_kind,'') NOT IN ('blocked','music') "
         "AND NOT EXISTS (SELECT 1 FROM transcripts t "
         "  WHERE t.platform=v.platform AND t.video_id=v.video_id)"
     )
@@ -576,8 +603,15 @@ def _transcribe_candidates(
     # by _TRANSCRIBE_PROBE_CAP instead of the SQL LIMIT.
     picked: list[dict] = []
     for r in out[:_TRANSCRIBE_PROBE_CAP]:
-        if not (r["archive_path"] or "").strip() or not Path(r["archive_path"]).is_file():
-            continue  # file gone — whisper would fail immediately
+        # A local file is only REQUIRED where the audio can only come from disk
+        # (YouTube's captionless route). Twitch/Kick have no file at claim time
+        # by design; the worker pulls the audio itself, so a missing path is
+        # not a failure and the row must survive this probe. Without this arm
+        # every Twitch/Kick row that reached here was dropped, which is why a
+        # transcript search for a Twitch channel enqueued nothing at all.
+        if r["platform"] == "youtube" or (r["archive_path"] or "").strip():
+            if not (r["archive_path"] or "").strip() or not Path(r["archive_path"]).is_file():
+                continue  # file gone — whisper would fail immediately
         picked.append(r)
         if len(picked) >= _TRANSCRIBE_LIMIT:
             break
@@ -1046,6 +1080,60 @@ async def archive_search(
             name="archive-worker-kick",
         ).start()
     resp: dict[str, Any] = {"hits": hits, "enriching": enriching}
+    # Clue-bag moments: a handful of half-remembered words ('mandy', 'pia',
+    # 'mentira') should point at the STRETCH of video where they pile up, not
+    # just the single best row.
+    #
+    # WHY ITS OWN POOL (measured 2026-11-20): clustering the visible hit list
+    # is free but blind — the list is capped ~3 rows per video, so the 5-term
+    # bag 'mandy pia mentira examinar culpa' returned 0 hits and 0 moments
+    # while the archive demonstrably held the cluster. One bounded FTS pass
+    # (ARCHIVE-MOMENT-POOL, 4000 rows, 2 tables) fixed it: pool 2377 rows in
+    # 9.0 s cold, 44 moments ranked in 0.03 s, and the top moment is
+    # 7740-7920 s with 4 of the 5 terms. The pool never feeds `hits`, so the
+    # page size and the visible ordering are unchanged.
+    #
+    # Bounded by wait_for for the same reason the search itself is: the pool
+    # is advisory, and a thrashing archive must not park the request. A
+    # timeout answers with the free clustering of the hits instead.
+    if len(set(archive_db._fold_tokens(q))) > 1:
+        moments: list[dict] = []
+        pool = list(hits)
+        # Only pay for the pool when the PAGE is thin. That is the exact case
+        # the ranking failed ('mandy pia mentira examinar culpa' -> 2 hits),
+        # and clustering the page itself is free. A healthy page already has
+        # the clusters in it, so the extra FTS pass would buy nothing and cost
+        # up to the timeout. Threshold is _MOMENT_POOL_MIN_HITS.
+        thin_page = len(hits) < archive_db._MOMENT_POOL_MIN_HITS
+        try:
+            pool = await asyncio.wait_for(
+                asyncio.to_thread(
+                    archive_db.collect_moment_pool,
+                    q,
+                    platform=platform or None,
+                    channel=channel or channel_hint,
+                    source=source,
+                    video_id=video_id or None,
+                ),
+                timeout=archive_db._MOMENT_QUERY_TIMEOUT_S,
+            ) if thin_page else pool
+        except asyncio.TimeoutError:
+            logger.info("moment pool timed out after %ss (q=%r) — clustering the page instead",
+                        archive_db._MOMENT_QUERY_TIMEOUT_S, q[:60])
+        except Exception:  # noqa: BLE001 - the pool is advisory, never fatal
+            logger.debug("moment pool failed", exc_info=True)
+        try:
+            moments = archive_db.rank_moments(pool or hits, q)
+            # A moment built from our own live CAPTURE carries a synthetic id
+            # with no URL; remap it onto the canonical VOD sibling (+ offset
+            # shift) so the click actually plays. Measured 2026-11-20: the
+            # alanzoka cluster sat on `twitch-live-alanzoka-1794997474000`
+            # whose sibling `2932200023` starts 7 s later — without this the
+            # moment button was a no-op in the browser.
+            moments = archive_db.resolve_moment_targets(moments)
+        except Exception:  # noqa: BLE001 - ranking is advisory, never fatal
+            logger.debug("moment ranking failed", exc_info=True)
+        resp["moments"] = moments
     if semantic:
         # The pass reports what actually ran. No `served` -> no hit list.
         if not _semantic_sink.get("served"):

@@ -70,7 +70,7 @@ import { noteDiag } from '../previewDiag';
 import { PreviewTiming } from '../previewTiming';
 import { claimAudioFocus, noteUserUnpause, registerPreviewPlayback } from '../previewPlaybackBus';
 import { nextLiveEntry } from '../liveEntryFallback';
-import { liveRailScale, type LiveRailScale } from '../liveRailScale';
+import { liveRailScale, type LiveRailKind, type LiveRailScale } from '../liveRailScale';
 import { fmtDuration } from '../formatters';
 import { createFullscreenGate, nativeFullscreenAdapter, type FullscreenGate } from '../utils/fullscreenGate';
 // hls.js is ~900KB and the original file deliberately code-splits it out of the
@@ -189,6 +189,14 @@ const LIVE_CONTROLS_HIDE_MS = 2_500;
 /** Retained live back-buffer (hls.js backBufferLength) — ArrowLeft/Right seek
  *  inside the ~20s retained window when the live has NO DVR archive. */
 const LIVE_BACK_BUFFER_SEC = 20;
+/** The rail's painted bands, by kind (see `liveRailSegments`). `plain` is the
+ *  no-VOD rail: ONE neutral band, no red/green/cyan split. */
+const RAIL_SEGMENT_CLASS: Record<LiveRailKind, string> = {
+  plain: 'absolute inset-y-0 bg-zinc-500/60',
+  vod: 'absolute inset-y-0 bg-cyan-400/70',
+  recording: 'absolute inset-y-0 bg-emerald-400',
+  gap: 'absolute inset-y-0 bg-red-500',
+};
 /** Never land the back-buffer arrow seek ON the live edge — stay a hair below
  *  it (hls.js's own sync target rides ~liveSyncDuration behind the edge). */
 const LIVE_EDGE_SEEK_SAFETY_SEC = 0.75;
@@ -347,6 +355,20 @@ function parsePdtEpochSec(raw: string | null | undefined, ms: number | null | un
     if (Number.isFinite(t)) return t / 1000;
   }
   return typeof ms === 'number' && Number.isFinite(ms) ? ms / 1000 : Number.NaN;
+}
+
+/** Forward buffer the governor gates the catch-up rate on, read from the media
+ *  element's own `buffered` ranges. See forwardBufferAheadSec for the rule. */
+function forwardBufferSec(video: HTMLVideoElement | null): number | null {
+  if (!video) return null;
+  try {
+    const b = video.buffered;
+    const ranges: { start: number; end: number }[] = [];
+    for (let i = 0; i < b.length; i++) ranges.push({ start: b.start(i), end: b.end(i) });
+    return forwardBufferAheadSec(ranges, video.currentTime);
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1359,6 +1381,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       ceilingSec: LIVE_DELAY_CEILING_SEC,
       seekableEnd,
       edgeAgeSec,
+      // The buffer the playhead actually has ahead of it. MEASURED 2026-11-20:
+      // without it the governor held 1.1x on a 1.99 s buffer (one segment) and
+      // every segment boundary was a dry `waiting`.
+      forwardBufferSec: forwardBufferSec(video),
     });
     if (target - video.currentTime <= 0.2) return;
     video.currentTime = target;
@@ -3662,32 +3688,22 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                   <div
                     className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 overflow-hidden"
                     data-rail-origin={railScale.origin}
+                    data-rail-zones={railScale.segments.length}
                   >
-                    {railScale.vod && (
+                    {railScale.segments.map((seg) => (
                       <div
-                        className="absolute inset-y-0 left-0 bg-cyan-400/70"
-                        style={{ width: `${railPct(railScale.vod.endSec)}%` }}
-                        data-zone="vod"
-                      />
-                    )}
-                    {railScale.green && (
-                      <div
-                        className="absolute inset-y-0 bg-emerald-400"
+                        key={seg.kind}
+                        className={RAIL_SEGMENT_CLASS[seg.kind]}
                         style={{
-                          left: `${railPct(railScale.green.startSec)}%`,
-                          width: `${Math.max(0, railPct(railScale.green.endSec) - railPct(railScale.green.startSec))}%`,
+                          left: `${railPct(seg.startSec)}%`,
+                          width: `${Math.max(0, railPct(seg.endSec) - railPct(seg.startSec))}%`,
                         }}
-                        data-zone="recording"
+                        data-zone={seg.kind}
+                        title={seg.kind === 'gap'
+                          ? t('Not replayable yet — the broadcast is still catching up')
+                          : undefined}
                       />
-                    )}
-                    {railScale.red && (
-                      <div
-                        className="absolute inset-y-0 right-0 bg-red-500"
-                        style={{ left: `${railPct(railScale.red.startSec)}%` }}
-                        data-zone="gap"
-                        title={t('Not replayable yet — the broadcast is still catching up')}
-                      />
-                    )}
+                    ))}
                   </div>
                 )}
                 <input
